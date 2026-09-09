@@ -120,7 +120,7 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
         # Events are identified by (snr, itree, ibeam, idm, itime, token) on the GPU. We copy this
         # data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
         # width, frequency subband) by decoding the out_argmax tokens. The math is explained in
-        # notes/tree_dedispersion.tex, and is implemented in a helper method
+        # notes/dedispersion.tex, and is implemented in a helper method
         # grouper.create_events(), which returns an FrbSifterEvents.
 
         ibeam = cp.nonzero(per_beam_max > snr_threshold)[0]   # global indices of above-threshold beams
@@ -160,7 +160,8 @@ def run_toy_grouper(grouper_addr, sifter_addr=None, delay=0.0, snr_threshold=10.
     'histogram_stem' is a filename stem (or None): on termination, pickle histograms
     of the steady-state out_max SNR values (all values, plus one-sample-per-(beam,
     chunk) maxes; warmup values are masked out -- see
-    pirate_frb.utils.GpuGrouperHistogram) to '<histogram_stem>.pkl'. Must not contain
+    pirate_frb.utils.GpuGrouperHistogram) to '<histogram_stem>.pkl', then analyze them
+    and write a plot to '<histogram_stem>.pdf'. Must not contain
     a '.' (guards against passing a full filename). (The CLI gives each grouper
     subprocess a distinct stem, so multi-grouper filenames don't collide.)
     """

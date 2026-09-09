@@ -2,20 +2,20 @@
 Toy offline dedispersion driver + rudimentary peak-finding over an acquisition directory.
 
 Reads a directory of acquired AssembledFrame ".asdf" files (one file per
-(beam, time chunk) -- as written by 'pirate_frb rpc_start_stream'). Beams and their
+(beam, time chunk) -- as written by 'pirate_frb rpc start_stream'). Beams and their
 time chunks are enumerated with pirate_frb.Acquisition. Each beam is
 processed independently: a fresh single-beam OfflineDedisperser (nbeams == 1) is
 built from scratch, and for each of that beam's time chunks the driver:
 
   1. uploads the quantized (int4) data to the GPU,
-  2. dequantizes it to float16,
+  2. dequantizes it to the config's float dtype (float16 or float32),
   3. tree-dedisperses it on the GPU,
   4. does rudimentary peak finding (per-chunk max SNR over the DM-vs-time plane of
      every dedispersion tree),
 
 and prints the peak SNR of each chunk (one beam+chunk pair per line).
 
-Run via: python -m pirate_frb run_offline_dedisperser ACQDIR CONFIG [--max-chunks N]
+Run via: python -m pirate_frb run offline_dedisperser ACQDIR CONFIG [--max-chunks N]
 """
 from .utils import atomic_print
 
