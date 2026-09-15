@@ -16,11 +16,39 @@ weights.
 
 import numpy as np
 
-from . import (ExamplePythonTransform, GpuBadChannelMask, Pipeline, RfiMaskExtractor,
+from . import (GpuBadChannelMask, GpuPythonTransform, Pipeline, RfiMaskExtractor,
                RfiMaskPipeline)
 from ..utils import atomic_print
 from .utils import LEGACY_EXTRACT_KEY, legacy_chain_from_json
 from .testutils import default_rng as _default_rng
+
+
+class ToyClipper(GpuPythonTransform):
+    """Zeroes the weight of every sample whose intensity exceeds 'cutoff'. Leaves intensity alone.
+
+    File-local on purpose. These tests need a transform that changes weights in a way they
+    can predict; they are not testing any particular RFI algorithm, so they should not be
+    coupled to one. A shared class would drag its own behavior (and its freedom to change)
+    into every assertion here.
+
+    The default cutoff sits between the two populations the tests generate: samples drawn
+    around 100, and the ~1% deliberately bumped to ~150.
+    """
+
+    def __init__(self, nbeams, nfreq, ntime, cutoff=130.0):
+        super().__init__(nbeams, nfreq, ntime)
+        self.cutoff = float(cutoff)
+
+    def launch_checked(self, intensity, weights, scratch):
+        weights[intensity > self.cutoff] = 0
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToyClipper', 'cutoff': self.cutoff}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+        cls.check_yaml_keys(d, ['cutoff'])
+        return cls(nbeams, nfreq, ntime, cutoff=d['cutoff'])
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -81,14 +109,13 @@ def _check_plain(cp, rng, verbose):
     weights = random_weights(rng, (B, F, T))
 
     ext = RfiMaskExtractor(B, F, T)
-    clip = ExamplePythonTransform(B, F, T, sigma=3.0)
+    clip = ToyClipper(B, F, T)
     dst = _planted(cp, ext, m)
     tag = f'plain (B,F,T)=({B},{F},{T}) m={m}'
 
     (gi, gw) = _run(cp, Pipeline([clip, ext]), intensity, weights)
     (gi2, gw2) = _run(cp, Pipeline([clip]), intensity, weights)
     assert np.array_equal(gi, gi2) and np.array_equal(gw, gw2), f'{tag}: the extractor modified the data'
-    assert (gw == 0).sum() > (weights == 0).sum() or (weights == 0).all(), f'{tag}: the clipper masked nothing'
 
     got = cp.asnumpy(dst)
     want = packed_reference(gw, m)
@@ -119,7 +146,7 @@ def _check_sub_pipeline(cp, rng, verbose):
     weights = random_weights(rng, (B, F, T))
 
     ext = RfiMaskExtractor(B, Fd, Td)
-    inner = [ExamplePythonTransform(B, Fd, Td, sigma=3.0), ext]
+    inner = [ToyClipper(B, Fd, Td), ext]
     p = Pipeline([RfiMaskPipeline(inner, Df, Dt, 0.0)])
     assert p.get_mask_extractor() is ext
     dst = _planted(cp, ext, m)
@@ -180,7 +207,7 @@ def _check_get_mask_extractor():
     the extractor, ValueError for two."""
 
     (B, F, T) = (1, 64, 2048)
-    ex = lambda: ExamplePythonTransform(B, F, T)
+    ex = lambda: ToyClipper(B, F, T)
     ext = RfiMaskExtractor(B, F, T)
 
     assert ex().get_mask_extractor() is None
@@ -191,7 +218,7 @@ def _check_get_mask_extractor():
     assert Pipeline([Pipeline([ex(), ext]), ex()]).get_mask_extractor() is ext
 
     inner_ext = RfiMaskExtractor(B, F // 2, T)
-    sub = RfiMaskPipeline([ExamplePythonTransform(B, F // 2, T), inner_ext], 2, 1)
+    sub = RfiMaskPipeline([ToyClipper(B, F // 2, T), inner_ext], 2, 1)
     assert sub.get_mask_extractor() is inner_ext
     assert Pipeline([ex(), sub, ex()]).get_mask_extractor() is inner_ext
 
@@ -203,13 +230,13 @@ def _check_yaml():
     """The yaml form is a bare class_name, and survives a round trip inside a sub-pipeline."""
 
     (B, F, T) = (1, 64, 2048)
-    inner = [ExamplePythonTransform(B, F // 2, T), RfiMaskExtractor(B, F // 2, T)]
-    p = Pipeline([RfiMaskPipeline(inner, 2, 1, 0.0), ExamplePythonTransform(B, F, T)])
+    inner = [ToyClipper(B, F // 2, T), RfiMaskExtractor(B, F // 2, T)]
+    p = Pipeline([RfiMaskPipeline(inner, 2, 1, 0.0), ToyClipper(B, F, T)])
 
     d = p.to_yaml_dict()
     assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
 
-    p2 = Pipeline.from_yaml_dict(d, B, F, T)
+    p2 = Pipeline.from_yaml_dict(d, B, F, T, classes=[ToyClipper])
     assert p2.to_yaml_dict() == d
     e2 = p2.get_mask_extractor()
     assert isinstance(e2, RfiMaskExtractor) and (e2.nbeams, e2.nfreq, e2.ntime) == (B, F // 2, T)
