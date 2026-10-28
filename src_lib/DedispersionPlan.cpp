@@ -984,8 +984,15 @@ void DedispersionPlan::decode_argmax2(
     xassert_ge(p, 0);
     xassert_lt(p, tr.nprofiles);
 
-    // dispersion delay (in samples) per tree-freq
-    double dslope = double(thi-tlo) / double(fmax-fmin);
+    // Dispersion delay (in time samples) per tree-freq channel.
+    //
+    // The denominator is the subband's channel COUNT, not the difference of its endpoint
+    // indices: decode_argmax() reports tlo/thi at the subband's two OUTER edges (tree-freq
+    // fmin and fmax+1), not at the centers of channels fmin and fmax. (The tree's delay
+    // staircase for trial d puts d samples between its first and last channel, where d is
+    // the delay across the whole subband; see the decode_argmax() doc-comment.) Note that
+    // the freq_{lo,hi}_MHz endpoints below use the same two edges.
+    double dslope = double(thi-tlo) / double(fmax+1-fmin);
 
     // The next block of code computes (based on peak-finding kernel index 0 <= p < P):
     //
@@ -1025,14 +1032,14 @@ void DedispersionPlan::decode_argmax2(
     // Now we're ready to compute output params.
     // Note that the DM is estimated by converting "dslope" to a full-band delay (ntree tree-freqs)
     // The timestamp is computed as (thi + tdd - pf_shift), where
-    //   thi = (trailing-edge timesamp at tree-freq f = fmax + 0.5)
-    //   tdd = (dedispersion delay between f=ntree and f=fmax+0.5)
+    //   thi = (trailing-edge timestamp at tree-freq f = fmax+1, the subband's low-freq edge)
+    //   tdd = (dedispersion delay between f=ntree and f=fmax+1)
     //   pf_shift = (offset between pulse center and trailing edge)
 
     freq_lo_MHz = config.delay_to_frequency(fmax+1);
     freq_hi_MHz = config.delay_to_frequency(fmin);
     dm = dslope * ntree * config.dm_per_unit_delay();
-    timestamp_samp = thi + dslope * (ntree-0.5-fmax) - pf_shift;
+    timestamp_samp = thi + dslope * (ntree-1-fmax) - pf_shift;
     width_samp = pf_width;
 }
 

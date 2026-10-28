@@ -443,6 +443,44 @@ def _check_bad_tokens(plan, kinfo):
     expect_throw(0, itree, 2 * Dout, 0, 0)             # Dcore does not divide Dout
 
 
+def _check_dm_grid(plan, kinfo, dcores):
+    """decode_argmax2()'s DM must land on the tree's own delay grid, and inside its DM range.
+
+    A dedispersion trial IS a full-band delay: an integer number of toplevel time samples
+    across the whole band (times 2^ipri for a downsampled tree). So for every legal token,
+    dm / config.dm_per_unit_delay() must come out an exact integer, whatever subband won --
+    a subband only measures part of that delay, and decode_argmax2() extrapolates it back to
+    the full band. It must also land inside [tree.dm_min, tree.dm_max], which the plan
+    computes independently (DedispersionPlan.cpp).
+
+    This is what catches an off-by-one in decode_argmax2()'s delay slope: dividing by the
+    subband's channel-index difference rather than its channel count rescales every decoded
+    DM by W/(W-1), which is neither an integer delay nor inside the searched range.
+    """
+
+    dpd = plan.config.dm_per_unit_delay()
+
+    for itree in range(plan.ntrees):
+        M, P, Dout, Dcore, K = kinfo[itree]
+        tree = plan.trees[itree]
+        lo = tree.dm_min / dpd
+        hi = tree.dm_max / dpd
+
+        for m in range(M):
+            for mu in range(1 << K):
+                for idm in (0, tree.ndm_out // 2, tree.ndm_out - 1):
+                    tok = _token(m, mu)
+                    fmin, fmax, tlo, thi, p = _decode(plan, tok, itree, dcores[itree], idm, 0)
+                    _, _, dm, _, _ = plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
+                    d = dm / dpd
+                    msg = f"itree={itree} m={m} mu={mu} idm={idm} band=[{fmin},{fmax}] delay={d}"
+
+                    assert abs(d - round(d)) < 1.0e-6 * max(1.0, abs(d)), \
+                        f"decoded DM is not an integer full-band delay: {msg}"
+                    assert lo - 1.0e-6 * hi <= d <= hi + 1.0e-6 * hi, \
+                        f"decoded DM outside the tree's DM range [{lo},{hi}]: {msg}"
+
+
 def _test_pf_kernel_quantization(ntrials=None):
     """Kernel-level sweep of the token time-quantization formula, with arbitrary Dcore.
 
@@ -555,6 +593,7 @@ def test_decode_argmax():
         assert kinfo[itree][3] == dcores[itree], itree
 
     _check_bad_tokens(plan, kinfo)
+    _check_dm_grid(plan, kinfo, dcores)
 
     # Per tree: one token per distinct decoded band (fmin, fmax), i.e. per subband. (Several
     # (m, mu) pairs map to one band -- the fine dms of a multiplet run, and every extra-DM

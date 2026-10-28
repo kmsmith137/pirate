@@ -162,6 +162,14 @@ struct DedispersionPlan
     //       earlier chunks. For downsampled trees (primary_tree_index > 0), tlo/thi lie
     //       on downsampled-bin boundaries, i.e. always satisfy t == 0 (mod pow2(ipri)).
     //
+    //       FOOTGUN, if you convert these to a delay slope by hand: (thi - tlo) spans the
+    //       WHOLE subband, i.e. (fmax+1-fmin) channel widths, not (fmax-fmin). The tree's
+    //       delay staircase for trial d puts exactly d samples between its first and last
+    //       channel, where d is the delay across the subband, so tlo and thi behave like
+    //       the delays at the subband's outer edges (tree-freq fmin and fmax+1) rather
+    //       than at the two edge channels' centers. decode_argmax2() below is the intended
+    //       way to convert them to a DM.
+    //
     //   0 <= p < trees[itree].nprofiles
     //       Winning peak-finding profile index.
     //
