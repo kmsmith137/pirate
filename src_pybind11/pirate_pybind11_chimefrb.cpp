@@ -251,7 +251,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_property_readonly("nfreq", &AssembledChunk::nfreq,
             "Fine frequency channels, nfreq_coarse*nupfreq. Channel 0 is the HIGHEST radio\n"
-            "frequency (800 MHz), decreasing to 400 MHz -- the same convention pirate uses.")
+            "frequency (800 MHz), decreasing to 400 MHz. This is the opposite of pirate's\n"
+            "convention outside pirate_frb.chimefrb (e.g. in AssembledFrame).")
         .def_property_readonly("nt", &AssembledChunk::nt, "Time samples; same as nt_per_chunk.")
 
         // The four arrays go through _check_arrays_read() (see its comment), so that a

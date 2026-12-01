@@ -81,7 +81,9 @@ struct AssembledChunk
     // The three raw arrays, all empty if metadata_only is true.
     //
     // Frequency ordering: index 0 is the HIGHEST radio frequency (800 MHz), decreasing to
-    // 400 MHz. This matches pirate's own convention, so no axis flip is needed anywhere.
+    // 400 MHz. This is the opposite of pirate's convention outside pirate::chimefrb (e.g. in
+    // AssembledFrame), where index 0 is the lowest frequency. To dedisperse CHIME data without
+    // flipping the array, see DedispersionPlan::Params::input_freq_descending.
     //
     // A ZERO ENTRY IN 'scales' MEANS NO PACKET EVER ARRIVED for that (coarse channel, time
     // block): an assembled_chunk is zero-initialized, and the L0 encoder never writes a zero
