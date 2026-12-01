@@ -54,6 +54,7 @@ from .ReferenceStdDevClipper import ReferenceStdDevClipper
 from .ReferenceBadChannelMask import ReferenceBadChannelMask
 from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
+from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel
 
 # The transform that marks where a chain's RFI mask is taken, and packs it (python, on
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.

@@ -40,6 +40,7 @@ from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
 from .chimefrb import test_wt_upsampling_kernel as chimefrb_wt_tests
 from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
 from .chimefrb import test_rfi_mask_packing_kernel as chimefrb_rmp_tests
+from .chimefrb import test_mask_filling_kernel as chimefrb_mf_tests
 from .chimefrb import test_acquisition as chimefrb_acq_tests
 from .chimefrb import test_pipeline as chimefrb_pipe_tests
 from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
@@ -334,6 +335,7 @@ def test(args):
             chimefrb_acq_tests.test_acquisition(i)
             chimefrb_cdq_tests.test_chime_dequantization_kernel(i)
             chimefrb_rmp_tests.test_rfi_mask_packing_kernel(i)
+            chimefrb_mf_tests.test_mask_filling_kernel(i)
             chimefrb_wi_tests.test_wi_downsampling_kernel(i)
             chimefrb_wrms_tests.test_wrms_kernel(i)
             chimefrb_ic_tests.test_intensity_clipper(i)

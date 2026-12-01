@@ -413,6 +413,7 @@ PYFILES = \
   pirate_frb/chimefrb/RfiMaskPackingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
+  pirate_frb/chimefrb/ReferenceMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
@@ -436,6 +437,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_badchannel_mask.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
+  pirate_frb/chimefrb/test_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pre_dedisperser.py \
