@@ -47,8 +47,9 @@ struct GpuDedisperser
 {
     struct Params
     {
-        // The plan must be complete, i.e. built with both DedispersionPlan::Params flags
-        // true: the constructor asserts it, since it reads the plan's kernel params.
+        // The plan must be complete, i.e. built with DedispersionPlan::Params::mega_ringbuf
+        // and gpu_kernels both true: the constructor asserts it, since it reads the plan's
+        // kernel params.
         std::shared_ptr<DedispersionPlan> plan;
         std::shared_ptr<CudaStreamPool> stream_pool;
 
@@ -182,6 +183,8 @@ struct GpuDedisperser
     //                  buffer. Returns the input buffer as ksgpu::Array<void>
     //                  with shape (beams_per_batch, nfreq, nt_in), valid until
     //                  the matching release_input_and_launch_dd_kernels() call.
+    //                  Frequency channel 0 is the lowest frequency, or the highest
+    //                  if DedispersionPlan::Params::input_freq_descending is set.
     // release_input_and_launch_dd_kernels(seq_id, stream): before call,
     //                  'stream' must see full input buffer.
     // acquire_output(consumer_id, seq_id, stream, sync, noreturn):
@@ -254,6 +257,9 @@ struct GpuDedisperser
     // (calls cudaDeviceSynchronize) before returning, so the weights are in place on the
     // GPU when it returns. Entry point: throws on a stopped (or never-allocated)
     // instance; any throw stops the GpuDedisperser.
+    //
+    // FOOTGUN: 'freq_variances' is ordered from lowest to highest frequency, even if the
+    // input array is not (i.e. if DedispersionPlan::Params::input_freq_descending is set).
     void fill_analytic_weights(const ksgpu::Array<double> &freq_variances);
 
     // Copies host-side peak-finding weights to the GPU weight arrays (wt_arrays[itree]) for a

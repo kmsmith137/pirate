@@ -289,6 +289,7 @@ DedispersionPlan::DedispersionPlan(const DedispersionConfig &config_, const Para
     tree_gridding_kernel_params.nchan = pow2(config.toplevel_tree_rank);
     tree_gridding_kernel_params.ntime = nt_in;
     tree_gridding_kernel_params.beams_per_batch = beams_per_batch;
+    tree_gridding_kernel_params.input_freq_descending = params.input_freq_descending;
     tree_gridding_kernel_params.validate();
 
     // Initialize remaining 'params' members.

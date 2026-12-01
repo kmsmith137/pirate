@@ -137,6 +137,8 @@ void register_kernel_bindings(pybind11::module &m)
           .def_readonly("nchan", &TreeGriddingKernelParams::nchan, "Output tree channels")
           .def_readonly("ntime", &TreeGriddingKernelParams::ntime, "Time samples per chunk")
           .def_readonly("beams_per_batch", &TreeGriddingKernelParams::beams_per_batch)
+          .def_readonly("input_freq_descending", &TreeGriddingKernelParams::input_freq_descending,
+               "If True, then channel 0 of the input array is the highest frequency, not the lowest")
           .def_readonly("channel_map", &TreeGriddingKernelParams::channel_map,
                "Length (nchan+1) host array of frequency-channel edges, monotonically decreasing")
     ;
@@ -923,7 +925,8 @@ void register_kernel_bindings(pybind11::module &m)
         "Rebins input frequency channels into output tree channels using weighted sums.\n"
         "Always uses float32 arrays regardless of dtype parameter in TreeGriddingKernelParams.")
           .def(py::init([](long nfreq, long nchan, long ntime,
-                           long beams_per_batch, const Array<double> &channel_map) {
+                           long beams_per_batch, const Array<double> &channel_map,
+                           bool input_freq_descending) {
               TreeGriddingKernelParams params;
               params.dtype = Dtype::native<float>();  // Reference kernel always uses float32
               params.nfreq = nfreq;
@@ -931,15 +934,18 @@ void register_kernel_bindings(pybind11::module &m)
               params.ntime = ntime;
               params.beams_per_batch = beams_per_batch;
               params.channel_map = channel_map;
+              params.input_freq_descending = input_freq_descending;
               return new ReferenceTreeGriddingKernel(params);
           }),
           py::arg("nfreq"), py::arg("nchan"), py::arg("ntime"),
-          py::arg("beams_per_batch"), py::arg("channel_map"))
+          py::arg("beams_per_batch"), py::arg("channel_map"),
+          py::arg("input_freq_descending") = false)
           .def_property_readonly("nfreq", [](const ReferenceTreeGriddingKernel &self) { return self.params.nfreq; })
           .def_property_readonly("nchan", [](const ReferenceTreeGriddingKernel &self) { return self.params.nchan; })
           .def_property_readonly("ntime", [](const ReferenceTreeGriddingKernel &self) { return self.params.ntime; })
           .def_property_readonly("beams_per_batch", [](const ReferenceTreeGriddingKernel &self) { return self.params.beams_per_batch; })
           .def_property_readonly("channel_map", [](const ReferenceTreeGriddingKernel &self) { return self.params.channel_map; })
+          .def_property_readonly("input_freq_descending", [](const ReferenceTreeGriddingKernel &self) { return self.params.input_freq_descending; })
           .def("apply",
                [](ReferenceTreeGriddingKernel &self, const Array<float> &in) {
                    Dtype dtype = Dtype::native<float> ();
@@ -954,7 +960,8 @@ void register_kernel_bindings(pybind11::module &m)
                py::call_guard<py::gil_scoped_release>(),   // O(B*N*F*T) CPU rebin + pinned-host alloc
                "Rebins input frequency channels into output tree channels.\n\n"
                "Args:\n"
-               "    in: Input array, shape (beams_per_batch, nfreq, ntime)\n\n"
+               "    in: Input array, shape (beams_per_batch, nfreq, ntime). Frequency channel 0 is\n"
+               "        the lowest frequency, or the highest if input_freq_descending is True.\n\n"
                "Returns:\n"
                "    Output array, shape (beams_per_batch, nchan, ntime)")
     ;

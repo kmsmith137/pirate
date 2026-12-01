@@ -373,8 +373,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         "per-(primary tree, early trigger) output geometry, and the decoding methods built\n"
         "on it -- and those are available with no GPU, from a \"minimal\" plan::\n\n"
         "    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)\n\n"
-        "Both constructor flags default to True, which builds a complete plan and needs a\n"
-        "CUDA device; see the constructor docstring for what each one turns off.\n\n"
+        "These two constructor flags default to True, which builds a complete plan and needs\n"
+        "a CUDA device; see the constructor docstring for what each one turns off.\n\n"
         "The plan is immutable once constructed and is shared between dedisperser instances.\n\n"
         "Example::\n\n"
         "    config = DedispersionConfig.from_yaml('config.yaml')\n"
@@ -385,20 +385,24 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
 
     plan_cls
           // The C++ constructor takes a DedispersionPlan::Params, but that struct has only
-          // two members, so python spells them as keyword arguments instead of wrapping it.
-          .def(py::init([](const DedispersionConfig &config, bool mega_ringbuf, bool gpu_kernels) {
+          // three members, so python spells them as keyword arguments instead of wrapping it.
+          .def(py::init([](const DedispersionConfig &config, bool mega_ringbuf, bool gpu_kernels,
+                           bool input_freq_descending) {
               DedispersionPlan::Params params;
               params.mega_ringbuf = mega_ringbuf;
               params.gpu_kernels = gpu_kernels;
+              params.input_freq_descending = input_freq_descending;
               return new DedispersionPlan(config, params);
           }),
                py::arg("config"), py::arg("mega_ringbuf") = true, py::arg("gpu_kernels") = true,
+               py::arg("input_freq_descending") = false,
                "Create a DedispersionPlan from a configuration.\n\n"
-               "The two flags select how much of the plan gets initialized. The default\n"
-               "(both True) is a 'complete' plan, which needs a CUDA device. Turning a flag\n"
-               "off leaves members uninitialized, in exchange for a plan that is cheaper --\n"
-               "and, with ``mega_ringbuf=False``, constructible with no CUDA device at all.\n\n"
-               "Both flags False gives a \"minimal\" plan: config-derived scalars, stage1\n"
+               "The ``mega_ringbuf`` and ``gpu_kernels`` flags select how much of the plan gets\n"
+               "initialized. The default (both True) is a 'complete' plan, which needs a CUDA\n"
+               "device. Turning a flag off leaves members uninitialized, in exchange for a plan\n"
+               "that is cheaper -- and, with ``mega_ringbuf=False``, constructible with no CUDA\n"
+               "device at all.\n\n"
+               "Both of these flags False gives a \"minimal\" plan: config-derived scalars, stage1\n"
                "ranks and ``trees`` only. This is how GPU-less code (``pirate_frb.varmap``,\n"
                "the grouper) gets at the dedispersion trees::\n\n"
                "    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)   # \"minimal\" plan\n\n"
@@ -411,7 +415,13 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    gpu_kernels: if False, then all gpu kernel params\n"
                "        (``tree_gridding_kernel_params`` ... ``h2h_copy_kernel_params``) are\n"
                "        uninitialized. Leaving it True requires ``mega_ringbuf=True``; the\n"
-               "        combination ``mega_ringbuf=False, gpu_kernels=True`` raises.")
+               "        combination ``mega_ringbuf=False, gpu_kernels=True`` raises.\n"
+               "    input_freq_descending: frequency order of the dedisperser's input array. Channel\n"
+               "        0 is the lowest frequency if False, or the highest frequency if True.\n"
+               "        FOOTGUN: this flag describes the input array only. Everything else which is\n"
+               "        indexed by frequency channel is ordered from lowest to highest, whether or\n"
+               "        not the flag is set (e.g. the ``freq_variances`` argument to\n"
+               "        ``GpuDedisperser.fill_analytic_weights()``).")
           .def_readonly("config", &DedispersionPlan::config,
                "The DedispersionConfig used to create this plan")
           .def_readonly("dtype", &DedispersionPlan::dtype,
@@ -751,7 +761,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "call allocate() first; blocks (cudaDeviceSynchronize) before returning.\n\n"
                "Args:\n"
                "    freq_variances: host numpy array, float64, length nfreq (all positive).\n"
-               "        Typically XEngineMetadata.get_channel_variances().")
+               "        Typically XEngineMetadata.get_channel_variances(). Ordered from lowest to\n"
+               "        highest frequency, even if the input array is not (i.e. if the plan was\n"
+               "        built with ``input_freq_descending=True``).")
     ;
 
     // ReferenceDedisperser: CPU reference dedisperser (testing / variance studies).

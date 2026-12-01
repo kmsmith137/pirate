@@ -35,7 +35,8 @@ struct YamlFile;
 
 struct DedispersionPlan
 {
-    // Selects how much of the plan gets initialized.
+    // Construction parameters. The flags 'mega_ringbuf' and 'gpu_kernels' select how much of
+    // the plan gets initialized.
     struct Params
     {
         // If false, then DedispersionPlan::mega_ringbuf is an empty pointer.
@@ -46,9 +47,23 @@ struct DedispersionPlan
         // and gpu_kernels=true, then an exception will be raised.
         bool gpu_kernels = true;
 
-        // Both false: config-derived scalars, stage1 ranks and 'trees' only. Needs no CUDA
-        // device -- this is the plan that GPU-less consumers (pirate_frb.varmap,
-        // FrbGrouper) build in order to get at the trees.
+        // Frequency order of the dedisperser's input array: channel 0 is the lowest frequency
+        // if false, or the highest frequency if true. (Ignored if gpu_kernels=false.)
+        //
+        // FOOTGUN: this flag describes the input array only. Everything else which is indexed
+        // by frequency channel is ordered from lowest to highest, whether or not the flag is
+        // set. In particular, a caller whose per-channel variances are ordered from highest to
+        // lowest must reverse them before calling GpuDedisperser::fill_analytic_weights().
+        // The flag also does not apply to:
+        //
+        //   - DedispersionConfig::zone_nfreq, zone_freq_edges, frequency_to_index(), and
+        //     make_channel_map()
+        //   - SinglePulse (pulse injection) and AssembledFrame.
+        bool input_freq_descending = false;
+
+        // mega_ringbuf and gpu_kernels both false: config-derived scalars, stage1 ranks and
+        // 'trees' only. Needs no CUDA device -- this is the plan that GPU-less consumers
+        // (pirate_frb.varmap, FrbGrouper) build in order to get at the trees.
         static Params minimal();
     };
 
@@ -108,7 +123,7 @@ struct DedispersionPlan
     //
     // Returns a Params::minimal() plan built from 'config', cross-checked field by field
     // against the yaml; a disagreement throws, naming the field and both values. Nothing is
-    // adopted from the yaml: a plan is a pure function of its config.
+    // adopted from the yaml: a minimal plan is a pure function of its config.
     //
     // Note that decoding the producer's out_argmax tokens needs one thing this plan does
     // NOT carry, because it is a property of the producer's compiled kernels rather than of

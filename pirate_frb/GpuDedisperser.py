@@ -131,7 +131,9 @@ class GpuDedisperserInjections:
         Yields
         ------
         cupy.ndarray
-            Input buffer, on the GPU. Write the batch's input into it.
+            Input buffer, on the GPU. Write the batch's input into it. Frequency channel 0
+            is the lowest frequency, or the highest if the plan was built with
+            ``input_freq_descending=True``.
 
         Examples
         --------

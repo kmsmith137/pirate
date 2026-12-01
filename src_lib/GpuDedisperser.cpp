@@ -92,8 +92,8 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
 {
     xassert(params.plan);
 
-    // The plan must be a COMPLETE one (both DedispersionPlan::Params flags true): the
-    // kernel and buffer params used below are only filled in a gpu_kernels plan.
+    // The plan must be a COMPLETE one (DedispersionPlan::Params::mega_ringbuf and gpu_kernels
+    // both true): the kernel and buffer params used below are only filled in a gpu_kernels plan.
     xassert(params.plan->params.mega_ringbuf);
     xassert(params.plan->params.gpu_kernels);
     xassert(params.stream_pool);
@@ -1398,7 +1398,17 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     for (long ifreq = 0; ifreq < nfreq; ifreq++)
         freq_variance.data[ifreq] = 1.0f;
 
-    shared_ptr<DedispersionPlan> plan = make_shared<DedispersionPlan> (config);
+    // Draw input_freq_descending. The input arrays are random noise, so they are valid in
+    // either frequency order, and the rest of the test does not depend on the flag. The assert
+    // is needed because the GPU and reference dedispersers share this plan, and would still
+    // agree if its constructor ignored the flag.
+
+    DedispersionPlan::Params plan_params;
+    plan_params.input_freq_descending = ksgpu::rand_bool();
+    cout << "    input_freq_descending = " << plan_params.input_freq_descending << ";" << endl;
+
+    shared_ptr<DedispersionPlan> plan = make_shared<DedispersionPlan> (config, plan_params);
+    xassert_eq(plan->tree_gridding_kernel_params.input_freq_descending, plan_params.input_freq_descending);
 
     // Same source as _fill_analytic_weights() uses in production; see the long comment there.
     // Per-tree shape (ndm_wt, N, nprofiles).
