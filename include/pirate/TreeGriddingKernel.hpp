@@ -20,6 +20,13 @@ struct TreeGriddingKernelParams
     long ntime = 0;   // time samples per chunk
     long beams_per_batch = 0;
 
+    // Frequency order of the input array: channel 0 is the lowest frequency if false,
+    // or the highest frequency if true.
+    //
+    // This flag describes the input array only. The 'channel_map' below counts frequency
+    // channels from the bottom of the band, whether or not the flag is set.
+    bool input_freq_descending = false;
+
     // Length (nchan+1), values are in [0,nfreq], stored in CPU memory.
     // Defines the mapping between output "tree" channels and frequency channels.
     // The array must be monotonically decreasing (channel_map[i] > channel_map[i+1]).
@@ -54,6 +61,8 @@ struct ReferenceTreeGriddingKernel
     // where w[n,f] is the fractional overlap between the tree channel [f0,f1) and the
     // frequency bin [f, f+1). That is, w = max(min(f1,f+1) - max(f0,f), 0). This gives
     // weight 1 for fully contained frequency channels, and fractional weights at edges.
+    //
+    // If params.input_freq_descending is true, then replace in[b,f,t] by in[b,nfreq-1-f,t].
     //
     // Note: params.dtype is ignored in reference kernel (dtype of apply() is always float).
     // Output array shape is (beams_per_batch, nchan, ntime), and inner two indices must be contiguous.

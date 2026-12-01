@@ -93,9 +93,12 @@ void ReferenceTreeGriddingKernel::apply(Array<float> &out, const Array<float> &i
                 double flo = max(f0, double(f));
                 double fhi = min(f1, double(f)+1);
                 double w = max(fhi-flo, 0.0);
+
+                // Index of frequency channel 'f' in the input array.
+                long fin = params.input_freq_descending ? (F-1-f) : f;
                 
                 for (long t = 0; t < T; t++)
-                    outp[n*T + t] += float(w) * inp[f*T + t];
+                    outp[n*T + t] += float(w) * inp[fin*T + t];
             }
         }
     }
@@ -177,6 +180,11 @@ inline __device__ __half2 _mult(float w, __half2 y) { return __float2half2_rn(w)
 //   threadIdx.z = blockIdx.z = beam index  (0 <= b < B)
 //
 // The 'channel_map' argument is in 32.32 fixed point (see TreeGriddingKernel.hpp).
+//
+// The 'in' argument points to the channel with the lowest frequency, and 'in_fstride32' is
+// the offset from each channel to the next higher one. This is how the kernel implements
+// TreeGriddingKernelParams::input_freq_descending: if the flag is set, then 'in' points to
+// the last channel of the input array, and 'in_fstride32' is negative.
 
 template<typename T32>
 __global__ void gpu_tree_gridding_kernel(
@@ -185,6 +193,7 @@ __global__ void gpu_tree_gridding_kernel(
     const ulong *channel_map,
     long out_bstride32,
     long in_bstride32,
+    int in_fstride32,       // either (ntime32) or (-ntime32), see above
     int nchan_per_thread,   // must be <= 31
     int nbeams,  // beams per batch
     int nchan,   // number of tree channels
@@ -205,7 +214,7 @@ __global__ void gpu_tree_gridding_kernel(
     
     // Absorb (t,n,b) into pointers.
     // After this, each thread can treat 'out' as length-M array with stride ntime32,
-    // and 'in' as length-nfreq arary with stride ntime32.
+    // and 'in' as length-nfreq arary with stride in_fstride32.
     out += (b * out_bstride32) + (long(n) * long(ntime32)) + t;
     in += (b * in_bstride32) + t;
 
@@ -254,7 +263,7 @@ __global__ void gpu_tree_gridding_kernel(
             // add rather than a separate instruction.) Likewise for x1.
             float a = __saturatef(x0 + float(i0 - f));
             float b = __saturatef(x1 + float(i1 - f));
-            t += _mult(b - a, in[f*ntime32]);
+            t += _mult(b - a, in[f*in_fstride32]);
         }
 
         out[m*ntime32] = t;
@@ -267,15 +276,27 @@ static void _launch(const GpuTreeGriddingKernel &k, Array<void> &out, const Arra
 {
     int s = xdiv(32, k.params.dtype.nbits);
 
+    // Pointer to the channel with the lowest frequency, and the offset from each channel to
+    // the next higher one.
+
+    const T32 *inp = reinterpret_cast<const T32 *> (in.data);
+    long in_fstride32 = xdiv(k.params.ntime, s);
+
+    if (k.params.input_freq_descending) {
+        inp += (k.params.nfreq - 1) * in_fstride32;
+        in_fstride32 = -in_fstride32;
+    }
+
     // Note that beam_strides and 'ntime' get divided by s.
     
     gpu_tree_gridding_kernel<T32>
         <<< k.nblocks, k.nthreads, 0, stream >>>
         (reinterpret_cast<T32 *> (out.data),       // T32 *out,
-         reinterpret_cast<const T32 *> (in.data),  // const T32 *in,
+         inp,                                      // const T32 *in,
          k.gpu_channel_map.data,                   // const ulong *channel_map,
          xdiv(out.strides[0], s),                  // long out_bstride32,
          xdiv(in.strides[0], s),                   // long in_bstride32,
+         in_fstride32,                             // int in_fstride32,
          k.nchan_per_thread,                       // int nchan_per_thread
          k.params.beams_per_batch,                 // int beams per batch
          k.params.nchan,                           // int nchan (number of tree channels)
@@ -359,6 +380,7 @@ void GpuTreeGriddingKernel::test_random()
     params.nfreq = F;
     params.nchan = N;
     params.ntime = T;
+    params.input_freq_descending = rand_bool();
 
     cout << "TreeGriddingKernel::test()\n"
          << "    dtype = " << params.dtype << "\n"
@@ -366,6 +388,7 @@ void GpuTreeGriddingKernel::test_random()
          << "    nfreq = " << F << "\n"
          << "    nchan = " << N << "\n"
          << "    ntime = " << T << "\n"
+         << "    input_freq_descending = " << params.input_freq_descending << "\n"
          << "    host_src_beam_stride = " << hs_in << "\n"
          << "    host_dst_beam_stride = " << hs_out << "\n"
          << "    gpu_src_beam_stride = " << gs_in << "\n"
@@ -399,6 +422,35 @@ void GpuTreeGriddingKernel::test_random()
     gkernel.launch(gdst, gsrc, nullptr);   // null stream
     
     assert_arrays_equal(hdst, gdst, "hdst", "gdst", {"b","n","t"});
+
+    // Second test: if we toggle 'input_freq_descending', and reverse the frequency axis of the
+    // input array, then the output must be bit-identical (epsabs = epsrel = 0). This is a test
+    // of each kernel separately. (The comparison above would still pass if both kernels ignored
+    // the flag.)
+
+    TreeGriddingKernelParams fparams = params;
+    fparams.input_freq_descending = !params.input_freq_descending;
+
+    Array<float> hfsrc({B,F,T}, {hs_in,T,1}, af_uhost | af_zero | af_guard);
+    Array<float> hfdst({B,N,T}, {hs_out,T,1}, af_uhost | af_zero | af_guard);
+
+    for (long b = 0; b < B; b++)
+        for (long f = 0; f < F; f++)
+            memcpy(&hfsrc.at({b,F-1-f,0}), &hsrc.at({b,f,0}), T * sizeof(float));
+
+    Array<void> gfsrc(params.dtype, {B,F,T}, {gs_in,T,1}, af_gpu | af_zero | af_guard);
+    Array<void> gfdst(params.dtype, {B,N,T}, {gs_out,T,1}, af_gpu | af_zero | af_guard);
+    gfsrc.fill(hfsrc.convert(params.dtype));
+
+    ReferenceTreeGriddingKernel hfkernel(fparams);
+    hfkernel.apply(hfdst, hfsrc);
+
+    GpuTreeGriddingKernel gfkernel(fparams);
+    gfkernel.allocate(allocator);
+    gfkernel.launch(gfdst, gfsrc, nullptr);   // null stream
+
+    assert_arrays_equal(hdst, hfdst, "hdst", "hdst_flipped", {"b","n","t"}, 0.0, 0.0);
+    assert_arrays_equal(gdst, gfdst, "gdst", "gdst_flipped", {"b","n","t"}, 0.0, 0.0);
 }
 
 
@@ -424,9 +476,10 @@ void GpuTreeGriddingKernel::time_selected()
     long beams_per_batch = 4;
     long nstreams = 2;  // for latency hiding
 
-    // Time both float32 and float16.
-    for (int pass = 0; pass < 2; pass++) {
-        Dtype dtype = (pass == 0) ? fp32 : fp16;
+    // Time both float32 and float16, with and without input_freq_descending.
+    for (int pass = 0; pass < 4; pass++) {
+        Dtype dtype = (pass < 2) ? fp32 : fp16;
+        bool input_freq_descending = (pass % 2);
         
         TreeGriddingKernelParams params;
         params.dtype = dtype;
@@ -434,6 +487,7 @@ void GpuTreeGriddingKernel::time_selected()
         params.nchan = nchan;
         params.ntime = ntime;
         params.beams_per_batch = beams_per_batch;
+        params.input_freq_descending = input_freq_descending;
         params.channel_map = channel_map;
         
         GpuTreeGriddingKernel kernel(params);
@@ -455,6 +509,7 @@ void GpuTreeGriddingKernel::time_selected()
              << "    nchan = " << nchan << "\n"
              << "    ntime = " << ntime << "\n"
              << "    beams_per_batch = " << beams_per_batch << "\n"
+             << "    input_freq_descending = " << input_freq_descending << "\n"
              << "    input size per batch = " << input_gb << " GB\n"
              << "    output size per batch = " << output_gb << " GB\n"
              << "    bandwidth per launch = " << bw_per_launch << " GB\n"
