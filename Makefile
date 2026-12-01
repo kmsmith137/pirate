@@ -354,6 +354,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
+  src_lib/chimefrb/MaskFillingKernel.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/RfiMaskPackingKernel.cu \
   src_lib/chimefrb/SplineDetrender.cu \
@@ -410,6 +411,7 @@ PYFILES = \
   pirate_frb/chimefrb/__init__.py \
   pirate_frb/chimefrb/AssembledChunkReader.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
+  pirate_frb/chimefrb/GpuMaskFillingKernel.py \
   pirate_frb/chimefrb/RfiMaskPackingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
@@ -605,6 +607,7 @@ HFILES = \
   include/pirate/chimefrb/ClipperAxis.hpp \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
+  include/pirate/chimefrb/MaskFillingKernel.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/RfiMaskPackingKernel.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \

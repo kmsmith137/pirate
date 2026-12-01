@@ -19,7 +19,7 @@
 //     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
 //     its range arguments to python floats.
 //
-// Three classes are the exception, none of them part of the transform interface -- they are
+// Four classes are the exception, none of them part of the transform interface -- they are
 // the steps that surround a chain rather than links in it -- and each with its injections in
 // a file of its own:
 //
@@ -33,6 +33,9 @@
 //     other kernels'.
 //   - RfiMaskPackingKernel (pirate_frb/chimefrb/RfiMaskPackingKernel.py), the step AFTER
 //     a chain: launch() converts stream=None to the current cupy stream.
+//   - GpuMaskFillingKernel (pirate_frb/chimefrb/GpuMaskFillingKernel.py), another step AFTER
+//     a chain: launch() converts stream=None to the current cupy stream, and the methods
+//     make_state() and from_timescales() are added.
 //
 // The numpy reference for each transform and kernel is a file of its own,
 // pirate_frb/chimefrb/Reference<ClassName>.py, and holds no injections.
@@ -54,6 +57,7 @@
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
+#include "../include/pirate/chimefrb/MaskFillingKernel.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
@@ -1124,6 +1128,98 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        stride must be 1, but the frequency stride is free (>= nt), so this may\n"
             "        be a column slice of a larger block.\n"
             "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+        ;
+
+    // GpuMaskFillingKernel: Python injections in GpuMaskFillingKernel.py:
+    //   - launch: converts stream=None to the current cupy stream
+    //   - make_state: allocates a zeroed state array
+    //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
+    py::class_<GpuMaskFillingKernel>(m, "GpuMaskFillingKernel",
+        "The step between the RFI chain and tree gridding: turns the (intensity, weights) pair\n"
+        "that a chain leaves behind into the one array that is dedispersed, on the GPU. A port\n"
+        "of ``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
+        "\n"
+        "For each frequency channel independently, it estimates the variance of the unmasked\n"
+        "data, replaces masked samples by noise of that variance, and multiplies by a slowly\n"
+        "varying weight.\n"
+        "\n"
+        "Time is processed in order, in blocks of 32 samples. Each channel has a state, with\n"
+        "three numbers: V (running variance), D (the denominator of the running variance), and\n"
+        "W (running weight), all zero at the start of a stream. For a block with intensities\n"
+        "``I[t]`` and weights ``w[t]``::\n"
+        "\n"
+        "    wbar = sum_t w[t] / 32\n"
+        "    a = (1 - var_weight) * D\n"
+        "    b = var_weight * wbar\n"
+        "\n"
+        "    V <- (a*V + b*v) / (a+b),  where v = (sum_t w[t] I[t]^2) / (sum_t w[t])   [unless b=0]\n"
+        "    D <- a+b\n"
+        "    W <- wbar, but changing by at most w_clamp\n"
+        "\n"
+        "    out[t] = W * I[t]              if w[t] > w_cutoff\n"
+        "           = W * sqrt(3V) * u[t]   otherwise, with u[t] uniform on (-1,1)\n"
+        "\n"
+        "Notes:\n"
+        "\n"
+        "- The kernel itself is stateless: the caller owns the state array, see\n"
+        "  :meth:`make_state`.\n"
+        "- The mean of the intensity is assumed to be zero, which is what the detrenders at the\n"
+        "  end of the chain are for.\n"
+        "- A weight in (0, w_cutoff] counts in V, D, and W, and its sample is then replaced.\n"
+        "- A NaN or negative weight counts as masked. The intensity of a sample with ``w <= 0``\n"
+        "  has no effect, and may be NaN or inf. A NaN or inf where ``w > 0`` propagates into V,\n"
+        "  and stays.\n"
+        "- Random numbers are a function of (seed, beam_id, channel, absolute time sample). So\n"
+        "  the output is reproducible, and does not depend on how the data are split into\n"
+        "  launches.\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``nfreq`` (int) -- frequency channels.\n"
+        "- ``nt`` (int) -- time samples per launch, a multiple of 128.\n"
+        "- ``var_weight``, ``w_clamp``, ``w_cutoff`` (float) -- see formulas above.\n"
+        "- ``seed`` (int) -- 64 bits, selects random numbers.\n"
+        "- ``warps_per_block`` (int) -- performance knob (4, 8, 16 or 32).")
+
+        .def(py::init<long, long, double, double, double, uint64_t, long>(),
+            py::arg("nfreq"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
+            py::arg("w_cutoff"), py::arg("seed"), py::arg("warps_per_block") = 32,
+            "Create a GpuMaskFillingKernel. See also :meth:`from_timescales`.\n"
+            "\n"
+            "Args:\n"
+            "    nfreq: frequency channels\n"
+            "    nt: time samples per launch, which must be a multiple of 128\n"
+            "    var_weight: see the formulas in the class docstring. Must be > 0 and < 0.2.\n"
+            "    w_clamp: see the formulas in the class docstring. Must be > 0.\n"
+            "    w_cutoff: a sample with weight <= w_cutoff is replaced by noise. Must be >= 0.\n"
+            "        The comparison is made in float32, against ``float32(w_cutoff)``.\n"
+            "    seed: selects random numbers (64 bits)\n"
+            "    warps_per_block: performance knob, 4/8/16/32. Does not change the result.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: if an argument is invalid.")
+
+        .def_readonly("nfreq", &GpuMaskFillingKernel::nfreq)
+        .def_readonly("nt", &GpuMaskFillingKernel::nt)
+        .def_readonly("var_weight", &GpuMaskFillingKernel::var_weight)
+        .def_readonly("w_clamp", &GpuMaskFillingKernel::w_clamp)
+        .def_readonly("w_cutoff", &GpuMaskFillingKernel::w_cutoff)
+        .def_readonly("seed", &GpuMaskFillingKernel::seed)
+        .def_readonly("warps_per_block", &GpuMaskFillingKernel::warps_per_block)
+
+        .def("launch",
+            [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,
+               const Array<float> &intensity, const Array<float> &weights, long beam_id, long t0,
+               uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch(out, state, intensity, weights, beam_id, t0, stream);
+            },
+            py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("weights"),
+            py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
+            "GpuMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
+            "'stream'.")
         ;
 
     // GpuWtUpsamplingKernel: Python injections in cpp_transforms.py:
