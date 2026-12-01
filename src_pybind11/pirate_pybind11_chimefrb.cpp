@@ -1195,6 +1195,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        The comparison is made in float32, against ``float32(w_cutoff)``.\n"
             "    seed: selects random numbers (64 bits)\n"
             "    warps_per_block: performance knob, 4/8/16/32. Does not change the result.\n"
+            "        See time_selected().\n"
             "\n"
             "Raises:\n"
             "    RuntimeError: if an argument is invalid.")
@@ -1206,6 +1207,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("w_cutoff", &GpuMaskFillingKernel::w_cutoff)
         .def_readonly("seed", &GpuMaskFillingKernel::seed)
         .def_readonly("warps_per_block", &GpuMaskFillingKernel::warps_per_block)
+
+        .def_static("time_selected", &GpuMaskFillingKernel::time_selected,
+            py::call_guard<py::gil_scoped_release>(),
+            "Run timing benchmarks at the production CHIME geometry (called via\n"
+            "'python -m pirate_frb time --cfrb')")
 
         .def("launch",
             [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,

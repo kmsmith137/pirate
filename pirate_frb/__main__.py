@@ -166,7 +166,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms against their numpy references, and the Pipeline/RfiMaskPipeline containers)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, and the Pipeline/RfiMaskPipeline containers)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper test')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
@@ -969,7 +969,7 @@ def parse_time(subparsers):
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
     parser.add_argument('--dtl1', action='store_true', help='Runs GpuDetrenderLps1d.time_selected() (1-d local-polynomial detrender kernel)')
     parser.add_argument('--dtl2', action='store_true', help='Runs GpuDetrenderLps2d.time_selected() (2-d spline detrender kernel)')
-    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, GpuWtUpsamplingKernel, ChimeDequantizationKernel, RfiMaskPackingKernel)')
+    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, GpuWtUpsamplingKernel, ChimeDequantizationKernel, RfiMaskPackingKernel, GpuMaskFillingKernel)')
 
 def time_command(args):
     timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'sim', 'dtl1', 'dtl2' ]
@@ -1015,6 +1015,7 @@ def time_command(args):
         chimefrb_wt_tests.GpuWtUpsamplingKernel.time_selected()
         chimefrb_cdq_tests.ChimeDequantizationKernel.time_selected()
         chimefrb_rmp_tests.RfiMaskPackingKernel.time_selected()
+        chimefrb_mf_tests.GpuMaskFillingKernel.time_selected()
     if run_all_timings or args.dtl1:
         kernels.GpuDetrenderLps1d.time_selected()
     if run_all_timings or args.dtl2:

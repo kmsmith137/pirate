@@ -53,6 +53,9 @@ namespace chimefrb {
 // deliberate difference is the treatment of NaN and of negative weights, described above. (In
 // the old code, a NaN intensity with zero weight makes V equal to NaN, and it stays NaN.)
 //
+// PERFORMANCE. The kernel is limited by global memory bandwidth. On an L40S, it takes 1.4 ms
+// to process one beam at (nfreq, nt) = (16384, 4096), see time_selected().
+//
 // See notes/chimefrb.md for the porting rules this class follows.
 
 struct GpuMaskFillingKernel
@@ -100,6 +103,10 @@ struct GpuMaskFillingKernel
     void launch(ksgpu::Array<float> &out, ksgpu::Array<float> &state,
                 const ksgpu::Array<float> &intensity, const ksgpu::Array<float> &weights,
                 long beam_id, long t0, cudaStream_t stream) const;
+
+    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times one beam at
+    // the production geometry, and compares with global memory bandwidth.
+    static void time_selected();
 };
 
 

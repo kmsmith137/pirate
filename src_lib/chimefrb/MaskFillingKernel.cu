@@ -1,9 +1,12 @@
 #include "../../include/pirate/chimefrb/MaskFillingKernel.hpp"
 
 #include <cmath>
+#include <vector>
 #include <sstream>
+#include <iostream>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
+#include <ksgpu/KernelTimer.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -269,6 +272,107 @@ void GpuMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
          key, uint(beam_id), uint64_t(t0));
 
     CUDA_PEEK("mask_filling_kernel");
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// time_selected()
+
+
+// One timed case. 'what' labels the row.
+static void _time_one(const string &what, long warps_per_block, Array<float> &out, Array<float> &state,
+                      const Array<float> &intensity, const Array<float> &weights)
+{
+    const int niter_timing = 20;
+    const long nfreq = intensity.shape[0];
+    const long nt = intensity.shape[1];
+    const double nbytes = 12.0 * nfreq * nt;   // two reads and one write, 4 bytes each
+
+    // The production parameters, rounded. They do not affect the timing.
+    GpuMaskFillingKernel k(nfreq, nt, /*var_weight=*/0.01, /*w_clamp=*/1.0e-4, /*w_cutoff=*/0.5,
+                           /*seed=*/137, warps_per_block);
+
+    KernelTimer kt(niter_timing, 1);
+    double dt = 0.0;
+    long t0 = 0;
+
+    while (kt.next()) {
+        k.launch(out, state, intensity, weights, /*beam_id=*/0, t0, kt.stream);
+        t0 += nt;
+        if (kt.warmed_up)
+            dt = kt.dt;
+    }
+
+    cout << "    " << what << ":  dt = " << (dt * 1.0e3) << " ms"
+         << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
+}
+
+
+void GpuMaskFillingKernel::time_selected()
+{
+    // The production geometry: one beam, and one 4096-sample block of the RFI chain. The arrays
+    // are much larger than the L40S's 96 MB L2, so the bandwidths are for DRAM.
+    const long nfreq = 16384;
+    const long nt = 4096;
+
+    cout << "\nGpuMaskFillingKernel::time_selected()\n"
+         << "    (nfreq, nt) = (" << nfreq << ", " << nt << "), half of the samples masked, traffic = "
+         << (12.0e-9 * nfreq * nt) << " GB" << endl;
+
+    Array<float> intensity({nfreq, nt}, af_gpu);
+    Array<float> weights({nfreq, nt}, af_gpu);
+    Array<float> out({nfreq, nt}, af_gpu | af_zero);
+    Array<float> state({3, nfreq}, af_gpu | af_zero);
+    {
+        Array<float> host({nfreq, nt}, af_uhost);
+        host.randomize();       // uniform on [-1,1]
+        intensity.fill(host);
+
+        for (long i = 0; i < nfreq*nt; i++)
+            host.data[i] = (host.data[i] > 0.0f) ? 1.0f : 0.0f;
+        weights.fill(host);
+    }
+
+    for (long W: vector<long> { 4, 8, 16, 32 })
+        _time_one("warps_per_block = " + to_string(W), W, out, state, intensity, weights);
+
+    _time_one("in place, warps_per_block = 32", 32, intensity, state, intensity, weights);
+
+    // A column window of a wider block, at an offset where the rows are aligned to cache lines,
+    // and at an offset where they are not. (Everything is masked, which makes no difference.)
+    {
+        const long block_nt = nt + 128;
+        Array<float> i2({nfreq, block_nt}, af_gpu | af_zero);
+        Array<float> w2({nfreq, block_nt}, af_gpu | af_zero);
+        Array<float> o2({nfreq, block_nt}, af_gpu | af_zero);
+
+        for (long off: { 0L, 1L }) {
+            Array<float> o2_slice = o2.slice(1, off, off + nt);
+            stringstream ss;
+            ss << "column window of a (" << nfreq << ", " << block_nt << ") block, offset " << off
+               << (off ? " (accesses straddle cache lines)" : " (aligned)");
+            _time_one(ss.str(), 32, o2_slice, state, i2.slice(1, off, off + nt), w2.slice(1, off, off + nt));
+        }
+    }
+
+    // For comparison: the memory bandwidth, from a device-to-device copy.
+    {
+        const int niter_timing = 20;
+        const long nbytes = 4 * nfreq * nt;
+
+        KernelTimer kt(niter_timing, 1);
+        double dt = 0.0;
+
+        while (kt.next()) {
+            CUDA_CALL(cudaMemcpyAsync(out.data, intensity.data, nbytes, cudaMemcpyDeviceToDevice, kt.stream));
+            if (kt.warmed_up)
+                dt = kt.dt;
+        }
+
+        cout << "    cudaMemcpy() on the GPU, for comparison:  dt = " << (dt * 1.0e3) << " ms"
+             << ",  bandwidth = " << (2.0 * nbytes / dt / 1.0e9) << " GB/s" << endl;
+    }
 }
 
 
