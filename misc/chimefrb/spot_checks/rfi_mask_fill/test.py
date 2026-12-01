@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Spot test: the mask filler, pirate vs rf_kernels.
 
-Compares pirate_frb.chimefrb.ReferenceMaskFillingKernel against the AVX2 kernel of
-rf_kernels::online_mask_filler, the code that bonsai runs between the RFI chain and the
-dedispersion transform.
+Compares pirate_frb.chimefrb.ReferenceMaskFillingKernel -- and GpuMaskFillingKernel, when cupy
+is available -- against the AVX2 kernel of rf_kernels::online_mask_filler, the code that bonsai
+runs between the RFI chain and the dedispersion transform.
 
 The old code runs in the form mask_fill_in_place(), which returns the filled intensity I' and
 the running weight W separately. bonsai uses the product W*I', which is pirate's output. The
@@ -11,11 +11,13 @@ two old entry points are one template.
 
 WHAT IS COMPARED, starting from a zero state, at the production parameters and at random ones:
 
-  - the state (V, D, W) after every block of 32 samples, to roundoff. The old code is float32
-    and the reference is float64, so the tolerances are those of the unit test
-    (pirate_frb/chimefrb/test_mask_filling_kernel.py). For weights 0 and 1, the block average
-    of the weights has no rounding. So when w_clamp is a power of two, W has no rounding
-    anywhere, and is compared exactly.
+  - the state (V, D, W) after every block of 32 samples (or every fourth block, on the GPU),
+    to roundoff. The old code and the GPU are float32 and the reference is float64, so the
+    tolerances are those of the unit test (pirate_frb/chimefrb/test_mask_filling_kernel.py).
+    For weights 0 and 1, the block average of the weights has no rounding. Then the old code
+    and the GPU do the same float32 operations on W, and W is compared exactly. If w_clamp is
+    also a power of two, then W has no rounding anywhere, and the old code is compared with
+    the reference exactly.
   - the unmasked samples: I' is bit-identical to the input, and pirate's output is W*I.
   - the filled samples. The two codes have different random numbers by design, so they can
     only be compared statistically: fill / sqrt(3V) is uniform on (-1, 1) and uncorrelated,
@@ -39,8 +41,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 from pirate_frb.chimefrb import ReferenceMaskFillingKernel
-from pirate_frb.chimefrb.test_mask_filling_kernel import (EPS, random_config,
-    random_intensity, random_weights, state_tolerance, uniform_sigmas)
+from pirate_frb.chimefrb.test_mask_filling_kernel import (EPS, random_config, random_intensity, random_weights,
+                                                          reference_history, state_tolerance, uniform_sigmas)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -60,19 +62,25 @@ CONFIGS = ([('production', VAR_WEIGHT, W_CLAMP, 0.5, True),
            + [('random', None, None, None, False) for _ in range(5)])
 
 
-def state_history(ref1, state, x, beam_id):
-    """The reference state after every block: (3, F, NB). 'ref1' has nt = 32."""
-    hist = np.empty((3, F, NB))
-    for b in range(NB):
-        s = slice(32*b, 32*(b+1))
-        (_, state) = ref1.apply(state, x[0, :, s], x[1, :, s], beam_id, 32*b)
-        hist[:, :, b] = state
-    return hist
+def run_gpu(cp, Gpu, intensity, weights, params, seed, beam_id):
+    """Runs GpuMaskFillingKernel 128 samples at a time, from a zero state. Returns (out, hist),
+    where 'hist' is the state after every fourth block, (3, F, NB/4)."""
+    k = Gpu(F, 128, *params, seed)
+    state = k.make_state()
+    (gi, gw) = (cp.asarray(intensity), cp.asarray(weights))
+    out = cp.empty((F, T), dtype=cp.float32)
+    hist = np.empty((3, F, NB//4))
+    for b in range(NB//4):
+        s = slice(128*b, 128*(b+1))
+        k.launch(out[:, s], state, gi[:, s], gw[:, s], beam_id, 128*b)
+        hist[:, :, b] = cp.asnumpy(state)
+    return (cp.asnumpy(out), hist)
 
 
-def check_state(t, label, got, want, weights, w_clamp, exact_w):
+def check_state(t, label, got, want, weights, w_clamp, nfloat32, exact_w):
     """Compare two state histories, (3, F, n), in which the k-th entry is the state after
-    block (k+1)*NB/n, starting from zero."""
+    block (k+1)*NB/n, starting from zero. 'nfloat32' is the number of them that were computed
+    in float32: 1 or 2."""
 
     n = got.shape[2]
     tol = np.empty((3, F, n))
@@ -85,12 +93,13 @@ def check_state(t, label, got, want, weights, w_clamp, exact_w):
     tol = np.maximum(tol, 1.0e-30)
 
     for (k, name) in enumerate('VDW'):
-        t.check_allclose(f'{name}, {label}', got[k] / tol[k], want[k] / tol[k], rtol=0.0, atol=1.0,
+        t.check_allclose(f'{name}, {label}', got[k] / tol[k], want[k] / tol[k], rtol=0.0, atol=float(nfloat32),
                          why='in units of state_tolerance() in the unit test, which explains it')
 
     if exact_w:
         t.check_allclose(f'W exactly, {label}', got[2], want[2], rtol=0.0,
-                         why='weights 0 and 1, and w_clamp a power of two: no rounding in either code')
+                         why='weights 0 and 1, so that the two codes either round in the same way, or'
+                             ' (if w_clamp is a power of two) do not round at all')
 
 
 # Samples with W below this fraction of the channel's largest W are left out of check_fill().
@@ -119,6 +128,14 @@ def main():
             if line.startswith("date:") or line.startswith("arch:"):
                 t.note(line.strip())
 
+    gpu = None
+    try:
+        import cupy as cp
+        from pirate_frb.chimefrb import GpuMaskFillingKernel
+        gpu = (cp, GpuMaskFillingKernel)
+    except ImportError:
+        t.note("cupy not available: comparing the numpy reference only")
+
     rng = np.random.default_rng(SEED)
 
     for (label, var_weight, w_clamp, w_cutoff, binary) in CONFIGS:
@@ -141,9 +158,13 @@ def main():
         # ---- The state history.
         state0 = np.zeros((3, F))
         ref1 = ReferenceMaskFillingKernel(F, 32, lam, c, cut, seed)
-        hist = state_history(ref1, state0, x, beam_id)
+        (out, hist) = reference_history(ref1, state0, intensity, weights, beam_id, 0)
         dyadic = binary and (np.log2(c) % 1 == 0)
-        check_state(t, 'old vs reference', old_hist, hist, weights, c, dyadic)
+        check_state(t, 'old vs reference', old_hist, hist, weights, c, 1, dyadic)
+
+        if gpu is not None:
+            (gout, ghist) = run_gpu(*gpu, intensity, weights, (lam, c, cut), seed, beam_id)
+            check_state(t, 'GPU vs old', ghist, old_hist[:, :, 3::4], weights, c, 2, binary)
 
         # ---- Unmasked samples.
         (V, _, W) = np.repeat(hist, 32, axis=2)
@@ -156,14 +177,27 @@ def main():
                              ' roundings each), and the state is that of lane 0; weights 0 and 1'
                              ' have no rounding')
 
-        (out, _) = ReferenceMaskFillingKernel(F, T, lam, c, cut, seed).apply(state0, intensity, weights, beam_id, 0)
         t.check_allclose('reference: W*I', out[~filled], (W * intensity)[~filled], rtol=1.0e-12,
                          why='float64, and the same operations in both')
+
+        if gpu is not None:
+            # The old code's output, computed from what the old code returned.
+            want = old[0] * old[1]
+            tol = np.abs(intensity) * state_tolerance(weights, state0, hist[:, :, -1], c)[2][:, None]
+            tol = np.maximum(2*tol + 2*EPS*np.abs(want), 1.0e-30)
+            t.check_allclose('GPU vs old: W*I', (gout / tol)[~filled], (want / tol)[~filled], rtol=0.0, atol=1.0,
+                             why='in units of |I| times the tolerance in W, twice, plus two roundings')
+            if binary:
+                t.check_allclose('GPU vs old: W*I exactly', gout[~filled], want[~filled], rtol=0.0,
+                                 why='weights 0 and 1: both codes have the same W')
 
         # ---- Filled samples, where there is something to divide by.
         live = filled & (V > 0) & (W > W_FLOOR * W.max(axis=1, keepdims=True))
         check_fill(t, 'old', old[0] / np.sqrt(3 * np.where(live, V, 1.0)), live)
-        check_fill(t, 'reference', out / (np.where(live, W, 1.0) * np.sqrt(3 * np.where(live, V, 1.0))), live)
+        scale = np.where(live, W, 1.0) * np.sqrt(3 * np.where(live, V, 1.0))
+        check_fill(t, 'reference', out / scale, live)
+        if gpu is not None:
+            check_fill(t, 'GPU', gout / scale, live)
 
     return t.done()
 
