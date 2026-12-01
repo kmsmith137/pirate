@@ -3753,8 +3753,14 @@ def test_base_varmap_coarse(nrandom=1, verbose=True):
         n_square += int(sdm.D * sdm.P == sdm.F)
         scale = float(np.abs(sdm.dense_matrix).max())
         if scale > 0.0:
-            worst_recon = max(worst_recon,
-                              float(np.abs(recon - sdm.dense_matrix.T).max()) / scale)
+            # factorize() drops singular values below sdm.epsilon * s[0], which can exceed
+            # the bar below. The largest dropped one bounds every entry of the truncation
+            # error, so allow exactly that much. Allowing sdm.epsilon * s[0] instead would
+            # also accept an inaccurate SVD.
+            s = np.linalg.svd(sdm.dense_matrix, compute_uv=False)
+            dropped = float(s[sdm.factor_rank]) if (sdm.factor_rank < s.size) else 0.0
+            err = float(np.abs(recon - sdm.dense_matrix.T).max())
+            worst_recon = max(worst_recon, (err - dropped) / scale)
     assert worst_recon < 1.0e-12, worst_recon
 
     # Reproducible from the run's printed seed (make_random() draws through
