@@ -24,8 +24,9 @@ namespace chimefrb {
 // block blockIdx.x owns channel blockIdx.x * W + threadIdx.y.
 //
 // The state makes the 32-sample blocks within a channel sequential, so the only parallelism in
-// time is the 32 samples of one block, one per lane. This is enough: there are many more
-// channels than warps that fit on the GPU, and the kernel is limited by memory bandwidth.
+// time is the 32 samples of one block, one per lane. This is enough: a beam has
+// 16384 channels, which is more than the number of warps that fit on an L40S, and the kernel is
+// limited by memory bandwidth.
 //
 // Each iteration of the main loop processes 128 samples (4 blocks), for two reasons: it gives
 // 8 loads in flight per warp, and one Philox call makes 4 random words. This is where the rule
