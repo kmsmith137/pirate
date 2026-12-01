@@ -16,6 +16,10 @@ DedispersionConfig.make_channel_map() produces, against bonsai::gridding's produ
 config. The pirate GPU kernel is not run here: 'pirate_frb test --gtgk' ties it to the
 reference kernel on random channel maps, including CHORD-scale ones.
 
+The pirate kernel runs twice, once for each frequency order of its input array. By default,
+channel 0 is the lowest frequency, so the array that bonsai gets (highest frequency first)
+is flipped. With input_freq_descending=True, pirate gets the same array as bonsai.
+
 The driver also returns bonsai's own unoptimized reference path, and the test compares
 that against the production path with the SAME tolerance. That is the calibration: it
 shows how far two implementations of the same weights sit apart, which is what "within
@@ -115,20 +119,27 @@ def check(t, rng, label, config):
     freq_hi = float(config.zone_freq_edges[-1])
     label = "%s (nfreq=%d, tree_size=%d, %.0f-%.0f MHz)" % (label, nfreq, tree_size, freq_lo, freq_hi)
 
-    # Pirate's channel order: row 0 is the BOTTOM of the band.
+    # Pirate's default channel order: row 0 is the BOTTOM of the band.
     x = rng.standard_normal((nfreq, NTIME)).astype(np.float32)
     atol = ATOL_PER_MAX * float(np.max(np.abs(x)))
+
+    # Bonsai's channel order: row 0 is the TOP of the band.
+    x_desc = np.ascontiguousarray(x[::-1])
 
     # The pirate side. The tree channels come out in the same order in both codes (index 0
     # at the top of the band), so the outputs compare directly.
     cm = config.make_channel_map()
     kernel = ReferenceTreeGriddingKernel(nfreq=nfreq, nchan=tree_size, ntime=NTIME,
                                          beams_per_batch=1, channel_map=cm)
+    kernel_desc = ReferenceTreeGriddingKernel(nfreq=nfreq, nchan=tree_size, ntime=NTIME,
+                                              beams_per_batch=1, channel_map=cm,
+                                              input_freq_descending=True)
     new = np.asarray(kernel.apply(x[None]))[0]
+    new_desc = np.asarray(kernel_desc.apply(x_desc[None]))[0]
 
-    # The old side, with the channel-order flip: bonsai's row 0 is the TOP of the band.
+    # The old side.
     (old_prod, old_ref) = harness.run_driver(
-        HERE, x[::-1], dtype=np.float32, noutputs=2,
+        HERE, x_desc, dtype=np.float32, noutputs=2,
         params={"freq_lo": repr(freq_lo), "freq_hi": repr(freq_hi), "tree_size": tree_size})
 
     # check_allclose() reports the disagreement relative to |want|, which says little where
@@ -144,6 +155,11 @@ def check(t, rng, label, config):
     ok = t.check_allclose(label + " pirate vs bonsai", new, old_prod, rtol=0.0, atol=atol,
                           why="same double weights rounded to float32, summed in float32 in"
                               " opposite channel orders: a few ulps of max|in| (see ATOL_PER_MAX)")
+
+    ok &= t.check_allclose(label + " pirate input_freq_descending vs bonsai", new_desc, old_prod,
+                           rtol=0.0, atol=atol,
+                           why="same tolerance: pirate sums channels in the same order, whether or"
+                               " not input_freq_descending is set")
 
     ok &= t.check_allclose(label + " bonsai ref vs prod", old_ref, old_prod, rtol=0.0, atol=atol,
                            why="calibration: bonsai's two implementations of the same weights,"
