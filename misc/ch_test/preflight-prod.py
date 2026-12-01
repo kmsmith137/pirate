@@ -18,8 +18,9 @@ Checks, all read-only:
   - free hugepages >= num_servers * host_memory_per_server, when
     use_hugepages is set
   - all GPUs are visible and idle (nvidia-smi)
-  - every rpc_ip_addrs entry resolves against a local address, and the
-    resolved address is exempt from the egress proxy via $NO_PROXY
+  - every rpc_ip_addrs entry resolves against a local address, and, if a
+    proxy is configured (grpc_proxy/https_proxy/http_proxy), the resolved
+    address is exempt from it via $NO_PROXY
   - loopback MTU >= min_data_mtu (data_ip_addrs get rewritten to loopback by
     make-loopback-config.py, and loopback's 65536 clears the jumbo minimum)
 
@@ -180,6 +181,13 @@ def main():
     no_proxy = (os.environ.get('NO_PROXY', '') + ',' +
                 os.environ.get('no_proxy', '')).split(',')
     no_proxy = {x.strip() for x in no_proxy if x.strip()}
+    # gRPC sends connections through a proxy if one of these is set; only then
+    # must the node's own address be exempted via $NO_PROXY.
+    proxy_vars = [v for v in ('grpc_proxy', 'https_proxy', 'http_proxy')
+                  if os.environ.get(v) or os.environ.get(v.upper())]
+    if not proxy_vars:
+        r.info("no proxy configured (grpc_proxy/https_proxy/http_proxy unset), "
+               "so no $NO_PROXY exemption is needed")
     for spec in cfg.get('rpc_ip_addrs') or []:
         host, _, port = str(spec).rpartition(':')
         match = [a for a in addrs if fnmatch.fnmatch(a, host)]
@@ -188,10 +196,10 @@ def main():
                    f"entry to loopback and use that in the rpc_* commands")
             continue
         r.ok(f"{spec}: resolves to {match[0]}")
-        if match[0] not in no_proxy and '127.0.0.1' not in no_proxy:
-            r.fail(f"{match[0]} is not in $NO_PROXY -- rpc calls to the node's own "
-                   f"IP will hit the egress proxy and fail with a 403. The sandbox "
-                   f"launcher predates the node-local exemption; ask for a relaunch.")
+        if proxy_vars and match[0] not in no_proxy and '127.0.0.1' not in no_proxy:
+            r.fail(f"{match[0]} is not in $NO_PROXY, but {proxy_vars[0]} is set -- "
+                   f"rpc calls to the node's own IP will go through the proxy and "
+                   f"fail (e.g. with a 403). Add the address to $NO_PROXY.")
 
     print("\n=== mtu ===")
     min_mtu = int(cfg.get('min_data_mtu', 0))

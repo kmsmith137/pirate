@@ -22,6 +22,14 @@
 
 set -e -o pipefail
 
+# Build with the system toolchain and only the flags set below. An activated conda
+# env whose compiler package is installed exports CC, CFLAGS, CPPFLAGS, LDFLAGS, ...
+# for its own cross-toolchain, and make picks them up wherever a Makefile.local
+# leaves a variable unset. That toolchain does not search /usr/include, so (for
+# example) ch_frb_io's vendored bitshuffle could not find lz4.h; and CPPFLAGS
+# carries -DNDEBUG, which would drop the old code's asserts wherever a rule uses it.
+unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS
+
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 CHIMEFRB_ENV=${CHIMEFRB_ENV:-/home/kmsmith/miniforge3/envs/chimefrb}

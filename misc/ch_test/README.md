@@ -2,7 +2,7 @@
 
 Helpers for the `/ch-test` full test sweep (rebuild, ksgpu + pirate unit
 tests, toy + production quickstart searches, offline dedispersion). The
-command itself lives in the ch_top repo, at `.claude/commands/ch-test.md`;
+command itself lives in the ch_top repo, at `.claude/skills/ch-test/SKILL.md`;
 these scripts are the parts of it that are pure mechanics.
 
 The intended user is an AGENT running `/ch-test`, not a human -- though
@@ -83,7 +83,8 @@ Production, additionally:
 misc/ch_test/preflight-prod.py configs/frb_server/cf05_production.yml   # STOP if this fails
 misc/ch_test/make-loopback-config.py configs/frb_server/cf05_production.yml $S/cf05_loopback.yml
 # ... plan file uses $S/cf05_loopback.yml, two grouper addresses (count=2 for
-#     the grouper marker), a ~300 s server timeout, and 10.222.3.5 rpc addrs ...
+#     the grouper marker), a ~300 s server timeout, and this node's own
+#     10.222.3.x rpc addrs (the address preflight-prod.py resolves them to) ...
 misc/ch_test/check-truth.py ... --beam 100 --freq-lo 300 --freq-hi 1500 --warmup 8
 ```
 
