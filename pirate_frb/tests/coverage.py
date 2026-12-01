@@ -1291,6 +1291,76 @@ def _sec_chimefrb(rep, ndraw):
     rep.dist('fraction of rows inside the gate band', band_frac, ('p90', 0.0, 0.25),
              'test_polynomial_detrender: accepted either way (see GATE_BAND)', fmt='{:.3g}')
 
+    # ---- GpuMaskFillingKernel
+
+    from ..chimefrb import test_mask_filling_kernel as mft
+    from ..chimefrb import ReferenceMaskFillingKernel
+
+    rep.section('chimefrb.test_mask_filling_kernel randomization',
+                subtitle=f'{ndraw} draws of random_config() + random_stream() + random_weights()'
+                         f' + random_intensity() + random_state()',
+                consumer='test --cfrb: GpuMaskFillingKernel against ReferenceMaskFillingKernel')
+
+    big_t0, zero_state, cutoff_hit = 0, 0, 0
+    nblocks, masked, unmasked, first, up, down = 0, 0, 0, 0, 0, 0
+    nchan, dead, revived = 0, 0, 0
+    nsamp, filled, low = 0, 0, 0
+
+    for _ in range(ndraw):
+        (nfreq, nt, var_weight, w_clamp, w_cutoff) = mft.random_config(rng)
+        (seed, beam_id, t0) = mft.random_stream(rng)
+        w = mft.random_weights(rng, nfreq, nt, w_cutoff)
+        (intensity, scale) = mft.random_intensity(rng, nfreq, nt)
+        state0 = mft.random_state(rng, scale)
+
+        big_t0 += (t0 >= 2**34)
+        zero_state += (not state0.any())
+        cut = np.float32(w_cutoff)
+        cutoff_hit += bool((w_cutoff > 0) and np.any(w == cut))
+
+        nsamp += w.size
+        filled += int(np.sum(w <= cut))
+        low += int(np.sum((w > 0) & (w <= cut)))
+
+        # The state before and after every block, and the weights of every block.
+        ref1 = ReferenceMaskFillingKernel(nfreq, 32, var_weight, w_clamp, w_cutoff, seed)
+        (_, after) = mft.reference_history(ref1, state0, intensity, w, beam_id, t0)
+        before = np.concatenate([state0[:, :, None], after[:, :, :-1]], axis=2)
+        wb = w.reshape(nfreq, nt//32, 32).astype(np.float64)
+        wbar = wb.mean(axis=2)
+        is_masked = (wbar == 0)
+
+        nblocks += wbar.size
+        masked += int(is_masked.sum())
+        unmasked += int(np.all(wb > 0, axis=2).sum())
+        first += int(((before[1] == 0) & ~is_masked).sum())
+        up += int((wbar > before[2] + w_clamp).sum())
+        down += int((wbar < before[2] - w_clamp).sum())
+
+        nchan += nfreq
+        dead += int(is_masked.all(axis=1).sum())
+        # Live, then masked for at least two blocks, then live.
+        for m in is_masked:
+            live = np.flatnonzero(~m)
+            revived += bool(len(live) >= 2 and np.max(np.diff(live)) > 2)
+
+    rep.rate('initial state is zero', zero_state, ndraw, (35, 65), 'a new stream; the rest are random states')
+    rep.rate('t0 >= 2^34', big_t0, ndraw, (35, 65), 'the high word of the 64-bit time count in the Philox counter')
+    rep.rate('>= 1 weight equal to float32(w_cutoff) > 0', cutoff_hit, ndraw, (45, 85),
+             "'w > w_cutoff', the one sharp decision")
+    rep.rate('block: fully masked', masked, nblocks, (20, 60), 'b = 0, V unchanged')
+    rep.rate('block: unmasked', unmasked, nblocks, (20, 70), 'the ordinary case')
+    rep.rate('block: partly masked', nblocks - masked - unmasked, nblocks, (5, 40), 'the ordinary case')
+    rep.rate('block: first live block of a channel (a = 0)', first, nblocks, (1, 15),
+             'V is set to the variance of the block')
+    rep.rate('block: W clamped up', up, nblocks, (10, 60), 'the weight update')
+    rep.rate('block: W clamped down', down, nblocks, (10, 60), 'the weight update')
+    rep.rate('block: W not clamped', nblocks - up - down, nblocks, (10, 60), 'the weight update')
+    rep.rate('channel: entirely masked', dead, nchan, (5, 30), 'never unmasked: V = D = W = 0 if the state was')
+    rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
+    rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_mask_filling_kernel')
+    rep.rate('sample: 0 < w <= w_cutoff', low, nsamp, (1, 20), 'counted in the state, and then replaced')
+
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).

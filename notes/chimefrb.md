@@ -120,6 +120,23 @@ web viewer) that pirate has no counterpart for, which is also why `mask_counter`
 `IGNORED_JSON_CLASSES` in `pirate_frb/chimefrb/utils.py`. Neither kernel of the pair is a
 `GpuTransform`, and neither appears in a chain.
 
+The other step after a chain is `GpuMaskFillingKernel`
+(`include/pirate/chimefrb/MaskFillingKernel.hpp`), the port of `rf_kernels::online_mask_filler`
+in the form bonsai uses it. It turns the chain's (intensity, weights) pair into the one array
+that is dedispersed: masked samples are replaced by noise, with a running estimate of the
+channel's variance, and the result is multiplied by a slowly varying weight. The kernel is not
+a `GpuTransform`, since it needs a state that persists between launches (one (3, nfreq) array,
+owned by the caller), and the absolute time of the launch. The time is needed because the
+random numbers are a function of (seed, beam id, channel, absolute sample index), and nothing
+else, so that they do not depend on where a run starts, or on how it is split into launches. A
+driver gets the beam id from `AssembledChunk.beam_id`, and the time from
+`fpga_begin / fpga_counts_per_sample`. The old scalar code (`scalar_mask_fill_in_place()`) is
+not equivalent to the old AVX2 code, which is the one that ran in production, and the one we
+ported. We did not port bonsai's record of the weighted variance (`bonsai::online_mask_filler`):
+it is a function of the state, so a driver can copy the state to the host after each launch, and
+compute it there. The output has the frequency order of the input, highest first, so whatever
+consumes it needs to set `DedispersionPlan::Params::input_freq_descending`.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
 it sees, at its own resolution, with `RfiMaskPackingKernel`. It is the old `mask_counter` in

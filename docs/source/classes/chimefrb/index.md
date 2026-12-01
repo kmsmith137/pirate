@@ -73,6 +73,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 | [`GpuClipperBase`](GpuClipperBase.md) | What the chimefrb RFI clippers share on top of `GpuTransform`: axis, downsampling, the per-row statistic |
 | [`GpuContainerBase`](GpuContainerBase.md) | Base class of a transform that RUNS other transforms: what `Pipeline` and `RfiMaskPipeline` share |
 | [`GpuIntensityClipper`](GpuIntensityClipper.md) | Zeroes the weights of samples more than `sigma` standard deviations from a weighted mean; the chain's principal flagger (a port of `rf_kernels::intensity_clipper`) |
+| [`GpuMaskFillingKernel`](GpuMaskFillingKernel.md) | Fills masked samples with noise and applies a slowly varying weight, turning a chain's (intensity, weights) pair into the one array that is dedispersed (a port of `rf_kernels::online_mask_filler`) |
 | [`GpuPolynomialDetrender`](GpuPolynomialDetrender.md) | Fits and subtracts a polynomial in time per channel and chunk, zeroing the weights of poorly conditioned rows (a port of `rf_pipelines::polynomial_detrender`) |
 | [`GpuPythonTransform`](GpuPythonTransform.md) | Base class of a transform written in python: what to define, and the contract `launch_checked()` gets |
 | [`GpuSplineDetrender`](GpuSplineDetrender.md) | Fits and subtracts a regularized cubic spline in frequency, per time sample (a port of `rf_kernels::spline_detrender`) |
@@ -99,6 +100,7 @@ GpuBadChannelMask
 GpuClipperBase
 GpuContainerBase
 GpuIntensityClipper
+GpuMaskFillingKernel
 GpuPolynomialDetrender
 GpuPythonTransform
 GpuSplineDetrender
