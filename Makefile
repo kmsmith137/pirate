@@ -86,7 +86,7 @@ help:
 # mirrors notes/*.md, which are only rendered if listed in the docs toctree
 # (docs/source/index.md). The 'tex' recipe warns about any stray .tex on disk
 # that isn't listed here.
-TEX_SRCS := notes/dedispersion.tex notes/detrending.tex notes/variance_map.tex notes/inpainting.tex
+TEX_SRCS := notes/dedispersion.tex notes/detrending.tex notes/variance_map.tex notes/inpainting.tex notes/chimefrb.tex
 TEX_PDFS := $(TEX_SRCS:.tex=.pdf)
 
 # notes/*.tex present on disk but not listed in TEX_SRCS (e.g. scratch files).

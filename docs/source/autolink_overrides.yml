@@ -44,13 +44,14 @@ aliases:
   FileSubscribers: classes/FileSubscriber
   PrimaryTrees: classes/PrimaryTree
   # Prose pointers to the compiled tex notes -> the served PDFs (open decision
-  # 5b). The notes are four separate documents, so there is deliberately NO
+  # 5b). The notes are five separate documents, so there is deliberately NO
   # bare "tex notes" alias: prose must say which one it means, and an unlinked
   # "tex notes" in a docstring or notes page is the signal to go fix it.
   dedispersion tex notes: static:_static/dedispersion.pdf
   detrending tex notes: static:_static/detrending.pdf
   variance map tex notes: static:_static/variance_map.pdf
   inpainting tex notes: static:_static/inpainting.pdf
+  chimefrb tex notes: static:_static/chimefrb.pdf
 
 # deny: suppress a keyword globally (no `page:`) or on one page. Add entries
 # here only when a match keeps recurring as a false positive.

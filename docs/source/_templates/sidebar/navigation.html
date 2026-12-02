@@ -18,7 +18,7 @@
   The PDFs are served static assets, so their links use pathto(..., 1) (a raw
   URI, not a doc lookup) and resolve relative to each page like the toctree
   entries. The parent link goes to the "tex-notes" anchor on the home page,
-  which lists the same three PDFs with a one-line description of each. On the
+  which lists the same PDFs with a one-line description of each. On the
   home page itself pathto(master_doc) is the bare "#", which would concatenate
   into a broken "##tex-notes", so drop it in that one case.
 -#}
@@ -37,6 +37,7 @@
         <li class="toctree-l2"><a class="reference external" href="{{ pathto('_static/detrending.pdf', 1) }}" target="_blank" rel="noopener">Detrending</a></li>
         <li class="toctree-l2"><a class="reference external" href="{{ pathto('_static/variance_map.pdf', 1) }}" target="_blank" rel="noopener">Variance map</a></li>
         <li class="toctree-l2"><a class="reference external" href="{{ pathto('_static/inpainting.pdf', 1) }}" target="_blank" rel="noopener">Inpainting</a></li>
+        <li class="toctree-l2"><a class="reference external" href="{{ pathto('_static/chimefrb.pdf', 1) }}" target="_blank" rel="noopener">Old CHIME pipeline</a></li>
       </ul>
     </li>
   </ul>

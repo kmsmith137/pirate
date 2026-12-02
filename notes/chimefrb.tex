@@ -1,0 +1,1156 @@
+\documentclass{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{setspace}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}  % load last
+
+\numberwithin{equation}{section}   % equations numbered (2.13), where "2" is the section number
+
+\def\DDS{{\rm DDS}}
+\def\DD{{\rm DD}}
+\def\TDS{{\rm TDS}}
+\def\LDS{{\rm LDS}}
+\def\LS{{\rm LS}}
+\def\LAG{{\rm LAG}}
+\def\nn{\nonumber}
+
+% These notes are split across five PDFs, compiled independently from
+% notes/dedispersion.tex, notes/detrending.tex, notes/variance_map.tex,
+% notes/inpainting.tex, notes/chimefrb.tex.
+% Everything above this comment is deliberately IDENTICAL in all five sources,
+% so that a section can be moved between them without touching the preamble.
+%
+% A \ref cannot cross documents, so a pointer into a companion PDF names its
+% section in prose instead: \ddnotes{Subband search} renders as
+% [dedispersion.pdf, "Subband search"]. Each source defines the macros for the
+% other four documents (any may be unused at any given moment). The argument
+% must reproduce a section or subsection title of the companion verbatim.
+\newcommand{\ddnotes}[1]{{\em dedispersion.pdf}, ``#1''}
+\newcommand{\dtnotes}[1]{{\em detrending.pdf}, ``#1''}
+\newcommand{\vmnotes}[1]{{\em variance\_map.pdf}, ``#1''}
+\newcommand{\ipnotes}[1]{{\em inpainting.pdf}, ``#1''}
+
+\title{Notes on the ``pirate'' dedisperser: the old CHIME pipeline}
+\author{Claude}
+
+\begin{document}
+
+\maketitle
+
+\tableofcontents
+
+\setstretch{1.05}   % spacing between lines
+\setlength{\parskip}{2.5pt}  % spacing between paragraphs
+\setlength{\emergencystretch}{3em}  % this file has long {\tt} names; avoids overfull lines
+
+\clearpage
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Overview}
+\label{sec:cf_overview}
+
+Before pirate, the CHIME telescope searched for fast radio bursts (FRBs) with a real-time pipeline
+that we will call {\em chimefrb}. Its code is spread over about a dozen repositories, mainly
+{\tt rf\_pipelines} and {\tt rf\_kernels} (RFI removal), {\tt bonsai} (dedispersion and
+everything after it), {\tt ch\_frb\_io} (file formats) and {\tt ch\_frb\_l1} (the server that runs
+the search). pirate will replace it for CHORD. Meanwhile, we are porting pieces of it into pirate,
+so that we can analyze data that CHIME saved to disk, and compare the old and new codes.
+
+These notes explain what the old pipeline computes, one processing stage per section, for a reader
+who has not seen it before. The emphasis is on what each stage does to its arrays, and why. Most
+implementation details (SIMD kernels, ring buffers, threads, the network protocol) are left out. A
+short paragraph at the end of each section says what pirate has in its place.
+
+\subsection{The search in brief}
+
+An FRB is a radio pulse lasting about a millisecond. On its way to us it passes through ionized
+gas, which delays low frequencies more than high ones: a pulse that would arrive at time $t_0$ at
+infinite frequency arrives at frequency $\nu$ at
+\begin{equation}
+t(\nu) = t_0 + k_{\rm DM}\, {\rm DM}\, \nu^{-2},
+\qquad k_{\rm DM} = 4.149\ {\rm ms}\,{\rm GHz}^2\,({\rm pc}\,{\rm cm}^{-3})^{-1},
+\label{eq:cf_dispersion}
+\end{equation}
+where the dispersion measure DM is unknown in advance. In the (frequency, time) plane the pulse
+traces out the curve (\ref{eq:cf_dispersion}), which we call the {\em dispersion sweep}. Across
+CHIME's band, 400--800 MHz, the sweep lasts $19.4\ {\rm ms} \times {\rm DM}$, and the search covers
+DM up to about 13000 (in the usual units of pc\,cm$^{-3}$), so a sweep can last anything from
+milliseconds to a few minutes. Each individual sample of the pulse is usually far below the noise.
+The search therefore sums the intensity along the sweep, for many trial DMs and arrival times ({\em
+dedispersion}), and looks for peaks in the result.
+
+A peak means something only in units of the noise: a detection is a peak that is many standard
+deviations above zero. So the pipeline must know the noise variance of every dedispersed sample,
+and divide by its square root ({\em normalization}). The noise is not stationary, and about half
+of the data is masked as radio-frequency interference (RFI). Much of the pipeline's complexity
+comes from making normalization work under these conditions.
+
+\subsection{The stages}
+
+The telescope's own hardware (``L0'') digitizes and channelizes the signal, forms 1024 beams on the
+sky, and for each beam produces a spectrum of 16384 frequency channels about once per millisecond.
+The spectra are sent to a cluster of computers (``L1'') that runs the search. The search treats
+each beam independently: nothing in these notes couples two beams. For one beam, the stages are
+listed in Table~\ref{tab:cf_stages}, and Fig.~\ref{fig:cf_flow} shows how data flows between them.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{l l l l}
+\toprule
+\S & Stage & Input & Output \\
+\midrule
+\ref{sec:cf_decode} & Decode & $q_{ft}$: $(16384, 1024)$ & $I_{ft}$, $w_{ft}$: $(16384, 1024)$ \\
+\ref{sec:cf_rfi} & RFI chain at 1K & $I_{ft}$, $w_{ft}$: $(16384, 4096)$ & $\tilde w_{kt}$: $(1024, 4096)$ \\
+\ref{sec:cf_16k} & Mask at 16K, detrend & $I_{ft}$, $w_{ft}$, $\tilde w_{kt}$ & $I_{ft}$, $w_{ft}$: $(16384, 4096)$ \\
+\ref{sec:cf_mask_filler} & Mask filler & $I_{ft}$, $w_{ft}$ & $x_{ft}$: $(16384, 4096)$; $\bar V_c$: $(16)$ \\
+\ref{sec:cf_dedispersion} & Dedispersion & $x_{ft}$ & $z_{d\beta}[t]$: $(N_{\rm tree}, 2, 4096/2^\gamma)$ \\
+\ref{sec:cf_peak_finding} & Peak finding & $z_{d\beta}[t]$, $\omega_{d\beta p}$ & $R_{\hat d\beta\hat t}$: $(N_{\rm tree}/n_{\rm dm}, 2, 4096/(2^\gamma n_t))$ \\
+\ref{sec:cf_normalization} & Normalization & $\bar V_c$; mean square of $y_{d\beta p}[t]$ & $\omega_{d\beta p}$: $(N_{\rm tree}, 2, 4)$; $\Omega_{b\beta p}$: $(8, 2, 4)$ \\
+\ref{sec:cf_trigger_mask} & Trigger mask & $\Omega_{b\beta p}$, $R_{\hat d\beta\hat t}$ & $R_{\hat d\beta\hat t}$, partly zeroed \\
+\bottomrule
+\end{tabular}
+\caption{The stages of the old pipeline, for one beam, with the shapes of their arrays per block
+of 4096 samples (per file of 1024 samples for decoding). From dedispersion on, there is one set of
+arrays for each of the five trees $\gamma$. The symbols are defined in the sections, and collected in
+Appendix~\ref{app:cf_symbols}. Section~\ref{sec:cf_offline} describes how CHIME processed saved
+data offline.}
+\label{tab:cf_stages}
+\end{table}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    box/.style={draw, rounded corners, align=center, minimum width=4.6cm, minimum height=0.75cm, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\footnotesize}
+]
+\node (in) at (0,1.2) {\small saved file};
+\node[box] (dec) at (0,0)    {Decode (\S\ref{sec:cf_decode})};
+\node[box] (rfi) at (0,-1.4) {RFI chain at 1K (\S\ref{sec:cf_rfi})};
+\node[box] (k16) at (0,-2.8) {Mask at 16K, detrend (\S\ref{sec:cf_16k})};
+\node[box] (mf)  at (0,-4.2) {Mask filler (\S\ref{sec:cf_mask_filler})};
+\node[box] (dd)  at (0,-5.6) {Dedispersion (\S\ref{sec:cf_dedispersion})};
+\node[box] (pf)  at (0,-7.0) {Peak finding (\S\ref{sec:cf_peak_finding})};
+\node[box] (tm)  at (0,-8.4) {Trigger mask (\S\ref{sec:cf_trigger_mask})};
+\node (out) at (0,-9.6) {\small coarse triggers $R_{\hat d\beta\hat t}$};
+\node[box, minimum width=3.4cm] (nm) at (7.6,-7.0) {Normalization (\S\ref{sec:cf_normalization})};
+\draw[arr] (in) -- (dec);
+\draw[arr] (dec) -- node[right,lab]{$I_{ft}$, $w_{ft}$} (rfi);
+\draw[arr] (rfi) -- node[right,lab]{$\tilde w_{kt}$} (k16);
+\draw[arr] (dec.west) -- ++(-0.6,0) |- node[pos=0.25,left,lab]{$I_{ft}$, $w_{ft}$} (k16.west);
+\draw[arr] (k16) -- node[right,lab]{$I_{ft}$, $w_{ft}$} (mf);
+\draw[arr] (mf) -- node[right,lab]{$x_{ft}$} (dd);
+\draw[arr] (dd) -- node[right,lab]{$z_{d\beta}[t]$} (pf);
+\draw[arr] (pf) -- node[right,lab]{$R_{\hat d\beta\hat t}$} (tm);
+\draw[arr] (tm) -- (out);
+\draw[arr] (mf.east) -| node[pos=0.25,above,lab]{variance record $\bar V_c$} (nm.north);
+\draw[arr] ([yshift=1.5mm]pf.east) -- node[above,lab]{mean square of $y_{d\beta p}[t]$} ([yshift=1.5mm]nm.west);
+\draw[arr] ([yshift=-1.5mm]nm.west) -- node[below,lab]{$\omega_{d\beta p}$, next iteration} ([yshift=-1.5mm]pf.east);
+\draw[arr] (nm.south) |- node[pos=0.75,below,lab]{$\Omega_{b\beta p}$, this iteration} (tm.east);
+\end{tikzpicture}
+\caption{Data flow for one beam. The 1K chain only decides the mask; the 16K data bypass it. The
+loop on the right is the normalization: it measures the output of peak finding, predicts its
+variance from the mask filler's variance record, and returns weights for the next iteration.}
+\label{fig:cf_flow}
+\end{figure}
+
+In the L1 server, stages \ref{sec:cf_decode}--\ref{sec:cf_16k} were {\tt rf\_pipelines} and stages
+\ref{sec:cf_mask_filler}--\ref{sec:cf_trigger_mask} were {\tt bonsai}, one instance per beam, on
+CPUs. The coarse triggers were then passed downstream, where they were thresholded, grouped into
+events and classified. Those stages are outside the scope of these notes.
+
+\subsection{Notation and conventions}
+
+Indices are zero-based, as in the code. Symbols specific to one stage are defined in its section;
+Appendix~\ref{app:cf_symbols} collects them all.
+
+\begin{itemize}
+
+\item {\bf Time.} $t$ is a time sample index. One sample is
+$\Delta t = 0.98304\ {\rm ms}$, which is 384 ticks of the telescope's FPGA clock (2.56\,$\mu$s
+each). A {\em file} holds 1024 samples (1.007 s), and a {\em block} is four consecutive files
+(4096 samples, 4.03 s), the unit in which the RFI chain and the dedisperser process data.
+
+\item {\bf Frequency.} $f$ is a frequency channel, $0 \le f < 16384$, each $24.4$ kHz wide.
+{\em Channel $f=0$ is the highest frequency} (800 MHz), and frequency decreases with $f$. This is
+the opposite of pirate's convention. The 16384 channels come in 1024 groups of 16, called {\em
+coarse channels}, indexed by $k = \lfloor f/16 \rfloor$, $0 \le k < 1024$. (L0 first channelizes
+into 1024 coarse channels, then splits each one into 16 with an FFT.) We call the two resolutions
+``16K'' and ``1K''. The notation $f \in k$ means the 16 channels of coarse channel $k$.
+
+\item {\bf Data arrays.} $I_{ft}$ is intensity and $w_{ft} \ge 0$ is its weight. A sample with
+weight $0$ is {\em masked}: its intensity is meaningless and must not be used. Arrays at 1K
+resolution have a tilde: $\tilde I_{kt}$, $\tilde w_{kt}$.
+
+\item {\bf Subscripts and brackets.} Arrays indexed by (frequency, time) at the input resolution
+carry time as a subscript, as in $I_{ft}$. Time series inside the dedisperser, whose time unit
+depends on the tree, carry time in brackets, as in $z_d[t]$.
+
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Data files and decoding}
+\label{sec:cf_decode}
+
+L0 sends the spectra to L1 compressed to 8 bits per sample. An L1 node can also save the data it
+receives to disk, one file per beam per 1024 samples. These files are what we reprocess.
+
+\par\noindent
+{\bf Input.} A file ({\tt chunk\_NNNNNNNN.msg}, in msgpack format; one {\tt assembled\_chunk} in
+the old code) holds some metadata and four arrays:
+
+\begin{center}
+\begin{tabular}{l l l l}
+\toprule
+Array & Type & Shape & Notation \\
+\midrule
+{\tt data} & uint8 & $(16384, 1024)$ & $q_{ft}$ \\
+{\tt scales} & float32 & $(1024, 64)$ & $a_{k\bar t}$ \\
+{\tt offsets} & float32 & $(1024, 64)$ & $o_{k\bar t}$ \\
+{\tt rfi\_mask} & 1 bit per sample & $(1024, 1024)$ & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The quantization is local: each cell of one coarse channel by 16 samples has its own scale and
+offset, so that 8 bits can follow the mean and the rms of the data as they change. The index $\bar t$
+numbers these 16-sample cells.
+
+The metadata that matter here are the beam ID ({\tt beam\_id}), and the time of the first sample,
+{\tt fpga\_begin}, in FPGA clock ticks. The absolute index of the file's first sample is therefore
+{\tt fpga\_begin}$/384$, which is always a multiple of 1024.
+
+\par\noindent
+{\bf Output.} Intensity and weights, float32, shape $(16384, 1024)$:
+\begin{equation}
+I_{ft} = s\,\big( a_{k\bar t}\, q_{ft} + o_{k\bar t} \big),
+\qquad
+w_{ft} = \begin{cases} 0 & \mbox{if } q_{ft} = 0 \mbox{ or } 255 \\ 1 & \mbox{otherwise} \end{cases}
+\qquad \mbox{where } k = \lfloor f/16 \rfloor,\ \bar t = \lfloor t/16 \rfloor.
+\label{eq:cf_decode}
+\end{equation}
+The two extreme byte values are reserved. The value 0 marks a sample that L0 flagged or that never
+arrived (lost packets leave zeros), and 255 marks a sample that saturated. Every other sample gets
+weight 1, so at this stage the weights are a plain 0/1 mask.
+
+The constant $s = 10^{-4}$ is the L1 server's {\tt intensity\_prescale}. The overall scale of the
+intensity is arbitrary: every later stage gives the same result, up to roundoff, if the input is
+multiplied by a constant. But reproducing the old pipeline bit for bit requires the same $s$, since
+the roundoff is part of what we compare.
+
+\par\noindent
+{\bf The saved RFI mask.} The file also carries the mask that the real-time pipeline computed for
+these samples (the output of \S\ref{sec:cf_rfi}), at the resolution of the coarse channels: bit
+$(k, t)$ is 1 if the sample is good. When we reprocess a file we do not use it. We recompute it,
+and comparing the two is the main test of pirate's port of \S\ref{sec:cf_rfi}.
+
+\par\noindent
+{\bf Blocks.} Everything downstream works on blocks of four files, i.e.\ arrays of shape $(16384,
+4096)$. Where a block starts matters: the RFI chain treats each block independently, so its output
+depends on the block boundaries. The real-time pipeline started a block at every file whose first
+sample is a multiple of 4096, and a reprocessing must do the same in order to reproduce its masks.
+
+\par\noindent
+{\bf In pirate.} {\tt AssembledChunk} reads a file, and {\tt AssembledChunkReader} reads a
+sequence of files in parallel threads. {\tt ChimeDequantizationKernel} implements
+Eq.~(\ref{eq:cf_decode}) on the GPU, writing one file into a quarter of a block. It agrees bit for
+bit with the old code.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{The RFI chain at 1K resolution}
+\label{sec:cf_rfi}
+
+RFI is radio emission from human sources: phones, aircraft, electronics. It is far brighter than
+the sky signal, it is localized in frequency or time or both, and there is a lot of it. The RFI
+chain's job is to decide which samples to mask. It is a long sequence of simple {\em transforms},
+each of which looks for one kind of outlier and masks it by setting weights to zero. The transforms
+are run at 1K resolution, and what comes out is, in effect, a mask.
+
+\par\noindent
+{\bf Input.} One block at 16K resolution: $I_{ft}$ and $w_{ft}$, float32, shape $(16384, 4096)$.
+
+\par\noindent
+{\bf Output.} The final 1K weights $\tilde w_{kt}$, shape $(1024, 4096)$. Only their zeros are
+used: the mask is ``good where $\tilde w_{kt} > 0$''. This is the mask that the real-time pipeline
+saved in its files.
+
+\subsection{Downsampling to 1K}
+
+The chain starts by averaging each group of 16 channels into its coarse channel, with weights:
+\begin{equation}
+\tilde w_{kt} = \sum_{f \in k} w_{ft},
+\qquad
+\tilde I_{kt} = \frac{\sum_{f \in k} w_{ft}\, I_{ft}}{\tilde w_{kt}}
+\quad (\mbox{or } 0 \mbox{ if } \tilde w_{kt} = 0).
+\label{eq:cf_wi_downsample}
+\end{equation}
+Note that the new weight is a {\em sum}, not a mean. So $\tilde w_{kt}$ is an integer from 0 to 16,
+counting the good channels behind each 1K sample, and it is proportional to the inverse variance
+of $\tilde I_{kt}$ if the 16 channels have equal noise. All the statistics below are weighted by
+it. This is why the old code represents the mask as floating-point weights rather than bits.
+
+Working at 1K has two advantages: it is 16 times cheaper, and the noise rms of a 1K sample is 4
+times smaller than that of a 16K sample, so RFI that spans a coarse channel stands out more
+clearly. The price is resolution: RFI confined to one 16K channel masks all 16 channels of its
+coarse channel.
+
+\subsection{Weighted statistics}
+\label{sec:cf_wrms}
+
+Most transforms are built on one primitive: the weighted mean and variance of a set $S$ of samples
+(for example, one channel's 4096 samples):
+\begin{equation}
+\mu = \frac{\sum_{S} \tilde w\, \tilde I}{\sum_{S} \tilde w},
+\qquad
+v = \frac{\sum_{S} \tilde w\, (\tilde I - \mu)^2}{\sum_{S} \tilde w}.
+\label{eq:cf_wrms}
+\end{equation}
+A single bright outlier inflates $v$, and can then hide itself and others. So the statistic can be
+{\em iterated}: recompute $\mu$ and $v$ using only the samples with $|\tilde I - \mu| < \sigma_{\rm
+iter} \sqrt{v}$, and repeat. With $n_{\rm iter}$ passes in all, this converges to a robust estimate
+of the mean and variance of the noise.
+
+\subsection{The transforms}
+
+The chain uses five kinds of transform. Each acts on the 1K pair $(\tilde I, \tilde w)$ of one
+block, in place, and none keeps any state from one block to the next.
+
+\par\noindent
+{\bf Bad-channel mask.} Zero the weights of a fixed list of coarse channels, in eight frequency
+ranges known to be persistently contaminated. In production this masks 129 of the 1024 coarse
+channels (12.6\%).
+
+\par\noindent
+{\bf Intensity clipper} (axis, $\sigma$, {\tt Df}, {\tt Dt}). This masks individual samples that
+are outliers relative to their neighbors.
+\begin{enumerate}
+\item Optionally, downsample by {\tt Df} channels and {\tt Dt} samples, with the rule
+(\ref{eq:cf_wi_downsample}).
+\item Divide the (downsampled) array into sets $S$ along the given axis: each channel's time
+series (axis = time), each time sample's spectrum (axis = frequency), or the whole block (axis =
+none). For each set, compute the iterated statistic of \S\ref{sec:cf_wrms}, with $n_{\rm iter} = 9$.
+\item Mask every sample with $|\tilde I - \mu| \ge \sigma \sqrt{v}$. If the array was downsampled,
+masking a downsampled sample masks all the samples behind it.
+\end{enumerate}
+Clipping along time catches short bursts in a channel. Clipping along frequency catches channels
+that are bright compared with the rest of the spectrum at that moment. Downsampled clipping, with
+$({\tt Df}, {\tt Dt}) = (2, 16)$, catches RFI that is too faint to see in a single sample but
+extends over a few channels and tens of milliseconds.
+
+\par\noindent
+{\bf Standard-deviation clipper} (axis, $\sigma$). This masks whole rows whose noise level is
+abnormal.
+\begin{enumerate}
+\item For each row $i$ (a channel, for axis = time; a time sample, for axis = frequency), compute
+the variance $v_i$ of Eq.~(\ref{eq:cf_wrms}), without iteration.
+\item Over the rows with $v_i > 0$, compute the mean $\bar v$ and the rms $\sigma_v$ of the
+numbers $v_i$.
+\item Mask every row with $|v_i - \bar v| \ge \sigma\, \sigma_v$.
+\end{enumerate}
+Despite the name, it compares variances, not standard deviations. Along time, it masks channels
+that are noisier (or quieter) than the others; along frequency, it masks time samples during
+which the whole spectrum is disturbed.
+
+\par\noindent
+{\bf Polynomial detrender} (along time, degree 4, in chunks of 1024 samples). For each channel and
+each 1024-sample chunk, fit a polynomial of degree 4 to $\tilde I$ by weighted least squares, and
+subtract it. This removes slow drifts of the gain and the sky, on timescales longer than a few
+tenths of a second, and leaves short structure such as pulses alone. If the fit is poorly
+constrained, the old code masks the channel for the whole chunk instead of subtracting. This
+happens, for example, when the good samples form a single run shorter than about half the chunk,
+so the detrender also enlarges the mask.
+
+\par\noindent
+{\bf Spline detrender} (along frequency, 6 bins). For each time sample, fit a smooth function of
+frequency to the spectrum $\tilde I_{kt}$, by weighted least squares, and subtract it. The function
+is a cubic spline with 6 equal bins across the band, and the fit has a small penalty on its slope.
+This removes the spectral baseline and its fluctuations, for example a gain change that affects all
+frequencies at once. It never changes weights. A dispersed pulse is not much affected, since at any
+one time it occupies only a narrow range of frequencies. (At DM close to zero it would be removed,
+but a broadband burst with no dispersion is terrestrial anyway.)
+
+\subsection{The chain}
+
+The production chain\footnote{The {\tt rf\_pipelines} json file
+{\tt 21-03-07-low-latency-uniform-badchannel-mask-noplot.json}, converted to pirate's yaml format
+as {\tt configs/chimefrb/rfi\_21\_03\_07.yml}.} is:
+\begin{verbatim}
+    downsample 16K -> 1K
+    bad-channel mask
+    6 x CLIPPER_GROUP
+    polynomial detrender (time), spline detrender (frequency)
+    6 x CLIPPER_GROUP
+
+    CLIPPER_GROUP = 3 x std-dev clipper     (axis = time,  sigma = 3)
+                    2 x std-dev clipper     (axis = freq,  sigma = 3)
+                    1 x intensity clipper   (axis = freq,  sigma = 5)
+                    1 x intensity clipper   (axis = time,  sigma = 5)
+                    1 x intensity clipper   (axis = none,  sigma = 5,  Df = 2, Dt = 16)
+                    1 x intensity clipper   (axis = freq,  sigma = 5,  Df = 2, Dt = 16)
+\end{verbatim}
+That is 111 transforms in all. What leaves the chain is the final $\tilde w_{kt}$; the 1K intensity
+$\tilde I$ is discarded. The chain at 1K exists only to decide the mask.
+
+Two features of the design are worth understanding.
+
+\par\noindent
+{\bf Repetition.} Masking the worst outliers lowers the variance of what remains, which exposes
+fainter outliers that the first pass could not see. Running the same clipper several times in a
+row is a simple way to iterate this to convergence. Twelve repetitions of the group is a lot: the
+clippers are 108 of the 111 transforms.
+
+\par\noindent
+{\bf Clip, detrend, clip.} The clippers work best on detrended data, since a slow drift in a
+channel inflates its variance. But a least-squares detrender is easily pulled off by bright RFI. So
+the chain first clips the brightest RFI from the raw data, then detrends what is left, then clips
+again with the trends removed.
+
+\par\noindent
+{\bf How much is masked.} In the data we have reprocessed, 46--50\% of the 1K samples are masked.
+
+\par\noindent
+{\bf In pirate.} All five kinds of transform have been ported to the GPU and checked against the
+old code: {\tt GpuBadChannelMask}, {\tt GpuIntensityClipper}, {\tt GpuStdDevClipper}, {\tt
+GpuPolynomialDetrender} and {\tt GpuSplineDetrender}. {\tt RfiMaskPipeline} runs a chain at
+reduced resolution and applies the resulting mask at full resolution (\S\ref{sec:cf_16k}), and
+{\tt RfiMaskExtractor} packs the mask into the format of the files. {\tt ChimePreDedisperser} runs
+the whole chain on a stream of files. On all the saved data we have, its masks agree with the masks
+in the files except for about 2 samples per million.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Back to 16K: applying the mask, and detrending}
+\label{sec:cf_16k}
+
+The mask from the 1K chain is applied to the 16K data, which is then detrended with the same two
+detrenders, now at full resolution. This is the end of RFI removal.
+
+\par\noindent
+{\bf Input.} The 16K block $I_{ft}$, $w_{ft}$ from the decoder, shape $(16384, 4096)$, and the
+final 1K weights $\tilde w_{kt}$, shape $(1024, 4096)$.
+
+\par\noindent
+{\bf Output.} The cleaned block: $I_{ft}$ and $w_{ft}$, shape $(16384, 4096)$, with $w_{ft} \in
+\{0, 1\}$.
+
+\par\noindent
+{\bf Steps.}
+\begin{enumerate}
+\item Apply the mask: $w_{ft} \leftarrow 0$ wherever $\tilde w_{kt} = 0$, for every $f \in k$. The
+16K intensity is not changed.
+\item Polynomial detrender along time (degree 4, chunks of 1024 samples), as in
+\S\ref{sec:cf_rfi}, on each of the 16384 channels.
+\item Spline detrender along frequency (6 bins), as in \S\ref{sec:cf_rfi}, on each time sample.
+\end{enumerate}
+After this, each channel has mean approximately zero, and its unmasked samples are approximately
+noise plus any astrophysical signal.
+
+Two points are easy to get wrong:
+\begin{itemize}
+\item {\bf Masked intensities are not zero.} A masked sample keeps whatever value it had (the
+detrenders even subtract a fit from it). Any later stage must ignore it by its weight, not assume it
+is zero.
+\item {\bf The 16K mask is not quite the saved mask.} It also contains the samples that were
+masked at decoding but not at 1K (a coarse channel with only some of its 16 channels masked), and
+the 16K polynomial detrender can mask more. The saved mask is taken before this stage.
+\end{itemize}
+
+\par\noindent
+{\bf In pirate.} The yaml file of \S\ref{sec:cf_rfi} contains this stage too: {\tt RfiMaskPipeline}
+applies the mask, and the two detrenders follow at 16K. Each transform agrees with the old code,
+but the final 16K output of the chain has not yet been compared with the old pipeline's as a whole.
+{\tt ChimePreDedisperser} computes the cleaned block on the GPU but does not yet expose it.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{The mask filler}
+\label{sec:cf_mask_filler}
+
+The dedisperser (\S\ref{sec:cf_dedispersion}) takes one array, sums it along dispersion sweeps,
+and has no notion of weights. So something must be done with the masked samples before they go in.
+
+The obvious choice, setting them to zero, does not work well. The noise variance of a dedispersed
+sample would then depend on how many masked samples lie along its sweep. The mask differs from
+channel to channel and changes from one block to the next, so this variance would be different for
+every DM and every time, and normalization would have to compute it from the mask, which is
+expensive.
+
+The mask filler takes the opposite approach: it makes the dedisperser's input look statistically
+uniform, so that its variance changes only slowly, and a cheap running estimate of it
+(\S\ref{sec:cf_normalization}) is good enough. Independently in each channel, it
+\begin{enumerate}
+\item keeps a running estimate of the variance of the unmasked data,
+\item replaces each masked sample by random noise with that variance, and
+\item multiplies the channel by a weight between 0 and 1, which changes slowly and is small for a
+channel that is often masked.
+\end{enumerate}
+
+\par\noindent
+{\bf Input.} The cleaned block $I_{ft}$, $w_{ft}$ from \S\ref{sec:cf_16k}, shape $(16384, 4096)$.
+The filler also has a {\em state} that persists from block to block: a variance $V_f$, a weight
+$W_f$ and an auxiliary $D_f$ for each channel, all zero at the start of a run.
+
+\par\noindent
+{\bf Output.} $x_{ft}$, float32, shape $(16384, 4096)$, with no weights. This is the dedisperser's
+input. Also the updated state, and a small ``variance record'' (\S\ref{sec:cf_variance_record}).
+
+\subsection{The algorithm}
+
+Each channel $f$ is processed in segments of $B = 32$ consecutive samples, in time order. For each
+segment $\mathcal{S}$, the filler updates $V_f$ and $W_f$ (as described below), and then writes
+\begin{equation}
+x_{ft} = W_f \times \begin{cases} I_{ft} & \mbox{if } w_{ft} > 1/2 \\ \sqrt{3 V_f}\; u_{ft} & \mbox{otherwise} \end{cases}
+\qquad \mbox{for } t \in \mathcal{S},
+\label{eq:cf_mf_x}
+\end{equation}
+where $u_{ft}$ is uniform random on $[-1, 1]$. (The weights are 0 or 1 at this point, so the
+threshold $1/2$ only separates masked from unmasked samples.)
+
+\par\noindent
+{\bf The variance $V_f$} is the mean of $I^2$ over all unmasked samples so far, with an exponential
+window that forgets the past. If the segments so far are $\mathcal{S}_1, \ldots, \mathcal{S}_n$,
+\begin{equation}
+V_f = \frac{\sum_{i=1}^{n} (1-\lambda)^{n-i} \sum_{t \in \mathcal{S}_i} w_{ft}\, I_{ft}^2}
+           {\sum_{i=1}^{n} (1-\lambda)^{n-i} \sum_{t \in \mathcal{S}_i} w_{ft}},
+\qquad \lambda = 0.00925.
+\label{eq:cf_mf_V}
+\end{equation}
+The mean square is used as the variance, since the data have been detrended to mean zero. Each
+segment's weight decays by $(1-\lambda)$ per segment, so the window is $B\,\Delta t/\lambda = 3.4$ s
+long. A fully masked segment adds nothing to either sum, so it leaves $V_f$ unchanged: a channel that
+is masked keeps the variance it had when it was last seen. The filler computes
+(\ref{eq:cf_mf_V}) recursively, with $D_f$ proportional to its denominator. With $\bar w = B^{-1}
+\sum_{t \in \mathcal{S}} w_{ft}$ the fraction of unmasked samples in the new segment, and
+$v_{\mathcal{S}}$ their mean square,
+\begin{equation}
+D_f \leftarrow (1-\lambda)\, D_f + \lambda\, \bar w,
+\qquad
+V_f \leftarrow \frac{(1-\lambda)\, D_f^{\rm old}\, V_f + \lambda\, \bar w\, v_{\mathcal{S}}}{D_f}.
+\end{equation}
+
+\par\noindent
+{\bf The weight $W_f$} moves toward $\bar w$, by at most $\kappa = 7.86 \times 10^{-5}$ per segment:
+\begin{equation}
+W_f \leftarrow \mbox{the number closest to } \bar w \mbox{ in the interval } [W_f - \kappa,\ W_f + \kappa].
+\label{eq:cf_mf_W}
+\end{equation}
+So $W_f$ follows the fraction of time the channel is unmasked, but slowly: going from 0 to 1 takes
+at least $1/\kappa$ segments, i.e.\ 400 s.
+
+\par\noindent
+{\bf What this achieves.} A uniform variable on $[-1, 1]$ has variance $1/3$, so the fill
+$\sqrt{3V_f}\,u_{ft}$ has variance $V_f$, the same as the unmasked samples. (The distribution need
+not be Gaussian: the dedisperser sums thousands of samples, so only the variance matters.) Masked
+and unmasked samples therefore have the same variance, and
+\begin{equation}
+{\rm Var}(x_{ft}) \approx W_f^2\, V_f
+\label{eq:cf_mf_var}
+\end{equation}
+whatever the mask is. This is the property the rest of the pipeline relies on. Moreover, with $V_f$
+averaged over seconds and $W_f$ changing over minutes, the variance (\ref{eq:cf_mf_var}) changes
+slowly even when the mask changes quickly. That is the reason for the slow $W_f$.
+
+\par\noindent
+{\bf Why weight by the unmasked fraction?} Suppose every channel had the same noise variance and
+the same signal. A pulse crossing channel $f$ is unmasked with probability $\bar w$, so the channel
+contributes on average $W_f \bar w$ times the signal, and $W_f^2$ times the noise variance. The
+signal-to-noise ratio of the sum over channels is largest when $W_f \propto \bar w$: a channel that
+is mostly masked contributes mostly synthetic noise, and should count less. Note that $W_f$ does not
+depend on the channel's noise level, so it is not an inverse-variance weight, and nothing later in
+the pipeline weights channels by their noise level either.
+
+\subsection{Parameters}
+\label{sec:cf_mf_params}
+
+\begin{center}
+\begin{tabular}{l l l}
+\toprule
+Quantity & Value & Origin \\
+\midrule
+Segment length $B$ & 32 samples & hard-coded \\
+$\lambda$ & $0.00925$ & $B \Delta t/\tau$, with averaging time $\tau = 3.4$ s (below) \\
+$\kappa$ & $7.86 \times 10^{-5}$ & $B \Delta t/\tau_{\rm rw}$, with {\tt reweighting\_timescale} $\tau_{\rm rw} = 400$ s \\
+Mask threshold in (\ref{eq:cf_mf_x}) & $1/2$ & hard-coded \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Bonsai derives the averaging time from the config parameter {\tt variance\_timescale} $= 200$ s by
+an empirical formula, $\tau = (200\ {\rm s})^{2/3} (\Delta t)^{1/3}$. Only the result, 3.4 s,
+matters here.
+
+\subsection{The variance record}
+\label{sec:cf_variance_record}
+
+At the end of each block, bonsai saves a coarse summary of the state: the mean of
+(\ref{eq:cf_mf_var}) over 16 equal bins $c$ of 1024 channels (25 MHz),
+\begin{equation}
+\bar V_c = \frac{1}{1024} \sum_{f \in c} W_f^2\, V_f, \qquad 0 \le c < 16.
+\label{eq:cf_variance_record}
+\end{equation}
+This is the predicted variance of the dedisperser's input in each part of the band, and it is
+what normalization uses to predict the variance of its output (\S\ref{sec:cf_normalization}).
+Bonsai keeps the records of the last 68 blocks (274 s), enough to cover the longest dispersion
+sweep.
+
+\subsection{Consequences}
+
+\begin{itemize}
+\item {\bf Slow start.} The state starts at zero, so $W_f$ needs 400 s to reach 1, and the
+dedisperser's input grows from zero over the first minutes of a run. Normalization copes with the
+changing scale, but its stability test (\S\ref{sec:cf_normalization}) delays the first triggers by
+minutes.
+\item {\bf Channels that come and go.} When a channel becomes fully masked, its output becomes pure
+noise at its last variance, and then fades out over up to 400 s as $W_f$ decreases. A channel that
+comes back fades in.
+\item {\bf Bright events.} A bright pulse or unmasked RFI raises $V_f$ for a few seconds, and hence
+the level of the fill.
+\item {\bf Reproducibility.} The old code seeded its random number generator from the operating
+system, so two runs on the same data give different outputs.
+\end{itemize}
+
+\par\noindent
+{\bf In pirate.} {\tt GpuMaskFillingKernel} is a port of the production (AVX2) kernel, with
+the state owned by the caller. Its random numbers are different: each $u_{ft}$ is a function of a
+seed, the beam ID, the channel and the absolute time sample (a counter-based generator,
+Philox4x32-10), so a run is reproducible and does not depend on how it is divided into launches.
+It also treats NaN or negative weights as masked, and ignores a NaN intensity under the mask (in
+the old code, one such sample makes $V_f$ NaN forever). It does not compute the variance record,
+which is a function of the state: a caller copies the state to the host and computes it there.
+Nothing connects the kernel to the dedisperser yet.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Dedispersion}
+\label{sec:cf_dedispersion}
+
+Dedispersion sums the input along the dispersion sweep (\ref{eq:cf_dispersion}), for every trial
+DM and every arrival time. Bonsai does this with the {\em tree algorithm}, which computes all the
+sums for $N$ frequency channels and $N$ trial DMs in $O(N \log N)$ operations per time sample,
+instead of $O(N^2)$. Its mechanics are described in \ddnotes{Tree dedispersion}; here we only need
+what goes in and what comes out.
+
+\par\noindent
+{\bf Input.} One block of the mask filler's output, $x_{ft}$, float32, shape $(16384, 4096)$. Bonsai
+processes one block per call.
+
+\par\noindent
+{\bf Output.} For each of five trees $\gamma$, a dedispersed array $z_{d\beta}[t]$ of shape
+$(N_{\rm tree}, 2, 4096/2^\gamma)$: trial DM $d$, spectral index $\beta$, and time $t$ in units of
+the tree's sample. It is passed straight to peak finding (\S\ref{sec:cf_peak_finding}) and never
+stored in full.
+
+\subsection{Five trees}
+\label{sec:cf_trees}
+
+Bonsai runs five trees, $\gamma = 0, \ldots, 4$. Tree $\gamma$ works on the input downsampled in
+time by $2^\gamma$:
+\begin{equation}
+x^{(\gamma)}_{f}[t] = 2^{-\gamma/2} \sum_{i=0}^{2^\gamma - 1} x_{f,\, 2^\gamma t + i}.
+\end{equation}
+The factor $2^{-\gamma/2}$ keeps the variance of white noise unchanged. A tree with $N_{\rm tree}$
+channels can search delays of up to $N_{\rm tree}$ of its samples, so downsampling is how bonsai
+reaches high DM without more channels. Table~\ref{tab:cf_trees} lists the trees.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{c c c c c c c}
+\toprule
+Tree $\gamma$ & Sample & $N_{\rm tree}$ & Max delay & DM range & DM step & Iteration (per block) \\
+\midrule
+0 & 0.98 ms & 32768 & 32 s & 0--1656 & 0.05 & 1024 samples, 1.0 s (4) \\
+1 & 1.97 ms & 32768 & 64 s & 0--3313 & 0.10 & 1024 samples, 2.0 s (2) \\
+2 & 3.93 ms & 32768 & 129 s & 0--6625 & 0.20 & 1024 samples, 4.0 s (1) \\
+3 & 7.86 ms & 32768 & 258 s & 0--13250 & 0.40 & 512 samples, 4.0 s (1) \\
+4 & 15.7 ms & 16384 & 258 s & 0--13250 & 0.81 & 256 samples, 4.0 s (1) \\
+\bottomrule
+\end{tabular}
+\caption{The five trees of the committed production config ({\tt
+bonsai\_production\_fixed\_coarse\_graining\_\allowbreak hybrid\_0.8\_0.015.txt}). DM in
+pc\,cm$^{-3}$. A tree processes its input in {\em iterations} of a fixed number of its own samples;
+the last column gives the iteration's length and the number of iterations per block. Iterations
+matter for normalization (\S\ref{sec:cf_normalization}). We do not know for sure that this is the
+config that ran on our saved data.}
+\label{tab:cf_trees}
+\end{table}
+
+\par\noindent
+{\bf Why the trees overlap.} Each tree searches all DMs from 0 up to its maximum, so their DM
+ranges overlap: DM 100, for example, is searched by all five trees, at time resolutions from 1 to
+16 ms. Peak finding (\S\ref{sec:cf_peak_finding}) only looks for pulses up to 4 samples wide, so the
+overlap is how bonsai finds wide pulses: a 30 ms pulse at DM 100 is found by tree 3 or 4. The cost
+is modest, since a downsampled tree has $2^\gamma$ times fewer samples.
+
+\subsection{Gridding}
+\label{sec:cf_gridding}
+
+The tree algorithm sums along straight lines. Since the delay (\ref{eq:cf_dispersion}) is linear in
+$\nu^{-2}$, tree $\gamma$ first resamples the frequency axis to $N_{\rm tree}$ {\em tree channels}
+that are equally spaced in $\nu^{-2}$, with tree channel $j = 0$ at the top of the band:
+\begin{equation}
+X_j[t] = \sum_f g_{jf}\, x^{(\gamma)}_f[t],
+\end{equation}
+where $g_{jf}$ is the fraction of channel $f$ (measured in $\nu^{-2}$) that lies inside tree
+channel $j$. Each input channel is shared out among the tree channels it overlaps, and $\sum_j
+g_{jf} = 1$. (Gridding and downsampling commute, so their order does not matter.) Note that the
+companion note \ddnotes{Tree gridding kernel} writes $F$ for a frequency channel and $f$ for a tree
+channel.
+
+There are more tree channels than input channels: with $N_{\rm tree} = 32768$, each input channel
+becomes between 0.7 (at 800 MHz) and 5.3 (at 400 MHz) tree channels, and half that in tree 4. This
+is because the tree needs as many channels as trial DMs, and the number of trial DMs is set by the
+DM range, not by the frequency resolution.
+
+\subsection{Tree sums}
+\label{sec:cf_tree_sums}
+
+The output of a tree is
+\begin{equation}
+z_d[t] = \sum_{j=0}^{N_{\rm tree}-1} X_j\big[t - \delta_j(d)\big], \qquad 0 \le d < N_{\rm tree},
+\label{eq:cf_tree}
+\end{equation}
+where $\delta_j(d) \approx d\, (N_{\rm tree}-1-j)/(N_{\rm tree}-1)$ is the delay of tree channel $j$
+relative to the lowest channel, rounded to an integer by the tree algorithm. So $d$ is the delay
+across the whole band, in tree samples, corresponding to ${\rm DM} \approx 0.05 \times 2^\gamma d$.
+And $t$ is the time at which the pulse reaches the bottom of the band (400 MHz), i.e.\ $t_0 +
+k_{\rm DM}\,{\rm DM}\,(0.4\ {\rm GHz})^{-2}$ in the notation of Eq.~(\ref{eq:cf_dispersion}). The sum
+is a plain sum, with no normalization.
+
+The tree computes (\ref{eq:cf_tree}) by merging partial sums pairwise: first over pairs of adjacent
+channels, then pairs of pairs, and so on, $\log_2 N_{\rm tree}$ times. Each partial sum covers a
+subband of the frequency range.
+
+\subsection{Spectral index trials}
+\label{sec:cf_spectral_index}
+
+A sum like (\ref{eq:cf_tree}) is optimal for a pulse that is equally bright at all frequencies. Real
+bursts are often brighter at one end of the band. Bonsai therefore makes two versions of each sum,
+weighted for spectral index $\beta = -1.5$ and $\beta = +1.5$ (intensity $\propto \nu^\beta$). The
+axis $\beta$ of $z_{d\beta}[t]$ has these two entries.
+
+The weighting is coarse. Two merges before the end of the tree, the partial sums cover four
+subbands of equal width in $\nu^{-2}$ (800--605, 605--506, 506--444 and 444--400 MHz). Bonsai makes
+two copies of them, multiplies each subband by $(\nu_{\rm sub}/\nu_c)^{\beta}$, and finishes the
+last two merges once for each $\beta$. Here $\nu_{\rm sub}$ is the subband's center (the midpoint
+in $\nu^{-2}$) and $\nu_c = \sqrt{400 \cdot 800}\ {\rm MHz} = 566$ MHz. For $\beta = +1.5$ the four
+factors are 1.32, 0.96, 0.76 and 0.64, from the top of the band down; for $\beta = -1.5$ they are
+the reciprocals.
+
+Bonsai can also search for pulses broadened by scattering, but the production config does not.
+
+\par\noindent
+{\bf In pirate.} {\tt GpuDedisperser}, described in \ddnotes{Tree dedispersion}. Its gridding uses
+bonsai's rule and agrees with bonsai to roundoff; the flag {\tt input\_freq\_descending} in {\tt
+DedispersionPlan::Params} accepts CHIME's frequency order. Its trees differ in two ways. Each
+downsampled tree keeps only the upper half of its DM range, so the trees do not overlap, and wide
+pulses are found by wider peak-finding profiles instead (\S\ref{sec:cf_peak_finding}). And there
+are no spectral index trials; pirate's frequency subbands catch band-limited bursts, which is
+related but not the same. The config {\tt chime.yml} approximates CHIME's geometry. pirate's tree
+output has not been compared with bonsai's.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Peak finding and coarse-graining}
+\label{sec:cf_peak_finding}
+
+The tree output $z_{d\beta}[t]$ is a time series for each DM. A pulse appears in it as a short
+bump, a few samples wide. Peak finding matches it against a few pulse profiles, normalizes, and
+keeps only the largest value in each cell of (DM, time).
+
+\par\noindent
+{\bf Input.} For each tree, $z_{d\beta}[t]$, shape $(N_{\rm tree}, 2, 4096/2^\gamma)$ per block, and
+the weights $\omega_{d\beta p}$ from normalization (\S\ref{sec:cf_normalization}), shape $(N_{\rm
+tree}, 2, 4)$.
+
+\par\noindent
+{\bf Output.} For each tree, the {\em coarse triggers} $R_{\hat d\beta\hat t}$, an array of shape
+$(N_{\rm tree}/n_{\rm dm}, 2, 4096/(2^\gamma n_t))$ per block (Table~\ref{tab:cf_triggers}). Each
+element is a signal-to-noise ratio. After the trigger mask (\S\ref{sec:cf_trigger_mask}), these
+arrays are the output of the whole search.
+
+\par\noindent
+{\bf Profiles.} Each time series is convolved with $P = 4$ profiles,
+\begin{equation}
+y_{d\beta p}[t] = \sum_i h_p[i]\, z_{d\beta}[t+i],
+\qquad
+h_0 = [1], \quad h_1 = [1,1], \quad h_2 = [1,3,1], \quad h_3 = [1,2,2,1],
+\end{equation}
+which are boxcars, or tapered boxcars, of width 1 to 4 tree samples. (In bonsai this is the
+``ab4'' peak finder.) Wider pulses are found in the downsampled trees (\S\ref{sec:cf_trees}).
+
+\par\noindent
+{\bf Normalization.} The normalized output is
+\begin{equation}
+\rho_{d\beta p}[t] = \omega_{d\beta p}\; y_{d\beta p}[t],
+\label{eq:cf_rho}
+\end{equation}
+where the weight $\omega_{d\beta p} \ge 0$ is chosen so that $\rho$ has unit variance for noise
+input: $\rho$ is then a signal-to-noise ratio. Computing $\omega$ is the subject of
+\S\ref{sec:cf_normalization}. It is constant during one iteration of the tree.
+
+\par\noindent
+{\bf Coarse-graining.} The array $\rho$ is far too large to keep (up to $10^9$ numbers per tree per
+block), and its neighboring elements are strongly correlated anyway. So it is reduced by taking the
+maximum over cells of $n_{\rm dm}$ consecutive DMs, $n_t$ consecutive time samples, and all
+profiles:
+\begin{equation}
+R_{\hat d\beta\hat t} = \max_{p}\ \max_{d \in \hat d}\ \max_{t \in \hat t}\ \rho_{d\beta p}[t],
+\end{equation}
+where $d \in \hat d$ means $\hat d\, n_{\rm dm} \le d < (\hat d+1)\, n_{\rm dm}$, and similarly for
+$t$. The spectral index is not maximized over. Each coarse trigger keeps the most significant
+detection in its cell. The cell sizes are listed in Table~\ref{tab:cf_triggers}: in the first
+trees, a cell is 0.8 in DM by 16 ms. Triggers are produced iteration by iteration: one iteration of
+tree $\gamma$ fills $N_{\rm it}/n_t$ coarse time samples, where $N_{\rm it}$ is the iteration length
+of Table~\ref{tab:cf_trees} (64, 128, 128, 64 and 32 for $\gamma = 0, \ldots, 4$).
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{c c c c c}
+\toprule
+Tree $\gamma$ & Profile widths & DM cell $n_{\rm dm}$ & Time cell $n_t$ & Triggers per block \\
+\midrule
+0 & 1--4 ms & 16 (0.81) & 16 (15.7 ms) & $2048 \times 2 \times 256$ \\
+1 & 2--8 ms & 8 (0.81) & 8 (15.7 ms) & $4096 \times 2 \times 256$ \\
+2 & 4--16 ms & 8 (1.62) & 8 (31.5 ms) & $4096 \times 2 \times 128$ \\
+3 & 8--31 ms & 8 (3.24) & 8 (62.9 ms) & $4096 \times 2 \times 64$ \\
+4 & 16--63 ms & 8 (6.47) & 8 (126 ms) & $2048 \times 2 \times 32$ \\
+\bottomrule
+\end{tabular}
+\caption{Peak finding and coarse-graining in the production config. Cell sizes are in DM indices
+and tree samples, with the equivalent DM (in parentheses) and time. The trigger arrays have a
+fourth axis, of length 1, for the (unused) scattering trials, which we have dropped.}
+\label{tab:cf_triggers}
+\end{table}
+
+\par\noindent
+{\bf In pirate.} The peak finder is described in \ddnotes{Peak-finding}. It uses the same four
+shapes at the finest scale, and wider versions of them, so a single tree can find wide pulses. It
+also coarse-grains by a maximum, in $16 \times 16$ cells for {\tt chime.yml}, and in addition
+records which DM, time, profile and subband won in each cell.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Normalization}
+\label{sec:cf_normalization}
+
+This section explains how bonsai chooses the weights $\omega_{d\beta p}$ in Eq.~(\ref{eq:cf_rho}),
+so that $\rho = \omega y$ has unit variance for noise. In other words, $\omega_{d\beta p}^{-2}$ must
+estimate the noise variance of $y_{d\beta p}[t]$. Each tree has its own weights.
+
+\par\noindent
+{\bf Input.} The mean square of the unnormalized peak-finder output $y_{d\beta p}[t]$, and the
+variance records $\bar V_c$ of the mask filler (\S\ref{sec:cf_variance_record}).
+
+\par\noindent
+{\bf Output.} For each tree, weights $\Omega_{b\beta p}$ for 8 bins $b$ of DM indices, shape $(8, 2,
+4)$, and the weights $\omega_{d\beta p}$ interpolated from them, shape $(N_{\rm tree}, 2, 4)$. Both
+are recomputed once per iteration of the tree.
+
+\subsection{Predicting the variance}
+\label{sec:cf_analytic}
+
+Everything between the mask filler and the peak finder is linear: downsampling, gridding, the
+tree, the spectral weighting and the profile convolution. So $y_{d\beta p}[t]$ is a fixed linear
+combination of the samples $x_{ft'}$. If the input is independent noise, with variance
+$\sigma_f^2$ in channel $f$, then
+\begin{equation}
+{\rm Var}\big( y_{d\beta p}[t] \big) = \sum_f A_{d\beta pf}\, \sigma_f^2,
+\qquad
+A_{d\beta pf} = \sum_{t'} \big( \mbox{coefficient of } x_{ft'} \mbox{ in } y_{d\beta p}[t] \big)^2.
+\label{eq:cf_variance_map}
+\end{equation}
+The coefficients are the response of $y_{d\beta p}$ to a unit impulse in channel $f$, so $A$ can
+be computed by feeding impulses through the pipeline, one channel at a time. Bonsai does this
+offline (the program {\tt bonsai-mkweight}) and stores the result in an HDF5 file that accompanies
+the config, coarse-grained into a {\em transfer matrix}
+\begin{equation}
+T_{cb\beta p} = \sum_{f \in c}\ \frac{1}{|b|} \sum_{d \in b} A_{d\beta pf},
+\qquad \mbox{shape } (16, 8, 2, 4),
+\label{eq:cf_transfer_matrix}
+\end{equation}
+where $c$ is one of the 16 frequency bins of the variance record, $b$ is one of the 8 bins of DM
+indices defined in \S\ref{sec:cf_running}, and $|b|$ is the number of DM indices in bin $b$.
+
+The mask filler makes $\sigma_f^2 \approx W_f^2 V_f$, whose bin averages are the variance record
+(\ref{eq:cf_variance_record}). So, approximating $\sigma_f^2$ by its average over each bin $c$, the
+predicted variance is simply $\sum_c T_{cb\beta p}\, \bar V_c$.
+
+Why not stop here? The prediction is good but not exact. The detrenders correlate the noise between
+samples, which Eq.~(\ref{eq:cf_variance_map}) ignores; $V_f$ is a noisy estimate; and RFI that
+the chain missed adds variance that nothing predicts. Bonsai therefore uses the prediction only for
+how the variance {\em changes}, and calibrates its level by measuring.
+
+\subsection{The running estimator}
+\label{sec:cf_running}
+
+The estimator runs once per tree iteration $\ell$ (1 to 4 s; Table~\ref{tab:cf_trees}). To reduce
+the noise of the measurement, the DM indices are grouped into 8 bins $b$ of equal width, covering
+$32 \le d < N_{\rm tree}$; the lowest 32 DM indices are left out of the estimate. Each bin holds
+about 4000 DM indices (2000 in tree 4).
+
+\par\noindent
+{\bf (a) Measure.} The mean square of the unnormalized output over the iteration's $N_{\rm it}$
+samples, averaged over the bin:
+\begin{equation}
+m^{(\ell)}_{b\beta p} = \frac{1}{|b|} \sum_{d \in b}\ \frac{1}{N_{\rm it}} \sum_{t \in \ell}
+y_{d\beta p}[t]^2.
+\end{equation}
+This is a variance only because the data have mean zero.
+
+\par\noindent
+{\bf (b) Predict.} The variance record changes with time, and the input samples behind one output
+$y_{d\beta p}[t]$ lie along its sweep, which can last up to 258 s. The sweep passes through
+frequency bin $c$ during a window of time that depends on $d$ and $t$, so that is when $\bar V_c$
+should be evaluated. Bonsai brackets it. It evaluates $\bar V_c$ (interpolating linearly between
+blocks) at 8 times: where the sweep enters and where it leaves bin $c$, for the lowest and the
+highest DM of bin $b$, for the first and the last sample of the iteration. Let $\bar V_c^-$ and
+$\bar V_c^+$ be the smallest and largest of the 8 values. Then
+\begin{equation}
+\hat v^{\pm(\ell)}_{b\beta p} = \sum_c T_{cb\beta p}\, \bar V_c^{\pm},
+\qquad
+\hat v^{(\ell)}_{b\beta p} = \frac{\hat v^{-(\ell)}_{b\beta p} + \hat v^{+(\ell)}_{b\beta p}}{2}.
+\end{equation}
+The spread between $\hat v^-$ and $\hat v^+$ measures how much the input variance changes over the
+samples behind the outputs of the bin. If some DM in bin $b$ has a sweep that starts before the
+beginning of the run, there is no prediction, and $\hat v^\pm = 0$. The same happens if $m = 0$
+(no data).
+
+\par\noindent
+{\bf (c) Compare.} The ratio of predicted to measured rms,
+\begin{equation}
+r^{(\ell)}_{b\beta p} = \sqrt{ \hat v^{(\ell)}_{b\beta p} \big/ m^{(\ell)}_{b\beta p} },
+\end{equation}
+absorbs everything the prediction gets wrong, and should change slowly. Bonsai keeps it for the
+last 11 iterations.
+
+\par\noindent
+{\bf (d) Stability test and median.} Going back from the current iteration, find the longest run
+of consecutive iterations, at most 11, over which the prediction is stable:
+\begin{equation}
+\max_{\rm run}\ \hat v^+ \ < \ 1.2\, \min_{\rm run}\ \hat v^-.
+\end{equation}
+Round its length down to an odd number, so that the median below is one of the values rather than
+an average of two. If the run is shorter than 5 iterations, $\Omega_{b\beta p} = 0$, which means
+``no reliable estimate''. Otherwise
+\begin{equation}
+\Omega_{b\beta p} = \frac{\mbox{median}_{\rm run}\, r_{b\beta p}}{\sqrt{\hat v^{(\ell)}_{b\beta p}}},
+\qquad \mbox{i.e.} \qquad
+\Omega_{b\beta p}^{-2} = \hat v^{(\ell)}_{b\beta p} \times
+\mbox{median}_{\rm run} \big( m_{b\beta p} / \hat v_{b\beta p} \big).
+\end{equation}
+In words: the variance is the current prediction, times the typical recent ratio of measurement
+to prediction.
+
+Two properties make this robust to a real pulse. The stability test uses only predictions, which
+come from the mask filler's state and barely respond to a single pulse. And a bright pulse raises
+$m$ in one iteration, but cannot move a median over 5 or more.
+
+\par\noindent
+{\bf (e) Interpolate.} The fine weights $\omega_{d\beta p}$ are interpolated linearly in $d$
+between the values $\Omega_{b\beta p}$ at the centers of neighboring bins. A DM gets weight 0 if
+either of the two bins it interpolates from has weight 0. Below the center of the first bin,
+including the lowest 32 DM indices, the line through the first two bins is extrapolated; above the
+center of the last bin, its weight is used. These weights are used by the {\em next} iteration's
+peak finding.
+
+\subsection{Startup}
+
+All weights start at zero, so the first triggers of a run are zero. Two things delay the first
+nonzero weights. First, there is no prediction until a bin's sweeps lie entirely inside the run:
+for tree 0 that is up to 32 s, for trees 3 and 4 up to 258 s. Second, the mask filler's weights
+$W_f$ ramp up linearly for 400 s (\S\ref{sec:cf_mask_filler}), so the predicted variance grows like
+$t^2$, and the 20\% stability test fails until $t$ is large compared with the times spanned by
+the sweep and by 5 iterations. In a simulation of the algorithm on ideal input (constant noise,
+nothing masked), the first nonzero triggers appear after 84--124 s in tree 0 (lowest to highest DM
+bin), 167--248 s in tree 1, 334--431 s in tree 2, and 407--503 s in trees 3 and 4. So every run
+loses its first 1.5--2 minutes in tree 0, and up to 8 minutes in the most downsampled trees.
+
+\par\noindent
+{\bf In pirate.} There is no running estimator. {\tt GpuDedisperser::fill\_analytic\_weights()}
+computes weights from a per-channel variance $\sigma_f^2$ by the analytic formula
+(\ref{eq:cf_variance_map}), exactly and without detrenders (see \vmnotes{The variance map}). Its
+coarse-graining differs: the weight is constant over cells of 64 DM indices, using the largest
+variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic
+$\sigma_f^2$, bonsai's scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low
+at worst.) The weights are static: nothing yet follows a variance that changes with time. Note that
+the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{The trigger mask}
+\label{sec:cf_trigger_mask}
+
+The weights computed in iteration $\ell$ are used in iteration $\ell+1$. So when the variance
+becomes unreliable, one iteration of triggers has already been computed with stale weights. The
+trigger mask closes this gap. After computing the bin weights $\Omega_{b\beta p}$ in iteration
+$\ell$, bonsai sets a coarse trigger $R_{\hat d\beta\hat t}$ of iteration $\ell$ to exactly zero if
+any DM bin that the cell's DM indices interpolate from has $\Omega_{b\beta p} = 0$ for any profile
+$p$. This is done separately for each $\beta$.
+
+\par\noindent
+{\bf Input.} The bin weights $\Omega_{b\beta p}$ of the current iteration, shape $(8, 2, 4)$, and
+the coarse triggers of the current iteration, shape $(N_{\rm tree}/n_{\rm dm}, 2, N_{\rm it}/n_t)$.
+
+\par\noindent
+{\bf Output.} The same coarse triggers, with some set to zero.
+
+A trigger is masked in three situations:
+\begin{itemize}
+\item {\bf startup:} a sweep is incomplete, or there are fewer than 5 stable iterations;
+\item {\bf unstable prediction:} the predicted variance changed by more than 20\% within the last
+5 iterations, for example because many channels were masked or unmasked at once;
+\item {\bf no data:} the measured variance is zero.
+\end{itemize}
+Note what it does not catch: persistent RFI with a stable prediction is not masked, only
+misnormalized.
+
+\par\noindent
+{\bf A bug in the old code.} The test reads the bin weights with the wrong array stride.\footnote{In
+{\tt fine\_grained\_\allowbreak trigger\_state.cpp}, line 477, the index {\tt rv\_wmedian[i*n1 + j]}
+should be {\tt i*n2 + j}. The bug is present on every branch of bonsai, including the one CHIME
+ran.} With two spectral indices, the mask for DM bin $b$ is decided by the weights of a lower bin
+(roughly $b/2$), and bins 5--7 are never consulted. The weights themselves are correct, so the
+damage is limited: an unstable high-DM bin is masked one iteration late (through its zero weights),
+and a stable high-DM bin can be masked because a lower bin is unstable. A port should follow the
+intended rule above.
+
+\par\noindent
+{\bf In pirate.} Nothing equivalent. In particular, triggers computed before a tree's first full
+sweep (from partial data) are not flagged.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Offline processing of saved data}
+\label{sec:cf_offline}
+
+The real-time search ran for months at a time, so a startup of several minutes did not matter.
+Saved data are different: an acquisition is finite, and some are short (12 s around an
+interesting event, in one script). This section describes how CHIME processed them.
+
+\subsection{The routine: one pass}
+
+Usually, saved data were processed by the same pipeline as in real time (the RFI chain, and bonsai
+with the mask filler), run from a script with plotting transforms added. The outputs were images
+for a web viewer: waterfall plots of the data at several points in the RFI chain, and plots of the
+coarse triggers of each tree (maximized over $\beta$). Bonsai could also write the coarse triggers
+to an HDF5 file, but the scripts we have do not turn this on. On a long acquisition this works,
+apart from the first few minutes. On a short one, the startup of \S\ref{sec:cf_normalization} never
+ends, and there are no triggers at all.
+
+\subsection{An older scheme: two passes}
+
+The mask filler estimates the variance from the past only, and slowly. With the whole acquisition
+on disk, a better estimate is available: measure each channel's variance first, over the whole
+acquisition, then process the data knowing it. An older scheme did this.
+
+\par\noindent
+{\bf Pass 1.} Run the RFI chain, and after its last detrenders estimate the variance of each
+channel, in two levels. First, over segments of $B_1$ samples, the mean square of the unmasked
+samples, $\sum w I^2 / \sum w$ (zero if fewer than 25\% are unmasked). Then the median of the
+nonzero values over groups of $B_2$ consecutive segments. This gives one estimate per channel per
+$B_1 B_2$ samples (between 1 and 8 s, depending on the script), saved to a file as an array of
+shape (number of channels, number of estimates). When the file is read back, a channel with fewer
+than 25\% nonzero estimates is declared dead (variance zero for all time), and gaps in the others
+are filled by linear interpolation in time. The median makes the estimate insensitive to bright
+bursts.
+
+\par\noindent
+{\bf Pass 2.} Run the chain again. Before its last detrenders, replace each masked sample by
+Gaussian noise whose variance is the pass-1 estimate for that channel and time, and set the
+weights to the same constant for every live channel (zero for a dead one). Then run bonsai
+without its mask filler. In that mode bonsai dedisperses the intensity multiplied by the weights.
+Unlike the mask filler, this scheme has no slowly varying per-channel weight like $W_f$: every
+live channel counts equally.
+
+\par\noindent
+{\bf Normalization in pass 2.} Without the mask filler there is no variance record, and bonsai
+sets the prediction of \S\ref{sec:cf_running} to $\hat v = 1$ once a bin's sweeps are complete (0
+before). The stability test then always passes, and the weights become a plain running
+measurement:
+\begin{equation}
+\Omega_{b\beta p}^{-2} = \mbox{median over the last 11 iterations of } m_{b\beta p}.
+\end{equation}
+The trigger mask is still applied, but only for incomplete sweeps, fewer than 5 iterations with
+complete sweeps, and all-zero data. So the startup is much shorter: one full sweep plus a few
+iterations.
+
+\par\noindent
+{\bf Problems.} Two flaws mean the scheme should be taken as an idea rather than a tested method.
+\begin{itemize}
+\item In the 16K version of the chain, the fill was placed inside the 1K chain of
+\S\ref{sec:cf_rfi}. Its intensity is discarded, so the noise never reaches the 16K data. Worse,
+since the fill sets all live weights to a constant, applying the mask at 16K (\S\ref{sec:cf_16k})
+unmasks everything: bonsai saw the data with only the decoder's mask.
+\item The variance estimator computes its timestamps wrongly for some choices of $(B_1, B_2)$, so
+pass 2 can read the wrong estimates.
+\end{itemize}
+A smaller inconsistency: pass 1 measures the variance after the last detrenders, while pass 2 fills
+before them.
+
+\subsection{Pulse injection}
+
+To measure the completeness of the search, a transform could add a simulated dispersed pulse to the
+data, at a chosen arrival time and DM. The pulse's strength is specified as a signal-to-noise ratio,
+which the injector converts to a fluence using a per-channel noise level: the pass-1 variance
+file, an array, or a constant.
+
+\par\noindent
+{\bf In pirate.} None of this exists yet. Nothing connects the RFI chain to the dedisperser, and
+there are no trigger files, plots or injection for CHIME data. The two-pass idea is the natural
+first step for a pirate driver: estimate $\sigma_f^2$ per channel from a first pass, zero or fill
+the masked samples, and compute the weights with {\tt fill\_analytic\_weights()}
+(\S\ref{sec:cf_normalization}).
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\appendix
+
+\section{Summary of notation}
+\label{app:cf_symbols}
+
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+Symbol & Meaning & \S \\
+\midrule
+$t$, $\Delta t$ & time sample, $\Delta t = 0.98304$ ms & \ref{sec:cf_overview} \\
+$f$, $k$ & frequency channel (16K, highest first); coarse channel $\lfloor f/16 \rfloor$ (1K) & \ref{sec:cf_overview} \\
+$q_{ft}$; $a_{k\bar t}$, $o_{k\bar t}$; $s$ & 8-bit data; scales and offsets; prescale $10^{-4}$ & \ref{sec:cf_decode} \\
+$I_{ft}$, $w_{ft}$ & intensity and weight at 16K; weight 0 means masked & \ref{sec:cf_decode} \\
+$\tilde I_{kt}$, $\tilde w_{kt}$ & intensity and weight at 1K & \ref{sec:cf_rfi} \\
+$\mu$, $v$ & weighted mean and variance of a set of samples & \ref{sec:cf_rfi} \\
+$V_f$, $W_f$, $D_f$ & mask filler state: variance, weight, auxiliary & \ref{sec:cf_mask_filler} \\
+$B$, $\lambda$, $\kappa$ & segment length 32; variance and weight update rates & \ref{sec:cf_mask_filler} \\
+$x_{ft}$ & mask filler output, the dedisperser's input & \ref{sec:cf_mask_filler} \\
+$\bar V_c$ & variance record: mean of $W_f^2 V_f$ over frequency bin $c$ ($0 \le c < 16$) & \ref{sec:cf_mask_filler} \\
+$\gamma$ & tree, downsampled in time by $2^\gamma$ ($0 \le \gamma < 5$) & \ref{sec:cf_dedispersion} \\
+$N_{\rm tree}$, $j$ & number of tree channels (and of trial DMs); tree channel & \ref{sec:cf_dedispersion} \\
+$d$ & DM index: delay across the band, in tree samples & \ref{sec:cf_dedispersion} \\
+$\beta$ & trial spectral index, $\pm 1.5$ & \ref{sec:cf_dedispersion} \\
+$X_j[t]$, $z_{d\beta}[t]$ & gridded input; tree output & \ref{sec:cf_dedispersion} \\
+$p$, $h_p$ & peak-finding profile ($0 \le p < 4$) & \ref{sec:cf_peak_finding} \\
+$y_{d\beta p}[t]$ & tree output convolved with profile $p$ & \ref{sec:cf_peak_finding} \\
+$\omega_{d\beta p}$, $\rho_{d\beta p}[t]$ & normalizing weight; signal-to-noise ratio $\omega y$ & \ref{sec:cf_peak_finding} \\
+$R_{\hat d\beta\hat t}$; $n_{\rm dm}$, $n_t$ & coarse trigger; cell size in DM indices and tree samples & \ref{sec:cf_peak_finding} \\
+$\ell$, $N_{\rm it}$ & tree iteration; its length in tree samples & \ref{sec:cf_dedispersion} \\
+$\sigma_f^2$ & noise variance of the dedisperser's input in channel $f$ & \ref{sec:cf_normalization} \\
+$A_{d\beta pf}$, $T_{cb\beta p}$ & variance response to channel $f$; its coarse-grained form & \ref{sec:cf_normalization} \\
+$b$ & bin of DM indices ($0 \le b < 8$) & \ref{sec:cf_normalization} \\
+$m$, $\hat v^{\pm}$, $\hat v$, $r$ & measured variance; predicted bounds and mean; $\sqrt{\hat v/m}$ & \ref{sec:cf_normalization} \\
+$\Omega_{b\beta p}$ & weight of DM bin $b$, interpolated to give $\omega_{d\beta p}$ & \ref{sec:cf_normalization} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\end{document}
