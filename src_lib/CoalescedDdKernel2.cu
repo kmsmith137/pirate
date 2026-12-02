@@ -591,6 +591,7 @@ void CoalescedDdKernel2::time_selected()
     // From makefile_helper.py
     time_one({0,0,0,0,1}, "no subbands");
     time_one({0,0,1,2,1}, "chime-thresh0.3");
+    time_one({0,0,0,3,1}, "chime-halfbands");
     time_one({0,5,7,3,1}, "chime-thresh0.1");
     time_one({1,2,2,2,1}, "chord-thresh0.4");
     time_one({5,9,7,3,1}, "chord-thresh0.1");
