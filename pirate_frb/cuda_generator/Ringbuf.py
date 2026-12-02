@@ -65,10 +65,19 @@ class Ringbuf:
 
         
     def advance(self, k, rname, nelts, dst=None, comment=True):
-        """The 'nelts' arg is the lag."""
+        """The 'nelts' arg is the lag. A lag of more than 32 is applied in steps of 32."""
         
-        assert 0 <= nelts <= 32
+        assert nelts >= 0
         assert not self.advance_outer_called
+
+        if nelts > 32:
+            # Delay by one whole register (32 lanes) through the ring buffer, then by the
+            # rest. PeakFinder needs this for float32 with Wmax=32, where a lag reaches 40.
+            tmp = k.get_tmp_rname()
+            k.emit(f'{self.dtype} {tmp};')
+            self.advance(k, rname, 32, dst=tmp, comment=comment)
+            self.advance(k, tmp, nelts-32, dst=(rname if (dst is None) else dst), comment=comment)
+            return
         
         if nelts == 0:
             if dst is not None:
