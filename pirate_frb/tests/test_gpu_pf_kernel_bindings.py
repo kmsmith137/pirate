@@ -1,0 +1,137 @@
+"""Test of the python bindings of GpuPeakFindingKernel and GpuPfWeightLayout.
+
+Dispatched from ``python -m pirate_frb test --gpfk``.
+
+GpuPeakFindingKernel.test_random() (C++) already checks the kernel against
+ReferencePeakFindingKernel. This test exists to catch BINDING mistakes -- shapes, strides,
+dtypes, the stream pointer, the ibatch sequence, and the documented weights layout -- so it
+drives the kernel the way a python caller would: from a plan's stage2_pf_params, with weights
+put on the GPU by GpuPfWeightLayout.to_gpu(), on a cupy stream. It is small on purpose.
+"""
+
+import random
+
+import numpy as np
+
+import ksgpu
+
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, ReferencePeakFindingKernel
+from ..core import BumpAllocator
+from ..kernels import GpuPeakFindingKernel
+from ..utils import atomic_print
+
+
+def _expand_weights(wt, layout):
+    """Numpy version of GpuPfWeightLayout.to_gpu(), following its docstring.
+
+    Maps logical weights (nbeams, ndm_wt, nt_wt, P, N) to the 7-d GPU shape
+    (nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner), padding the profile axis by
+    repeating profile P-1. Returns a contiguous host array (no Touter padding).
+    """
+
+    B, D, T, P, N = wt.shape
+    Pi, Ti = layout.Pinner, layout.Tinner
+    Po = layout.Pouter
+    assert (P, N) == (layout.P, layout.N)
+
+    p = np.minimum(np.arange(Po * Pi), P-1)
+    x = wt[:, :, :, p, :]                              # (B, D, T, Po*Pi, N)
+    x = x.reshape(B, D, T // Ti, Ti, Po, Pi, N)        # (B, D, To, Ti, Po, Pi, N)
+    return x.transpose(0, 1, 2, 4, 6, 3, 5).copy()     # (B, D, To, Po, N, Ti, Pi)
+
+
+def _random_weights(shape):
+    """Random weights in [0,1), of which a random fraction (sometimes none) is zero."""
+
+    p0 = np.random.uniform(0.2, 1.1)
+    wt = np.random.uniform(size=shape) * (np.random.uniform(size=shape) < p0)
+    return wt.astype(np.float32)
+
+
+def test_gpu_pf_kernel_bindings():
+    """One random tree of a random config: GPU vs reference, over a few chunks.
+
+    The reference kernel computes in float32. For a float16 kernel it is given the same
+    input, rounded to float16, and the comparison uses float16 tolerances.
+    """
+
+    import cupy as cp
+
+    # make_random(gpu_valid=True) draws its cdd2 keys from the registry, and every cdd2 kernel
+    # compiles its peak-finding half standalone, so every tree has a GpuPeakFindingKernel.
+    config = DedispersionConfig.make_random()
+    plan = DedispersionPlan(config)
+    itree = random.randrange(plan.ntrees)
+    pf = plan.stage2_pf_params[itree]
+
+    kernel = GpuPeakFindingKernel(pf)
+    layout = kernel.pf_weight_layout
+    fs = kernel.fs
+
+    B = pf.beams_per_batch
+    nbatches = pf.total_beams // B
+    nt_in = pf.nt_out * pf.time_downsampling
+    nchunks = random.randint(1, 3)
+
+    ref = ReferencePeakFindingKernel(
+        subband_counts=pf.subband_counts, max_kernel_width=pf.max_kernel_width,
+        beams_per_batch=B, total_beams=pf.total_beams,
+        dm_downsampling=pf.dm_downsampling, time_downsampling=pf.time_downsampling,
+        ndm_out=pf.ndm_out, ndm_wt=pf.ndm_wt, nt_out=pf.nt_out, nt_wt=pf.nt_wt,
+        Dcore=kernel.Dcore)
+
+    dtype = np.dtype(pf.dtype)
+    atomic_print(f'test_gpu_pf_kernel_bindings: {dtype}, itree={itree}/{plan.ntrees},'
+                 f' subbands={list(pf.subband_counts)}, Wmax={pf.max_kernel_width},'
+                 f' Dcore={kernel.Dcore}, Dout={kernel.Dout}, K={kernel.K}, M={fs.M},'
+                 f' B={B}, nbatches={nbatches}, ndm_out={pf.ndm_out}, nt_out={pf.nt_out},'
+                 f' ndm_wt={pf.ndm_wt}, nt_wt={pf.nt_wt}, nchunks={nchunks}')
+
+    # Read-only members, against the params and the reference kernel.
+    assert kernel.nbatches == nbatches
+    assert kernel.Dout == pf.time_downsampling
+    assert (kernel.nprofiles, fs.M, fs.N, kernel.K) == (ref.P, ref.M, ref.N, ref.xdm_rank)
+    assert (layout.P, layout.N) == (kernel.nprofiles, fs.N)
+    assert list(kernel.params.subband_counts) == list(pf.subband_counts)
+    assert kernel.expected_wt_shape == layout.get_shape(B, pf.ndm_wt, pf.nt_wt)
+    assert kernel.expected_wt_strides == layout.get_strides(B, pf.ndm_wt, pf.nt_wt)
+    assert not kernel.is_allocated
+
+    kernel.allocate(BumpAllocator('af_gpu | af_zero', -1))
+    assert kernel.is_allocated
+
+    in_shape = (B, pf.ndm_out << kernel.K, fs.M, nt_in)
+    out_shape = (B, pf.ndm_out, pf.nt_out)
+    wt_shape = (B, pf.ndm_wt, pf.nt_wt, kernel.nprofiles, fs.N)
+    stream = cp.cuda.Stream()
+
+    for ichunk in range(nchunks):
+        for ibatch in range(nbatches):
+            x = np.random.uniform(-1.0, 1.0, size=in_shape).astype(dtype)
+            wt = _random_weights(wt_shape)
+
+            wt_gpu = layout.to_gpu(wt)
+            assert wt_gpu.dtype == dtype
+            assert wt_gpu.shape == tuple(kernel.expected_wt_shape)
+            assert wt_gpu.strides == tuple(s * dtype.itemsize for s in kernel.expected_wt_strides)
+            assert np.array_equal(wt_gpu.get(), _expand_weights(wt, layout).astype(dtype))
+
+            with stream:
+                x_gpu = cp.asarray(x)
+                max_gpu = cp.zeros(out_shape, dtype=dtype)
+                argmax_gpu = cp.zeros(out_shape, dtype=np.uint32)
+                kernel.launch(max_gpu, argmax_gpu, x_gpu, wt_gpu, ibatch, stream.ptr)
+                max_gpu, argmax_gpu = max_gpu.get(), argmax_gpu.get()
+
+            max_ref = np.zeros(out_shape, dtype=np.float32)
+            argmax_ref = np.zeros(out_shape, dtype=np.uint32)
+            ref.apply(max_ref, argmax_ref, x.astype(np.float32), wt, ibatch)
+            ksgpu.assert_arrays_equal(max_ref, max_gpu, 'max_ref', 'max_gpu', ['b','d','t'])
+
+            # Argmax tokens can differ at near-ties, so evaluate the GPU's tokens on the
+            # reference kernel instead of comparing them (see PeakFindingKernel.hpp).
+            max_x = np.zeros(out_shape, dtype=np.float32)
+            ref.eval_tokens(max_x, argmax_gpu, wt)
+            eps = 5 * np.finfo(dtype).eps
+            ksgpu.assert_arrays_equal(max_ref, max_x, 'max_ref', 'eval_tokens(argmax_gpu)',
+                                      ['b','d','t'], epsabs=eps, epsrel=eps)

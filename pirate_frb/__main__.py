@@ -154,7 +154,7 @@ def parse_test(subparsers):
     parser.add_argument('--pfsq', action='store_true', help='Runs the PfSquare tests (GpuPfSquare + ReferencePfSquare)')
     parser.add_argument('--gldk', action='store_true', help='Runs GpuLaggedDownsamplingKernel.test_random()')
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
-    parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random()')
+    parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
@@ -288,6 +288,7 @@ def test(args):
         if run_all_tests or args.gpfk:
             for _ in rrange(kernels.GpuPeakFindingKernel):
                 kernels.GpuPeakFindingKernel.test_random()
+            tests.test_gpu_pf_kernel_bindings()
         
         if run_all_tests or args.grck:
             kernels.GpuRingbufCopyKernel.test_random()
