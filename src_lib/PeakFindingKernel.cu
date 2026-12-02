@@ -133,6 +133,7 @@ void GpuPfWeightLayout::to_gpu(Array<void> &dst, const Array<float> &src) const
 
     xassert_eq(src.shape[3], P);
     xassert_eq(src.shape[4], N);
+    xassert(src.on_host());   // read element by element below
 
     long nbeams = src.shape[0];
     long ndm_wt = src.shape[1];

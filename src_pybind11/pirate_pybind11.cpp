@@ -484,6 +484,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "List of DedispersionKernelParams, length num_primary_trees.")
           .def_readonly("stage2_dd_kernel_params", &DedispersionPlan::stage2_dd_kernel_params,
                "List of DedispersionKernelParams, length ntrees.")
+          .def_readonly("stage2_pf_params", &DedispersionPlan::stage2_pf_params,
+               "List of PeakFindingKernelParams, length ntrees.")
           .def("to_yaml_string", &DedispersionPlan::to_yaml_string,
                py::arg("verbose") = false,
                py::arg("zones") = false,

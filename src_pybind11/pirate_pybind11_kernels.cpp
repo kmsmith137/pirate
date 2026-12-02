@@ -754,7 +754,185 @@ void register_kernel_bindings(pybind11::module &m)
           .def_static("time_selected", &GpuLaggedDownsamplingKernel::time_selected, py::call_guard<py::gil_scoped_release>())
     ;
 
-    py::class_<GpuPeakFindingKernel>(m, "GpuPeakFindingKernel")
+    // No page in docs/source/python_class_reference.md, on purpose: a python caller gets one
+    // from DedispersionPlan.stage2_pf_params and never names the type.
+    py::class_<PeakFindingKernelParams>(m, "PeakFindingKernelParams",
+        "Construction parameters for a (Reference|Gpu)PeakFindingKernel, for one tree.\n\n"
+        "Not constructible from python: obtain one from DedispersionPlan.stage2_pf_params.\n"
+        "Array shapes (per batch of beams), with K = log2(dm_downsampling) - pf_rank::\n\n"
+        "    input:       (beams_per_batch, ndm_out << K, M, nt_out * time_downsampling)\n"
+        "    out_max:     (beams_per_batch, ndm_out, nt_out)\n"
+        "    out_argmax:  (beams_per_batch, ndm_out, nt_out)\n"
+        "    weights:     (beams_per_batch, ndm_wt, nt_wt, P, N)   (logical shape)\n\n"
+        "where (M, N) come from FrequencySubbands(subband_counts), and\n"
+        "P = 1 + 3*log2(max_kernel_width).\n\n"
+        "Attributes (read-only):\n\n"
+        "- ``subband_counts`` (list of int) -- the tree's frequency subbands.\n"
+        "- ``dtype`` (numpy.dtype) -- float32 or float16.\n"
+        "- ``max_kernel_width`` (int) -- largest peak-finding boxcar (Wmax).\n"
+        "- ``beams_per_batch``, ``total_beams`` (int) -- beam geometry.\n"
+        "- ``dm_downsampling`` (int) -- tree DMs per output DM, = 2^(pf_rank + K).\n"
+        "- ``time_downsampling`` (int) -- input time samples per output time sample.\n"
+        "- ``ndm_out``, ``nt_out`` (int) -- output shape, per beam and chunk.\n"
+        "- ``ndm_wt``, ``nt_wt`` (int) -- weights shape, per beam and chunk; they divide\n"
+        "  ``ndm_out`` and ``nt_out``.\n")
+          .def_readonly("subband_counts", &PeakFindingKernelParams::subband_counts)
+          .def_readonly("dtype", &PeakFindingKernelParams::dtype)
+          .def_readonly("max_kernel_width", &PeakFindingKernelParams::max_kernel_width)
+          .def_readonly("beams_per_batch", &PeakFindingKernelParams::beams_per_batch)
+          .def_readonly("total_beams", &PeakFindingKernelParams::total_beams)
+          .def_readonly("dm_downsampling", &PeakFindingKernelParams::dm_downsampling)
+          .def_readonly("time_downsampling", &PeakFindingKernelParams::time_downsampling)
+          .def_readonly("ndm_out", &PeakFindingKernelParams::ndm_out)
+          .def_readonly("ndm_wt", &PeakFindingKernelParams::ndm_wt)
+          .def_readonly("nt_out", &PeakFindingKernelParams::nt_out)
+          .def_readonly("nt_wt", &PeakFindingKernelParams::nt_wt)
+          .def("validate", &PeakFindingKernelParams::validate,
+               "Raises RuntimeError if any parameter is invalid.")
+    ;
+
+    // No page in docs/source/python_class_reference.md, on purpose: a python caller gets one
+    // from GpuPeakFindingKernel.pf_weight_layout and never names the type.
+    py::class_<GpuPfWeightLayout>(m, "GpuPfWeightLayout",
+        "The GPU memory layout of a peak-finding kernel's weights.\n\n"
+        "Not constructible from python: obtain one from GpuPeakFindingKernel.pf_weight_layout.\n\n"
+        "Weights are logically a float array of shape (nbeams, ndm_wt, nt_wt, P, N). On the GPU\n"
+        "they are a strided 7-d array of the kernel's dtype, with shape::\n\n"
+        "    (nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner)    where Touter = nt_wt / Tinner\n\n"
+        "and profile p = pouter*Pinner + pinner, padded to Pouter*Pinner profiles by repeating\n"
+        "profile P-1. The Touter stride is padded to a multiple of 128 bytes, so the array is\n"
+        "not contiguous. The easy way to make one is to_gpu(); get_shape() and get_strides()\n"
+        "say what the kernel will accept, for a caller that builds the array itself (e.g.\n"
+        "with cupy).\n\n"
+        "Attributes (read-only):\n\n"
+        "- ``dtype`` (numpy.dtype) -- the kernel's dtype.\n"
+        "- ``N`` (int) -- number of frequency subbands.\n"
+        "- ``P`` (int) -- number of peak-finding profiles.\n"
+        "- ``Pouter``, ``Pinner``, ``Tinner`` (int) -- see the layout above.\n"
+        "- ``touter_byte_stride`` (int) -- stride of the Touter axis, in bytes.\n")
+          .def_readonly("dtype", &GpuPfWeightLayout::dtype)
+          .def_readonly("N", &GpuPfWeightLayout::N)
+          .def_readonly("P", &GpuPfWeightLayout::P)
+          .def_readonly("Pouter", &GpuPfWeightLayout::Pouter)
+          .def_readonly("Pinner", &GpuPfWeightLayout::Pinner)
+          .def_readonly("Tinner", &GpuPfWeightLayout::Tinner)
+          .def_readonly("touter_byte_stride", &GpuPfWeightLayout::touter_byte_stride)
+          .def("get_shape", &GpuPfWeightLayout::get_shape,
+               py::arg("nbeams"), py::arg("ndm_wt"), py::arg("nt_wt"),
+               "The 7-d GPU shape (see the class docstring). Raises unless Tinner divides nt_wt.")
+          .def("get_strides", &GpuPfWeightLayout::get_strides,
+               py::arg("nbeams"), py::arg("ndm_wt"), py::arg("nt_wt"),
+               "The 7-d GPU strides, in ELEMENTS of ``dtype`` (ksgpu's convention), not in\n"
+               "bytes like a numpy or cupy ``.strides``: multiply by ``dtype.itemsize`` to\n"
+               "compare.")
+          .def("to_gpu",
+               [](const GpuPfWeightLayout &self, const Array<float> &src) {
+                   return self.to_gpu(src);
+               },
+               py::arg("src"),
+               py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
+               "Copy host weights to a new GPU array in this layout (converting to ``dtype``).\n\n"
+               "Slow (an element-by-element host loop) and synchronous (a cudaMemcpy on the\n"
+               "default stream): meant for setup and tests, not for every chunk.\n\n"
+               "Parameters\n"
+               "----------\n"
+               "src : numpy.ndarray\n"
+               "    float32, on the host, logical shape (nbeams, ndm_wt, nt_wt, P, N).\n\n"
+               "Returns\n"
+               "-------\n"
+               "cupy.ndarray\n"
+               "    Shape get_shape(nbeams, ndm_wt, nt_wt), with the strides of get_strides().")
+          .def("to_gpu",
+               [](const GpuPfWeightLayout &self, Array<void> &dst, const Array<float> &src) {
+                   self.to_gpu(dst, src);
+               },
+               py::arg("dst"), py::arg("src"),
+               py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
+               "As to_gpu(src), but writes into an existing GPU array 'dst', which must have\n"
+               "exactly the shape, strides and dtype the one-argument version returns.")
+    ;
+
+    // No page in docs/source/python_class_reference.md, on purpose: this kernel exists for
+    // tests and for callers that drive the stage-2 kernels by hand (pirate_frb.chimefrb),
+    // not for use by a typical python caller.
+    py::class_<GpuPeakFindingKernel>(m, "GpuPeakFindingKernel",
+        "Standalone GPU peak-finder: reads a subband-dedispersed array ('sb_out', the output\n"
+        "of GpuSbDedispersionKernel) and writes the coarse-grained (out_max, out_argmax) pair.\n\n"
+        "The production dedisperser does not use this class: it uses CoalescedDdKernel2,\n"
+        "which fuses stage-2 dedispersion with peak-finding. This one is that kernel's\n"
+        "peak-finding half, compiled on its own::\n\n"
+        "    k = GpuPeakFindingKernel(plan.stage2_pf_params[itree])\n"
+        "    k.allocate(bump_allocator)\n"
+        "    wt = k.pf_weight_layout.to_gpu(host_wt)    # host_wt: (B, ndm_wt, nt_wt, P, N)\n"
+        "    k.launch(out_max, out_argmax, sb_out, wt, ibatch, stream_ptr)\n\n"
+        "The weights are NOT a plain array: the kernel wants the strided layout described by\n"
+        "GpuPfWeightLayout, and launch() rejects anything else. to_gpu() makes one.\n\n"
+        "The constructor raises RuntimeError if no kernel is compiled for the params' registry\n"
+        "key (dtype, subband_counts, K, Tinner, Dout, Wmax). Standalone peak-finders are\n"
+        "compiled as by-products of the cdd2 rows in autogenerated_cdd2_kernels() in\n"
+        "makefile_helper.py.\n\n"
+        "Attributes (read-only):\n\n"
+        "- ``params`` (PeakFindingKernelParams) -- the constructor argument.\n"
+        "- ``fs`` (FrequencySubbands) -- from ``params.subband_counts``.\n"
+        "- ``pf_weight_layout`` (GpuPfWeightLayout) -- the weights layout this kernel reads.\n"
+        "- ``expected_wt_shape``, ``expected_wt_strides`` (list of int) -- what launch()\n"
+        "  checks ``wt`` against; strides in elements, not bytes.\n"
+        "- ``Dcore`` (int) -- internal time downsampling, which sets the time granularity of\n"
+        "  the out_argmax tokens (a property of the compiled kernel, not of the params).\n"
+        "- ``Dout`` (int) -- ``params.time_downsampling``.\n"
+        "- ``K`` (int) -- extra-DM bits, ``log2(params.dm_downsampling) - fs.pf_rank``.\n"
+        "- ``nbatches`` (int) -- ``total_beams / beams_per_batch``.\n"
+        "- ``nprofiles`` (int) -- P = 1 + 3*log2(max_kernel_width).\n"
+        "- ``is_allocated`` (bool)\n"
+        "- ``resource_tracker`` (ResourceTracker)\n")
+          .def(py::init<const PeakFindingKernelParams &>(), py::arg("params"),
+               py::call_guard<py::gil_scoped_release>())
+          .def("allocate", &GpuPeakFindingKernel::allocate, py::arg("allocator"),
+               py::call_guard<py::gil_scoped_release>(),
+               "Allocate (and zero) persistent state from a BumpAllocator, whose aflags must\n"
+               "contain af_gpu and af_zero. Must be called before launch().")
+          .def("launch",
+               [](GpuPeakFindingKernel &self, Array<void> &out_max, Array<uint> &out_argmax,
+                  const Array<void> &in_, const Array<void> &wt, long ibatch, uintptr_t stream_ptr) {
+                   self.launch(out_max, out_argmax, in_, wt, ibatch,
+                               reinterpret_cast<cudaStream_t> (stream_ptr));
+               },
+               py::arg("out_max"), py::arg("out_argmax"), py::arg("in_"), py::arg("wt"),
+               py::arg("ibatch"), py::arg("stream_ptr"),
+               py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+               "GPU kernel launch (async, does not sync stream).\n\n"
+               "All arrays are on the GPU. With B = params.beams_per_batch:\n\n"
+               "Parameters\n"
+               "----------\n"
+               "out_max : cupy.ndarray\n"
+               "    Shape (B, ndm_out, nt_out), the kernel's dtype, fully contiguous.\n"
+               "out_argmax : cupy.ndarray\n"
+               "    Shape (B, ndm_out, nt_out), uint32, fully contiguous. Tokens, see\n"
+               "    DedispersionPlan.decode_argmax().\n"
+               "in_ : cupy.ndarray\n"
+               "    Shape (B, ndm_out << K, M, nt_out * Dout), the kernel's dtype, fully\n"
+               "    contiguous. This is GpuSbDedispersionKernel's 'sb_out' as it stands.\n"
+               "wt : cupy.ndarray\n"
+               "    Weights in the layout of ``pf_weight_layout``, with shape\n"
+               "    ``expected_wt_shape`` and strides ``expected_wt_strides`` (see\n"
+               "    GpuPfWeightLayout.to_gpu()).\n"
+               "ibatch : int\n"
+               "    0 <= ibatch < nbatches. Calls must run 0, 1, ..., nbatches-1, 0, ... --\n"
+               "    checked, since the kernel carries per-beam input history across chunks.\n"
+               "stream_ptr : int\n"
+               "    CUDA stream pointer (e.g. from cupy stream.ptr).")
+          .def_readonly("params", &GpuPeakFindingKernel::params)
+          .def_readonly("fs", &GpuPeakFindingKernel::fs)
+          .def_readonly("pf_weight_layout", &GpuPeakFindingKernel::pf_weight_layout)
+          .def_readonly("expected_wt_shape", &GpuPeakFindingKernel::expected_wt_shape)
+          .def_readonly("expected_wt_strides", &GpuPeakFindingKernel::expected_wt_strides)
+          .def_readonly("Dcore", &GpuPeakFindingKernel::Dcore)
+          .def_readonly("Dout", &GpuPeakFindingKernel::Dout)
+          .def_readonly("K", &GpuPeakFindingKernel::K)
+          .def_readonly("nbatches", &GpuPeakFindingKernel::nbatches)
+          .def_readonly("nprofiles", &GpuPeakFindingKernel::nprofiles)
+          .def_readonly("is_allocated", &GpuPeakFindingKernel::is_allocated)
+          .def_readonly("resource_tracker", &GpuPeakFindingKernel::resource_tracker)
           .def_static("test_random", &GpuPeakFindingKernel::test_random, py::arg("short_circuit") = false,
                py::call_guard<py::gil_scoped_release>())
           .def_static("registry_size", &GpuPeakFindingKernel::registry_size)
