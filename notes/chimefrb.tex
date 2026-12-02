@@ -110,11 +110,11 @@ listed in Table~\ref{tab:cf_stages}, and Fig.~\ref{fig:cf_flow} shows how data f
 \ref{sec:cf_decode} & Decode & $q_{ft}$: $(16384, 1024)$ & $I_{ft}$, $w_{ft}$: $(16384, 1024)$ \\
 \ref{sec:cf_rfi} & RFI chain at 1K & $I_{ft}$, $w_{ft}$: $(16384, 4096)$ & $\tilde w_{kt}$: $(1024, 4096)$ \\
 \ref{sec:cf_16k} & Mask at 16K, detrend & $I_{ft}$, $w_{ft}$, $\tilde w_{kt}$ & $I_{ft}$, $w_{ft}$: $(16384, 4096)$ \\
-\ref{sec:cf_mask_filler} & Mask filler & $I_{ft}$, $w_{ft}$ & $x_{ft}$: $(16384, 4096)$; $\bar V_c$: $(16)$ \\
+\ref{sec:cf_mask_filler} & Mask filler & $I_{ft}$, $w_{ft}$ & $x_{ft}$: $(16384, 4096)$; $\bar V_{\bar f}$: $(16)$ \\
 \ref{sec:cf_dedispersion} & Dedispersion & $x_{ft}$ & $z_{d\beta}[t]$: $(N_{\rm tree}, 2, 4096/2^\gamma)$ \\
 \ref{sec:cf_peak_finding} & Peak finding & $z_{d\beta}[t]$, $\omega_{d\beta p}$ & $R_{\hat d\beta\hat t}$: $(N_{\rm tree}/n_{\rm dm}, 2, 4096/(2^\gamma n_t))$ \\
-\ref{sec:cf_normalization} & Normalization & $\bar V_c$; mean square of $y_{d\beta p}[t]$ & $\omega_{d\beta p}$: $(N_{\rm tree}, 2, 4)$; $\Omega_{b\beta p}$: $(8, 2, 4)$ \\
-\ref{sec:cf_trigger_mask} & Trigger mask & $\Omega_{b\beta p}$, $R_{\hat d\beta\hat t}$ & $R_{\hat d\beta\hat t}$, partly zeroed \\
+\ref{sec:cf_normalization} & Normalization & $\bar V_{\bar f}$; mean square of $y_{d\beta p}[t]$ & $\omega_{d\beta p}$: $(N_{\rm tree}, 2, 4)$; $\Omega_{\bar d\beta p}$: $(8, 2, 4)$ \\
+\ref{sec:cf_trigger_mask} & Trigger mask & $\Omega_{\bar d\beta p}$, $R_{\hat d\beta\hat t}$ & $R_{\hat d\beta\hat t}$, partly zeroed \\
 \bottomrule
 \end{tabular}
 \caption{The stages of the old pipeline, for one beam, with the shapes of their arrays per block
@@ -151,10 +151,10 @@ data offline.}
 \draw[arr] (dd) -- node[right,lab]{$z_{d\beta}[t]$} (pf);
 \draw[arr] (pf) -- node[right,lab]{$R_{\hat d\beta\hat t}$} (tm);
 \draw[arr] (tm) -- (out);
-\draw[arr] (mf.east) -| node[pos=0.25,above,lab]{variance record $\bar V_c$} (nm.north);
+\draw[arr] (mf.east) -| node[pos=0.25,above,lab]{variance record $\bar V_{\bar f}$} (nm.north);
 \draw[arr] ([yshift=1.5mm]pf.east) -- node[above,lab]{mean square of $y_{d\beta p}[t]$} ([yshift=1.5mm]nm.west);
 \draw[arr] ([yshift=-1.5mm]nm.west) -- node[below,lab]{$\omega_{d\beta p}$, next iteration} ([yshift=-1.5mm]pf.east);
-\draw[arr] (nm.south) |- node[pos=0.75,below,lab]{$\Omega_{b\beta p}$, this iteration} (tm.east);
+\draw[arr] (nm.south) |- node[pos=0.75,below,lab]{$\Omega_{\bar d\beta p}$, this iteration} (tm.east);
 \end{tikzpicture}
 \caption{Data flow for one beam. The 1K chain only decides the mask; the 16K data bypass it. The
 loop on the right is the normalization: it measures the output of peak finding, predicts its
@@ -193,6 +193,14 @@ resolution have a tilde: $\tilde I_{kt}$, $\tilde w_{kt}$.
 \item {\bf Subscripts and brackets.} Arrays indexed by (frequency, time) at the input resolution
 carry time as a subscript, as in $I_{ft}$. Time series inside the dedisperser, whose time unit
 depends on the tree, carry time in brackets, as in $z_d[t]$.
+
+\item {\bf Coarse-grained indices.} A hat or a bar on an index means a cell of a coarse-grained
+axis. Hats are reserved for the cells of the coarse triggers (\S\ref{sec:cf_peak_finding}): $\hat
+d$ and $\hat t$. Bars are used for every other coarse-graining: $\bar t$ (cells of 16 samples,
+\S\ref{sec:cf_decode}), $\bar f$ (16 bins of 1024 channels, \S\ref{sec:cf_mask_filler}) and $\bar d$
+(8 bins of DM indices, \S\ref{sec:cf_normalization}). We write $f \in \bar f$ for the channels in
+bin $\bar f$, and similarly for the others. The telescope's coarse channels $k$ keep their own
+letter. A bar over a quantity rather than an index, as in $\bar w$, means an average.
 
 \end{itemize}
 
@@ -593,9 +601,9 @@ matters here.
 \label{sec:cf_variance_record}
 
 At the end of each block, bonsai saves a coarse summary of the state: the mean of
-(\ref{eq:cf_mf_var}) over 16 equal bins $c$ of 1024 channels (25 MHz),
+(\ref{eq:cf_mf_var}) over 16 equal bins $\bar f$ of 1024 channels (25 MHz),
 \begin{equation}
-\bar V_c = \frac{1}{1024} \sum_{f \in c} W_f^2\, V_f, \qquad 0 \le c < 16.
+\bar V_{\bar f} = \frac{1}{1024} \sum_{f \in \bar f} W_f^2\, V_f, \qquad 0 \le \bar f < 16.
 \label{eq:cf_variance_record}
 \end{equation}
 This is the predicted variance of the dedisperser's input in each part of the band, and it is
@@ -849,10 +857,10 @@ estimate the noise variance of $y_{d\beta p}[t]$. Each tree has its own weights.
 
 \par\noindent
 {\bf Input.} The mean square of the unnormalized peak-finder output $y_{d\beta p}[t]$, and the
-variance records $\bar V_c$ of the mask filler (\S\ref{sec:cf_variance_record}).
+variance records $\bar V_{\bar f}$ of the mask filler (\S\ref{sec:cf_variance_record}).
 
 \par\noindent
-{\bf Output.} For each tree, weights $\Omega_{b\beta p}$ for 8 bins $b$ of DM indices, shape $(8, 2,
+{\bf Output.} For each tree, weights $\Omega_{\bar d\beta p}$ for 8 bins $\bar d$ of DM indices, shape $(8, 2,
 4)$, and the weights $\omega_{d\beta p}$ interpolated from them, shape $(N_{\rm tree}, 2, 4)$. Both
 are recomputed once per iteration of the tree.
 
@@ -874,16 +882,16 @@ be computed by feeding impulses through the pipeline, one channel at a time. Bon
 offline (the program {\tt bonsai-mkweight}) and stores the result in an HDF5 file that accompanies
 the config, coarse-grained into a {\em transfer matrix}
 \begin{equation}
-T_{cb\beta p} = \sum_{f \in c}\ \frac{1}{|b|} \sum_{d \in b} A_{d\beta pf},
+T_{\bar f\bar d\beta p} = \sum_{f \in \bar f}\ \frac{1}{|\bar d|} \sum_{d \in \bar d} A_{d\beta pf},
 \qquad \mbox{shape } (16, 8, 2, 4),
 \label{eq:cf_transfer_matrix}
 \end{equation}
-where $c$ is one of the 16 frequency bins of the variance record, $b$ is one of the 8 bins of DM
-indices defined in \S\ref{sec:cf_running}, and $|b|$ is the number of DM indices in bin $b$.
+where $\bar f$ is one of the 16 frequency bins of the variance record, $\bar d$ is one of the 8 bins of DM
+indices defined in \S\ref{sec:cf_running}, and $|\bar d|$ is the number of DM indices in bin $\bar d$.
 
 The mask filler makes $\sigma_f^2 \approx W_f^2 V_f$, whose bin averages are the variance record
-(\ref{eq:cf_variance_record}). So, approximating $\sigma_f^2$ by its average over each bin $c$, the
-predicted variance is simply $\sum_c T_{cb\beta p}\, \bar V_c$.
+(\ref{eq:cf_variance_record}). So, approximating $\sigma_f^2$ by its average over each bin $\bar f$, the
+predicted variance is simply $\sum_{\bar f} T_{\bar f\bar d\beta p}\, \bar V_{\bar f}$.
 
 Why not stop here? The prediction is good but not exact. The detrenders correlate the noise between
 samples, which Eq.~(\ref{eq:cf_variance_map}) ignores; $V_f$ is a noisy estimate; and RFI that
@@ -894,7 +902,7 @@ how the variance {\em changes}, and calibrates its level by measuring.
 \label{sec:cf_running}
 
 The estimator runs once per tree iteration $\ell$ (1 to 4 s; Table~\ref{tab:cf_trees}). To reduce
-the noise of the measurement, the DM indices are grouped into 8 bins $b$ of equal width, covering
+the noise of the measurement, the DM indices are grouped into 8 bins $\bar d$ of equal width, covering
 $32 \le d < N_{\rm tree}$; the lowest 32 DM indices are left out of the estimate. Each bin holds
 about 4000 DM indices (2000 in tree 4).
 
@@ -902,7 +910,7 @@ about 4000 DM indices (2000 in tree 4).
 {\bf (a) Measure.} The mean square of the unnormalized output over the iteration's $N_{\rm it}$
 samples, averaged over the bin:
 \begin{equation}
-m^{(\ell)}_{b\beta p} = \frac{1}{|b|} \sum_{d \in b}\ \frac{1}{N_{\rm it}} \sum_{t \in \ell}
+m^{(\ell)}_{\bar d\beta p} = \frac{1}{|\bar d|} \sum_{d \in \bar d}\ \frac{1}{N_{\rm it}} \sum_{t \in \ell}
 y_{d\beta p}[t]^2.
 \end{equation}
 This is a variance only because the data have mean zero.
@@ -910,25 +918,25 @@ This is a variance only because the data have mean zero.
 \par\noindent
 {\bf (b) Predict.} The variance record changes with time, and the input samples behind one output
 $y_{d\beta p}[t]$ lie along its sweep, which can last up to 258 s. The sweep passes through
-frequency bin $c$ during a window of time that depends on $d$ and $t$, so that is when $\bar V_c$
-should be evaluated. Bonsai brackets it. It evaluates $\bar V_c$ (interpolating linearly between
-blocks) at 8 times: where the sweep enters and where it leaves bin $c$, for the lowest and the
-highest DM of bin $b$, for the first and the last sample of the iteration. Let $\bar V_c^-$ and
-$\bar V_c^+$ be the smallest and largest of the 8 values. Then
+frequency bin $\bar f$ during a window of time that depends on $d$ and $t$, so that is when $\bar V_{\bar f}$
+should be evaluated. Bonsai brackets it. It evaluates $\bar V_{\bar f}$ (interpolating linearly between
+blocks) at 8 times: where the sweep enters and where it leaves bin $\bar f$, for the lowest and the
+highest DM of bin $\bar d$, for the first and the last sample of the iteration. Let $\bar V_{\bar f}^-$ and
+$\bar V_{\bar f}^+$ be the smallest and largest of the 8 values. Then
 \begin{equation}
-\hat v^{\pm(\ell)}_{b\beta p} = \sum_c T_{cb\beta p}\, \bar V_c^{\pm},
+\hat v^{\pm(\ell)}_{\bar d\beta p} = \sum_{\bar f} T_{\bar f\bar d\beta p}\, \bar V_{\bar f}^{\pm},
 \qquad
-\hat v^{(\ell)}_{b\beta p} = \frac{\hat v^{-(\ell)}_{b\beta p} + \hat v^{+(\ell)}_{b\beta p}}{2}.
+\hat v^{(\ell)}_{\bar d\beta p} = \frac{\hat v^{-(\ell)}_{\bar d\beta p} + \hat v^{+(\ell)}_{\bar d\beta p}}{2}.
 \end{equation}
 The spread between $\hat v^-$ and $\hat v^+$ measures how much the input variance changes over the
-samples behind the outputs of the bin. If some DM in bin $b$ has a sweep that starts before the
+samples behind the outputs of the bin. If some DM in bin $\bar d$ has a sweep that starts before the
 beginning of the run, there is no prediction, and $\hat v^\pm = 0$. The same happens if $m = 0$
 (no data).
 
 \par\noindent
 {\bf (c) Compare.} The ratio of predicted to measured rms,
 \begin{equation}
-r^{(\ell)}_{b\beta p} = \sqrt{ \hat v^{(\ell)}_{b\beta p} \big/ m^{(\ell)}_{b\beta p} },
+r^{(\ell)}_{\bar d\beta p} = \sqrt{ \hat v^{(\ell)}_{\bar d\beta p} \big/ m^{(\ell)}_{\bar d\beta p} },
 \end{equation}
 absorbs everything the prediction gets wrong, and should change slowly. Bonsai keeps it for the
 last 11 iterations.
@@ -940,13 +948,13 @@ of consecutive iterations, at most 11, over which the prediction is stable:
 \max_{\rm run}\ \hat v^+ \ < \ 1.2\, \min_{\rm run}\ \hat v^-.
 \end{equation}
 Round its length down to an odd number, so that the median below is one of the values rather than
-an average of two. If the run is shorter than 5 iterations, $\Omega_{b\beta p} = 0$, which means
+an average of two. If the run is shorter than 5 iterations, $\Omega_{\bar d\beta p} = 0$, which means
 ``no reliable estimate''. Otherwise
 \begin{equation}
-\Omega_{b\beta p} = \frac{\mbox{median}_{\rm run}\, r_{b\beta p}}{\sqrt{\hat v^{(\ell)}_{b\beta p}}},
+\Omega_{\bar d\beta p} = \frac{\mbox{median}_{\rm run}\, r_{\bar d\beta p}}{\sqrt{\hat v^{(\ell)}_{\bar d\beta p}}},
 \qquad \mbox{i.e.} \qquad
-\Omega_{b\beta p}^{-2} = \hat v^{(\ell)}_{b\beta p} \times
-\mbox{median}_{\rm run} \big( m_{b\beta p} / \hat v_{b\beta p} \big).
+\Omega_{\bar d\beta p}^{-2} = \hat v^{(\ell)}_{\bar d\beta p} \times
+\mbox{median}_{\rm run} \big( m_{\bar d\beta p} / \hat v_{\bar d\beta p} \big).
 \end{equation}
 In words: the variance is the current prediction, times the typical recent ratio of measurement
 to prediction.
@@ -957,7 +965,7 @@ $m$ in one iteration, but cannot move a median over 5 or more.
 
 \par\noindent
 {\bf (e) Interpolate.} The fine weights $\omega_{d\beta p}$ are interpolated linearly in $d$
-between the values $\Omega_{b\beta p}$ at the centers of neighboring bins. A DM gets weight 0 if
+between the values $\Omega_{\bar d\beta p}$ at the centers of neighboring bins. A DM gets weight 0 if
 either of the two bins it interpolates from has weight 0. Below the center of the first bin,
 including the lowest 32 DM indices, the line through the first two bins is extrapolated; above the
 center of the last bin, its weight is used. These weights are used by the {\em next} iteration's
@@ -992,13 +1000,13 @@ the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first.
 
 The weights computed in iteration $\ell$ are used in iteration $\ell+1$. So when the variance
 becomes unreliable, one iteration of triggers has already been computed with stale weights. The
-trigger mask closes this gap. After computing the bin weights $\Omega_{b\beta p}$ in iteration
+trigger mask closes this gap. After computing the bin weights $\Omega_{\bar d\beta p}$ in iteration
 $\ell$, bonsai sets a coarse trigger $R_{\hat d\beta\hat t}$ of iteration $\ell$ to exactly zero if
-any DM bin that the cell's DM indices interpolate from has $\Omega_{b\beta p} = 0$ for any profile
+any DM bin that the cell's DM indices interpolate from has $\Omega_{\bar d\beta p} = 0$ for any profile
 $p$. This is done separately for each $\beta$.
 
 \par\noindent
-{\bf Input.} The bin weights $\Omega_{b\beta p}$ of the current iteration, shape $(8, 2, 4)$, and
+{\bf Input.} The bin weights $\Omega_{\bar d\beta p}$ of the current iteration, shape $(8, 2, 4)$, and
 the coarse triggers of the current iteration, shape $(N_{\rm tree}/n_{\rm dm}, 2, N_{\rm it}/n_t)$.
 
 \par\noindent
@@ -1018,8 +1026,8 @@ misnormalized.
 {\bf A bug in the old code.} The test reads the bin weights with the wrong array stride.\footnote{In
 {\tt fine\_grained\_\allowbreak trigger\_state.cpp}, line 477, the index {\tt rv\_wmedian[i*n1 + j]}
 should be {\tt i*n2 + j}. The bug is present on every branch of bonsai, including the one CHIME
-ran.} With two spectral indices, the mask for DM bin $b$ is decided by the weights of a lower bin
-(roughly $b/2$), and bins 5--7 are never consulted. The weights themselves are correct, so the
+ran.} With two spectral indices, the mask for DM bin $\bar d$ is decided by the weights of a lower bin
+(roughly $\bar d/2$), and bins 5--7 are never consulted. The weights themselves are correct, so the
 damage is limited: an unstable high-DM bin is masked one iteration late (through its zero weights),
 and a stable high-DM bin can be masked because a lower bin is unstable. A port should follow the
 intended rule above.
@@ -1078,7 +1086,7 @@ sets the prediction of \S\ref{sec:cf_running} to $\hat v = 1$ once a bin's sweep
 before). The stability test then always passes, and the weights become a plain running
 measurement:
 \begin{equation}
-\Omega_{b\beta p}^{-2} = \mbox{median over the last 11 iterations of } m_{b\beta p}.
+\Omega_{\bar d\beta p}^{-2} = \mbox{median over the last 11 iterations of } m_{\bar d\beta p}.
 \end{equation}
 The trigger mask is still applied, but only for incomplete sweeps, fewer than 5 iterations with
 complete sweeps, and all-zero data. So the startup is much shorter: one full sweep plus a few
@@ -1133,7 +1141,7 @@ $\mu$, $v$ & weighted mean and variance of a set of samples & \ref{sec:cf_rfi} \
 $V_f$, $W_f$, $D_f$ & mask filler state: variance, weight, auxiliary & \ref{sec:cf_mask_filler} \\
 $B$, $\lambda$, $\kappa$ & segment length 32; variance and weight update rates & \ref{sec:cf_mask_filler} \\
 $x_{ft}$ & mask filler output, the dedisperser's input & \ref{sec:cf_mask_filler} \\
-$\bar V_c$ & variance record: mean of $W_f^2 V_f$ over frequency bin $c$ ($0 \le c < 16$) & \ref{sec:cf_mask_filler} \\
+$\bar V_{\bar f}$ & variance record: mean of $W_f^2 V_f$ over frequency bin $\bar f$ ($0 \le \bar f < 16$) & \ref{sec:cf_mask_filler} \\
 $\gamma$ & tree, downsampled in time by $2^\gamma$ ($0 \le \gamma < 5$) & \ref{sec:cf_dedispersion} \\
 $N_{\rm tree}$, $j$ & number of tree channels (and of trial DMs); tree channel & \ref{sec:cf_dedispersion} \\
 $d$ & DM index: delay across the band, in tree samples & \ref{sec:cf_dedispersion} \\
@@ -1145,10 +1153,10 @@ $\omega_{d\beta p}$, $\rho_{d\beta p}[t]$ & normalizing weight; signal-to-noise 
 $R_{\hat d\beta\hat t}$; $n_{\rm dm}$, $n_t$ & coarse trigger; cell size in DM indices and tree samples & \ref{sec:cf_peak_finding} \\
 $\ell$, $N_{\rm it}$ & tree iteration; its length in tree samples & \ref{sec:cf_dedispersion} \\
 $\sigma_f^2$ & noise variance of the dedisperser's input in channel $f$ & \ref{sec:cf_normalization} \\
-$A_{d\beta pf}$, $T_{cb\beta p}$ & variance response to channel $f$; its coarse-grained form & \ref{sec:cf_normalization} \\
-$b$ & bin of DM indices ($0 \le b < 8$) & \ref{sec:cf_normalization} \\
+$A_{d\beta pf}$, $T_{\bar f\bar d\beta p}$ & variance response to channel $f$; its coarse-grained form & \ref{sec:cf_normalization} \\
+$\bar d$ & bin of DM indices ($0 \le \bar d < 8$) & \ref{sec:cf_normalization} \\
 $m$, $\hat v^{\pm}$, $\hat v$, $r$ & measured variance; predicted bounds and mean; $\sqrt{\hat v/m}$ & \ref{sec:cf_normalization} \\
-$\Omega_{b\beta p}$ & weight of DM bin $b$, interpolated to give $\omega_{d\beta p}$ & \ref{sec:cf_normalization} \\
+$\Omega_{\bar d\beta p}$ & weight of DM bin $\bar d$, interpolated to give $\omega_{d\beta p}$ & \ref{sec:cf_normalization} \\
 \bottomrule
 \end{tabular}
 \end{center}
