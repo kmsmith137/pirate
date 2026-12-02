@@ -832,8 +832,9 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("src"),
                py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
                "Copy host weights to a new GPU array in this layout (converting to ``dtype``).\n\n"
-               "Slow (an element-by-element host loop) and synchronous (a cudaMemcpy on the\n"
-               "default stream): meant for setup and tests, not for every chunk.\n\n"
+               "An element-by-element host loop, then a cudaMemcpy on the default stream, so\n"
+               "it is synchronous, and its cost grows with the array: 1-5 ms per tree for one\n"
+               "CHIME beam, but ~100 ms per beam at CHORD scale.\n\n"
                "Parameters\n"
                "----------\n"
                "src : numpy.ndarray\n"
