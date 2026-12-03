@@ -4,7 +4,8 @@ files (one at a time with ``AssembledChunk``, or a whole list, several at once, 
 with a numpy reference), and the two containers that chain them -- Pipeline and
 RfiMaskPipeline -- which read the old json configs and read/write a yaml format of their own.
 Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
-which normalizes the dedisperser's output.
+which normalizes the dedisperser's output, and its transfer matrix for pirate's trees
+(``ChimeTransferMatrix``).
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
@@ -81,6 +82,10 @@ from .ChimePreDedisperser import ChimePreDedisperser
 # re-exported: import it from pirate_frb.chimefrb.ChimeVarianceRingbuf.
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
+
+# The estimator's transfer matrix T for pirate's trees, and the binned mean square of a tree's
+# output that T predicts (the estimator's other input).
+from .ChimeTransferMatrix import ChimeTransferMatrix
 
 # WARNING: the CLASSES above are load-bearing, and not merely a convenience. utils.
 # resolve_class() turns a yaml 'class_name' into a class by getattr() on this package, so
