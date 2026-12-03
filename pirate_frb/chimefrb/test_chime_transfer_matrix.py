@@ -1,0 +1,401 @@
+"""Randomized noise test of ChimeTransferMatrix: E[m] = T V on Gaussian noise.
+
+Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
+
+Gaussian noise, with variance V[fbar] in every channel of frequency bin fbar, goes through
+pirate's dedisperser and GpuPfSquare (varmap's _GpuPipeline), and
+ChimeTransferMatrix.binned_mean_square() reduces each tree's accumulator. The V are all
+different and spread over a factor 10, so T V depends strongly on getting the frequency bins
+right. Three checks, for every tree, DM bin, subband and profile:
+
+  1. E[m] = T V, within 6 sigma (sigma from batch means) and within a ceiling of 5%; and m = 0
+     exactly where T V = 0. This is what catches a convention error in T or m that the bonsai
+     spot check cannot reach: subbands, the frequency order, and m's normalization. The
+     ceiling is what makes a small convention error fail even where sigma is large; the run
+     is long enough that sigma is well below it (see SIGMA_TARGET).
+  2. Zero bins: in some draws, some of the V are exactly 0. A subband that sees only
+     zero-variance channels must have m = 0 exactly, and one that sees a nonzero channel well
+     inside its band must have m > 0. This is the only check on which subband a row belongs
+     to: T and m share the row -> cell mapping, so a wrong mapping still gives E[m] = T V.
+  3. The two reductions of the same accumulator, with cupy and with numpy, agree to roundoff.
+
+The DM mapping is shared by T and m in the same way, so this test cannot see it. The spot
+check misc/chimefrb/spot_checks/transfer_matrix/ checks it, for the full band, against
+bonsai.
+
+MEASURED, by mutating ChimeTransferMatrix by hand, over 20 iterations: reversing the frequency
+order fails check 1 in 20 of 20, and so does dropping the division by nsamples. Swapping the
+cells of subbands 0 and 1 fails check 2 in 3 of 20: it needs a tree with both a blanked and a
+live subband, which about 20% of draws have. Assigning each row the DM bin of the next row
+passes here, as it must, and fails the spot check.
+"""
+
+import numpy as np
+
+from ..pirate_pybind11 import DedispersionConfig
+from ..utils import atomic_print
+from .ChimeTransferMatrix import ChimeTransferMatrix
+from .ChimeVarianceEstimator import ChimeVarianceEstimator
+from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
+from .testutils import default_rng as _default_rng
+
+
+# 6 sigma rather than 5, because of how many cells one run checks: a few hundred per draw, so
+# 4e5 per 1000 iterations. MEASURED over 600 draws (2.5e5 cells), the z-scores are Gaussian to
+# the precision available (standard deviation 1.00, 670 beyond 3 sigma against 667 expected,
+# 1 beyond 4 against 16), and at 5 sigma that is 0.25 false failures per 1000 iterations,
+# against 1e-3 at 6. (Two 1000-iteration runs at 5 sigma did fail once, at 5.08 sigma.)
+NSIGMA = 6.0
+
+# The ceiling, and the relative standard error that the run length aims for in the cell with
+# the fewest independent samples. At SIGMA_TARGET = CEILING/7, noise alone reaches the ceiling
+# only in a 7-sigma event, so the ceiling never fails where the 6-sigma test would pass.
+CEILING = 0.05
+SIGMA_TARGET = CEILING / 7
+
+# Batch means. Each block is longer than the longest sweep, so that blocks are nearly
+# independent (MEASURED: the correlation of consecutive blocks is consistent with zero, and
+# merging blocks four at a time leaves sigma unchanged). 128 blocks make the estimated sigma
+# good to about 6%, so that the tails are close to Gaussian (Student's t at 127 degrees of
+# freedom).
+NBLOCKS = 128
+
+# Upper bound on the chunks of one run (startup included). Each chunk costs about 0.3 ms on the
+# GPU at these sizes, and a draw that needs more is redrawn (see _draw_config()).
+MAX_CHUNKS = 6000
+
+
+####################################   drawing the case   ####################################
+
+
+def _samples_needed(geom):
+    """Input samples that bring every tree's worst cell to SIGMA_TARGET.
+
+    The mean square of n independent Gaussian samples has relative variance 2/n. A tree that
+    downsamples by 2^g sees 1/2^g of the input samples, and its widest profile, 2*max_width
+    tree samples long, correlates its output over about that many. Averaging over the DMs of a
+    bin helps little for the widest profile, so it is left out. (MEASURED over 768 draws, the
+    worst sigma comes out at 0.25 to 1.25 times SIGMA_TARGET, median 0.75.)
+    """
+    n = 0.0
+    for itree in range(geom.ntrees):
+        tree = geom.plan.trees[itree]
+        w = 2 * int(tree.primary_tree.max_width)
+        n = max(n, 2.0 * (1 << geom.tree_gamma[itree]) * w / SIGMA_TARGET**2)
+    return n
+
+
+def _settle_chunks(geom):
+    """Chunks to skip before every output of every tree is in steady state.
+
+    compute_steady_state_it0() gives, per peak-finder DM, the first steady output sample;
+    the conversion to whole chunks, with one chunk of margin, is varmap/mc.py's.
+    """
+    settle = 0
+    for itree in range(geom.ntrees):
+        tree = geom.plan.trees[itree]
+        it0 = int(np.max(geom.plan.compute_steady_state_it0(itree)))
+        nt_out = int(tree.nt_out)
+        settle = max(settle, (it0 + nt_out - 1) // nt_out + 1)
+    return settle
+
+
+def _draw_config():
+    """A random config, its sweep geometry, and an allocated _GpuPipeline; and the run length.
+
+    float32, one beam, and the ring buffer on the GPU, as varmap's GPU sweep draws them, but
+    with single_beam=True, which gives the whole chunk budget to time_samples_per_chunk: the
+    run is a fixed number of samples, and long chunks make it fewer launches. Measured over
+    300 draws: some tree has subbands in 78%, several primary trees in 45%, early triggers in
+    32%. (The config is drawn by DedispersionConfig.make_random(), from the C++ RNG.)
+
+    Returns (config, geom, pipe, block_chunks, settle_chunks). A draw whose run would exceed
+    MAX_CHUNKS, or that the GPU pipeline refuses, is redrawn whole.
+    """
+    from ..varmap.brute_force import _SweepGeometry, _GpuPipeline
+
+    for _ in range(100):
+        config = DedispersionConfig.make_random(max_toplevel_rank=9, max_early_triggers=2, single_beam=True,
+                                                force_float32=True, no_host_mega_ringbuf=True)
+        try:
+            geom = _SweepGeometry(config)
+            pipe = _GpuPipeline(geom)
+        except RuntimeError:
+            continue
+
+        # Each block is longer than the longest sweep (geom.ndata_chunks covers it), and long
+        # enough that NBLOCKS of them reach _samples_needed().
+        nt_in = geom.nt_in
+        block_chunks = max(geom.ndata_chunks + 1, int(np.ceil(_samples_needed(geom) / (NBLOCKS * nt_in))))
+        settle_chunks = _settle_chunks(geom)
+
+        if settle_chunks + NBLOCKS * block_chunks <= MAX_CHUNKS:
+            pipe.allocate()
+            return (config, geom, pipe, block_chunks, settle_chunks)
+
+    raise RuntimeError('test_chime_transfer_matrix: no affordable config in 100 draws')
+
+
+def _draw_binning(rng, geom):
+    """(nfreq_bins, nbins, nclip) for ChimeTransferMatrix.
+
+    nfreq_bins rarely divides the channel count, so that make_delim()'s unequal bins are the
+    usual case. Every (DM bin, subband) cell must hold a row, which is guaranteed if every bin
+    spans at least 2^R fine DMs (a subband's rows are at most 2^R fine DMs apart). nclip is one
+    value for every tree, or one per tree, each about half the time.
+    """
+    nfreq = geom.nfreq
+    nfreq_bins = int(rng.integers(1, min(nfreq, 32) + 1))
+
+    D = [1 << (r - R) for (r, R) in zip(geom.tree_r, geom.tree_R)]
+    nbins = int(rng.integers(1, min(8, min(D)) + 1))
+
+    # The largest nclip each tree allows at this nbins.
+    nclip_max = [(1 << r) - nbins * (1 << R) for (r, R) in zip(geom.tree_r, geom.tree_R)]
+
+    if rng.uniform() < 0.5:
+        nclip = int(rng.integers(0, min(min(nclip_max), 64) + 1))
+    else:
+        nclip = [int(rng.integers(0, min(n, 64) + 1)) for n in nclip_max]
+
+    return (nfreq_bins, nbins, nclip)
+
+
+def _draw_variances(rng, config, geom, ctm):
+    """One variance per frequency bin of 'ctm', spread over a factor 10. In 60% of the draws,
+    some of them are exactly 0, but never all of them.
+
+    Three patterns of zeros, equally often. A random subset of the bins puts zeros inside a
+    subband's band. A contiguous run of bins, often from one end of the band, and the bins
+    that one randomly chosen subband sees, blank whole subbands: that is what check 2 needs
+    in order to tell subbands apart.
+    """
+    (nfreq, nfreq_bins, e) = (ctm.nfreq, ctm.nfreq_bins, ctm.freq_bin_edges)
+    V = 10.0 ** rng.uniform(0.0, 1.0, size=nfreq_bins)
+
+    if (nfreq_bins == 1) or (rng.uniform() >= 0.6):
+        return V
+
+    zero = np.zeros(nfreq_bins, dtype=bool)
+    u = rng.uniform()
+
+    if u < 1/3:
+        zero = rng.uniform(size=nfreq_bins) < rng.uniform(0.2, 0.8)
+    elif u < 2/3:
+        n = int(rng.integers(1, nfreq_bins))       # run length, 1 to nfreq_bins-1
+        a = int(rng.choice([0, nfreq_bins - n, rng.integers(0, nfreq_bins - n + 1)]))
+        zero[a:a+n] = True
+    else:
+        tree = geom.plan.trees[int(rng.integers(geom.ntrees))]
+        (lo, hi, _, _) = _subband_channels(config, tree, int(rng.integers(tree.frequency_subbands.N)))
+        # Pirate channels [lo, hi) are record channels [nfreq-hi, nfreq-lo), which overlap the
+        # bins [b0, b1).
+        b0 = np.searchsorted(e, nfreq - hi, side='right') - 1
+        b1 = np.searchsorted(e, nfreq - lo, side='left')
+        zero[b0:b1] = True
+
+    if np.all(zero):
+        zero[rng.integers(nfreq_bins)] = False
+
+    V[zero] = 0.0
+    return V
+
+
+####################################   running the noise   ####################################
+
+
+def _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks):
+    """Feed Gaussian noise through the pipeline, and return each block's m.
+
+    Returns a list over trees of arrays of shape (NBLOCKS, nbins, N, P). Also checks, once per
+    block, that the numpy and cupy reductions of the same accumulator agree (check 3).
+    """
+    import cupy as cp
+
+    # The noise is drawn in pirate's channel order (lowest frequency first), and V is in the
+    # record's (highest first): record channel j is pirate channel nfreq-1-j.
+    var_record = np.repeat(V, np.diff(ctm.freq_bin_edges))
+    sigma = cp.asarray(np.sqrt(var_record[::-1]).astype(np.float32)[None, :, None])
+    crng = cp.random.default_rng(int(rng.integers(1 << 62)))
+
+    def run_chunk(ichunk):
+        pipe.stream_in[...] = sigma * crng.standard_normal(pipe.stream_in.shape, dtype=cp.float32)
+        pipe.run_chunk(ichunk)
+
+    for ichunk in range(settle_chunks):
+        run_chunk(ichunk)
+
+    for acc in pipe.acc:
+        acc.fill(0.0)
+
+    m = [[] for _ in range(geom.ntrees)]
+    ichunk = settle_chunks
+
+    for _ in range(NBLOCKS):
+        for _ in range(block_chunks):
+            run_chunk(ichunk)
+            ichunk += 1
+
+        for itree in range(geom.ntrees):
+            nsamples = block_chunks * geom.tree_nt_ds[itree]
+            m_gpu = ctm.binned_mean_square(itree, pipe.acc[itree], nsamples)
+            m_cpu = ctm.binned_mean_square(itree, cp.asnumpy(pipe.acc[itree])[0], nsamples)
+
+            # Float64 sums of the same terms in different orders: roundoff.
+            assert np.allclose(m_gpu, m_cpu, rtol=1.0e-12, atol=0.0), (itree, np.abs(m_gpu - m_cpu).max())
+
+            m[itree].append(m_gpu)
+            pipe.acc[itree].fill(0.0)
+
+    return [np.array(x) for x in m]
+
+
+####################################   the checks   ####################################
+
+
+def _subband_channels(config, tree, n):
+    """The pirate channels (lowest frequency first) that subband n of 'tree' sees: an outer
+    range [lo, hi) that holds every channel that can reach it, and an inner one [ilo, ihi) of
+    channels that certainly do.
+
+    The subband's band comes from its toplevel tree-freq range, which is a range of delays.
+    Gridding shares a channel among the tree channels it overlaps, so a channel that straddles
+    an edge of the range reaches the subband, and that edge is located through
+    delay_to_frequency(), which agrees with the gridding's channel map only to about 1e-5
+    (DedispersionConfig::make_channel_map()). One channel of slop on each side covers both.
+    """
+    nfreq = int(config.get_total_nfreq())
+    x0 = config.frequency_to_index(config.delay_to_frequency(float(tree.n_to_toplevel_fhi(n))))
+    x1 = config.frequency_to_index(config.delay_to_frequency(float(tree.n_to_toplevel_flo(n))))
+
+    lo = max(int(np.floor(x0)) - 1, 0)
+    hi = min(int(np.ceil(x1)) + 1, nfreq)
+    ilo = int(np.ceil(x0)) + 1
+    ihi = int(np.floor(x1)) - 1
+    return (lo, hi, ilo, ihi)
+
+
+def _classify_subbands(config, geom, ctm, V):
+    """For each tree, a list over its subbands of what check 2 expects of m: 'zero' if the
+    subband sees only zero-variance channels, 'positive' if it sees a nonzero channel well
+    inside its band, and None if its only nonzero channels are within the slop of an edge."""
+    nfreq = geom.nfreq
+    var_pirate = np.repeat(V, np.diff(ctm.freq_bin_edges))[::-1]
+    ret = []
+
+    for itree in range(geom.ntrees):
+        tree = geom.plan.trees[itree]
+        ret.append([])
+        for n in range(int(tree.frequency_subbands.N)):
+            (lo, hi, ilo, ihi) = _subband_channels(config, tree, n)
+            if np.all(var_pirate[lo:hi] == 0.0):
+                ret[-1].append('zero')
+            elif np.any(var_pirate[max(ilo, 0):min(ihi, nfreq)] > 0.0):
+                ret[-1].append('positive')
+            else:
+                ret[-1].append(None)
+
+    return ret
+
+
+def _check_zero_bins(config, geom, ctm, V, m):
+    """Check 2: a subband that sees only zero-variance channels has m = 0 exactly, and one with
+    a nonzero channel well inside its band has m > 0, in every block.
+
+    Returns the number of trees in which the check could catch two subbands swapped: those with
+    both kinds of subband."""
+    ndecisive = 0
+
+    for (itree, kinds) in enumerate(_classify_subbands(config, geom, ctm, V)):
+        for (n, kind) in enumerate(kinds):
+            mn = m[itree][:, :, n, :]
+            if kind == 'zero':
+                assert np.all(mn == 0.0), (itree, n, 'subband sees only zero-variance channels, but m != 0')
+            elif kind == 'positive':
+                assert np.all(mn > 0.0), (itree, n, 'subband sees a nonzero channel, but m == 0 somewhere')
+        ndecisive += int(('zero' in kinds) and ('positive' in kinds))
+
+    return ndecisive
+
+
+def _check_expectation(geom, ctm, V, m):
+    """Check 1: E[m] = T V. Returns the largest sigma (relative to T V) over the cells."""
+    worst_sigma = 0.0
+
+    for itree in range(geom.ntrees):
+        pred = np.tensordot(V, ctm.T[itree], axes=(0, 0))       # (nbins, N, P)
+        mean = m[itree].mean(axis=0)
+        sigma = m[itree].std(axis=0, ddof=1) / np.sqrt(NBLOCKS)
+
+        # Cells that see only zero-variance channels have pred = 0 and m = 0 (check 2).
+        live = (pred > 0.0)
+        assert np.all(mean[~live] == 0.0), (itree, 'T V = 0 but m != 0')
+
+        eps = mean[live] / pred[live] - 1.0
+        rel_sigma = sigma[live] / pred[live]
+        worst_sigma = max(worst_sigma, float(rel_sigma.max(initial=0.0)))
+
+        # Written without a division: a wrong T can predict noise in a cell that has none, where
+        # m = 0 in every block and so sigma = 0.
+        bad = ~(np.abs(eps) < NSIGMA * rel_sigma) | ~(np.abs(eps) < CEILING)
+        if np.any(bad):
+            i = np.flatnonzero(bad)[np.argmax(np.abs(eps[bad]))]
+            raise AssertionError(f'test_chime_transfer_matrix: tree {itree}: m / (T V) - 1 = {eps[i]:.4g},'
+                                 f' with sigma = {rel_sigma[i]:.3g} (limits: {NSIGMA:g} sigma, and {CEILING:g})')
+
+    return worst_sigma
+
+
+def _check_estimator_conventions(ctm):
+    """T plugs into ChimeVarianceEstimator, whose DM bins are the same as ChimeTransferMatrix's."""
+    vrb = ChimeVarianceRingbuf(400.0, 800.0, ctm.nfreq_bins, capacity=3)
+    for itree in range(ctm.ntrees):
+        est = ChimeVarianceEstimator(ctm.T[itree], vrb, ctm.ndm[itree], nt_iter=1, t_pad=0, dsfac=1.0,
+                                     nclip=ctm.nclip[itree])
+        assert np.array_equal(est.bin_edges, ctm.dm_bin_edges[itree]), (itree, est.bin_edges, ctm.dm_bin_edges[itree])
+
+
+def _check_bad_arguments(config, ctm):
+    """The argument checks of the constructor and of binned_mean_square()."""
+    def expect_raise(f, *args, **kwds):
+        try:
+            f(*args, **kwds)
+        except ValueError:
+            return
+        raise AssertionError(f'expected a ValueError from {args}, {kwds}')
+
+    (D, M, N, P) = ctm._shapes[0]
+    ndm = ctm.ndm[0]
+    acc = np.zeros((D*M, P))
+
+    expect_raise(ChimeTransferMatrix, config, nfreq_bins=0)
+    expect_raise(ChimeTransferMatrix, config, nfreq_bins=ctm.nfreq + 1)
+    expect_raise(ChimeTransferMatrix, config, nbins=0)
+    expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=-1)
+    expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=ndm)
+    expect_raise(ChimeTransferMatrix, config, nbins=1, nclip=[0] * (ctm.ntrees + 1))
+    expect_raise(ctm.binned_mean_square, 0, acc[:-1], 1)
+    expect_raise(ctm.binned_mean_square, 0, acc[None, None], 1)
+    expect_raise(ctm.binned_mean_square, 0, acc, 0)
+
+
+def test_chime_transfer_matrix(iteration=0, rng=None):
+    rng = _default_rng(rng)
+
+    (config, geom, pipe, block_chunks, settle_chunks) = _draw_config()
+    (nfreq_bins, nbins, nclip) = _draw_binning(rng, geom)
+    ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=nclip)
+    V = _draw_variances(rng, config, geom, ctm)
+    _check_estimator_conventions(ctm)
+
+    m = _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks)
+    ndecisive = _check_zero_bins(config, geom, ctm, V, m)
+    worst_sigma = _check_expectation(geom, ctm, V, m)
+
+    if iteration == 0:
+        _check_bad_arguments(config, ctm)
+
+    atomic_print(f'test_chime_transfer_matrix: {geom.ntrees} tree(s), N={geom.tree_N}, nfreq={geom.nfreq},'
+                 f' nfreq_bins={nfreq_bins}, nbins={nbins}, {int(np.sum(V == 0))} zero bin(s),'
+                 f' {ndecisive} tree(s) with zero and nonzero subbands; {NBLOCKS} blocks of {block_chunks}'
+                 f' chunk(s) of {geom.nt_in}; worst sigma {worst_sigma:.2g}')
