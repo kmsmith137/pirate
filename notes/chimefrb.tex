@@ -633,9 +633,11 @@ the state owned by the caller. Its random numbers are different: each $u_{ft}$ i
 seed, the beam ID, the channel and the absolute time sample (a counter-based generator,
 Philox4x32-10), so a run is reproducible and does not depend on how it is divided into launches.
 It also treats NaN or negative weights as masked, and ignores a NaN intensity under the mask (in
-the old code, one such sample makes $V_f$ NaN forever). It does not compute the variance record,
-which is a function of the state: a caller copies the state to the host and computes it there.
-Nothing connects the kernel to the dedisperser yet.
+the old code, one such sample makes $V_f$ NaN forever). The variance record is a function of the
+state, so it is computed on the host, by {\tt variance\_record\_from\_state()}, and its history is
+kept by {\tt ChimeVarianceRingbuf} (one per beam), which also evaluates it along sweeps
+(\S\ref{sec:cf_running}). Both agree with bonsai to float32 roundoff. Nothing connects the kernel
+to the dedisperser yet.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -920,9 +922,15 @@ This is a variance only because the data have mean zero.
 $y_{d\beta p}[t]$ lie along its sweep, which can last up to 258 s. The sweep passes through
 frequency bin $\bar f$ during a window of time that depends on $d$ and $t$, so that is when $\bar V_{\bar f}$
 should be evaluated. Bonsai brackets it. It evaluates $\bar V_{\bar f}$ (interpolating linearly between
-blocks) at 8 times: where the sweep enters and where it leaves bin $\bar f$, for the lowest and the
-highest DM of bin $\bar d$, for the first and the last sample of the iteration. Let $\bar V_{\bar f}^-$ and
-$\bar V_{\bar f}^+$ be the smallest and largest of the 8 values. Then
+blocks) at 8 times: where the sweep enters and where it leaves bin $\bar f$, for the two DMs that bound
+bin $\bar d$, and for the two times that bound the iteration.\footnote{Precisely: the two DMs are the
+first index of bin $\bar d$ and the first index of the next bin, and the two times are the first
+sample of the iteration and one past its last. Both times are shifted back by a fixed latency of
+the tree (bonsai's {\tt nt\_ftree\_pad}, the padding that peak finding needs). The time that
+locates a sweep is when it reaches the {\em bottom} of the band, although bonsai's comments say
+the top.} Let $\bar V_{\bar f}^-$ and $\bar V_{\bar f}^+$ be the smallest and largest of the 8 values. Only
+these 8 times are bracketed: a change of the record between them goes unseen, and in the most
+downsampled trees a sweep spends about 39 s (10 blocks) in the lowest frequency bin alone. Then
 \begin{equation}
 \hat v^{\pm(\ell)}_{\bar d\beta p} = \sum_{\bar f} T_{\bar f\bar d\beta p}\, \bar V_{\bar f}^{\pm},
 \qquad
@@ -966,10 +974,10 @@ $m$ in one iteration, but cannot move a median over 5 or more.
 \par\noindent
 {\bf (e) Interpolate.} The fine weights $\omega_{d\beta p}$ are interpolated linearly in $d$
 between the values $\Omega_{\bar d\beta p}$ at the centers of neighboring bins. A DM gets weight 0 if
-either of the two bins it interpolates from has weight 0. Below the center of the first bin,
-including the lowest 32 DM indices, the line through the first two bins is extrapolated; above the
-center of the last bin, its weight is used. These weights are used by the {\em next} iteration's
-peak finding.
+either of the two bins it interpolates from has weight 0. Between $d = 32$ and the center of the
+first bin, the line through the first two bins is extrapolated, and the lowest 32 DM indices all
+get its value at $d = 32$; above the center of the last bin, the last bin's weight is used. These
+weights are used by the {\em next} iteration's peak finding.
 
 \subsection{Startup}
 
@@ -984,8 +992,13 @@ bin), 167--248 s in tree 1, 334--431 s in tree 2, and 407--503 s in trees 3 and 
 loses its first 1.5--2 minutes in tree 0, and up to 8 minutes in the most downsampled trees.
 
 \par\noindent
-{\bf In pirate.} There is no running estimator. {\tt GpuDedisperser::fill\_analytic\_weights()}
-computes weights from a per-channel variance $\sigma_f^2$ by the analytic formula
+{\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,
+in python on the host. $T$, the tree's timing and bonsai's tuning parameters are constructor
+arguments, so nothing specific to CHIME is built in. It agrees with bonsai to float32 roundoff,
+step by step and over long simulated runs. It is not yet connected to a dedisperser: that needs
+$T$ for pirate's trees, which differ from bonsai's, and the mean square $m$ from pirate's peak
+finder. Meanwhile, {\tt GpuDedisperser::fill\_analytic\_weights()}
+computes static weights from a per-channel variance $\sigma_f^2$ by the analytic formula
 (\ref{eq:cf_variance_map}), exactly and without detrenders (see \vmnotes{The variance map}). Its
 coarse-graining differs: the weight is constant over cells of 64 DM indices, using the largest
 variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic
@@ -1025,16 +1038,22 @@ misnormalized.
 \par\noindent
 {\bf A bug in the old code.} The test reads the bin weights with the wrong array stride.\footnote{In
 {\tt fine\_grained\_\allowbreak trigger\_state.cpp}, line 477, the index {\tt rv\_wmedian[i*n1 + j]}
-should be {\tt i*n2 + j}. The bug is present on every branch of bonsai, including the one CHIME
-ran.} With two spectral indices, the mask for DM bin $\bar d$ is decided by the weights of a lower bin
+should be {\tt i*n2 + j}, where {\tt n1} counts the spectral indices (times scattering trials) and
+{\tt n2} the profiles (times upsampling phases). The bug is harmless when ${\tt n1} = {\tt n2}$, and
+reads past the end of the array when ${\tt n1} > {\tt n2}$. It is present on every branch of bonsai,
+including the one CHIME ran.} With two spectral indices, the mask for DM bin $\bar d$ is decided by the weights of a lower bin
 (roughly $\bar d/2$), and bins 5--7 are never consulted. The weights themselves are correct, so the
 damage is limited: an unstable high-DM bin is masked one iteration late (through its zero weights),
 and a stable high-DM bin can be masked because a lower bin is unstable. A port should follow the
 intended rule above.
 
 \par\noindent
-{\bf In pirate.} Nothing equivalent. In particular, triggers computed before a tree's first full
-sweep (from partial data) are not flagged.
+{\bf In pirate.} {\tt ChimeVarianceEstimator.trigger\_mask()} follows the intended rule, not
+bonsai's. When one DM bin is unstable, the two masks differ for a third to a half of the coarse
+triggers, and over the long simulated runs of the spot checks, for about 5\%. The mask is not yet
+applied to pirate's
+triggers, and {\tt GpuDedisperser} has nothing equivalent: in particular, triggers computed
+before a tree's first full sweep (from partial data) are not flagged.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
