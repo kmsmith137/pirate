@@ -636,7 +636,8 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 //
 // Both run incrementally: call launch()/apply() once per (time chunk, beam batch). The
 // (2 * max_kernel_width) input samples preceding each chunk are carried in
-// 'persistent_state', so that profiles overlapping a chunk boundary are exact.
+// 'persistent_state', so that profiles overlapping a chunk boundary are exact. (They may
+// span several chunks, if the chunks are short.)
 //
 // The 'acc' array is float64 and is ACCUMULATED INTO (+=), never overwritten -- the caller
 // zeroes it to start a new accumulation. Float64 matters: a sweep accumulates ~10^5 terms
@@ -716,7 +717,7 @@ struct ReferencePfSquare
 struct GpuPfSquare
 {
     // 'ndm' is the number of independent time series per beam (any positive value; it need
-    // not be a power of two). 'nt_in' must be a multiple of 32.
+    // not be a power of two). 'nt_in' must be a multiple of 32, and may be less than 'tpad'.
     GpuPfSquare(long max_kernel_width, long total_beams, long beams_per_batch,
                 long ndm, long nt_in);
 
@@ -755,7 +756,8 @@ struct GpuPfSquare
     // Number of input samples carried between chunks. The longest peak-finding kernel
     // h_{Lambda-1,3} spans (2 * max_kernel_width) samples, which is the real requirement;
     // we round up to 32 so that the kernel's warm-up loop is a whole number of warp-wide
-    // iterations. (Extra history is harmless -- it just lengthens the warm-up.)
+    // iterations. (Extra history is harmless -- it just lengthens the warm-up.) A chunk may
+    // be shorter than this, in which case the history spans several chunks.
     long tpad = 0;        // = max(2 * max_kernel_width, 32)
 
     // Shape (total_beams, ndm, tpad): the 'tpad' input samples preceding the next chunk.

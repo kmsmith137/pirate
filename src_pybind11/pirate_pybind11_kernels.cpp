@@ -975,8 +975,8 @@ void register_kernel_bindings(pybind11::module &m)
                "        multiple of beams_per_batch)\n"
                "    ndm: independent time series per beam. Any positive value -- it need not\n"
                "        be a power of two, so a (Dpf, M) pair can simply be flattened.\n"
-               "    nt_in: time samples per chunk; a multiple of 32, and at least\n"
-               "        max(2*max_kernel_width, 32)")
+               "    nt_in: time samples per chunk; a multiple of 32. It may be less than\n"
+               "        tpad, in which case the history carried between chunks spans several.")
           .def("allocate", &GpuPfSquare::allocate, py::arg("allocator"),
                py::call_guard<py::gil_scoped_release>(),
                "Allocate (and zero) persistent state from a BumpAllocator. Must be called\n"

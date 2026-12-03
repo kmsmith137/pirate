@@ -1432,7 +1432,7 @@ ReferencePfSquare::ReferencePfSquare(long max_kernel_width_, long total_beams_, 
     xassert(ndm > 0);
     xassert(nt_in > 0);
 
-    // Note: unlike GpuPfSquare, there is no constraint relating nt_in to 32 or to tpad.
+    // Note: unlike GpuPfSquare, there is no constraint relating nt_in to 32.
     // See the class comment in PeakFindingKernel.hpp.
 
     this->nprofiles = 3 * integer_log2(max_kernel_width) + 1;
@@ -1582,9 +1582,8 @@ void ReferencePfSquare::test_vs_peak_finder()
     long M = fs.M;
 
     // nt_in < tpad -- a chunk SHORTER than the history the peak-finder carries between
-    // chunks -- is legal here and illegal for GpuPfSquare, which is why this test is the only
-    // place in the tree that can reach it at all (see the class comment in
-    // PeakFindingKernel.hpp on why ReferencePfSquare omits the multiple-of-32 requirement).
+    // chunks -- needs the history to span several chunks, on both sides of this comparison.
+    // (GpuPfSquare::test_random() draws it too, for the GPU kernel.)
     //
     // It arises at EXACTLY ONE grid point. tpad = max(2*Wmax, 32) and nt_in must be a
     // multiple of 32, so nt_in < tpad needs tpad > 32, i.e. Wmax = max_pf_width, and then
@@ -1916,10 +1915,34 @@ gpu_pf_square_kernel(
             acc[p] += double(s);
     }
 
-    // Save the last 'tpad' input samples, for the next chunk's warm-up pass.
+    // Save the 'tpad' samples preceding the next chunk, for its warm-up pass: the last 'tpad'
+    // samples of (old history, then this chunk). Element i is at time (nt_in - tpad + i)
+    // relative to the start of this chunk. If that is negative (only when nt_in < tpad), it
+    // comes from the old history, at index (i + nt_in).
+    //
+    // Since pstate is both read and written here, all reads are done before any write.
+    // The row belongs to this warp alone, so __syncwarp() is enough. Both bounds are
+    // multiples of 32, so each 32-sample block comes entirely from 'in' or from 'pstate'.
 
-    for (int i = lane; i < tpad; i += 32)
-        pstate[i] = in[nt_in - tpad + i];
+    constexpr int max_tpad = 2 * constants::max_pf_width;   // tpad <= max_tpad (host-checked)
+    float hist[max_tpad / 32];
+
+    #pragma unroll
+    for (int r = 0; r < max_tpad/32; r++) {
+        int i = 32*r + lane;
+        int t = nt_in - tpad + i;
+        if (i < tpad)
+            hist[r] = (t >= 0) ? in[t] : pstate[i + nt_in];
+    }
+
+    __syncwarp();
+
+    #pragma unroll
+    for (int r = 0; r < max_tpad/32; r++) {
+        int i = 32*r + lane;
+        if (i < tpad)
+            pstate[i] = hist[r];
+    }
 }
 
 
@@ -1940,8 +1963,8 @@ GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_p
     xassert(ndm > 0);
     xassert(nt_in > 0);
 
-    // The kernel processes 32 time samples per warp-wide iteration, and copies the chunk's
-    // last 'tpad' samples into the persistent state.
+    // The kernel processes 32 time samples per warp-wide iteration. Note that nt_in may be
+    // smaller than tpad: the history carried to the next chunk then spans several chunks.
     xassert_divisible(nt_in, 32);
 
     this->nprofiles = 3 * integer_log2(max_kernel_width) + 1;
@@ -1949,7 +1972,8 @@ GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_p
     this->nrows = beams_per_batch * ndm;
     this->tpad = std::max(2 * max_kernel_width, 32L);
 
-    xassert_ge(nt_in, tpad);
+    // The kernel's history update holds tpad samples in registers, sized for this bound.
+    xassert_le(tpad, 2L * constants::max_pf_width);
 
     // Global memory traffic per launch: the input, plus the warm-up re-read of 'tpad'
     // samples and the read+write of the persistent state, plus the float64 accumulator
@@ -2046,18 +2070,26 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
 
 void GpuPfSquare::test_random()
 {
-    long Wmax = pow2(rand_int(0, integer_log2(constants::max_pf_width) + 1));
+    // A "short chunk" (nt_in < tpad) is where the history carried to the next chunk spans
+    // several chunks. Since tpad = max(2*Wmax, 32) <= 64 and nt_in is a multiple of 32, it
+    // arises only at Wmax = max_pf_width, nt_in = 32. Drawing Wmax and nt_in independently
+    // would reach it a few percent of the time, so it is asked for outright on a quarter of
+    // the draws, with enough chunks for the history to come from two chunks back.
+    bool short_chunk = (rand_uniform() < 0.25);
+
+    long Wmax = short_chunk ? long(constants::max_pf_width)
+                            : pow2(rand_int(0, integer_log2(constants::max_pf_width) + 1));
     long ndm = rand_int(1, 65);   // a row count, so deliberately not always a power of two
-    long nchunks = rand_int(1, 5);
+    long nchunks = short_chunk ? rand_int(3, 9) : rand_int(1, 5);
 
     auto v = ksgpu::random_integers_with_bounded_product(3, std::max(2000/ndm, 8L));
     long beams_per_batch = v[0];
     long nbatches = v[1];
     long total_beams = beams_per_batch * nbatches;
 
-    // The GPU kernel requires nt_in to be a multiple of 32, and at least tpad = max(2*Wmax,32).
-    // Both bounds are multiples of 32, so the max below is too.
-    long nt_in = std::max(32 * v[2], std::max(2*Wmax, 32L));
+    // The GPU kernel requires nt_in to be a multiple of 32. Outside the short-chunk case,
+    // nt_in >= tpad (often equal), which is a multiple of 32 too.
+    long nt_in = short_chunk ? 32L : std::max(32 * v[2], std::max(2*Wmax, 32L));
 
     GpuPfSquare gpu_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in);
     ReferencePfSquare ref_kernel(Wmax, total_beams, beams_per_batch, ndm, nt_in);
