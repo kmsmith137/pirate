@@ -146,11 +146,14 @@ class ChimeVarianceRingbuf:
         self.capacity = int(capacity)
         self.nchunks = 0
 
-        # Bin edges linear in frequency, as in bonsai (not equally spaced in delay).
+        # Bin edges linear in frequency, as in bonsai (not equally spaced in delay). The two ends
+        # are set exactly, since the arithmetic can miss them by an ulp.
         n = self.nfreq_bins
         i = np.arange(n + 1)
         freq = (i * freq_lo + (n - i) * freq_hi) / n
         self.frac_delay = (freq_lo**-2 - freq**-2) / (freq_lo**-2 - freq_hi**-2)
+        self.frac_delay[0] = 1.0
+        self.frac_delay[n] = 0.0
 
         # Entry k is in row (k % capacity).
         self._rb = np.zeros((self.capacity, n))
