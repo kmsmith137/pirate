@@ -248,6 +248,44 @@ class Test:
 
         return ok
 
+    def check_bound(self, label, got, want, bound, why=None):
+        """Check |got - want| <= bound elementwise, where 'bound' is an array: a roundoff bound
+        derived for each element, when no single rtol/atol describes the error.
+
+        Reports the largest |got - want| / bound (which must be <= 1), and the largest
+        relative difference, for comparison with the other checks. Where 'bound' is 0, the two
+        must agree exactly.
+        """
+
+        got = np.asarray(got, dtype=np.float64)
+        want = np.asarray(want, dtype=np.float64)
+        bound = np.broadcast_to(np.asarray(bound, dtype=np.float64), want.shape)
+
+        if got.shape != want.shape:
+            self.failures.append("%s: shape %s vs %s" % (label, got.shape, want.shape))
+            print("  FAIL %s: shape %s vs %s" % (label, got.shape, want.shape))
+            return False
+
+        err = np.abs(got - want)
+        ratio = np.where(err > 0, err / np.where(bound > 0, bound, 1.0e-300), 0.0)
+        worst = float(ratio.max()) if ratio.size else 0.0
+        denom = np.where(want != 0.0, np.abs(want), 1.0)
+        rel = float((err / denom).max()) if err.size else 0.0
+
+        ok = (worst <= 1.0)
+        print("  %s %-22s max |diff|/bound %.3g   (max rel diff %.3g)"
+              % ("ok  " if ok else "FAIL", label, worst, rel))
+        if why:
+            print("       %s" % why)
+
+        if not ok:
+            i = int(np.argmax(ratio))
+            print("       worst at flat index %d: got %.17g, want %.17g, bound %.3g"
+                  % (i, got.flat[i], want.flat[i], bound.flat[i]))
+            self.failures.append("%s: |diff| exceeds the bound by a factor %.3g" % (label, worst))
+
+        return ok
+
     def check_sandwich(self, label, got, lo, hi, why=None):
         """Check lo <= got <= hi elementwise, and say how far outside anything fell.
 
