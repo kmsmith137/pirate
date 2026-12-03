@@ -132,10 +132,33 @@ else, so that they do not depend on where a run starts, or on how it is split in
 driver gets the beam id from `AssembledChunk.beam_id`, and the time from
 `fpga_begin / fpga_counts_per_sample`. The old scalar code (`scalar_mask_fill_in_place()`) is
 not equivalent to the old AVX2 code, which is the one that ran in production, and the one we
-ported. We did not port bonsai's record of the weighted variance (`bonsai::online_mask_filler`):
-it is a function of the state, so a driver can copy the state to the host after each launch, and
-compute it there. The output has the frequency order of the input, highest first, so whatever
+ported. The kernel does not compute bonsai's record of the weighted variance (the record part
+of `bonsai::online_mask_filler`): it is a function of the state, so a driver copies the state to
+the host after each launch, and computes it there with `variance_record_from_state()` (next
+paragraph). The output has the frequency order of the input, highest first, so whatever
 consumes it needs to set `DedispersionPlan::Params::input_freq_descending`.
+
+After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
+(`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.
+`ChimeVarianceRingbuf` (`pirate_frb/chimefrb/ChimeVarianceRingbuf.py`, one per beam) is the
+variance record: once per chunk the caller pushes the mean of W^2 V over each frequency bin,
+computed from the mask filler's state by `variance_record_from_state()`, and the record is then
+evaluated along dispersion sweeps. `ChimeVarianceEstimator` (`ChimeVarianceEstimator.py`, one per
+tree) turns the measured mean square of the unnormalized peak-finder output, per DM bin, into the
+bin weights Omega once per tree iteration: it predicts the variance from the record and a
+transfer matrix T, and takes the median ratio of measurement to prediction over the recent
+iterations in which the prediction was stable. It also interpolates Omega to arbitrary DM
+positions, and computes the trigger mask. Everything is float64, and T, the tree's timing, the
+spectator and profile axes (bonsai's spectral indices and profiles) and bonsai's tuning
+parameters are constructor arguments, so that nothing CHIME-specific is built in. Two
+departures from bonsai are deliberate: the trigger mask follows the intended rule rather than
+bonsai's stride bug (the tex note, section 9; `trigger_mask()` takes flags of the caller's,
+which is how the spot checks reproduce the bug when comparing), and the classes apply nothing:
+the caller multiplies by the weights and zeroes the masked triggers. One footgun: in
+`eval_sweep()`, `ns_f` is the time at which the sweep reaches the BOTTOM of the band, whatever
+bonsai's comments say. Four spot checks compare the classes with bonsai: `variance_record`,
+`estimator_steps` (one helper at a time), `trigger_mask`, and `running_estimator` (the whole
+loop).
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
