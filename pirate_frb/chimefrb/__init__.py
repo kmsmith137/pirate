@@ -3,6 +3,8 @@ files (one at a time with ``AssembledChunk``, or a whole list, several at once, 
 ``AssembledChunkReader``), GPU ports of the transforms in its production RFI chain (each
 with a numpy reference), and the two containers that chain them -- Pipeline and
 RfiMaskPipeline -- which read the old json configs and read/write a yaml format of their own.
+Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
+which normalizes the dedisperser's output.
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
@@ -72,6 +74,13 @@ from .RfiMaskPipeline import RfiMaskPipeline
 # The driver: a stream of AssembledChunks in, one RFI mask per chunk out, with the chain
 # and the GPU in between. Not a transform.
 from .ChimePreDedisperser import ChimePreDedisperser
+
+# Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
+# only): the beam's variance record, and one estimator per tree. The record's entries are
+# computed from GpuMaskFillingKernel's state by variance_record_from_state(), which is not
+# re-exported: import it from pirate_frb.chimefrb.ChimeVarianceRingbuf.
+from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
+from .ChimeVarianceEstimator import ChimeVarianceEstimator
 
 # WARNING: the CLASSES above are load-bearing, and not merely a convenience. utils.
 # resolve_class() turns a yaml 'class_name' into a class by getattr() on this package, so
