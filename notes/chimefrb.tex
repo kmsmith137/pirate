@@ -765,8 +765,14 @@ DedispersionPlan::Params} accepts CHIME's frequency order. Its trees differ in t
 downsampled tree keeps only the upper half of its DM range, so the trees do not overlap, and wide
 pulses are found by wider peak-finding profiles instead (\S\ref{sec:cf_peak_finding}). And there
 are no spectral index trials; pirate's frequency subbands catch band-limited bursts, which is
-related but not the same. The config {\tt chime.yml} approximates CHIME's geometry. pirate's tree
-output has not been compared with bonsai's.
+related but not the same. The config {\tt chime.yml} approximates CHIME's geometry. One more
+difference is only a normalization: pirate's tree multiplies each pairwise merge by $1/\sqrt{2}$,
+so its output is $2^{-r/2}$ times bonsai's plain sum, for a tree with $2^r$ channels. The two
+trees have been compared through their output variance (the {\tt transfer\_matrix} spot check,
+on one tree with no spectral index trials or subbands): for unit variance in every channel, the
+variance of every DM index agrees to float32 roundoff, once that factor is divided out. A
+channel given a different delay at some DM would change that DM's variance by about one part
+in the number of channels, so the two trees round every delay the same way.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -995,10 +1001,14 @@ loses its first 1.5--2 minutes in tree 0, and up to 8 minutes in the most downsa
 {\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,
 in python on the host. $T$, the tree's timing and bonsai's tuning parameters are constructor
 arguments, so nothing specific to CHIME is built in. It agrees with bonsai to float32 roundoff,
-step by step and over long simulated runs. It is not yet connected to a dedisperser: that needs
-$T$ for pirate's trees, which differ from bonsai's, and the mean square $m$ from pirate's peak
-finder. Meanwhile, {\tt GpuDedisperser::fill\_analytic\_weights()}
-computes static weights from a per-channel variance $\sigma_f^2$ by the analytic formula
+step by step and over long simulated runs. {\tt ChimeTransferMatrix} computes $T$ for pirate's
+trees, with subbands in place of spectral indices, and the mean square $m$ from pirate's
+accumulator of squared profile outputs, binned the same way; on Gaussian noise, $m$ agrees with
+$\sum_{\bar f} T_{\bar f} \bar V_{\bar f}$ within its statistical error. On a tree that both
+codes can build, its $T$ agrees with bonsai's to the roundoff of bonsai's float32 sums, apart
+from pirate's normalization of the tree and the profiles. The estimator is not yet connected to
+a dedisperser. Meanwhile, {\tt GpuDedisperser::fill\_analytic\_weights()} computes static
+weights from a per-channel variance $\sigma_f^2$ by the analytic formula
 (\ref{eq:cf_variance_map}), exactly and without detrenders (see \vmnotes{The variance map}). Its
 coarse-graining differs: the weight is constant over cells of 64 DM indices, using the largest
 variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic

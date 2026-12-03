@@ -160,6 +160,31 @@ bonsai's comments say. Four spot checks compare the classes with bonsai: `varian
 `estimator_steps` (one helper at a time), `trigger_mask`, and `running_estimator` (the whole
 loop).
 
+The estimator's two inputs from the dedisperser side come from `ChimeTransferMatrix`
+(`pirate_frb/chimefrb/ChimeTransferMatrix.py`, host-side python): the transfer matrix T of
+every tree of a `DedispersionConfig`, and `binned_mean_square()`, which reduces a tree's
+`GpuPfSquare` accumulator (numpy or cupy) to the binned mean square m that T predicts. Both use
+one binning, implemented once: frequency bins in the record's order (highest frequency first,
+which is the opposite of pirate's), DM bins over each tree's own fine DM index, and subbands in
+place of bonsai's spectral indices. A subband below the top level has coarser DM resolution,
+so each of its rows covers several fine DMs; T and m are means over the rows of a (DM bin,
+subband) cell, and the class docstring states the row -> cell mapping. T is computed from
+`nfreq_bins` calls to `fast_varmap.compute_detrender_free_varfine()`, one or two seconds at
+CHIME's size, and is exact with no detrender. Pirate's T is not bonsai's, even for the same
+tree: pirate's tree multiplies each merge by 1/sqrt(2), and its profiles peak at 1, so its
+variances are bonsai's divided by 2^r * (1, 1, 9, 4) for a tree with 2^r channels and the four
+ab4 profiles. The `transfer_matrix` spot check measures exactly that, on one tree with no
+spectral-index trials or subbands, and finds the per-DM variance and T otherwise equal to float32
+roundoff -- so the two trees round every channel's delay the same way. (Bonsai sums T in
+float32, about 16000 terms per element, which costs it 1e-4; the driver repeats its loop in
+float64, and pirate is compared with that.) Subbands, the frequency order and m's normalization
+are beyond the spot check, and are covered by a noise test in `test --cfrb`: Gaussian noise
+with a different variance in each frequency bin, through `_GpuPipeline`, gives E[m] = T V, and
+a subband that sees only zero-variance bins gives m = 0 exactly. Not decided here, and left to
+whatever connects the estimator to a dedisperser: pirate's downsampled trees keep only the
+upper half of their DM range, so their DM index d is not a sweep of d tree samples, as the
+estimator assumes, and clipping their lowest `nclip` DMs means something different there.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
 it sees, at its own resolution, with `RfiMaskPackingKernel`. It is the old `mask_counter` in

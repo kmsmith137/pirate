@@ -21,7 +21,8 @@ configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts on
 mask per chunk, which is how `pirate_frb cfrb reproduce_rfimask` compares pirate's masks
 with the ones the telescope saved. After dedispersion, `ChimeVarianceRingbuf` and
 `ChimeVarianceEstimator` port bonsai's running variance estimator, which normalizes each
-tree's output, to python on the host.
+tree's output, to python on the host, and `ChimeTransferMatrix` supplies the estimator's
+transfer matrix for pirate's trees, and the mean square it predicts.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
@@ -70,6 +71,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 | [`AssembledChunkReader`](AssembledChunkReader.md) | Reads a list of those files with a thread pool, and hands them back in filename order |
 | [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
 | [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
+| [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
 | [`ChimeVarianceEstimator`](ChimeVarianceEstimator.md) | Bonsai's running variance estimator, for one tree: the bin weights that normalize the dedisperser's output, their interpolation to DMs, and the trigger mask (host only) |
 | [`ChimeVarianceRingbuf`](ChimeVarianceRingbuf.md) | The variance record, one per beam: the mask filler's predicted variance in a few frequency bins, kept per chunk and evaluated along dispersion sweeps (host only) |
 | [`ExamplePythonTransform`](ExamplePythonTransform.md) | A worked example of a cupy transform: a 3-sigma clip per channel |
@@ -99,6 +101,7 @@ AssembledChunk
 AssembledChunkReader
 ChimeDequantizationKernel
 ChimePreDedisperser
+ChimeTransferMatrix
 ChimeVarianceEstimator
 ChimeVarianceRingbuf
 ExamplePythonTransform
