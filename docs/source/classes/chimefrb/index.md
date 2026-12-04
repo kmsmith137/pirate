@@ -22,7 +22,9 @@ mask per chunk, which is how `pirate_frb cfrb reproduce_rfimask` compares pirate
 with the ones the telescope saved. After dedispersion, `ChimeVarianceRingbuf` and
 `ChimeVarianceEstimator` port bonsai's running variance estimator, which normalizes each
 tree's output, to python on the host, and `ChimeTransferMatrix` supplies the estimator's
-transfer matrix for pirate's trees, and the mean square it predicts.
+transfer matrix for pirate's trees, and the mean square it predicts. `ChimeDedisperser` is
+the dedisperser in between: one beam through pirate's kernels, with peak-finding weights set
+by the caller, and the sum of squares that the estimator reads.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
@@ -69,6 +71,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 |---|---|
 | [`AssembledChunk`](AssembledChunk.md) | One "assembled_chunk in msgpack format" data file, and its decode methods |
 | [`AssembledChunkReader`](AssembledChunkReader.md) | Reads a list of those files with a thread pool, and hands them back in filename order |
+| [`ChimeDedisperser`](ChimeDedisperser.md) | Dedisperses one beam with pirate's kernels and peak-finds with the caller's weights; also the sum of squares the variance estimator needs |
 | [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
 | [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
 | [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
@@ -99,6 +102,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 
 AssembledChunk
 AssembledChunkReader
+ChimeDedisperser
 ChimeDequantizationKernel
 ChimePreDedisperser
 ChimeTransferMatrix

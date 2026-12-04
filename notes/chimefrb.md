@@ -186,6 +186,33 @@ pirate's downsampled trees keep only the upper half of their DM range, so their 
 not a sweep of d tree samples, as the estimator assumes, and clipping their lowest `nclip` DMs
 means something different there.
 
+The dedisperser in between is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
+python on pirate's kernels), one beam per instance. It is a parallel path to `GpuDedisperser`,
+not a change to it. Up to the subband array `sb_out` that `GpuSbDedispersionKernel` writes, it
+launches the same kernels from python, on one cupy stream, as varmap's `_GpuPipeline` does; then
+it runs `GpuPeakFindingKernel` and `GpuPfSquare` on `sb_out`. `GpuDedisperser` fuses that second
+half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot give the estimator its
+input: `GpuPfSquare`'s accumulator `acc`, which `ChimeTransferMatrix.binned_mean_square()`
+reduces. The price is speed, which does not matter offline: at CHIME's size, 11.6 ms of GPU time
+per 4096-sample chunk (4.03 s of data) with no subbands, and 18.4 ms with half-bands, against 8.1
+and 8.9 ms for `GpuDedisperser`.
+
+Using it: the config must be float32 (the subband kernel is float32-only), with one beam and the
+whole ring buffer on the GPU, as `configs/chimefrb/dedisperser_nosb.yml` and `dedisperser_sb.yml`
+are. The input is highest frequency first, as the mask filler writes it. Everything is queued on
+the current stream, and nothing synchronizes except `set_weights()` given a cupy array (its
+check that the weights are finite and >= 0 reads a flag back). The outputs are valid once the
+stream has caught up, and the next chunk overwrites them, except `acc`, which accumulates until
+the caller zeroes it. The peak-finding weights are the caller's, and every tree needs them before the first chunk.
+`set_weights()` copies them into the kernel's strided layout with cupy, on the same stream
+(`expand_pf_weights()`), so a change applies from exactly the next chunk, and cannot race the
+chunks already queued. (`GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the
+test's reference.) The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
+weights, changing mid-stream, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
+which also checks `sb_out`, and `acc` through `ReferencePfSquare`. The `out_max` of
+`GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with half-bands,
+where the two kernels round the full band's rows differently.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
 it sees, at its own resolution, with `RfiMaskPackingKernel`. It is the old `mask_counter` in

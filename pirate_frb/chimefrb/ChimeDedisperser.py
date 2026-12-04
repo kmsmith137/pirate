@@ -100,7 +100,7 @@ class ChimeDedisperser:
     The production dedisperser, ``GpuDedisperser``, does the second half in one kernel,
     ``CoalescedDdKernel2``, which never writes ``sb_out``. This chain is slower, but its
     ``sb_out`` is what ``acc`` is computed from. ``GpuDedisperser`` on the same config computes
-    the same ``out_max``, which is how this class is tested.
+    the same ``out_max``, up to float32 rounding, which is one way this class is tested.
 
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large
