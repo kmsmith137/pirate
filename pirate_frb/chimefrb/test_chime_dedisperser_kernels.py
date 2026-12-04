@@ -9,11 +9,11 @@ The chain, for each target config, is::
         -> GpuSbDedispersionKernel -> sb_out -> GpuPeakFindingKernel  (per tree)
                                             -> GpuPfSquare
 
-and the target configs are configs/dedispersion/chime.yml in float32, at 1024-sample chunks
-and one beam, with the ring buffer entirely on the GPU (max_gpu_clag 10000), for two subband
-vectors: [0,0,0,0,1] (no subbands) and [0,0,0,3,1] (three overlapping half-bands plus the
-full band). They are written out below rather than read from configs/, which is not
-packaged with pirate_frb.
+and the target configs are configs/dedispersion/chime.yml in float32, at 4096-sample chunks
+of CHIME's 0.98304 ms samples and one beam, with the ring buffer entirely on the GPU
+(max_gpu_clag 10000), for two subband vectors: [0,0,0,0,1] (no subbands) and [0,0,0,3,1]
+(three overlapping half-bands plus the full band). They are written out below rather than
+read from configs/, which is not packaged with pirate_frb.
 
 Nothing is launched: the check constructs and allocates every kernel, which is enough to
 fail, with the kernel registry's message, if a row is missing from makefile_helper.py.
@@ -31,9 +31,9 @@ from ..utils import atomic_print
 CHIME_CONFIG_YAML = """
 zone_nfreq: [16384]
 zone_freq_edges: [400, 800]
-time_sample_ms: 1.0
+time_sample_ms: 0.98304
 toplevel_tree_rank: 15
-time_samples_per_chunk: 1024
+time_samples_per_chunk: 4096
 dtype: float32
 frequency_subband_counts: {subband_counts}
 primary_trees:
