@@ -28,6 +28,14 @@ documentation snapshots (do not edit them by hand; regenerate by running
   pirate_frb cfrb time_pipeline configs/chimefrb/rfi_21_03_07.yml --nbeams 1 8
   ```
 
+  `dedisperser_nosb.yml` and `dedisperser_sb.yml` are dedispersion configs (the format of
+  `dedispersion/` below) for `ChimeDedisperser`, which dedisperses one beam of CHIME data
+  with pirate's kernels. Their trees are those of `dedispersion/chime.yml`, in float32, at
+  CHIME's 0.98304 ms sample, 4096-sample chunks and one beam, with the ring buffer entirely
+  on the GPU; each field that differs from `chime.yml` has a comment saying why.
+  `dedisperser_nosb.yml` has no frequency subbands, and `dedisperser_sb.yml` has three
+  overlapping half-bands plus the full band.
+
 - **`dedispersion/`** -- GPU dedispersion pipeline configs (frequency zones, tree rank,
   downsampling levels, peak-finding parameters, batching, etc.). Used by several
   subcommands, most directly:

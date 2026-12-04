@@ -1,0 +1,42 @@
+# Dedispersion config for the chimefrb port's ChimeDedisperser (pirate_frb.chimefrb), with no
+# frequency subbands. dedisperser_sb.yml is the same config with half-band subbands.
+#
+# The trees are those of configs/dedispersion/chime.yml. Each field that differs from chime.yml
+# has a comment saying why. For documentation on the file format, see
+# configs/dedispersion/chord_sb2_et.yml.
+
+zone_nfreq: [16384]
+zone_freq_edges: [400, 800]
+
+# CHIME's real sample (chime.yml rounds it to 1.0), so that the trees' DM ranges are right.
+time_sample_ms: 0.98304
+
+# ChimeDedisperser runs GpuSbDedispersionKernel, which is float32-only (chime.yml: float16).
+dtype: float32
+
+# Bonsai's block, 4096 samples (4.03 s). The variance estimator updates once per chunk, so its
+# record has bonsai's cadence (chime.yml: 2048).
+time_samples_per_chunk: 4096
+
+# No frequency subbands.
+frequency_subband_counts: [0,0,0,0,1]
+
+# One beam per ChimeDedisperser (chime.yml: 250 beams, in batches of 2).
+beams_per_gpu: 1
+beams_per_batch: 1
+num_active_batches: 1
+
+# The ring buffer entirely on the GPU, which ChimeDedisperser requires (chime.yml: 3).
+max_gpu_clag: 10000
+
+# Dedispersion tree configuration follows (as in chime.yml).
+toplevel_tree_rank: 15
+
+primary_trees:
+  - {num_early_triggers: 0, max_width: 32, wt_dm_downsampling: 64, wt_time_downsampling: 64}
+  - {num_early_triggers: 0, max_width: 16, wt_dm_downsampling: 64, wt_time_downsampling: 64}
+  - {num_early_triggers: 0, max_width:  8, wt_dm_downsampling: 64, wt_time_downsampling: 64}
+  - {num_early_triggers: 0, max_width:  4, wt_dm_downsampling: 64, wt_time_downsampling: 64}
+
+# ChimeDedisperser serves no WriteFiles requests, which this bounds (chime.yml: 5000).
+future_write_max_samples: 0
