@@ -1,0 +1,459 @@
+"""Tests of ChimeDedisperser, against the float32 GpuDedisperser and ReferenceDedisperser.
+
+Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random()), which
+runs the test body on a small random config. The same body, test_chime_dedisperser(), is run
+by hand on the two CHIME configs, since at that size the CPU reference takes minutes::
+
+    from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
+    test_chime_configs('configs/chimefrb', nchunks=8)
+
+The three dedispersers get the same input and the same weights, including weights that change
+mid-stream, and share one DedispersionPlan. GpuDedisperser runs the same kernels up to the ring
+buffer, then CoalescedDdKernel2 in place of ChimeDedisperser's GpuSbDedispersionKernel ->
+GpuPeakFindingKernel, and has no sb_out or acc. ReferenceDedisperser (on the CPU) has an sb_out,
+and ReferencePfSquare on it gives the reference acc.
+
+MEASURED, by mutating ChimeDedisperser by hand: the iterations out of 20 (default seed) that
+fail.
+
+  - Skipping the lagged downsampler: 8 (it needs two or more primary trees).
+  - ichunk+1, or max(ichunk-1, 0), passed to the stage-1 kernels: 16. (ichunk-1 itself fails a
+    C++ assert at chunk 0.)
+  - set_weights() applied one chunk late, after chunk 0: 17 (it needs a weight change).
+  - The plan built without input_freq_descending: 20 (the assert in _run()).
+  - Two profiles swapped in expand_pf_weights(): 20, also with _test_weight_expansion() off.
+  - sb_out flattened as (M, Dpf) for GpuPfSquare: 15 (it needs subbands).
+"""
+
+import numpy as np
+
+import ksgpu
+
+from ..pirate_pybind11 import (DedispersionConfig, DedispersionPlan, ReferenceDedisperser,
+                               peak_finding_test_tolerance)
+from ..core import BumpAllocator, CudaStreamPool
+from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
+from ..utils import atomic_print
+from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights
+from .testutils import default_rng as _default_rng
+
+
+# sb_out tolerance (epsabs and epsrel, in the sense of ksgpu.assert_arrays_equal()): the default
+# of 'pirate_frb test --sbdd', 10 * float32 precision. The elements are O(1) (the tree
+# normalizes each merge by 1/sqrt(2)), and the two sides are float32 trees summed in different
+# orders, whose roundoff is about eps * sqrt(tree depth) ~ 1e-6 at CHIME's size. MEASURED: the
+# largest difference is 3.6e-7 of max |out_sb|, over 100 random draws and the two CHIME configs.
+SB_EPS = 1.0e-5
+
+# acc tolerance: that of 'pirate_frb test --pfsq' (GpuPfSquare.test_random()). Both sides sum the
+# same non-negative squares in float32, in different orders, from sb_out arrays that agree to
+# SB_EPS, so the error is float32 roundoff, well below 1e-4 relative. MEASURED: at most 2.4e-7 of
+# max |acc|, over the same runs.
+ACC_EPS = 1.0e-4
+
+# Cost cap for the wired test, on the number of input samples (nfreq * nt_in * nchunks), a proxy
+# for the CPU reference's time. MEASURED over 100 iterations: median 0.2 s, at most 1.6 s.
+MAX_INPUT_SAMPLES = 1 << 23
+
+
+def _random_weights(rng, shape):
+    """Random weights in [0,1), of which a random fraction (sometimes all, sometimes none) is
+    zero: the probability p of keeping a weight is drawn from [0,1], clipped at both ends, as
+    in notes/unit_tests.md item 6."""
+
+    p = np.clip(rng.uniform(-0.1, 2.0), 0.0, 1.0)
+    wt = rng.uniform(size=shape) * (rng.uniform(size=shape) < p)
+    return wt.astype(np.float32)
+
+
+class _MaxRel:
+    """Running max of ``max|a-b| / max|b|`` over many array pairs, for the report."""
+
+    def __init__(self):
+        self.value = 0.0
+
+    def add(self, a, b):
+        scale = float(np.max(np.abs(b))) if b.size else 0.0
+        diff = float(np.max(np.abs(a.astype(np.float64) - b))) if b.size else 0.0
+        if scale > 0:
+            self.value = max(self.value, diff / scale)
+
+
+def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, verbose=True):
+    """ChimeDedisperser against the float32 GpuDedisperser and ReferenceDedisperser, chunk by
+    chunk, on random input and weights.
+
+    Per chunk:
+
+    - Weights: every tree gets random weights before chunk 0, and before a random subset of
+      later chunks, a random subset of trees gets new ones. All three dedispersers get them at
+      the same chunk, which checks that a weight change takes effect at exactly the next chunk.
+    - ``acc`` is zeroed at random chunks, and the reference accumulator with it.
+    - Compares ``out_max`` with both, at ``peak_finding_test_tolerance()``; ``out_argmax``
+      through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
+      strict); ``sb_out`` with the reference's ``out_sb``; and ``acc`` with ReferencePfSquare on
+      ``out_sb``.
+
+    Everything runs on a new non-blocking cupy stream, so that work left on the legacy default
+    stream by mistake would race. GpuDedisperser is driven serially, one chunk in and one out,
+    so that its weights are never changed under a chunk in flight.
+
+    Parameters
+    ----------
+    config : DedispersionConfig
+        A config that ChimeDedisperser accepts, whose cdd2 kernels are compiled.
+    nchunks : int
+        Chunks to process.
+    sophistication : int, optional
+        ReferenceDedisperser's (0, 1 or 2). Drawn if None.
+    rng : numpy.random.Generator, optional
+        For replaying one draw; see testutils.default_rng().
+    verbose : bool, optional
+        Print a summary line.
+
+    Returns
+    -------
+    dict
+        The largest ``max|a-b| / max|b|`` over trees and chunks, for ``out_max``, ``sb_out``
+        and ``acc`` against the reference (keys ``'out_max_ref'``, ``'sb_out_ref'``,
+        ``'acc_ref'``) and ``out_max`` against GpuDedisperser (``'out_max_gdd'``); and whether
+        ``out_max`` and ``out_argmax`` agree with GpuDedisperser's bit for bit
+        (``'out_max_gdd_exact'``, ``'out_argmax_gdd_exact'``).
+    """
+
+    import cupy as cp
+
+    rng = _default_rng(rng)
+    if sophistication is None:
+        sophistication = int(rng.integers(0, 3))
+
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        return _run(config, nchunks, sophistication, rng, stream, verbose)
+
+
+def _run(config, nchunks, sophistication, rng, stream, verbose):
+    import cupy as cp
+    from ..GpuDedisperser import GpuDedisperser
+
+    cd = ChimeDedisperser(config)
+    plan = cd.plan
+
+    # The three dedispersers share this plan, so they would agree even if ChimeDedisperser
+    # forgot input_freq_descending. Hence the assert, as in GpuDedisperser::test_one().
+    assert plan.tree_gridding_kernel_params.input_freq_descending
+
+    cd.allocate()
+
+    # nbatches_out = nbatches_wt = 1: one chunk in flight, one weight slot.
+    gdd = GpuDedisperser(plan, CudaStreamPool(1), cuda_device_id=cp.cuda.Device().id,
+                         num_consumers=1, nbatches_out=1, nbatches_wt=1, initial_chunk=0)
+    gdd.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost | af_zero', -1))
+
+    # The standalone peak-finders and the cdd2 kernels come from the same makefile rows, so
+    # their Dcores should agree. With the reference given the same Dcores, all three emit the
+    # same tokens up to ties.
+    assert list(gdd.Dcores) == cd.Dcores, (list(gdd.Dcores), cd.Dcores)
+    rdd = ReferenceDedisperser(plan, sophistication, Dcores=cd.Dcores)
+
+    ntrees, trees = cd.ntrees, cd.trees
+    sb_shapes = [tuple(a.shape[1:]) for a in cd.sb_out]      # (Dpf, M, nt_ds)
+    ref_pfsq, acc_ref = [], []
+    for (itree, tree) in enumerate(trees):
+        (Dpf, M, nt_ds) = sb_shapes[itree]
+        P = cd.wt_shapes[itree][3]
+        ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds))
+        acc_ref.append(np.zeros((1, Dpf * M, P)))
+
+    # Weight changes and acc zeroings each happen at a rate drawn per run.
+    p_change = rng.uniform(0.3, 0.8)
+    p_zero = rng.uniform(0.0, 0.5)
+    nchanges, nzeros = 0, 0
+
+    stats = {k: _MaxRel() for k in ('out_max_ref', 'sb_out_ref', 'acc_ref', 'out_max_gdd')}
+    max_exact, tok_exact = True, True
+
+    for ichunk in range(nchunks):
+        if ichunk == 0:
+            change = list(range(ntrees))
+        elif rng.uniform() < p_change:
+            change = [i for i in range(ntrees) if rng.uniform() < 0.5] or [int(rng.integers(ntrees))]
+        else:
+            change = []
+
+        for itree in change:
+            wt = _random_weights(rng, cd.wt_shapes[itree])
+            # set_weights() takes either kind of array, and checks a cupy one on the GPU.
+            cd.set_weights(itree, wt if (rng.uniform() < 0.5) else cp.asarray(wt))
+            gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
+            np.asarray(rdd.wt_arrays[itree])[...] = wt
+        nchanges += (len(change) > 0) and (ichunk > 0)
+
+        for itree in range(ntrees):
+            if rng.uniform() < p_zero:
+                cd.acc[itree].fill(0.0)
+                acc_ref[itree][...] = 0.0
+                nzeros += 1
+
+        # Uniform in [-1, 1], as in GpuDedisperser::test_one().
+        x = rng.uniform(-1.0, 1.0, size=(1, cd.nfreq, cd.nt_in)).astype(np.float32)
+        x_gpu = cp.asarray(x)
+
+        cd.process_chunk(x_gpu)
+
+        with gdd.get_input(ichunk, stream) as arr:
+            arr[...] = x_gpu
+        with gdd.get_output(ichunk, stream) as outputs:
+            gdd_max = [cp.asnumpy(a) for a in outputs.out_max]
+            gdd_tok = [cp.asnumpy(a) for a in outputs.out_argmax]
+
+        np.asarray(rdd.input_array)[...] = x
+        rdd.dedisperse(ichunk, 0)
+
+        for (itree, tree) in enumerate(trees):
+            (Dpf, M, nt_ds) = sb_shapes[itree]
+            where = f'chunk {ichunk}, tree {itree}'
+            names = ['beam', 'dm', 't']
+
+            cd_max = cp.asnumpy(cd.out_max[itree])
+            cd_tok = cp.asnumpy(cd.out_argmax[itree])
+            cd_sb = cp.asnumpy(cd.sb_out[itree])
+            cd_acc = cp.asnumpy(cd.acc[itree])
+
+            ref_max = np.asarray(rdd.out_max[itree])
+            ref_sb = np.ascontiguousarray(rdd.out_sb[itree])
+            wt_ref = np.asarray(rdd.wt_arrays[itree])
+            ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0)
+
+            # out_max: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at
+            # peak_finding_test_tolerance() in src_lib/GpuDedisperser.cpp. The comparison with
+            # GpuDedisperser uses it too: the two are float32 GPU kernels doing the same sums, so
+            # they should agree at least as well as either does with the reference. MEASURED:
+            # bit for bit in 100 random draws and at CHIME's size with no subbands; with CHIME's
+            # half-bands, 1-10 ulp in a few percent of elements, all of them won by the full
+            # band (any profile), so the two kernels round the full band's rows differently.
+            n = int(tree.primary_tree_index) + int(tree.tree_rank)
+            (epsabs, epsrel) = peak_finding_test_tolerance(np.float32, n, float(np.max(np.abs(ref_max))))
+            _assert_equal(ref_max, cd_max, f'ref out_max ({where})', 'cd out_max', names, epsabs, epsrel)
+            _assert_equal(gdd_max[itree], cd_max, f'gdd out_max ({where})', 'cd out_max', names,
+                          epsabs, epsrel)
+
+            tmp = np.zeros_like(ref_max)
+            rdd.pf_kernels[itree].eval_tokens(tmp, cd_tok, wt_ref)
+            _assert_equal(ref_max, tmp, f'ref out_max ({where})', 'eval_tokens(cd out_argmax)',
+                          names, epsabs, epsrel)
+
+            _assert_equal(ref_sb, cd_sb, f'ref out_sb ({where})', 'cd sb_out',
+                          ['beam', 'dpf', 'm', 't'], SB_EPS, SB_EPS)
+            _assert_equal(acc_ref[itree], cd_acc, f'ReferencePfSquare acc ({where})', 'cd acc',
+                          ['beam', 'row', 'p'], ACC_EPS, ACC_EPS)
+
+            stats['out_max_ref'].add(cd_max, ref_max)
+            stats['out_max_gdd'].add(cd_max, gdd_max[itree])
+            stats['sb_out_ref'].add(cd_sb, ref_sb)
+            stats['acc_ref'].add(cd_acc, acc_ref[itree])
+            max_exact = max_exact and np.array_equal(cd_max, gdd_max[itree])
+            tok_exact = tok_exact and np.array_equal(cd_tok, gdd_tok[itree])
+
+    ret = {k: v.value for (k, v) in stats.items()}
+    ret['out_max_gdd_exact'] = bool(max_exact)
+    ret['out_argmax_gdd_exact'] = bool(tok_exact)
+
+    if verbose:
+        K = [int(pf.K) for pf in cd.pf_kernels]
+        atomic_print(f'test_chime_dedisperser: r={int(config.toplevel_tree_rank)},'
+                     f' npri={cd.npri}, ntrees={ntrees}, K={K},'
+                     f' subbands={list(config.frequency_subband_counts)},'
+                     f' nfreq={cd.nfreq}, nt_in={cd.nt_in}, nchunks={nchunks},'
+                     f' sophistication={sophistication}, weight changes={nchanges},'
+                     f' acc zeroings={nzeros}: max rel diff out_max'
+                     f' {ret["out_max_ref"]:.2g} (ref), {ret["out_max_gdd"]:.2g} (gdd,'
+                     f' {"bit for bit" if max_exact else "not bit for bit"}),'
+                     f' sb_out {ret["sb_out_ref"]:.2g}, acc {ret["acc_ref"]:.2g}')
+
+    return ret
+
+
+def _assert_equal(a, b, name_a, name_b, axis_names, epsabs, epsrel):
+    ksgpu.assert_arrays_equal(a, b, name_a, name_b, axis_names, epsabs=epsabs, epsrel=epsrel)
+
+
+####################################   the wired test   ####################################
+
+
+def _draw_config(rng):
+    """A random config for the wired test: small, float32, one beam, ring buffer on the GPU,
+    with every kernel compiled (gpu_valid). Returns (config, nchunks).
+
+    Every draw so far has had stage-2 dd_rank >= 3 (the registry's cdd2 kernels all do), but
+    the redraw costs nothing, and keeps the test from failing if a smaller kernel is added.
+
+    nchunks is at least the deepest lag in chunks plus 2, so that the deepest-lagged data
+    goes all the way through the ring buffer, and at most a few more, under MAX_INPUT_SAMPLES.
+    """
+
+    while True:
+        config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=2,
+                                                force_float32=True, no_host_mega_ringbuf=True,
+                                                single_beam=True)
+        plan = DedispersionPlan(config)
+        if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) >= 3:
+            break
+
+    nt_in = int(config.time_samples_per_chunk)
+    deepest_lag = 1 << (int(config.toplevel_tree_rank) + int(config.num_primary_trees) - 1)
+    min_nchunks = deepest_lag // nt_in + 2
+    max_nchunks = MAX_INPUT_SAMPLES // (int(config.get_total_nfreq()) * nt_in)
+    max_nchunks = max(min_nchunks, min(max_nchunks, 2 * min_nchunks + 4))
+    return config, int(rng.integers(min_nchunks, max_nchunks + 1))
+
+
+def _test_weight_expansion(rng):
+    """expand_pf_weights() against GpuPfWeightLayout.to_gpu(), exactly, on one random tree of a
+    random config.
+
+    The config may be float16, whose layouts have Tinner and Pinner > 1 (and so padded
+    profiles), which no float32 layout has. ChimeDedisperser only uses float32, but the
+    padding path of expand_pf_weights() would otherwise never run. (test_gpu_pf_kernel_bindings()
+    draws its layouts the same way.)
+    """
+
+    import cupy as cp
+
+    config = DedispersionConfig.make_random()
+    plan = DedispersionPlan(config)
+    itree = int(rng.integers(plan.ntrees))
+    pfp = plan.stage2_pf_params[itree]
+    layout = GpuPeakFindingKernel(pfp).pf_weight_layout
+
+    B = int(pfp.beams_per_batch)
+    wt = _random_weights(rng, (B, int(pfp.ndm_wt), int(pfp.nt_wt), int(layout.P), int(layout.N)))
+    want = layout.to_gpu(wt)
+
+    # Once into a new array, and once into an existing one full of NaNs, which checks that
+    # every element of the view is written. Both from a cupy array: the numpy path is a
+    # cp.asarray() and nothing else.
+    got = expand_pf_weights(layout, cp.asarray(wt))
+    out = expand_pf_weights(layout, cp.zeros(wt.shape, dtype=np.float32))
+    out[...] = np.nan
+    got2 = expand_pf_weights(layout, cp.asarray(wt), out=out)
+    assert got2 is out
+
+    # The strides are compared too, since the kernel's launch() checks them exactly (and they
+    # are padded, so they are not those of a contiguous array).
+    for g in (got, got2):
+        assert (g.shape, g.strides, g.dtype) == (want.shape, want.strides, want.dtype), \
+            ((g.shape, g.strides, g.dtype), (want.shape, want.strides, want.dtype))
+        assert bool(cp.array_equal(g, want))
+
+    atomic_print(f'test_chime_dedisperser: expand_pf_weights() = to_gpu() for'
+                 f' {np.dtype(layout.dtype)}, P={layout.P}, N={layout.N},'
+                 f' (Pouter, Pinner, Tinner)=({layout.Pouter}, {layout.Pinner}, {layout.Tinner}),'
+                 f' shape {want.shape}')
+
+
+def _test_constructor_rejects(good_config, rng):
+    """The constructor rejects a config, listing every problem, for a random set of problems:
+    float16, two beams, host ring-buffer segments, and stage-2 dd_rank < 3.
+
+    The first three are mutations of a good config. dd_rank < 3 needs a config with small
+    trees, drawn with gpu_valid=False (whose kernels need not be compiled: the check comes
+    before any kernel is built), and half the time the mutations are applied to that instead.
+    """
+
+    base, expected = good_config, []
+    if rng.uniform() < 0.5:
+        for _ in range(100):
+            c = DedispersionConfig.make_random(max_toplevel_rank=6, max_early_triggers=2,
+                                               force_float32=True, no_host_mega_ringbuf=True,
+                                               single_beam=True, gpu_valid=False)
+            if min(int(p.dd_rank) for p in DedispersionPlan(c).stage2_dd_kernel_params) < 3:
+                (base, expected) = (c, ['dd_rank'])
+                break
+
+    def _dtype(c):
+        c.dtype = np.float16
+    def _beams(c):
+        c.beams_per_gpu = 2
+    def _clag(c):
+        c.max_gpu_clag = 0
+
+    mutations = {'dtype': _dtype, 'beams_per_gpu': _beams, 'host segments': _clag}
+    config = base.clone()
+    for (key, f) in mutations.items():
+        if rng.uniform() < 0.5:
+            continue
+        c = config.clone()
+        f(c)
+        try:
+            c.validate()
+        except RuntimeError:
+            continue
+        # max_gpu_clag = 0 puts every lagged segment on the host, but a config with no lag
+        # longer than a chunk has none.
+        if (key == 'host segments') and (int(DedispersionPlan(c).mega_ringbuf.host_global_nseg) == 0):
+            continue
+        (config, expected) = (c, expected + [key])
+
+    if not expected:
+        return
+
+    try:
+        ChimeDedisperser(config)
+    except RuntimeError as e:
+        msg = str(e)
+        missing = [k for k in expected if k not in msg]
+        assert not missing, f'expected the message to mention {missing}:\n{msg}'
+    else:
+        raise AssertionError(f'ChimeDedisperser accepted a config with problems {expected}')
+
+
+def test_chime_dedisperser_random(iteration=0, rng=None):
+    """The wired test: test_chime_dedisperser() on a random small config, plus the weight
+    expansion against to_gpu(), and the constructor's rejections."""
+
+    rng = _default_rng(rng)
+    _test_weight_expansion(rng)
+
+    (config, nchunks) = _draw_config(rng)
+    _test_constructor_rejects(config, rng)
+    test_chime_dedisperser(config, nchunks, rng=rng)
+
+
+####################################   by hand, CHIME size   ####################################
+
+
+def test_chime_configs(config_dir, nchunks=8, sophistication=None):
+    """test_chime_dedisperser() on the two committed CHIME configs, by hand.
+
+    'config_dir' is the directory holding dedisperser_nosb.yml and dedisperser_sb.yml
+    (configs/chimefrb/ in the source tree, which is not packaged). First asserts that each file
+    loads to the same config as the in-code copy in test_chime_dedisperser_kernels.py, so that
+    the two cannot drift apart.
+
+    Each config takes 6 or 7 GB of GPU memory for ChimeDedisperser, and 5.6 GB for the
+    GpuDedisperser beside it. Returns {filename: test_chime_dedisperser()'s dict, plus 'seconds'}.
+    """
+
+    import os
+    import time
+    import cupy as cp
+    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+
+    ret = {}
+    for (name, subband_counts) in [('dedisperser_nosb.yml', [0,0,0,0,1]),
+                                   ('dedisperser_sb.yml', [0,0,0,3,1])]:
+        config = DedispersionConfig.from_yaml(os.path.join(config_dir, name))
+        ref = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML.format(subband_counts=subband_counts))
+        assert config.to_yaml_string() == ref.to_yaml_string(), \
+            f'{name} differs from the in-code copy in test_chime_dedisperser_kernels.py'
+
+        t0 = time.time()
+        ret[name] = test_chime_dedisperser(config, nchunks, sophistication=sophistication)
+        ret[name]['seconds'] = time.time() - t0
+        atomic_print(f'test_chime_configs: {name} passed, {ret[name]["seconds"]:.1f} s')
+
+        # Free this config's GPU arrays before the next one is allocated.
+        cp.get_default_memory_pool().free_all_blocks()
+
+    return ret
