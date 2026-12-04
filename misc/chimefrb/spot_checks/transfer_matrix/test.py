@@ -38,27 +38,27 @@ THE TWO NORMALIZATIONS DIFFER, by a factor that is measured per profile and asse
 So bonsai's T is pirate's times 2^r * (1, 1, 9, 4). Pirate's 1/3 is a float32, which makes the
 third factor 9 * (1 - 7e-8).
 
-BONSAI'S OWN ROUNDING DOMINATES ITS T. It sums T in float32, one term at a time: about 16000
-terms per element (64 channels times 252 DM indices), each a few ulps of the running sum, which
-costs it about 1e-4 relative (MEASURED: 1.4e-4 at nfreq = 1024, 1.9e-4 at 2048). That says
-nothing about the trees, so the driver also repeats bonsai's loop with float64 sums, from the
-same per-channel responses. Pirate is compared with that, at a tolerance set by the float32
-precision of the responses themselves; bonsai's float32 T is compared with it at the textbook
-bound for its summation, and pirate with bonsai's float32 T at the sum of the two.
+BONSAI'S OWN ROUNDING SETS THE TOLERANCES. It sums both arrays in float32, one term at a time:
+nfreq terms per DM in the per-DM variance, and up to about 16000 per element in T (64 channels
+times 252 DM indices). Each comparison therefore allows the textbook bound for such a sum,
+(n-1) u for n terms, plus a small allowance for pirate's own rounding (RTOL_PIRATE).
 
-MEASURED, against bonsai's float64 sums: the per-DM variance agrees to 6.6e-9 (nfreq = 1024)
-and 2.4e-9 (2048) at every DM, and T to 2.4e-8 and 1.7e-8 in every bin. The factors are 2048 *
-(1, 1, 8.9999999, 4). So the two trees take the same paths: every channel has the same delay
-at every DM.
+MEASURED: the per-DM variance agrees to 1.7e-6 (nfreq = 1024) and 2.2e-6 (2048) at every DM,
+inside tolerances of 6.2e-5 and 1.2e-4, where a channel routed differently at one DM would move
+that DM by about 1/nfreq (1e-3 and 5e-4). T agrees to 1.4e-4 and 1.9e-4, which is bonsai's own
+float32 rounding, inside bounds of 9.6e-4 and 1.9e-3. The factors are 2048 * (1, 1, 9, 4) to
+1.6e-6. So the two trees take the same paths: every channel has the same delay at every DM.
 
 NEGATIVE CONTROL, run every time: pirate's T with its frequency bins taken in pirate's channel
 order (lowest first) instead of the record's, i.e. ChimeTransferMatrix with its one conversion
 left out. That T misses bonsai's by a factor 2.75 (nfreq = 1024) and 1.35 (2048), MEASURED,
-against a tolerance of 1e-6.
+far outside the tolerance on T.
 
 Also measured, by mutating ChimeTransferMatrix by hand: assigning each row the DM bin of the
-next row moves T by 1.2e-3, which fails check 2. That is within 30% of the bound on bonsai's
-own float32 sums, which is why pirate is held to the float64 ones.
+next row moves T by about 1.2e-3. That fails check 2 at nfreq = 1024 (tolerance 9.6e-4) but not
+at 2048 (1.9e-3), so this spot check guards ChimeTransferMatrix's DM binning only marginally.
+'pirate_frb test --cfrb' checks the binning exactly, against a plain loop over varfine()'s rows
+(pirate_frb/chimefrb/test_chime_transfer_matrix.py, check 4).
 
 Needs a built oldpipe (misc/chimefrb/build_oldpipe.sh). No GPU. Run me directly, or through
 misc/chimefrb/spot_checks/run_spot_tests.py.
@@ -91,16 +91,11 @@ NFREQ_BINS, NBINS, NCLIP = 16, 8, 32
 # The profile part of the normalization (module docstring). The tree part is 2^r.
 PROFILE_FACTORS = np.array([1.0, 1.0, 9.0, 4.0])
 
-# The comparisons with bonsai's float64 sums. What remains is the float32 arithmetic of bonsai's
-# sparse tree, which forms each per-channel response with a few roundings (each ~6e-8), and
-# pirate's float32 profile coefficient 1/3 (7e-8 in the factor, which is measured, so it drops
-# out of the elementwise comparison). The sums average those errors, so a few times 6e-8 is the
-# expectation, and 1e-6 is more than 10x above what is measured. A channel routed differently
-# at one DM would move that DM by about 1/nfreq, three decades above it.
+# Pirate's share of every tolerance, added to the bound on bonsai's float32 sums: the float32
+# arithmetic of bonsai's sparse tree, which forms each per-channel response with a few roundings
+# (each ~6e-8), and pirate's float32 profile coefficient 1/3 (7e-8 in the third factor). A few
+# times 6e-8 is the expectation; 1e-6 leaves a wide margin.
 RTOL_PIRATE = 1.0e-6
-
-# The factors themselves: the same roundoff, plus pirate's 1/3.
-RTOL_FACTOR = 1.0e-6
 
 
 def pirate_config(nfreq, tree_size):
@@ -165,8 +160,8 @@ def check(t, nfreq, tree_size):
     r = int(np.log2(tree_size))
 
     t0 = time.time()
-    (T32, avar32, T64, avar64, delim) = harness.run_driver(
-        HERE, [], noutputs=5,
+    (T32, avar32, delim) = harness.run_driver(
+        HERE, [], noutputs=3,
         params=dict(nfreq=nfreq, freq_lo=400.0, freq_hi=800.0, tree_size=tree_size,
                     nfreq_bins=NFREQ_BINS, nbins=NBINS, nclip=NCLIP))
     t_bonsai = time.time() - t0
@@ -176,7 +171,7 @@ def check(t, nfreq, tree_size):
     ctm = ChimeTransferMatrix(config, nfreq_bins=NFREQ_BINS, nbins=NBINS, nclip=NCLIP)
     t_pirate = time.time() - t0
 
-    t.note("%s: bonsai %.2f s (both of its sums), ChimeTransferMatrix %.2f s" % (label, t_bonsai, t_pirate))
+    t.note("%s: bonsai %.2f s, ChimeTransferMatrix %.2f s" % (label, t_bonsai, t_pirate))
 
     # The pirate tree must be the one the docstring describes: no subbands, so one row per DM.
     plan = make_plan(config)
@@ -190,53 +185,44 @@ def check(t, nfreq, tree_size):
     t.check_allclose(label + " bin edges", want_edges, delim, rtol=0.0,
                      why="both are make_delim(): integers, so exact")
 
+    # Bonsai's per-DM variance is a float32 sum over nfreq channels, so the textbook bound on its
+    # rounding is (n-1) u with n = nfreq.
+    rtol_avar = (nfreq - 1) * U + RTOL_PIRATE
+
     # Pirate's per-DM variance, for unit variance in every channel, straight from varfine(): one
     # row per fine DM, with no subbands. It does not go through ChimeTransferMatrix, so that
     # the factors and check 1 do not depend on the class whose T is compared in check 2.
     avar_p = np.asarray(compute_detrender_free_varfine(plan, np.ones(nfreq))[0]).reshape(tree_size, 4)
 
-    # The per-profile factors, measured (module docstring).
-    factors = avar64.sum(axis=0) / avar_p.sum(axis=0)
+    # The per-profile factors, measured (module docstring). Each is a ratio of sums over all
+    # DMs, so bonsai's per-DM rounding bounds it too.
+    factors = avar32.sum(axis=0) / avar_p.sum(axis=0)
     t.note("%s: measured factors bonsai / pirate = 2^%d * %s" % (label, r, factors / 2**r))
-    t.check_allclose(label + " factors", factors, 2**r * PROFILE_FACTORS, rtol=RTOL_FACTOR,
+    t.check_allclose(label + " factors", factors, 2**r * PROFILE_FACTORS, rtol=rtol_avar,
                      why="2^r from pirate's 1/sqrt(2) per merge, (1,1,9,4) from its peak-normalized"
-                         " profiles, to roundoff (see RTOL_FACTOR)")
+                         " profiles, to the rounding of bonsai's float32 sums over %d channels" % nfreq)
 
     # 1. The per-DM variance.
     avar_p *= factors
-    ok = t.check_allclose(label + " per-DM variance", avar_p, avar64, rtol=RTOL_PIRATE,
-                          why="against bonsai's responses summed in float64: the trees agree to the"
-                              " float32 roundoff of bonsai's responses (see RTOL_PIRATE)")
+    ok = t.check_allclose(label + " per-DM variance", avar_p, avar32, rtol=rtol_avar,
+                          why="bonsai sums %d channels in float32, bound (n-1)u, plus RTOL_PIRATE" % nfreq)
     if not ok:
-        report_dm_disagreement(t, avar_p, avar64, RTOL_PIRATE, ctm.dm_bin_edges[0])
-
-    # Bonsai's float32 sum over nfreq channels, against its float64 one, at the textbook bound
-    # (n-1) u for n terms.
-    rtol_avar32 = (nfreq - 1) * U
-    t.check_allclose(label + " bonsai avar f32 vs f64", avar32, avar64, rtol=rtol_avar32,
-                     why="calibration: bonsai sums %d channels in float32, bound (n-1)u" % nfreq)
-    t.check_allclose(label + " per-DM variance vs f32", avar_p, avar32, rtol=rtol_avar32 + RTOL_PIRATE,
-                     why="the two tolerances above, added")
+        report_dm_disagreement(t, avar_p, avar32, rtol_avar, ctm.dm_bin_edges[0])
 
     # 2. T.
     Tp = ctm.T[0][:, :, 0, :]                                             # (16, 8, 4)
-    t.check_allclose(label + " T", Tp * factors, T64, rtol=RTOL_PIRATE,
-                     why="against bonsai's float64 sums (see RTOL_PIRATE)")
-
     nterms = int(np.max(np.diff(ctm.freq_bin_edges))) * int(np.max(np.diff(ctm.dm_bin_edges[0])))
-    rtol_T32 = (nterms - 1) * U
-    t.check_allclose(label + " bonsai T f32 vs f64", T32, T64, rtol=rtol_T32,
-                     why="calibration: bonsai sums up to %d terms per element in float32, bound"
-                         " (n-1)u" % nterms)
-    t.check_allclose(label + " T vs f32", Tp * factors, T32, rtol=rtol_T32 + RTOL_PIRATE,
-                     why="the two tolerances above, added")
+    rtol_T = (nterms - 1) * U + RTOL_PIRATE
+    t.check_allclose(label + " T", Tp * factors, T32, rtol=rtol_T,
+                     why="bonsai sums up to %d terms per element in float32, bound (n-1)u, plus"
+                         " RTOL_PIRATE" % nterms)
 
     # The negative control: the reversed band must be detected, by a wide margin.
     Tr = pirate_T_uncorrected(plan, ctm)[:, :, 0, :] * factors
-    worst = float(np.abs(Tr / T64 - 1.0).max())
-    t.note("%s: negative control (band reversed on pirate's side): worst rel diff %.3g, %.3g x RTOL_PIRATE"
-           % (label, worst, worst / RTOL_PIRATE))
-    if worst < 1.0e3 * RTOL_PIRATE:
+    worst = float(np.abs(Tr / T32 - 1.0).max())
+    t.note("%s: negative control (band reversed on pirate's side): worst rel diff %.3g, %.3g x the"
+           " tolerance on T" % (label, worst, worst / rtol_T))
+    if worst < 100 * rtol_T:
         t.failures.append("%s: the reversed band misses bonsai's T by only %.3g" % (label, worst))
         t.note("FAIL the reversed band should miss by far more than the tolerance")
 

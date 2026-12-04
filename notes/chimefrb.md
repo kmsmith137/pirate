@@ -176,14 +176,15 @@ variances are bonsai's divided by 2^r * (1, 1, 9, 4) for a tree with 2^r channel
 ab4 profiles. The `transfer_matrix` spot check measures exactly that, on one tree with no
 spectral-index trials or subbands, and finds the per-DM variance and T otherwise equal to float32
 roundoff -- so the two trees round every channel's delay the same way. (Bonsai sums T in
-float32, about 16000 terms per element, which costs it 1e-4; the driver repeats its loop in
-float64, and pirate is compared with that.) Subbands, the frequency order and m's normalization
-are beyond the spot check, and are covered by a noise test in `test --cfrb`: Gaussian noise
-with a different variance in each frequency bin, through `_GpuPipeline`, gives E[m] = T V, and
-a subband that sees only zero-variance bins gives m = 0 exactly. Not decided here, and left to
-whatever connects the estimator to a dedisperser: pirate's downsampled trees keep only the
-upper half of their DM range, so their DM index d is not a sweep of d tree samples, as the
-estimator assumes, and clipping their lowest `nclip` DMs means something different there.
+float32, about 16000 terms per element, which costs it 1e-4, so T agrees only to that level;
+the per-DM variance, a sum over the channels alone, agrees to 2e-6.) Subbands, the frequency
+order and m's normalization are beyond the spot check, and are covered by a noise test in
+`test --cfrb`: Gaussian noise with a different variance in each frequency bin, through
+`_GpuPipeline`, gives E[m] = T V, and a subband that sees only zero-variance bins gives m = 0
+exactly. Not decided here, and left to whatever connects the estimator to a dedisperser:
+pirate's downsampled trees keep only the upper half of their DM range, so their DM index d is
+not a sweep of d tree samples, as the estimator assumes, and clipping their lowest `nclip` DMs
+means something different there.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
