@@ -6,7 +6,7 @@ Gaussian noise, with variance V[fbar] in every channel of frequency bin fbar, go
 pirate's dedisperser and GpuPfSquare (varmap's _GpuPipeline), and
 ChimeTransferMatrix.binned_mean_square() reduces each tree's accumulator. The V are all
 different and spread over a factor 10, so T V depends strongly on getting the frequency bins
-right. Three checks, for every tree, DM bin, subband and profile:
+right. Four checks, for every tree, DM bin, subband and profile:
 
   1. E[m] = T V, within 6 sigma (sigma from batch means) and within a ceiling of 5%; and m = 0
      exactly where T V = 0. This is what catches a convention error in T or m that the bonsai
@@ -18,16 +18,17 @@ right. Three checks, for every tree, DM bin, subband and profile:
      inside its band must have m > 0. This is the only check on which subband a row belongs
      to: T and m share the row -> cell mapping, so a wrong mapping still gives E[m] = T V.
   3. The two reductions of the same accumulator, with cupy and with numpy, agree to roundoff.
-
-The DM mapping is shared by T and m in the same way, so this test cannot see it. The spot
-check misc/chimefrb/spot_checks/transfer_matrix/ checks it, for the full band, against
-bonsai.
+  4. The DM binning: ChimeTransferMatrix.T against T recomputed by a plain loop over
+     varfine()'s rows (_check_binning()), to float64 roundoff. Checks 1-3 cannot see the DM
+     binning, which T and m share, and the bonsai spot check
+     (misc/chimefrb/spot_checks/transfer_matrix/) sees it only to bonsai's float32 rounding.
 
 MEASURED, by mutating ChimeTransferMatrix by hand, over 20 iterations: reversing the frequency
 order fails check 1 in 20 of 20, and so does dropping the division by nsamples. Swapping the
 cells of subbands 0 and 1 fails check 2 in 3 of 20: it needs a tree with both a blanked and a
 live subband, which about 20% of draws have. Assigning each row the DM bin of the next row
-passes here, as it must, and fails the spot check.
+passes checks 1-3, as it must, and fails check 4 in every draw with two or more DM bins (in the
+others, one DM bin, it changes nothing).
 """
 
 import numpy as np
@@ -346,6 +347,61 @@ def _check_expectation(geom, ctm, V, m):
     return worst_sigma
 
 
+def _check_binning(config, ctm):
+    """ChimeTransferMatrix.T against T recomputed by a plain loop over varfine()'s rows.
+
+    The class bins with flattened row indices, searchsorted() and one scatter; this loops over
+    (coarse DM row c, multiplet mu) of varfine()'s (Dpf, M, P) output and finds each row's DM
+    bin by a linear scan. The rule is the class docstring's, so this checks the
+    implementation, not the rule: an off-by-one in a row's DM bin, the row flattening, the
+    shift for lower-level subbands, nclip, and the cell means. It is the exact check of the DM
+    binning, which neither check 1 (T and m share the binning) nor the bonsai spot check (whose
+    tolerance on T is bonsai's float32 rounding, about 1e-3) can make.
+    """
+    from ..fast_varmap import compute_detrender_free_varfine
+    from ..varmap.VarianceMap import make_plan
+
+    plan = make_plan(config)
+    trees = plan.trees
+    (nfreq, e) = (ctm.nfreq, ctm.freq_bin_edges)
+
+    for fbar in range(ctm.nfreq_bins):
+        # Unit variance in record channels [e[fbar], e[fbar+1]), which are pirate channels
+        # counted from the top of the band.
+        v = np.zeros(nfreq)
+        v[nfreq - e[fbar+1] : nfreq - e[fbar]] = 1.0
+        varfine = compute_detrender_free_varfine(plan, v)
+
+        for itree in range(ctm.ntrees):
+            fs = trees[itree].frequency_subbands
+            R = int(fs.pf_rank)
+            edges = ctm.dm_bin_edges[itree]
+            y = np.asarray(varfine[itree])                   # (Dpf, M, P)
+            (D, M, P) = y.shape
+            N = int(fs.N)
+
+            sums = np.zeros((ctm.nbins, N, P))
+            counts = np.zeros((ctm.nbins, N))
+
+            for c in range(D):
+                for mu in range(M):
+                    n = int(fs.m_to_n[mu])
+                    level = int(fs.n_to_level[n])
+                    d = c * (1 << R) + int(fs.m_to_d[mu]) * (1 << (R - level))
+                    for b in range(ctm.nbins):
+                        if edges[b] <= d < edges[b+1]:
+                            sums[b, n] += y[c, mu]
+                            counts[b, n] += 1
+                            break
+
+            want = sums / counts[:, :, None]
+            got = ctm.T[itree][fbar]
+            if not np.allclose(got, want, rtol=1e-12, atol=0.0):
+                i = np.unravel_index(np.argmax(np.abs(got - want)), want.shape)
+                raise AssertionError(f'test_chime_transfer_matrix: tree {itree}, frequency bin {fbar}: T{list(i)} ='
+                                     f' {got[i]:.17g}, but the loop over rows gives {want[i]:.17g}')
+
+
 def _check_estimator_conventions(ctm):
     """T plugs into ChimeVarianceEstimator, whose DM bins are the same as ChimeTransferMatrix's."""
     vrb = ChimeVarianceRingbuf(400.0, 800.0, ctm.nfreq_bins, capacity=3)
@@ -386,6 +442,7 @@ def test_chime_transfer_matrix(iteration=0, rng=None):
     (nfreq_bins, nbins, nclip) = _draw_binning(rng, geom)
     ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=nclip)
     V = _draw_variances(rng, config, geom, ctm)
+    _check_binning(config, ctm)
     _check_estimator_conventions(ctm)
 
     m = _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks)
