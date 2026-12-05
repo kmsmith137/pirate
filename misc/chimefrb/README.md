@@ -13,6 +13,9 @@ pipeline, which is what a spot check runs against; the checks themselves live in
                         the mask with the one saved in real time -- see below
     02-run-oldpipe.py   runs the whole real-time search (RFI chain and bonsai) offline,
                         on saved data or on noise -- see below
+    03-compare-frontend.py
+                        runs pirate's front end (RFI chain and mask filler) on the files of
+                        02's runs, and compares it with the old one -- see below
     oldpipe_runner/     its C++ runner, a reader for its output, and checks on the output
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
@@ -316,6 +319,51 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 (`frontend`, on a run with `--dump-chunks`), tabulates the startup (`startup`), checks that
 B0458+46's global maximum is at the pulsar's DM (`pulsar`), and measures the spread between
 two runs (`spread`).
+
+## Comparing pirate's front end with the old pipeline
+
+`03-compare-frontend.py` runs pirate's front end -- `ChimePreDedisperser` with a
+`GpuMaskFillingKernel`: decode, RFI chain, mask filler -- on exactly the files of
+`02-run-oldpipe.py` run directories, and compares it with what the old pipeline did with them:
+
+    misc/chimefrb/03-compare-frontend.py <rundir> ... [--prescale-after-decode] [-v]
+
+    # e.g. all twelve beams of the run above:
+    #   misc/chimefrb/03-compare-frontend.py /scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56/beam_*
+
+It runs under pirate's python 3 and reads only the run directories, not `oldpipe/`.  The chain
+is built from the run's RFI json and the filler from its bonsai config, both checked against the
+manifest's sha256, and pirate's block k is bonsai's chunk k.  For each run it compares every
+file's RFI mask with the saved one; the filler's state after every block with `filler.npy` (W
+exactly, V to 5e-4 relative) and the variance record entry computed from it; and, for chunks
+dumped with `--dump-chunks`, the chain's final output with bonsai's input.  The script's
+docstring gives each tolerance and its reason.  About 5 s per 13-minute beam with the files in
+the page cache, plus 4 s per dumped chunk.  Exit status 0 if everything agrees.
+
+**Results** on B0458+46 (2026-12-05): the twelve beams above (195 chunks each), and dumps of
+chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
+
+- The chain's output agrees.  In all five dumped chunks the weights are identical, nothing is
+  non-finite, and the intensity differs by at most 1.3e-5 of the data's level (1.1e-4 of the
+  channel's rms), 0.05 of the detrender spot checks' tolerances.
+- The RFI masks differ in a few chunks, near a threshold.  Neither code reproduces every saved
+  mask: pirate misses it in 43 of the 2340 chunks, and the old code (`01-reproduce-rfimask.py`)
+  in 28, 20 of them the same way.  So the two chains disagree in 31 chunks, 1 to 4 per beam: a
+  few whole time samples across 510-570 coarse channels (a clipper along frequency), one
+  16-sample cell of one coarse channel, or single samples.  Where the prescale is applied changes the
+  masks in only 2 of the 2340 chunks (`--prescale-after-decode`).
+- The filler agrees where the masks agree: W bit for bit, and V typically to 1e-6 (beam 2121,
+  all chunks and channels: median 1.4e-6, 99th percentile 1.8e-5).  Every difference in W, and
+  every V difference above 5e-4, in every beam, is in a run of chunks that starts at one of the
+  31 chunks where the masks disagree.  There V differs by up to 17% in the channels concerned,
+  and the difference falls by about 3x per chunk (it stays in a channel that is masked from
+  then on, whose V the filler keeps).  W differs by up to 0.02, and recovers slowly, since it
+  moves by at most 7.9e-5 per 32 samples.  The variance record, a mean over 1024 channels,
+  differs by more than 5e-4 only after a disagreement, by up to 0.22%.
+- The script judges V in the channels whose mask never differed from the saved one.  These
+  agree to 8.4e-5 or better over the whole run in 8 beams.  In the other 4 they too differ
+  after a disagreement: one of the old chain's own, which the script cannot see, or through
+  channels that share a time sample (the spline detrender fits across frequency).
 
 ## Spot checks
 
