@@ -55,7 +55,7 @@ ARCH=-march=haswell
 CPP="g++ -std=c++11 -pthread -Wall -fPIC -Wno-literal-suffix -O3 $ARCH -ffast-math -funroll-loops"
 
 # HDF5 comes from the conda env, and the env's hdf5 must be 1.10 or newer:
-# sp_hdf5-01-hdf5-110-api.patch ports sp_hdf5 to the 1.10+ C++ API, and the 1.8
+# sp_hdf5's kms_1_10 branch (see README.md) works with the 1.10+ C++ API, and the 1.8
 # builds on conda-forge predate its move to the C++11 string ABI (they export
 # std::basic_string where jsoncpp and yaml-cpp export std::__cxx11::basic_string,
 # so no binary can link both).  Do NOT substitute the system hdf5: it is new-ABI,
