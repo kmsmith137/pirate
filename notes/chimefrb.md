@@ -150,7 +150,9 @@ transfer matrix T, and takes the median ratio of measurement to prediction over 
 iterations in which the prediction was stable. It also interpolates Omega to arbitrary DM
 positions, and computes the trigger mask. Everything is float64, and T, the tree's timing, the
 spectator and profile axes (bonsai's spectral indices and profiles) and bonsai's tuning
-parameters are constructor arguments, so that nothing CHIME-specific is built in. Two
+parameters are constructor arguments, so that nothing CHIME-specific is built in. One argument
+has no bonsai counterpart: `dm_offset` (0 in bonsai, whose trees all start at DM 0) makes DM
+index d a sweep of `dm_offset + d` tree samples, which pirate's downsampled trees need. Two
 departures from bonsai are deliberate: the trigger mask follows the intended rule rather than
 bonsai's stride bug (the tex note, section 9; `trigger_mask()` takes flags of the caller's,
 which is how the spot checks reproduce the bug when comparing), and the classes apply nothing:
@@ -181,10 +183,9 @@ the per-DM variance, a sum over the channels alone, agrees to 2e-6.) Subbands, t
 order and m's normalization are beyond the spot check, and are covered by a noise test in
 `test --cfrb`: Gaussian noise with a different variance in each frequency bin, through
 `_GpuPipeline`, gives E[m] = T V, and a subband that sees only zero-variance bins gives m = 0
-exactly. Not decided here, and left to whatever connects the estimator to a dedisperser:
-pirate's downsampled trees keep only the upper half of their DM range, so their DM index d is
-not a sweep of d tree samples, as the estimator assumes, and clipping their lowest `nclip` DMs
-means something different there.
+exactly. Pirate's downsampled trees keep only the upper half of their DM range, so their DM
+index d is not a sweep of d tree samples, and their lowest DMs are not special; the per-tree
+`nclip` and the estimator's `dm_offset` handle that, and `ChimeTreeAdapter` (below) sets both.
 
 The dedisperser in between is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
 python on pirate's kernels), one beam per instance. It is a parallel path to `GpuDedisperser`,
@@ -214,6 +215,46 @@ weights, changing mid-stream, to the float32 `GpuDedisperser`, and to `Reference
 which also checks `sb_out`, and `acc` through `ReferencePfSquare`. The `out_max` of
 `GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with half-bands,
 where the two kernels round the full band's rows differently.
+
+What connects the estimator to the dedisperser is `ChimeTreeAdapter`
+(`pirate_frb/chimefrb/ChimeTreeAdapter.py`, host-side python). The estimator keeps bonsai's
+conventions, and the adapter maps each of pirate's trees onto them. From a `DedispersionConfig`
+it gives each tree's estimator arguments, the record's band, chunk and `max_delay`, and the
+per-tree `nclip` for `ChimeTransferMatrix`; and it maps an estimator's results back onto its
+tree, as weights in `set_weights()`'s layout and as the rows of this chunk's `out_max` to zero.
+It builds nothing itself, and rejects configs with early triggers or several frequency zones.
+The conventions:
+
+  - One estimator iteration is one chunk, so `nt_iter` is the tree's samples per chunk.
+  - Pirate's tree output at tree sample T is a pulse that reaches the BOTTOM of the band at T,
+    with no latency (bonsai's lags by `nt_ftree_pad`). Its profiles are causal, reaching back
+    up to 2 Wmax - 1 samples, so `t_pad` = 4 Wmax, the padding that
+    `DedispersionPlan::compute_steady_state_it0()` uses: a DM bin then gets its first prediction
+    in the chunk in which its `out_max` rows become steady. At CHIME's size that is after 2 to
+    9 chunks (8 to 36 s) in tree 0, and 37 to 65 chunks (149 to 262 s) in tree 3; the first
+    weights come at least 4 chunks later.
+  - A downsampled tree searches the upper half of a tree one rank larger, so its DM index d is
+    a delay of ndm + d tree samples (`dm_offset` = ndm), and it has nothing to clip (`nclip`
+    = 0, against 32 in tree 0).
+  - A weight cell (64 DM indices at CHIME's size) gets the estimator's weight interpolated at
+    its centre, and 0 if any of its DM indices would get 0, which is bonsai's zero rule. A
+    negative weight, which bonsai's extrapolation below the first bin's centre can give when
+    the first bin's weight is under a third of the second's, becomes 0: the peak finder needs
+    weights >= 0. Converged on constant noise at CHIME's size, these weights are within 0.5%
+    of the exact analytic ones (`fill_host_weights()`'s, from each cell's largest variance) in
+    98% of the cells, and at most 2.3% low; with half-bands, within 0.7%, and at most 4.4% low.
+  - An `out_max` row is masked if any (subband, profile) of any DM bin its DM indices
+    interpolate from has weight 0: `out_max` is a max over subbands and profiles. As in bonsai,
+    the mask from a chunk's update applies to that chunk's own triggers.
+
+The test in `test --cfrb` pushes a one-hot through `ReferenceDedisperser` in the tree domain,
+which is where the time reference, the offset and the downsampling phase were confirmed, and
+checks the startup against `compute_steady_state_it0()`. The `pulse_localization` spot check
+puts the same 16 pulses through bonsai and through pirate (on its reference dedisperser, with
+the adapter's weights from converged estimators), on two trees that both codes can build: the
+argmax DM cells agree, the time cells agree up to the profiles' anchoring (bonsai anchors a
+profile at its leading edge, pirate at its trailing edge), and the largest SNRs agree to 0.3%,
+inside the bound that pirate's coarser weights set.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights

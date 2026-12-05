@@ -24,7 +24,9 @@ with the ones the telescope saved. After dedispersion, `ChimeVarianceRingbuf` an
 tree's output, to python on the host, and `ChimeTransferMatrix` supplies the estimator's
 transfer matrix for pirate's trees, and the mean square it predicts. `ChimeDedisperser` is
 the dedisperser in between: one beam through pirate's kernels, with peak-finding weights set
-by the caller, and the sum of squares that the estimator reads.
+by the caller, and the sum of squares that the estimator reads. `ChimeTreeAdapter` connects
+the two: the estimator's arguments for each of pirate's trees, and its weights and trigger
+mask in the dedisperser's layout.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
@@ -75,6 +77,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 | [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
 | [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
 | [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
+| [`ChimeTreeAdapter`](ChimeTreeAdapter.md) | The conventions that connect the variance estimator to pirate's trees: its arguments per tree, and its weights and trigger mask in the dedisperser's layout (host only) |
 | [`ChimeVarianceEstimator`](ChimeVarianceEstimator.md) | Bonsai's running variance estimator, for one tree: the bin weights that normalize the dedisperser's output, their interpolation to DMs, and the trigger mask (host only) |
 | [`ChimeVarianceRingbuf`](ChimeVarianceRingbuf.md) | The variance record, one per beam: the mask filler's predicted variance in a few frequency bins, kept per chunk and evaluated along dispersion sweeps (host only) |
 | [`ExamplePythonTransform`](ExamplePythonTransform.md) | A worked example of a cupy transform: a 3-sigma clip per channel |
@@ -106,6 +109,7 @@ ChimeDedisperser
 ChimeDequantizationKernel
 ChimePreDedisperser
 ChimeTransferMatrix
+ChimeTreeAdapter
 ChimeVarianceEstimator
 ChimeVarianceRingbuf
 ExamplePythonTransform

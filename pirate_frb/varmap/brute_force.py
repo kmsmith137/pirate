@@ -326,8 +326,9 @@ class _SweepGeometry:
         # Per-tree geometry. 'gamma' is the input time-downsampling exponent of the tree, and
         # 'ddspread' is Delta_dd from notes/variance_map.tex: the largest full-band delay
         # searched by the tree, in downsampled samples. (Per-subband lags do not add to this
-        # -- the output time index is the arrival time extrapolated to the top of the tree's
-        # own band.)
+        # -- the output time index is the arrival time extrapolated to the bottom of the
+        # tree's own band, i.e. to its lowest radio frequency, which is its highest tree-freq
+        # index.)
         self.tree_gamma = []
         self.tree_r = []
         self.tree_R = []

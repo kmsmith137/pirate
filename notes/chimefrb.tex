@@ -772,7 +772,13 @@ trees have been compared through their output variance (the {\tt transfer\_matri
 on one tree with no spectral index trials or subbands): for unit variance in every channel, the
 variance of every DM index agrees to float32 roundoff, once that factor is divided out. A
 channel given a different delay at some DM would change that DM's variance by about one part
-in the number of channels, so the two trees round every delay the same way.
+in the number of channels, so the two trees round every delay the same way. Pirate's $t$ is
+also the time at which the pulse reaches the bottom of the band, with no latency: its output at
+tree sample $t$ sums the lowest channel at $t$ and the highest at $t - d$, where a downsampled
+tree's DM index is offset by its own size ($d$ is $N_{\rm tree} + d'$ for index $d'$). The
+{\tt pulse\_localization} spot check puts the same pulses through both codes, on bonsai's
+trees 0 and 1 and pirate's first two primary trees (the second being the upper half of
+bonsai's tree 1), and finds the same winning DM cell for all 16 pulses, in both trees.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -852,7 +858,14 @@ fourth axis, of length 1, for the (unused) scattering trials, which we have drop
 {\bf In pirate.} The peak finder is described in \ddnotes{Peak-finding}. It uses the same four
 shapes at the finest scale, and wider versions of them, so a single tree can find wide pulses. It
 also coarse-grains by a maximum, in $16 \times 16$ cells for {\tt chime.yml}, and in addition
-records which DM, time, profile and subband won in each cell.
+records which DM, time, profile and subband won in each cell. Its profiles are anchored at their
+trailing edge, $y_p[t] = \sum_i h_p[i]\, z[t-i]$, and its output is not delayed, where bonsai
+anchors at the leading edge and delays by {\tt nt\_ftree\_pad}. In the {\tt
+pulse\_localization} spot check (16 noise-free pulses, two trees, pirate normalized by the
+running estimator), the winning coarse cells agree in DM, and in time up to that anchoring; the
+DM and arrival time that pirate decodes from its winning trial lie within 1.3 DM steps and 1.3
+samples of the truth, for pulses up to 2 samples wide; and the largest signal-to-noise ratios
+agree to 0.3\%, within what pirate's coarser weights allow.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
