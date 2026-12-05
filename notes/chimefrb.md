@@ -202,8 +202,10 @@ whole ring buffer on the GPU, as `configs/chimefrb/dedisperser_nosb.yml` and `de
 are. The input is highest frequency first, as the mask filler writes it. Everything is queued on
 the current stream, and nothing synchronizes except `set_weights()` given a cupy array (its
 check that the weights are finite and >= 0 reads a flag back). The outputs are valid once the
-stream has caught up, and the next chunk overwrites them, except `acc`, which accumulates until
-the caller zeroes it. The peak-finding weights are the caller's, and every tree needs them before the first chunk.
+stream has caught up, and the next chunk overwrites them, `acc` included: `acc` is one chunk's
+sum of squares (`GpuPfSquare` is launched with `accumulate=False`), which is what the estimator
+takes once per chunk. The peak-finding weights are the caller's, and every tree needs them
+before the first chunk.
 `set_weights()` copies them into the kernel's strided layout with cupy, on the same stream
 (`expand_pf_weights()`), so a change applies from exactly the next chunk, and cannot race the
 chunks already queued. (`GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the

@@ -23,6 +23,8 @@ fail.
   - The plan built without input_freq_descending: 20 (the assert in _run()).
   - Two profiles swapped in expand_pf_weights(): 20, also with _test_weight_expansion() off.
   - sb_out flattened as (M, Dpf) for GpuPfSquare: 15 (it needs subbands).
+  - GpuPfSquare launched with accumulate=True, so that acc becomes a running total: 20 (every
+    draw has two or more chunks).
 """
 
 import numpy as np
@@ -88,7 +90,8 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
     - Weights: every tree gets random weights before chunk 0, and before a random subset of
       later chunks, a random subset of trees gets new ones. All three dedispersers get them at
       the same chunk, which checks that a weight change takes effect at exactly the next chunk.
-    - ``acc`` is zeroed at random chunks, and the reference accumulator with it.
+    - ``acc`` holds one chunk's sum, so it is compared with ReferencePfSquare applied with
+      ``accumulate=False``. A ChimeDedisperser that accumulated would differ from chunk 1 on.
     - Compares ``out_max`` with both, at ``peak_finding_test_tolerance()``; ``out_argmax``
       through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
       strict); ``sb_out`` with the reference's ``out_sb``; and ``acc`` with ReferencePfSquare on
@@ -165,10 +168,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds))
         acc_ref.append(np.zeros((1, Dpf * M, P)))
 
-    # Weight changes and acc zeroings each happen at a rate drawn per run.
+    # Weight changes happen at a rate drawn per run.
     p_change = rng.uniform(0.3, 0.8)
-    p_zero = rng.uniform(0.0, 0.5)
-    nchanges, nzeros = 0, 0
+    nchanges = 0
 
     stats = {k: _MaxRel() for k in ('out_max_ref', 'sb_out_ref', 'acc_ref', 'out_max_gdd')}
     max_exact, tok_exact = True, True
@@ -188,12 +190,6 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
             np.asarray(rdd.wt_arrays[itree])[...] = wt
         nchanges += (len(change) > 0) and (ichunk > 0)
-
-        for itree in range(ntrees):
-            if rng.uniform() < p_zero:
-                cd.acc[itree].fill(0.0)
-                acc_ref[itree][...] = 0.0
-                nzeros += 1
 
         # Uniform in [-1, 1], as in GpuDedisperser::test_one().
         x = rng.uniform(-1.0, 1.0, size=(1, cd.nfreq, cd.nt_in)).astype(np.float32)
@@ -223,7 +219,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             ref_max = np.asarray(rdd.out_max[itree])
             ref_sb = np.ascontiguousarray(rdd.out_sb[itree])
             wt_ref = np.asarray(rdd.wt_arrays[itree])
-            ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0)
+            ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0,
+                                  accumulate=False)
 
             # out_max: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at
             # peak_finding_test_tolerance() in src_lib/GpuDedisperser.cpp. The comparison with
@@ -265,8 +262,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
                      f' npri={cd.npri}, ntrees={ntrees}, K={K},'
                      f' subbands={list(config.frequency_subband_counts)},'
                      f' nfreq={cd.nfreq}, nt_in={cd.nt_in}, nchunks={nchunks},'
-                     f' sophistication={sophistication}, weight changes={nchanges},'
-                     f' acc zeroings={nzeros}: max rel diff out_max'
+                     f' sophistication={sophistication}, weight changes={nchanges}:'
+                     f' max rel diff out_max'
                      f' {ret["out_max_ref"]:.2g} (ref), {ret["out_max_gdd"]:.2g} (gdd,'
                      f' {"bit for bit" if max_exact else "not bit for bit"}),'
                      f' sb_out {ret["sb_out_ref"]:.2g}, acc {ret["acc_ref"]:.2g}')

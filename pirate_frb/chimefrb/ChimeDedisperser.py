@@ -112,15 +112,14 @@ class ChimeDedisperser:
     **Streams.** Everything is queued on the current cupy stream, and nothing synchronizes,
     except :meth:`set_weights` with a cupy array (see there). After :meth:`process_chunk`, the
     outputs are valid on that stream, and for the host once the stream has caught up. The
-    next :meth:`process_chunk` overwrites them, except ``acc``. Use one stream for everything:
-    work on another stream is not ordered with respect to the chunks.
+    next :meth:`process_chunk` overwrites them. Use one stream for everything: work on another
+    stream is not ordered with respect to the chunks.
 
     **Arrays.** All are cupy, and keep the kernels' leading beam axis, of length 1. The input
     ``x`` has frequency channel 0 at the HIGHEST frequency, as CHIME's data and
     ``GpuMaskFillingKernel``'s output do (the plan is built with
-    ``input_freq_descending=True``). ``acc`` is accumulated (``+=``) by every chunk, and never
-    zeroed by the class: the caller zeroes it (e.g. ``cd.acc[itree].fill(0)``, on the same
-    stream) when it starts a new sum.
+    ``input_freq_descending=True``). ``acc`` is the last chunk's sum of squares, not a running
+    total: pass ``nsamples = nt_ds`` with it to :meth:`ChimeTransferMatrix.binned_mean_square`.
 
     Attributes (read-only). The per-tree ones are lists of length ``ntrees``, and
     ``Dpf = 2^(r-R)`` is a tree's number of coarse DMs in ``sb_out``:
@@ -138,8 +137,9 @@ class ChimeDedisperser:
       number of (subband, DM) pairs, and ``nt_ds = nt_in / 2^primary_tree_index``.
     - ``out_max`` -- ``(1, ndm_out, nt_out)`` float32, the weighted peak-finder output.
     - ``out_argmax`` -- ``(1, ndm_out, nt_out)`` uint32, tokens; see ``plan.decode_argmax()``.
-    - ``acc`` -- ``(1, Dpf*M, P)`` float64, the sum over time of ``(h_p * y)^2``, for each row
-      ``y`` of ``sb_out`` (row ``c*M + m`` is ``sb_out[0, c, m]``) and each profile ``h_p``.
+    - ``acc`` -- ``(1, Dpf*M, P)`` float64, the sum over the last chunk's ``nt_ds`` samples of
+      ``(h_p * y)^2``, for each row ``y`` of ``sb_out`` (row ``c*M + m`` is ``sb_out[0, c,
+      m]``) and each profile ``h_p``.
     - ``nchunks`` (int) -- chunks processed so far.
     - ``is_allocated`` (bool)
     - ``npri`` (int) -- the number of primary trees.
@@ -242,7 +242,7 @@ class ChimeDedisperser:
 
     def allocate(self):
         """Allocate GPU memory: the kernels' persistent state, the ring buffer, the outputs and
-        the weights. Everything starts at zero, including ``acc``.
+        the weights. Everything starts at zero.
 
         Each tree's weights must still be set with :meth:`set_weights` before the first chunk.
         """
@@ -347,9 +347,8 @@ class ChimeDedisperser:
     def process_chunk(self, x):
         """Dedisperse the next chunk, on the current cupy stream. Does not synchronize.
 
-        Fills ``sb_out``, ``out_max`` and ``out_argmax``, and adds to ``acc``. Chunks must be
-        passed in order, with none skipped: every kernel carries state from one chunk to the
-        next.
+        Fills ``sb_out``, ``out_max``, ``out_argmax`` and ``acc``. Chunks must be passed in
+        order, with none skipped: every kernel carries state from one chunk to the next.
 
         Parameters
         ----------
@@ -393,6 +392,6 @@ class ChimeDedisperser:
             self.pf_kernels[itree].launch(self.out_max[itree], self.out_argmax[itree], sb_out,
                                           self._wt[itree], 0, sptr)
             self.pfsq_kernels[itree].launch(self.acc[itree], sb_out.reshape(1, Dpf * M, nt_ds),
-                                            0, sptr)
+                                            0, sptr, accumulate=False)
 
         self.nchunks += 1
