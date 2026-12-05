@@ -126,17 +126,22 @@ in the form bonsai uses it. It turns the chain's (intensity, weights) pair into 
 that is dedispersed: masked samples are replaced by noise, with a running estimate of the
 channel's variance, and the result is multiplied by a slowly varying weight. The kernel is not
 a `GpuTransform`, since it needs a state that persists between launches (one (3, nfreq) array,
-owned by the caller), and the absolute time of the launch. The time is needed because the
-random numbers are a function of (seed, beam id, channel, absolute sample index), and nothing
-else, so that they do not depend on where a run starts, or on how it is split into launches. A
-driver gets the beam id from `AssembledChunk.beam_id`, and the time from
-`fpga_begin / fpga_counts_per_sample`. The old scalar code (`scalar_mask_fill_in_place()`) is
-not equivalent to the old AVX2 code, which is the one that ran in production, and the one we
-ported. The kernel does not compute bonsai's record of the weighted variance (the record part
-of `bonsai::online_mask_filler`): it is a function of the state, so a driver copies the state to
-the host after each launch, and computes it there with `variance_record_from_state()` (next
-paragraph). The output has the frequency order of the input, highest first, so whatever
-consumes it needs to set `DedispersionPlan::Params::input_freq_descending`.
+owned by the caller, which in a pipeline is `ChimePreDedisperser`), and the absolute time of
+the launch. The time is needed because the random numbers are a function of (seed, beam id,
+channel, absolute sample index), and nothing else, so that they do not depend on where a run
+starts, or on how it is split into launches. A driver gets the beam id from
+`AssembledChunk.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`. The old
+scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
+one that ran in production, and the one we ported. The kernel does not compute bonsai's record
+of the weighted variance (the record part of `bonsai::online_mask_filler`): it is a function of
+the state, so a driver copies the state to the host after each launch, and computes it there
+with `variance_record_from_state()` (next paragraph). The output has the frequency order of the
+input, highest first, so whatever consumes it needs to set
+`DedispersionPlan::Params::input_freq_descending`. On real data (`03-compare-frontend.py`, 12
+beams of B0458+46 against bonsai run offline), the state agrees with bonsai's wherever the two
+RFI chains made the same masking decisions: W bit for bit, V typically to 1e-6. The two chains
+disagree in about 1% of 4096-sample chunks, on decisions near a clipper's threshold, and V then
+differs by up to 17% for a few chunks in the channels concerned; see `misc/chimefrb/README.md`.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.
@@ -269,6 +274,13 @@ unique one for a container) so that a driver can find it. That driver is `ChimeP
 (`pirate_frb/chimefrb/ChimePreDedisperser.py`, python): chunks in, one mask per chunk out, the
 decode, the chain and the copies in between, on one stream with no ring buffers. `pirate_frb
 cfrb reproduce_rfimask` runs it over an acquisition and compares against the saved masks.
+Given a `GpuMaskFillingKernel`, it is the whole front end of a search: after the chain, every
+block goes through the filler, whose state the class owns, and whose output `x` is
+`ChimeDedisperser`'s input. Its GPU arrays (`x`, `state`, and the chain's output) are valid on
+the class's stream, so a consumer queues its work inside `with cpd.stream:`, between the
+`put_chunk()` that completes a block and the one that completes the next; the class docstring
+has the loop. `misc/chimefrb/03-compare-frontend.py` compares this front end with the old
+pipeline on real data (see the mask filler paragraph above).
 
 Surveying files is a different job from reading them, and `AssembledChunk.from_msgpack(filename,
 metadata_only=True)` is the cheap way to do it: it parses every scalar and stops before the
@@ -426,8 +438,9 @@ The whole old search can be run offline, as a reference for end-to-end compariso
 (or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
 bonsai's coarse triggers, its trigger weights and the mask filler's state; for chosen chunks
 it also saves the data before and after the RFI chain. `misc/chimefrb/oldpipe_runner/read_run.py`
-reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) compares with
-the chain's output and the filler's state, and pirate's triggers and weights with bonsai's.
+reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
+the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`, and pirate's
+triggers and weights are to be compared with bonsai's.
 The files are chosen with pirate's `check_acq()` and the L1 server's 4-file alignment, so pirate
 can be run on exactly the same chunks. See "Running the old pipeline offline" in
 `misc/chimefrb/README.md`.

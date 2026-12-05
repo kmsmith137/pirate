@@ -476,8 +476,10 @@ the 16K polynomial detrender can mask more. The saved mask is taken before this 
 \par\noindent
 {\bf In pirate.} The yaml file of \S\ref{sec:cf_rfi} contains this stage too: {\tt RfiMaskPipeline}
 applies the mask, and the two detrenders follow at 16K. Each transform agrees with the old code,
-but the final 16K output of the chain has not yet been compared with the old pipeline's as a whole.
-{\tt ChimePreDedisperser} computes the cleaned block on the GPU but does not yet expose it.
+and so does the final 16K output of the chain, compared with the old pipeline's on five blocks of
+real data: the weights are identical, and the intensities differ by at most $1.3 \times 10^{-5}$ of
+the data's level ($1.1 \times 10^{-4}$ of the noise). {\tt ChimePreDedisperser} computes the
+cleaned block on the GPU, and hands it to the mask filler.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -636,8 +638,12 @@ It also treats NaN or negative weights as masked, and ignores a NaN intensity un
 the old code, one such sample makes $V_f$ NaN forever). The variance record is a function of the
 state, so it is computed on the host, by {\tt variance\_record\_from\_state()}, and its history is
 kept by {\tt ChimeVarianceRingbuf} (one per beam), which also evaluates it along sweeps
-(\S\ref{sec:cf_running}). Both agree with bonsai to float32 roundoff. Nothing connects the kernel
-to the dedisperser yet.
+(\S\ref{sec:cf_running}). Both agree with bonsai to float32 roundoff. {\tt ChimePreDedisperser}
+runs the kernel after the RFI chain, and its output is the input of {\tt ChimeDedisperser}. On
+real data (12 beams of B0458+46, 195 blocks each, against bonsai run offline) the state agrees with
+bonsai's wherever the two RFI chains make the same masking decisions: $W_f$ bit for bit, $V_f$
+typically to $10^{-6}$; the chains disagree in about 1\% of blocks, near a clipper's threshold, and
+$V_f$ then differs by up to 17\% for a few blocks in the channels concerned.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1164,8 +1170,9 @@ which the injector converts to a fluence using a per-channel noise level: the pa
 file, an array, or a constant.
 
 \par\noindent
-{\bf In pirate.} None of this exists yet. Nothing connects the RFI chain to the dedisperser, and
-there are no trigger files, plots or injection for CHIME data. The old real-time search itself
+{\bf In pirate.} None of this exists yet. The RFI chain and the mask filler feed the dedisperser
+({\tt ChimePreDedisperser}), but no driver runs a whole search, and there are no trigger files,
+plots or injection for CHIME data. The old real-time search itself
 (the RFI chain, the mask filler and bonsai) can now be rerun offline on saved data, as a reference
 for pirate ({\tt misc/chimefrb/02-run-oldpipe.py}). The two-pass idea is the natural
 first step for a pirate driver: estimate $\sigma_f^2$ per channel from a first pass, zero or fill
