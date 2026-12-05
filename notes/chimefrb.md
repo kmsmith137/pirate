@@ -418,3 +418,16 @@ One caution when interpreting a result: the chimefrb unit tests seed their RNGs 
 entropy and do not print the seed, and at least one of them (`rf_kernels
 test-intensity-clipper`) fails a few percent of the time. A single green run of the old
 code is weaker evidence than it looks. Re-run before believing a disagreement.
+
+### The whole search, offline
+
+The whole old search can be run offline, as a reference for end-to-end comparisons.
+`misc/chimefrb/02-run-oldpipe.py` runs the RFI chain and bonsai on one beam of saved data
+(or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
+bonsai's coarse triggers, its trigger weights and the mask filler's state; for chosen chunks
+it also saves the data before and after the RFI chain. `misc/chimefrb/oldpipe_runner/read_run.py`
+reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) compares with
+the chain's output and the filler's state, and pirate's triggers and weights with bonsai's.
+The files are chosen with pirate's `check_acq()` and the L1 server's 4-file alignment, so pirate
+can be run on exactly the same chunks. See "Running the old pipeline offline" in
+`misc/chimefrb/README.md`.

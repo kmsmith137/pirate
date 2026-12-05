@@ -1156,7 +1156,9 @@ file, an array, or a constant.
 
 \par\noindent
 {\bf In pirate.} None of this exists yet. Nothing connects the RFI chain to the dedisperser, and
-there are no trigger files, plots or injection for CHIME data. The two-pass idea is the natural
+there are no trigger files, plots or injection for CHIME data. The old real-time search itself
+(the RFI chain, the mask filler and bonsai) can now be rerun offline on saved data, as a reference
+for pirate ({\tt misc/chimefrb/02-run-oldpipe.py}). The two-pass idea is the natural
 first step for a pirate driver: estimate $\sigma_f^2$ per channel from a first pass, zero or fill
 the masked samples, and compute the weights with {\tt fill\_analytic\_weights()}
 (\S\ref{sec:cf_normalization}).

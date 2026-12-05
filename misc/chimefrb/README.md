@@ -11,6 +11,9 @@ pipeline, which is what a spot check runs against; the checks themselves live in
     01-reproduce-rfimask.py
                         reruns an acquisition's RFI chain on its saved data and compares
                         the mask with the one saved in real time -- see below
+    02-run-oldpipe.py   runs the whole real-time search (RFI chain and bonsai) offline,
+                        on saved data or on noise -- see below
+    oldpipe_runner/     its C++ runner, a reader for its output, and checks on the output
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
     spot_checks/        the spot checks, their runner and their harness -- see its README
@@ -218,6 +221,101 @@ the rescaled arithmetic flips.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
 `pirate_frb cfrb reproduce_rfimask`, with the same file rules and the same report.
+
+## Running the old pipeline offline
+
+`02-run-oldpipe.py` runs the whole real-time search on saved data, as the L1 server ran it
+for one beam (`dedispersion_thread_context::_thread_main()` in `ch_frb_l1/ch-frb-l1.cpp`),
+and saves what comparisons with pirate need:
+
+    msgpack files -> decode, x prescale -> RFI chain (1K sub-pipeline, 16K detrenders)
+                  -> bonsai (mask filler, five trees, running estimator, trigger mask)
+
+    misc/chimefrb/02-run-oldpipe.py <acqdir> ... --outdir DIR [-j 4]
+            [--max-chunks N] [--dump-chunks K1,K2,...]
+    misc/chimefrb/02-run-oldpipe.py --noise SECONDS --outdir DIR
+
+    # e.g. all twelve beams of an acquisition, four at a time:
+    #   misc/chimefrb/02-run-oldpipe.py /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
+    #       --outdir /scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56
+
+Each acqdir is one beam, run in its own process, in `DIR/<acqdir name>`.  `--noise` feeds
+Gaussian noise (rms 1, nothing masked) straight into bonsai instead, into `DIR/noise`.  The
+work is done by `oldpipe_runner/runner.cpp`, which the script compiles against the build
+above; `--help` has the rest.
+
+**What runs.**  The defaults are what `ch_frb_l1/ch-frb-l1-dispatch.sh` ran on site: the
+21-03-07 RFI json, `intensity_prescale` 1e-4 (`l1_production_8beam.yaml`), and the bonsai
+config `bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015`.  Bonsai reads the
+`bonsai-mkweight` output for that config, which is cached in `oldpipe/bonsai_configs/` and
+made when missing (10 minutes, one core).  It runs with L1's settings (`fill_rfi_mask`, and
+no on-the-fly transfer matrices), but synchronously, which changes only the threading.
+The differences from L1:
+
+- The prescale multiplies the decoded intensity, where L1 multiplied the scales and offsets
+  before decoding: a float32 rounding difference, which still reproduces L1's masks bit for
+  bit (`01-reproduce-rfimask.py`).
+- The two `chime_slow_pulsar_writer`s in the json are left out.  They need L1's real-time
+  state, and they only read the data.
+- `configs/bonsai_production_...txt` has a line that the production copy in
+  `ch_frb_rfi/bonsai_configs/` does not: `nbits=32 #TW`.  Without it, bonsai keeps its trees
+  in float16 on a machine with F16C, as CHIME's nodes were, so L1 most likely ran float16
+  trees, and this runs float32.  To run the production copy, give it as `--bonsai-config`
+  (after moving the cached `.hdf5` of the same name aside).
+
+**Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
+trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0), so that pirate can be
+run on exactly the same chunks.  The manifest lists the files used, and the files dropped and
+why.
+
+**Outputs**, for each 4096-sample chunk c of bonsai:
+
+    manifest.json        what was run (files, configs, the old build, with sha256), the time
+                         reference, bonsai's per-tree trigger parameters, the global maximum
+                         trigger (bonsai::global_max_tracker), wall time and peak memory
+    triggers_tree<i>.npy (nchunks, ndm_coarse, nsm, nbeta, nt_coarse_per_chunk) float32:
+                         bonsai's coarse triggers for each chunk, after the trigger mask
+    weights_tree<i>.npy  (nchunks, tree_size/64, nbeta, npf) float32: bonsai's trigger
+                         weights after each chunk, at fine DM 64k + 32
+    filler.npy           (nchunks, 2, nfreq) float32: the mask filler's running weight and
+                         variance per channel after each chunk, highest frequency first
+    raw_c<k>.npy         (2, nfreq, 4096) float32: intensity and weights of chunk k after the
+    input_c<k>.npy       prescale, and at bonsai's input; only with --dump-chunks (512 MB each)
+
+The triggers are in `.npy` files rather than bonsai's own HDF5 trigger file because pirate's
+python has no h5py.  `oldpipe_runner/read_run.py` reads a run directory (`OldpipeRun`), with
+the arrays memory-mapped.
+
+**Time.**  Sample 0 of a run is the first sample of the first file, at FPGA count `fpga0` in
+the manifest's `time_reference`; a sample is 384 FPGA counts of 2.56 us, 0.98304 ms.  The
+coarse trigger at time index j of chunk c, in tree i, is a pulse arriving at 400 MHz at
+
+    t = t0 + (c * nt_coarse_per_chunk[i] + j + 1/2) * COARSE_TRIGGER_DT[i] - trigger_lag_dt[i]
+
+seconds after FPGA count 0, with t0 = fpga0 * 2.56 us (bonsai.hpp, above
+`coarse_trigger_set`, and `bonsai::global_max_tracker`).  `read_run.py` computes it.  Add
+`frame0_nano / 1e9` for a unix time.
+
+**Costs**, on cf05 with four runs at a time: 2.0-2.2 s of wall time per chunk of 4.03 s
+(noise: 1.4 s), and 11.8 GB of peak memory per run.  A 13-minute beam (195 chunks) takes 7
+minutes and writes 3.8 GB of triggers.
+
+**Startup.**  Bonsai starts cold, so its triggers are zero for the first minutes of a run:
+on noise, from 95 s in tree 0 to 510-525 s in the highest DM bins of trees 3 and 4.
+`oldpipe_runner/check_run.py startup` makes the table.
+
+**Not deterministic.**  The mask filler fills masked samples with random numbers from a
+generator seeded by `std::random_device` (`rf_kernels::online_mask_filler`), so two runs of
+the same beam differ; so do two noise runs.  The filler's own running weight and variance
+depend only on the unmasked data, and come out identical.  On beam 2121 of B0458+46, after
+startup, the coarse triggers of two runs differ by 10-13% rms of the triggers, bonsai's
+weights by up to 1.2%, and the global maximum by 0.03% (12.042 and 12.039, from two pulses
+of the pulsar 2 periods apart).  That is the floor for any comparison with the old code.
+
+`oldpipe_runner/check_run.py` checks a run against pirate's decoding and the saved masks
+(`frontend`, on a run with `--dump-chunks`), tabulates the startup (`startup`), checks that
+B0458+46's global maximum is at the pulsar's DM (`pulsar`), and measures the spread between
+two runs (`spread`).
 
 ## Spot checks
 
