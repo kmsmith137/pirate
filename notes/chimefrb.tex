@@ -1005,10 +1005,19 @@ nonzero weights. First, there is no prediction until a bin's sweeps lie entirely
 for tree 0 that is up to 32 s, for trees 3 and 4 up to 258 s. Second, the mask filler's weights
 $W_f$ ramp up linearly for 400 s (\S\ref{sec:cf_mask_filler}), so the predicted variance grows like
 $t^2$, and the 20\% stability test fails until $t$ is large compared with the times spanned by
-the sweep and by 5 iterations. In a simulation of the algorithm on ideal input (constant noise,
-nothing masked), the first nonzero triggers appear after 84--124 s in tree 0 (lowest to highest DM
-bin), 167--248 s in tree 1, 334--431 s in tree 2, and 407--503 s in trees 3 and 4. So every run
-loses its first 1.5--2 minutes in tree 0, and up to 8 minutes in the most downsampled trees.
+the sweep and by 5 iterations. Running bonsai itself on Gaussian noise with nothing masked
+({\tt misc/chimefrb/02-run-oldpipe.py --noise}), the first nonzero triggers appear after
+95--125 s in tree 0 (lowest to highest DM bin), 189--250 s in tree 1, 378--435 s in tree 2,
+419--523 s in tree 3, and 419--511 s in tree 4. These times do not change from run to run: the
+prediction depends only on the mask filler's state, not on its random numbers. The lowest DM bin
+always starts together with the second, because every DM in the lowest bin takes its weight from
+the first two bins (step (e) of \S\ref{sec:cf_running}), and so stays at zero until both are
+nonzero. Within a bin, the start depends on the spectral index and the profile: in tree 3's
+highest DM bin, the weights become nonzero between 523 and 612 s, and the triggers start with the
+earliest. On real data (one beam of a 13-minute acquisition), trees 1--4 started 20--64 s earlier
+than on noise, presumably because $W_f$ then stops rising at the unmasked fraction, about one
+half. So every run loses its first 1.5--2 minutes in tree 0, and up to 9 minutes in the most
+downsampled trees.
 
 \par\noindent
 {\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,

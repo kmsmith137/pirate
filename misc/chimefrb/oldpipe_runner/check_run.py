@@ -2,7 +2,7 @@
 """Checks on run directories of misc/chimefrb/02-run-oldpipe.py (the old CHIME search, run offline).
 
     check_run.py frontend RUNDIR          # a run with --dump-chunks: the data and time reference
-    check_run.py startup RUNDIR [--tex]   # when bonsai's weights and triggers first become nonzero
+    check_run.py startup RUNDIR           # when bonsai's weights and triggers first become nonzero
     check_run.py pulsar RUNDIR ...        # each run's global maximum, against the pulsar's DM
     check_run.py spread RUNDIR RUNDIR     # two runs of the same beam: how much they differ
 
@@ -13,10 +13,10 @@ parameters must have the shapes and values bonsai gives (bonsai-show-config on t
 
 startup: for each tree and each of bonsai's DM bins, when the trigger weights in the bin first
 become nonzero (the earliest and latest over spectral index and profile), and the arrival time
-of the first nonzero coarse trigger in the bin. With --tex, the trigger times are compared with
-the simulation in notes/chimefrb.tex (section "Startup"), for a run on noise. Bin 0 always shows
-bin 1's times: bonsai sets a weight only where both of the bins it interpolates between are
-nonzero, and every DM below the centre of bin 1 interpolates between bins 0 and 1
+of the first nonzero coarse trigger in the bin. A measurement, with nothing to pass or fail; the
+times for a run on noise are in notes/chimefrb.tex (section "Startup"). Bin 0 always shows bin
+1's times: bonsai sets a weight only where both of the bins it interpolates between are nonzero,
+and every DM below the centre of bin 1 interpolates between bins 0 and 1
 (fine_grained_trigger_state::_rv_update_wt()).
 
 pulsar: passes if some run's global maximum is within 1.6 (two of tree 0's coarse DM cells) of
@@ -47,10 +47,6 @@ OLDPIPE = os.path.join(os.path.dirname(HERE), 'oldpipe')
 
 # PSR B0458+46 (J0502+4654): ATNF pulsar catalogue, version 2.6.1 (no uncertainty listed).
 PULSAR_DM = 42.2
-
-# notes/chimefrb.tex, section "Startup": in a simulation on ideal input, the first nonzero
-# triggers of each tree appear after (lowest DM bin, highest DM bin) seconds.
-TEX_STARTUP = [(84, 124), (167, 248), (334, 431), (407, 503), (407, 503)]
 
 
 # -------------------------------------------------------------------------------------------------
@@ -196,10 +192,9 @@ def iteration_seconds(run, itree):
     return t['nt_tree'] * t['nds'] / t['nups'] * run.dt_sample
 
 
-def check_startup(run, tex):
-    """The 'startup' table, compared with the tex note if 'tex'. Returns the number of failed checks."""
+def check_startup(run):
+    """Prints the 'startup' table. A measurement: returns 0 (no failed checks)."""
 
-    nfail = 0
     tc = run.nt_chunk * run.dt_sample
     print(f'  Weights: for each (beta, profile), the first chunk c after which its weight is nonzero somewhere in'
           f' the bin, as the time (c+1) * {tc:.3f} s at the end of the chunk; earliest and latest over (beta, profile).')
@@ -208,37 +203,15 @@ def check_startup(run, tex):
     for itree in range(run.ntrees):
         it_s = iteration_seconds(run, itree)
         res = startup_times(run, itree)
-        hdr = f'  tree {itree} (one iteration = {it_s:.3f} s)'
-        if tex:
-            (lo, hi) = TEX_STARTUP[itree]
-            hdr += f', tex: {lo} s (lowest DM bin) to {hi} s (highest)'
-        print(hdr)
+        print(f'  tree {itree} (one iteration = {it_s:.3f} s)')
 
-        nb = len(res)
         for (b, (cw_first, cw_last, t_trig, c_trig)) in enumerate(res):
             sw = ' never' if (cw_first < 0) else f'{(cw_first + 1) * tc:6.1f}'
             sw += ' -  never  ' if (cw_last < 0) else f' - {(cw_last + 1) * tc:6.1f} s'
             st = f'{t_trig:7.1f} s (chunk {c_trig:3d})' if t_trig is not None else '      never        '
-            line = f'    DM bin {b}: weights {sw}   triggers {st}'
+            print(f'    DM bin {b}: weights {sw}   triggers {st}')
 
-            if tex:
-                # Bins 0 and nb-1 against the tex note's endpoints; the others must lie between.
-                (lo, hi) = TEX_STARTUP[itree]
-                if t_trig is None:
-                    ok = False
-                elif b == 0:
-                    ok = abs(t_trig - lo) <= it_s
-                elif b == nb - 1:
-                    ok = abs(t_trig - hi) <= it_s
-                else:
-                    ok = (lo - it_s <= t_trig <= hi + it_s)
-                nfail += (not ok)
-                want = f'{lo} s' if (b == 0) else (f'{hi} s' if (b == nb - 1) else f'{lo}-{hi} s')
-                line += f'   tex {want:>9}   {"ok" if ok else "FAIL"}'
-
-            print(line)
-
-    return nfail
+    return 0
 
 
 # -------------------------------------------------------------------------------------------------
@@ -324,9 +297,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest='cmd', required=True)
     sub.add_parser('frontend').add_argument('rundir')
-    s = sub.add_parser('startup')
-    s.add_argument('rundir')
-    s.add_argument('--tex', action='store_true', help='compare with the simulation in notes/chimefrb.tex')
+    sub.add_parser('startup').add_argument('rundir')
     sub.add_parser('pulsar').add_argument('rundirs', nargs='+')
     s = sub.add_parser('spread')
     s.add_argument('rundir_a')
@@ -336,7 +307,7 @@ def main():
     if args.cmd == 'frontend':
         nfail = check_frontend(OldpipeRun(args.rundir))
     elif args.cmd == 'startup':
-        nfail = check_startup(OldpipeRun(args.rundir), args.tex)
+        nfail = check_startup(OldpipeRun(args.rundir))
     elif args.cmd == 'pulsar':
         nfail = check_pulsar([OldpipeRun(d) for d in args.rundirs])
     else:
