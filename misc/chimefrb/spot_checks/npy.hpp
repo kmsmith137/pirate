@@ -159,8 +159,11 @@ inline array<T> read(const std::string &filename)
 }
 
 
+// Everything in a .npy file before the data: the magic string, the version, and the header.
+// The data that follows is the array's elements in C order, so a caller that knows the shape
+// in advance can write this and then append the data piece by piece.
 template<typename T>
-inline void write(const std::string &filename, const std::vector<size_t> &shape, const T *data)
+inline std::string header(const std::vector<size_t> &shape)
 {
     std::stringstream ss;
     ss << "{'descr': '" << traits<T>::descr() << "', 'fortran_order': False, 'shape': (";
@@ -177,13 +180,19 @@ inline void write(const std::string &filename, const std::vector<size_t> &shape,
         hdr += std::string(pad, ' ');
     hdr += "\n";
 
+    char len[2] = { char(hdr.size() & 0xff), char((hdr.size() >> 8) & 0xff) };
+    return std::string("\x93NUMPY\x01\x00", 8) + std::string(len, 2) + hdr;
+}
+
+
+template<typename T>
+inline void write(const std::string &filename, const std::vector<size_t> &shape, const T *data)
+{
     std::ofstream f(filename.c_str(), std::ios::binary);
     if (!f)
         throw std::runtime_error("npy: couldn't open " + filename + " for writing");
 
-    uint8_t len[2] = { uint8_t(hdr.size() & 0xff), uint8_t((hdr.size() >> 8) & 0xff) };
-    f.write("\x93NUMPY\x01\x00", 8);
-    f.write(reinterpret_cast<char *> (len), 2);
+    std::string hdr = header<T> (shape);
     f.write(hdr.data(), hdr.size());
 
     size_t n = 1;

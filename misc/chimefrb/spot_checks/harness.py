@@ -89,21 +89,20 @@ def _driver_libs(src):
     return []
 
 
-def build_driver(test_dir):
-    """Compile <test_dir>/driver.cpp, and return the path to the executable.
+def build_program(src, exe):
+    """Compile one C++ source file against the old pipeline into 'exe', unless it is up to date.
 
-    Recompiles when driver.cpp or npy.hpp is newer than the binary.  Everything else
-    the driver depends on lives in oldpipe, which takes the whole scratch directory
-    with it when it is rebuilt.
+    The program is compiled the way a spot-check driver is (driver_flags(), and the libraries
+    named on its '// LIBS:' line).  Recompiles when 'src' or npy.hpp is newer than 'exe', or
+    when the old pipeline has been rebuilt since (oldpipe/BUILD_MANIFEST.txt is newer).
     """
 
-    test_dir = os.path.abspath(test_dir)
-    src = os.path.join(test_dir, "driver.cpp")
+    src = os.path.abspath(src)
     if not os.path.exists(src):
-        _die("no driver.cpp in %s" % test_dir)
+        _die("no such file: %s" % src)
 
-    exe = os.path.join(workdir(test_dir), "driver")
-    deps = [src, os.path.join(HERE, "npy.hpp")]
+    deps = [src, os.path.join(HERE, "npy.hpp"), os.path.join(OLDPIPE, "BUILD_MANIFEST.txt")]
+    deps = [d for d in deps if os.path.exists(d)]
 
     if os.path.exists(exe) and all(os.path.getmtime(d) <= os.path.getmtime(exe) for d in deps):
         return exe
@@ -112,11 +111,21 @@ def build_driver(test_dir):
     cmd = ([f["cxx"]] + f["cxxflags"].split() + f["incflags"].split()
            + ["-o", exe, src] + f["libflags"].split() + _driver_libs(src))
 
-    p = subprocess.run(cmd, cwd=test_dir, capture_output=True, text=True)
+    p = subprocess.run(cmd, cwd=os.path.dirname(src), capture_output=True, text=True)
     if p.returncode != 0:
         _die("failed to compile %s:\n%s" % (src, p.stderr.strip()))
 
     return exe
+
+
+def build_driver(test_dir):
+    """Compile <test_dir>/driver.cpp (see build_program()), and return the path to the executable.
+
+    The executable goes in the test's scratch directory, oldpipe/spot_tests/<name>/.
+    """
+
+    test_dir = os.path.abspath(test_dir)
+    return build_program(os.path.join(test_dir, "driver.cpp"), os.path.join(workdir(test_dir), "driver"))
 
 
 def run_driver(test_dir, inputs, params=None, dtype=None, noutputs=None):
