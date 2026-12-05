@@ -432,8 +432,11 @@ old code: {\tt GpuBadChannelMask}, {\tt GpuIntensityClipper}, {\tt GpuStdDevClip
 GpuPolynomialDetrender} and {\tt GpuSplineDetrender}. {\tt RfiMaskPipeline} runs a chain at
 reduced resolution and applies the resulting mask at full resolution (\S\ref{sec:cf_16k}), and
 {\tt RfiMaskExtractor} packs the mask into the format of the files. {\tt ChimePreDedisperser} runs
-the whole chain on a stream of files. On all the saved data we have, its masks agree with the masks
-in the files except for about 2 samples per million.
+the whole chain on a stream of files. On the saved data we have (five acquisitions, 26000 files),
+its masks agree with the masks in the files except for 0.5 to 4 samples per million, depending on the
+acquisition: threshold decisions that roundoff can flip. The old code, rerun offline, does no
+better: it reproduces the masks of one acquisition (B0037+56) exactly, but misses about 6 samples per
+million in another (B0458+46).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 

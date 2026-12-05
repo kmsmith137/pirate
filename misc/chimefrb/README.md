@@ -220,7 +220,10 @@ and the slow-pulsar writers in it cannot run offline anyway.
 On beam_3146 of the acquisition above (1196 files), the masks reproduce exactly with
 `-p 1e-4`.  With the default prescale of 1 they agree except for a few hundred scattered
 samples in two files, out of 1.25e9: threshold decisions that the different rounding of
-the rescaled arithmetic flips.
+the rescaled arithmetic flips.  That acquisition is the clean case.  On the 12 beams of
+B0458+46 (9360 files), even with `-p 1e-4`, 48 files differ, by 55838 samples (5.7 per
+million): the same kind of threshold decisions, mostly whole time samples across about 530
+coarse channels.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
 `pirate_frb cfrb reproduce_rfimask`, with the same file rules and the same report.
@@ -256,8 +259,9 @@ no on-the-fly transfer matrices), but synchronously, which changes only the thre
 The differences from L1:
 
 - The prescale multiplies the decoded intensity, where L1 multiplied the scales and offsets
-  before decoding: a float32 rounding difference, which still reproduces L1's masks bit for
-  bit (`01-reproduce-rfimask.py`).
+  before decoding: a float32 rounding difference.  `01-reproduce-rfimask.py`, which decodes
+  the same way, still reproduces L1's masks bit for bit on B0037+56, but not on B0458+46
+  (see "Reproducing a saved RFI mask").
 - The two `chime_slow_pulsar_writer`s in the json are left out.  They need L1's real-time
   state, and they only read the data.
 - `configs/bonsai_production_...txt` has a line that the production copy in
