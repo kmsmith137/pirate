@@ -74,7 +74,8 @@ from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 
 # The driver: a stream of AssembledChunks in, one RFI mask per chunk out, with the chain
-# and the GPU in between. Not a transform.
+# and the GPU in between, and optionally the mask filler, whose output is the dedisperser's
+# input. Not a transform.
 from .ChimePreDedisperser import ChimePreDedisperser
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
