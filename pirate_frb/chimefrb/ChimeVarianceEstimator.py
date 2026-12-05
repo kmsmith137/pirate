@@ -39,13 +39,16 @@ class ChimeVarianceEstimator:
     ``[l*nt_iter, (l+1)*nt_iter)``, and since the tree's output lags its input by ``t_pad``
     samples, its outputs are pulses that reach the bottom of the band at times
     ``[l*nt_iter - t_pad, (l+1)*nt_iter - t_pad)``. One tree sample is ``dsfac`` data samples.
+    DM index ``d`` is a delay of ``dm_offset + d`` tree samples across the band. ``dm_offset``
+    is 0 in bonsai, whose trees all start at DM 0, but not in pirate's downsampled trees
+    (:class:`ChimeTreeAdapter` gives each tree's arguments).
 
     Attributes (read-only):
 
     - ``T`` -- the transfer matrix, shape ``(nfreq_bins, nbins, nspec, nprof)``, float64.
     - ``vrb`` -- the :class:`ChimeVarianceRingbuf`.
-    - ``ndm``, ``nt_iter``, ``t_pad``, ``dsfac``, ``nclip``, ``nt_min``, ``nt_max``,
-      ``stability_threshold`` -- the constructor arguments.
+    - ``ndm``, ``nt_iter``, ``t_pad``, ``dsfac``, ``nclip``, ``dm_offset``, ``nt_min``,
+      ``nt_max``, ``stability_threshold`` -- the constructor arguments.
     - ``nbins``, ``nspec``, ``nprof`` (int) -- read from the shape of T.
     - ``bin_edges`` -- shape ``(nbins+1,)``, int64: DM bin ``b`` is the DM indices
       ``bin_edges[b] <= d < bin_edges[b+1]``. Equal-sized bins covering ``[nclip, ndm)``
@@ -55,8 +58,8 @@ class ChimeVarianceEstimator:
       :meth:`update`, initially zero.
     """
 
-    def __init__(self, T, vrb, ndm, *, nt_iter, t_pad, dsfac, nclip=32, nt_min=5, nt_max=11,
-                 stability_threshold=0.2):
+    def __init__(self, T, vrb, ndm, *, nt_iter, t_pad, dsfac, nclip=32, dm_offset=0, nt_min=5,
+                 nt_max=11, stability_threshold=0.2):
         """Create an estimator for one tree, with all weights zero.
 
         The defaults are CHIME's production values, and the bonsai config parameter is named in
@@ -83,6 +86,11 @@ class ChimeVarianceEstimator:
         nclip : int, optional
             The lowest ``nclip`` DM indices are left out of the bins (``variance_est_nclip``).
             Needs ``ndm - nclip >= nbins``.
+        dm_offset : int, optional
+            DM index ``d`` sweeps ``dm_offset + d`` tree samples across the band (``>= 0``).
+            Bonsai has no such parameter: its trees all start at DM 0. Only the sweeps and the
+            startup rule use it; :meth:`interpolate`, :meth:`bin_flags` and
+            :meth:`trigger_mask` take the tree's own DM index.
         nt_min, nt_max : int, optional
             Fewest and most iterations in the median (``variance_nt_min``,
             ``variance_nt_max``), with ``1 <= nt_min <= nt_max``. An even ``nt_min == nt_max``
@@ -103,7 +111,7 @@ class ChimeVarianceEstimator:
         if not np.all(np.isfinite(T) & (T >= 0)):
             raise ValueError('ChimeVarianceEstimator: expected T to be finite and >= 0')
 
-        (ndm, nt_iter, t_pad, nclip) = (int(ndm), int(nt_iter), int(t_pad), int(nclip))
+        (ndm, nt_iter, t_pad, nclip, dm_offset) = (int(ndm), int(nt_iter), int(t_pad), int(nclip), int(dm_offset))
         (nt_min, nt_max) = (int(nt_min), int(nt_max))
         (dsfac, stability_threshold) = (float(dsfac), float(stability_threshold))
         nbins = T.shape[1]
@@ -111,9 +119,10 @@ class ChimeVarianceEstimator:
         if (nclip < 0) or (ndm - nclip < nbins):
             raise ValueError(f'ChimeVarianceEstimator: expected 0 <= nclip and ndm - nclip >= nbins, got'
                              f' ndm={ndm}, nclip={nclip}, nbins={nbins}')
-        if (nt_iter < 1) or (t_pad < 0) or not (0 < dsfac < np.inf):
-            raise ValueError(f'ChimeVarianceEstimator: expected nt_iter >= 1, t_pad >= 0 and dsfac > 0, got'
-                             f' nt_iter={nt_iter}, t_pad={t_pad}, dsfac={dsfac}')
+        if (nt_iter < 1) or (t_pad < 0) or (dm_offset < 0) or not (0 < dsfac < np.inf):
+            raise ValueError(f'ChimeVarianceEstimator: expected nt_iter >= 1, t_pad >= 0, dm_offset >= 0 and'
+                             f' dsfac > 0, got nt_iter={nt_iter}, t_pad={t_pad}, dm_offset={dm_offset},'
+                             f' dsfac={dsfac}')
         if not (1 <= nt_min <= nt_max):
             raise ValueError(f'ChimeVarianceEstimator: expected 1 <= nt_min <= nt_max, got nt_min={nt_min}, nt_max={nt_max}')
         if (nt_min == nt_max) and (nt_max % 2 == 0):
@@ -129,6 +138,7 @@ class ChimeVarianceEstimator:
         self.t_pad = t_pad
         self.dsfac = dsfac
         self.nclip = nclip
+        self.dm_offset = dm_offset
         self.nt_min = nt_min
         self.nt_max = nt_max
         self.stability_threshold = stability_threshold
@@ -298,8 +308,8 @@ class ChimeVarianceEstimator:
         back past the start of the stream."""
 
         # The DM indices that are complete, i.e. whose sweeps for this iteration's first output
-        # sample start at or after time 0.
-        ndm_valid = np.clip(self.niter * self.nt_iter - self.t_pad + 1, 0, self.ndm)
+        # sample start at or after time 0. Index d sweeps (dm_offset + d) tree samples.
+        ndm_valid = np.clip(self.niter * self.nt_iter - self.t_pad + 1 - self.dm_offset, 0, self.ndm)
         valid = (self.bin_edges[1:] <= ndm_valid)
         vbuf = np.zeros(self.omega.shape + (2,))
 
@@ -307,7 +317,8 @@ class ChimeVarianceEstimator:
             # Four sweeps per bin bracket the outputs: the bin's two DM edges (bin_edges[b],
             # and bin_edges[b+1], which is the next bin's first index), at the iteration's
             # first output sample and one past its last.
-            ns_d = self.dsfac * np.stack([self.bin_edges[:-1][valid], self.bin_edges[1:][valid]], axis=1)
+            edges = self.dm_offset + self.bin_edges
+            ns_d = self.dsfac * np.stack([edges[:-1][valid], edges[1:][valid]], axis=1)
             ns_f = self.dsfac * (self.niter * self.nt_iter - self.t_pad + np.array([0, self.nt_iter]))
             v = self.vrb.eval_sweep(ns_d[:, :, None], ns_f)       # (nvalid, 2, 2, nfreq_bins, 2)
             vmin = np.min(v[..., 0], axis=(1, 2))                 # (nvalid, nfreq_bins)

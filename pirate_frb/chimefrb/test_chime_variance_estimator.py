@@ -274,7 +274,7 @@ def _clone(est):
     v = est.vrb
     vrb = ChimeVarianceRingbuf(v.freq_lo, v.freq_hi, v.nfreq_bins, v.nt_chunk, capacity=v.capacity)
     return ChimeVarianceEstimator(est.T, vrb, est.ndm, nt_iter=est.nt_iter, t_pad=est.t_pad, dsfac=est.dsfac,
-                                  nclip=est.nclip, nt_min=est.nt_min, nt_max=est.nt_max,
+                                  nclip=est.nclip, dm_offset=est.dm_offset, nt_min=est.nt_min, nt_max=est.nt_max,
                                   stability_threshold=est.stability_threshold)
 
 

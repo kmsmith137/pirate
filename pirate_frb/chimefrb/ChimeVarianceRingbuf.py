@@ -99,9 +99,11 @@ class ChimeVarianceRingbuf:
 
         The capacity must cover the longest sweep that will be evaluated. Bonsai's rule is
         ``capacity = floor(max_delay / nt_chunk) + 4``, where ``max_delay`` is the largest
-        ``(t_pad + ndm) * dsfac`` over the trees, in :class:`ChimeVarianceEstimator`'s notation.
-        The rule assumes that a tree iteration never spans more than one chunk, as in bonsai. If
-        it can, add the iteration's length, ``nt_iter * dsfac``, to ``max_delay``.
+        ``(t_pad + dm_offset + ndm) * dsfac`` over the trees, in
+        :class:`ChimeVarianceEstimator`'s notation (bonsai's trees have ``dm_offset = 0``;
+        ``ChimeTreeAdapter.max_delay`` is this, for pirate's trees). The rule assumes that a
+        tree iteration never spans more than one chunk, as in bonsai. If it can, add the
+        iteration's length, ``nt_iter * dsfac``, to ``max_delay``.
 
         Parameters
         ----------
