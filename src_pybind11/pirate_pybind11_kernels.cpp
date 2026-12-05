@@ -182,7 +182,10 @@ void register_kernel_bindings(pybind11::module &m)
                "        (mega_ringbuf.gpu_global_nseg * nt_per_segment)\n"
                "    ichunk: time-chunk index 0, 1, ...\n"
                "    ibatch: 0 <= ibatch < nbatches\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
           .def_readonly("dd_params", &GpuSbDedispersionKernel::dd_params)
           .def_readonly("fs", &GpuSbDedispersionKernel::fs)
           .def_readonly("Dpf", &GpuSbDedispersionKernel::Dpf,
@@ -237,7 +240,10 @@ void register_kernel_bindings(pybind11::module &m)
                "        each is comes from params.{input,output}_is_ringbuf.\n"
                "    ichunk: time-chunk index 0, 1, ...\n"
                "    ibatch: 0 <= ibatch < nbatches\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
           .def_readonly("params", &GpuDedispersionKernel::params)
           .def_readonly("nbatches", &GpuDedispersionKernel::nbatches)
           .def_readonly("is_allocated", &GpuDedispersionKernel::is_allocated)
@@ -320,7 +326,10 @@ void register_kernel_bindings(pybind11::module &m)
                "    mask: cupy array, shape (M, nbuf), dtype uint8, fully contiguous, on GPU,\n"
                "          {0,1}-valued. Modified in place, and the output mask is the\n"
                "          authoritative one (it can only lose samples).\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
     ;
 
     // DetrenderLps2dParams. Unlike FakeXEngine (whose Params is deliberately not bound),
@@ -504,7 +513,10 @@ void register_kernel_bindings(pybind11::module &m)
                "    mask: cupy array, shape (M, nfreq, nbuf), dtype uint8, fully contiguous, on\n"
                "          GPU, {0,1}-valued. Modified in place over the same range, and the\n"
                "          output mask is the authoritative one (it can only lose samples).\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
     ;
 
     // GpuDequantizationKernel: Python injections in pirate_frb/kernels/GpuDequantizationKernel.py:
@@ -962,7 +974,7 @@ void register_kernel_bindings(pybind11::module &m)
         "output time. Every axis except time is a spectator, so 'ndm' is just a row count::\n\n"
         "    k = GpuPfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in)\n"
         "    k.allocate(bump_allocator)\n"
-        "    k.launch(acc, in_, ibatch)         # acc += sum_t (h_p * in)[t]^2\n")
+        "    k.launch(acc, in_, ibatch, stream_ptr)   # acc += sum_t (h_p * in)[t]^2\n")
           .def(py::init<long, long, long, long, long>(),
                py::arg("max_kernel_width"), py::arg("total_beams"), py::arg("beams_per_batch"),
                py::arg("ndm"), py::arg("nt_in"),
@@ -983,22 +995,25 @@ void register_kernel_bindings(pybind11::module &m)
                "before launch().")
           .def("launch",
                [](GpuPfSquare &self, Array<double> &acc, const Array<float> &in_,
-                  long ibatch, uintptr_t stream_ptr) {
-                   self.launch(acc, in_, ibatch, reinterpret_cast<cudaStream_t> (stream_ptr));
+                  long ibatch, uintptr_t stream_ptr, bool accumulate) {
+                   self.launch(acc, in_, ibatch, reinterpret_cast<cudaStream_t> (stream_ptr), accumulate);
                },
                py::arg("acc"), py::arg("in_"), py::arg("ibatch"), py::arg("stream_ptr"),
+               py::arg("accumulate") = true,
                py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
                "GPU kernel launch (async, does not sync stream).\n\n"
                "Args:\n"
                "    acc: cupy array, shape (beams_per_batch, ndm, nprofiles), float64, fully\n"
-               "        contiguous, on GPU. ACCUMULATED INTO (+=), never overwritten, so the\n"
-               "        caller zeroes it when a new accumulation starts.\n"
+               "        contiguous, on GPU. See 'accumulate'.\n"
                "    in_: cupy array, shape (beams_per_batch, ndm, nt_in), float32, fully\n"
                "        contiguous, on GPU.\n"
                "    ibatch: 0 <= ibatch < nbatches. Calls must run 0, 1, ..., nbatches-1, 0,\n"
                "        ... -- the kernel checks, since it carries per-beam input history\n"
                "        across chunks.\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
           .def_readonly("max_kernel_width", &GpuPfSquare::max_kernel_width)
           .def_readonly("total_beams", &GpuPfSquare::total_beams)
           .def_readonly("beams_per_batch", &GpuPfSquare::beams_per_batch)
@@ -1036,17 +1051,20 @@ void register_kernel_bindings(pybind11::module &m)
                "        be a power of two, so a (Dpf, M) pair can simply be flattened.\n"
                "    nt_in: time samples per chunk")
           .def("apply", &ReferencePfSquare::apply,
-               py::arg("acc"), py::arg("in_"), py::arg("ibatch"),
+               py::arg("acc"), py::arg("in_"), py::arg("ibatch"), py::arg("accumulate") = true,
                py::call_guard<py::gil_scoped_release>(),   // heavy CPU loop, no python objects
-               "acc += sum_t (h_p * in_)[t]^2, over this chunk's time samples.\n\n"
+               "acc += sum_t (h_p * in_)[t]^2, over this chunk's time samples (or acc = the\n"
+               "same sum, if accumulate=False).\n\n"
                "Args:\n"
                "    acc: numpy array, shape (beams_per_batch, ndm, nprofiles), float64, on host.\n"
-               "        ACCUMULATED INTO (+=), never overwritten, so the caller zeroes it\n"
-               "        when a new accumulation starts.\n"
+               "        See 'accumulate'.\n"
                "    in_: numpy array, shape (beams_per_batch, ndm, nt_in), float32, on host.\n"
                "    ibatch: 0 <= ibatch < nbatches. Calls must run 0, 1, ..., nbatches-1, 0,\n"
                "        ... -- checked, since the kernel carries per-beam input history\n"
-               "        across chunks.")
+               "        across chunks.\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
           .def_readonly("max_kernel_width", &ReferencePfSquare::max_kernel_width)
           .def_readonly("total_beams", &ReferencePfSquare::total_beams)
           .def_readonly("beams_per_batch", &ReferencePfSquare::beams_per_batch)
@@ -1089,7 +1107,10 @@ void register_kernel_bindings(pybind11::module &m)
                "Args:\n"
                "    out: cupy array, shape (beams_per_batch, nchan, ntime), kernel dtype, on GPU\n"
                "    in_: cupy array, shape (beams_per_batch, nfreq, ntime), kernel dtype, on GPU\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
+               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
+               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
+               "        False, 'acc' is overwritten with this chunk's sum.")
           .def_readonly("params", &GpuTreeGriddingKernel::params)
           .def_readonly("is_allocated", &GpuTreeGriddingKernel::is_allocated)
           .def_readonly("resource_tracker", &GpuTreeGriddingKernel::resource_tracker)

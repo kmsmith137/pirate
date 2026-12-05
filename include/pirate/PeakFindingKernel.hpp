@@ -639,15 +639,17 @@ extern std::ostream &operator<<(std::ostream &os, const PfOutputMicrokernel::Reg
 // 'persistent_state', so that profiles overlapping a chunk boundary are exact. (They may
 // span several chunks, if the chunks are short.)
 //
-// The 'acc' array is float64 and is ACCUMULATED INTO (+=), never overwritten -- the caller
-// zeroes it to start a new accumulation. Float64 matters: a sweep accumulates ~10^5 terms
-// per element, which float32 could not hold. The GPU kernel does not pay for it, since the
-// float64 add happens once per row per chunk (see the accumulation comment in the .cu).
+// The 'acc' array is float64. With accumulate=true (the default) each call ADDS this chunk's
+// sum of squares to it (+=), and the caller zeroes it to start a new accumulation; with
+// accumulate=false each call OVERWRITES it with this chunk's sum. Float64 matters: a sweep
+// accumulates ~10^5 terms per element, which float32 could not hold. The GPU kernel does not
+// pay for it, since the float64 add happens once per row per chunk (see the accumulation
+// comment in the .cu).
 
 
 // The CPU reference implementation, with the same conventions as GpuPfSquare below: same
-// 'nprofiles', same 'tpad' history, the same accumulate-don't-overwrite 'acc', and the same
-// ibatch ordering requirement. Two deliberate differences:
+// 'nprofiles', same 'tpad' history, the same 'accumulate' flag, and the same ibatch ordering
+// requirement. Two deliberate differences:
 //
 //   - Persistent state is allocated in the constructor, so there is no allocate().
 //
@@ -669,7 +671,8 @@ struct ReferencePfSquare
     ReferencePfSquare(long max_kernel_width, long total_beams, long beams_per_batch,
                       long ndm, long nt_in);
 
-    // acc += sum_t (h_p * in)[t]^2, summed over this chunk's time samples.
+    // acc += sum_t (h_p * in)[t]^2, summed over this chunk's time samples. With
+    // accumulate=false, acc = (the same sum) instead.
     //
     // Reminder: a "chunk" is a range of time indices, and a "batch" is a range of beam
     // indices. Since 'persistent_state' carries the inter-chunk history, calls must be
@@ -678,7 +681,8 @@ struct ReferencePfSquare
 
     void apply(ksgpu::Array<double> &acc,       // shape (beams_per_batch, ndm, nprofiles)
                const ksgpu::Array<float> &in,   // shape (beams_per_batch, ndm, nt_in)
-               long ibatch);                    // 0 <= ibatch < nbatches
+               long ibatch,                     // 0 <= ibatch < nbatches
+               bool accumulate = true);         // false: overwrite 'acc' instead of adding
 
     // Static member function: the cross-family test against ReferencePeakFindingKernel.
     // Runs one randomized iteration; see the comment on the definition in the .cu.
@@ -734,7 +738,8 @@ struct GpuPfSquare
     void launch(ksgpu::Array<double> &acc,   // shape (beams_per_batch, ndm, nprofiles)
                 const ksgpu::Array<float> &in,  // shape (beams_per_batch, ndm, nt_in)
                 long ibatch,                 // 0 <= ibatch < nbatches
-                cudaStream_t stream);        // NULL stream is allowed, but is not the default
+                cudaStream_t stream,         // NULL stream is allowed, but is not the default
+                bool accumulate = true);     // false: overwrite 'acc' instead of adding
 
     // Static member function: runs one randomized test iteration.
     // Called by 'python -m pirate_frb test --pfsq'.

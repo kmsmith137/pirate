@@ -1448,7 +1448,7 @@ ReferencePfSquare::ReferencePfSquare(long max_kernel_width_, long total_beams_, 
 }
 
 
-void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long ibatch)
+void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long ibatch, bool accumulate)
 {
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
@@ -1517,6 +1517,11 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
             // where nprofiles==1 and p=0 is the only profile.
 
             double *a = &acc.at({b,d,0});   // length nprofiles
+
+            if (!accumulate) {
+                for (long p = 0; p < nprofiles; p++)
+                    a[p] = 0.0;
+            }
 
             for (long lam = 0; lam < L; lam++) {
                 const float *bs = &boxcars.at({lam,0});
@@ -1764,12 +1769,13 @@ static constexpr int pfsq_warps_per_block = 4;
 template<int W>
 __global__ void __launch_bounds__(32 * pfsq_warps_per_block, 1)
 gpu_pf_square_kernel(
-    double *acc,        // shape (nrows, P), accumulated into
+    double *acc,        // shape (nrows, P), accumulated into (or overwritten, if !accumulate)
     const float *in,    // shape (nrows, nt_in)
     float *pstate,      // shape (nrows, tpad), already sliced to this batch
     long nrows,
     int nt_in,
-    int tpad)
+    int tpad,
+    bool accumulate)
 {
     constexpr int P = 3*W + 1;             // number of peak-finding profiles
     constexpr int L = (W > 0) ? W : 1;     // number of peak-finding levels
@@ -1902,6 +1908,9 @@ gpu_pf_square_kernel(
     // global access in this kernel. That is deliberate: it moves P*8 bytes once per row per
     // chunk, against nt_in*4 bytes of input read, so at nt_in=2048, P=16 it is under 2% of
     // the traffic -- not worth a transpose to coalesce.
+    //
+    // 'accumulate' is the same on every thread of the launch, so the branch costs nothing.
+    // With accumulate=false, 'acc' is never read.
 
     #pragma unroll
     for (int p = 0; p < P; p++) {
@@ -1912,7 +1921,7 @@ gpu_pf_square_kernel(
             s += __shfl_down_sync(0xffffffffU, s, d);
 
         if (lane == 0)
-            acc[p] += double(s);
+            acc[p] = accumulate ? (acc[p] + double(s)) : double(s);
     }
 
     // Save the 'tpad' samples preceding the next chunk, for its warm-up pass: the last 'tpad'
@@ -2007,7 +2016,8 @@ void GpuPfSquare::allocate(BumpAllocator &allocator)
 }
 
 
-void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch, cudaStream_t stream)
+void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch, cudaStream_t stream,
+                         bool accumulate)
 {
     xassert(this->is_allocated);
     xassert((ibatch >= 0) && (ibatch < nbatches));
@@ -2036,7 +2046,7 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     // only (1 + log2(constants::max_pf_width)) possible values, so a switch is enough -- no
     // KernelRegistry is needed, unlike the peak-finding kernels above.
 
-    void (*kernel)(double *, const float *, float *, long, int, int) = nullptr;
+    void (*kernel)(double *, const float *, float *, long, int, int, bool) = nullptr;
 
     switch (integer_log2(max_kernel_width)) {
         case 0: kernel = gpu_pf_square_kernel<0>; break;
@@ -2051,7 +2061,7 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     static_assert(constants::max_pf_width == 32, "GpuPfSquare: switch above needs updating");
 
     kernel <<< grid_dims, block_dims, 0, stream >>>
-        (acc.data, in.data, pstate.data, nrows, int(nt_in), int(tpad));
+        (acc.data, in.data, pstate.data, nrows, int(nt_in), int(tpad), accumulate);
 
     CUDA_PEEK("GpuPfSquare::launch");
 }
@@ -2067,6 +2077,8 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
 // shuffle cascade rather than a restatement of it. What it does NOT test is whether the
 // PfSquare kernel bank h_{lambda,q} agrees with the one the peak-finders use; that is
 // ReferencePfSquare::test_vs_peak_finder().
+//
+// It also tests the 'accumulate' flag, both values, in both classes.
 
 void GpuPfSquare::test_random()
 {
@@ -2111,31 +2123,62 @@ void GpuPfSquare::test_random()
     BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
     gpu_kernel.allocate(allocator);
 
-    // One accumulator per beam, so that batches don't overwrite each other. Both kernels
-    // accumulate over all chunks.
-    Array<double> acc_gpu({total_beams, ndm, P}, af_gpu | af_zero);
-    Array<double> acc_ref({total_beams, ndm, P}, af_uhost | af_zero);
+    // The 'accumulate' flag is drawn per call, the same for both kernels, and each kernel is
+    // checked against an expected accumulator that the test builds itself. A second
+    // reference kernel 'ref_sum', fed the same input, is applied with accumulate=true to a
+    // zeroed array, which gives this call's own sum S; the expected accumulator is then
+    // (acc + S) or S. Comparing the two kernels only with each other would miss a flag that
+    // both ignore.
+    //
+    // The accumulators start out random, on the scale of one chunk's sum, so that an
+    // overwrite has something to overwrite and an add has something to add to.
+
+    ReferencePfSquare ref_sum(Wmax, total_beams, beams_per_batch, ndm, nt_in);
+
+    // One accumulator per beam, so that batches don't overwrite each other.
+    Array<double> acc_expected({total_beams, ndm, P}, af_uhost | af_random);
+    for (long i = 0; i < acc_expected.size; i++)
+        acc_expected.data[i] *= nt_in;
+
+    Array<double> acc_ref = acc_expected.clone();
+    Array<double> acc_gpu = acc_expected.to_gpu();
+    long naccumulate = 0;
 
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
             long b0 = ibatch * beams_per_batch;
+            bool accumulate = (rand_uniform() < 0.5);
+            naccumulate += accumulate ? 1 : 0;
 
             Array<float> in_cpu({beams_per_batch, ndm, nt_in}, af_uhost | af_random);
             Array<float> in_gpu = in_cpu.to_gpu();
 
             Array<double> gpu_slice = acc_gpu.slice(0, b0, b0 + beams_per_batch);
-            gpu_kernel.launch(gpu_slice, in_gpu, ibatch, nullptr);   // null stream
+            gpu_kernel.launch(gpu_slice, in_gpu, ibatch, nullptr, accumulate);   // null stream
 
             Array<double> ref_slice = acc_ref.slice(0, b0, b0 + beams_per_batch);
-            ref_kernel.apply(ref_slice, in_cpu, ibatch);
+            ref_kernel.apply(ref_slice, in_cpu, ibatch, accumulate);
+
+            Array<double> s({beams_per_batch, ndm, P}, af_uhost | af_zero);
+            ref_sum.apply(s, in_cpu, ibatch, /*accumulate=*/ true);
+
+            // The slice of a fully contiguous array along its outermost axis is contiguous,
+            // and has the same shape as 's'.
+            Array<double> exp_slice = acc_expected.slice(0, b0, b0 + beams_per_batch);
+            for (long i = 0; i < s.size; i++)
+                exp_slice.data[i] = accumulate ? (exp_slice.data[i] + s.data[i]) : s.data[i];
         }
+
+        // Tolerances. GPU: both sides sum the same non-negative terms, but in different
+        // orders and in float32 arithmetic, so the error is set by float32 roundoff over the
+        // number of accumulated terms -- not by the float64 accumulators. Reference: the same
+        // float32 terms, summed into float64 starting from 'acc' rather than from zero, so
+        // only float64 roundoff separates it from the expected value.
+        assert_arrays_equal(acc_expected, acc_gpu, "acc_expected", "acc_gpu", {"b","d","p"}, 1.0e-4, 1.0e-4);
+        assert_arrays_equal(acc_expected, acc_ref, "acc_expected", "acc_ref", {"b","d","p"}, 1.0e-10, 1.0e-10);
     }
 
-    // Tolerance: both kernels sum the same non-negative terms, but in different orders and
-    // in float32 arithmetic, so the error is set by float32 roundoff over the number of
-    // accumulated terms -- not by the float64 accumulators.
-    double eps = 1.0e-4;
-    assert_arrays_equal(acc_ref, acc_gpu, "acc_ref", "acc_gpu", {"b","d","p"}, eps, eps);
+    cout << "    calls with accumulate=true: " << naccumulate << " of " << (nchunks * nbatches) << endl;
 }
 
 
