@@ -52,9 +52,10 @@ class ChimeTransferMatrix:
       mean over DM indices. For a lower subband it is a mean over fewer, coarser rows.
 
     The DM bins are over each tree's own DM index, as bonsai's are. Pirate's downsampled
-    trees keep only the upper half of their DM range, so index ``d`` of such a tree is not a
-    sweep of ``d`` tree samples. Mapping that onto the estimator's conventions is left to the
-    caller.
+    trees keep only the upper half of their DM range, so index ``d`` of such a tree is a sweep
+    of ``ndm + d`` tree samples, not ``d``. :class:`ChimeTreeAdapter` maps that, and the rest of
+    a tree's geometry, onto the estimator's arguments, and its ``nclip`` is the one to pass
+    here.
 
     T is computed in the constructor, from ``nfreq_bins`` calls to the C++
     ``compute_detrender_free_varfine()`` (one or two seconds at CHIME's size). It is exact for

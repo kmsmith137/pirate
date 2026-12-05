@@ -5,7 +5,8 @@ with a numpy reference), and the two containers that chain them -- Pipeline and
 RfiMaskPipeline -- which read the old json configs and read/write a yaml format of their own.
 Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
 which normalizes the dedisperser's output, its transfer matrix for pirate's trees
-(``ChimeTransferMatrix``), and the dedisperser itself (``ChimeDedisperser``).
+(``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
+(``ChimeTreeAdapter``), and the dedisperser itself (``ChimeDedisperser``).
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
@@ -86,6 +87,10 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 # The estimator's transfer matrix T for pirate's trees, and the binned mean square of a tree's
 # output that T predicts (the estimator's other input).
 from .ChimeTransferMatrix import ChimeTransferMatrix
+
+# The conventions that connect the estimator to pirate's trees: its arguments per tree, and its
+# weights and trigger mask in the dedisperser's layout.
+from .ChimeTreeAdapter import ChimeTreeAdapter
 
 # The dedisperser: one beam through pirate's kernels, with peak-finding weights set by the
 # caller, and the sum of squares that the estimator reads. Its helper expand_pf_weights(), which
