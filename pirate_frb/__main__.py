@@ -2235,11 +2235,16 @@ def cfrb_offline_dedisperser(args):
     from .chimefrb import ChimeOfflineDedisperser, ChimeOfflineRun, Pipeline
     from .chimefrb.acquisition import select_files
 
+    import cupy as cp
+
     try:
         config = DedispersionConfig.from_yaml(args.config)
         nfreq = int(config.get_total_nfreq())
         ntime = int(config.time_samples_per_chunk)
-        chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
+        # The chain's transforms keep GPU memory from their construction, on the current
+        # device, so the chain is built on the GPU it will run on.
+        with cp.cuda.Device(args.gpu):
+            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
         s = ChimeOfflineDedisperser(config, chain, seed=args.seed, nthreads=args.nthreads,
                                     cuda_device_id=args.gpu, verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:

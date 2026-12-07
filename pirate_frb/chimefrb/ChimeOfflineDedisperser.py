@@ -189,6 +189,8 @@ class ChimeOfflineDedisperser:
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
             with ``nbeams = 1``, the config's channels, and one block of the config's
             ``time_samples_per_chunk`` samples. It must contain an :class:`RfiMaskExtractor`.
+            Build it on the GPU ``cuda_device_id``: transforms keep GPU memory from their
+            construction, on the device current then.
         seed : int, optional
             The mask filler's seed.
         prescale : float, optional

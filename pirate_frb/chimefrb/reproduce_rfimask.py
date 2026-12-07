@@ -98,7 +98,11 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
         raise ValueError(f'--ntime {ntime} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = ntime // md.nt
 
-    chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, ntime=ntime)
+    # The chain's transforms keep GPU memory from their construction, on the current device,
+    # so the chain is built on the GPU it will run on.
+    import cupy as cp
+    with cp.cuda.Device(gpu):
+        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, ntime=ntime)
     if chain.get_mask_extractor() is None:
         raise ValueError(f'{yaml_file}: the chain contains no RfiMaskExtractor, so there is no'
                          f' mask to compare; convert the legacy json with "pirate_frb cfrb'
@@ -115,7 +119,6 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's
     # GPU arrays, so no other code needs to know which stream it is.
-    import cupy as cp
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
     cpd = ChimePreDedisperser(chain, prescale, stream=stream, cuda_device_id=gpu)
