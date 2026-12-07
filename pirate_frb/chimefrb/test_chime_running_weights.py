@@ -32,15 +32,16 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
        - (b) the normalization with the weights in force: the mean of nmsq - E[nmsq | w] is 0
          within NSIGMA standard errors, per weight element, where E[nmsq | w] is the mean over
          the element's rows of var_row * w^2, var_row from compute_detrender_free_varfine();
-       - (c) the weights against the exact ones, w_exact, which ChimeTreeAdapter.weights()
-         makes from Omega = E[m]^(-1/2) = (T vbar)^(-1/2): the median over chunks of w / w_exact
-         is within W_CEIL of 1.
+       - (c) Omega against the exact value E[m]^(-1/2) = (T vbar)^(-1/2): the median over
+         chunks of Omega / E[m]^(-1/2) is within a multiple of s of 1, s being the measured
+         scatter of m from chunk to chunk (OMEGA_C). (ChimeTreeAdapter.weights() turns Omega
+         into the weights, as test 1 checks exactly.)
 
      (b) and (c) together say that nmsq converges to its expected value with the exact
      weights. They are separate because the running weights carry the estimator's own noise
      and bias: Omega is 1/sqrt of a median of 11 noisy m's, which is correlated over 11 chunks
      and biased (the median of a skewed distribution sits below its mean). (b) is then a clean
-     test of independent chunks, and (c) bounds the estimator's error. A constant record
+     test of independent chunks, and (c) bounds the estimator's error by its expected size. A constant record
      cancels out of a converged Omega (it is median(r) / sqrt(vhat) with r = sqrt(vhat / m)),
      so only the checks on vhat and m see the record.
 
@@ -227,18 +228,26 @@ MAX_INPUT_SAMPLES = 1 << 27
 # about 1e-7.
 NSIGMA = 6.0
 
-# The ceiling of check (c), the estimator's own error. MEASURED over 300 draws: the largest
-# |median w / w_exact - 1| per draw has median 1.5%, 99th percentile 7.2%, maximum 7.8%. The
-# worst are trees whose chunk is short against their widest profile (whence MIN_NT_PER_WMAX:
-# below it, 17% was seen), where m has the fewest independent samples per chunk.
-W_CEIL = 0.15
+# Check (c), the estimator's own error: |median Omega / Omega_exact - 1| <= OMEGA_C * s + s^2,
+# with s the measured relative scatter of m from chunk to chunk, per (DM bin, subband, profile).
+# Omega = median_11(m)^(-1/2), so its relative error per chunk is about half that of a median of
+# nt_max = 11 m's, 1.25 s / sqrt(11) / 2 = 0.19 s; the median of Omega over NMEAS = 64 chunks,
+# correlated over 11, has about 6 independent values, so its standard error is about 0.1 s, and
+# OMEGA_C is 6 of those. The s^2 term allows for the median's bias: the median of a skewed m sits
+# below its mean, by about s^2/3 for a chi-square-like m. MEASURED over 400 draws (21000
+# elements): s has median 0.06 and maximum 0.46; |median Omega / Omega_exact - 1| / s is at most
+# 0.36 (99.9th percentile 0.29), and the left side over the right at most 0.56. (A fixed ceiling
+# of 15% on the weights failed once in 20 draws, at 18% with s = 0.35: a draw whose m happened to
+# sit 3 standard errors low over the measured chunks, in every DM bin at once, since the bins
+# share the input.)
+OMEGA_C = 0.6
 
 # Chunks measured after convergence.
 NMEAS = 64
 
 # Each tree's samples per chunk, at least this many times its widest profile (max_width): a
-# shorter chunk leaves m too few independent samples, and the estimator's error grows beyond
-# what (c) tests (see W_CEIL). CHIME's trees have 128.
+# shorter chunk leaves m too few independent samples, its scatter s large, and check (c) loose
+# (see OMEGA_C). CHIME's trees have 128.
 MIN_NT_PER_WMAX = 16
 
 
@@ -361,7 +370,7 @@ def _test_noise(rng):
 
     # Per tree, over the NMEAS chunks after c_conv: m and vhat (from the chunk's update), and
     # nmsq and the weights in force (from the previous update).
-    rec = {key: [[] for _ in range(ntrees)] for key in ('m', 'vhat', 'nmsq', 'w', 'mask')}
+    rec = {key: [[] for _ in range(ntrees)] for key in ('m', 'vhat', 'nmsq', 'w', 'mask', 'omega')}
 
     stream = cp.cuda.Stream(non_blocking=True)
     with stream:
@@ -385,6 +394,7 @@ def _test_noise(rng):
                     rec['nmsq'][i].append(cp.asnumpy(cd.normalized_mean_square(i)))
                     rec['w'][i].append(np.asarray(w_in_force[i][0, :, 0], dtype=np.float64))
                     rec['mask'][i].append(rw.mask_rows[i])
+                    rec['omega'][i].append(rw.estimators[i].omega)
             for i in range(ntrees):
                 cd.set_weights(i, rw.weights[i])
 
@@ -394,7 +404,7 @@ def _test_noise(rng):
         vpred = np.einsum('fbsp,f->bsp', rw.estimators[i].T, vbar)
         where = (f'tree {i} of {ntrees}, subbands {list(config.frequency_subband_counts)}, {kw},'
                  f' nt_in={int(config.time_samples_per_chunk)}')
-        (m, vhat, nmsq, w, mask) = (np.array(rec[key][i]) for key in ('m', 'vhat', 'nmsq', 'w', 'mask'))
+        (m, vhat, nmsq, w, mask, om) = (np.array(rec[key][i]) for key in ('m', 'vhat', 'nmsq', 'w', 'mask', 'omega'))
         live = (m_exp > 0)
 
         # Exact: the prediction is T vbar in both brackets, which is E[m] (sigma2 is constant
@@ -425,14 +435,20 @@ def _test_noise(rng):
             worst['b'] = max(worst['b'], float(np.abs(z).max()))
             assert np.all(np.abs(z) <= NSIGMA), f'{where}: nmsq differs from its expectation by {np.abs(z).max():.1f} sigma (> {NSIGMA})'
 
-            # (c) The weights against the exact ones.
-            q = np.abs(np.median(w[:, ok] / w_exact[ok], axis=0) - 1.0)
-            worst['c'] = max(worst['c'], float(q.max()))
-            assert np.all(q <= W_CEIL), f'{where}: the median of the weights is {q.max():.1%} from the exact ones (> {W_CEIL:.0%})'
+        # (c) Omega against the exact value, E[m]^(-1/2), within a multiple of the measured
+        # scatter of m (see OMEGA_C).
+        if np.any(live):
+            q = np.abs(np.median(om[:, live] * np.sqrt(m_exp[live]), axis=0) - 1.0)
+            sm = x.std(axis=0)
+            r = q / (OMEGA_C * sm + sm**2)
+            worst['c'] = max(worst['c'], float(r.max()))
+            j = int(np.argmax(r))
+            assert np.all(r <= 1.0), (f'{where}: the median of Omega is {q[j]:.1%} from the exact value, beyond'
+                                      f' {OMEGA_C} s + s^2 = {OMEGA_C * sm[j] + sm[j]**2:.1%} (s = {sm[j]:.3f}, the scatter of m)')
 
     return (f'{ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, nt_in={int(config.time_samples_per_chunk)},'
-            f' {c_conv + 1} + {NMEAS} chunks: worst |z| (a) {worst["a"]:.2f}, (b) {worst["b"]:.2f};'
-            f' worst |median w / w_exact - 1| {worst["c"]:.2%}')
+            f' {c_conv + 1} + {NMEAS} chunks: worst |z| (a) {worst["a"]:.2f}, (b) {worst["b"]:.2f}, (c) {worst["c"]:.2f} of the'
+            f' tolerance')
 
 
 def test_chime_running_weights(iteration=0, rng=None):
