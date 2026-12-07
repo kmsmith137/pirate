@@ -1,0 +1,431 @@
+"""Tests of ChimeRunningWeights.
+
+Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
+
+  1. Against its pieces (_test_against_pieces): ChimeRunningWeights against the per-chunk loop
+     written out with the four classes it holds (ChimeTreeAdapter, ChimeTransferMatrix,
+     ChimeVarianceRingbuf, one ChimeVarianceEstimator per tree), on a random config and
+     random arguments (nfreq_bins, nbins, nclip0), over a random run of record entries and acc
+     arrays with drifts, steps and zeros, the acc numpy or (30%) cupy. Every output must be
+     EQUAL at every chunk: the weights, the mask rows, m, and each estimator's Omega and vhat.
+     The two sides run the same code on the same inputs, so any difference is in the wiring.
+     Also: the outputs before the first update (zero weights, every row masked, m = 0), that
+     an update leaves the previous outputs unchanged, and that bad arguments raise and change
+     nothing.
+
+  2. On noise, through ChimeDedisperser (_test_noise). A random small config (no early
+     triggers, one zone, every tree's chunk at least MIN_NT_PER_WMAX times its widest
+     profile), Gaussian noise with variance vbar[fbar] in every channel of the record's
+     frequency bin fbar, and that constant record entry: vbar has a slope of a factor 100
+     across the band, in either direction, and in 30% of draws a run of zero bins. The weights
+     of ChimeRunningWeights are set after every chunk. Once every Omega is a median over
+     nt_max chunks whose sweeps see only the constant record, over NMEAS chunks:
+
+       - exactly: vhat = T vbar in both brackets; m = 0 where T vbar = 0 (a subband that sees
+         only zero bins), and there the weights and nmsq are 0 too; no masked row if T vbar > 0
+         everywhere (otherwise the zero subband masks every row, as the rule says);
+       - (a) the prediction against the measurement: the mean of m / vhat is 1, for every DM
+         bin, subband and profile, within NSIGMA standard errors (E[m] = T vbar exactly, the
+         identity of ChimeTransferMatrix);
+       - (b) the normalization with the weights in force: the mean of nmsq - E[nmsq | w] is 0
+         within NSIGMA standard errors, per weight element, where E[nmsq | w] is the mean over
+         the element's rows of var_row * w^2, var_row from compute_detrender_free_varfine();
+       - (c) the weights against the exact ones, w_exact, which ChimeTreeAdapter.weights()
+         makes from Omega = (T vbar)^(-1/2): the median over chunks of w / w_exact is within
+         W_CEIL of 1.
+
+     (b) and (c) together say that nmsq converges to its expected value with the exact
+     weights. They are separate because the running weights carry the estimator's own noise
+     and bias: Omega is 1/sqrt of a median of 11 noisy m's, which is correlated over 11 chunks
+     and biased (the median of a skewed distribution sits below its mean). (b) is then a clean
+     test of independent chunks, and (c) bounds the estimator's error. A constant record
+     cancels out of a converged Omega (it is median(r) / sqrt(vhat) with r = sqrt(vhat / m)),
+     so only the checks on vhat and m see the record.
+
+MEASURED, by mutating ChimeRunningWeights.update() (monkeypatched, 20 iterations of test 2 after
+seed_rngs(137)): the iterations that fail.
+
+  - The record entry in the wrong frequency order (vbar reversed): 19, by the exact check on
+    vhat. The other one has one frequency bin, where the reversal changes nothing.
+  - m from another tree (tree i given tree i+1's acc): 6, which is every draw with two or more
+    trees (all of them in binned_mean_square(), on the shape).
+  - acc summed over the chunks so far (a running total in place of the chunk's sum): 20, by (a)
+    (19 sigma).
+"""
+
+import numpy as np
+
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
+from ..utils import atomic_print
+from .ChimeRunningWeights import ChimeRunningWeights
+from .ChimeTransferMatrix import ChimeTransferMatrix
+from .ChimeTreeAdapter import ChimeTreeAdapter
+from .ChimeVarianceEstimator import ChimeVarianceEstimator
+from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
+from .testutils import default_rng as _default_rng
+
+
+def _expect_raise(exc, f, *args, **kwds):
+    try:
+        f(*args, **kwds)
+    except exc:
+        return
+    raise AssertionError(f'expected {getattr(f, "__name__", f)}() to raise {exc.__name__}')
+
+
+def _merge_zones(config):
+    """make_random() draws up to five frequency zones; ChimeTreeAdapter needs one. Merging them
+    into one with the same channel count and band edges changes no tree."""
+    config.zone_nfreq = [int(sum(config.zone_nfreq))]
+    config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
+    config.validate()
+    return config
+
+
+def _random_rw_kwargs(rng, config):
+    """Random arguments of ChimeRunningWeights for 'config': nfreq_bins up to 16, nbins up to 8,
+    nclip0 up to 32 (bonsai's values are the maxima)."""
+    nfreq = int(config.get_total_nfreq())
+    ndm0 = 1 << int(config.toplevel_tree_rank)
+    return dict(nfreq_bins=int(rng.integers(1, min(16, nfreq) + 1)), nbins=int(rng.integers(1, 9)),
+                nclip0=int(rng.integers(0, min(32, ndm0 - 1) + 1)))
+
+
+def _first_good(ad, nbins):
+    """Per tree, per DM bin: the first chunk whose sweeps lie entirely after the end of chunk 0,
+    where the record ramps up from zero (the record is constant after that, for a constant
+    record). As in test_chime_variance_estimator._first_good(), with the DM offset."""
+    ret = []
+    for itree in range(ad.ntrees):
+        kw = ad.estimator_kwargs(itree)
+        edges = make_delim(kw['nclip'], kw['ndm'], nbins)
+        x = (ad.nt_chunk / kw['dsfac'] + kw['t_pad'] + kw['dm_offset'] + edges[1:]) / kw['nt_iter']
+        ret.append(np.ceil(x).astype(int))
+    return ret
+
+
+####################################   1. against the pieces   ####################################
+
+
+def _test_against_pieces(rng):
+    """Test 1 (module docstring). Returns a summary string."""
+    import cupy as cp
+    from .test_chime_tree_adapter import _random_config
+
+    for _ in range(100):
+        config = _random_config(rng, gpu_valid=bool(rng.uniform() < 0.5))
+        kw = _random_rw_kwargs(rng, config)
+        try:
+            rw = ChimeRunningWeights(config, **kw)
+        except ValueError:
+            continue     # a DM bin with no row of some subband, or too few DMs for the bins
+        break
+    else:
+        raise RuntimeError('test_chime_running_weights: no usable config in 100 draws')
+
+    # The pieces, as in ChimeTreeAdapter's class docstring.
+    ad = ChimeTreeAdapter(config, nclip0=kw['nclip0'])
+    ctm = ChimeTransferMatrix(config, nfreq_bins=kw['nfreq_bins'], nbins=kw['nbins'], nclip=ad.nclip)
+    vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, kw['nfreq_bins'], nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
+    est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
+    plan = DedispersionPlan(config)
+    trees = plan.trees
+
+    assert (rw.ntrees, rw.nfreq_bins, rw.nbins, rw.nchunks) == (ad.ntrees, kw['nfreq_bins'], kw['nbins'], 0)
+    for i in range(ad.ntrees):
+        assert np.array_equal(rw.transfer_matrix.T[i], ctm.T[i]), f'tree {i}: T differs'
+        (w, mr, m) = (rw.weights[i], rw.mask_rows[i], rw.m[i])
+        assert (w.shape, w.dtype) == (ad.wt_shapes[i], np.float32) and np.all(w == 0), f'tree {i}: initial weights'
+        assert (mr.shape, mr.dtype) == ((int(trees[i].ndm_out),), bool) and np.all(mr), f'tree {i}: initial mask rows'
+        assert m.shape == est[i].omega.shape and np.all(m == 0), f'tree {i}: initial m'
+
+    # The run: long enough that the sweeps of every bin lie inside it, plus a ring buffer of
+    # chunks and a few more, so that stable runs and nonzero weights occur.
+    first_good = _first_good(ad, kw['nbins'])
+    nchunks = max(int(g.max()) for g in first_good) + est[0].nt_max + int(rng.integers(2, 12))
+    nfb = kw['nfreq_bins']
+
+    # Record entries: a random walk, steps by a factor 3 (which break the stable runs), and
+    # zeros (as in test_chime_variance_estimator._check_scaling()).
+    sigma = rng.uniform(0.0, 0.08)
+    rec = np.exp(np.cumsum(rng.normal(0.0, sigma, size=(nchunks, nfb)), axis=0)) * rng.uniform(0.5, 2.0, size=nfb)
+    rec *= np.cumprod(np.where(rng.uniform(size=(nchunks, 1)) < 0.05, rng.choice([3.0, 1/3.0]), 1.0), axis=0)
+    rec[rng.uniform(size=rec.shape) < 0.02] = 0.0
+
+    # acc: random positive rows with steps in time, zero rows, and in some chunks a tree whose
+    # acc is zero (m = 0, "no data"). numpy or cupy (reduced on the GPU), the same for both sides.
+    use_cupy = bool(rng.uniform() < 0.3)
+    xp = cp if use_cupy else np
+    shapes = [tuple(ctm._shapes[i]) for i in range(ad.ntrees)]       # (Dpf, M, N, P)
+    base = [rng.uniform(0.5, 2.0, size=(1, D*M, P)) for (D, M, N, P) in shapes]
+    for b in base:
+        b[0, rng.uniform(size=b.shape[1]) < 0.05, :] = 0.0
+    nt_ds = [ad.estimator_kwargs(i)['nt_iter'] for i in range(ad.ntrees)]
+
+    nonzero = 0
+    for c in range(nchunks):
+        acc = []
+        for i in range(ad.ntrees):
+            a = base[i] * nt_ds[i] * rng.uniform(0.8, 1.25, size=base[i].shape)
+            if rng.uniform() < 0.03:
+                a = 0.0 * a
+            acc.append(xp.asarray(a))
+
+        # Earlier outputs are new arrays, which an update does not change.
+        prev = [(rw.weights[i], rw.mask_rows[i], rw.m[i]) for i in range(ad.ntrees)]
+        prev_copy = [tuple(np.array(x) for x in p) for p in prev]
+
+        if c == 0:
+            # Bad arguments raise, and change nothing.
+            _expect_raise(ValueError, rw.update, rec[c][:-1] if (nfb > 1) else np.zeros(2), acc)
+            _expect_raise(ValueError, rw.update, -1.0 - rec[c], acc)
+            _expect_raise(ValueError, rw.update, rec[c], acc[:-1])
+            _expect_raise(ValueError, rw.update, rec[c], [-1.0 - a for a in acc])
+            assert (rw.nchunks, rw.vrb.nchunks) == (0, 0) and all(e.niter == 0 for e in rw.estimators)
+
+        rw.update(rec[c], acc)
+
+        vrb.push(rec[c])
+        for i in range(ad.ntrees):
+            m = ctm.binned_mean_square(i, acc[i], nt_ds[i])
+            est[i].update(m)
+            where = f'chunk {c} of {nchunks}, tree {i} of {ad.ntrees}, {"cupy" if use_cupy else "numpy"} acc'
+            assert np.array_equal(rw.m[i], m), f'{where}: m differs'
+            assert np.array_equal(rw.estimators[i].vhat, est[i].vhat), f'{where}: vhat differs'
+            assert np.array_equal(rw.estimators[i].omega, est[i].omega), f'{where}: Omega differs'
+            assert np.array_equal(rw.weights[i], ad.weights(i, est[i])), f'{where}: weights differ'
+            assert np.array_equal(rw.mask_rows[i], ad.mask_rows(i, est[i])), f'{where}: mask rows differ'
+            assert all(np.array_equal(x, y) for (x, y) in zip(prev[i], prev_copy[i])), f'{where}: an update changed an earlier output'
+            nonzero += int(np.any(est[i].omega > 0))
+        assert (rw.nchunks, rw.vrb.nchunks) == (c + 1, c + 1)
+
+    return (f'{ad.ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, {nchunks} chunks,'
+            f' {"cupy" if use_cupy else "numpy"} acc, {nonzero} (chunk, tree) pairs with Omega > 0')
+
+
+####################################   2. on noise   ####################################
+
+
+# Float64, few terms: roundoff.
+RTOL = 1.0e-12
+
+# Cost cap: input samples per chunk times chunks, a proxy for the time of one draw.
+MAX_INPUT_SAMPLES = 1 << 27
+
+# The tolerance of checks (a) and (b), in standard errors of the mean over NMEAS chunks, the
+# standard error estimated per element from the scatter of its per-chunk values. The per-chunk
+# values are nearly independent: m depends on the chunk's own samples (MEASURED lag-1
+# autocorrelation -0.02 over 5528 elements), and in (b) the weights' slow variation is taken out
+# by the conditioning. MEASURED over 20 draws: z-scores with standard deviation 0.95 (a) and 1.02
+# (b); over 300 draws, the largest |z| per draw is at most 4.6 (a) and 4.7 (b). A few hundred
+# elements per draw, and a 6-sigma event of the t distribution with NMEAS-1 degrees of freedom is
+# about 1e-7.
+NSIGMA = 6.0
+
+# The ceiling of check (c), the estimator's own error. MEASURED over 300 draws: the largest
+# |median w / w_exact - 1| per draw has median 1.5%, 99th percentile 7.2%, maximum 7.8%. The
+# worst are trees whose chunk is short against their widest profile (whence MIN_NT_PER_WMAX:
+# below it, 17% was seen), where m has the fewest independent samples per chunk.
+W_CEIL = 0.15
+
+# Chunks measured after convergence.
+NMEAS = 64
+
+# Each tree's samples per chunk, at least this many times its widest profile (max_width): a
+# shorter chunk leaves m too few independent samples, and the estimator's error grows beyond
+# what (c) tests (see W_CEIL). CHIME's trees have 128.
+MIN_NT_PER_WMAX = 16
+
+
+def _draw_noise_case(rng):
+    """A random small config that ChimeDedisperser and ChimeRunningWeights both accept, the
+    ChimeRunningWeights arguments, and the convergence chunk c_conv: the first update after which
+    every Omega is a median over nt_max chunks whose sweeps see only the constant record.
+    Redrawn if the run is over budget."""
+    from .ChimeDedisperser import ChimeDedisperser
+
+    for _ in range(200):
+        config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, force_float32=True,
+                                                no_host_mega_ringbuf=True, single_beam=True)
+        config = _merge_zones(config)
+        plan = DedispersionPlan(config)
+        if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
+            continue
+        if any(int(t.nt_ds) < MIN_NT_PER_WMAX * int(t.primary_tree.max_width) for t in plan.trees):
+            continue
+
+        kw = _random_rw_kwargs(rng, config)
+        try:
+            ad = ChimeTreeAdapter(config, nclip0=kw['nclip0'])
+            first_good = _first_good(ad, kw['nbins'])
+        except ValueError:
+            continue
+        nt_max = 11
+        c_conv = max(int(g.max()) for g in first_good) + nt_max - 1
+        nsamples = int(config.get_total_nfreq()) * int(config.time_samples_per_chunk)
+        if nsamples * (c_conv + 1 + NMEAS) > MAX_INPUT_SAMPLES:
+            continue
+
+        try:
+            ChimeDedisperser(config)
+            rw = ChimeRunningWeights(config, **kw)
+        except (RuntimeError, ValueError):
+            continue
+        assert rw.estimators[0].nt_max == nt_max
+        return (config, kw, rw, c_conv)
+
+    raise RuntimeError('test_chime_running_weights: no affordable config in 200 draws')
+
+
+def _draw_record(rng, nfreq_bins):
+    """The constant record entry, one variance per frequency bin, highest frequency first: a
+    slope of a factor 100 across the band, in either direction, times a factor in [0.5, 1.5]
+    per bin; in 30% of draws, a run of bins (not all of them) is zero, as masked channels are."""
+    slope = np.linspace(0.0, 2.0, nfreq_bins) * rng.choice([-1, 1])
+    vbar = 10.0 ** slope * rng.uniform(0.5, 1.5, size=nfreq_bins)
+    if (nfreq_bins > 1) and (rng.uniform() < 0.3):
+        n = int(rng.integers(1, nfreq_bins))
+        a = int(rng.integers(0, nfreq_bins - n + 1))
+        vbar[a:a+n] = 0.0
+    return vbar
+
+
+def _expected(config, rw, vbar):
+    """The exact expectations on noise with variance vbar[fbar] in every channel of frequency
+    bin fbar. Per tree: (vpred, w_exact, nmsq_exp), where
+
+    - vpred = T vbar, (nbins, N, P): the prediction, and E[m] (ChimeTransferMatrix's identity);
+    - w_exact, (ndm_wt, P, N): ChimeTreeAdapter.weights() of Omega = vpred^(-1/2) (0 where
+      vpred = 0), the converged weights of a noise-free estimator;
+    - nmsq_exp, (ndm_wt, P, N): E[nmsq] with the weights w_exact: the mean over the cell's rows
+      of var_row * w_exact^2, var_row from compute_detrender_free_varfine().
+    """
+    from ..fast_varmap import compute_detrender_free_varfine
+    from ..varmap.VarianceMap import make_plan
+    from .test_chime_static_weights import _row_cells
+
+    ctm = rw.transfer_matrix
+    sigma2 = np.repeat(vbar, np.diff(ctm.freq_bin_edges))                   # highest frequency first
+    plan = make_plan(config)
+    varfine = compute_detrender_free_varfine(plan, np.ascontiguousarray(sigma2[::-1]))
+
+    ret = []
+    for (itree, tree) in enumerate(plan.trees):
+        est = rw.estimators[itree]
+        vpred = np.einsum('fbsp,f->bsp', est.T, vbar)
+        scratch = ChimeVarianceEstimator(est.T, ChimeVarianceRingbuf(rw.vrb.freq_lo, rw.vrb.freq_hi, rw.nfreq_bins,
+                                                                      rw.vrb.nt_chunk, capacity=3),
+                                         **rw.adapter.estimator_kwargs(itree))
+        scratch.omega = np.divide(1.0, np.sqrt(vpred), out=np.zeros_like(vpred), where=(vpred > 0))
+        w_exact = rw.adapter.weights(itree, scratch)[0, :, 0].astype(np.float64)    # (ndm_wt, P, N)
+
+        (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
+        (Dpf, M, ndm_wt, cells) = _row_cells(tree)
+        v = np.asarray(varfine[itree]).reshape(Dpf, M, P)
+        cell_sum = np.zeros((ndm_wt, N, P))
+        cell_n = np.zeros((ndm_wt, N))
+        for c in range(Dpf):
+            for mu in range(M):
+                (d, n) = cells[c][mu]
+                cell_sum[d, n] += v[c, mu]
+                cell_n[d, n] += 1
+        mean = (cell_sum / cell_n[:, :, None]).transpose(0, 2, 1)             # (ndm_wt, P, N)
+        ret.append((vpred, w_exact, mean * w_exact**2))
+    return ret
+
+
+def _test_noise(rng):
+    """Test 2. Gaussian noise through ChimeDedisperser, with the weights of ChimeRunningWeights
+    set after every chunk, as ChimeOfflineDedisperser sets them. See the module docstring.
+    Returns a summary string."""
+    import cupy as cp
+    from .ChimeDedisperser import ChimeDedisperser
+
+    (config, kw, rw, c_conv) = _draw_noise_case(rng)
+    vbar = _draw_record(rng, rw.nfreq_bins)
+    exp = _expected(config, rw, vbar)
+    nfreq = int(config.get_total_nfreq())
+    nchunks = c_conv + 1 + NMEAS
+    ntrees = rw.ntrees
+
+    # Per tree, over the NMEAS chunks after c_conv: m and vhat (from the chunk's update), and
+    # nmsq and the weights in force (from the previous update).
+    rec = {key: [[] for _ in range(ntrees)] for key in ('m', 'vhat', 'nmsq', 'w', 'mask')}
+
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        cd = ChimeDedisperser(config)
+        cd.allocate()
+        for i in range(ntrees):
+            cd.set_weights(i, rw.weights[i])
+
+        crng = cp.random.RandomState(int(rng.integers(1 << 31)))
+        sigma2 = np.repeat(vbar, np.diff(rw.transfer_matrix.freq_bin_edges))   # highest frequency first
+        rms = cp.asarray(np.sqrt(sigma2), dtype=cp.float32)[None, :, None]
+        shape = (1, nfreq, cd.nt_in)
+
+        for c in range(nchunks):
+            w_in_force = rw.weights
+            cd.process_chunk(crng.standard_normal(shape, dtype=cp.float32) * rms)
+            rw.update(vbar, cd.acc)
+            if c > c_conv:
+                for i in range(ntrees):
+                    rec['m'][i].append(rw.m[i])
+                    rec['vhat'][i].append(rw.estimators[i].vhat)
+                    rec['nmsq'][i].append(cp.asnumpy(cd.normalized_mean_square(i)))
+                    rec['w'][i].append(np.asarray(w_in_force[i][0, :, 0], dtype=np.float64))
+                    rec['mask'][i].append(rw.mask_rows[i])
+            for i in range(ntrees):
+                cd.set_weights(i, rw.weights[i])
+
+    worst = dict(a=0.0, b=0.0, c=0.0)
+    for i in range(ntrees):
+        (vpred, w_exact, nmsq_exp) = exp[i]
+        where = (f'tree {i} of {ntrees}, subbands {list(config.frequency_subband_counts)}, {kw},'
+                 f' nt_in={int(config.time_samples_per_chunk)}')
+        (m, vhat, nmsq, w, mask) = (np.array(rec[key][i]) for key in ('m', 'vhat', 'nmsq', 'w', 'mask'))
+        live = (vpred > 0)
+
+        # Exact: the prediction is T vbar in both brackets, and where it is 0, so is m (a
+        # subband that sees only zero-variance bins), and the weights.
+        for k in range(2):
+            assert np.allclose(vhat[..., k], vpred[None], rtol=RTOL, atol=0), f'{where}: vhat is not T vbar'
+        assert np.all(m[:, ~live] == 0), f'{where}: m != 0 where T vbar = 0'
+        assert np.all(w[:, w_exact == 0] == 0) and np.all(nmsq[:, nmsq_exp == 0] == 0), \
+            f'{where}: nonzero weights or nmsq where the exact weights are 0'
+        if np.all(live):
+            assert not np.any(mask), f'{where}: masked rows after convergence'
+
+        # (a) The prediction against the measurement.
+        if np.any(live):
+            x = m[:, live] / vpred[live]
+            z = (x.mean(axis=0) - 1.0) / (x.std(axis=0, ddof=1) / np.sqrt(NMEAS))
+            worst['a'] = max(worst['a'], float(np.abs(z).max()))
+            assert np.all(np.abs(z) <= NSIGMA), (f'{where}: the mean of m / vhat differs from 1 by {np.abs(z).max():.1f}'
+                                                 f' sigma (> {NSIGMA}); e.g. {x.mean(axis=0)[np.argmax(np.abs(z))]:.4f}')
+
+        # (b) nmsq against its expectation with the weights in force.
+        ok = (w_exact > 0)
+        if np.any(ok):
+            d = nmsq[:, ok] - nmsq_exp[ok] * (w[:, ok] / w_exact[ok])**2
+            z = d.mean(axis=0) / np.maximum(d.std(axis=0, ddof=1) / np.sqrt(NMEAS), 1e-300)
+            worst['b'] = max(worst['b'], float(np.abs(z).max()))
+            assert np.all(np.abs(z) <= NSIGMA), f'{where}: nmsq differs from its expectation by {np.abs(z).max():.1f} sigma (> {NSIGMA})'
+
+            # (c) The weights against the exact ones.
+            q = np.abs(np.median(w[:, ok] / w_exact[ok], axis=0) - 1.0)
+            worst['c'] = max(worst['c'], float(q.max()))
+            assert np.all(q <= W_CEIL), f'{where}: the median of the weights is {q.max():.1%} from the exact ones (> {W_CEIL:.0%})'
+
+    return (f'{ntrees} tree(s), subbands {list(config.frequency_subband_counts)}, {kw}, nt_in={int(config.time_samples_per_chunk)},'
+            f' {c_conv + 1} + {NMEAS} chunks: worst |z| (a) {worst["a"]:.2f}, (b) {worst["b"]:.2f};'
+            f' worst |median w / w_exact - 1| {worst["c"]:.2%}')
+
+
+def test_chime_running_weights(iteration=0, rng=None):
+    """One random draw of each test in the module docstring."""
+    rng = _default_rng(rng)
+    s1 = _test_against_pieces(rng)
+    s2 = _test_noise(rng)
+    atomic_print(f'test_chime_running_weights: against the pieces: {s1}')
+    atomic_print(f'test_chime_running_weights: on noise: {s2}')
