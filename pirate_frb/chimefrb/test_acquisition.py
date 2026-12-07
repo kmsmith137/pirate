@@ -9,7 +9,8 @@ Two halves, because the module has two separable jobs:
   reasons at once, and a file that is present but unreadable is not the same thing as a
   missing chunk index -- the second must not be reported as a gap.
 - the rest (finding the files, reading their metadata, the widths in the report) is tested
-  end to end on a directory of real .msg files, one of them deliberately truncated.
+  end to end on a directory of real .msg files, one of them deliberately truncated. So is
+  select_files(), which picks the files a search runs on.
 
 The reasons are compared as exact strings. They are the product: a scan whose break line says
 the wrong thing is worse than no scan, because the point of the tool is to make a factual
@@ -23,7 +24,7 @@ import numpy as np
 
 from ..utils import atomic_print
 from .acquisition import (ACQ_FIELDS, Entry, check_acq, format_report, list_chunk_files,
-                          read_metadata, split_acquisition, split_into_dirs,
+                          read_metadata, select_files, split_acquisition, split_into_dirs,
                           subacquisition_dirs)
 from .test_assembled_chunk import _SCRATCH_DIR, make_random_chunk
 from .testutils import default_rng as _default_rng
@@ -325,6 +326,74 @@ def check_split_into_dirs(rng, verbose):
         assert not os.path.exists(acq.dirname + '_sub1')
 
 
+def check_select_files(rng, verbose):
+    """select_files() on a random directory: the largest valid subacquisition, trimmed to
+    whole blocks aligned to ichunk % files_per_block == 0, then cut to max_blocks; and what was
+    dropped. Beside the main run of beam 11 there is a shorter run of beam 22, before or
+    after it, with or without a gap, so that the choice of subacquisition is exercised; a
+    directory whose largest subacquisition has no complete block raises."""
+
+    c = make_random_chunk()
+    c.beam_id = 11
+    payload_a = c.to_msgpack(rng=rng)
+    c.beam_id = 22
+    payload_b = c.to_msgpack(rng=rng)
+
+    fpb = int(rng.integers(1, 5))
+    i0 = int(rng.integers(100, 120))
+    n = int(rng.integers(max(2, 2 * fpb - 1), 6 * fpb + 4))   # at least one complete block, and 2 files
+    m = int(rng.integers(1, n))                           # the other beam's run, shorter
+    gap = int(rng.integers(0, 3))
+    other = list(range(i0 + n + gap, i0 + n + gap + m)) if (rng.uniform() < 0.5) else \
+            list(range(i0 - gap - m, i0 - gap))
+    max_blocks = int(rng.choice([0, 1, 2]))
+
+    # The expected selection, by brute force over the main run.
+    main = list(range(i0, i0 + n))
+    first = next(i for i in main if i % fpb == 0)
+    last = max(i for i in main if (i % fpb == fpb - 1) and (i >= first))
+    want = list(range(first, last + 1))
+    if max_blocks:
+        want = want[:fpb * max_blocks]
+
+    with _TempAcqDir('select') as acq:
+        for i in main:
+            acq.write(i, payload_a)
+        for i in other:
+            acq.write(i, payload_b)
+
+        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_block=fpb, nthreads=2)
+        got = [int(os.path.basename(p)[6:-4]) for p in sel.paths]
+        tag = f'fpb={fpb} main={i0}..{i0+n-1} other={other[0]}..{other[-1]} max_blocks={max_blocks}'
+        assert got == want, f'{tag}: selected {got}, expected {want}'
+        assert all(os.path.isabs(p) and os.path.dirname(p) == acq.dirname for p in sel.paths), tag
+        assert sel.report is not None, f'{tag}: two subacquisitions, but no report'
+
+        # Every file is selected or dropped, exactly once.
+        ndropped = sum(d['count'] for d in sel.dropped)
+        assert ndropped + len(sel.paths) == n + m, f'{tag}: {ndropped} dropped, {len(sel.paths)} kept, of {n + m}'
+        assert any(d['count'] == m and 'largest valid subacquisition' in d['why'] for d in sel.dropped), \
+            f'{tag}: {sel.dropped}'
+
+        # The main run alone is one valid subacquisition: no report.
+        for i in other:
+            os.unlink(os.path.join(acq.dirname, f'chunk_{i:08d}.msg'))
+        sel = select_files(acq.dirname, max_blocks=max_blocks, files_per_block=fpb, nthreads=2)
+        assert sel.report is None, tag
+        assert [int(os.path.basename(p)[6:-4]) for p in sel.paths] == want, tag
+
+    # No complete block. One file is never a block of 2 or more; for fpb = 1 an unreadable
+    # directory stands in.
+    with _TempAcqDir('noblock') as acq:
+        acq.write(4 * int(rng.integers(10, 20)) + 1, payload_a)
+        if fpb > 1:
+            _expect_raise_value('select_files() with no complete block',
+                                lambda: select_files(acq.dirname, files_per_block=fpb, nthreads=1))
+
+    if verbose:
+        atomic_print(f'    test_acquisition: select_files: {tag}: ok')
+
+
 def test_acquisition(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
 
@@ -334,3 +403,4 @@ def test_acquisition(iteration=0, rng=None, verbose=False):
 
     check_end_to_end(rng, verbose)
     check_split_into_dirs(rng, verbose)
+    check_select_files(rng, verbose)

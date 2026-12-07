@@ -355,3 +355,90 @@ def split_into_dirs(acqdir, entries, subacqs):
         nmoved[d] += 1
 
     return [(d, nmoved[d]) for d in dirs]
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# Choosing the files a search runs on.
+
+
+FileSelection = collections.namedtuple('FileSelection', 'paths dropped report')
+FileSelection.__doc__ = """The files chosen by :func:`select_files`.
+
+- ``paths`` -- absolute paths of the chosen files, in time order.
+- ``dropped`` -- the files left out, as dicts with keys 'first', 'last' (file names), 'count'
+  and 'why', one per contiguous range left out for one reason.
+- ``report`` -- :func:`check_acq`'s report if the acqdir is not one valid subacquisition,
+  else None.
+"""
+
+
+def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
+    """The files of one beam's acqdir that a search runs on.
+
+    Both pipelines that search CHIME's saved data choose their files with this function: the
+    old one (``misc/chimefrb/02-run-oldpipe.py``) and pirate's
+    (:class:`ChimeOfflineDedisperser`, ``pirate_frb cfrb offline_dedisperser``). So block k of
+    one's run is block k of the other's, by construction. The rule:
+
+    - the largest valid subacquisition (:func:`check_acq`), since an acqdir is not
+      necessarily one acquisition;
+    - trimmed at either end to whole blocks of ``files_per_block`` files, aligned the way the
+      CHIME L1 server aligned its 4096-sample chunks (``ichunk % files_per_block == 0``);
+    - then, with ``max_blocks``, only the first ``max_blocks`` blocks.
+
+    Prints nothing: what was left out, and why, is in the result.
+
+    Parameters
+    ----------
+    acqdir : str
+        A directory of ``chunk_NNNNNNNN.msg`` files.
+    max_blocks : int or None, optional
+        Keep at most this many blocks (None or 0: all).
+    files_per_block : int, optional
+        Files per block: 4 for CHIME's 1024-sample files and 4096-sample blocks.
+    nthreads : int, optional
+        Threads for :func:`check_acq`'s metadata scan.
+
+    Returns
+    -------
+    FileSelection
+        ``(paths, dropped, report)``; see :class:`FileSelection`.
+
+    Raises
+    ------
+    ValueError
+        If the acqdir has no readable chunk files, or no complete block.
+    """
+    from .reproduce_rfimask import trim_to_blocks
+
+    acqdir = os.path.abspath(acqdir)
+    (report, entries, subacqs) = check_acq(acqdir, nthreads=nthreads)
+    if not subacqs:
+        raise ValueError(f'{acqdir}: no readable files\n{report}')
+
+    dropped = []
+
+    def drop(names, why):
+        if names:
+            dropped.append({'first': names[0], 'last': names[-1], 'count': len(names), 'why': why})
+
+    # The largest subacquisition. Everything else is dropped, with check_acq()'s report saying why.
+    sub = max(subacqs, key=lambda s: s.nchunks)
+    is_valid = (len(subacqs) == 1) and (len(entries) == sub.nchunks)
+
+    pairs = [(e.name, e.ichunk) for e in entries if sub.first <= e.ichunk <= sub.last]
+    drop([e.name for e in entries if e.ichunk < sub.first], 'before the largest valid subacquisition')
+    drop([e.name for e in entries if e.ichunk > sub.last], 'after the largest valid subacquisition')
+
+    kept = trim_to_blocks(pairs, files_per_block, quiet=True)
+    k0 = pairs.index(kept[0])
+    drop([n for (n, _) in pairs[:k0]], f'at the start, to align the blocks (ichunk % {files_per_block} == 0)')
+    drop([n for (n, _) in pairs[k0 + len(kept):]], 'at the end, to complete a block')
+
+    if max_blocks and (len(kept) > files_per_block * max_blocks):
+        drop([n for (n, _) in kept[files_per_block * max_blocks:]], f'beyond max_blocks={max_blocks}')
+        kept = kept[:files_per_block * max_blocks]
+
+    paths = [os.path.join(acqdir, n) for (n, _) in kept]
+    return FileSelection(paths, dropped, None if is_valid else report)

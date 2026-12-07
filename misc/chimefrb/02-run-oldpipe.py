@@ -22,10 +22,10 @@ filler's state after every 4096-sample chunk, and manifest.json, which says what
 to place a trigger in time. Read a run directory with oldpipe_runner/read_run.py; the README
 in this directory describes the outputs.
 
-Files are chosen as pirate will choose them, so that pirate can be run on exactly the same
-chunks: the largest valid subacquisition (pirate_frb.chimefrb.acquisition.check_acq()), with
-the files at either end that do not complete a 4096-sample chunk dropped (the L1 server
-aligned its chunks to ichunk % 4 == 0).
+Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's
+'cfrb offline_dedisperser' chooses them, so that the two run on exactly the same chunks: the
+largest valid subacquisition (check_acq()), with the files at either end that do not complete
+a 4096-sample chunk dropped (the L1 server aligned its chunks to ichunk % 4 == 0).
 
 bonsai needs its config compiled into an .hdf5 file by bonsai-mkweight. This is cached in
 misc/chimefrb/oldpipe/bonsai_configs/, and made when missing, which takes about 10 minutes.
@@ -64,8 +64,7 @@ import harness
 
 from pirate_frb.utils import atomic_print
 from pirate_frb.chimefrb import AssembledChunk
-from pirate_frb.chimefrb.acquisition import check_acq
-from pirate_frb.chimefrb.reproduce_rfimask import trim_to_blocks
+from pirate_frb.chimefrb.acquisition import select_files
 
 
 def die(msg):
@@ -150,53 +149,17 @@ def make_rundir(outdir, name):
     return rundir
 
 
-def select_files(acqdir, max_chunks):
-    """Choose the files for one acqdir; returns (pairs, dropped, check_acq_report).
-
-    'pairs' is the chosen (name, ichunk) list. 'dropped' lists the files left out, as dicts
-    with the first and last name, the count, and why. The report is check_acq()'s, or None if
-    the acqdir is one valid subacquisition.
-    """
-
-    (report, entries, subacqs) = check_acq(acqdir)
-    if not subacqs:
-        die(f'{acqdir}: no readable files\n{report}')
-
-    dropped = []
-
-    def drop(names, why):
-        if names:
-            dropped.append({'first': names[0], 'last': names[-1], 'count': len(names), 'why': why})
-
-    # The largest subacquisition. Everything else is dropped, with check_acq()'s report saying why.
-    sub = max(subacqs, key=lambda s: s.nchunks)
-    is_valid = (len(subacqs) == 1) and (len(entries) == sub.nchunks)
-    if not is_valid:
-        atomic_print(f'{acqdir}: not one valid subacquisition; using the largest,'
-                     f' {sub.first}..{sub.last}\n{report}')
-
-    pairs = [(e.name, e.ichunk) for e in entries if sub.first <= e.ichunk <= sub.last]
-    drop([e.name for e in entries if e.ichunk < sub.first], 'before the largest valid subacquisition')
-    drop([e.name for e in entries if e.ichunk > sub.last], 'after the largest valid subacquisition')
-
-    # The trim, and --max-chunks.
-    kept = trim_to_blocks(pairs, FILES_PER_CHUNK)
-    k0 = pairs.index(kept[0])
-    drop([n for (n, _) in pairs[:k0]], 'at the start, to align with the 4096-sample chunks (ichunk % 4 == 0)')
-    drop([n for (n, _) in pairs[k0 + len(kept):]], 'at the end, to complete a 4096-sample chunk')
-
-    if max_chunks and (len(kept) > FILES_PER_CHUNK * max_chunks):
-        drop([n for (n, _) in kept[FILES_PER_CHUNK * max_chunks:]], f'beyond --max-chunks {max_chunks}')
-        kept = kept[:FILES_PER_CHUNK * max_chunks]
-
-    return (kept, dropped, (None if is_valid else report))
-
-
 def files_run(acqdir, args):
     acqdir = os.path.abspath(acqdir.rstrip('/'))
     name = os.path.basename(acqdir)
-    (pairs, dropped, report) = select_files(acqdir, args.max_chunks)
-    paths = [os.path.join(acqdir, n) for (n, _) in pairs]
+    try:
+        (paths, dropped, report) = select_files(acqdir, max_blocks=args.max_chunks, files_per_block=FILES_PER_CHUNK)
+    except ValueError as e:
+        die(str(e))
+    if report is not None:
+        atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{report}')
+    for d in dropped:
+        atomic_print(f"{name}: left out {d['count']} file(s), {d['first']} .. {d['last']}: {d['why']}")
     nchunks = len(paths) // FILES_PER_CHUNK
 
     for k in args.dump_chunks:
@@ -220,8 +183,8 @@ def files_run(acqdir, args):
         'inputs': {
             'acqdir': acqdir,
             'nfiles': len(paths),
-            'first_file': pairs[0][0],
-            'last_file': pairs[-1][0],
+            'first_file': os.path.basename(paths[0]),
+            'last_file': os.path.basename(paths[-1]),
             'files_dropped': dropped,
             'check_acq_report': report,
             'rfi_json': file_info(args.rfi_json),
@@ -243,7 +206,8 @@ def files_run(acqdir, args):
     if args.dump_chunks:
         rargs.append('dump_chunks=' + ','.join(str(k) for k in args.dump_chunks))
 
-    atomic_print(f'{name}: {len(paths)} files, {pairs[0][0]} .. {pairs[-1][0]}, {nchunks} chunks')
+    atomic_print(f'{name}: {len(paths)} files, {os.path.basename(paths[0])} .. {os.path.basename(paths[-1])},'
+                 f' {nchunks} chunks')
     return Run(name, rundir, rargs, manifest)
 
 

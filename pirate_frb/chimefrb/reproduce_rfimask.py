@@ -51,11 +51,11 @@ def list_chunk_files(acqdir):
     return pairs
 
 
-def trim_to_blocks(pairs, chunks_per_block, nfiles=0):
+def trim_to_blocks(pairs, chunks_per_block, nfiles=0, quiet=False):
     """Drop the files at either end that do not belong to a complete block of
     'chunks_per_block' chunks aligned to ichunk % chunks_per_block == 0 (the L1 server's
-    alignment), and print what was dropped. 'nfiles', if nonzero, then keeps only the first
-    that many (a multiple of chunks_per_block)."""
+    alignment), and print what was dropped (unless 'quiet'). 'nfiles', if nonzero, then keeps
+    only the first that many (a multiple of chunks_per_block)."""
 
     n = chunks_per_block
     starts = [k for (k, (_, i)) in enumerate(pairs) if i % n == 0]
@@ -65,7 +65,7 @@ def trim_to_blocks(pairs, chunks_per_block, nfiles=0):
 
     (k0, k1) = (starts[0], ends[-1] + 1)
     for (where, dropped) in (('start', pairs[:k0]), ('end', pairs[k1:])):
-        if dropped:
+        if dropped and not quiet:
             atomic_print(f'Trimmed {len(dropped)} file(s) at the {where}, to align with the'
                          f' {n}-chunk blocks: ' + ' '.join(name for (name, _) in dropped))
 
