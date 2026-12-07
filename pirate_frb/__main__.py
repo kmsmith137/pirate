@@ -50,6 +50,7 @@ from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
 from .chimefrb import test_chime_dedisperser as chimefrb_cdd_tests
 from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
+from .chimefrb import test_chime_static_weights as chimefrb_csw_tests
 from . import kernels
 from . import loose_ends
 from . import core
@@ -171,7 +172,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and ChimeTreeAdapter, which connects the estimator to pirate\'s trees)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, and a noise test of static_weights() and ChimeDedisperser.normalized_mean_square())')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper test')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
@@ -358,6 +359,7 @@ def test(args):
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
             chimefrb_cdd_tests.test_chime_dedisperser_random(i)
             chimefrb_cta_tests.test_chime_tree_adapter(i)
+            chimefrb_csw_tests.test_chime_static_weights(i)
 
         if run_all_tests or args.zomb:
             loose_ends.test_avx2_m64_outbuf()
