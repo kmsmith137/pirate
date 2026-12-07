@@ -16,6 +16,8 @@ pipeline, which is what a spot check runs against; the checks themselves live in
     03-compare-frontend.py
                         runs pirate's front end (RFI chain and mask filler) on the files of
                         02's runs, and compares it with the old one -- see below
+    04-check-offline.py checks on pirate's whole search of saved data ('pirate_frb cfrb
+                        offline_dedisperser'), against noise and against 02's runs -- see below
     oldpipe_runner/     its C++ runner, a reader for its output, and checks on the output
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
@@ -271,9 +273,10 @@ The differences from L1:
   (after moving the cached `.hdf5` of the same name aside).
 
 **Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
-trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0), so that pirate can be
-run on exactly the same chunks.  The manifest lists the files used, and the files dropped and
-why.
+trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0).  The rule is
+`pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb offline_dedisperser`
+uses too, so the two run on exactly the same chunks.  The manifest lists the files used, and
+the files dropped and why.
 
 **Outputs**, for each 4096-sample chunk c of bonsai:
 
@@ -286,6 +289,10 @@ why.
                          weights after each chunk, at fine DM 64k + 32
     filler.npy           (nchunks, 2, nfreq) float32: the mask filler's running weight and
                          variance per channel after each chunk, highest frequency first
+    rfimask.npy          (nfiles, 1024, 128) uint8: the RFI chain's mask for each file, as the
+                         L1 server packed it into the files (taken after the 1K sub-pipeline's
+                         last mask_counter), so it compares byte for byte with a file's
+                         rfi_mask; 100 MB per beam.  Not in runs made before 2026-12-07
     raw_c<k>.npy         (2, nfreq, 4096) float32: intensity and weights of chunk k after the
     input_c<k>.npy       prescale, and at bonsai's input; only with --dump-chunks (512 MB each)
 
@@ -368,6 +375,57 @@ chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
   agree to 8.4e-5 or better over the whole run in 8 beams.  In the other 4 they too differ
   after a disagreement: one of the old chain's own, which the script cannot see, or through
   channels that share a time sample (the spline detrender fits across frequency).
+
+## Pirate's whole search of saved data
+
+`pirate_frb cfrb offline_dedisperser` searches one or more beams with pirate
+(`ChimeOfflineDedisperser`): decode, the RFI chain and the mask filler (`ChimePreDedisperser`),
+then `ChimeDedisperser` with static peak-finding weights, into one run directory per beam that
+`ChimeOfflineRun` reads:
+
+    python -m pirate_frb cfrb offline_dedisperser <acqdir> ... --outdir DIR [--config YML]
+            [--rfi YML] [--seed N] [--max-blocks N] [-g GPU] [-v]
+
+    # e.g. all twelve beams of B0458+46, without and with subbands:
+    #   python -m pirate_frb cfrb offline_dedisperser /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
+    #       --outdir /scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/nosb
+    #   ... --config configs/chimefrb/dedisperser_sb.yml --outdir .../sb
+
+The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
+pirate's block k is the old pipeline's chunk k.  The defaults are `dedisperser_nosb.yml`, the
+production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's production mask
+filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
+min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
+data start; from the filler's state during the prelude come each channel's noise variance and
+the static weights.  The class docstrings have the details.  A beam takes about 17 s (7 s of
+prelude, 8-9 s of data: about 90x faster than real time) and 7 GB of GPU memory (8 GB with
+subbands), and writes 1.25 GB, almost all of it triggers.
+
+`04-check-offline.py` checks such runs (`--help` and its docstring have the details):
+
+    misc/chimefrb/04-check-offline.py noise RUNDIR --outdir DIR     # a noise reference run
+    misc/chimefrb/04-check-offline.py prelude RUNDIR ... [--oldpipe OLDDIR]   # masks, W_f
+    misc/chimefrb/04-check-offline.py norm RUNDIR ... [--full]      # the variance of the SNR
+    misc/chimefrb/04-check-offline.py hist RUNDIR ... --noise NOISEDIR --oldpipe OLDDIR
+    misc/chimefrb/04-check-offline.py pulsar RUNDIR ... --oldpipe OLDDIR
+    misc/chimefrb/04-check-offline.py cost RUNDIR ...
+
+**Results** on B0458+46 (2026-12-07; the twelve beams, both configs; the old pipeline's runs in
+`/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks`):
+
+- The prelude: its masks differ from the (reversed) saved ones in 42 of 2340 blocks, the data's
+  in 43, 38 of them mirror images of each other (threshold decisions; the old chain's own
+  masks, now in the runs' `rfimask.npy`, differ from the saved ones in 28 blocks, 20 of them
+  blocks where pirate's do too); the filler's W_f at the junction matches W_f at the end of the data to 0.02 in 90%
+  of the live channels.
+- On noise with a run's sigma_f^2 and weights, the variance of the SNR is the exact expected
+  fraction (0.998 to 1.000) to within its statistical error in every weight element.
+- On the real data, the variance of the SNR is about 1 for the narrowest profile, and falls
+  with the profile's width, to about 0.78 for the widest at every DM (0.61 below DM 200).
+- The pulsar is the global maximum in beams 2121 (SNR 17.2, DM 41.75, at 67 s, before bonsai's
+  startup) and 3121 (16.8, DM 41.96, at 232 s, the pulse that is bonsai's maximum too).  In
+  most other beams the global maximum is the broadband event at 345-357 s, at SNR 8-30 (bonsai:
+  7-13): static weights do not follow the variance through it.
 
 ## Spot checks
 

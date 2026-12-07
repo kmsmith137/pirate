@@ -276,11 +276,40 @@ decode, the chain and the copies in between, on one stream with no ring buffers.
 cfrb reproduce_rfimask` runs it over an acquisition and compares against the saved masks.
 Given a `GpuMaskFillingKernel`, it is the whole front end of a search: after the chain, every
 block goes through the filler, whose state the class owns, and whose output `x` is
-`ChimeDedisperser`'s input. Its GPU arrays (`x`, `state`, and the chain's output) are valid on
-the class's stream, so a consumer queues its work inside `with cpd.stream:`, between the
-`put_chunk()` that completes a block and the one that completes the next; the class docstring
-has the loop. `misc/chimefrb/03-compare-frontend.py` compares this front end with the old
-pipeline on real data (see the mask filler paragraph above).
+`ChimeDedisperser`'s input. The class runs on the stream it is given (`stream=`), by default the
+cupy stream current when it is built, as `ChimeDedisperser` does; its GPU arrays (`x`, `state`,
+and the chain's output) are valid on that stream. So a driver that builds both classes, and
+does everything else, inside one `with stream:` (or all on the default stream) is correct
+without further thought: its work is queued between the `put_chunk()` that completes a block
+and the one that completes the next. cupy's current stream is per thread, so a consumer on
+another thread enters `with cpd.stream:` itself. The class docstring has the loop.
+`misc/chimefrb/03-compare-frontend.py` compares this front end with the old pipeline on real
+data (see the mask filler paragraph above). One footgun, of the transforms rather than this
+class: a chain keeps GPU memory from its construction, so it must be built on the device it
+runs on (inside `with cp.cuda.Device(...)` when that is not device 0).
+
+`ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
+search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's
+production parameters) -> `ChimeDedisperser`, with static peak-finding weights, into a run
+directory that `ChimeOfflineRun` reads (`pirate_frb cfrb offline_dedisperser`; it is pirate's
+counterpart of `02-run-oldpipe.py`, and both choose their files with
+`acquisition.select_files()`, so block k of one is block k of the other). The filler starts
+from zero, and its weight W_f takes up to 400 s to settle, which would ruin the first minutes
+of a run with fixed weights. So before the data, the front end is fed a PRELUDE: the data's
+first min(T, 800 s), in whole blocks, played backwards (the files in reverse order, each
+reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the data begin.
+The filler's rules, and the RFI chain (no state between blocks, aligned windows), work the
+same in either direction, so the data start with the filler in its steady state. Only the
+data are dedispersed. From the filler's state during the prelude, sigma_f^2 = W_f^2 at the
+junction times the median of V_f over the prelude's blocks (after the channel is first
+unmasked), and the weights are `ChimeDedisperser.static_weights()` of it: for each weight cell,
+1/sqrt of the largest exact variance over its 64 DMs, the rule of `fill_analytic_weights()`,
+with CHIME's frequency order reversed into pirate's there. The run directory holds, per data
+block, the triggers and tokens, the weights, and `nmsq`, the variance of the SNR per weight
+element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state,
+the variance record, sigma_f^2, and per block the number of mask samples that differ from the
+saved masks (in the prelude, both reversed). The class docstrings have the details, and
+`misc/chimefrb/04-check-offline.py` checks runs against noise and against the old pipeline.
 
 Surveying files is a different job from reading them, and `AssembledChunk.from_msgpack(filename,
 metadata_only=True)` is the cheap way to do it: it parses every scalar and stops before the
@@ -436,11 +465,11 @@ code is weaker evidence than it looks. Re-run before believing a disagreement.
 The whole old search can be run offline, as a reference for end-to-end comparisons.
 `misc/chimefrb/02-run-oldpipe.py` runs the RFI chain and bonsai on one beam of saved data
 (or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
-bonsai's coarse triggers, its trigger weights and the mask filler's state; for chosen chunks
-it also saves the data before and after the RFI chain. `misc/chimefrb/oldpipe_runner/read_run.py`
-reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
+bonsai's coarse triggers, its trigger weights and the mask filler's state, and the RFI chain's
+mask for every file; for chosen chunks it also saves the data before and after the RFI chain.
+`misc/chimefrb/oldpipe_runner/read_run.py` reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
 the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`, and pirate's
 triggers and weights are to be compared with bonsai's.
-The files are chosen with pirate's `check_acq()` and the L1 server's 4-file alignment, so pirate
-can be run on exactly the same chunks. See "Running the old pipeline offline" in
-`misc/chimefrb/README.md`.
+The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
+server's 4-file alignment), as `ChimeOfflineDedisperser` chooses them, so the two run on exactly
+the same chunks. See "Running the old pipeline offline" in `misc/chimefrb/README.md`.

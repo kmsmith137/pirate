@@ -1045,7 +1045,13 @@ coarse-graining differs: the weight is constant over cells of 64 DM indices, usi
 variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic
 $\sigma_f^2$, bonsai's scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low
 at worst.) The weights are static: nothing yet follows a variance that changes with time. Note that
-the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first.
+the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first; {\tt
+ChimeDedisperser}'s {\tt static\_weights()} applies the same rule to CHIME's data, in CHIME's
+order. On the 12 beams of B0458+46, with $\sigma_f^2$ measured as in \S\ref{sec:cf_offline}, the
+variance of the SNR in the full band is about 1 for the narrowest profile (0.95--1.01, medians
+over time in bins of DM), and falls with the profile's width, to about 0.78 for the widest at
+every DM, and 0.61 below DM 200: this is the correction that the running estimator will have to
+make.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1173,14 +1179,26 @@ which the injector converts to a fluence using a per-channel noise level: the pa
 file, an array, or a constant.
 
 \par\noindent
-{\bf In pirate.} None of this exists yet. The RFI chain and the mask filler feed the dedisperser
-({\tt ChimePreDedisperser}), but no driver runs a whole search, and there are no trigger files,
-plots or injection for CHIME data. The old real-time search itself
-(the RFI chain, the mask filler and bonsai) can now be rerun offline on saved data, as a reference
-for pirate ({\tt misc/chimefrb/02-run-oldpipe.py}). The two-pass idea is the natural
-first step for a pirate driver: estimate $\sigma_f^2$ per channel from a first pass, zero or fill
-the masked samples, and compute the weights with {\tt fill\_analytic\_weights()}
-(\S\ref{sec:cf_normalization}).
+{\bf In pirate.} {\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
+cfrb offline\_dedisperser}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
+{\tt ChimeDedisperser} with static weights, into a run directory of triggers. It solves the
+startup problem with a variant of the two-pass idea. Before the data, the front end is fed a
+{\em prelude}: the first $\min(T, 2\tau_{\rm rw})$ of the data (at most 800 s), played backwards
+(the files in reverse order, each reversed in time), with timestamps that end where the data
+begin.
+The mask filler, whose rules work the same either way in time, starts from zero at the
+beginning of the prelude, and has settled by the time the data start; the RFI chain, which
+keeps no state between blocks and works on aligned windows, makes the same decisions on the
+reversed data, up to a few near a threshold (on B0458+46, the masks differ from the saved ones
+in 42 of 2340 prelude blocks and 43 data blocks, 38 of them mirror images of each other). From
+the filler's state during the prelude, each channel's noise variance is $\sigma_f^2 = W_f^2$ at
+the junction times the median of $V_f$ over the prelude, and the weights are the exact ones of
+\S\ref{sec:cf_normalization}, fixed for the run. The search finds the pulsar in B0458+46: it is
+the global maximum in both of the beams where bonsai finds it, at DM 41.8 and 42.0, and in
+beam 2121 at 67 s, before bonsai's startup ends. Elsewhere, broadband RFI events, which bonsai's
+running normalization damps, give the largest triggers. There are no plots or injection yet.
+The old real-time search itself (the RFI chain, the mask filler and bonsai) can be rerun offline
+on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
