@@ -261,6 +261,25 @@ argmax DM cells agree, the time cells agree up to the profiles' anchoring (bonsa
 profile at its leading edge, pirate at its trailing edge), and the largest SNRs agree to 0.3%,
 inside the bound that pirate's coarser weights set.
 
+The per-chunk loop over these pieces is `ChimeRunningWeights`
+(`pirate_frb/chimefrb/ChimeRunningWeights.py`, host-side python, one per beam): it builds the
+adapter, the transfer matrix, the record and one estimator per tree, with bonsai's tuning, and
+`update(vbar, acc)` once per chunk pushes the record entry, reduces each tree's `acc` to m,
+updates the estimators, and leaves `weights[itree]` for the next chunk's `set_weights()` and
+`mask_rows[itree]`, the rows of this chunk's `out_max` to zero. The weights start at zero, and
+must still be set before the first chunk. The estimators' `vhat` is their last prediction.
+Since the weights depend on m, `binned_mean_square()` reduces a cupy `acc` deterministically (a
+padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
+call), so a run's weights are reproducible bit for bit. `test --cfrb` checks the class against
+the four pieces run by hand, and on Gaussian noise through `ChimeDedisperser`. On noise at
+CHIME's size with a real beam's sigma_f^2 (`04-check-offline.py noise --weights running`), the
+converged Omega is the exact E[m]^(-1/2) to better than 1% and scatters by 0.04-0.9% (no subbands; up to
+1.1% with half-bands) from chunk to chunk, nmsq agrees with its expectation, and each DM bin
+gets its first weights exactly 4 chunks after its first prediction. The prediction T vbar there
+differs from E[m] by up to 0.4% (3% for a half-band), since the record averages sigma_f^2 over
+frequency bins in which half the channels are masked; a converged Omega does not see that, as
+it tends to E[m]^(-1/2) whatever the (constant) record.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
 it sees, at its own resolution, with `RfiMaskPackingKernel`. It is the old `mask_counter` in
@@ -293,7 +312,7 @@ the chain's device. (CUDA's current device is per thread, and a new thread start
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's
-production parameters) -> `ChimeDedisperser`, with static peak-finding weights, into a run
+production parameters) -> `ChimeDedisperser`, with static or running peak-finding weights, into a run
 directory that `ChimeOfflineRun` reads (`pirate_frb cfrb offline_dedisperser`; it is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose their files with
 `acquisition.select_files()`, so block k of one is block k of the other). The filler starts
@@ -311,8 +330,27 @@ with CHIME's frequency order reversed into pirate's there. The run directory hol
 block, the triggers and tokens, the weights, and `nmsq`, the variance of the SNR per weight
 element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state,
 the variance record, sigma_f^2, and per block the number of mask samples that differ from the
-saved masks (in the prelude, both reversed). The class docstrings have the details, and
-`misc/chimefrb/04-check-offline.py` checks runs against noise and against the old pipeline.
+saved masks (in the prelude, both reversed). With `weights='running'` (`--weights running`),
+the weights come from `ChimeRunningWeights` instead, updated after every data block from the
+block's record entry and `acc`: block k is dedispersed with block k-1's weights (zeros for block
+0), and block k's trigger mask is saved beside its unmasked triggers (`ChimeOfflineRun.out_max()`
+and `global_max()` apply it by default), with Omega, m and vhat. The prelude is the default in
+running mode too; `prelude=False` (`--no-prelude`, running weights only) starts the whole search
+from zero at the first data block, as bonsai did, and has no minimum length. The record and the
+estimators always start at the first data block, with the dedisperser. A static and a running
+run of the same beam with the prelude give the dedisperser the same input, so their `nmsq` must
+differ exactly by the squared ratio of their weights: on the 24 runs of B0458+46 they do, to
+float32 rounding (`04-check-offline.py modes`). There, the running weights normalize the output
+(the variance of the SNR is 0.99-1.01 at every DM and profile, against 0.78 for the widest
+profile with static weights), the pulsar remains the global maximum of beams 2121 and
+3121, and each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in
+tree 3; 260-590 s without the prelude, against bonsai's 93-592 s). But they do not damp the
+broadband events as bonsai's normalization does: the trigger mask rarely fires (the predicted
+variance mostly stays within the 20% stability threshold), an 11-chunk median spans 44 s, and the
+running weights of the wide profiles are larger than the static ones, so tree 0 has 2-3 times as
+many triggers above 6 as with static weights outside the strongest event (340-390 s). The class
+docstrings have the details, and `misc/chimefrb/04-check-offline.py` checks runs against noise,
+against each other and against the old pipeline.
 
 Surveying files is a different job from reading them, and `AssembledChunk.from_msgpack(filename,
 metadata_only=True)` is the cheap way to do it: it parses every scalar and stops before the

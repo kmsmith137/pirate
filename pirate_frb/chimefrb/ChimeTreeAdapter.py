@@ -18,17 +18,9 @@ class ChimeTreeAdapter:
     onto the tree: weights for ``ChimeDedisperser.set_weights()``, and the rows of ``out_max``
     to zero.
 
-    It builds nothing itself. The caller builds one :class:`ChimeTransferMatrix`, one
-    :class:`ChimeVarianceRingbuf` and one estimator per tree from its outputs::
-
-        ad  = ChimeTreeAdapter(config)
-        ctm = ChimeTransferMatrix(config, nclip=ad.nclip)
-        vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
-        est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
-
-        # per chunk, after est[i].update(m):
-        cd.out_max[i][0, ad.mask_rows(i, est[i]), :] = 0     # this chunk's triggers
-        cd.set_weights(i, ad.weights(i, est[i]))            # from the next chunk on
+    It builds nothing itself: :class:`ChimeRunningWeights` builds the transfer matrix, the
+    variance record and one estimator per tree from its outputs, and runs the per-chunk loop
+    (``weights()`` for the next chunk, ``mask_rows()`` for this one's triggers).
 
     **The conventions.** One estimator iteration is one chunk, so ``nt_iter`` is the tree's
     samples per chunk, and the record gets one entry per chunk.

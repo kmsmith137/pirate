@@ -380,16 +380,20 @@ chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
 
 `pirate_frb cfrb offline_dedisperser` searches one or more beams with pirate
 (`ChimeOfflineDedisperser`): decode, the RFI chain and the mask filler (`ChimePreDedisperser`),
-then `ChimeDedisperser` with static peak-finding weights, into one run directory per beam that
-`ChimeOfflineRun` reads:
+then `ChimeDedisperser` with static peak-finding weights, or with `--weights running` bonsai's
+running estimator (`ChimeRunningWeights`, updated every block, with its trigger mask), into one
+run directory per beam that `ChimeOfflineRun` reads:
 
     python -m pirate_frb cfrb offline_dedisperser <acqdir> ... --outdir DIR [--config YML]
-            [--rfi YML] [--seed N] [--max-blocks N] [-g GPU] [-v]
+            [--rfi YML] [--seed N] [--weights static|running] [--no-prelude] [--max-blocks N]
+            [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands:
     #   python -m pirate_frb cfrb offline_dedisperser /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
     #       --outdir /scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/nosb
     #   ... --config configs/chimefrb/dedisperser_sb.yml --outdir .../sb
+    #   ... --weights running --outdir .../running/nosb
+    #   ... --weights running --no-prelude --outdir .../running_noprelude/nosb
 
 The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
 pirate's block k is the old pipeline's chunk k.  The defaults are `dedisperser_nosb.yml`, the
@@ -397,18 +401,27 @@ production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's produ
 filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
 min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
 data start; from the filler's state during the prelude come each channel's noise variance and
-the static weights.  The class docstrings have the details.  A beam takes about 17 s (7 s of
+the static weights.  Running weights use the prelude too, by default; `--no-prelude` (running
+weights only) starts the whole search from zero at the first data block, as bonsai did.  With
+running weights the run directory keeps `out_max` unmasked and adds the trigger mask and the
+estimator's state per block (`ChimeOfflineRun.out_max()` applies the mask).  The class
+docstrings have the details.  A beam takes about 17 s (7 s of
 prelude, 8-9 s of data: about 90x faster than real time) and 7 GB of GPU memory (8 GB with
 subbands), and writes 1.25 GB, almost all of it triggers.
 
 `04-check-offline.py` checks such runs (`--help` and its docstring have the details):
 
-    misc/chimefrb/04-check-offline.py noise RUNDIR --outdir DIR     # a noise reference run
+    misc/chimefrb/04-check-offline.py noise RUNDIR --outdir DIR [--weights running]   # noise reference
+    misc/chimefrb/04-check-offline.py modes RUNDIR ... --static STATICDIR   # running vs static
     misc/chimefrb/04-check-offline.py prelude RUNDIR ... [--oldpipe OLDDIR]   # masks, W_f
     misc/chimefrb/04-check-offline.py norm RUNDIR ... [--full]      # the variance of the SNR
     misc/chimefrb/04-check-offline.py hist RUNDIR ... --noise NOISEDIR --oldpipe OLDDIR
     misc/chimefrb/04-check-offline.py pulsar RUNDIR ... --oldpipe OLDDIR
+    misc/chimefrb/04-check-offline.py startup RUNDIR ... [--oldpipe OLDDIR]   # running weights
     misc/chimefrb/04-check-offline.py cost RUNDIR ...
+
+`norm`, `hist`, `pulsar`, `startup` and `cost` take runs of several modes at once (e.g.
+`$R/nosb/beam_* $R/running/nosb/beam_*`) and put the modes side by side.
 
 **Results** on B0458+46 (2026-12-07; the twelve beams, both configs; the old pipeline's runs in
 `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks`):
@@ -426,6 +439,28 @@ subbands), and writes 1.25 GB, almost all of it triggers.
   startup) and 3121 (16.8, DM 41.96, at 232 s, the pulse that is bonsai's maximum too).  In
   most other beams the global maximum is the broadband event at 345-357 s, at SNR 8-30 (bonsai:
   7-13): static weights do not follow the variance through it.
+
+**Results with running weights** (the same beams and configs, `--weights running`, with and
+without the prelude; `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{running,running_noprelude}`):
+
+- A running and a static run of the same beam, both with the prelude, have identical front ends,
+  and their `nmsq` differ exactly by the squared ratio of their weights, to float32 rounding
+  (`modes`, all 24 pairs).
+- The variance of the SNR is 0.99-1.01 at every DM and profile (1.04 for the wide profiles below
+  DM 414), where the static weights gave 0.78 for the widest profile.
+- Startup: each DM bin gets its first weights 4 blocks after its first prediction, 24-52 s in
+  tree 0 to 165-278 s in tree 3; without the prelude, 260-300 s and 440-590 s (bonsai: 93-125 s
+  and 511-592 s).
+- The trigger mask masks only the startup without subbands; with half-bands, also up to 4% of
+  the rows in the beams with the strongest events. The running weights do not damp the
+  broadband events as bonsai does. Tree-0 triggers above 6 per hour in the 10 beams without the
+  pulsar: without subbands 163000, against 116000 with static weights (outside 340-390 s, 12600
+  against 4100); with half-bands 165000 against 293000 (52700 against 24800); bonsai 5700
+  (620).
+- The pulsar is the global maximum in beams 2121 (SNR 17.58, at 67 s) and 3121 (18.41), with the
+  prelude. Without it, its brightest pulses come before the startup ends, and it is not.
+- A running run takes 18 s per beam without subbands (22 s with), of which the estimator 2.6 ms
+  per block (3.3 ms).
 
 ## Spot checks
 

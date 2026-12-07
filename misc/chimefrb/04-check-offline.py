@@ -55,7 +55,7 @@ norm    The variance of the SNR, nmsq, per tree, DM bin (8 equal bins of the tre
         noise. For running weights: each DM bin's startup, the scatter of Omega over chunks per
         profile, the fraction of rows masked after their first unmasked chunk, and how often
         ChimeTreeAdapter.weights() sets a negative extrapolation to 0. For a static noise run,
-        the check of stage 8: per weight element, the MEAN of nmsq over steady chunks must equal
+        the static noise check: per weight element, the MEAN of nmsq over steady chunks must equal
         the exact fraction mean(var_row) / max(var_row) over the element's rows (var_row from
         compute_detrender_free_varfine() with the run's sigma2), within NSIGMA standard errors
         (the mean, not the median: nmsq per chunk is skewed, so its median sits a little below).
@@ -149,7 +149,7 @@ EVENT_WINDOW = (345.0, 357.0)
 # 340-390 s, most of them in 3 beams.
 EVENT_EXCLUDE = (340.0, 390.0)
 
-# The broadband events in which stage 8's static weights gave tree 0 a large trigger excess, in
+# The broadband events in which static weights give tree 0 a large trigger excess, in
 # seconds after the first sample ('hist' counts the triggers inside each).
 EVENT_WINDOWS = ((110.0, 140.0), (340.0, 390.0), (470.0, 480.0))
 
@@ -489,7 +489,7 @@ def estimator_geometry(run, itree):
     """For the running estimator of one tree, from the run's config and its manifest (bonsai's
     tuning, as the run used): (adapter's estimator kwargs, DM bin edges, nt_min, nt_max), and the
     chunk of each DM bin's first prediction, which is where its sweeps lie inside the run
-    (ChimeVarianceEstimator._update_vbuf(); stage 5 tabulated it at CHIME's size)."""
+    (see ChimeVarianceEstimator._update_vbuf())."""
     from pirate_frb.chimefrb import ChimeTreeAdapter
     from pirate_frb.chimefrb.ChimeVarianceRingbuf import make_delim
 
@@ -657,7 +657,7 @@ def cmd_norm(args):
                                                                  out=np.full(e.shape, np.nan), where=(e > 0)))
 
                 if (run.manifest.get('mode') == 'noise') and (run.weights_mode == 'static'):
-                    # Test 3 of stage 8: per weight element, the mean over steady chunks against
+                    # The static noise check: per weight element, the mean over steady chunks against
                     # the exact fraction.
                     st = steady_cells(run, itree)
                     nst = st.sum(axis=0)                                  # (ndm_wt,)
@@ -1198,7 +1198,7 @@ def cmd_startup(args):
           f' (all subbands and profiles) is > 0, so that its rows are no longer masked; median [min, max] over'
           f' beams, in chunks and in seconds from the start (chunk c starts at c * {tc:.3f} s), and as a'
           f' fraction of the {T:.0f} s of data. "pred" is the chunk of the bin\'s first prediction (where its'
-          f' sweeps lie inside the run; stage 5\'s table), and "first" the first prediction seen in the runs.'
+          f' sweeps lie inside the run), and "first" the first prediction seen in the runs.'
           + (' Bonsai: for the same DM range, in its fastest tree, the first chunk from which every weight'
              ' entry in the range is nonzero (weights[c] is after chunk c), median over beams.' if bonsai else ''))
     for itree in range(r0.ntrees):

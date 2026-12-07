@@ -1026,7 +1026,13 @@ highest DM bin, the weights become nonzero between 523 and 612 s, and the trigge
 earliest. On real data (one beam of a 13-minute acquisition), trees 1--4 started 20--64 s earlier
 than on noise, presumably because $W_f$ then stops rising at the unmasked fraction, about one
 half. So every run loses its first 1.5--2 minutes in tree 0, and up to 9 minutes in the most
-downsampled trees.
+downsampled trees. In pirate on the same beams, where each tree's estimator is updated once per
+4.03-s chunk, a DM bin gets its first weights exactly 4 chunks after its first prediction when the
+mask filler starts settled (after the time-reversed prelude of \S\ref{sec:cf_offline}): after
+24--52 s in tree 0 and 165--278 s in tree 3. Starting from zero as bonsai does, they come after
+260--300 s in tree 0 and 440--590 s in tree 3 (medians over beams), later than bonsai's in trees
+0--1, presumably because with 4-s iterations the 5 stable iterations span 20 s, over which the
+ramping $W_f^2$ grows by more than 20\% for much longer than over bonsai's 5 s.
 
 \par\noindent
 {\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,
@@ -1037,21 +1043,25 @@ trees, with subbands in place of spectral indices, and the mean square $m$ from 
 accumulator of squared profile outputs, binned the same way; on Gaussian noise, $m$ agrees with
 $\sum_{\bar f} T_{\bar f} \bar V_{\bar f}$ within its statistical error. On a tree that both
 codes can build, its $T$ agrees with bonsai's to the roundoff of bonsai's float32 sums, apart
-from pirate's normalization of the tree and the profiles. The estimator is not yet connected to
-a dedisperser. Meanwhile, {\tt GpuDedisperser::fill\_analytic\_weights()} computes static
-weights from a per-channel variance $\sigma_f^2$ by the analytic formula
+from pirate's normalization of the tree and the profiles. {\tt GpuDedisperser::fill\_analytic\_weights()}
+computes static weights from a per-channel variance $\sigma_f^2$ by the analytic formula
 (\ref{eq:cf_variance_map}), exactly and without detrenders (see \vmnotes{The variance map}). Its
 coarse-graining differs: the weight is constant over cells of 64 DM indices, using the largest
 variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic
 $\sigma_f^2$, bonsai's scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low
-at worst.) The weights are static: nothing yet follows a variance that changes with time. Note that
-the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first; {\tt
-ChimeDedisperser}'s {\tt static\_weights()} applies the same rule to CHIME's data, in CHIME's
+at worst.) Note that the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first;
+{\tt ChimeDedisperser}'s {\tt static\_weights()} applies the same rule to CHIME's data, in CHIME's
 order. On the 12 beams of B0458+46, with $\sigma_f^2$ measured as in \S\ref{sec:cf_offline}, the
 variance of the SNR in the full band is about 1 for the narrowest profile (0.95--1.01, medians
 over time in bins of DM), and falls with the profile's width, to about 0.78 for the widest at
-every DM, and 0.61 below DM 200: this is the correction that the running estimator will have to
-make.
+every DM, and 0.61 below DM 200. The running estimator is connected to {\tt ChimeDedisperser} by
+{\tt ChimeRunningWeights}, once per 4096-sample chunk in every tree, with bonsai's tuning; the
+weights from chunk $c$ are used for chunk $c+1$. It makes that correction: with running weights,
+the same medians are 0.99--1.01 at every DM and profile, except in tree 0 below DM 414, where they
+reach 1.04 for the wider profiles; the 10th to 90th percentiles are 0.94--1.05 for the narrowest
+profile, and 0.76--1.42 for the widest (0.32 at the 10th percentile below DM 207). On Gaussian
+noise its weights converge to the exact ones to better than 1\%, and $\Omega$ scatters by
+0.04--1.1\% from chunk to chunk; on the real data by 2--7\%.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1097,10 +1107,15 @@ intended rule above.
 \par\noindent
 {\bf In pirate.} {\tt ChimeVarianceEstimator.trigger\_mask()} follows the intended rule, not
 bonsai's. When one DM bin is unstable, the two masks differ for a third to a half of the coarse
-triggers, and over the long simulated runs of the spot checks, for about 5\%. The mask is not yet
-applied to pirate's
-triggers, and {\tt GpuDedisperser} has nothing equivalent: in particular, triggers computed
-before a tree's first full sweep (from partial data) are not flagged.
+triggers, and over the long simulated runs of the spot checks, for about 5\%. With running weights,
+{\tt ChimeOfflineDedisperser} saves it beside the unmasked triggers, and {\tt ChimeOfflineRun}
+applies it by default. On B0458+46 it masks the startup. After it, without subbands it masks
+nothing: in the broadband events the predicted variance of the lowest DM bins changes by at most
+19.5\% over 5 chunks, just under the threshold, while the measured one rises 20-fold for a chunk.
+With half-bands, which see the change more strongly (up to 33\%), it masks up to 4\% of the rows in
+the beams with the strongest events. {\tt GpuDedisperser} has nothing equivalent: in
+particular, triggers computed before a tree's first full sweep (from partial data) are not
+flagged.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1196,7 +1211,13 @@ the junction times the median of $V_f$ over the prelude, and the weights are the
 \S\ref{sec:cf_normalization}, fixed for the run. The search finds the pulsar in B0458+46: it is
 the global maximum in both of the beams where bonsai finds it, at DM 41.8 and 42.0, and in
 beam 2121 at 67 s, before bonsai's startup ends. Elsewhere, broadband RFI events, which bonsai's
-running normalization damps, give the largest triggers. There are no plots or injection yet.
+running normalization damps, give the largest triggers. With bonsai's running normalization in
+place of the static weights ({\tt weights='running'}; \S\ref{sec:cf_normalization}), after the same
+prelude, the pulsar is still the global maximum in both beams, and the variance of the SNR is 1 at
+every DM and width; but the broadband events are not damped as bonsai damps them (the running
+weights of the wide profiles are larger than the static ones, and the trigger mask rarely fires in
+them), and outside the strongest one they give more triggers than with static weights. Without the prelude, as bonsai ran, the startup ends after the pulsar's
+brightest pulses. There are no plots or injection yet.
 The old real-time search itself (the RFI chain, the mask filler and bonsai) can be rerun offline
 on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 
