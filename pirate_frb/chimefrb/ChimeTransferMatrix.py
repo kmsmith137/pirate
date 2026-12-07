@@ -126,11 +126,11 @@ class ChimeTransferMatrix:
         # Per tree: the shape (D, M, N, P) of its subband array and accumulator, the cell of
         # every accumulator row, and the number of rows in each cell. Rows that belong to no
         # cell are sent to one extra cell (index nbins*N), which _cell_means() discards; that
-        # keeps the reduction a single scatter, with no gather of the rows to keep.
+        # keeps the host reduction a single scatter, with no gather of the rows to keep.
         self._shapes = []
         self._row_cell = []
         self._cell_count = []
-        self._row_cell_gpu = {}   # (itree, cuda device id) -> cupy copy of _row_cell[itree]
+        self._cell_rows_gpu = {}   # (itree, cuda device id) -> cupy arrays for _cell_means()
 
         for (itree, tree) in enumerate(trees):
             fs = tree.frequency_subbands
@@ -195,7 +195,9 @@ class ChimeTransferMatrix:
         ``h_p`` a peak-finding profile. The binning is T's (class docstring).
 
         A cupy ``acc`` is reduced on the GPU, with the current stream, and only the small
-        result is copied to the host (which synchronizes).
+        result is copied to the host (which synchronizes). Either way the result is
+        deterministic, but the two reductions sum in different orders, so they agree only to
+        float64 roundoff.
 
         Parameters
         ----------
@@ -236,20 +238,43 @@ class ChimeTransferMatrix:
 
         if type(x).__module__.split('.')[0] == 'cupy':
             import cupy as cp
-            import cupyx
 
+            # A gather into a (cell, row) table padded to the largest cell, then a plain sum
+            # over rows. Not a scatter with atomic adds (cupyx.scatter_add), whose order of
+            # summation varies from call to call: the running weights depend on m, and a run
+            # should give the same weights, bit for bit, every time.
             key = (itree, cp.cuda.Device().id)
-            if key not in self._row_cell_gpu:
-                self._row_cell_gpu[key] = (cp.asarray(self._row_cell[itree]),
-                                           cp.asarray(self._cell_count[itree]))
-            (cell, count) = self._row_cell_gpu[key]
+            if key not in self._cell_rows_gpu:
+                self._cell_rows_gpu[key] = self._make_cell_table(itree)
+            (rows, pad, count) = self._cell_rows_gpu[key]
 
-            sums = cp.zeros((ncell + 1, P), dtype=cp.float64)
-            cupyx.scatter_add(sums, cell, x.astype(cp.float64, copy=False))
+            x = x.astype(cp.float64, copy=False)
+            sums = (x[rows] * pad).sum(axis=1)                    # (ncell, P)
+            return (sums / count[:, None]).reshape(self.nbins, N, P)
         else:
             (cell, count) = (self._row_cell[itree], self._cell_count[itree])
             x = np.asarray(x, dtype=np.float64)
             sums = np.zeros((ncell + 1, P))
             np.add.at(sums, cell, x)
+            return (sums[:ncell] / count[:, None]).reshape(self.nbins, N, P)
 
-        return (sums[:ncell] / count[:, None]).reshape(self.nbins, N, P)
+    def _make_cell_table(self, itree):
+        """For the GPU path of _cell_means(), on the current device: 'rows', shape (ncell,
+        maxcount), the accumulator rows of each cell padded with row 0; 'pad', shape (ncell,
+        maxcount, 1), float64, 1 for a real row and 0 for padding (a multiplication by 0 or 1
+        is exact); and the row count of each cell."""
+        import cupy as cp
+
+        ncell = self.nbins * self._shapes[itree][2]
+        cell = self._row_cell[itree]
+        count = self._cell_count[itree].astype(np.int64)
+        order = np.argsort(cell, kind='stable')[:int(count.sum())]       # the rows of cells 0..ncell-1
+        start = np.concatenate([[0], np.cumsum(count)[:-1]])
+
+        maxcount = int(count.max())
+        j = np.arange(maxcount)
+        real = j[None, :] < count[:, None]                                # (ncell, maxcount)
+        rows = np.where(real, order[np.minimum(start[:, None] + j[None, :], order.size - 1)], 0)
+        assert rows.shape == (ncell, maxcount)
+        return (cp.asarray(rows), cp.asarray(real[:, :, None].astype(np.float64)),
+                cp.asarray(self._cell_count[itree]))

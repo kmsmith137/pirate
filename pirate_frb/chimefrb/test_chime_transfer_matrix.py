@@ -17,7 +17,8 @@ right. Four checks, for every tree, DM bin, subband and profile:
      zero-variance channels must have m = 0 exactly, and one that sees a nonzero channel well
      inside its band must have m > 0. This is the only check on which subband a row belongs
      to: T and m share the row -> cell mapping, so a wrong mapping still gives E[m] = T V.
-  3. The two reductions of the same accumulator, with cupy and with numpy, agree to roundoff.
+  3. The two reductions of the same accumulator, with cupy and with numpy, agree to roundoff,
+     and the cupy one, done twice, gives the same bits.
   4. The DM binning: ChimeTransferMatrix.T against T recomputed by a plain loop over
      varfine()'s rows (_check_binning()), to float64 roundoff. Checks 1-3 cannot see the DM
      binning, which T and m share, and the bonsai spot check
@@ -242,8 +243,11 @@ def _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks):
             m_gpu = ctm.binned_mean_square(itree, pipe.acc[itree], nsamples)
             m_cpu = ctm.binned_mean_square(itree, cp.asnumpy(pipe.acc[itree])[0], nsamples)
 
-            # Float64 sums of the same terms in different orders: roundoff.
+            # Float64 sums of the same terms in different orders: roundoff. And the GPU
+            # reduction again, which must give the same bits (no atomics).
             assert np.allclose(m_gpu, m_cpu, rtol=1.0e-12, atol=0.0), (itree, np.abs(m_gpu - m_cpu).max())
+            assert np.array_equal(ctm.binned_mean_square(itree, pipe.acc[itree], nsamples), m_gpu), \
+                f'tree {itree}: the GPU reduction is not deterministic'
 
             m[itree].append(m_gpu)
             pipe.acc[itree].fill(0.0)
