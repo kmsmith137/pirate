@@ -26,7 +26,10 @@ transfer matrix for pirate's trees, and the mean square it predicts. `ChimeDedis
 the dedisperser in between: one beam through pirate's kernels, with peak-finding weights set
 by the caller, and the sum of squares that the estimator reads. `ChimeTreeAdapter` connects
 the two: the estimator's arguments for each of pirate's trees, and its weights and trigger
-mask in the dedisperser's layout.
+mask in the dedisperser's layout. `ChimeOfflineDedisperser` runs the whole search on one beam
+of saved data, from files to a run directory of triggers (`pirate_frb cfrb
+offline_dedisperser`), with static weights from `ChimeDedisperser`'s `static_weights()`, and
+`ChimeOfflineRun` reads a run directory.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
@@ -75,6 +78,8 @@ grouping, and the paragraphs above are where the relationships are explained.
 | [`AssembledChunkReader`](AssembledChunkReader.md) | Reads a list of those files with a thread pool, and hands them back in filename order |
 | [`ChimeDedisperser`](ChimeDedisperser.md) | Dedisperses one beam with pirate's kernels and peak-finds with the caller's weights; also the sum of squares the variance estimator needs |
 | [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
+| [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md) | Searches one beam of saved data: the front end (after a time-reversed prelude that settles the mask filler), the dedisperser and static weights, into a run directory |
+| [`ChimeOfflineRun`](ChimeOfflineRun.md) | Reads a run directory of `ChimeOfflineDedisperser`: the triggers, weights and variance of the SNR per chunk, with DM and time |
 | [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
 | [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
 | [`ChimeTreeAdapter`](ChimeTreeAdapter.md) | The conventions that connect the variance estimator to pirate's trees: its arguments per tree, and its weights and trigger mask in the dedisperser's layout (host only) |
@@ -107,6 +112,8 @@ AssembledChunk
 AssembledChunkReader
 ChimeDedisperser
 ChimeDequantizationKernel
+ChimeOfflineDedisperser
+ChimeOfflineRun
 ChimePreDedisperser
 ChimeTransferMatrix
 ChimeTreeAdapter
