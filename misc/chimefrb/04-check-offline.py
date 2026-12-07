@@ -3,7 +3,7 @@
 their own, against noise, and against the old pipeline's runs (02-run-oldpipe.py).
 
     04-check-offline.py noise RUNDIR --outdir DIR [--seed N] [--gpu G]
-    04-check-offline.py prelude RUNDIR ...
+    04-check-offline.py prelude RUNDIR ... [--oldpipe OLDDIR]
     04-check-offline.py norm RUNDIR ... [--full]
     04-check-offline.py hist RUNDIR ... --noise NOISEDIR ... --oldpipe OLDDIR
     04-check-offline.py pulsar RUNDIR ... --oldpipe OLDDIR
@@ -23,8 +23,10 @@ prelude The time-reversed prelude on real data, from the manifests: per beam, th
         and the data blocks where the RFI chain's mask differs from the mask saved in the
         files (in the prelude, both reversed), and the number of mask samples. Prelude block j
         is data block nprelude-1-j played backwards, so a decision near a clipper's threshold
-        in a data block shows up at its mirror image too. Then the filler's weight W_f at the
-        junction (the end of the prelude), beside W_f at the end of the data.
+        in a data block shows up at its mirror image too. With --oldpipe, also the blocks where
+        the OLD chain's mask (the run's rfimask.npy) differs from the saved one, which reads
+        every file in full. Then the filler's weight W_f at the junction (the end of the
+        prelude), beside W_f at the end of the data.
 
 norm    The variance of the SNR, nmsq, over steady chunks (every row of the weight element's DM
         cell in steady state from the chunk's start), per tree, DM bin (8 equal bins of the
@@ -217,11 +219,36 @@ def cmd_noise(args):
 # prelude
 
 
+def old_chain_mask_differences(rundir, olddir):
+    """Per data block, the mask samples where the old chain's mask (rfimask.npy of the old run of
+    the same beam) differs from the one saved in the files."""
+    from pirate_frb.chimefrb import AssembledChunkReader
+
+    old = OldpipeRun(olddir)
+    masks = old.rfimask()
+    if masks is None:
+        raise RuntimeError(f'{olddir}: no rfimask.npy (a run made before the runner saved the old chain\'s masks)')
+    with open(os.path.join(rundir, 'files.txt')) as f:
+        files = f.read().split()
+    with open(os.path.join(olddir, 'files.txt')) as f:
+        if f.read().split() != files:
+            raise RuntimeError(f'{olddir}: not the files of {rundir}')
+
+    nfpb = len(files) // old.nchunks
+    ret = np.zeros(old.nchunks, dtype=np.int64)
+    with AssembledChunkReader(files, 8) as reader:
+        for (i, chunk) in enumerate(reader):
+            ret[i // nfpb] += int(np.bitwise_count(np.bitwise_xor(np.asarray(chunk.rfi_mask), masks[i])).sum())
+    return ret
+
+
 def cmd_prelude(args):
     print('Masks differing from the saved ones (blocks: data-block index; the prelude\'s are given as the'
-          ' data block they mirror):')
-    print(f'  {"beam":10s} {"prelude":>7s} {"blocks":>6s} {"samples":>8s}  {"data":>6s} {"samples":>8s}  mirrored prelude blocks / data blocks')
-    tot = np.zeros(4, dtype=np.int64)
+          ' data block they mirror)' + ('; then the old chain\'s' if args.oldpipe else '') + ':')
+    print(f'  {"beam":10s} {"prelude":>7s} {"blocks":>6s} {"samples":>8s}  {"data":>6s} {"samples":>8s}'
+          + (f'  {"old":>6s} {"samples":>8s}' if args.oldpipe else '') + '  mirrored prelude blocks / data blocks'
+          + (' / old chain\'s blocks' if args.oldpipe else ''))
+    tot = np.zeros(6, dtype=np.int64)
     for d in args.rundirs:
         run = ChimeOfflineRun(d)
         (p, q) = (run.manifest['prelude'], run.manifest['data'])
@@ -229,10 +256,17 @@ def cmd_prelude(args):
         n = p['nblocks']
         pb = sorted(n - 1 - j for (j, x) in enumerate(pm) if x)
         db = [k for (k, x) in enumerate(dm) if x]
-        row = np.array([len(pb), sum(x for x in pm if x), len(db), sum(x for x in dm if x)])
+        row = np.array([len(pb), sum(x for x in pm if x), len(db), sum(x for x in dm if x), 0, 0])
+        ob = ''
+        if args.oldpipe:
+            od = old_chain_mask_differences(d, os.path.join(args.oldpipe, beam_name(d)))
+            row[4:] = (np.count_nonzero(od), od.sum())
+            ob = f' / {np.flatnonzero(od).tolist()}'
         tot += row
-        print(f'  {beam_name(d):10s} {n:7d} {row[0]:6d} {row[1]:8d}  {row[2]:6d} {row[3]:8d}  {pb} / {db}')
-    print(f'  {"total":10s} {"":7s} {tot[0]:6d} {tot[1]:8d}  {tot[2]:6d} {tot[3]:8d}')
+        print(f'  {beam_name(d):10s} {n:7d} {row[0]:6d} {row[1]:8d}  {row[2]:6d} {row[3]:8d}'
+              + (f'  {row[4]:6d} {row[5]:8d}' if args.oldpipe else '') + f'  {pb} / {db}{ob}')
+    print(f'  {"total":10s} {"":7s} {tot[0]:6d} {tot[1]:8d}  {tot[2]:6d} {tot[3]:8d}'
+          + (f'  {tot[4]:6d} {tot[5]:8d}' if args.oldpipe else ''))
 
     print('\nThe filler\'s W_f at the junction (end of the prelude) and at the end of the data, over the'
           ' channels with W_f > 0 in either:')
@@ -672,7 +706,9 @@ def main():
     s.add_argument('--seed', type=int, default=1)
     s.add_argument('--gpu', type=int, default=0)
 
-    sub.add_parser('prelude').add_argument('rundirs', nargs='+')
+    s = sub.add_parser('prelude')
+    s.add_argument('rundirs', nargs='+')
+    s.add_argument('--oldpipe', default=None)
     s = sub.add_parser('norm')
     s.add_argument('rundirs', nargs='+')
     s.add_argument('--full', action='store_true', help='also the 10th and 90th percentiles')
