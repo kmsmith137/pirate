@@ -51,6 +51,7 @@ from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
 from .chimefrb import test_chime_dedisperser as chimefrb_cdd_tests
 from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
 from .chimefrb import test_chime_static_weights as chimefrb_csw_tests
+from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
 from . import kernels
 from . import loose_ends
 from . import core
@@ -172,7 +173,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, and a noise test of static_weights() and ChimeDedisperser.normalized_mean_square())')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, a noise test of static_weights() and ChimeDedisperser.normalized_mean_square(), and ChimeOfflineDedisperser against its pieces run by hand)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper test')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
@@ -360,6 +361,7 @@ def test(args):
             chimefrb_cdd_tests.test_chime_dedisperser_random(i)
             chimefrb_cta_tests.test_chime_tree_adapter(i)
             chimefrb_csw_tests.test_chime_static_weights(i)
+            chimefrb_cod_tests.test_chime_offline_dedisperser(i)
 
         if run_all_tests or args.zomb:
             loose_ends.test_avx2_m64_outbuf()
@@ -1917,6 +1919,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_json2yaml(sub)
     parse_cfrb_time_pipeline(sub)
     parse_cfrb_reproduce_rfimask(sub)
+    parse_cfrb_offline_dedisperser(sub)
 
 
 ######################################   cfrb check_acq command  ####################################
@@ -2192,6 +2195,80 @@ def cfrb_reproduce_rfimask(args):
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb reproduce_rfimask: {e}')
     sys.exit(status)
+
+
+################################   cfrb offline_dedisperser command  ###############################
+
+
+def _chimefrb_config_path(name):
+    """configs/chimefrb/<name> in the source tree (configs/ is not packaged, but the install is
+    editable)."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'configs', 'chimefrb', name)
+
+
+def parse_cfrb_offline_dedisperser(subparsers):
+    help_text = ("Search one or more beams of CHIME's saved data with pirate (ChimeOfflineDedisperser),"
+                 " writing a run directory per beam")
+    parser = subparsers.add_parser("offline_dedisperser", help=help_text, description=help_text)
+    parser.set_defaults(func=cfrb_offline_dedisperser)
+    parser.add_argument('acqdirs', nargs='+', metavar='ACQDIR',
+                        help="one beam's directory of chunk_NNNNNNNN.msg files (e.g."
+                             " /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_2121). The files are"
+                             " chosen as misc/chimefrb/02-run-oldpipe.py chooses them (acquisition.select_files())")
+    parser.add_argument('--outdir', required=True,
+                        help='each run goes in OUTDIR/<ACQDIR name>, which must not exist or be empty')
+    parser.add_argument('--config', default=_chimefrb_config_path('dedisperser_nosb.yml'),
+                        help='the dedispersion config (default %(default)s)')
+    parser.add_argument('--rfi', default=_chimefrb_config_path('rfi_21_03_07.yml'),
+                        help='the RFI chain in the chimefrb yaml format (default %(default)s)')
+    parser.add_argument('--seed', type=int, default=0, help='the mask filler\'s seed (default 0)')
+    parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
+                        help='use only the first N blocks of 4096 samples (default: all)')
+    parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
+    parser.add_argument('-j', '--nthreads', type=int, default=4, help='file-reading threads (default 4)')
+    parser.add_argument('-v', '--verbose', action='store_true', help='progress every 50 blocks')
+
+
+def cfrb_offline_dedisperser(args):
+    """One ChimeOfflineDedisperser for all the acqdirs, run on each in turn, with a summary line
+    per beam."""
+    from .chimefrb import ChimeOfflineDedisperser, ChimeOfflineRun, Pipeline
+    from .chimefrb.acquisition import select_files
+
+    try:
+        config = DedispersionConfig.from_yaml(args.config)
+        nfreq = int(config.get_total_nfreq())
+        ntime = int(config.time_samples_per_chunk)
+        chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
+        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, nthreads=args.nthreads,
+                                    cuda_device_id=args.gpu, verbose=args.verbose)
+    except (ValueError, RuntimeError, OSError) as e:
+        sys.exit(f'pirate_frb cfrb offline_dedisperser: {e}')
+
+    names = [os.path.basename(os.path.abspath(a.rstrip('/'))) for a in args.acqdirs]
+    if len(set(names)) != len(names):
+        sys.exit('pirate_frb cfrb offline_dedisperser: two acqdirs have the same name, so their runs would share a directory')
+
+    for (acqdir, name) in zip(args.acqdirs, names):
+        try:
+            # Every CHIME file is 1024 samples (ch_frb_io's nt_per_assembled_chunk); run()
+            # checks the files against the block length.
+            sel = select_files(acqdir, max_blocks=args.max_blocks, files_per_block=ntime // 1024)
+            if sel.report is not None:
+                atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{sel.report}')
+            m = s.run(sel, os.path.join(args.outdir, name))
+        except (ValueError, RuntimeError, OSError) as e:
+            sys.exit(f'pirate_frb cfrb offline_dedisperser: {acqdir}: {e}')
+
+        run = ChimeOfflineRun(os.path.join(args.outdir, name))
+        g = run.global_max()
+        (pm, dm) = (m['prelude']['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
+        nbad = lambda x: sum(1 for v in x if v)
+        atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {m['prelude']['nblocks']},"
+                     f" {m['prelude']['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
+                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; steady global max"
+                     f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
+                     f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
 
 
 #########################################   rpc subcommands  ########################################

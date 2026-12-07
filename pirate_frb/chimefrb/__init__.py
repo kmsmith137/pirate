@@ -6,7 +6,9 @@ RfiMaskPipeline -- which read the old json configs and read/write a yaml format 
 Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
 which normalizes the dedisperser's output, its transfer matrix for pirate's trees
 (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
-(``ChimeTreeAdapter``), and the dedisperser itself (``ChimeDedisperser``).
+(``ChimeTreeAdapter``), the dedisperser itself (``ChimeDedisperser``), and the driver that
+searches one beam of saved data with all of these (``ChimeOfflineDedisperser``, whose run
+directory ``ChimeOfflineRun`` reads).
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
@@ -98,6 +100,12 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 # puts weights into the peak-finder's GPU layout, is not re-exported: import it from
 # pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
+
+# One beam of CHIME's saved data through all of the above (front end, dedisperser, static
+# weights), into a run directory; and the reader of a run directory. ChimeOfflineRunWriter, which
+# writes the per-chunk arrays, is not re-exported: import it from
+# pirate_frb.chimefrb.ChimeOfflineDedisperser.
+from .ChimeOfflineDedisperser import ChimeOfflineDedisperser, ChimeOfflineRun
 
 # WARNING: the CLASSES above are load-bearing, and not merely a convenience. utils.
 # resolve_class() turns a yaml 'class_name' into a class by getattr() on this package, so
