@@ -56,6 +56,12 @@ class ChimeVarianceEstimator:
     - ``niter`` (int) -- iterations so far (bonsai's ``ntransforms_so_far``).
     - ``omega`` -- shape ``(nbins, nspec, nprof)``, float64: the weights from the last
       :meth:`update`, initially zero.
+    - ``vhat`` -- shape ``(nbins, nspec, nprof, 2)``, float64: the last update's prediction of
+      the variance, ``(vhat^-, vhat^+)`` in the last axis (notes/chimefrb.tex, section 8.2).
+      Zero where there was no prediction: the bin's sweeps reach back past the start of the
+      stream, or ``m`` was 0. Initially zero.
+
+    ``omega`` and ``vhat`` are new arrays at every update, so a reference to one stays valid.
     """
 
     def __init__(self, T, vrb, ndm, *, nt_iter, t_pad, dsfac, nclip=32, dm_offset=0, nt_min=5,
@@ -148,6 +154,7 @@ class ChimeVarianceEstimator:
 
         shape = (self.nbins, self.nspec, self.nprof)
         self.omega = np.zeros(shape)
+        self.vhat = np.zeros(shape + (2,))
 
         # Ring buffers over the last nt_max iterations, iteration l in row (l % nt_max). As
         # in notes/chimefrb.tex, section 8: _vbuf holds the predictions (vhat^-, vhat^+) in its
@@ -192,6 +199,7 @@ class ChimeVarianceEstimator:
         self._update_vbuf()
         self._update_wbuf(m)
         self.omega = self._median_weights()
+        self.vhat = self._vbuf[self.niter % self.nt_max].copy()
         self.niter += 1
         return self.omega
 

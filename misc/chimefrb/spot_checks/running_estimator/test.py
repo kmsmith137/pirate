@@ -116,7 +116,7 @@ def vbuf_rel_bound(est, S):
     """Relative roundoff bound on bonsai's vhat^-, vhat^+ in the row just written, per element
     (the larger of the two): see check_vbuf() in estimator_steps/test.py, where it is derived
     and tested. 0 where the row is 0, which both codes give exactly."""
-    v = est._vbuf[(est.niter - 1) % est.nt_max]
+    v = est.vhat
     ns_d = est.dsfac * est.bin_edges[1:].reshape(-1, 1, 1, 1)
     Tsum = est.T.sum(axis=0)[..., None]
     nfb = est.vrb.nfreq_bins

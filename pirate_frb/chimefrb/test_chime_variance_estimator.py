@@ -317,20 +317,35 @@ def _constant_input(rng, est):
 def _check_constant(rng):
     """Constant record and constant m. No weight before a bin has a prediction; Omega = m^(-1/2)
     once the ring buffer holds only iterations whose sweeps see the constant record; and in
-    between, any nonzero weight is within the stability threshold of it."""
+    between, any nonzero weight is within the stability threshold of it. Also the prediction
+    ``vhat``: zero without a prediction, both brackets T c once the sweeps see only the constant
+    record, and a new array at every update."""
 
     est = _random_estimator(rng)
     (c, m) = _constant_input(rng, est)
     target = m**-0.5
     warm = _first_good(est) + est.nt_max - 1          # per bin
+    good = _first_good(est)
     bound = np.sqrt(1.0 + est.stability_threshold) * (1.0 + RTOL)
+    vpred = np.einsum('fbsp,f->bsp', est.T, c)        # the prediction, once the sweeps see only c
+    assert np.all(est.vhat == 0.0) and (est.vhat.shape == est.omega.shape + (2,))
 
     for l in range(int(warm.max()) + 3):
+        vhat_prev = est.vhat.copy()
+        vhat_ref = est.vhat
         omega = _update(est, lambda k: c, m)
         assert est.niter == l + 1
+        assert np.array_equal(vhat_ref, vhat_prev), f'update() changed the previous vhat array in place, iteration {l}'
 
         valid = _valid(est, l)
         assert np.all(omega[~valid] == 0.0), f'nonzero weight in a bin without a prediction, iteration {l}'
+
+        # vhat: zero without a prediction, and both brackets equal to T c once the sweeps lie
+        # after chunk 0 (where the record ramps up from zero).
+        assert np.all(est.vhat[~valid] == 0.0), f'nonzero vhat in a bin without a prediction, iteration {l}'
+        g = (l >= good)
+        _assert_close(est.vhat[g, ..., 0], vpred[g], f'vhat^- for constant input, iteration {l}')
+        _assert_close(est.vhat[g, ..., 1], vpred[g], f'vhat^+ for constant input, iteration {l}')
 
         w = (l >= warm)
         _assert_close(omega[w], target[w], f'Omega for constant input, iteration {l}')

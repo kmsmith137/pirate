@@ -153,8 +153,8 @@ def _test_offset_twin(rng):
     is shift-invariant), sweep the same delays and start predicting at the same iteration, so
     over the same random run they must agree exactly:
 
-    - Omega, at every update. Also the predictions (vhat^-, vhat^+) in the ring buffer: Omega
-      is 0 in much of a random run, which would hide a disagreement there.
+    - Omega, at every update. Also the predictions (vhat^-, vhat^+), ``vhat``: Omega is 0 in
+      much of a random run, which would hide a disagreement there.
     - interpolate(dm) against the twin's interpolate(dm + k): exactly at integer and
       half-integer positions (weight-cell centres are half-integers), where dm + k is exact,
       and to roundoff at random positions.
@@ -194,7 +194,7 @@ def _test_offset_twin(rng):
 
         om1 = est.update(m[l])
         om2 = twin.update(m[l])
-        assert np.array_equal(est._vbuf, twin._vbuf), f'test 1: predictions differ at iteration {l}, k={k}'
+        assert np.array_equal(est.vhat, twin.vhat), f'test 1: predictions differ at iteration {l}, k={k}'
         assert np.array_equal(om1, om2), f'test 1: Omega differs at iteration {l}, k={k}'
         nonzero += int(np.any(om1 > 0))
 
@@ -317,7 +317,7 @@ def _startup_chunks(rng, ad, itree, nbins, nextra=3):
     while (np.any(c_est < 0) or (c <= c_est.max() + nextra)):
         vrb.push(v)
         est.update(m)
-        predicted = np.any(est._vbuf[c % est.nt_max, ..., 1] > 0, axis=(1, 2))
+        predicted = np.any(est.vhat[..., 1] > 0, axis=(1, 2))
         c_est[(c_est < 0) & predicted] = c
         c += 1
 
