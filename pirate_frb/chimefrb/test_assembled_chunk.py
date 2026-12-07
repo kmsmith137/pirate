@@ -12,6 +12,7 @@ would pass every test below. That is what the spot checks in ``misc/chimefrb/spo
 they link the real ch_frb_io reader, writer and decode. See notes/chimefrb.md.
 """
 
+import copy
 import os
 import struct
 
@@ -660,6 +661,86 @@ def check_metadata_only_allocator(chunk, rng=None):
             assert not c2.metadata_only and (c2.nfreq == small.nfreq)
 
 
+def test_time_reversed(chunk=None, rng=None):
+    """AssembledChunk.time_reversed(): the arrays reversed in time, the decode reversed bit for
+    bit, the times and the flag as specified, a second reversal back to the original, and the
+    two errors.
+
+    Any nt_per_packet: the raw arrays are reversed whatever it is, and the decode is compared
+    when it is 16 (the only value the kernels take). make_random_chunk() draws the RFI mask as
+    runs of set and clear bits, against which a wrong bit order within a byte is obvious.
+    """
+
+    if chunk is None:
+        chunk = make_random_chunk()
+    if rng is None:
+        rng = _default_rng()
+
+    # The second reversal starts at the original fpga_begin, which must then be a whole
+    # sample, as it is in every real file (make_random_chunk() draws any value).
+    ref = copy.copy(chunk)     # the writer's arrays: what c holds, and must still hold afterwards
+    shift = ref.fpga_begin % ref.fpga_counts_per_sample
+    (ref.fpga_begin, ref.fpga_end) = (ref.fpga_begin - shift, ref.fpga_end - shift)
+
+    with TempChunkFile(ref.to_msgpack(rng=rng)) as fn:
+        c = AssembledChunk.from_msgpack(fn)
+        meta = AssembledChunk.from_msgpack(fn, metadata_only=True)
+
+    fpc = c.fpga_counts_per_sample
+    fb = fpc * int(rng.integers(0, (1 << 40) // fpc))
+    r = c.time_reversed(fb)
+    tag = (f'nfreq_coarse={c.nfreq_coarse} nupfreq={c.nupfreq} nt_per_packet={c.nt_per_packet}'
+           f' nt_coarse={c.nt_coarse} has_rfi_mask={c.has_rfi_mask} fpga_begin={fb}')
+
+    # Times, the flag, and everything else unchanged.
+    assert (r.fpga_begin, r.fpga_end) == (fb, fb + (c.fpga_end - c.fpga_begin)), tag
+    assert r.is_time_reversed and not c.is_time_reversed, tag
+    assert (r.filename, r.metadata_only) == (c.filename, False), tag
+    assert repr(r) == f"AssembledChunk('{fn}', metadata_only=False, time_reversed=True)", repr(r)
+    for field in ('version', 'compression', 'beam_id', 'binning', 'nupfreq', 'nt_per_packet',
+                  'fpga_counts_per_sample', 'nt_coarse', 'nscales', 'ndata', 'nrfifreq',
+                  'frame0_nano', 'has_rfi_mask', 'nfreq_coarse', 'nt_per_chunk', 'nfreq', 'nt'):
+        assert getattr(r, field) == getattr(c, field), f'{tag}: {field} changed'
+
+    # The raw arrays, reversed along time. The mask is compared unpacked.
+    for field in ('data', 'scales', 'offsets'):
+        assert np.array_equal(np.asarray(getattr(r, field)), getattr(ref, field)[:, ::-1]), f'{tag}: {field}'
+    if c.has_rfi_mask:
+        bits = np.unpackbits(np.asarray(r.rfi_mask), axis=1, bitorder='little')
+        want = np.unpackbits(ref.rfi_mask, axis=1, bitorder='little')[:, ::-1]
+        assert np.array_equal(bits, want), f'{tag}: rfi_mask'
+    else:
+        assert r.rfi_mask is None, tag
+
+    # The original is untouched.
+    for field in ('data', 'scales', 'offsets'):
+        assert np.array_equal(np.asarray(getattr(c, field)), getattr(ref, field)), f'{tag}: original {field} changed'
+
+    # The decode, bit for bit. Both kernels are elementwise in time, given each sample's own
+    # (scale, offset) and mask bit, so reversing first or last must agree exactly.
+    if c.nt_per_packet == 16:
+        scale = random_scale()
+        for apply_rfimask in ([False, True] if c.has_rfi_mask else [False]):
+            for name in ('decode_intensity', 'decode_weights'):
+                kw = {'scale': scale} if (name == 'decode_intensity') else {}
+                got = np.asarray(getattr(r, name)(apply_rfimask=apply_rfimask, **kw))
+                want = np.asarray(getattr(c, name)(apply_rfimask=apply_rfimask, **kw))[:, ::-1]
+                assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), \
+                    f'{tag}: {name}(apply_rfimask={apply_rfimask}) is not the reversed decode'
+
+    # Twice, with the original fpga_begin: the original again.
+    rr = r.time_reversed(c.fpga_begin)
+    assert not rr.is_time_reversed, tag
+    _assert_metadata_equal(rr, c, tag)
+    for field in ('data', 'scales', 'offsets') + (('rfi_mask',) if c.has_rfi_mask else ()):
+        assert np.array_equal(np.asarray(getattr(rr, field)), np.asarray(getattr(c, field))), f'{tag}: twice, {field}'
+
+    # Errors: an fpga_begin that is not a whole sample, and a metadata-only chunk.
+    if fpc > 1:
+        _expect_raise(f'{tag}: time_reversed({fb + 1})', lambda: c.time_reversed(fb + 1))
+    _expect_raise(f'{tag}: time_reversed() on a metadata-only chunk', lambda: meta.time_reversed(fb))
+
+
 def test_rejections():
     """Every malformed input the reader is supposed to refuse. A silent misparse here would
     be worse than a crash, so each case asserts that an exception is raised."""
@@ -731,8 +812,10 @@ def test_assembled_chunk(i):
         test_decode(big)
         atomic_print('    test_assembled_chunk: full-size (16384 x 1024) draw passed')
         check_metadata_only_allocator(big)   # reuses the expensive draw
+        test_time_reversed(big)              # and again, at the geometry the prelude reverses
 
     test_parse()                       # any nt_per_packet, parse only
     test_decode()                      # nt_per_packet == 16, parse + decode
     test_metadata_only()               # metadata_only=True: scalars yes, arrays no
+    test_time_reversed()               # time_reversed(): arrays, decode, times, errors
     test_rejections()

@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <sstream>
@@ -489,6 +490,18 @@ static void init_array(Array<T> &arr, const shared_ptr<void> &buffer, long byte_
 }
 
 
+// A buffer of 'nbytes' in unpinned host memory (af_uhost), aligned to 'nalign' by hand:
+// af_alloc() makes no promise beyond malloc's alignment. The aliasing shared_ptr keeps the
+// real allocation alive while pointing at the first aligned byte inside it.
+static shared_ptr<void> alloc_unpinned_buffer(long nbytes)
+{
+    shared_ptr<void> raw = _af_alloc(Dtype::native<uint8_t>(), nbytes + nalign, af_uhost);
+    uintptr_t base = (uintptr_t)raw.get();
+    uintptr_t aligned = (base + nalign - 1) & ~(uintptr_t)(nalign - 1);
+    return shared_ptr<void> (raw, (void *)aligned);
+}
+
+
 // -------------------------------------------------------------------------------------------------
 //
 // AssembledChunk::from_msgpack()
@@ -561,15 +574,8 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
         if (!chunk->buffer)
             throw runtime_error("chimefrb: " + filename + ": SlabAllocator returned an empty slab");
     }
-    else {
-        // Align by hand: af_alloc() makes no promise beyond malloc's alignment. The
-        // aliasing shared_ptr keeps the real allocation alive while 'buffer' points at
-        // the first aligned byte inside it.
-        shared_ptr<void> raw = _af_alloc(Dtype::native<uint8_t>(), slab.nbytes + nalign, aflags);
-        uintptr_t base = (uintptr_t)raw.get();
-        uintptr_t aligned = (base + nalign - 1) & ~(uintptr_t)(nalign - 1);
-        chunk->buffer = shared_ptr<void> (raw, (void *)aligned);
-    }
+    else
+        chunk->buffer = alloc_unpinned_buffer(slab.nbytes);
 
     // Step 6: read the four bodies straight into their aligned slots. This is the whole
     // point of parsing by hand -- the 16 MB payload is never copied twice.
@@ -596,6 +602,91 @@ shared_ptr<AssembledChunk> AssembledChunk::from_msgpack(const string &filename,
                    chunk->nt_per_chunk / 8, aflags);
 
     return chunk;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// AssembledChunk::time_reversed()
+
+
+// The bits of a byte in the opposite order. Reversing a row of a bit-packed, LSB-first mask in
+// time means reversing its bytes, and the bits within each byte.
+static inline uint8_t reverse_bits(uint8_t b)
+{
+    b = uint8_t(((b & 0xf0) >> 4) | ((b & 0x0f) << 4));
+    b = uint8_t(((b & 0xcc) >> 2) | ((b & 0x33) << 2));
+    b = uint8_t(((b & 0xaa) >> 1) | ((b & 0x55) << 1));
+    return b;
+}
+
+
+// dst[i,j] = src[i,n-1-j], for two 2-d arrays of the same shape (m,n).
+template<typename T>
+static void reverse_rows(Array<T> &dst, const Array<T> &src)
+{
+    xassert_eq(dst.ndim, 2);
+    xassert_eq(src.ndim, 2);
+    xassert_eq(dst.shape[0], src.shape[0]);
+    xassert_eq(dst.shape[1], src.shape[1]);
+
+    const long m = src.shape[0];
+    const long n = src.shape[1];
+    for (long i = 0; i < m; i++) {
+        const T *s = src.data + i * src.strides[0];
+        std::reverse_copy(s, s + n, dst.data + i * dst.strides[0]);
+    }
+}
+
+
+shared_ptr<AssembledChunk> AssembledChunk::time_reversed(uint64_t new_fpga_begin) const
+{
+    if (metadata_only)
+        throw runtime_error("AssembledChunk::time_reversed(): " + filename + " was read with"
+                            " metadata_only=true, so it has no arrays to reverse");
+    if (!data.data)
+        throw runtime_error("AssembledChunk::time_reversed(): this chunk has no data arrays"
+                            " (was it default-constructed?)");
+
+    xassert_gt(fpga_counts_per_sample, 0);
+    if (new_fpga_begin % uint64_t(fpga_counts_per_sample)) {
+        stringstream ss;
+        ss << "AssembledChunk::time_reversed(): fpga_begin=" << new_fpga_begin << " is not a"
+           << " multiple of fpga_counts_per_sample=" << fpga_counts_per_sample << " (" << filename << ")";
+        throw runtime_error(ss.str());
+    }
+
+    // Every scalar member is copied. The arrays and the buffer are copied too, as references
+    // to this chunk's buffer, and replaced below.
+    auto ret = make_shared<AssembledChunk> (*this);
+    ret->fpga_begin = new_fpga_begin;
+    ret->fpga_end = new_fpga_begin + (fpga_end - fpga_begin);
+    ret->is_time_reversed = !is_time_reversed;
+
+    const long mask_nbytes = rfi_mask.data ? rfi_mask.size : 0;
+    SlabLayout slab = get_slab_layout(*this, mask_nbytes);
+    ret->buffer = alloc_unpinned_buffer(slab.nbytes);
+
+    init_array(ret->scales, ret->buffer, slab.scales, nfreq_coarse, nt_coarse, af_uhost);
+    init_array(ret->offsets, ret->buffer, slab.offsets, nfreq_coarse, nt_coarse, af_uhost);
+    init_array(ret->data, ret->buffer, slab.data, nfreq(), nt(), af_uhost);
+
+    // A packet's samples [16k, 16k+16) are reversed into packet nt_coarse-1-k, so reversing
+    // the coarse time axis keeps every sample with its own (scale, offset).
+    reverse_rows(ret->scales, scales);
+    reverse_rows(ret->offsets, offsets);
+    reverse_rows(ret->data, data);
+
+    if (mask_nbytes > 0) {
+        xassert_eq(rfi_mask.ndim, 2);
+        xassert_eq(8 * rfi_mask.shape[1], nt());
+        init_array(ret->rfi_mask, ret->buffer, slab.rfi_mask, rfi_mask.shape[0], rfi_mask.shape[1], af_uhost);
+        reverse_rows(ret->rfi_mask, rfi_mask);
+        for (long i = 0; i < ret->rfi_mask.size; i++)
+            ret->rfi_mask.data[i] = reverse_bits(ret->rfi_mask.data[i]);
+    }
+
+    return ret;
 }
 
 

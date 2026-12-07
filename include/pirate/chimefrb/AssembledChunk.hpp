@@ -51,6 +51,9 @@ struct AssembledChunk
     std::string filename;
     bool metadata_only = false;
 
+    // Set by time_reversed() (below): the arrays run backwards in time relative to the file.
+    bool is_time_reversed = false;
+
     // Metadata, straight out of the msgpack header.
     int version = 0;
     int compression = 0;          // always 0; a nonzero value is rejected by from_msgpack()
@@ -157,6 +160,25 @@ struct AssembledChunk
     // does a metadata-only chunk, which has no data to decode.
     void decode_intensity(ksgpu::Array<float> &dst, bool apply_rfimask, float scale = 1.0f) const;
     void decode_weights(ksgpu::Array<float> &dst, bool apply_rfimask) const;
+
+    // Returns a new chunk: this one with time reversed, starting at 'fpga_begin'. This is how
+    // data are played backwards through code that only knows how to go forwards (the prelude
+    // of ChimeOfflineDedisperser, in pirate_frb.chimefrb).
+    //
+    //   - 'data' and the bit-packed 'rfi_mask' are reversed along time. So are 'scales' and
+    //     'offsets' along theirs, which is consistent because the nt_per_packet samples of a
+    //     packet share one (scale, offset). Decoding the new chunk therefore gives the
+    //     original's decoding reversed in time, bit for bit.
+    //   - fpga_begin is the argument, which must be a multiple of fpga_counts_per_sample, and
+    //     fpga_end - fpga_begin is unchanged.
+    //   - is_time_reversed is flipped, so that reversing twice, with the original fpga_begin,
+    //     gives back the original.
+    //   - Everything else is copied, including 'filename', so that an error message names the
+    //     file the data came from.
+    //
+    // The new chunk has a buffer of its own, in unpinned host memory (af_uhost). Throws for a
+    // chunk read with metadata_only, which has no arrays to reverse.
+    std::shared_ptr<AssembledChunk> time_reversed(uint64_t fpga_begin) const;
 };
 
 

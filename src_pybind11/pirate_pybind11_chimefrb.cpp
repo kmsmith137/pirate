@@ -335,12 +335,34 @@ void register_chimefrb_bindings(pybind11::module &m)
             "exactly, which is what a comparison against the old pipeline needs. See\n"
             "decode_intensity() for the apply_rfimask semantics.")
 
+        .def("time_reversed", &AssembledChunk::time_reversed, py::arg("fpga_begin"),
+            py::call_guard<py::gil_scoped_release>(),
+            "A new chunk: this one with time reversed, starting at 'fpga_begin'. A way to play\n"
+            "data backwards through code that only goes forwards (ChimeOfflineDedisperser's\n"
+            "prelude).\n"
+            "\n"
+            "data and the bit-packed rfi_mask are reversed along time, and so are scales and\n"
+            "offsets along theirs (a packet's samples share one scale and offset), so decoding\n"
+            "the new chunk gives this one's decoding reversed in time, bit for bit. fpga_begin\n"
+            "is the argument, which must be a multiple of fpga_counts_per_sample, and\n"
+            "fpga_end - fpga_begin is unchanged. is_time_reversed is flipped, so that reversing\n"
+            "twice, with the original fpga_begin, gives back the original. Everything else is\n"
+            "copied, including filename, so that an error message names the real file.\n"
+            "\n"
+            "The new chunk has its own buffer, in unpinned host memory. Raises for a chunk read\n"
+            "with metadata_only=True.")
+        .def_readonly("is_time_reversed", &AssembledChunk::is_time_reversed,
+            "True for a chunk made by time_reversed() (from a chunk that was not itself\n"
+            "reversed): its arrays run backwards in time relative to the file.")
+
         // Names the file and whether its arrays were read -- the chunk's other attributes
-        // say nothing about either.
+        // say nothing about either -- and whether it was reversed, which would otherwise
+        // look like the file itself.
         .def("__repr__",
             [](const AssembledChunk &self) {
                 return "AssembledChunk('" + self.filename + "', metadata_only="
-                       + (self.metadata_only ? "True" : "False") + ")";
+                       + (self.metadata_only ? "True" : "False")
+                       + (self.is_time_reversed ? ", time_reversed=True" : "") + ")";
             })
         ;
 
