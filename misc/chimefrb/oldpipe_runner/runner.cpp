@@ -28,6 +28,9 @@
 //    filler.npy             (nchunks, 2, nfreq)   float32
 //                           the mask filler's running weight [0] and variance [1] per channel,
 //                           after chunk c, highest frequency first
+//    rfimask.npy            (nfiles, nrfifreq, 1024/8)   uint8 (mode=files only)
+//                           the RFI chain's mask for each file, packed as the L1 server packed
+//                           it into the files (see mask_recorder below)
 //    raw_c<k>.npy           (2, nfreq, nt_chunk)   float32, intensity [0] and weights [1] of
 //                           chunk k after the prescale (mode=files, only for k in dump_chunks)
 //    input_c<k>.npy         the same at bonsai's input, after the RFI chain
@@ -298,6 +301,85 @@ struct chunk_dumper : rf_pipelines::wi_transform {
 };
 
 
+// Records the RFI chain's mask, one file (1024 samples) per call, as the L1 server saved it in
+// the files: the weights at the end of the chain's 1K sub-pipeline, packed by
+// rf_kernels::mask_counter_data at the sub-pipeline's last mask_counter. Bit i of byte j of a
+// row is sample 8j+i, set where the weight is > 0. Written out by write() as rfimask.npy, shape
+// (nfiles, nfreq, nt_chunk/8), comparable with the masks saved in the files.
+//
+// add_mask_recorder() puts it right after that mask_counter, at the end of the sub-pipeline.
+
+struct mask_recorder : rf_pipelines::wi_transform {
+    const long nfiles;
+    long nfiles_seen = 0;
+    vector<uint8_t> masks;
+
+    explicit mask_recorder(long nfiles_) :
+        wi_transform("mask_recorder"),
+        nfiles(nfiles_)
+    {
+        this->nt_chunk = ch_frb_io::constants::nt_per_assembled_chunk;
+    }
+
+    virtual void _process_chunk(float *intensity, ssize_t istride, float *weights, ssize_t wstride, ssize_t pos) override
+    {
+        if (pos != nfiles_seen * nt_chunk)
+            throw runtime_error("mask_recorder: expected pos=" + to_string(nfiles_seen * nt_chunk) + ", got " + to_string(pos));
+        if (++nfiles_seen > nfiles)
+            return;   // a trailing chunk of padding, if the stream adds one
+
+        for (long ifreq = 0; ifreq < nfreq; ifreq++) {
+            const float *w = weights + ifreq * wstride;
+            for (long j = 0; j < nt_chunk / 8; j++) {
+                uint8_t b = 0;
+                for (int i = 0; i < 8; i++)
+                    if (w[8*j + i] > 0.0f)
+                        b |= uint8_t(1 << i);
+                masks.push_back(b);
+            }
+        }
+    }
+
+    void write(const string &outdir) const
+    {
+        if (nfiles_seen < nfiles)
+            throw runtime_error("mask_recorder: saw " + to_string(nfiles_seen) + " files, expected " + to_string(nfiles));
+        npy::write<uint8_t> (outdir + "/rfimask.npy", { size_t(nfiles), size_t(nfreq), size_t(nt_chunk / 8) }, &masks[0]);
+    }
+};
+
+
+// Puts 'recorder' at the end of the chain's wi_sub_pipeline, right after its last element, which
+// must be the mask_counter whose input the L1 server saved as the mask (as in
+// 01-reproduce-rfimask.py, which makes the same assumption).
+static void add_mask_recorder(const shared_ptr<rf_pipelines::pipeline_object> &chain, const string &json_filename,
+                              const shared_ptr<mask_recorder> &recorder)
+{
+    auto top = dynamic_pointer_cast<rf_pipelines::pipeline> (chain);
+    if (!top)
+        throw runtime_error(json_filename + ": expected the chain to be a pipeline");
+
+    shared_ptr<rf_pipelines::wi_sub_pipeline> sub;
+    for (const auto &e: top->elements) {
+        auto s = dynamic_pointer_cast<rf_pipelines::wi_sub_pipeline> (e);
+        if (s && sub)
+            throw runtime_error(json_filename + ": more than one wi_sub_pipeline, so which one's mask L1 saved is ambiguous");
+        if (s)
+            sub = s;
+    }
+    if (!sub)
+        throw runtime_error(json_filename + ": no wi_sub_pipeline at the top level, so no mask to record");
+    if (sub->ini_params.nds_out != 1)
+        throw runtime_error(json_filename + ": the wi_sub_pipeline has nds_out != 1; mask_recorder assumes the mask is at the native time resolution");
+
+    auto inner = dynamic_pointer_cast<rf_pipelines::pipeline> (sub->sub_pipeline);
+    if (!inner || (inner->size() == 0) || !dynamic_pointer_cast<rf_pipelines::mask_counter_transform> (inner->elements.back()))
+        throw runtime_error(json_filename + ": the wi_sub_pipeline's last element is not a mask_counter (where the L1 server took the mask)");
+
+    inner->add(recorder);
+}
+
+
 // Records bonsai's state after each of the first 'nchunks' chunks: every tree's trigger weights,
 // and the mask filler's running weight and variance in every channel. Written out by write().
 //
@@ -524,6 +606,7 @@ static void run(int argc, char **argv)
     out["mode"] = mode;
     vector<shared_ptr<rf_pipelines::pipeline_object>> elements;
     vector<long> dump_chunks;
+    shared_ptr<mask_recorder> recorder;   // mode=files only
     long nchunks = 0;
 
     if (mode == "files") {
@@ -539,6 +622,8 @@ static void run(int argc, char **argv)
 
         vector<string> dropped;
         auto rfi_chain = make_rfi_chain(rfi_json, dropped);
+        recorder = make_shared<mask_recorder> (long(filenames.size()));
+        add_mask_recorder(rfi_chain, rfi_json, recorder);
 
         elements.push_back(rf_pipelines::make_chime_frb_stream_from_filename_list(filenames));
         if (prescale != 1.0)
@@ -592,6 +677,8 @@ static void run(int argc, char **argv)
 
     writer->close();
     probe->write(cl.outdir);
+    if (recorder)
+        recorder->write(cl.outdir);
 
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);

@@ -18,8 +18,9 @@ The work is done by oldpipe_runner/runner.cpp, which this script compiles agains
 pipeline (misc/chimefrb/build_oldpipe.sh) and runs, one process per acqdir, -j at a time. A
 process takes about 12 GB of memory. Each run goes in DIR/<acqdir's name>, or DIR/noise, which
 must not exist yet, and holds bonsai's coarse triggers, its trigger weights and the mask
-filler's state after every 4096-sample chunk, and manifest.json, which says what was run and how
-to place a trigger in time. Read a run directory with oldpipe_runner/read_run.py; the README
+filler's state after every 4096-sample chunk, the RFI chain's mask for every file (packed as in
+the files, so that it can be compared with the mask the L1 server saved), and manifest.json,
+which says what was run and how to place a trigger in time. Read a run directory with oldpipe_runner/read_run.py; the README
 in this directory describes the outputs.
 
 Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's

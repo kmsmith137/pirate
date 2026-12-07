@@ -78,6 +78,18 @@ class OldpipeRun:
         """
         return self._load('filler.npy')
 
+    def rfimask(self):
+        """The old RFI chain's mask for each file, uint8, memory-mapped, or None for a run made
+        before the runner saved it (or on noise).
+
+        Shape (nfiles, nrfifreq, nt_file // 8), with nfiles = 4 * nchunks: for each file, the
+        mask the L1 server would have saved in it, bit-packed the same way (bit i of byte j of a
+        row is sample 8j+i, set where unmasked). So a file's ``AssembledChunk.rfi_mask`` and its
+        row here can be compared byte for byte.
+        """
+        path = os.path.join(self.rundir, 'rfimask.npy')
+        return np.load(path, mmap_mode='r') if os.path.exists(path) else None
+
     def dump(self, kind, ichunk):
         """A chunk's data, written with --dump-chunks, as (2, nfreq, nt_chunk) float32 (intensity,
         weights), memory-mapped. 'kind' is 'raw' (after the prescale, before the RFI chain) or
