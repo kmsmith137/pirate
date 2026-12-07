@@ -217,10 +217,12 @@ def test_chime_static_weights(iteration=0, rng=None, verbose=False):
             assert np.allclose(nmsq[itree][-1], ref, rtol=1e-12, atol=0), \
                 f'tree {itree}: normalized_mean_square() is not the mean over the rows of acc'
 
-        # Weights that vary in time: acc cannot give the normalized mean square.
+        # Weights that vary in time: acc cannot give the normalized mean square. (Added to,
+        # not scaled: all of a tree's weights can be 0, e.g. an early-trigger tree that sees
+        # only zero-variance channels.)
         if int(cd.wt_shapes[0][2]) > 1:
             wt = weights[0].copy()
-            wt[:, :, 1:] *= 0.5
+            wt[:, :, 1:] += 1.0
             cd.set_weights(0, wt)
             cd.process_chunk(crng.standard_normal(shape, dtype=cp.float32) * rms)
             try:
