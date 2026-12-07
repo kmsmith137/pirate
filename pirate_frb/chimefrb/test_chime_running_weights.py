@@ -21,18 +21,20 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
      of ChimeRunningWeights are set after every chunk. Once every Omega is a median over
      nt_max chunks whose sweeps see only the constant record, over NMEAS chunks:
 
-       - exactly: vhat = T vbar in both brackets; m = 0 where T vbar = 0 (a subband that sees
-         only zero bins), and there the weights and nmsq are 0 too; no masked row if T vbar > 0
-         everywhere (otherwise the zero subband masks every row, as the rule says);
-       - (a) the prediction against the measurement: the mean of m / vhat is 1, for every DM
-         bin, subband and profile, within NSIGMA standard errors (E[m] = T vbar exactly, the
-         identity of ChimeTransferMatrix);
+       - exactly: vhat = T vbar in both brackets, and T vbar = E[m], the variance from
+         compute_detrender_free_varfine() binned like m (the identity of ChimeTransferMatrix,
+         since the variance is constant over each frequency bin); m = 0 where E[m] = 0 (a
+         subband that sees only zero bins), and there the weights and nmsq are 0 too; no
+         masked row if E[m] > 0 everywhere (otherwise the zero subband masks every row, as the
+         rule says);
+       - (a) the measurement against the prediction: the mean of m / E[m] is 1, for every DM
+         bin, subband and profile, within NSIGMA standard errors;
        - (b) the normalization with the weights in force: the mean of nmsq - E[nmsq | w] is 0
          within NSIGMA standard errors, per weight element, where E[nmsq | w] is the mean over
          the element's rows of var_row * w^2, var_row from compute_detrender_free_varfine();
        - (c) the weights against the exact ones, w_exact, which ChimeTreeAdapter.weights()
-         makes from Omega = (T vbar)^(-1/2): the median over chunks of w / w_exact is within
-         W_CEIL of 1.
+         makes from Omega = E[m]^(-1/2) = (T vbar)^(-1/2): the median over chunks of w / w_exact
+         is within W_CEIL of 1.
 
      (b) and (c) together say that nmsq converges to its expected value with the exact
      weights. They are separate because the running weights carry the estimator's own noise
@@ -209,6 +211,9 @@ def _test_against_pieces(rng):
 # Float64, few terms: roundoff.
 RTOL = 1.0e-12
 
+# T vbar against E[m]: the same float64 sums of a few thousand terms, in different orders.
+RTOL_SUM = 1.0e-10
+
 # Cost cap: input samples per chunk times chunks, a proxy for the time of one draw.
 MAX_INPUT_SAMPLES = 1 << 27
 
@@ -290,38 +295,43 @@ def _draw_record(rng, nfreq_bins):
     return vbar
 
 
-def _expected(config, rw, vbar):
-    """The exact expectations on noise with variance vbar[fbar] in every channel of frequency
-    bin fbar. Per tree: (vpred, w_exact, nmsq_exp), where
+def _expected(config, rw, sigma2):
+    """The exact expectations on noise with variance sigma2[f] in channel f (highest frequency
+    first, as ChimeDedisperser's input). Per tree: (m_exp, w_exact, nmsq_exp), where
 
-    - vpred = T vbar, (nbins, N, P): the prediction, and E[m] (ChimeTransferMatrix's identity);
-    - w_exact, (ndm_wt, P, N): ChimeTreeAdapter.weights() of Omega = vpred^(-1/2) (0 where
-      vpred = 0), the converged weights of a noise-free estimator;
-    - nmsq_exp, (ndm_wt, P, N): E[nmsq] with the weights w_exact: the mean over the cell's rows
-      of var_row * w_exact^2, var_row from compute_detrender_free_varfine().
+    - m_exp, (nbins, N, P): E[m], the variance of each row from compute_detrender_free_varfine(),
+      binned as ChimeTransferMatrix.binned_mean_square() bins acc. If sigma2 is constant over
+      each of the record's frequency bins, this is T vbar (ChimeTransferMatrix's identity);
+      otherwise the record, which averages over the bins, only approximates it;
+    - w_exact, (ndm_wt, P, N): ChimeTreeAdapter.weights() of Omega = m_exp^(-1/2) (0 where
+      m_exp = 0), the converged weights of a noise-free estimator. (With a constant record, the
+      record cancels from a converged Omega: it is median(r) / sqrt(vhat), with r = sqrt(vhat /
+      m), so it tends to E[m]^(-1/2).);
+    - nmsq_exp, (ndm_wt, P, N): E[nmsq] with the weights w_exact: the mean over the cell's rows of
+      var_row * w_exact^2.
     """
     from ..fast_varmap import compute_detrender_free_varfine
     from ..varmap.VarianceMap import make_plan
     from .test_chime_static_weights import _row_cells
 
     ctm = rw.transfer_matrix
-    sigma2 = np.repeat(vbar, np.diff(ctm.freq_bin_edges))                   # highest frequency first
     plan = make_plan(config)
-    varfine = compute_detrender_free_varfine(plan, np.ascontiguousarray(sigma2[::-1]))
+    varfine = compute_detrender_free_varfine(plan, np.ascontiguousarray(np.asarray(sigma2, dtype=np.float64)[::-1]))
 
     ret = []
     for (itree, tree) in enumerate(plan.trees):
-        est = rw.estimators[itree]
-        vpred = np.einsum('fbsp,f->bsp', est.T, vbar)
-        scratch = ChimeVarianceEstimator(est.T, ChimeVarianceRingbuf(rw.vrb.freq_lo, rw.vrb.freq_hi, rw.nfreq_bins,
-                                                                      rw.vrb.nt_chunk, capacity=3),
-                                         **rw.adapter.estimator_kwargs(itree))
-        scratch.omega = np.divide(1.0, np.sqrt(vpred), out=np.zeros_like(vpred), where=(vpred > 0))
-        w_exact = rw.adapter.weights(itree, scratch)[0, :, 0].astype(np.float64)    # (ndm_wt, P, N)
-
         (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
         (Dpf, M, ndm_wt, cells) = _row_cells(tree)
         v = np.asarray(varfine[itree]).reshape(Dpf, M, P)
+        m_exp = ctm.binned_mean_square(itree, v.reshape(Dpf * M, P), 1)
+
+        est = rw.estimators[itree]
+        scratch = ChimeVarianceEstimator(est.T, ChimeVarianceRingbuf(rw.vrb.freq_lo, rw.vrb.freq_hi, rw.nfreq_bins,
+                                                                      rw.vrb.nt_chunk, capacity=3),
+                                         **rw.adapter.estimator_kwargs(itree))
+        scratch.omega = np.divide(1.0, np.sqrt(m_exp), out=np.zeros_like(m_exp), where=(m_exp > 0))
+        w_exact = rw.adapter.weights(itree, scratch)[0, :, 0].astype(np.float64)    # (ndm_wt, P, N)
+
         cell_sum = np.zeros((ndm_wt, N, P))
         cell_n = np.zeros((ndm_wt, N))
         for c in range(Dpf):
@@ -330,7 +340,7 @@ def _expected(config, rw, vbar):
                 cell_sum[d, n] += v[c, mu]
                 cell_n[d, n] += 1
         mean = (cell_sum / cell_n[:, :, None]).transpose(0, 2, 1)             # (ndm_wt, P, N)
-        ret.append((vpred, w_exact, mean * w_exact**2))
+        ret.append((m_exp, w_exact, mean * w_exact**2))
     return ret
 
 
@@ -343,7 +353,8 @@ def _test_noise(rng):
 
     (config, kw, rw, c_conv) = _draw_noise_case(rng)
     vbar = _draw_record(rng, rw.nfreq_bins)
-    exp = _expected(config, rw, vbar)
+    sigma2 = np.repeat(vbar, np.diff(rw.transfer_matrix.freq_bin_edges))   # highest frequency first
+    exp = _expected(config, rw, sigma2)
     nfreq = int(config.get_total_nfreq())
     nchunks = c_conv + 1 + NMEAS
     ntrees = rw.ntrees
@@ -360,7 +371,6 @@ def _test_noise(rng):
             cd.set_weights(i, rw.weights[i])
 
         crng = cp.random.RandomState(int(rng.integers(1 << 31)))
-        sigma2 = np.repeat(vbar, np.diff(rw.transfer_matrix.freq_bin_edges))   # highest frequency first
         rms = cp.asarray(np.sqrt(sigma2), dtype=cp.float32)[None, :, None]
         shape = (1, nfreq, cd.nt_in)
 
@@ -380,28 +390,31 @@ def _test_noise(rng):
 
     worst = dict(a=0.0, b=0.0, c=0.0)
     for i in range(ntrees):
-        (vpred, w_exact, nmsq_exp) = exp[i]
+        (m_exp, w_exact, nmsq_exp) = exp[i]
+        vpred = np.einsum('fbsp,f->bsp', rw.estimators[i].T, vbar)
         where = (f'tree {i} of {ntrees}, subbands {list(config.frequency_subband_counts)}, {kw},'
                  f' nt_in={int(config.time_samples_per_chunk)}')
         (m, vhat, nmsq, w, mask) = (np.array(rec[key][i]) for key in ('m', 'vhat', 'nmsq', 'w', 'mask'))
-        live = (vpred > 0)
+        live = (m_exp > 0)
 
-        # Exact: the prediction is T vbar in both brackets, and where it is 0, so is m (a
-        # subband that sees only zero-variance bins), and the weights.
+        # Exact: the prediction is T vbar in both brackets, which is E[m] (sigma2 is constant
+        # over each frequency bin); where it is 0, so is m (a subband that sees only
+        # zero-variance bins), and the weights.
+        assert np.allclose(vpred, m_exp, rtol=RTOL_SUM, atol=0), f'{where}: T vbar is not E[m]'
         for k in range(2):
             assert np.allclose(vhat[..., k], vpred[None], rtol=RTOL, atol=0), f'{where}: vhat is not T vbar'
-        assert np.all(m[:, ~live] == 0), f'{where}: m != 0 where T vbar = 0'
+        assert np.all(m[:, ~live] == 0), f'{where}: m != 0 where E[m] = 0'
         assert np.all(w[:, w_exact == 0] == 0) and np.all(nmsq[:, nmsq_exp == 0] == 0), \
             f'{where}: nonzero weights or nmsq where the exact weights are 0'
         if np.all(live):
             assert not np.any(mask), f'{where}: masked rows after convergence'
 
-        # (a) The prediction against the measurement.
+        # (a) The measurement against its expectation, which is also the prediction.
         if np.any(live):
-            x = m[:, live] / vpred[live]
+            x = m[:, live] / m_exp[live]
             z = (x.mean(axis=0) - 1.0) / (x.std(axis=0, ddof=1) / np.sqrt(NMEAS))
             worst['a'] = max(worst['a'], float(np.abs(z).max()))
-            assert np.all(np.abs(z) <= NSIGMA), (f'{where}: the mean of m / vhat differs from 1 by {np.abs(z).max():.1f}'
+            assert np.all(np.abs(z) <= NSIGMA), (f'{where}: the mean of m / E[m] differs from 1 by {np.abs(z).max():.1f}'
                                                  f' sigma (> {NSIGMA}); e.g. {x.mean(axis=0)[np.argmax(np.abs(z))]:.4f}')
 
         # (b) nmsq against its expectation with the weights in force.
