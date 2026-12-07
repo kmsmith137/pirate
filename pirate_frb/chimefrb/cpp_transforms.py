@@ -61,6 +61,9 @@ class GpuTransformInjections:
 
     - ``nbeams``, ``nfreq``, ``ntime`` -- the block shape, from the constructor.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
+    - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
+      GPU memory is there, so ``launch()`` must run with that device current (the current
+      device is per thread, and a new thread starts on device 0).
     """
 
     # Save reference to C++ method
@@ -90,8 +93,9 @@ class GpuTransformInjections:
         Raises
         ------
         RuntimeError
-            If an argument has the wrong shape, is not C-contiguous, is not on the GPU, or
-            aliases another; or if ``scratch`` is too small.
+            If the current CUDA device is not ``cuda_device_id``; if an argument has the wrong
+            shape, is not C-contiguous, is not on the GPU, or aliases another; or if
+            ``scratch`` is too small.
         TypeError
             If an argument is not a cupy array, or not float32.
         """

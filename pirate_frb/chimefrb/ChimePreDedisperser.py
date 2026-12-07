@@ -143,16 +143,16 @@ class ChimePreDedisperser:
             (see the class docstring). On by default; turn off for data that was not
             produced by an L1 server with a matching ``nt_align``.
         cuda_device_id : int or None, optional
-            The GPU that the class runs on, and on which the chain must have been built (a
-            transform keeps the GPU memory it allocated at construction). None means the
-            device that is current when the class is built.
+            The GPU that the class runs on. None means the chain's (``pipeline.cuda_device_id``,
+            the device it was built on); a transform keeps its GPU memory there, so any other
+            value is an error.
 
         Raises
         ------
         ValueError
             If the chain has ``nbeams != 1``, or no extractor, or ``prescale`` is not a
-            positive number, or the filler's shape is not the chain's, or the stream is on
-            another device.
+            positive number, or the filler's shape is not the chain's, or
+            ``cuda_device_id`` or the stream is on a device other than the chain's.
         """
         import cupy as cp
 
@@ -194,7 +194,10 @@ class ChimePreDedisperser:
         self.filler = filler
         self.nrfifreq = extractor.nfreq
         self.check_alignment = bool(check_alignment)
-        self.cuda_device_id = cp.cuda.Device().id if (cuda_device_id is None) else int(cuda_device_id)
+        self.cuda_device_id = pipeline.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
+        if self.cuda_device_id != pipeline.cuda_device_id:
+            raise ValueError(f'ChimePreDedisperser: cuda_device_id={self.cuda_device_id}, but the chain was'
+                             f' built on device {pipeline.cuda_device_id}, where its GPU memory is')
 
         # Fixed by the first chunk (see _initialize()).
         self.nt = None

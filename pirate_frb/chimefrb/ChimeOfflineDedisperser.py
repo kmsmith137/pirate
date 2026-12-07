@@ -173,13 +173,14 @@ class ChimeOfflineDedisperser:
       -- the mask filler's parameters (see :meth:`GpuMaskFillingKernel.from_timescales`).
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``nfreq``, ``ntime`` (int) -- channels, and samples per block.
-    - ``nthreads`` (int), ``cuda_device_id`` (int), ``verbose`` (bool).
+    - ``nthreads`` (int), ``verbose`` (bool).
+    - ``cuda_device_id`` (int) -- the GPU the run uses: the one the chain was built on.
     """
 
     def __init__(self, dd_config, rfi_chain, seed=0, *, prescale=REALTIME_PRESCALE,
                  dt_sample=BONSAI_DT_SAMPLE, variance_timescale=BONSAI_VARIANCE_TIMESCALE,
                  reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, w_cutoff=BONSAI_W_CUTOFF,
-                 nfreq_bins=NFREQ_BINS, nthreads=4, cuda_device_id=0, verbose=False):
+                 nfreq_bins=NFREQ_BINS, nthreads=4, cuda_device_id=None, verbose=False):
         """
         Parameters
         ----------
@@ -189,8 +190,8 @@ class ChimeOfflineDedisperser:
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
             with ``nbeams = 1``, the config's channels, and one block of the config's
             ``time_samples_per_chunk`` samples. It must contain an :class:`RfiMaskExtractor`.
-            Build it on the GPU ``cuda_device_id``: transforms keep GPU memory from their
-            construction, on the device current then.
+            The run uses the GPU the chain was built on (its ``cuda_device_id``): a transform
+            keeps its GPU memory there.
         seed : int, optional
             The mask filler's seed.
         prescale : float, optional
@@ -203,7 +204,8 @@ class ChimeOfflineDedisperser:
             Frequency bins of the variance record (``record.npy``).
         nthreads : int, optional
             File-reading threads.
-        cuda_device_id : int, optional
+        cuda_device_id : int or None, optional
+            None means the chain's device; any other value must equal it.
         verbose : bool, optional
             Print progress.
         """
@@ -241,7 +243,10 @@ class ChimeOfflineDedisperser:
         self.nfreq = nfreq
         self.ntime = ntime
         self.nthreads = int(nthreads)
-        self.cuda_device_id = int(cuda_device_id)
+        self.cuda_device_id = rfi_chain.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
+        if self.cuda_device_id != rfi_chain.cuda_device_id:
+            raise ValueError(f'ChimeOfflineDedisperser: cuda_device_id={self.cuda_device_id}, but the chain was'
+                             f' built on device {rfi_chain.cuda_device_id}, where its GPU memory is')
         self.verbose = bool(verbose)
 
     def prelude_blocks(self, nblocks):

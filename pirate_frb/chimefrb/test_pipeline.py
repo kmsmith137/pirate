@@ -480,6 +480,45 @@ def _check_base_class(cp):
     assert not isinstance(GpuBadChannelMask(B, F, T, [(500.0, 520.0)], (400.0, 800.0)), GpuPythonTransform)
 
 
+def _check_devices(cp):
+    """Every transform records the CUDA device current at its construction, where its GPU
+    memory is; launch() raises on any other device, and a container refuses elements built on
+    another device. With one GPU, only the recording is checked."""
+
+    (B, F, T) = (1, 64, 64)
+    here = cp.cuda.Device().id
+    t = _ToySpy(B, F, T, 0)
+    assert t.cuda_device_id == here, (t.cuda_device_id, here)
+    assert Pipeline([t]).cuda_device_id == here
+
+    ndev = cp.cuda.runtime.getDeviceCount()
+    if ndev < 2:
+        return
+
+    other = (here + 1) % ndev
+    with cp.cuda.Device(other):
+        t = _ToySpy(B, F, T, 0)
+        p = Pipeline([t])
+        (intensity, weights) = (cp.zeros((B, F, T), dtype=cp.float32), cp.ones((B, F, T), dtype=cp.float32))
+        p.launch(intensity, weights, None)       # its own device: fine
+        cp.cuda.get_current_stream().synchronize()
+    assert (t.cuda_device_id, p.cuda_device_id) == (other, other)
+
+    # Launched with 'here' current, on arrays that live there too (the conversion of a cupy
+    # array to a C++ one already refuses an array from another device). What fails is the
+    # transform's own memory, which is on 'other': without the check, an illegal memory access.
+    (intensity, weights) = (cp.zeros((B, F, T), dtype=cp.float32), cp.ones((B, F, T), dtype=cp.float32))
+    for x in (t, p):
+        try:
+            x.launch(intensity, weights, None)
+        except RuntimeError as e:
+            assert f'current CUDA device is {here}' in str(e) and f'device {other}' in str(e), str(e)
+        else:
+            raise AssertionError(f'{type(x).__name__} launched on device {here}, built on {other}')
+
+    _expect_raise(ValueError, Pipeline, [t])     # a container built on 'here' with an element from 'other'
+
+
 def _check_container_base(cp):
     """GpuContainerBase: the base class of a transform that runs other transforms.
 
@@ -596,8 +635,8 @@ def _check_example_transform(cp, rng):
 def test_pipeline(iteration=0, rng=None, verbose=False):
     """One random pipeline of toy transforms, launched and checked against its closed-form
     result, then round-tripped through yaml; on iteration 0, also the legacy json reader, the
-    refused arguments, GpuPythonTransform's contract for a python transform, a smoke launch of
-    the real transforms, and ExamplePythonTransform."""
+    refused arguments, GpuPythonTransform's contract for a python transform, the device rules, a
+    smoke launch of the real transforms, and ExamplePythonTransform."""
 
     try:
         import cupy as cp
@@ -643,6 +682,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
         _check_arguments()
         _check_base_class(cp)
         _check_container_base(cp)
+        _check_devices(cp)
         _check_real_transforms(cp, rng)
         _check_example_transform(cp, rng)
 

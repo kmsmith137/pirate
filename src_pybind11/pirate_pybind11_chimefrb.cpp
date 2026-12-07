@@ -591,6 +591,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nbeams", &GpuTransform::nbeams)
         .def_readonly("nfreq", &GpuTransform::nfreq)
         .def_readonly("ntime", &GpuTransform::ntime)
+        .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
         .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
 
         .def("launch",

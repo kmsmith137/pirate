@@ -101,6 +101,12 @@ struct GpuTransform
 
     const std::string name;
     const long nbeams, nfreq, ntime;   // shape of the arrays launch() takes
+
+    // The CUDA device that was current when the transform was constructed. A transform
+    // allocates its GPU memory then, so it can only run there, and launch() throws if another
+    // device is current. Note that the current device is per thread, and that a new thread
+    // starts on device 0.
+    const int cuda_device_id;
     // Float32 scratch elements launch() needs; may be 0. NOT const, but treat it as if it
     // were: the constructor sets it -- either from its argument, or, for a subclass that
     // lays out its own workspace, by running that layout in sizing mode (see ScratchLayout)
@@ -109,8 +115,9 @@ struct GpuTransform
     // is harmless: ScratchLayout::nelts() cannot be negative.
     long scratch_nelts;
 
-    // launch(): check the arguments, then call launch_checked(). Asynchronous on 'stream';
-    // nothing synchronizes. Note: stream=NULL is allowed, but is not the default.
+    // launch(): check that the current device is cuda_device_id, and the arguments, then call
+    // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. Note: stream=NULL is
+    // allowed, but is not the default.
     //
     //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, in GPU memory.
     //

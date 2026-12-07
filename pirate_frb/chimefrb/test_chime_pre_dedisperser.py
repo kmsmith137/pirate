@@ -321,10 +321,16 @@ def check_errors(cp, rng):
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePreDedisperser, 'not a chain', 1.0)
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, stream='not a stream')
-    if cp.cuda.runtime.getDeviceCount() > 1:
-        with cp.cuda.Device(1):
-            s1 = cp.cuda.Stream(non_blocking=True)
-        _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, stream=s1, cuda_device_id=0)
+    # The device is the chain's: by default, and as a check of an explicit one or a stream's.
+    ndev = cp.cuda.runtime.getDeviceCount()
+    if ndev > 1:
+        other = (cp.cuda.Device().id + 1) % ndev
+        with cp.cuda.Device(other):
+            s_other = cp.cuda.Stream(non_blocking=True)
+            chain_other = chain()
+        _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, stream=s_other)
+        _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, cuda_device_id=other)
+        assert ChimePreDedisperser(chain_other, 1.0).cuda_device_id == other
 
     # A filler of the wrong shape, or not a filler.
     filler = lambda nf, ntm: GpuMaskFillingKernel(nf, ntm, 0.01, 1.0e-3, 0.5, 137)

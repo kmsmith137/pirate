@@ -284,9 +284,12 @@ without further thought: its work is queued between the `put_chunk()` that compl
 and the one that completes the next. cupy's current stream is per thread, so a consumer on
 another thread enters `with cpd.stream:` itself. The class docstring has the loop.
 `misc/chimefrb/03-compare-frontend.py` compares this front end with the old pipeline on real
-data (see the mask filler paragraph above). One footgun, of the transforms rather than this
-class: a chain keeps GPU memory from its construction, so it must be built on the device it
-runs on (inside `with cp.cuda.Device(...)` when that is not device 0).
+data (see the mask filler paragraph above). A chain keeps GPU memory from its construction, so it
+runs on the device it was built on: every transform records it (`cuda_device_id`),
+`GpuTransform::launch()` raises if another device is current, a container refuses elements
+built on another device, and `ChimePreDedisperser` and `ChimeOfflineDedisperser` default to
+the chain's device. (CUDA's current device is per thread, and a new thread starts on device
+0, so a producer thread must select it.)
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's

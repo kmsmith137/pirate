@@ -89,6 +89,8 @@ class GpuPythonTransform(GpuTransform):
 
     - ``nbeams``, ``nfreq``, ``ntime`` -- the block shape, from the constructor.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
+    - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
+      must run (see :class:`GpuTransform`).
     """
 
     def __init__(self, nbeams, nfreq, ntime, scratch_nelts=0):

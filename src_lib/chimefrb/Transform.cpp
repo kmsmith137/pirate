@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <sstream>
+#include <ksgpu/cuda_utils.hpp>
 #include <ksgpu/xassert.hpp>
 
 using namespace std;
@@ -41,12 +42,21 @@ static long _checked_scratch_nelts(const string &name, long scratch_nelts)
 }
 
 
+static int _current_device()
+{
+    int dev = -1;
+    CUDA_CALL(cudaGetDevice(&dev));
+    return dev;
+}
+
+
 GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long ntime_,
                            long scratch_nelts_) :
     name(name_),
     nbeams(_checked_positive(name_, "nbeams", nbeams_)),
     nfreq(_checked_positive(name_, "nfreq", nfreq_)),
     ntime(_checked_positive(name_, "ntime", ntime_)),
+    cuda_device_id(_current_device()),
     scratch_nelts(_checked_scratch_nelts(name_, scratch_nelts_))
 { }
 
@@ -101,6 +111,18 @@ static void _check_data_array(const string &name, const char *what, const Array<
 void GpuTransform::launch(Array<float> &intensity, Array<float> &weights,
                           Array<float> &scratch, cudaStream_t stream) const
 {
+    // Checked first: on the wrong device, the arrays below may well be wrong too, and the
+    // device is the cause to report. Without this check, the symptom is an illegal memory
+    // access, reported later and far from here.
+    const int dev = _current_device();
+    if (dev != cuda_device_id) {
+        stringstream ss;
+        ss << name << ".launch(): the current CUDA device is " << dev << ", but the transform was"
+           << " constructed on device " << cuda_device_id << ", where its GPU memory is (in"
+           << " python, launch inside 'with cupy.cuda.Device(" << cuda_device_id << "):')";
+        throw runtime_error(ss.str());
+    }
+
     _check_data_array(name, "intensity", intensity, nbeams, nfreq, ntime);
     _check_data_array(name, "weights", weights, nbeams, nfreq, ntime);
 

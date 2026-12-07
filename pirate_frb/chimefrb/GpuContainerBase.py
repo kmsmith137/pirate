@@ -61,13 +61,15 @@ class GpuContainerBase(GpuPythonTransform):
     def check_transforms(cls, transforms):
         """Validate a sequence of transforms that are to share one block: each is a
         :class:`GpuTransform` (which guarantees the geometry attributes and the checked
-        ``launch()``), and all have the same geometry. Returns
+        ``launch()``), all have the same geometry, and all were built on the current CUDA
+        device, which is the one the container is built on. Returns
         ``(tuple_of_transforms, (nbeams, nfreq, ntime))``.
 
         Raises
         ------
         ValueError
-            If the sequence is empty, or the geometries disagree.
+            If the sequence is empty, the geometries disagree, or a transform was built on
+            another device.
         TypeError
             If an element is not a transform.
         """
@@ -76,6 +78,9 @@ class GpuContainerBase(GpuPythonTransform):
         transforms = tuple(transforms)
         if len(transforms) == 0:
             raise ValueError(f'{who}: expected at least one transform')
+
+        import cupy as cp
+        device = cp.cuda.Device().id
 
         geometry = None
         for (i, t) in enumerate(transforms):
@@ -90,6 +95,11 @@ class GpuContainerBase(GpuPythonTransform):
             elif g != geometry:
                 raise ValueError(f'{what} has geometry (nbeams, nfreq, ntime) = {g}, but transforms[0]'
                                  f' has {geometry}; every transform in a pipeline processes the same block')
+
+            # A container launches its elements on its own device, the current one now.
+            if t.cuda_device_id != device:
+                raise ValueError(f'{what} was built on CUDA device {t.cuda_device_id}, but the container'
+                                 f' is being built on device {device}; build both on one device')
 
         return (transforms, geometry)
 
