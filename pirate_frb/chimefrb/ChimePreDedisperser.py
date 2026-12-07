@@ -115,7 +115,7 @@ class ChimePreDedisperser:
     - ``nchunks_put``, ``nchunks_got``, ``is_stopped``.
     """
 
-    def __init__(self, pipeline, prescale, filler=None, stream=None, check_alignment=True, cuda_device_id=0):
+    def __init__(self, pipeline, prescale, filler=None, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePreDedisperser.
 
         Parameters
@@ -142,7 +142,10 @@ class ChimePreDedisperser:
             Require the first chunk of every block to have ``ichunk % chunks_per_block == 0``
             (see the class docstring). On by default; turn off for data that was not
             produced by an L1 server with a matching ``nt_align``.
-        cuda_device_id : int, optional
+        cuda_device_id : int or None, optional
+            The GPU that the class runs on, and on which the chain must have been built (a
+            transform keeps the GPU memory it allocated at construction). None means the
+            device that is current when the class is built.
 
         Raises
         ------
@@ -191,7 +194,7 @@ class ChimePreDedisperser:
         self.filler = filler
         self.nrfifreq = extractor.nfreq
         self.check_alignment = bool(check_alignment)
-        self.cuda_device_id = int(cuda_device_id)
+        self.cuda_device_id = cp.cuda.Device().id if (cuda_device_id is None) else int(cuda_device_id)
 
         # Fixed by the first chunk (see _initialize()).
         self.nt = None

@@ -181,16 +181,23 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
     failure = []
     snaps = []
 
+    # The current CUDA device is per thread, and a new thread starts on device 0, so the
+    # producer selects the test's device before entering a stream that may live on it.
+    device = cp.cuda.Device().id
+
     def producer():
         try:
-            with stream_context(), AssembledChunkReader(filenames, nthreads, allocator) as reader:
+            with cp.cuda.Device(device), stream_context(), AssembledChunkReader(filenames, nthreads, allocator) as reader:
                 for (i, chunk) in enumerate(reader):
                     cpd.put_chunk(chunk)
                     if (i + 1) % cpd.chunks_per_block == 0:
                         snaps.append(snapshot(cp, cpd))
             cpd.finish()
-        except BaseException as e:      # reported through the latch; recorded here for the assert
+        except BaseException as e:
+            # An exception from put_chunk() is already latched, but one from the reader or
+            # snapshot() is not: without stop(), the consumer would wait forever.
             failure.append(e)
+            cpd.stop(e)
 
     t = threading.Thread(target=producer, name='test_cpd_producer')
     t.start()
@@ -259,6 +266,7 @@ def check_run(cp, rng, verbose):
             with stream_context():
                 cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
+        assert cpd.cuda_device_id == cp.cuda.Device().id, tag
         assert (cpd.nfreq, cpd.ntime, cpd.nt, cpd.chunks_per_block) == (nfreq, cpb * nt, None, None)
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
         assert (cpd.x is None) == (cpd.state is None) == (filler is None)
