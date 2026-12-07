@@ -318,8 +318,10 @@ def _compare_run(cp, rundir, prescale_after, seed, gpu, nthreads, verbose):
                                                   setup.reweighting_timescale, seed)
     if prescale_after:
         chain = Pipeline([make_prescale_transform(nfreq, nt, setup.prescale)] + list(chain.transforms))
+    # A non-blocking stream of the script's own, made current around everything that reads
+    # the driver's GPU arrays (the 'with cpd.stream:' below).
     cpd = ChimePreDedisperser(chain, 1.0 if prescale_after else setup.prescale, filler=filler,
-                              cuda_device_id=gpu)
+                              stream=cp.cuda.Stream(non_blocking=True), cuda_device_id=gpu)
 
     # The record's bins, and the old record, which needs W and V only.
     rec_old = np.stack([variance_record_from_state(np.stack([filler_old[c, 1], np.zeros(nfreq, np.float32),
@@ -373,7 +375,8 @@ def _compare_run(cp, rundir, prescale_after, seed, gpu, nthreads, verbose):
                                    f' expected ({setup.t0 + k * nt}, {setup.beam_id})')
 
             # Everything that reads the block's GPU arrays is queued on cpd.stream (the class's
-            # stream rule), and the .get() calls synchronize it.
+            # stream rule; the stream is not current elsewhere), and the .get() calls
+            # synchronize it.
             t = time.time()
             with cpd.stream:
                 rec_new[k] = variance_record_from_state(cpd.state, setup.nfreq_bins)

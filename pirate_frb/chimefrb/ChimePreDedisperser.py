@@ -47,21 +47,27 @@ class ChimePreDedisperser:
     (``beam_id``, ``block_t0``), and a ``state`` that is zero at the start and carried from
     block to block. Its output ``x`` is what :meth:`ChimeDedisperser.process_chunk` takes, and
     ``state`` is what the variance record is computed from
-    (:func:`variance_record_from_state`). A driver that dedisperses does, block by block::
+    (:func:`variance_record_from_state`). A driver that dedisperses does::
 
-        for chunk in block:                  # chunks_per_block chunks
-            cpd.put_chunk(chunk)             # the last one launches the chain and the filler
-        with cpd.stream:
-            cd.process_chunk(cpd.x)
-            vbar = variance_record_from_state(cpd.state, 16)   # synchronizes cpd.stream
-        masks = [cpd.get_rfimask() for chunk in block]
+        with stream:                             # or no 'with' at all: the default stream
+            cpd = ChimePreDedisperser(chain, 1.0e-4, filler=filler)
+            ...                                  # and the ChimeDedisperser 'cd'
+            for block in blocks:
+                for chunk in block:              # chunks_per_block chunks
+                    cpd.put_chunk(chunk)         # the last one launches the chain and the filler
+                cd.process_chunk(cpd.x)
+                vbar = variance_record_from_state(cpd.state, 16)   # synchronizes the stream
+                masks = [cpd.get_rfimask() for chunk in block]
 
-    STREAMS. All of the class's GPU work is queued on ``stream``, a non-blocking stream of its
-    own, and the GPU arrays ``x``, ``state``, ``intensity`` and ``weights`` are valid ON THAT
-    STREAM, from the ``put_chunk()`` that completes a block. Work on any other stream, the
-    default stream included (a bare ``cupy.asnumpy(cpd.state)``), is not ordered with respect
-    to it, so queue everything that touches them inside ``with cpd.stream:``, as above. The
-    ordering is then free: the class's next writes are queued behind that work.
+    STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
+    or by default the cupy stream that is current when the class is built, as for
+    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``state``, ``intensity`` and ``weights``
+    are valid ON THAT STREAM, from the ``put_chunk()`` that completes a block. So the simple
+    way to be correct is the one above: build the class, and run everything that reads its
+    arrays, on one stream. The ordering is then free, since the class's next writes are queued
+    behind that work. Work on any other stream is not ordered with respect to the class's, and
+    races it silently. Note that cupy's current stream is per thread: on a thread other than
+    the one that built the class, use ``with cpd.stream:``.
 
     - ``x`` and ``state`` are overwritten by the ``put_chunk()`` that completes the NEXT block.
       That call first waits until this block's masks are taken, so work queued on the producer
@@ -109,7 +115,7 @@ class ChimePreDedisperser:
     - ``nchunks_put``, ``nchunks_got``, ``is_stopped``.
     """
 
-    def __init__(self, pipeline, prescale, filler=None, check_alignment=True, cuda_device_id=0):
+    def __init__(self, pipeline, prescale, filler=None, stream=None, check_alignment=True, cuda_device_id=0):
         """Create a ChimePreDedisperser.
 
         Parameters
@@ -128,6 +134,10 @@ class ChimePreDedisperser:
             with ``(nfreq, nt)`` equal to the chain's ``(nfreq, ntime)``. Its seed is the
             caller's choice. With a filler, every chunk's ``fpga_begin`` must be a whole number
             of samples (a multiple of ``fpga_counts_per_sample``), as in every CHIME file.
+        stream : cupy.cuda.Stream or None, optional
+            Where all of the class's GPU work is queued (see STREAMS in the class docstring),
+            on the device ``cuda_device_id``. None means the stream that is current on that
+            device when the class is built (the default stream, outside any ``with``).
         check_alignment : bool, optional
             Require the first chunk of every block to have ``ichunk % chunks_per_block == 0``
             (see the class docstring). On by default; turn off for data that was not
@@ -138,7 +148,8 @@ class ChimePreDedisperser:
         ------
         ValueError
             If the chain has ``nbeams != 1``, or no extractor, or ``prescale`` is not a
-            positive number, or the filler's shape is not the chain's.
+            positive number, or the filler's shape is not the chain's, or the stream is on
+            another device.
         """
         import cupy as cp
 
@@ -212,15 +223,31 @@ class ChimePreDedisperser:
         self._stopped = False
         self._error = None
 
+        # cupy imports cupyx lazily: the module is loaded at its first attribute access. Done
+        # for the first time in get_rfimask(), on a consumer thread, while the producer
+        # thread's chain runs cupy code, that load can deadlock with the producer on python's
+        # import locks (seen in the unit test). So it is done here, on the constructing thread.
+        import cupyx
+        self._empty_pinned = cupyx.empty_pinned
+
         with cp.cuda.Device(self.cuda_device_id):
-            self.stream = cp.cuda.Stream(non_blocking=True)
+            if stream is None:
+                stream = cp.cuda.get_current_stream()
+            elif not isinstance(stream, (cp.cuda.Stream, cp.cuda.ExternalStream)):
+                raise TypeError(f'ChimePreDedisperser: expected stream to be a cupy stream or None,'
+                                f' got {type(stream).__name__}')
+            # The legacy default stream has device_id -1: it is every device's.
+            if stream.device_id not in (-1, self.cuda_device_id):
+                raise ValueError(f'ChimePreDedisperser: the stream is on device {stream.device_id},'
+                                 f' and cuda_device_id is {self.cuda_device_id}')
+            self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
             self.weights = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
             self.x = self.state = None
             if filler is not None:
                 self.x = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
-                # Zeroed on the class's stream: the default stream is not ordered with it.
+                # Zeroed on the class's stream, which need not be the current one.
                 with self.stream:
                     self.state = filler.make_state()
             # Blocking-sync events sleep a waiting thread instead of spinning it.
@@ -474,7 +501,6 @@ class ChimePreDedisperser:
             If the instance is stopped, or a previous call raised.
         """
         import cupy as cp
-        import cupyx
 
         with self._cond:
             self._raise_if_unusable('get_rfimask')
@@ -492,7 +518,7 @@ class ChimePreDedisperser:
         try:
             shape = (self.nrfifreq, self.nt_mask // 8)
             if out is None:
-                out = cupyx.empty_pinned(shape, dtype=np.uint8)
+                out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \
                     or (tuple(out.shape) != shape) or (not out.flags.c_contiguous):
                 raise ValueError(f'ChimePreDedisperser.get_rfimask(): expected out to be a C-contiguous'

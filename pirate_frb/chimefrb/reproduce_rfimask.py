@@ -112,7 +112,13 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, ntime) = (1, {md.nfreq}, {ntime}),'
                  f' {chunks_per_block} chunks of {md.nt} samples per block')
 
-    cpd = ChimePreDedisperser(chain, prescale, cuda_device_id=gpu)
+    # A non-blocking stream of its own, so that the driver's work is not ordered with
+    # anything else on the GPU (the default stream would be). Nothing here reads the driver's
+    # GPU arrays, so no other code needs to know which stream it is.
+    import cupy as cp
+    with cp.cuda.Device(gpu):
+        stream = cp.cuda.Stream(non_blocking=True)
+    cpd = ChimePreDedisperser(chain, prescale, stream=stream, cuda_device_id=gpu)
 
     # The producer: files -> chunks -> the driver, passing each file's saved mask to the
     # consumer through a queue (the chunk itself is dropped once put_chunk() returns).

@@ -11,12 +11,17 @@ time taken from the test's own draw rather than from the chunks. What the driver
 of that -- the staged copies, the decode into a column window, the block-by-block handshake,
 the per-chunk copy out, the filler's arguments -- must change nothing, so every comparison is
 BITWISE: the masks, and the chain's output, the filler's output and its state after every
-block. Those GPU arrays are copied on the driver's stream right after the block's last
-put_chunk(), and compared at the end, which tests the class's stream rule as a consumer would
-use it. The chunks come from test_assembled_chunk.py's writer, in sequences with contiguous
-fpga_begin.
+block. Those GPU arrays are copied right after the block's last put_chunk(), on the CURRENT
+stream, with no 'with cpd.stream:', and compared at the end. That is how the class's stream
+rule says a consumer should use it, in one of three ways drawn at random: a stream passed to
+the constructor and made current around the loop; no stream passed, the class built inside
+'with s:'; or no stream at all (the default stream). A race between the class and its consumer
+cannot be caught reliably at these sizes, so this checks the plumbing (which stream the class
+runs on), not the ordering. The chunks come from test_assembled_chunk.py's writer, in sequences
+with contiguous fpga_begin.
 """
 
+import contextlib
 import threading
 
 import numpy as np
@@ -135,12 +140,13 @@ def _compare_gpu(cp, got, want, tag):
 
 def snapshot(cp, cpd):
     """What a consumer sees after a block's last put_chunk(): (block_t0, beam_id, intensity,
-    weights, x, state), the arrays copied on the driver's stream and not synchronized (x and
-    state are None without a filler)."""
-    with cpd.stream:
-        copy = lambda a: None if (a is None) else a.copy()
-        return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.weights),
-                copy(cpd.x), copy(cpd.state))
+    weights, x, state), the arrays copied on the current stream and not synchronized (x and
+    state are None without a filler). The current stream must be the driver's, which is the
+    caller's job (see the module docstring)."""
+    assert cp.cuda.get_current_stream().ptr == cpd.stream.ptr, 'snapshot() off the driver\'s stream'
+    copy = lambda a: None if (a is None) else a.copy()
+    return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.weights),
+            copy(cpd.x), copy(cpd.state))
 
 
 def run_single_threaded(cp, cpd, filenames, verbose, tag):
@@ -165,18 +171,19 @@ def run_single_threaded(cp, cpd, filenames, verbose, tag):
     return (got, snaps)
 
 
-def run_two_threads(cp, cpd, filenames, nthreads, allocator, verbose, tag):
+def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, verbose, tag):
     """A producer thread feeding from an AssembledChunkReader, and taking a snapshot after each
-    block's last put_chunk() (the producer thread is where the class's stream rule puts that);
-    the caller's thread consumes the masks, alternating between a caller-supplied 'out' and the
-    pinned default. Returns (masks, snapshots)."""
+    block's last put_chunk() (the producer thread is where the class's stream rule puts that),
+    inside 'stream_context' (cupy's current stream is per thread); the caller's thread
+    consumes the masks, alternating between a caller-supplied 'out' and the pinned default.
+    Returns (masks, snapshots)."""
 
     failure = []
     snaps = []
 
     def producer():
         try:
-            with AssembledChunkReader(filenames, nthreads, allocator) as reader:
+            with stream_context(), AssembledChunkReader(filenames, nthreads, allocator) as reader:
                 for (i, chunk) in enumerate(reader):
                     cpd.put_chunk(chunk)
                     if (i + 1) % cpd.chunks_per_block == 0:
@@ -216,7 +223,8 @@ def random_filler(rng, nfreq, ntime):
 
 def check_run(cp, rng, verbose):
     """One random stream through one random chain, with or without a mask filler,
-    single-threaded or two-threaded, against the oracle."""
+    single-threaded or two-threaded, on a stream chosen in one of three ways, against the
+    oracle."""
 
     nfreq_coarse = int(rng.choice([2, 4]))
     nupfreq = int(rng.choice([1, 2, 16]))
@@ -231,23 +239,37 @@ def check_run(cp, rng, verbose):
     pinned = bool(rng.uniform() < 0.5)
     beam_id = int(rng.integers(0, 1 << 31))
 
+    # How the class gets its stream (see the module docstring), and the context in which the
+    # loop runs: the stream's own, or none for the default stream.
+    stream_mode = str(rng.choice(['explicit', 'with', 'default']))
+    s = cp.cuda.Stream(non_blocking=True) if (stream_mode != 'default') else None
+    stream_context = (lambda: s) if (s is not None) else contextlib.nullcontext
+
     pipeline = random_chain(rng, nfreq, cpb * nt)
     filler = random_filler(rng, nfreq, cpb * nt) if (rng.uniform() < 0.5) else None
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
     tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} nblocks={nblocks} prescale={prescale:g}'
-           f' two_threads={two_threads} pinned={pinned} filler={filler is not None} chain={pipeline!r}')
+           f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
+           f' filler={filler is not None} chain={pipeline!r}')
 
     with TempChunkFiles(chunks, rng) as filenames:
-        cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
+        if stream_mode == 'explicit':
+            cpd = ChimePreDedisperser(pipeline, prescale, filler=filler, stream=s)
+        else:
+            with stream_context():
+                cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
+        assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert (cpd.nfreq, cpd.ntime, cpd.nt, cpd.chunks_per_block) == (nfreq, cpb * nt, None, None)
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
         assert (cpd.x is None) == (cpd.state is None) == (filler is None)
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
-            (got, snaps) = run_two_threads(cp, cpd, filenames, int(rng.integers(1, 4)), allocator, verbose, tag)
+            (got, snaps) = run_two_threads(cp, cpd, filenames, int(rng.integers(1, 4)), allocator,
+                                           stream_context, verbose, tag)
         else:
-            (got, snaps) = run_single_threaded(cp, cpd, filenames, verbose, tag)
+            with stream_context():
+                (got, snaps) = run_single_threaded(cp, cpd, filenames, verbose, tag)
 
         assert (cpd.nt, cpd.chunks_per_block, cpd.nt_mask) == (nt, cpb, nt), tag
         assert len(snaps) == nblocks, tag
@@ -290,6 +312,11 @@ def check_errors(cp, rng):
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, cpb * nt)]), 1.0)     # nbeams
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePreDedisperser, 'not a chain', 1.0)
+    _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, stream='not a stream')
+    if cp.cuda.runtime.getDeviceCount() > 1:
+        with cp.cuda.Device(1):
+            s1 = cp.cuda.Stream(non_blocking=True)
+        _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, stream=s1, cuda_device_id=0)
 
     # A filler of the wrong shape, or not a filler.
     filler = lambda nf, ntm: GpuMaskFillingKernel(nf, ntm, 0.01, 1.0e-3, 0.5, 137)
