@@ -2224,6 +2224,12 @@ def parse_cfrb_offline_dedisperser(subparsers):
     parser.add_argument('--rfi', default=_chimefrb_config_path('rfi_21_03_07.yml'),
                         help='the RFI chain in the chimefrb yaml format (default %(default)s)')
     parser.add_argument('--seed', type=int, default=0, help='the mask filler\'s seed (default 0)')
+    parser.add_argument('--weights', choices=['static', 'running'], default='static',
+                        help='peak-finding weights: static, from the prelude (the default), or running,'
+                             ' bonsai\'s estimator updated every block, with its trigger mask')
+    parser.add_argument('--no-prelude', action='store_true',
+                        help='start the front end from zero at the first data block, as bonsai did, instead of'
+                             ' after the time-reversed prelude (only with --weights running)')
     parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
                         help='use only the first N blocks of 4096 samples (default: all)')
     parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
@@ -2247,8 +2253,8 @@ def cfrb_offline_dedisperser(args):
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
             chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
-        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, nthreads=args.nthreads,
-                                    cuda_device_id=args.gpu, verbose=args.verbose)
+        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, weights=args.weights, prelude=not args.no_prelude,
+                                    nthreads=args.nthreads, cuda_device_id=args.gpu, verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb offline_dedisperser: {e}')
 
@@ -2269,11 +2275,13 @@ def cfrb_offline_dedisperser(args):
 
         run = ChimeOfflineRun(os.path.join(args.outdir, name))
         g = run.global_max()
-        (pm, dm) = (m['prelude']['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
+        p = m['prelude'] or {'nblocks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
+        (pm, dm) = (p['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
         nbad = lambda x: sum(1 for v in x if v)
-        atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {m['prelude']['nblocks']},"
-                     f" {m['prelude']['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
-                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; steady global max"
+        atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
+                     f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
+                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; {args.weights} weights,"
+                     f" steady{' masked' if args.weights == 'running' else ''} global max"
                      f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
                      f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
 
