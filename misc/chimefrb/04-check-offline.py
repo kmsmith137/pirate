@@ -180,11 +180,20 @@ def run_label(run):
 
 
 def group_runs(rundirs):
-    """The runs, grouped by run_label() in the order first given: a list of (label, [runs])."""
+    """The runs, grouped by run_label() in the order first given: a list of (label, [runs]).
+
+    Exits if the runs do not all have the same dedispersion config: the groups would mix, for
+    example, runs with and without subbands."""
     groups = {}
+    configs = {}
     for d in rundirs:
         r = ChimeOfflineRun(d)
+        configs.setdefault(r.manifest['inputs']['dd_config_yaml'], []).append(d)
         groups.setdefault(run_label(r), []).append(r)
+    if len(configs) > 1:
+        examples = '; '.join(ds[0] for ds in configs.values())
+        sys.exit(f'the runs have {len(configs)} different dedispersion configs (for example {examples});'
+                 f' give the runs of one config at a time')
     return list(groups.items())
 
 
