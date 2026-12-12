@@ -438,7 +438,8 @@ subbands), and writes 1.25 GB, almost all of it triggers.
 - The pulsar is the global maximum in beams 2121 (SNR 17.2, DM 41.75, at 67 s, before bonsai's
   startup) and 3121 (16.8, DM 41.96, at 232 s, the pulse that is bonsai's maximum too).  In
   most other beams the global maximum is the broadband event at 345-357 s, at SNR 8-30 (bonsai:
-  7-13): static weights do not follow the variance through it.
+  7-13). The event is wide after dedispersion, and bonsai's trees for wide pulses are still
+  starting up then (see the results with running weights below).
 
 **Results with running weights** (the same beams and configs, `--weights running`, with and
 without the prelude; `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{running,running_noprelude}`):
@@ -451,12 +452,19 @@ without the prelude; `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{runnin
 - Startup: each DM bin gets its first weights 4 blocks after its first prediction, 24-52 s in
   tree 0 to 165-278 s in tree 3; without the prelude, 260-300 s and 440-590 s (bonsai: 93-125 s
   and 511-592 s).
-- The trigger mask masks only the startup without subbands; with half-bands, also up to 4% of
-  the rows in the beams with the strongest events. The running weights do not damp the
-  broadband events as bonsai does. Tree-0 triggers above 6 per hour in the 10 beams without the
-  pulsar: without subbands 163000, against 116000 with static weights (outside 340-390 s, 12600
-  against 4100); with half-bands 165000 against 293000 (52700 against 24800); bonsai 5700
-  (620).
+- With the prelude, the trigger mask masks only the startup without subbands; with half-bands,
+  also up to 4% of the rows in the beams with the strongest events. Without the prelude it also
+  masks most of the strongest event (349-354 s): the mask filler's weights are still rising, and
+  together with the event they move the predicted variance past the 20% threshold.
+- Tree-0 triggers above 6 per hour in the 10 beams without the pulsar: without subbands 163000,
+  against 116000 with static weights (outside 340-390 s, 12600 against 4100); with half-bands
+  165000 against 293000 (52700 against 24800). The running weights of the wide profiles are
+  larger than the static ones, which explains the rise without subbands.
+- The strongest event reaches SNR 33 in beam 2123, against 11.5 in bonsai. It is undispersed, so
+  dedispersion turns it into a long pulse, best matched by pirate's widest profiles (31-47 ms);
+  bonsai's trees for widths above 8 ms are still starting up then. Limited to the widths of
+  bonsai's tree 0, pirate gives 12.5. Bonsai's trigger counts are not comparable with pirate's
+  (see `04-check-offline.py hist`).
 - The pulsar is the global maximum in beams 2121 (SNR 17.58, at 67 s) and 3121 (18.41), with the
   prelude. Without it, its brightest pulses come before the startup ends, and it is not.
 - A running run takes 18 s per beam without subbands (22 s with), of which the estimator 2.6 ms

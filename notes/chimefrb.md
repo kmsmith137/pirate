@@ -344,11 +344,16 @@ float32 rounding (`04-check-offline.py modes`). There, the running weights norma
 (the variance of the SNR is 0.99-1.01 at every DM and profile, against 0.78 for the widest
 profile with static weights), the pulsar remains the global maximum of beams 2121 and
 3121, and each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in
-tree 3; 260-590 s without the prelude, against bonsai's 93-592 s). But they do not damp the
-broadband events as bonsai's normalization does: the trigger mask rarely fires (the predicted
-variance mostly stays within the 20% stability threshold), an 11-chunk median spans 44 s, and the
-running weights of the wide profiles are larger than the static ones, so tree 0 has 2-3 times as
-many triggers above 6 as with static weights outside the strongest event (340-390 s). The class
+tree 3; 260-590 s without the prelude, against bonsai's 93-592 s). The running weights of the
+wide profiles are larger than the static ones (by about 1/sqrt(0.78)), so outside the strongest
+broadband RFI event tree 0 has 2-3 times as many triggers above 6 as with static weights. That event
+(349-354 s, undispersed) reaches SNR 33 with the prelude, against 11.5 in bonsai. That is a
+difference in widths, not in normalization: dedispersion turns an undispersed burst into a long
+pulse, best matched by pirate's widest profiles (31-47 ms), and bonsai's trees for widths above
+8 ms have not started yet at that time (its run starts cold); limited to the widths of bonsai's
+tree 0, pirate gives 12.5. Without the prelude, pirate's trigger mask removes most of that
+event: the mask filler's weights are still rising then, and together with the burst they move
+the predicted variance by more than the 20% stability threshold. The class
 docstrings have the details, and `misc/chimefrb/04-check-offline.py` checks runs against noise,
 against each other and against the old pipeline.
 

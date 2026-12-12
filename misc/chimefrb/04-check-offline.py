@@ -72,6 +72,11 @@ hist    Trigger statistics: per mode and tree, the rate per hour of live data of
         dominates. Then the triggers inside each of the three broadband events (EVENT_WINDOWS),
         and the largest events outside the pulsar in each mode and in bonsai, one per (beam,
         second), with and without 340-390 s.
+        Bonsai's counts are not comparable with pirate's. Its trees for wide pulses have cells up
+        to 64 times larger, and on these short acquisitions they are still starting up (no
+        triggers) until about 400-500 s. A wide event therefore gives far fewer bonsai triggers,
+        whatever the normalization. Compare the codes on a common grid of cells, restricted to
+        where both produce triggers at that DM and width.
 
 pulsar  PSR B0458+46 (DM 42.2, P0 = 0.638565 s). Per beam and mode: pirate's global maximum of
         live triggers (tree, DM, time, SNR, width), beside bonsai's (its global_max_tracker);
@@ -865,6 +870,9 @@ def cmd_hist(args):
 
     print('Pirate: live triggers (steady, and not zeroed by the trigger mask; hours count only live rows).'
           ' Bonsai: after the first nonzero trigger of each coarse DM row (its startup).')
+    if olds:
+        print('Bonsai\'s counts are not comparable with pirate\'s: its cells for wide pulses are larger, and its'
+              ' trees for wide pulses start late (see this subcommand\'s description).')
     for (k, window) in enumerate(sels[:2]):
         print(f'\nCoarse triggers per hour, above {", ".join(f"{t:g}" for t in THRESHOLDS)}'
               f' (pulsar beams outside |DM - {PULSAR_DM}| < {PULSAR_DM_EXCLUDE:g})'

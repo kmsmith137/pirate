@@ -1109,11 +1109,14 @@ intended rule above.
 bonsai's. When one DM bin is unstable, the two masks differ for a third to a half of the coarse
 triggers, and over the long simulated runs of the spot checks, for about 5\%. With running weights,
 {\tt ChimeOfflineDedisperser} saves it beside the unmasked triggers, and {\tt ChimeOfflineRun}
-applies it by default. On B0458+46 it masks the startup. After it, without subbands it masks
-nothing: in the broadband events the predicted variance of the lowest DM bins changes by at most
-19.5\% over 5 chunks, just under the threshold, while the measured one rises 20-fold for a chunk.
-With half-bands, which see the change more strongly (up to 33\%), it masks up to 4\% of the rows in
-the beams with the strongest events. {\tt GpuDedisperser} has nothing equivalent: in
+applies it by default. On B0458+46, with the prelude, it masks the startup, and without subbands
+nothing after it: in the broadband events the predicted variance of the lowest DM bins changes by
+at most 19.5\% over 5 chunks, just under the threshold, while the measured one rises 20-fold for a
+chunk. With half-bands, which see the change more strongly (up to 33\%), it masks up to 4\% of the
+rows in the beams with the strongest events. Without the prelude, the mask filler's weights are
+still rising during the strongest event (349-354 s), which alone moves the prediction by about
+17\% over 5 chunks; with the event it exceeds the threshold, and in beam 2123 the mask zeroes up to
+94\% of tree 0's rows for 28 s. {\tt GpuDedisperser} has nothing equivalent: in
 particular, triggers computed before a tree's first full sweep (from partial data) are not
 flagged.
 
@@ -1210,14 +1213,19 @@ the filler's state during the prelude, each channel's noise variance is $\sigma_
 the junction times the median of $V_f$ over the prelude, and the weights are the exact ones of
 \S\ref{sec:cf_normalization}, fixed for the run. The search finds the pulsar in B0458+46: it is
 the global maximum in both of the beams where bonsai finds it, at DM 41.8 and 42.0, and in
-beam 2121 at 67 s, before bonsai's startup ends. Elsewhere, broadband RFI events, which bonsai's
-running normalization damps, give the largest triggers. With bonsai's running normalization in
-place of the static weights ({\tt weights='running'}; \S\ref{sec:cf_normalization}), after the same
-prelude, the pulsar is still the global maximum in both beams, and the variance of the SNR is 1 at
-every DM and width; but the broadband events are not damped as bonsai damps them (the running
-weights of the wide profiles are larger than the static ones, and the trigger mask rarely fires in
-them), and outside the strongest one they give more triggers than with static weights. Without the prelude, as bonsai ran, the startup ends after the pulsar's
-brightest pulses. There are no plots or injection yet.
+beam 2121 at 67 s, before bonsai's startup ends. Elsewhere, broadband RFI events give the largest
+triggers. With bonsai's running normalization in place of the static weights ({\tt
+weights='running'}; \S\ref{sec:cf_normalization}), after the same prelude, the pulsar is still the
+global maximum in both beams, and the variance of the SNR is 1 at every DM and width. The running
+weights of the wide profiles are larger than the static ones, so the broadband events give more
+triggers than with static weights. The strongest event, undispersed, at 349-354 s, reaches SNR 33
+in beam 2123, against 11.5 in bonsai. The difference is in the widths searched, not in the
+normalization: dedispersion turns an undispersed burst into a long pulse, best matched by
+pirate's widest profiles (31-47 ms), while bonsai's trees for widths above 8 ms
+(\S\ref{sec:cf_trees}) are still starting up at that time; limited to the widths of bonsai's tree
+0, pirate gives 12.5. Without the prelude, as bonsai ran, the startup ends after the pulsar's
+brightest pulses, and the trigger mask removes most of the strongest event. There are no plots or
+injection yet.
 The old real-time search itself (the RFI chain, the mask filler and bonsai) can be rerun offline
 on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 
