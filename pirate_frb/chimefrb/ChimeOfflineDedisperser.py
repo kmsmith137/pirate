@@ -778,7 +778,10 @@ class ChimeOfflineRun:
     def global_max(self, steady=True, masked=True):
         """The largest trigger of the run, over every tree (only steady ones by default, and
         after the trigger mask with running weights unless ``masked=False``): a dict with
-        ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys."""
+        ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys.
+
+        None if no trigger is above zero (masked triggers are zero), for example a run without
+        the prelude that is shorter than the running estimator's startup."""
         best = None
         for itree in range(self.ntrees):
             a = np.asarray(self.out_max(itree, masked=masked))
@@ -788,6 +791,8 @@ class ChimeOfflineRun:
             if (best is None) or (a.flat[j] > best[0]):
                 best = (float(a.flat[j]), itree) + np.unravel_index(j, a.shape)
         (snr, itree, c, idm, it) = best
+        if not (snr > 0):
+            return None
         ret = {'snr': snr, 'tree': itree, 'chunk': int(c), 'idm': int(idm), 'it': int(it)}
         ret.update(self.decode(itree, c, idm, it))
         return ret

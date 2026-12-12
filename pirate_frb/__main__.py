@@ -2278,12 +2278,16 @@ def cfrb_offline_dedisperser(args):
         p = m['prelude'] or {'nblocks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
         (pm, dm) = (p['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
         nbad = lambda x: sum(1 for v in x if v)
+        if g is None:
+            gmax = 'no steady trigger above zero (every trigger masked, e.g. a run shorter than the startup)'
+        else:
+            gmax = (f"steady{' masked' if args.weights == 'running' else ''} global max"
+                    f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
+                    f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
         atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
                      f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; {args.weights} weights,"
-                     f" steady{' masked' if args.weights == 'running' else ''} global max"
-                     f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
-                     f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
+                     f" {gmax}")
 
 
 #########################################   rpc subcommands  ########################################

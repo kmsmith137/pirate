@@ -1074,6 +1074,9 @@ def cmd_pulsar(args):
             if r is None:
                 continue
             g = r.global_max()
+            if g is None:
+                print(f'    {label:22s} no live trigger (every trigger masked)')
+                continue
             ok = abs(g['dm'] - PULSAR_DM) <= PULSAR_DM_MATCH
             print(f'    {label:22s} SNR {g["snr"]:6.2f} tree {g["tree"]} DM {g["dm"]:8.2f} t = {g["time"] - r.t0:7.2f} s'
                   f' width {1000 * g["width"]:5.1f} ms{"  <- pulsar" if ok else ""}')

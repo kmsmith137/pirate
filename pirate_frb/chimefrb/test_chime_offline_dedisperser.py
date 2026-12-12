@@ -365,10 +365,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 assert run.trigger_mask(itree) is None and run.omega(itree) is None, t
                 _bitwise_equal(run.out_max(itree), np.stack(want['out_max'][itree]), f'{t}: out_max (static)')
 
-        # global_max() masks by default.
-        (g, gu) = (run.global_max(steady=False), run.global_max(steady=False, masked=False))
-        assert g['snr'] == max(float(np.max(run.out_max(i))) for i in range(run.ntrees)), tag
-        assert gu['snr'] == max(float(np.max(run.out_max(i, masked=False))) for i in range(run.ntrees)), tag
+        # global_max() masks by default, and is None if no trigger is above zero (a fully
+        # masked run, which the short running draws without the prelude often are).
+        for (g, kw) in ((run.global_max(steady=False), {}), (run.global_max(steady=False, masked=False), {'masked': False})):
+            top = max(float(np.max(run.out_max(i, **kw))) for i in range(run.ntrees))
+            assert (g is None) if (top <= 0) else (g['snr'] == top), (tag, kw, top, g)
     finally:
         shutil.rmtree(rundir, ignore_errors=True)
 
