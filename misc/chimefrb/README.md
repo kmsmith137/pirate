@@ -17,7 +17,7 @@ pipeline, which is what a spot check runs against; the checks themselves live in
                         runs pirate's front end (RFI chain and mask filler) on the files of
                         02's runs, and compares it with the old one -- see below
     04-check-offline.py checks on pirate's whole search of saved data ('pirate_frb cfrb
-                        offline_dedisperser'), against noise and against 02's runs -- see below
+                        run_acq'), against noise and against 02's runs -- see below
     05-compare-oldpipe.py
                         compares two runs of either code, cell by cell, event by event, pulse
                         by pulse, startup and weights: pirate against 02's runs, and the floors
@@ -278,7 +278,7 @@ The differences from L1:
 
 **Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
 trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0).  The rule is
-`pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb offline_dedisperser`
+`pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb run_acq`
 uses too, so the two run on exactly the same chunks.  The manifest lists the files used, and
 the files dropped and why.
 
@@ -384,17 +384,17 @@ chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
 
 ## Pirate's whole search of saved data
 
-`pirate_frb cfrb offline_dedisperser` searches one or more beams with pirate
+`pirate_frb cfrb run_acq` searches one or more beams with pirate
 (`ChimeOfflineDedisperser`): decode, the RFI chain and the mask filler (`ChimePreDedisperser`),
 then `ChimeDedisperser` normalized by bonsai's running estimator (`ChimeRunningWeights`, updated
 every block, with its trigger mask), into one run directory per beam that `ChimeOfflineRun`
 reads:
 
-    python -m pirate_frb cfrb offline_dedisperser <acqdir> ... --outdir DIR [--config YML]
+    python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]
             [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude:
-    #   python -m pirate_frb cfrb offline_dedisperser /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
+    #   python -m pirate_frb cfrb run_acq /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
     #       --outdir /scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/running/nosb
     #   ... --config configs/chimefrb/dedisperser_sb.yml --outdir .../running/sb
     #   ... --no-prelude --outdir .../running_noprelude/nosb
@@ -476,7 +476,7 @@ the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_
 ## Comparing pirate with the old pipeline
 
 `05-compare-oldpipe.py` compares two sets of runs of the same files, beam by beam: pirate's
-(`pirate_frb cfrb offline_dedisperser`) against the old pipeline's (`02-run-oldpipe.py`), or two
+(`pirate_frb cfrb run_acq`) against the old pipeline's (`02-run-oldpipe.py`), or two
 runs of one code, which measures the floor (both codes fill masked samples with random numbers).
 Each run's coarse triggers are first reduced to a common grid of 6.47 DM x 126 ms cells, into
 which every coarse cell of either code nests. The script's docstring defines every statistic;

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks on pirate's offline searches of CHIME data ('pirate_frb cfrb offline_dedisperser'), on
+"""Checks on pirate's offline searches of CHIME data ('pirate_frb cfrb run_acq'), on
 their own, against noise, against each other, and against the old pipeline's runs
 (02-run-oldpipe.py).
 

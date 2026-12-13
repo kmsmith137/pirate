@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compares two offline searches of the same CHIME data: pirate's ('pirate_frb cfrb
-offline_dedisperser', read by ChimeOfflineRun) and the old pipeline's (02-run-oldpipe.py, read by
+run_acq', read by ChimeOfflineRun) and the old pipeline's (02-run-oldpipe.py, read by
 OldpipeRun), or two runs of one code (the floors).
 
     05-compare-oldpipe.py grid      RUNSET ... --cache DIR

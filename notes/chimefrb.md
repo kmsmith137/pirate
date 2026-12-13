@@ -313,7 +313,7 @@ the chain's device. (CUDA's current device is per thread, and a new thread start
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's
 production parameters) -> `ChimeDedisperser`, normalized by `ChimeRunningWeights`, into a run
-directory that `ChimeOfflineRun` reads (`pirate_frb cfrb offline_dedisperser`; it is pirate's
+directory that `ChimeOfflineRun` reads (`pirate_frb cfrb run_acq`; it is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose their files with
 `acquisition.select_files()`, so block k of one is block k of the other). The filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance

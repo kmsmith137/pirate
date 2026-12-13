@@ -25,7 +25,7 @@ bonsai's trigger mask zeroes after the burn-in (read_run.trigger_mask_percentage
 in this directory describes the outputs.
 
 Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's
-'cfrb offline_dedisperser' chooses them, so that the two run on exactly the same chunks: the
+'cfrb run_acq' chooses them, so that the two run on exactly the same chunks: the
 largest valid subacquisition (check_acq()), with the files at either end that do not complete
 a 4096-sample chunk dropped (the L1 server aligned its chunks to ichunk % 4 == 0).
 

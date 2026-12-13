@@ -378,7 +378,7 @@ def select_files(acqdir, max_blocks=None, files_per_block=4, nthreads=16):
 
     Both pipelines that search CHIME's saved data choose their files with this function: the
     old one (``misc/chimefrb/02-run-oldpipe.py``) and pirate's
-    (:class:`ChimeOfflineDedisperser`, ``pirate_frb cfrb offline_dedisperser``). So block k of
+    (:class:`ChimeOfflineDedisperser`, ``pirate_frb cfrb run_acq``). So block k of
     one's run is block k of the other's, by construction. The rule:
 
     - the largest valid subacquisition (:func:`check_acq`), since an acqdir is not

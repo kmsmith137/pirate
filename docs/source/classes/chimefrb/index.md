@@ -29,7 +29,7 @@ the two: the estimator's arguments for each of pirate's trees, and its weights a
 mask in the dedisperser's layout. `ChimeRunningWeights` holds one beam's estimator state, and
 gives the weights for the next chunk and the trigger mask of this one, once per chunk.
 `ChimeOfflineDedisperser` runs the whole search on one beam of saved data, from files to a run
-directory of triggers (`pirate_frb cfrb offline_dedisperser`), with running weights from
+directory of triggers (`pirate_frb cfrb run_acq`), with running weights from
 `ChimeRunningWeights`, and `ChimeOfflineRun` reads a run directory.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls

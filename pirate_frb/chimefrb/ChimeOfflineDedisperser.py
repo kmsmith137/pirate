@@ -5,7 +5,7 @@ and ChimeOfflineRun, which reads one.
 The class docstring of ChimeOfflineDedisperser describes the run, and ChimeOfflineRun's the
 run directory. ChimeOfflineRunWriter writes the per-chunk arrays of a run directory, and is
 shared with the noise runs of misc/chimefrb/04-check-offline.py. The command line is
-'pirate_frb cfrb offline_dedisperser'. The test is test_chime_offline_dedisperser.py.
+'pirate_frb cfrb run_acq'. The test is test_chime_offline_dedisperser.py.
 """
 
 import datetime
@@ -195,7 +195,7 @@ class ChimeOfflineDedisperser:
         s = ChimeOfflineDedisperser(dd_config, rfi_chain, seed=0)     # or prelude=False
         s.run(files, rundir)
 
-    The command line is ``pirate_frb cfrb offline_dedisperser``. The class is pirate's
+    The command line is ``pirate_frb cfrb run_acq``. The class is pirate's
     counterpart of misc/chimefrb/02-run-oldpipe.py, which runs the old search on the same
     files, and both choose them with :func:`select_files`.
 

@@ -1922,7 +1922,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_json2yaml(sub)
     parse_cfrb_time_pipeline(sub)
     parse_cfrb_reproduce_rfimask(sub)
-    parse_cfrb_offline_dedisperser(sub)
+    parse_cfrb_run_acq(sub)
 
 
 ######################################   cfrb check_acq command  ####################################
@@ -2200,7 +2200,7 @@ def cfrb_reproduce_rfimask(args):
     sys.exit(status)
 
 
-################################   cfrb offline_dedisperser command  ###############################
+######################################   cfrb run_acq command  ######################################
 
 
 def _chimefrb_config_path(name):
@@ -2209,11 +2209,11 @@ def _chimefrb_config_path(name):
     return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'configs', 'chimefrb', name)
 
 
-def parse_cfrb_offline_dedisperser(subparsers):
+def parse_cfrb_run_acq(subparsers):
     help_text = ("Search one or more beams of CHIME's saved data with pirate (ChimeOfflineDedisperser),"
                  " writing a run directory per beam")
-    parser = subparsers.add_parser("offline_dedisperser", help=help_text, description=help_text)
-    parser.set_defaults(func=cfrb_offline_dedisperser)
+    parser = subparsers.add_parser("run_acq", help=help_text, description=help_text)
+    parser.set_defaults(func=cfrb_run_acq)
     parser.add_argument('acqdirs', nargs='+', metavar='ACQDIR',
                         help="one beam's directory of chunk_NNNNNNNN.msg files (e.g."
                              " /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_2121). The files are"
@@ -2238,7 +2238,7 @@ def parse_cfrb_offline_dedisperser(subparsers):
     parser.add_argument('-v', '--verbose', action='store_true', help='progress every 50 blocks')
 
 
-def cfrb_offline_dedisperser(args):
+def cfrb_run_acq(args):
     """One ChimeOfflineDedisperser for all the acqdirs, run on each in turn, with a summary line
     per beam."""
     from .chimefrb import ChimeOfflineDedisperser, ChimeOfflineRun, Pipeline
@@ -2258,11 +2258,11 @@ def cfrb_offline_dedisperser(args):
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
-        sys.exit(f'pirate_frb cfrb offline_dedisperser: {e}')
+        sys.exit(f'pirate_frb cfrb run_acq: {e}')
 
     names = [os.path.basename(os.path.abspath(a.rstrip('/'))) for a in args.acqdirs]
     if len(set(names)) != len(names):
-        sys.exit('pirate_frb cfrb offline_dedisperser: two acqdirs have the same name, so their runs would share a directory')
+        sys.exit('pirate_frb cfrb run_acq: two acqdirs have the same name, so their runs would share a directory')
 
     for (acqdir, name) in zip(args.acqdirs, names):
         try:
@@ -2273,7 +2273,7 @@ def cfrb_offline_dedisperser(args):
                 atomic_print(f'{acqdir}: not one valid subacquisition; using the largest\n{sel.report}')
             m = s.run(sel, os.path.join(args.outdir, name))
         except (ValueError, RuntimeError, OSError) as e:
-            sys.exit(f'pirate_frb cfrb offline_dedisperser: {acqdir}: {e}')
+            sys.exit(f'pirate_frb cfrb run_acq: {acqdir}: {e}')
 
         run = ChimeOfflineRun(os.path.join(args.outdir, name))
         g = run.global_max()
