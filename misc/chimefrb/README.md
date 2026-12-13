@@ -454,10 +454,11 @@ the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_
   also up to 4% of the rows in the beams with the strongest events. Without the prelude it also
   masks most of the strongest event (349-354 s): the mask filler's weights are still rising, and
   together with the event they move the predicted variance past the 20% threshold.
-- The trigger mask after the burn-in (`manifest['trigger_mask_percentage']` of both codes' runs;
-  each DM row counted from its first live trigger on), as a percentage of coarse trigger cells
-  over the 12 beams: without subbands 0.00 with the prelude and 0.73 without; with half-bands
-  0.79 and 1.52; bonsai 0.89 (cells where either spectral-index trial is masked; 1.29 per
+- The trigger mask after the burn-in (`ChimeOfflineRun.trigger_mask_percentage()`, and the old
+  runs' `manifest['trigger_mask_percentage']`; each DM row counted from its first live chunk, or
+  bonsai's first live trigger, on), as a percentage of coarse trigger cells over the 12 beams:
+  without subbands 0.00 with the prelude and 0.60 without; with half-bands 0.79 and 1.42; bonsai
+  0.89 (cells where either spectral-index trial is masked; 1.29 per
   trial). From 500 s on (`trigger_mask_percentage(tmin=500)`), when every tree of both codes is
   running and the RFI events are over, at most 0.03 in any of them.
 - Tree-0 triggers above 6 per hour in the 10 beams without the pulsar: 163000 without subbands
@@ -549,9 +550,11 @@ bonsai's spectral-index trials; `nosb` beside it):
   winning DM cell agrees in 27 of 34 pulses, the time cell within one in 32. Pirate's decoded
   DM is 0.22-0.35 below the catalogue's 42.2. In beam 2121, pirate finds 43 pulses before
   bonsai's startup (97 s), the brightest at SNR 17.6.
-- Startup, per DM (`startup`): without the prelude, pirate starts later than bonsai by 173-181 s
-  in its tree 0 and 83-97 s in tree 1, and at about the same time in trees 2 and 3 (-16 to +30
-  s); with the prelude, earlier by 56-69 s, 157-179 s, 274-302 s and 230-276 s.
+- Startup, per DM (`startup`): without the prelude, pirate starts later than bonsai by 177-185 s
+  in its tree 0 and 87-101 s in tree 1, and at about the same time in trees 2 and 3 (-12 to +34
+  s); with the prelude, earlier by 52-64 s, 153-175 s, 270-298 s and 226-272 s. Pirate's start
+  is its first live chunk (`ChimeOfflineRun.live()`): unmasked, with nonzero weights in force,
+  which comes one chunk after the trigger mask clears.
 - Weights, chunk by chunk (`weights`, without subbands): the ratio of pirate's to bonsai's,
   over its 85-s running median, scatters by 0.5-3% rms (95th percentile 1.1-6.3%, against 0.16%
   and 0.39% for two runs of one code) after both have started; up to 8% rms at 110-140 s and 12%

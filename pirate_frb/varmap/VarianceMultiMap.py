@@ -32,7 +32,7 @@ def restrict_fine_vector(y, plan, iparent, ichild):
     to the tree construction, not validation of the caller.
     """
 
-    trees = plan.trees          # one list build; plan.trees copies on every access
+    trees = plan.trees          # plan.trees builds a new list on each access
     parent_tree, child_tree = trees[iparent], trees[ichild]
 
     D_p = 1 << (int(parent_tree.tree_rank) - int(parent_tree.frequency_subbands.pf_rank))
@@ -89,7 +89,7 @@ def expand_fine_vectors(plan, per_primary):
                            ' -- a short list would leave holes in the result.')
 
     ntrees = int(plan.ntrees)
-    trees = plan.trees          # one list build; plan.trees copies on every access
+    trees = plan.trees          # plan.trees builds a new list on each access
     out = [None] * ntrees
 
     for gamma in range(npri):

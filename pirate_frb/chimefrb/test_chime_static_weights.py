@@ -25,7 +25,8 @@ Also, exactly or to float64 roundoff:
     computed with;
   - normalized_mean_square() of the last chunk equals a plain loop over the rows of 'acc' with
     that mapping, so the statistical checks above test the weights, not the reduction;
-  - with weights that vary along the weight grid's time axis, normalized_mean_square() raises.
+  - with weights that vary along the weight grid's time axis, normalized_mean_square() raises;
+    and it judges, and uses, the weights the last chunk was dedispersed with, not any set since.
 
 MEASURED, by mutating static_weights() by hand: the iterations out of 20 (default seed, this
 test alone) that fail.
@@ -231,6 +232,23 @@ def test_chime_static_weights(iteration=0, rng=None, verbose=False):
                 pass
             else:
                 raise AssertionError('normalized_mean_square() accepted weights that vary in time')
+
+            # What counts is the weights the last chunk was dedispersed with, not the weights
+            # set since: constant weights set after that chunk must not hide its varying ones,
+            # and varying weights set after a chunk with constant ones must not block it.
+            cd.set_weights(0, weights[0])
+            try:
+                cd.normalized_mean_square(0)
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError('normalized_mean_square() accepted a chunk dedispersed with weights'
+                                     ' that vary in time, after constant weights were set')
+            cd.process_chunk(crng.standard_normal(shape, dtype=cp.float32) * rms)
+            cd.set_weights(0, wt)
+            got = cp.asnumpy(cd.normalized_mean_square(0))
+            assert np.allclose(got, _nmsq_reference(cd, 0, weights[0]), rtol=1e-12, atol=0), \
+                'normalized_mean_square() did not use the weights the last chunk was dedispersed with'
 
     worst = 0.0
     for itree in range(cd.ntrees):

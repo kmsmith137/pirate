@@ -356,6 +356,7 @@ def test(args):
             chimefrb_pipe_tests.test_pipeline(i)
             chimefrb_rme_tests.test_rfi_mask_extractor(i)
             chimefrb_cpd_tests.test_chime_pre_dedisperser(i)
+            chimefrb_cpd_tests.test_reproduce_rfimask(i)
             chimefrb_cdk_tests.test_chime_dedisperser_kernels(i)
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
@@ -2278,7 +2279,8 @@ def cfrb_offline_dedisperser(args):
         g = run.global_max()
         p = m['prelude'] or {'nblocks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
         (pm, dm) = (p['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])
-        nbad = lambda x: sum(1 for v in x if v)
+        nbad = lambda x: sum(1 for v in x if v)                  # None: no saved masks to compare
+        nnone = sum(1 for v in pm + dm if v is None)
         if g is None:
             gmax = 'no steady trigger above zero (every trigger masked, e.g. a run shorter than the startup)'
         else:
@@ -2289,8 +2291,9 @@ def cfrb_offline_dedisperser(args):
         tm = '' if (tmp is None) else ('; trigger mask after the burn-in: ' + ('no live rows' if tmp['all'] is None else f"{tmp['all']:.3f}%"))
         atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
-                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks;"
-                     f" {gmax}{tm}")
+                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks"
+                     + (f" ({nnone} blocks had no saved masks to compare);" if nnone else ";")
+                     + f" {gmax}{tm}")
 
 
 #########################################   rpc subcommands  ########################################

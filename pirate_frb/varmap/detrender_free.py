@@ -1187,7 +1187,7 @@ def compute_detrender_free_multi_map(config, *, L=None, epsilon=None, max_bytes=
     config.validate()
 
     plan = make_plan(config)
-    trees = plan.trees          # one list build; plan.trees copies on every access
+    trees = plan.trees          # plan.trees builds a new list on each access
 
     npri = int(config.num_primary_trees)
     itree0 = int(plan.dedispersion_tree_index(0, 0))
@@ -1394,7 +1394,7 @@ def compute_detrender_free_varfine(config, freq_variances, *, progress=False, de
     # microseconds, and building one here is what keeps the geometry ahead of the tile pass.
     npri = int(config.num_primary_trees)
     dd_plan = make_plan(config)
-    trees = dd_plan.trees        # one list build; plan.trees copies on every access
+    trees = dd_plan.trees        # plan.trees builds a new list on each access
 
     itree0 = int(dd_plan.dedispersion_tree_index(0, 0))
     itrees = [int(dd_plan.dedispersion_tree_index(g, 0)) for g in range(1, npri)]
@@ -1466,7 +1466,7 @@ def compute_detrender_free_varcoarse(config, freq_variances, *, progress=False, 
     varfine = compute_detrender_free_varfine(config, freq_variances, progress=progress,
                                              debug=debug)
 
-    trees = make_plan(config).trees   # one list build; plan.trees copies on every access
+    trees = make_plan(config).trees   # plan.trees builds a new list on each access
 
     out = []
     for (itree, y) in enumerate(varfine):

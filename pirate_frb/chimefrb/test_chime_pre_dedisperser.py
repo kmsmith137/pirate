@@ -19,6 +19,9 @@ the constructor and made current around the loop; no stream passed, the class bu
 cannot be caught reliably at these sizes, so this checks the plumbing (which stream the class
 runs on), not the ordering. The chunks come from test_assembled_chunk.py's writer, in sequences
 with contiguous fpga_begin.
+
+Also a wiring test of reproduce_rfimask(), the driver behind 'pirate_frb cfrb reproduce_rfimask':
+it must return, or raise, rather than hang (test_reproduce_rfimask()).
 """
 
 import contextlib
@@ -437,3 +440,96 @@ def test_chime_pre_dedisperser(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         check_errors(cp, rng)
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# reproduce_rfimask()
+
+
+def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
+    """reproduce_rfimask() on a short synthetic acquisition, written to a scratch directory as
+    chunk_NNNNNNNN.msg files: it runs to the end with a chain whose masks have the shape of the
+    files' saved masks, and raises, rather than hanging, with a chain whose extractor works at
+    half the time resolution.
+
+    The second case is the one that hung: the comparison (the consumer, on the calling thread)
+    raises on the first file, while the producer thread is blocked in put_chunk() waiting for
+    masks that will never be taken, and only the consumer's cpd.stop() releases it. A watchdog
+    turns a hang into a failure."""
+
+    import os
+    import shutil
+    import sys
+    import tempfile
+
+    import cupy as cp
+    from .reproduce_rfimask import reproduce_rfimask
+    from .test_assembled_chunk import _SCRATCH_DIR
+
+    # The half-resolution chain needs nfreq to be a multiple of 32 (RfiMaskPipeline), and each
+    # chunk to be a multiple of 1024 samples at the extractor's resolution (RfiMaskExtractor,
+    # ChimePreDedisperser): nt = 2048.
+    rng = _default_rng(rng)
+    nfreq_coarse = int(rng.choice([2, 4]))
+    nupfreq = 16
+    nfreq = nfreq_coarse * nupfreq
+    (nt, cpb) = (2048, int(rng.integers(1, 4)))
+    nt_coarse = nt // 16
+    nblocks = int(rng.integers(2, 4))       # at least 2, so that the producer blocks on block 1
+    ntime = cpb * nt
+    ichunk0 = cpb * int(rng.integers(0, 1000))
+
+    chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
+    for c in chunks:
+        # Saved masks at full resolution, with the chains' channel count.
+        c.nrfifreq = nfreq
+        c.rfi_mask = rng.integers(0, 256, size=(nfreq, nt // 8), dtype=np.uint8)
+
+    full = Pipeline([ExamplePythonTransform(1, nfreq, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq, ntime)])
+    half = Pipeline([RfiMaskPipeline([ExamplePythonTransform(1, nfreq, ntime // 2, sigma=3.0),
+                                      RfiMaskExtractor(1, nfreq, ntime // 2)], 1, 2, 0.0)])
+
+    d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
+    try:
+        for (k, c) in enumerate(chunks):
+            with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
+                f.write(c.to_msgpack(rng=rng))
+
+        def run(chain):
+            path = os.path.join(d, 'chain.yml')
+            chain.write_yaml_file(path)
+            out = []
+
+            def target():
+                try:
+                    out.append(reproduce_rfimask(d, path, ntime=ntime, nthreads=nthreads, gpu=gpu))
+                except BaseException as e:
+                    out.append(e)
+
+            # reproduce_rfimask() prints through atomic_print(), compiled code that writes to
+            # file descriptor 1 directly, so sys.stdout cannot catch it.
+            (nthreads, gpu) = (int(rng.integers(1, 4)), cp.cuda.Device().id)
+            th = threading.Thread(target=target, daemon=True)
+            sys.stdout.flush()
+            fd1 = os.dup(1)
+            try:
+                with open(os.devnull, 'w') as null:
+                    os.dup2(null.fileno(), 1)
+                th.start()
+                th.join(timeout=120)
+            finally:
+                os.dup2(fd1, 1)
+                os.close(fd1)
+            assert not th.is_alive(), 'test_reproduce_rfimask: reproduce_rfimask() did not return within 120 s'
+            return out[0]
+
+        status = run(full)
+        assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
+        err = run(half)
+        assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+    if verbose:
+        atomic_print(f'    test_reproduce_rfimask: nfreq={nfreq} nt={nt} cpb={cpb} nblocks={nblocks}: ok')

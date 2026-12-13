@@ -160,6 +160,9 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
             if new is None:
                 break
             saved = saved_masks.get()
+            if np.shape(saved) != np.shape(new):
+                raise ValueError(f'{names[nfiles_done]}: the saved mask has shape {np.shape(saved)}, but the'
+                                 f' chain\'s extractor gives {np.shape(new)} (a different time resolution?)')
             (s, n) = (_unpack(saved), _unpack(new))
             n11 = int(np.count_nonzero(s & n))
             n10 = int(np.count_nonzero(s & ~n))
@@ -177,6 +180,11 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
                              f' {s.mean():.4f} new {n.mean():.4f}')
             elif nfiles_done % 200 == 0:
                 atomic_print(f'    {nfiles_done} / {len(names)} files, {time.time() - t0:.0f} s')
+    except BaseException as e:
+        # Wake the producer, which may be blocked in put_chunk() waiting for masks that this
+        # thread will no longer take: without this, join() below would wait forever.
+        cpd.stop(e)
+        raise
     finally:
         thread.join()
     run_time = time.time() - t0

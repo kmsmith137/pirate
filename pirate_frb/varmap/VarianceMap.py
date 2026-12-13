@@ -74,9 +74,8 @@ def make_plan(config):
 
     Needs no GPU.
 
-    Note that ``plan.trees`` is a fresh python list of COPIES on every attribute access
-    (pybind11's std::vector caster), so code that needs one tree repeatedly should cache
-    ``tree = plan.trees[itree]`` rather than re-indexing in a loop.
+    Note that ``plan.trees`` builds a new python list on every attribute access (pybind11's
+    std::vector caster), but its elements are the plan's own trees, not copies.
     """
     from ..pirate_pybind11 import DedispersionPlan
     return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
@@ -645,7 +644,7 @@ class VarianceMap:
 
         # The plan is carried across rather than rebuilt: replace() is on the hot path of an
         # alternation schedule, and building a plan is not free. (The constructor then
-        # re-indexes plan.trees, which is a copy but a cheap one.)
+        # re-indexes plan.trees, which builds a new list, but cheaply.)
         args = dict(config=self.config, itree=self.itree, detrender=self.detrender,
                     y_true=self.y_true, L=self.L,
                     is_admissible=self.is_admissible, history=self.history, plan=self.plan)

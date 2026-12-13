@@ -22,7 +22,8 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
     does not save it, and the reader gives None). The chunks have stationary statistics, and
-    there are enough blocks, that the estimator's weights become nonzero within the run.
+    there are enough blocks, that the estimator's weights become nonzero within the run;
+  - ChimeOfflineRun.live(), against the by-hand mask and weights in force.
     Without the prelude, there is no prelude, sigma2 or prelude_filler.npy.
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
@@ -352,16 +353,30 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             top = max(float(np.max(run.out_max(i, **kw))) for i in range(run.ntrees))
             assert (g is None) if (top <= 0) else (g['snr'] == top), (tag, kw, top, g)
 
+        # The live rows, by hand: unmasked, and every weight in force in the row's weight cell
+        # nonzero.
+        lives = []
+        for itree in range(run.ntrees):
+            mask = np.stack(want['mask'][itree])
+            w = np.stack(want['weights'][itree])                       # (nblocks, ndm_wt, P, N)
+            (ndm_out, ndm_wt) = (mask.shape[1], w.shape[1])
+            live = np.zeros(mask.shape, dtype=bool)
+            for row in range(ndm_out):
+                cell = (row * ndm_wt) // ndm_out
+                live[:, row] = ~mask[:, row] & np.array([bool(np.all(w[c, cell] > 0)) for c in range(nblocks)])
+            _bitwise_equal(run.live(itree), live, f'{tag}: tree {itree}: live rows')
+            lives.append(live)
+
         # The trigger mask's percentage after the burn-in (in the manifest, and from the reader
         # with a time cut), against a count by hand from the by-hand masks: each row counted
-        # from its first unmasked chunk on, and from chunk c_min on.
+        # from its first live chunk on, and from chunk c_min on.
         def by_hand(c_min):
             (per, mtot, ntot, never) = ([], 0, 0, 0)
             for itree in range(run.ntrees):
                 mask = np.stack(want['mask'][itree])
                 (mm, nn) = (0, 0)
                 for row in range(mask.shape[1]):
-                    live = np.flatnonzero(~mask[:, row])
+                    live = np.flatnonzero(lives[itree][:, row])
                     if len(live) == 0:
                         never += 1
                         continue

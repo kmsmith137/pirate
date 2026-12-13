@@ -764,7 +764,7 @@ void GpuPeakFindingKernel::allocate(BumpAllocator &allocator)
 void GpuPeakFindingKernel::launch(
     ksgpu::Array<void> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
     ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-    const ksgpu::Array<void> &in,     // shape (beams_per_batch, ndm_out, M, nt_in)
+    const ksgpu::Array<void> &in,     // shape (beams_per_batch, ndm_out << K, M, nt_in)
     const ksgpu::Array<void> &wt,     // from GpuPfWeightLayout::to_gpu()
     long ibatch,                      // 0 <= ibatch < nbatches
     cudaStream_t stream)              // NULL stream is allowed, but is not the default);
@@ -1985,8 +1985,8 @@ GpuPfSquare::GpuPfSquare(long max_kernel_width_, long total_beams_, long beams_p
     xassert_le(tpad, 2L * constants::max_pf_width);
 
     // Global memory traffic per launch: the input, plus the warm-up re-read of 'tpad'
-    // samples and the read+write of the persistent state, plus the float64 accumulator
-    // read-modify-write.
+    // samples and the read+write of the persistent state, plus the float64 accumulator's
+    // read-modify-write (only a write with accumulate=false; counted as both).
 
     long nbytes = nrows * ((nt_in + 3*tpad) * 4L + nprofiles * 16L);
     resource_tracker.add_kernel("pf_square", nbytes);

@@ -1109,7 +1109,7 @@ class _Accumulator:
         # GPU kernels, so it holds a MegaRingbuf's pinned host memory, which a map handed back
         # to a caller must not keep alive. Same geometry either way -- one constructor.
         self.plan = plan = make_plan(geom.config)
-        self.trees = plan.trees   # one list build; plan.trees copies on every access
+        self.trees = plan.trees   # plan.trees builds a new list on each access
 
         for itree in range(geom.ntrees):
             tree = self.trees[itree]

@@ -228,7 +228,7 @@ class ChimeDedisperser:
         self.nfreq = int(plan.nfreq)
         self.nt_in = int(plan.nt_in)
         self.ntrees = int(plan.ntrees)
-        self.trees = plan.trees     # plan.trees copies on every access
+        self.trees = plan.trees     # plan.trees builds a new list on each access
 
         # Collected rather than raised one at a time, as in _GpuPipeline: a user adapting a
         # config would otherwise discover the requirements one run at a time.
@@ -373,12 +373,13 @@ class ChimeDedisperser:
         # until every tree has had weights set.
         self._wt_is_set = [False] * self.ntrees
 
-        # The logical weights given to set_weights() (a cupy copy), whether they are the same at
-        # every time of the weight grid, and the ones the last chunk used, for
+        # The logical weights given to set_weights() (a cupy copy), and whether they are the same
+        # at every time of the weight grid; and both again as the last chunk used them, for
         # normalized_mean_square().
         self._wt_logical = [None] * self.ntrees
         self._wt_time_constant = [False] * self.ntrees
         self._wt_last_chunk = [None] * self.ntrees
+        self._wt_last_chunk_time_constant = [False] * self.ntrees
         self.is_allocated = True
 
     def set_weights(self, itree, wt):
@@ -479,6 +480,7 @@ class ChimeDedisperser:
 
         # set_weights() makes a new array every time, so these references keep this chunk's.
         self._wt_last_chunk = list(self._wt_logical)
+        self._wt_last_chunk_time_constant = list(self._wt_time_constant)
         self.nchunks += 1
 
     def normalized_mean_square(self, itree):
@@ -489,8 +491,9 @@ class ChimeDedisperser:
         ``[d, p, n]`` is the mean, over the rows of ``sb_out`` in weight DM cell ``d`` and
         subband ``n``, and over the chunk's ``nt_ds`` samples, of ``(w * (h_p * y))^2``, where
         ``w`` is the element's weight in the last chunk. It is computed from ``acc``, which
-        sums over the chunk, so the weights must be the same at every time of the weight grid
-        (as from :func:`static_weights`); otherwise this raises.
+        sums over the chunk, so the last chunk's weights must be the same at every time of the
+        weight grid (as from :func:`static_weights`); otherwise this raises. Weights set since
+        that chunk play no role.
 
         Queued on the current stream; does not synchronize.
 
@@ -513,10 +516,10 @@ class ChimeDedisperser:
         if not (0 <= itree < self.ntrees):
             raise ValueError(f'ChimeDedisperser.normalized_mean_square(): expected 0 <= itree <'
                              f' {self.ntrees}, got {itree}')
-        if not self._wt_time_constant[itree]:
-            raise RuntimeError(f'ChimeDedisperser.normalized_mean_square(): tree {itree}\'s weights'
-                               ' vary along the time axis of the weight grid, and acc sums over'
-                               ' the chunk')
+        if not self._wt_last_chunk_time_constant[itree]:
+            raise RuntimeError(f'ChimeDedisperser.normalized_mean_square(): the last chunk\'s weights'
+                               f' in tree {itree} vary along the time axis of the weight grid, and acc'
+                               ' sums over the chunk')
 
         (Dpf, M, nt_ds) = self._sb_shapes[itree]
         (ncell_rows, mbase) = self._nmsq_geometry[itree]

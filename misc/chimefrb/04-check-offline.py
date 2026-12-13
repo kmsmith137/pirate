@@ -21,7 +21,7 @@ once and group them by mode (with the prelude, without it, and noise runs with r
 static weights), so that e.g. 'norm $R/running/nosb/beam_* $R/running_noprelude/nosb/beam_*'
 puts the runs of the same beams with and without the prelude side by side. Triggers are read
 after the trigger mask (ChimeOfflineRun.out_max(); a noise run with static weights has none),
-and a trigger "counts" where it is steady and its row is not masked (live_triggers()).
+and a trigger "counts" where it is steady and its row is live (live_triggers()).
 
 noise   The reference run: Gaussian noise with the run's sigma2 (each channel's variance) goes
         straight into ChimeDedisperser, for the same number of chunks, and is written to DIR as
@@ -46,7 +46,7 @@ norm    The variance of the SNR, nmsq, per tree, DM bin (8 equal bins of the tre
         and every weight of the cell nonzero in each running run of the beam) and the elements
         with a weight. For a static noise run, also the same divided by the fraction expected on
         noise. For running weights: each DM bin's startup, the scatter of Omega over chunks per
-        profile, the fraction of rows masked after their first unmasked chunk, and how often
+        profile, the fraction of rows masked after their first live chunk, and how often
         ChimeTreeAdapter.weights() sets a negative extrapolation to 0. For a static noise run,
         the static noise check: per weight element, the MEAN of nmsq over steady chunks must equal
         the exact fraction mean(var_row) / max(var_row) over the element's rows (var_row from
@@ -192,13 +192,10 @@ def first_true(x):
 
 def live_triggers(run, itree):
     """The triggers of one tree, after the trigger mask (with running weights), and where they
-    count: steady, and in a row the trigger mask does not zero. Returns (out_max, keep), both
-    (nchunks, ndm_out, nt_out)."""
+    count: steady, and in a live row (ChimeOfflineRun.live(): not zeroed by the trigger mask, and
+    every weight in force nonzero). Returns (out_max, keep), both (nchunks, ndm_out, nt_out)."""
     a = np.asarray(run.out_max(itree))
-    keep = run.steady(itree)
-    mask = run.trigger_mask(itree)
-    if mask is not None:
-        keep &= ~np.asarray(mask)[:, :, None]
+    keep = run.steady(itree) & run.live(itree)[:, :, None]
     return (a, keep)
 
 
@@ -287,6 +284,8 @@ def cmd_noise(args):
 
     t_est = 0.0
     with cp.cuda.Device(args.gpu), cp.cuda.Stream(non_blocking=True):
+        (free0, _) = cp.cuda.runtime.memGetInfo()
+        t0 = time.time()
         cd = ChimeDedisperser(run.config)
         cd.allocate()
         for (itree, wt) in enumerate(weights):
@@ -306,12 +305,20 @@ def cmd_noise(args):
                 for (itree, wt) in enumerate(weights):
                     cd.set_weights(itree, wt)
         nbytes = writer.close()
+        t_data = time.time() - t0
+        (free1, _) = cp.cuda.runtime.memGetInfo()
         cp.get_default_memory_pool().free_all_blocks()
 
+    # The manifest is built from scratch: only the source run's geometry and time reference
+    # carry over (and its dedispersion config), since they describe the noise run too.
     np.save(os.path.join(outdir, 'sigma2.npy'), sigma2)
-    m = dict(run.manifest)
+    src = run.manifest
+    m = {k: src[k] for k in ('kind', 'nchunks', 'nt_chunk', 'nfreq', 'files_per_chunk', 'dt_sample',
+                             'ntrees', 'trees', 'time_reference')}
     m['mode'] = 'noise'
     m['weights'] = args.weights
+    m['inputs'] = {'dd_config_yaml': src['inputs']['dd_config_yaml'], 'nfreq_bins': nfreq_bins,
+                   'seed': args.seed, 'source_run': run.rundir, 'command': sys.argv}
     m['noise'] = {'source_run': run.rundir, 'seed': args.seed,
                   'what': ('Gaussian noise with variance sigma2 per channel, straight into ChimeDedisperser'
                            + (' with the static weights of sigma2' if (rw is None) else
@@ -326,12 +333,21 @@ def cmd_noise(args):
     else:
         m['estimator'] = None
     m['prelude'] = None
-    m['data'] = {'mask_mismatch_samples': None, 'wall_time': time.time() - t_start}
+    m['data'] = {'mask_mismatch_samples': None, 'wall_time': t_data, 'seconds_per_block': t_data / run.nchunks}
+    m['gpu_memory_gb'] = (free0 - free1) / 1.0e9
     m['disk_bytes'] = nbytes
     m['wall_time'] = time.time() - t_start
-    with open(os.path.join(outdir, 'manifest.json'), 'w') as f:
-        json.dump(m, f, indent=2)
-        f.write('\n')
+
+    def write_manifest():
+        with open(os.path.join(outdir, 'manifest.json'), 'w') as f:
+            json.dump(m, f, indent=2)
+            f.write('\n')
+
+    # The trigger mask's percentage is computed by the reader, from the files just written.
+    write_manifest()
+    if rw is not None:
+        m['trigger_mask_percentage'] = ChimeOfflineRun(outdir).trigger_mask_percentage()
+        write_manifest()
     shutil.copyfile(os.path.join(run.rundir, 'files.txt'), os.path.join(outdir, 'files.txt'))
     print(f'{outdir}: {run.nchunks} chunks of noise in {time.time() - t_start:.1f} s')
     return 0
@@ -433,8 +449,8 @@ def estimator_geometry(run, itree):
 def running_extras(run, itree):
     """With running weights, for 'norm': per DM bin, the chunk from which every Omega of the
     bin is > 0 (its startup); the relative scatter of Omega over the chunks after it, per
-    (bin, subband, profile); the fraction of out_max rows masked after the row's first unmasked
-    chunk; and the number of (chunk, weight element) where ChimeTreeAdapter.weights() set a
+    (bin, subband, profile); the fraction of out_max rows masked after the row's first live
+    chunk (ChimeOfflineRun.live()); and the number of (chunk, weight element) where ChimeTreeAdapter.weights() set a
     negative extrapolation to 0, out of those with a weight."""
     from pirate_frb.chimefrb import ChimeVarianceEstimator, ChimeVarianceRingbuf
 
@@ -450,7 +466,7 @@ def running_extras(run, itree):
             scatter[b] = x.std(axis=0) / x.mean(axis=0)
 
     mask = np.asarray(run.trigger_mask(itree))
-    first = first_true(~mask)                                        # (ndm_out,)
+    first = first_true(run.live(itree))                              # (ndm_out,)
     after = np.arange(nchunks)[:, None] >= first[None, :]
     masked_frac = float(mask[after].mean()) if after.any() else np.nan
 
@@ -630,7 +646,7 @@ def cmd_norm(args):
                       f' plus nt_min - 1 = {extras[0]["nt_min"] - 1})')
                 print(f'    Omega scatter over the chunks after startup (std / mean, median over DM bins, subbands and'
                       f' runs), per profile: ' + ' '.join(f'{v:.3f}' for v in sc))
-                print(f'    out_max rows masked after their first unmasked chunk: median over runs'
+                print(f'    out_max rows masked after their first live chunk: median over runs'
                       f' {np.nanmedian([x["masked_frac"] for x in extras]):.2e}, max {np.nanmax([x["masked_frac"] for x in extras]):.2e};'
                       f' negative extrapolations set to 0 by ChimeTreeAdapter.weights(): {sum(x["nclip"] for x in extras)}'
                       f' of {sum(x["nlive"] for x in extras)} (chunk, weight element) pairs with a weight')
@@ -665,7 +681,7 @@ def cmd_norm(args):
 
 def pirate_counts(run, exclude_pulsar, selections):
     """For each time selection, per tree: (counts above each threshold, hours of data), over the
-    live triggers (live_triggers(): steady, and not zeroed by the trigger mask), minus the rows
+    live triggers (live_triggers(): steady, in a live row), minus the rows
     within PULSAR_DM_EXCLUDE of the pulsar if 'exclude_pulsar'. A selection is None (all
     times), ('out', t0, t1) or ('in', t0, t1), in seconds after the run's first sample."""
     ret = [[] for _ in selections]

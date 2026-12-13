@@ -145,7 +145,7 @@ def _restriction_pairs(config):
     """
 
     plan = make_plan(config)
-    trees = plan.trees           # a fresh list of copies per access; take it once
+    trees = plan.trees           # a new list per access; take it once
     out = []
 
     for gamma in range(int(config.num_primary_trees)):

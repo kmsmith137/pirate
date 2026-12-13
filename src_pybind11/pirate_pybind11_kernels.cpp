@@ -182,10 +182,7 @@ void register_kernel_bindings(pybind11::module &m)
                "        (mega_ringbuf.gpu_global_nseg * nt_per_segment)\n"
                "    ichunk: time-chunk index 0, 1, ...\n"
                "    ibatch: 0 <= ibatch < nbatches\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
-               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
           .def_readonly("dd_params", &GpuSbDedispersionKernel::dd_params)
           .def_readonly("fs", &GpuSbDedispersionKernel::fs)
           .def_readonly("Dpf", &GpuSbDedispersionKernel::Dpf,
@@ -240,10 +237,7 @@ void register_kernel_bindings(pybind11::module &m)
                "        each is comes from params.{input,output}_is_ringbuf.\n"
                "    ichunk: time-chunk index 0, 1, ...\n"
                "    ibatch: 0 <= ibatch < nbatches\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
-               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
           .def_readonly("params", &GpuDedispersionKernel::params)
           .def_readonly("nbatches", &GpuDedispersionKernel::nbatches)
           .def_readonly("is_allocated", &GpuDedispersionKernel::is_allocated)
@@ -326,10 +320,7 @@ void register_kernel_bindings(pybind11::module &m)
                "    mask: cupy array, shape (M, nbuf), dtype uint8, fully contiguous, on GPU,\n"
                "          {0,1}-valued. Modified in place, and the output mask is the\n"
                "          authoritative one (it can only lose samples).\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
-               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
     ;
 
     // DetrenderLps2dParams. Unlike FakeXEngine (whose Params is deliberately not bound),
@@ -513,10 +504,7 @@ void register_kernel_bindings(pybind11::module &m)
                "    mask: cupy array, shape (M, nfreq, nbuf), dtype uint8, fully contiguous, on\n"
                "          GPU, {0,1}-valued. Modified in place over the same range, and the\n"
                "          output mask is the authoritative one (it can only lose samples).\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
-               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
     ;
 
     // GpuDequantizationKernel: Python injections in pirate_frb/kernels/GpuDequantizationKernel.py:
@@ -967,8 +955,9 @@ void register_kernel_bindings(pybind11::module &m)
     ;
 
     py::class_<GpuPfSquare>(m, "GpuPfSquare",
-        "Convolves the peak-finding profiles with an input array and accumulates the sum of\n"
-        "squares over time, in place, into a float64 accumulator.\n\n"
+        "Convolves the peak-finding profiles with an input array, and sums the squares over\n"
+        "time into a float64 accumulator: added to it, or overwriting it (launch()'s\n"
+        "'accumulate').\n\n"
         "This is what a peak-finding kernel does NOT give you: out_max is a max over trials\n"
         "and a coarse-grained one at that, whereas the variance map is a sum over every\n"
         "output time. Every axis except time is a spectator, so 'ndm' is just a row count::\n\n"
@@ -1107,10 +1096,7 @@ void register_kernel_bindings(pybind11::module &m)
                "Args:\n"
                "    out: cupy array, shape (beams_per_batch, nchan, ntime), kernel dtype, on GPU\n"
                "    in_: cupy array, shape (beams_per_batch, nfreq, ntime), kernel dtype, on GPU\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n"
-               "    accumulate: if True (the default), this chunk's sum is ADDED to 'acc'\n"
-               "        (+=), and the caller zeroes 'acc' when a new accumulation starts. If\n"
-               "        False, 'acc' is overwritten with this chunk's sum.")
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
           .def_readonly("params", &GpuTreeGriddingKernel::params)
           .def_readonly("is_allocated", &GpuTreeGriddingKernel::is_allocated)
           .def_readonly("resource_tracker", &GpuTreeGriddingKernel::resource_tracker)

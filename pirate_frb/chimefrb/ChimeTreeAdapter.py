@@ -95,7 +95,7 @@ class ChimeTreeAdapter:
                              f' (an early-trigger tree\'s output time refers to the bottom of its own band)')
 
         plan = make_plan(config)     # the minimal plan: no ring buffer, no kernels, no GPU
-        trees = plan.trees           # plan.trees copies on every access
+        trees = plan.trees           # plan.trees builds a new list on each access
         nclip0 = int(nclip0)
 
         self.config = config

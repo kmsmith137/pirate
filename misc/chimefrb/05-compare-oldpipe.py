@@ -46,7 +46,8 @@ running" when every bonsai tree that covers its DM is running.
 selfcheck  On each run: the grid keeps the run's largest live trigger (for pirate, as
            ChimeOfflineRun.global_max() finds it); the run compared with itself gives zero
            differences and matches every event; the masked fractions of 'weights' reproduce the
-           run's manifest['trigger_mask_percentage'].
+           run's trigger-mask percentage (bonsai's manifest['trigger_mask_percentage'], and
+           pirate's ChimeOfflineRun.trigger_mask_percentage(), recomputed from its files).
 
 cells      Cell by cell, per DM range: over the cells live in both runs, and among them those where
            bonsai is fully running (when one run, or --label, is bonsai's), the median of A/B,
@@ -427,16 +428,14 @@ def native_cell(side, grid, row, col):
 
 
 def pirate_live_rows(side):
-    """(nchunks, ngrow) bool: some out_max row inside the grid row is live in the chunk (not masked,
-    and steady for part of the chunk)."""
+    """(nchunks, ngrow) bool: some out_max row inside the grid row is live in the chunk
+    (ChimeOfflineRun.live(): not masked, and its weights in force nonzero) and steady for part of
+    the chunk."""
     run = side.run
     ret = np.zeros((side.nchunks, side.ngrow), dtype=bool)
     c = np.arange(side.nchunks)[:, None]
     for (i, g) in enumerate(side.geom):
-        live = (c + 1) * g['nt_out'] > run.steady_it0(i)[None, :]
-        mask = run.trigger_mask(i)
-        if mask is not None:
-            live &= ~np.asarray(mask)
+        live = ((c + 1) * g['nt_out'] > run.steady_it0(i)[None, :]) & run.live(i)
         ret[:, g['r0']:g['r0'] + g['ng']] = live.reshape(side.nchunks, g['ng'], g['kd']).any(axis=2)
     return ret
 
@@ -638,6 +637,13 @@ def pirate_weight_dms(side, itree):
     return g['dm_min'] + (64 * np.arange(g['ndm_wt']) + 31.5) / (64 * g['ndm_wt']) * (g['dm_max'] - g['dm_min'])
 
 
+def pirate_weight_cell(side, itree, dm):
+    """The index of the weight DM cell of pirate's tree itree that contains DM 'dm'."""
+    g = side.geom[itree]
+    k = int(np.floor((dm - g['dm_min']) / (g['dm_max'] - g['dm_min']) * g['ndm_wt']))
+    return min(max(k, 0), g['ndm_wt'] - 1)
+
+
 def full_band(side, itree):
     """The index of pirate's full-band subband in tree itree's weights."""
     t = side.trees[itree]
@@ -761,7 +767,11 @@ def cmd_selfcheck(args):
         mc = masked_cells(s, [])
         (m, n) = (sum(v[0] for v in mc.values()), sum(v[1] for v in mc.values()))
         mine = (100.0 * m / n) if n else None
+        # Pirate's reference is the library's own count, recomputed from the run's files: the
+        # manifests of runs made before ChimeOfflineRun.live() count from the first unmasked chunk.
         man = s.run.manifest.get('trigger_mask_percentage')
+        if (s.code == 'pirate') and (man is not None):
+            man = s.run.trigger_mask_percentage()
         if man is None:
             ok4 = True
             mtxt = 'no manifest value'
@@ -926,7 +936,7 @@ def assign_cause(e, code, ctx, thresh, snr_floor, w_floor):
         if bonsai_tree_cell(sb, gam, row, col) == 0:
             return 'trigger mask'
         i = w['tree']
-        k = int(np.clip(np.searchsorted(pirate_weight_dms(sp, i), w['dm']) - 1, 0, sp.geom[i]['ndm_wt'] - 1))
+        k = pirate_weight_cell(sp, i, w['dm'])
         qs = [ctx.q()[(i, w['profile'], beta)][0][c, k] for beta in range(2)]
         if all(np.isfinite(x) and x > 1 + w_floor for x in qs):
             return 'normalization'
@@ -938,7 +948,7 @@ def assign_cause(e, code, ctx, thresh, snr_floor, w_floor):
             return 'trigger mask'
         (gam, beta, _, _, _) = native_cell(sb, gb, row, col)
         i = sp.range_of_row(row)
-        k = int(np.clip(np.searchsorted(pirate_weight_dms(sp, i), sp.row_dm(row)) - 1, 0, sp.geom[i]['ndm_wt'] - 1))
+        k = pirate_weight_cell(sp, i, sp.row_dm(row))
         qs = [ctx.q()[(i, p, beta)][0][c, k] for p in range(sp.geom[i]['P']) if bonsai_profile(i, p)[0] == gam]
         qs = [x for x in qs if np.isfinite(x)]
         if qs and np.median(qs) < 1 / (1 + w_floor):
@@ -1286,13 +1296,10 @@ def cmd_startup(args):
         first_grid = first_true(live)
         for (i, g) in enumerate(sp.geom):
             dms = pirate_weight_dms(sp, i)
-            mask = sp.run.trigger_mask(i)
             it0 = sp.run.steady_it0(i)
             r = ((dms - g['dm_min']) / (g['dm_max'] - g['dm_min']) * g['ndm_out']).astype(int)
             c = np.arange(sp.nchunks)[:, None]
-            rl = (c + 1) * g['nt_out'] > it0[None, r]
-            if mask is not None:
-                rl &= ~np.asarray(mask)[:, r]
+            rl = ((c + 1) * g['nt_out'] > it0[None, r]) & sp.run.live(i)[:, r]
             p_start = first_true(rl)
             b_all = np.full(dms.shape, 10**9)
             b_any = np.full(dms.shape, 10**9)
@@ -1341,7 +1348,8 @@ def parse_windows(ws):
 def masked_cells(side, windows):
     """The trigger mask of one run, per DM range (pirate's tree ranges) and time selection (all
     times, and each window): {(range index, window or None): (cells masked, cells counted)}, each
-    DM row counted from its first live trigger on. Pirate: the rows of its trigger mask. Bonsai:
+    DM row counted from its first live trigger on. Pirate: the rows of its trigger mask, each row
+    counted from its first live chunk (ChimeOfflineRun.live()). Bonsai:
     cells where either trial is zero, each row counted from when both
     trials have had a nonzero trigger (read_run.trigger_mask_percentage()'s 'any_trial'); a cell's
     time is its reported time."""
@@ -1359,7 +1367,7 @@ def masked_cells(side, windows):
             return {}
         for (i, g) in enumerate(side.geom):
             mask = np.asarray(run.trigger_mask(i))
-            first = first_true(~mask)
+            first = first_true(run.live(i))
             after = np.arange(side.nchunks)[:, None] >= first[None, :]
             tch = (np.arange(side.nchunks) + 0.5) * side.chunk_seconds
             for w in sels:

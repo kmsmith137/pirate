@@ -447,8 +447,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Length is ntrees. Each tree is one (primary tree, early trigger) pair.\n"
                "Ordered by primary tree, then by DECREASING early-trigger level.\n"
                "\n"
-               "Note this is a fresh list of COPIES on every attribute access, so code that\n"
-               "needs one tree repeatedly should cache it.")
+               "Note this builds a new list on every attribute access, but its elements are\n"
+               "the plan's own trees, not copies (and each keeps the plan alive).")
           .def("dedispersion_tree_index", &DedispersionPlan::dedispersion_tree_index,
                py::arg("primary_tree_index"), py::arg("early_trigger_level"),
                "Returns the 'itree' of the tree with this (primary_tree_index,\n"
@@ -481,11 +481,14 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "DedispersionBufferParams for the stage-1 input buffers: nbuf ==\n"
                "num_primary_trees, with entry ipri the input of primary tree ipri.")
           .def_readonly("stage1_dd_kernel_params", &DedispersionPlan::stage1_dd_kernel_params,
-               "List of DedispersionKernelParams, length num_primary_trees.")
+               "List of DedispersionKernelParams, length num_primary_trees (empty in a\n"
+               "plan built with gpu_kernels=False).")
           .def_readonly("stage2_dd_kernel_params", &DedispersionPlan::stage2_dd_kernel_params,
-               "List of DedispersionKernelParams, length ntrees.")
+               "List of DedispersionKernelParams, length ntrees (empty in a plan built\n"
+               "with gpu_kernels=False).")
           .def_readonly("stage2_pf_params", &DedispersionPlan::stage2_pf_params,
-               "List of PeakFindingKernelParams, length ntrees.")
+               "List of PeakFindingKernelParams, length ntrees (empty in a plan built\n"
+               "with gpu_kernels=False).")
           .def("to_yaml_string", &DedispersionPlan::to_yaml_string,
                py::arg("verbose") = false,
                py::arg("zones") = false,

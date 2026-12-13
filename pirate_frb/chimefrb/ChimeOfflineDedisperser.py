@@ -49,18 +49,30 @@ def _count_mask_differences(new, saved):
     return int(sum(int(np.bitwise_count(np.bitwise_xor(n, s)).sum()) for (n, s) in zip(new, saved)))
 
 
-def _trigger_mask_percentage(masks, c_min=0):
+def _live_rows(mask, weights, ndm_out):
+    """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
+    bool: see :meth:`ChimeOfflineRun.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
+    bool with True = zeroed, or None for a run without one; 'weights' are the weights in force,
+    ``(nchunks, ndm_wt, P, N)``."""
+    w = np.asarray(weights)
+    cell = np.arange(ndm_out) * w.shape[1] // ndm_out
+    live = (w > 0).all(axis=(2, 3))[:, cell]
+    if mask is not None:
+        live &= ~np.asarray(mask, dtype=bool)
+    return live
+
+
+def _trigger_mask_percentage(masks, lives, c_min=0):
     """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in,
-    from each tree's mask (``(nchunks, ndm_out)`` bool, True = zeroed), for
-    :meth:`ChimeOfflineRun.trigger_mask_percentage`. Each row is counted from its first unmasked
-    chunk on, and from chunk ``c_min`` on. A row's mask covers the whole chunk, so counting
-    (chunk, row) pairs counts coarse cells."""
+    from each tree's mask and live rows (both ``(nchunks, ndm_out)`` bool; True = zeroed, and
+    True = live), for :meth:`ChimeOfflineRun.trigger_mask_percentage`. Each row is counted from
+    its first live chunk on, and from chunk ``c_min`` on. A row's mask covers the whole chunk, so
+    counting (chunk, row) pairs counts coarse cells."""
     pct = lambda m, n: (100.0 * m / n) if n else None
     (per_tree, mtot, ntot, never) = ([], 0, 0, 0)
-    for mask in masks:
-        mask = np.asarray(mask, dtype=bool)
+    for (mask, live) in zip(masks, lives):
+        (mask, live) = (np.asarray(mask, dtype=bool), np.asarray(live, dtype=bool))
         nchunks = mask.shape[0]
-        live = ~mask
         first = np.where(live.any(axis=0), live.argmax(axis=0), nchunks)      # (ndm_out,)
         start = np.where(first < nchunks, np.maximum(first, c_min), nchunks)
         after = np.arange(nchunks)[:, None] >= start[None, :]
@@ -435,8 +447,10 @@ class ChimeOfflineDedisperser:
         }
         m['wall_time'] = time.time() - t_start
         tr['t0'] = tr['fpga0'] * SECONDS_PER_FPGA_COUNT
-        masks = [np.load(os.path.join(rundir, f'mask_tree{i}.npy'), mmap_mode='r') for i in range(m['ntrees'])]
-        m['trigger_mask_percentage'] = _trigger_mask_percentage(masks)
+        load = lambda key, i: np.load(os.path.join(rundir, f'{key}_tree{i}.npy'), mmap_mode='r')
+        masks = [load('mask', i) for i in range(m['ntrees'])]
+        lives = [_live_rows(masks[i], load('weights', i), t['ndm_out']) for (i, t) in enumerate(m['trees'])]
+        m['trigger_mask_percentage'] = _trigger_mask_percentage(masks, lives)
 
         with open(os.path.join(rundir, 'files.txt'), 'w') as f:
             f.write(''.join(p + '\n' for p in paths))
@@ -702,7 +716,7 @@ class ChimeOfflineRun:
         self.dt_sample = float(m['dt_sample'])
         self.t0 = float(m['time_reference']['t0'])
         self.Dcores = [int(t['Dcore']) for t in m['trees']]
-        self._trees = self.plan.trees     # plan.trees copies on every access
+        self._trees = self.plan.trees     # plan.trees builds a new list on each access
 
     def _load(self, name):
         path = os.path.join(self.rundir, name)
@@ -722,13 +736,28 @@ class ChimeOfflineRun:
         by the trigger mask. None with static weights."""
         return self._load(f'mask_tree{itree}.npy')
 
+    def live(self, itree):
+        """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
+        chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
+        weight cell (all profiles and subbands) is nonzero.
+
+        "Unmasked" alone is not enough. The update after chunk c gives chunk c's trigger mask
+        but chunk c+1's weights, so at the end of a row's startup the mask clears one chunk
+        before the row's weights in force become nonzero, and in that chunk the row's triggers
+        are still zero.
+
+        Steadiness is separate (:meth:`steady`): a live row's triggers in its first chunks can
+        still come from sweeps that reach back before the run."""
+        return _live_rows(self.trigger_mask(itree), self.weights(itree), int(self._trees[itree].ndm_out))
+
     def trigger_mask_percentage(self, tmin=0.0):
         """The percentage of coarse trigger cells that the trigger mask zeroes after the
-        burn-in: each DM row of ``out_max`` is counted from its first unmasked chunk on (its
-        startup is left out), and only from the first chunk that starts at least ``tmin``
-        seconds into the run. A dict: ``trees``, one percentage per tree; ``all``, over every
-        tree's cells; ``rows_never_live``, the rows left out because they are never unmasked.
-        A percentage is None where nothing is counted. None with static weights.
+        burn-in: each DM row of ``out_max`` is counted from its first live chunk on
+        (:meth:`live`; its startup is left out), and only from the first chunk that starts at
+        least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
+        ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
+        are never live. A percentage is None where nothing is counted. None with static
+        weights.
 
         The run saves the value for ``tmin=0`` in ``manifest['trigger_mask_percentage']``.
         ``trigger_mask_percentage()`` in misc/chimefrb/oldpipe_runner/read_run.py computes
@@ -736,7 +765,8 @@ class ChimeOfflineRun:
         if self.weights_mode != 'running':
             return None
         c_min = int(np.ceil(float(tmin) / (self.nt_chunk * self.dt_sample) - 1e-9))
-        return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)], c_min)
+        return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)],
+                                        [self.live(i) for i in range(self.ntrees)], c_min)
 
     def omega(self, itree):
         """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
