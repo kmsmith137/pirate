@@ -1032,7 +1032,12 @@ mask filler starts settled (after the time-reversed prelude of \S\ref{sec:cf_off
 24--52 s in tree 0 and 165--278 s in tree 3. Starting from zero as bonsai does, they come after
 260--300 s in tree 0 and 440--590 s in tree 3 (medians over beams), later than bonsai's in trees
 0--1, presumably because with 4-s iterations the 5 stable iterations span 20 s, over which the
-ramping $W_f^2$ grows by more than 20\% for much longer than over bonsai's 5 s.
+ramping $W_f^2$ grows by more than 20\% for much longer than over bonsai's 5 s. Per DM, from the
+first chunk in which each code can trigger there (pirate: the trigger mask no longer zeroes the
+row; bonsai: some tree and $\beta$ has every profile's weight), pirate without the prelude starts
+later than bonsai by 173--181 s in pirate's tree 0 and 83--97 s in tree 1, and at about the same
+time in trees 2 and 3 (16 s earlier to 30 s later); with the prelude it starts 1--5 minutes
+earlier, by 56--69, 157--179, 274--302 and 230--276 s in trees 0--3.
 
 \par\noindent
 {\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,
@@ -1231,8 +1236,30 @@ normalization: dedispersion turns an undispersed burst into a long pulse, best m
 pirate's widest profiles (31-47 ms), while bonsai's trees for widths above 8 ms
 (\S\ref{sec:cf_trees}) are still starting up at that time; limited to the widths of bonsai's tree
 0, pirate gives 12.5. Without the prelude, as bonsai ran, the startup ends after the pulsar's
-brightest pulses, and the trigger mask removes most of the strongest event. There are no plots or
-injection yet.
+brightest pulses, and the trigger mask removes most of the strongest event.
+
+Pirate with running weights and the prelude was compared with the old pipeline on the same files
+({\tt misc/chimefrb/05-compare-oldpipe.py}): each run's coarse triggers reduced to cells of 6.47 DM
+by 126 ms, events (connected cells above a threshold) matched between the codes, each unmatched
+event given a cause, and every statistic also computed for two runs of one code, which differ
+because the mask filler's random numbers differ. Two such runs match only 74--88\% of their
+events, with SNR differences up to about 2 (95th percentile). The codes search the same widths at
+every DM, but bonsai's trees for wide pulses start only after 380--500 s, and most differences
+follow from that. On the 12 beams of B0458+46, without subbands, pirate finds 261 of bonsai's 277
+events above 7, 85 of 88 above 8.5 (CHIME's trigger threshold) and all 24 above 10; it has 4--12
+times as many, mostly wide events in broadband RFI before bonsai's trees for their width are
+running. Where all of bonsai's trees are running, every event of either code is matched or within
+the floor, except five in the 470--480 s burst, won by pirate's widest profile at 1.4--1.6 times
+bonsai's value, with the weights in agreement. They are the tail of a broad spread: event by
+event, the two codes' values scatter by about 15\%, since their trials differ, and bonsai's own
+events reach 1.38 times pirate's value. (Not the spectral-index trials: for any spectrum, bonsai's
+two lose at most 7\% against pirate's flat full band.) With the half-bands, pirate's trigger mask removes
+some of bonsai's events in the strongest burst (it masks 13\% of tree-0 cells there, bonsai
+1.8\%), and the half-bands find events bonsai does not. The pulsar's 34 pulses that bonsai finds
+in beams 2121 and 3121 are all found by pirate, at 1.12 times bonsai's SNR (median; 1.19 with
+half-bands), mostly in the same DM cell and within one time cell. The two estimators' weights,
+normalized by their running medians, agree to 0.5--3\% rms from chunk to chunk. There are no plots
+or injection yet.
 The old real-time search itself (the RFI chain, the mask filler and bonsai) can be rerun offline
 on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 

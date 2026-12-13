@@ -515,8 +515,22 @@ The whole old search can be run offline, as a reference for end-to-end compariso
 bonsai's coarse triggers, its trigger weights and the mask filler's state, and the RFI chain's
 mask for every file; for chosen chunks it also saves the data before and after the RFI chain.
 `misc/chimefrb/oldpipe_runner/read_run.py` reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
-the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`, and pirate's
-triggers and weights are to be compared with bonsai's.
+the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`.
 The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
 server's 4-file alignment), as `ChimeOfflineDedisperser` chooses them, so the two run on exactly
 the same chunks. See "Running the old pipeline offline" in `misc/chimefrb/README.md`.
+
+`misc/chimefrb/05-compare-oldpipe.py` compares pirate's whole search with the old one, run by
+run: each run's coarse triggers are reduced to a common grid of 6.47 DM x 126 ms cells (every
+coarse cell of either code nests in one), whose events (connected cells above a threshold) are
+matched between the two runs, and every unmatched one given a cause (near the threshold, the
+other code still starting up at that width, its trigger mask, normalization, the RFI chains,
+pirate's half-bands); it also compares the pulsar's pulses, the startup per DM, and the two
+estimators' weights chunk by chunk. Each comparison is a function of two runs of either code,
+so the same script measures the floor: two runs of one code differ, because the mask filler
+fills masked samples with random numbers (an unseeded generator in the old code, a seed in
+pirate's). The comparison code is deliberately outside `pirate_frb`. The width of a pulse is
+the thing to keep in mind when reading the results: the two codes search the same set of
+widths, but pirate searches them all in each tree, while bonsai splits them among trees that
+start minutes apart, so early in a run pirate finds wide events that bonsai cannot yet see. See
+"Comparing pirate with the old pipeline" in `misc/chimefrb/README.md` for the results.
