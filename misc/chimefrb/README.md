@@ -282,7 +282,9 @@ the files dropped and why.
 
     manifest.json        what was run (files, configs, the old build, with sha256), the time
                          reference, bonsai's per-tree trigger parameters, the global maximum
-                         trigger (bonsai::global_max_tracker), wall time and peak memory
+                         trigger (bonsai::global_max_tracker), wall time and peak memory, and
+                         the percentage of trigger cells that bonsai's trigger mask zeroes
+                         after the burn-in (read_run.trigger_mask_percentage())
     triggers_tree<i>.npy (nchunks, ndm_coarse, nsm, nbeta, nt_coarse_per_chunk) float32:
                          bonsai's coarse triggers for each chunk, after the trigger mask
     weights_tree<i>.npy  (nchunks, tree_size/64, nbeta, npf) float32: bonsai's trigger
@@ -404,7 +406,9 @@ data start; from the filler's state during the prelude come each channel's noise
 the static weights.  Running weights use the prelude too, by default; `--no-prelude` (running
 weights only) starts the whole search from zero at the first data block, as bonsai did.  With
 running weights the run directory keeps `out_max` unmasked and adds the trigger mask and the
-estimator's state per block (`ChimeOfflineRun.out_max()` applies the mask).  The class
+estimator's state per block (`ChimeOfflineRun.out_max()` applies the mask), and the manifest
+the percentage of trigger cells the mask zeroes after the burn-in
+(`ChimeOfflineRun.trigger_mask_percentage()`, also printed in the summary line).  The class
 docstrings have the details.  A beam takes about 17 s (7 s of
 prelude, 8-9 s of data: about 90x faster than real time) and 7 GB of GPU memory (8 GB with
 subbands), and writes 1.25 GB, almost all of it triggers.
@@ -456,6 +460,12 @@ without the prelude; `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{runnin
   also up to 4% of the rows in the beams with the strongest events. Without the prelude it also
   masks most of the strongest event (349-354 s): the mask filler's weights are still rising, and
   together with the event they move the predicted variance past the 20% threshold.
+- The trigger mask after the burn-in (`manifest['trigger_mask_percentage']` of both codes' runs;
+  each DM row counted from its first live trigger on), as a percentage of coarse trigger cells
+  over the 12 beams: without subbands 0.00 with the prelude and 0.73 without; with half-bands
+  0.79 and 1.52; bonsai 0.89 (cells where either spectral-index trial is masked; 1.29 per
+  trial). From 500 s on (`trigger_mask_percentage(tmin=500)`), when every tree of both codes is
+  running and the RFI events are over, at most 0.03 in any of them.
 - Tree-0 triggers above 6 per hour in the 10 beams without the pulsar: without subbands 163000,
   against 116000 with static weights (outside 340-390 s, 12600 against 4100); with half-bands
   165000 against 293000 (52700 against 24800). The running weights of the wide profiles are

@@ -2284,10 +2284,12 @@ def cfrb_offline_dedisperser(args):
             gmax = (f"steady{' masked' if args.weights == 'running' else ''} global max"
                     f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
                     f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
+        tmp = m.get('trigger_mask_percentage')
+        tm = '' if (tmp is None) else ('; trigger mask after the burn-in: ' + ('no live rows' if tmp['all'] is None else f"{tmp['all']:.3f}%"))
         atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
                      f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; {args.weights} weights,"
-                     f" {gmax}")
+                     f" {gmax}{tm}")
 
 
 #########################################   rpc subcommands  ########################################

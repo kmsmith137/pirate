@@ -20,7 +20,8 @@ process takes about 12 GB of memory. Each run goes in DIR/<acqdir's name>, or DI
 must not exist yet, and holds bonsai's coarse triggers, its trigger weights and the mask
 filler's state after every 4096-sample chunk, the RFI chain's mask for every file (packed as in
 the files, so that it can be compared with the mask the L1 server saved), and manifest.json,
-which says what was run and how to place a trigger in time. Read a run directory with oldpipe_runner/read_run.py; the README
+which says what was run and how to place a trigger in time, and the percentage of trigger cells
+bonsai's trigger mask zeroes after the burn-in (read_run.trigger_mask_percentage()). Read a run directory with oldpipe_runner/read_run.py; the README
 in this directory describes the outputs.
 
 Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's
@@ -46,10 +47,15 @@ import subprocess
 import sys
 import time
 
+import numpy as np
+
 HERE = os.path.dirname(os.path.abspath(__file__))           # misc/chimefrb
 OLDPIPE = os.path.join(HERE, 'oldpipe')                     # the old-pipeline build, gitignored
 RUNNER_SRC = os.path.join(HERE, 'oldpipe_runner', 'runner.cpp')
 RUNNER_EXE = os.path.join(OLDPIPE, 'oldpipe_runner', 'runner')
+
+sys.path.insert(0, os.path.join(HERE, 'oldpipe_runner'))
+from read_run import trigger_mask_percentage                  # noqa: E402
 BONSAI_CACHE = os.path.join(OLDPIPE, 'bonsai_configs')
 
 DEFAULT_RFI_JSON = os.path.join(HERE, 'configs', '21-03-07-low-latency-uniform-badchannel-mask-noplot.json')
@@ -254,6 +260,8 @@ def execute(run, hdf5, common_inputs):
             return f"the files' sample time differs from bonsai's dt_sample = {out['dt_sample']}"
 
     m.update(out)
+    trig = [np.load(os.path.join(run.rundir, f'triggers_tree{i}.npy'), mmap_mode='r') for i in range(m['ntrees'])]
+    m['trigger_mask_percentage'] = trigger_mask_percentage(trig, [t['COARSE_TRIGGER_DT'] for t in m['trees']])
     with open(os.path.join(run.rundir, 'manifest.json'), 'w') as f:
         json.dump(m, f, indent=2)
         f.write('\n')
@@ -337,9 +345,11 @@ def main():
                 continue
             m = r.manifest
             g = m['global_max']
+            tmp = m['trigger_mask_percentage']['any_trial']['all']
             atomic_print(f"{r.name}: {m['nchunks']} chunks in {m['wall_time']:.0f} s"
                          f" ({m['seconds_per_chunk']:.2f} s per chunk), peak memory {m['peak_rss_gb']:.1f} GB;"
-                         f" global max SNR {g['snr']:.2f} at DM {g['dm']:.2f}, t = {g['arrival_time']:.3f} s")
+                         f" global max SNR {g['snr']:.2f} at DM {g['dm']:.2f}, t = {g['arrival_time']:.3f} s;"
+                         f" trigger mask after the burn-in: " + ('no live rows' if tmp is None else f'{tmp:.3f}%'))
 
     atomic_print(f'{len(runs) - nfailed} of {len(runs)} run(s) succeeded, {time.time() - t0:.0f} s')
     return 1 if nfailed else 0

@@ -7,6 +7,7 @@
     tm = run.triggers(0)                  # (nchunks, ndm_coarse, nsm, nbeta, nt_coarse_per_chunk)
     t = run.trigger_time(0, c, j)         # arrival time of chunk c's coarse time sample j
     dm = run.trigger_dm(0, idm)           # centre of coarse DM cell idm
+    pct = run.trigger_mask_percentage()   # also in run.manifest['trigger_mask_percentage']
 
 Needs only numpy. The arrays are memory-mapped, so opening a run is cheap; the trigger files
 are 3.8 GB per 13-minute beam.
@@ -21,6 +22,57 @@ import json
 import os
 
 import numpy as np
+
+
+def trigger_mask_percentage(triggers, cell_dt, tmin=0.0):
+    """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells, from
+    its triggers: bonsai sets a trigger to exactly zero where its trigger mask zeroes it (and
+    where it has no estimate yet).
+
+    'triggers' has one array per tree, as OldpipeRun.triggers() gives it, and 'cell_dt' each
+    tree's COARSE_TRIGGER_DT in seconds; only the time samples whose cell centre is at least
+    'tmin' seconds into the run are counted. Bonsai masks each spectral-index trial separately,
+    so the result (a dict) has two counts, each with 'trees' (one percentage per tree) and 'all'
+    (over every tree's cells):
+
+    - 'any_trial': the (DM row, time) cells where some trial is zero, each row counted from the
+      time every trial has had a nonzero trigger. This is the counterpart of pirate's rule
+      (ChimeOfflineRun.trigger_mask_percentage()), which zeroes a row if any subband has no
+      estimate.
+    - 'per_trial': the (DM row, trial, time) cells that are zero, each (row, trial) counted from
+      its own first nonzero trigger (the trials can start at different times).
+
+    'rows_never_live' counts the rows with no nonzero trigger in any trial, which are left out.
+    A percentage is None where nothing is counted.
+    """
+    pct = lambda m, n: (100.0 * m / n) if n else None
+    tot = {'any_trial': [0, 0], 'per_trial': [0, 0]}
+    per_tree = {'any_trial': [], 'per_trial': []}
+    never = 0
+    for (a, dt) in zip(triggers, cell_dt):
+        (nchunks, ndm, nsm, nbeta, ntc) = a.shape
+        ntime = nchunks * ntc
+        late = (np.arange(ntime) + 0.5) * dt >= tmin                     # (ntime,)
+        counts = {'any_trial': [0, 0], 'per_trial': [0, 0]}
+        for d0 in range(0, ndm, 256):                                    # blocks of rows, to bound memory
+            z = np.asarray(a[:, d0:d0+256]) == 0                         # (nchunks, nd, nsm, nbeta, ntc)
+            z = np.moveaxis(z, 0, 3).reshape(z.shape[1], nsm * nbeta, ntime)    # (nd, ntrials, ntime)
+            t = np.arange(ntime)
+            first = np.where((~z).any(axis=2), (~z).argmax(axis=2), ntime)    # (nd, ntrials)
+            after = (t[None, None, :] >= first[:, :, None]) & late[None, None, :]
+            both = (t[None, :] >= first.max(axis=1)[:, None]) & late[None, :]
+            counts['per_trial'][0] += int(np.count_nonzero(z & after))
+            counts['per_trial'][1] += int(np.count_nonzero(after))
+            counts['any_trial'][0] += int(np.count_nonzero(z.any(axis=1) & both))
+            counts['any_trial'][1] += int(np.count_nonzero(both))
+            never += int(np.count_nonzero((first == ntime).all(axis=1)))
+        for k in counts:
+            per_tree[k].append(pct(*counts[k]))
+            tot[k][0] += counts[k][0]
+            tot[k][1] += counts[k][1]
+    ret = {k: {'trees': per_tree[k], 'all': pct(*tot[k])} for k in tot}
+    ret['rows_never_live'] = never
+    return ret
 
 
 class OldpipeRun:
@@ -59,6 +111,13 @@ class OldpipeRun:
         np.moveaxis(a, 0, -2).reshape(ndm_coarse, nsm, nbeta, -1) (which makes a copy).
         """
         return self._load(f'triggers_tree{itree}.npy')
+
+    def trigger_mask_percentage(self, tmin=0.0):
+        """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells
+        (see the module function trigger_mask_percentage()). 02-run-oldpipe.py saves the value
+        for tmin=0 in manifest['trigger_mask_percentage']."""
+        return trigger_mask_percentage([self.triggers(i) for i in range(self.ntrees)],
+                                       [t['COARSE_TRIGGER_DT'] for t in self.trees], tmin)
 
     def weights(self, itree):
         """Bonsai's trigger weights for one tree after each chunk, float32, memory-mapped.

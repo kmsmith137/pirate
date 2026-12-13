@@ -370,6 +370,36 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         for (g, kw) in ((run.global_max(steady=False), {}), (run.global_max(steady=False, masked=False), {'masked': False})):
             top = max(float(np.max(run.out_max(i, **kw))) for i in range(run.ntrees))
             assert (g is None) if (top <= 0) else (g['snr'] == top), (tag, kw, top, g)
+
+        # The trigger mask's percentage after the burn-in (in the manifest, and from the reader
+        # with a time cut), against a count by hand from the by-hand masks: each row counted
+        # from its first unmasked chunk on, and from chunk c_min on.
+        if running:
+            def by_hand(c_min):
+                (per, mtot, ntot, never) = ([], 0, 0, 0)
+                for itree in range(run.ntrees):
+                    mask = np.stack(want['mask'][itree])
+                    (mm, nn) = (0, 0)
+                    for row in range(mask.shape[1]):
+                        live = np.flatnonzero(~mask[:, row])
+                        if len(live) == 0:
+                            never += 1
+                            continue
+                        c0 = max(int(live[0]), c_min)
+                        (mm, nn) = (mm + int(np.count_nonzero(mask[c0:, row])), nn + max(mask.shape[0] - c0, 0))
+                    per.append(100.0 * mm / nn if nn else None)
+                    (mtot, ntot) = (mtot + mm, ntot + nn)
+                return {'trees': per, 'all': (100.0 * mtot / ntot if ntot else None), 'rows_never_live': never}
+            want_pct = by_hand(0)
+            assert m['trigger_mask_percentage'] == want_pct, (tag, m['trigger_mask_percentage'], want_pct)
+            assert run.manifest['trigger_mask_percentage'] == want_pct, tag
+            t_chunk = run.nt_chunk * run.dt_sample
+            for c_min in (0, 2, nblocks + 1):
+                got = run.trigger_mask_percentage(tmin=c_min * t_chunk)
+                assert got == by_hand(c_min), (tag, c_min, got, by_hand(c_min))
+        else:
+            assert 'trigger_mask_percentage' not in run.manifest, tag
+            assert run.trigger_mask_percentage() is None, tag
     finally:
         shutil.rmtree(rundir, ignore_errors=True)
 
