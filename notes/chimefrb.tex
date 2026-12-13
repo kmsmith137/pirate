@@ -1107,7 +1107,14 @@ intended rule above.
 \par\noindent
 {\bf In pirate.} {\tt ChimeVarianceEstimator.trigger\_mask()} follows the intended rule, not
 bonsai's. When one DM bin is unstable, the two masks differ for a third to a half of the coarse
-triggers, and over the long simulated runs of the spot checks, for about 5\%. With running weights,
+triggers, and over the long simulated runs of the spot checks, for about 5\%. With frequency
+subbands $s$ in place of the spectral indices, pirate's coarse trigger is a maximum over $s$ as
+well, so it is zeroed if $\Omega_{\bar d s p} = 0$ for any $s$, where bonsai zeroes each
+$R_{\hat d\beta\hat t}$ separately; and a half-band sees a change in a few channels more strongly
+than a spectral index, which spans the whole band. So pirate masks more often. In particular, if
+a whole half-band is flagged for minutes, its channels' $W_f$ ramp down, its prediction becomes
+unstable, and every coarse trigger of the tree is zeroed until $W_f$ has recovered, where bonsai
+would keep searching the rest of the band. With running weights,
 {\tt ChimeOfflineDedisperser} saves it beside the unmasked triggers, and {\tt ChimeOfflineRun}
 applies it by default. On B0458+46, with the prelude, it masks the startup, and without subbands
 nothing after it: in the broadband events the predicted variance of the lowest DM bins changes by
