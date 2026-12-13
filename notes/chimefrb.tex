@@ -66,7 +66,8 @@ so that we can analyze data that CHIME saved to disk, and compare the old and ne
 These notes explain what the old pipeline computes, one processing stage per section, for a reader
 who has not seen it before. The emphasis is on what each stage does to its arrays, and why. Most
 implementation details (SIMD kernels, ring buffers, threads, the network protocol) are left out. A
-short paragraph at the end of each section says what pirate has in its place.
+Each section ends with a subsection, {\em Pirate notes}, on how pirate's port of the stage
+differs from the old code, and \S\ref{sec:cf_pirate} shows how the port fits together.
 
 \subsection{The search in brief}
 
@@ -267,11 +268,13 @@ and comparing the two is the main test of pirate's port of \S\ref{sec:cf_rfi}.
 depends on the block boundaries. The real-time pipeline started a block at every file whose first
 sample is a multiple of 4096, and a reprocessing must do the same in order to reproduce its masks.
 
-\par\noindent
-{\bf In pirate.} {\tt AssembledChunk} reads a file, and {\tt AssembledChunkReader} reads a
-sequence of files in parallel threads. {\tt ChimeDequantizationKernel} implements
-Eq.~(\ref{eq:cf_decode}) on the GPU, writing one file into a quarter of a block. It agrees bit for
-bit with the old code.
+\subsection{Pirate notes}
+
+No differences. {\tt ChimeDequantizationKernel} implements Eq.~(\ref{eq:cf_decode}) on the GPU,
+with the same prescale, and agrees with the old code bit for bit. Blocks start at the same
+files, and pirate checks that they do. ({\tt AssembledChunk} and {\tt AssembledChunkReader} read
+the files.)
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -426,17 +429,18 @@ again with the trends removed.
 \par\noindent
 {\bf How much is masked.} In the data we have reprocessed, 46--50\% of the 1K samples are masked.
 
-\par\noindent
-{\bf In pirate.} All five kinds of transform have been ported to the GPU and checked against the
-old code: {\tt GpuBadChannelMask}, {\tt GpuIntensityClipper}, {\tt GpuStdDevClipper}, {\tt
-GpuPolynomialDetrender} and {\tt GpuSplineDetrender}. {\tt RfiMaskPipeline} runs a chain at
-reduced resolution and applies the resulting mask at full resolution (\S\ref{sec:cf_16k}), and
-{\tt RfiMaskExtractor} packs the mask into the format of the files. {\tt ChimePreDedisperser} runs
-the whole chain on a stream of files. On the saved data we have (five acquisitions, 26000 files),
-its masks agree with the masks in the files except for 0.5 to 4 samples per million, depending on the
+\subsection{Pirate notes}
+
+No differences in the algorithm. The production chain has been converted to pirate's yaml format,
+and each of the five kinds of transform has a GPU port, checked against the old code ({\tt
+GpuBadChannelMask}, {\tt GpuIntensityClipper} and so on). ({\tt RfiMaskPipeline} runs a chain at
+reduced resolution, and {\tt RfiMaskExtractor} packs its mask in the format of the files.) What
+differs is roundoff. On the saved data we have (five acquisitions, 26000 files), pirate's masks
+agree with the masks in the files except for 0.5 to 4 samples per million, depending on the
 acquisition: threshold decisions that roundoff can flip. The old code, rerun offline, does no
-better: it reproduces the masks of one acquisition (B0037+56) exactly, but misses about 6 samples per
-million in another (B0458+46).
+better: it reproduces the masks of one acquisition (B0037+56) exactly, but misses about 6 samples
+per million in another (B0458+46).
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -476,13 +480,13 @@ masked at decoding but not at 1K (a coarse channel with only some of its 16 chan
 the 16K polynomial detrender can mask more. The saved mask is taken before this stage.
 \end{itemize}
 
-\par\noindent
-{\bf In pirate.} The yaml file of \S\ref{sec:cf_rfi} contains this stage too: {\tt RfiMaskPipeline}
-applies the mask, and the two detrenders follow at 16K. Each transform agrees with the old code,
-and so does the final 16K output of the chain, compared with the old pipeline's on five blocks of
-real data: the weights are identical, and the intensities differ by at most $1.3 \times 10^{-5}$ of
-the data's level ($1.1 \times 10^{-4}$ of the noise). {\tt ChimePreDedisperser} computes the
-cleaned block on the GPU, and hands it to the mask filler.
+\subsection{Pirate notes}
+
+No differences. The yaml file of \S\ref{sec:cf_rfi} contains this stage too ({\tt RfiMaskPipeline}
+applies the mask, and the two detrenders follow at 16K). Compared with the old pipeline's output
+on five blocks of real data, the weights are identical, and the intensities differ by at most $1.3
+\times 10^{-5}$ of the data's level ($1.1 \times 10^{-4}$ of the noise).
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -632,21 +636,26 @@ the level of the fill.
 system, so two runs on the same data give different outputs.
 \end{itemize}
 
-\par\noindent
-{\bf In pirate.} {\tt GpuMaskFillingKernel} is a port of the production (AVX2) kernel, with
-the state owned by the caller. Its random numbers are different: each $u_{ft}$ is a function of a
-seed, the beam ID, the channel and the absolute time sample (a counter-based generator,
-Philox4x32-10), so a run is reproducible and does not depend on how it is divided into launches.
-It also treats NaN or negative weights as masked, and ignores a NaN intensity under the mask (in
-the old code, one such sample makes $V_f$ NaN forever). The variance record is a function of the
-state, so it is computed on the host, by {\tt variance\_record\_from\_state()}, and its history is
-kept by {\tt ChimeVarianceRingbuf} (one per beam), which also evaluates it along sweeps
-(\S\ref{sec:cf_running}). Both agree with bonsai to float32 roundoff. {\tt ChimePreDedisperser}
-runs the kernel after the RFI chain, and its output is the input of {\tt ChimeDedisperser}. On
-real data (12 beams of B0458+46, 195 blocks each, against bonsai run offline) the state agrees with
-bonsai's wherever the two RFI chains make the same masking decisions: $W_f$ bit for bit, $V_f$
-typically to $10^{-6}$; the chains disagree in about 1\% of blocks, near a clipper's threshold, and
-$V_f$ then differs by up to 17\% for a few blocks in the channels concerned.
+\subsection{Pirate notes}
+
+{\tt GpuMaskFillingKernel} is a port of the production (AVX2) kernel, with the same parameters.
+The differences:
+\begin{itemize}
+\item {\bf The fill noise} is a different random sequence. So $x_{ft}$ agrees with bonsai's only
+where the data are unmasked, and two runs of bonsai on the same data differ, since bonsai seeds
+its generator from the operating system (pirate's runs are reproducible).
+\item {\bf The variance record} is not computed inside the filler. The caller owns the filler's
+state $(V_f, D_f, W_f)$, and computes the record from it on the host ({\tt
+variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf}
+(\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
+\item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
+from zero (the prelude of \S\ref{sec:cf_offline}).
+\end{itemize}
+On real data (12 beams of B0458+46, 195 blocks each, against bonsai run offline) the state agrees
+with bonsai's wherever the two RFI chains make the same masking decisions: $W_f$ bit for bit,
+$V_f$ typically to $10^{-6}$. The chains disagree in about 1\% of blocks, near a clipper's
+threshold, and $V_f$ then differs by up to 17\% for a few blocks in the channels concerned.
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -767,27 +776,35 @@ the reciprocals.
 
 Bonsai can also search for pulses broadened by scattering, but the production config does not.
 
-\par\noindent
-{\bf In pirate.} {\tt GpuDedisperser}, described in \ddnotes{Tree dedispersion}. Its gridding uses
-bonsai's rule and agrees with bonsai to roundoff; the flag {\tt input\_freq\_descending} in {\tt
-DedispersionPlan::Params} accepts CHIME's frequency order. Its trees differ in two ways. Each
-downsampled tree keeps only the upper half of its DM range, so the trees do not overlap, and wide
-pulses are found by wider peak-finding profiles instead (\S\ref{sec:cf_peak_finding}). And there
-are no spectral index trials; pirate's frequency subbands catch band-limited bursts, which is
-related but not the same. The config {\tt chime.yml} approximates CHIME's geometry. One more
-difference is only a normalization: pirate's tree multiplies each pairwise merge by $1/\sqrt{2}$,
-so its output is $2^{-r/2}$ times bonsai's plain sum, for a tree with $2^r$ channels. The two
-trees have been compared through their output variance (the {\tt transfer\_matrix} spot check,
-on one tree with no spectral index trials or subbands): for unit variance in every channel, the
-variance of every DM index agrees to float32 roundoff, once that factor is divided out. A
-channel given a different delay at some DM would change that DM's variance by about one part
-in the number of channels, so the two trees round every delay the same way. Pirate's $t$ is
-also the time at which the pulse reaches the bottom of the band, with no latency: its output at
-tree sample $t$ sums the lowest channel at $t$ and the highest at $t - d$, where a downsampled
-tree's DM index is offset by its own size ($d$ is $N_{\rm tree} + d'$ for index $d'$). The
-{\tt pulse\_localization} spot check puts the same pulses through both codes, on bonsai's
-trees 0 and 1 and pirate's first two primary trees (the second being the upper half of
-bonsai's tree 1), and finds the same winning DM cell for all 16 pulses, in both trees.
+\subsection{Pirate notes}
+
+Pirate dedisperses with {\tt ChimeDedisperser}, which runs the kernels of {\tt GpuDedisperser}
+(\ddnotes{Tree dedispersion}) with one of two configs in {\tt configs/chimefrb}: {\tt
+dedisperser\_nosb.yml} or {\tt dedisperser\_sb.yml}. Its gridding uses bonsai's rule (a flag, {\tt input\_freq\_descending}, accepts CHIME's
+frequency order), and its tree rounds every delay the same way. The differences:
+\begin{itemize}
+\item {\bf Trees that do not overlap.} Pirate has four trees, at time resolutions of 1, 2, 4 and 8
+samples, covering DM 0--1656, 1656--3313, 3313--6625 and 6625--13251: each downsampled tree keeps
+only the upper half of its DM range. Wide pulses are found by wider peak-finding profiles instead
+(\S\ref{sec:cf_peak_finding}).
+\item {\bf Frequency subbands in place of spectral indices.} There are no spectral-index trials.
+{\tt dedisperser\_sb.yml} adds three overlapping half-bands (the lower, middle and upper halves of
+the band in $\nu^{-2}$) to the full band, to catch band-limited bursts, which is related but not
+the same. {\tt dedisperser\_nosb.yml} has the full band only.
+\item {\bf The scale of the sums.} Pirate's tree multiplies each pairwise merge by $1/\sqrt{2}$, so
+its output is $2^{-r/2}$ times bonsai's plain sum, for a tree with $2^r$ channels. This matters
+only when comparing unnormalized outputs.
+\end{itemize}
+The time convention is the same: $t$ is the time at which the pulse reaches the bottom of the band,
+with no latency. Pirate's output at tree sample $t$ sums the lowest channel at $t$ and the highest
+at $t - d$, where a downsampled tree's DM index is offset by its own size ($d$ is $N_{\rm tree} +
+d'$ for index $d'$). Two spot checks compare the trees directly. In {\tt transfer\_matrix} (one
+tree, no spectral index trials or subbands), for unit variance in every channel, the variance of
+every DM index agrees to float32 roundoff, once the factor $2^{-r/2}$ is divided out; a channel
+given a different delay at some DM would change that DM's variance by about one part in the number
+of channels. In {\tt pulse\_localization} (16 pulses, through bonsai's trees 0 and 1 and pirate's
+first two trees), the winning DM cell is the same for all 16 pulses, in both trees.
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -863,18 +880,27 @@ fourth axis, of length 1, for the (unused) scattering trials, which we have drop
 \label{tab:cf_triggers}
 \end{table}
 
-\par\noindent
-{\bf In pirate.} The peak finder is described in \ddnotes{Peak-finding}. It uses the same four
-shapes at the finest scale, and wider versions of them, so a single tree can find wide pulses. It
-also coarse-grains by a maximum, in $16 \times 16$ cells for {\tt chime.yml}, and in addition
-records which DM, time, profile and subband won in each cell. Its profiles are anchored at their
-trailing edge, $y_p[t] = \sum_i h_p[i]\, z[t-i]$, and its output is not delayed, where bonsai
-anchors at the leading edge and delays by {\tt nt\_ftree\_pad}. In the {\tt
-pulse\_localization} spot check (16 noise-free pulses, two trees, pirate normalized by the
-running estimator), the winning coarse cells agree in DM, and in time up to that anchoring; the
+\subsection{Pirate notes}
+
+The peak finder is described in \ddnotes{Peak-finding}. The differences:
+\begin{itemize}
+\item {\bf More widths per tree.} Pirate uses the same four shapes at the finest scale, and wider
+versions of them: 16, 13, 10 and 7 profiles in its four trees. One tree finds wide pulses where
+bonsai needs a more downsampled one, but the two codes search the same widths at every DM.
+\item {\bf What a coarse trigger is.} Pirate's coarse triggers $R_{\hat d\hat t}$ are maxima over
+cells of $16 \times 16$ (DM indices by tree samples), and over all profiles and subbands: there is
+no separate trigger per subband, as there is per $\beta$ in bonsai. Each cell also records which
+DM, time, profile and subband won (a token, {\tt out\_argmax}).
+\item {\bf Anchoring.} Pirate's profiles are anchored at their trailing edge, $y_p[t] = \sum_i
+h_p[i]\, z[t-i]$, and its output is not delayed, where bonsai anchors at the leading edge and
+delays by {\tt nt\_ftree\_pad}.
+\end{itemize}
+In the {\tt pulse\_localization} spot check (16 noise-free pulses, two trees, pirate normalized by
+the running estimator), the winning coarse cells agree in DM, and in time up to that anchoring; the
 DM and arrival time that pirate decodes from its winning trial lie within 1.3 DM steps and 1.3
-samples of the truth, for pulses up to 2 samples wide; and the largest signal-to-noise ratios
-agree to 0.3\%, within what pirate's coarser weights allow.
+samples of the truth, for pulses up to 2 samples wide; and the largest signal-to-noise ratios agree
+to 0.3\%, within what pirate's coarser weights allow.
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1026,9 +1052,49 @@ highest DM bin, the weights become nonzero between 523 and 612 s, and the trigge
 earliest. On real data (one beam of a 13-minute acquisition), trees 1--4 started 20--64 s earlier
 than on noise, presumably because $W_f$ then stops rising at the unmasked fraction, about one
 half. So every run loses its first 1.5--2 minutes in tree 0, and up to 9 minutes in the most
-downsampled trees. In pirate on the same beams, where each tree's estimator is updated once per
-4.03-s chunk, a DM bin gets its first weights exactly 4 chunks after its first prediction when the
-mask filler starts settled (after the time-reversed prelude of \S\ref{sec:cf_offline}): after
+downsampled trees.
+
+\subsection{Pirate notes}
+
+{\tt ChimeRunningWeights} runs bonsai's running estimator on pirate's trees. {\tt
+ChimeVarianceEstimator} (one per tree) is a port of steps (a)--(e), and agrees with bonsai to
+float32 roundoff, step by step and over long simulated runs. Its inputs come from pirate's own
+pieces: {\tt ChimeTransferMatrix} computes $T$ for pirate's trees (on a tree that both codes can
+build, it agrees with bonsai's to the roundoff of bonsai's float32 sums, apart from pirate's
+normalization of the tree and the profiles), and $m$ comes from the dedisperser's accumulator of
+squared profile outputs, binned the same way. The differences:
+\begin{itemize}
+\item {\bf One iteration per block.} The estimator is updated once per 4096-sample block (4.03 s)
+in every tree, where bonsai's iterations last 1--4 s (Table~\ref{tab:cf_trees}). The weights from
+block $\ell$ are used in block $\ell+1$, and the trigger mask from block $\ell$ applies to block
+$\ell$'s own triggers.
+\item {\bf Subbands in place of spectral indices.} The estimator's arrays are $T_{\bar f\bar d sp}$,
+$m_{\bar d sp}$, $\hat v^\pm_{\bar d sp}$ and $\Omega_{\bar d sp}$, for pirate's subbands $s$.
+\item {\bf Coarser fine weights.} Pirate's weights $\omega_{dsp}$ are constant over cells of 64 DM
+indices: each cell gets the interpolation of step (e) at its centre.
+\end{itemize}
+On Gaussian noise the weights converge to the exact ones to better than 1\%, and $\Omega$ scatters
+by 0.04--1.1\% from block to block; on real data by 2--7\%. On the 12 beams of B0458+46, the
+variance of the SNR in the full band is 0.99--1.01 at every DM and profile (medians over time in
+bins of DM), except in tree 0 below DM 414, where it reaches 1.04 for the wider profiles; the 10th
+to 90th percentiles are 0.94--1.05 for the narrowest profile, and 0.76--1.42 for the widest (0.32
+at the 10th percentile below DM 207).
+
+{\bf Static weights.} Pirate can also compute weights from a per-channel variance $\sigma_f^2$ by
+the exact formula (\ref{eq:cf_variance_map}), without detrenders: {\tt
+GpuDedisperser::fill\_analytic\_weights()}, and {\tt ChimeDedisperser}'s {\tt static\_weights()}
+for CHIME's data (see \vmnotes{The variance map}). The weight is constant over cells of 64 DM
+indices, using the largest variance in the cell. (For realistic $\sigma_f^2$, bonsai's binned
+scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low at worst.) The port
+uses static weights only for checks on noise, because on real data they fall short: with
+$\sigma_f^2$ measured as in \S\ref{sec:cf_offline}, the variance of the SNR is about 1 for the
+narrowest profile (0.95--1.01), and falls with the profile's width, to about 0.78 for the widest at
+every DM, and 0.61 below DM 200. The formula ignores the detrenders, which correlate the noise
+(\S\ref{sec:cf_analytic}); the running estimator's measurement corrects for whatever the
+prediction misses.
+
+{\bf Startup.} On the same beams, a DM bin gets its first weights exactly 4 blocks after its
+first prediction when the mask filler starts settled (after the time-reversed prelude of \S\ref{sec:cf_offline}): after
 24--52 s in tree 0 and 165--278 s in tree 3. Starting from zero as bonsai does, they come after
 260--300 s in tree 0 and 440--590 s in tree 3 (medians over beams), later than bonsai's in trees
 0--1, presumably because with 4-s iterations the 5 stable iterations span 20 s, over which the
@@ -1039,34 +1105,6 @@ later than bonsai by 173--181 s in pirate's tree 0 and 83--97 s in tree 1, and a
 time in trees 2 and 3 (16 s earlier to 30 s later); with the prelude it starts 1--5 minutes
 earlier, by 56--69, 157--179, 274--302 and 230--276 s in trees 0--3.
 
-\par\noindent
-{\bf In pirate.} {\tt ChimeVarianceEstimator} (one per tree) is a port of the running estimator,
-in python on the host. $T$, the tree's timing and bonsai's tuning parameters are constructor
-arguments, so nothing specific to CHIME is built in. It agrees with bonsai to float32 roundoff,
-step by step and over long simulated runs. {\tt ChimeTransferMatrix} computes $T$ for pirate's
-trees, with subbands in place of spectral indices, and the mean square $m$ from pirate's
-accumulator of squared profile outputs, binned the same way; on Gaussian noise, $m$ agrees with
-$\sum_{\bar f} T_{\bar f} \bar V_{\bar f}$ within its statistical error. On a tree that both
-codes can build, its $T$ agrees with bonsai's to the roundoff of bonsai's float32 sums, apart
-from pirate's normalization of the tree and the profiles. {\tt GpuDedisperser::fill\_analytic\_weights()}
-computes static weights from a per-channel variance $\sigma_f^2$ by the analytic formula
-(\ref{eq:cf_variance_map}), exactly and without detrenders (see \vmnotes{The variance map}). Its
-coarse-graining differs: the weight is constant over cells of 64 DM indices, using the largest
-variance in the cell, where bonsai averages over bins of about 4000 and interpolates. (For realistic
-$\sigma_f^2$, bonsai's scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low
-at worst.) Note that the array of $\sigma_f^2$ must be in pirate's frequency order, lowest first;
-{\tt ChimeDedisperser}'s {\tt static\_weights()} applies the same rule to CHIME's data, in CHIME's
-order. On the 12 beams of B0458+46, with $\sigma_f^2$ measured as in \S\ref{sec:cf_offline}, the
-variance of the SNR in the full band is about 1 for the narrowest profile (0.95--1.01, medians
-over time in bins of DM), and falls with the profile's width, to about 0.78 for the widest at
-every DM, and 0.61 below DM 200. The running estimator is connected to {\tt ChimeDedisperser} by
-{\tt ChimeRunningWeights}, once per 4096-sample chunk in every tree, with bonsai's tuning; the
-weights from chunk $c$ are used for chunk $c+1$. It makes that correction: with running weights,
-the same medians are 0.99--1.01 at every DM and profile, except in tree 0 below DM 414, where they
-reach 1.04 for the wider profiles; the 10th to 90th percentiles are 0.94--1.05 for the narrowest
-profile, and 0.76--1.42 for the widest (0.32 at the 10th percentile below DM 207). On Gaussian
-noise its weights converge to the exact ones to better than 1\%, and $\Omega$ scatters by
-0.04--1.1\% from chunk to chunk; on the real data by 2--7\%.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1109,28 +1147,33 @@ damage is limited: an unstable high-DM bin is masked one iteration late (through
 and a stable high-DM bin can be masked because a lower bin is unstable. A port should follow the
 intended rule above.
 
-\par\noindent
-{\bf In pirate.} {\tt ChimeVarianceEstimator.trigger\_mask()} follows the intended rule, not
-bonsai's. When one DM bin is unstable, the two masks differ for a third to a half of the coarse
-triggers, and over the long simulated runs of the spot checks, for about 5\%. With frequency
-subbands $s$ in place of the spectral indices, pirate's coarse trigger is a maximum over $s$ as
-well, so it is zeroed if $\Omega_{\bar d s p} = 0$ for any $s$, where bonsai zeroes each
-$R_{\hat d\beta\hat t}$ separately; and a half-band sees a change in a few channels more strongly
-than a spectral index, which spans the whole band. So pirate masks more often. In particular, if
-a whole half-band is flagged for minutes, its channels' $W_f$ ramp down, its prediction becomes
-unstable, and every coarse trigger of the tree is zeroed until $W_f$ has recovered, where bonsai
-would keep searching the rest of the band. With running weights,
-{\tt ChimeOfflineDedisperser} saves it beside the unmasked triggers, and {\tt ChimeOfflineRun}
-applies it by default. On B0458+46, with the prelude, it masks the startup, and without subbands
+\subsection{Pirate notes}
+
+{\tt ChimeVarianceEstimator.trigger\_mask()} follows the intended rule, not bonsai's. When one DM
+bin is unstable, the two masks differ for a third to a half of the coarse triggers, and over the
+long simulated runs of the spot checks, for about 5\%. The subbands make two more differences:
+\begin{itemize}
+\item pirate's coarse trigger is a maximum over subbands as well, so it is zeroed if
+$\Omega_{\bar d sp} = 0$ for any $s$, where bonsai zeroes each $R_{\hat d\beta\hat t}$ separately;
+\item a half-band sees a change in a few channels more strongly than a spectral index, which spans
+the whole band.
+\end{itemize}
+So pirate masks more often. In particular, if a whole half-band is flagged for minutes, its
+channels' $W_f$ ramp down, its prediction becomes unstable, and every coarse trigger of the tree is
+zeroed until $W_f$ has recovered, where bonsai would keep searching the rest of the band.
+
+Pirate computes the mask on the host, and saves it beside the unmasked triggers; {\tt
+ChimeOfflineRun} applies it when the triggers are read. On B0458+46, with the prelude, it masks the startup, and without subbands
 nothing after it: in the broadband events the predicted variance of the lowest DM bins changes by
 at most 19.5\% over 5 chunks, just under the threshold, while the measured one rises 20-fold for a
 chunk. With half-bands, which see the change more strongly (up to 33\%), it masks up to 4\% of the
 rows in the beams with the strongest events. Without the prelude, the mask filler's weights are
 still rising during the strongest event (349-354 s), which alone moves the prediction by about
 17\% over 5 chunks; with the event it exceeds the threshold, and in beam 2123 the mask zeroes up to
-94\% of tree 0's rows for 28 s. {\tt GpuDedisperser} has nothing equivalent: in
-particular, triggers computed before a tree's first full sweep (from partial data) are not
-flagged.
+94\% of tree 0's rows for 28 s. {\tt GpuDedisperser},
+pirate's real-time dedisperser, has nothing equivalent: in particular, triggers computed before a
+tree's first full sweep (from partial data) are not flagged.
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1208,11 +1251,13 @@ data, at a chosen arrival time and DM. The pulse's strength is specified as a si
 which the injector converts to a fluence using a per-channel noise level: the pass-1 variance
 file, an array, or a constant.
 
-\par\noindent
-{\bf In pirate.} {\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
+\subsection{Pirate notes}
+
+{\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
 cfrb offline\_dedisperser}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
 {\tt ChimeDedisperser} with bonsai's running normalization (\S\ref{sec:cf_normalization}), into a
-run directory of triggers. It shortens the startup with a variant of the two-pass idea. Before
+run directory of triggers (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
+two-pass idea. Before
 the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm rw})$ of the data
 (at most 800 s), played backwards (the files in reverse order, each reversed in time), with
 timestamps that end where the data begin. The mask filler, whose rules work the same either way
@@ -1263,6 +1308,73 @@ on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+\section{Pirate implementation}
+\label{sec:cf_pirate}
+
+Pirate's port runs the search of \S\ref{sec:cf_decode}--\S\ref{sec:cf_trigger_mask} on saved data,
+one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). For each block $\ell$
+of 4096 samples, the work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
+\begin{itemize}
+\item the {\em pre-dedisperser} ({\tt ChimePreDedisperser}, on the GPU): decoding, the RFI chain at
+1K and 16K, and the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler});
+\item the {\em dedisperser} ({\tt ChimeDedisperser}, on the GPU): the trees, peak finding with the
+weights $\omega_{dsp}$, and coarse-graining (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding});
+\item the {\em normalization} ({\tt ChimeRunningWeights}, on the CPU): the variance record, the
+running estimator and the trigger mask (\S\ref{sec:cf_normalization}--\S\ref{sec:cf_trigger_mask}).
+\end{itemize}
+The mask-filled data $x_{ft}$ stay on the GPU. Between the GPU and the CPU, apart from the input
+files and the outputs written to disk, only three small arrays cross, once per block: the filler's
+$V_f$ and $W_f$ ($2 \times 16384$ numbers), and per tree the measured mean square
+$m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.2cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\footnotesize, align=center, fill=white, inner sep=1.5pt}
+]
+\node (in) at (0,2.1) {\small saved files: $q_{ft}$, $a_{k\bar t}$, $o_{k\bar t}$};
+\node[sbox] (pre) at (0,0) {{\bf Pre-dedisperser} (GPU)\\[2pt]
+    decode, RFI chain, mask filler\\ (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler})\\[2pt]
+    state: $V_f$, $D_f$, $W_f$};
+\node[sbox] (dd) at (0,-4.2) {{\bf Dedisperser} (GPU)\\[2pt]
+    trees, peak finding, coarse-graining\\ (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding})\\[2pt]
+    $\rho_{dsp}[t] = \omega_{dsp}\, y_{dsp}[t]$};
+\node[sbox, text width=4.4cm] (cpu) at (8.6,-4.2) {{\bf Normalization} (CPU)\\[2pt]
+    variance record $\bar V_{\bar f}$, estimator, trigger mask\\
+    (\S\ref{sec:cf_normalization}--\S\ref{sec:cf_trigger_mask})\\[2pt]
+    state: history of $\bar V_{\bar f}$;\\ last 11 values of $r_{\bar d sp}$};
+\node (out) at (0,-6.9) {\small coarse triggers $R_{\hat d\hat t}$, and tokens};
+\node (mask) at (8.6,-6.9) {\small trigger mask of block $\ell$};
+\draw[dashed, gray] (4.75,2.5) -- (4.75,-7.3);
+\node[gray, font=\footnotesize] at (4.15,2.5) {GPU};
+\node[gray, font=\footnotesize] at (5.35,2.5) {CPU};
+\draw[arr] (in) -- (pre);
+\draw[arr] (pre) -- node[right,lab]{$x_{ft}$} (dd);
+\draw[arr] (pre.east) -| node[pos=0.3,above,lab]{$V_f$, $W_f$} (cpu.north);
+\draw[arr] ([yshift=3mm]dd.east) -- node[above,lab]{$m^{(\ell)}_{\bar d sp}$} ([yshift=3mm]cpu.west);
+\draw[arr] ([yshift=-3mm]cpu.west) -- node[below,lab]{$\omega_{dsp}$, for block $\ell+1$} ([yshift=-3mm]dd.east);
+\draw[arr] (dd) -- (out);
+\draw[arr] (cpu) -- (mask);
+\end{tikzpicture}
+\caption{Pirate's port, for one beam and one block $\ell$ of 4096 samples. Only the arrows
+between the boxes that cross the dashed line copy data between the GPU and the CPU. $m$ and
+$\omega$ are per tree. $s$ is pirate's frequency subband, in place of bonsai's spectral index
+$\beta$, and in $\omega_{dsp}$, $d$ runs over cells of 64 DM indices. The weights computed after
+block $\ell$ are used for block $\ell+1$, while the trigger mask from block $\ell$ applies to
+block $\ell$'s own triggers, when they are read from disk.}
+\label{fig:cf_pirate}
+\end{figure}
+
+Three details are left out of the figure. The driver copies the filler's whole state, including
+$D_f$, which only the estimate of $\sigma_f^2$ during the prelude uses (\S\ref{sec:cf_offline}).
+During the prelude only the pre-dedisperser runs. And the run directory also receives
+diagnostics: per block, the filler's $V_f$ and $W_f$ and the variance record; per file, the RFI
+chain's mask; and per block and weight cell, the variance of the SNR.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 \appendix
 
 \section{Summary of notation}
@@ -1288,6 +1400,7 @@ $\gamma$ & tree, downsampled in time by $2^\gamma$ ($0 \le \gamma < 5$) & \ref{s
 $N_{\rm tree}$, $j$ & number of tree channels (and of trial DMs); tree channel & \ref{sec:cf_dedispersion} \\
 $d$ & DM index: delay across the band, in tree samples & \ref{sec:cf_dedispersion} \\
 $\beta$ & trial spectral index, $\pm 1.5$ & \ref{sec:cf_dedispersion} \\
+$s$ & pirate's frequency subband, in place of $\beta$ (not the prescale $s$) & \ref{sec:cf_dedispersion} \\
 $X_j[t]$, $z_{d\beta}[t]$ & gridded input; tree output & \ref{sec:cf_dedispersion} \\
 $p$, $h_p$ & peak-finding profile ($0 \le p < 4$) & \ref{sec:cf_peak_finding} \\
 $y_{d\beta p}[t]$ & tree output convolved with profile $p$ & \ref{sec:cf_peak_finding} \\
