@@ -19,7 +19,8 @@ with the driver but the kernels and ChimeRunningWeights (tested on its own):
     and static_weights() of it;
   - the data, forwards, through the same chain and filler, and a second ChimeDedisperser:
     out_max, out_argmax, nmsq (normalized_mean_square()), the weights in force, the record and
-    filler.npy, and the mask counts;
+    filler.npy, the mask counts, and the chain's mask of every file (rfimask.npy; in a fifth of
+    the draws the run does not save it, and the reader gives None);
   - with running weights, a second ChimeRunningWeights, updated after every block from the
     record entry and acc, its weights set for the next block: also the trigger mask, Omega, m
     and vhat of every block. Its chunks have stationary statistics and it has more blocks, so
@@ -240,7 +241,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
 
     keys = ('out_max', 'out_argmax', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
     ret.update({key: [[] for _ in weights] for key in keys})
-    ret.update(filler=[], record=[], masks=[])
+    ret.update(filler=[], record=[], masks=[], rfimask=[])
     for k in range(nblocks):
         block = chunks[k*cpb:(k+1)*cpb]
         (x, masks, state_h) = front_end(block, False, t_data + k * ntime)
@@ -265,6 +266,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
         ret['filler'].append(np.stack([state_h[2], state_h[0]]))
         ret['record'].append(vbar)
         ret['masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], False))
+        ret['rfimask'] += masks
     return ret
 
 
@@ -292,9 +294,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         tmax = 2.0 if (rng.uniform() < 2/3) else (nblocks if prelude else 2 * nblocks)
         tau = ntime * BONSAI_DT_SAMPLE * rng.uniform(0.5, tmax)
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
+    save_rfimask = (rng.uniform() < 0.8)
     s = ChimeOfflineDedisperser(config, chain, seed, weights=weights, prelude=prelude, prescale=prescale,
-                                reweighting_timescale=tau, nfreq_bins=nfreq_bins, nthreads=int(rng.integers(1, 4)))
-    assert (s.weights, s.prelude) == (weights, prelude)
+                                reweighting_timescale=tau, nfreq_bins=nfreq_bins, save_rfimask=save_rfimask,
+                                nthreads=int(rng.integers(1, 4)))
+    assert (s.weights, s.prelude, s.save_rfimask) == (weights, prelude, save_rfimask)
 
     # The argument rules of the constructor.
     _expect_raise(ValueError, ChimeOfflineDedisperser, config, chain, weights='static', prelude=False)
@@ -345,6 +349,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             f"{tag}: data mask counts {m['data']['mask_mismatch_samples']}, by hand {want['masks']}"
 
         _bitwise_equal(run.filler(), np.stack(want['filler']), f'{tag}: filler')
+        if save_rfimask:
+            _bitwise_equal(run.rfimask(), np.stack(want['rfimask']), f'{tag}: rfimask')
+        else:
+            assert run.rfimask() is None, tag
         _bitwise_equal(run.record(), np.stack(want['record']), f'{tag}: record')
         nonzero = 0
         for itree in range(run.ntrees):

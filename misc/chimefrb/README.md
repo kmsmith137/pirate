@@ -388,7 +388,7 @@ run directory per beam that `ChimeOfflineRun` reads:
 
     python -m pirate_frb cfrb offline_dedisperser <acqdir> ... --outdir DIR [--config YML]
             [--rfi YML] [--seed N] [--weights static|running] [--no-prelude] [--max-blocks N]
-            [-g GPU] [-v]
+            [--no-rfimask] [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands:
     #   python -m pirate_frb cfrb offline_dedisperser /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
@@ -408,10 +408,13 @@ weights only) starts the whole search from zero at the first data block, as bons
 running weights the run directory keeps `out_max` unmasked and adds the trigger mask and the
 estimator's state per block (`ChimeOfflineRun.out_max()` applies the mask), and the manifest
 the percentage of trigger cells the mask zeroes after the burn-in
-(`ChimeOfflineRun.trigger_mask_percentage()`, also printed in the summary line).  The class
-docstrings have the details.  A beam takes about 17 s (7 s of
-prelude, 8-9 s of data: about 90x faster than real time) and 7 GB of GPU memory (8 GB with
-subbands), and writes 1.25 GB, almost all of it triggers.
+(`ChimeOfflineRun.trigger_mask_percentage()`, also printed in the summary line).  Every run
+also saves the RFI chain's mask of each data file, `rfimask.npy`, bit-packed as in the files and
+as in the old pipeline's `rfimask.npy`, so the two chains' masks compare byte for byte
+(`ChimeOfflineRun.rfimask()`; 100 MB per beam; `--no-rfimask` leaves it out; runs made before
+2026-12-13 do not have it).  The class docstrings have the details.  A beam takes about 17 s
+(7 s of prelude, 8-9 s of data: about 90x faster than real time) and 7 GB of GPU memory (8 GB
+with subbands), and writes 1.35 GB, almost all of it triggers.
 
 `04-check-offline.py` checks such runs (`--help` and its docstring have the details):
 

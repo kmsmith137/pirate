@@ -2232,6 +2232,9 @@ def parse_cfrb_offline_dedisperser(subparsers):
                              ' after the time-reversed prelude (only with --weights running)')
     parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
                         help='use only the first N blocks of 4096 samples (default: all)')
+    parser.add_argument('--no-rfimask', action='store_true',
+                        help='do not save the RFI chain\'s mask of every file (rfimask.npy, about 100 MB for a'
+                             ' 13-minute beam)')
     parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
     parser.add_argument('-j', '--nthreads', type=int, default=4, help='file-reading threads (default 4)')
     parser.add_argument('-v', '--verbose', action='store_true', help='progress every 50 blocks')
@@ -2254,7 +2257,8 @@ def cfrb_offline_dedisperser(args):
         with cp.cuda.Device(args.gpu):
             chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
         s = ChimeOfflineDedisperser(config, chain, seed=args.seed, weights=args.weights, prelude=not args.no_prelude,
-                                    nthreads=args.nthreads, cuda_device_id=args.gpu, verbose=args.verbose)
+                                    save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
+                                    verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb offline_dedisperser: {e}')
 

@@ -329,8 +329,9 @@ unmasked), and the weights are `ChimeDedisperser.static_weights()` of it: for ea
 with CHIME's frequency order reversed into pirate's there. The run directory holds, per data
 block, the triggers and tokens, the weights, and `nmsq`, the variance of the SNR per weight
 element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state,
-the variance record, sigma_f^2, and per block the number of mask samples that differ from the
-saved masks (in the prelude, both reversed). With `weights='running'` (`--weights running`),
+the variance record, sigma_f^2, per block the number of mask samples that differ from the
+saved masks (in the prelude, both reversed), and the RFI chain's mask of every data file
+(`rfimask.npy`, unless `save_rfimask=False`). With `weights='running'` (`--weights running`),
 the weights come from `ChimeRunningWeights` instead, updated after every data block from the
 block's record entry and `acc`: block k is dedispersed with block k-1's weights (zeros for block
 0), and block k's trigger mask is saved beside its unmasked triggers (`ChimeOfflineRun.out_max()`

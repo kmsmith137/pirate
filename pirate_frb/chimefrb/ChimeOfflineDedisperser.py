@@ -232,7 +232,8 @@ class ChimeOfflineDedisperser:
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is
     made by each run and freed afterwards (it has no reset). Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
-    directory 1.2 GB, almost all of it triggers. Each run with running weights also builds a
+    directory 1.3 GB, almost all of it triggers, and 100 MB the RFI chain's masks (see
+    ``save_rfimask``). Each run with running weights also builds a
     :class:`ChimeRunningWeights`, whose transfer matrix takes a second or two.
 
     Attributes (read-only):
@@ -243,6 +244,7 @@ class ChimeOfflineDedisperser:
     - ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``w_cutoff`` (float)
       -- the mask filler's parameters (see :meth:`GpuMaskFillingKernel.from_timescales`).
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
+    - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
     - ``nfreq``, ``ntime`` (int) -- channels, and samples per block.
     - ``weights`` (str) -- ``'static'`` or ``'running'``, and ``prelude`` (bool).
     - ``nthreads`` (int), ``verbose`` (bool).
@@ -252,7 +254,7 @@ class ChimeOfflineDedisperser:
     def __init__(self, dd_config, rfi_chain, seed=0, *, weights='static', prelude=True, prescale=REALTIME_PRESCALE,
                  dt_sample=BONSAI_DT_SAMPLE, variance_timescale=BONSAI_VARIANCE_TIMESCALE,
                  reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, w_cutoff=BONSAI_W_CUTOFF,
-                 nfreq_bins=NFREQ_BINS, nthreads=4, cuda_device_id=None, verbose=False):
+                 nfreq_bins=NFREQ_BINS, save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
         """
         Parameters
         ----------
@@ -283,6 +285,9 @@ class ChimeOfflineDedisperser:
         nfreq_bins : int, optional
             Frequency bins of the variance record (``record.npy``), which the running
             estimator reads.
+        save_rfimask : bool, optional
+            Whether to save the RFI chain's mask of every data file (``rfimask.npy``, read by
+            :meth:`ChimeOfflineRun.rfimask`): about 100 MB for a 13-minute beam.
         nthreads : int, optional
             File-reading threads.
         cuda_device_id : int or None, optional
@@ -333,6 +338,7 @@ class ChimeOfflineDedisperser:
         self.reweighting_timescale = reweighting_timescale
         self.w_cutoff = w_cutoff
         self.nfreq_bins = int(nfreq_bins)
+        self.save_rfimask = bool(save_rfimask)
         self.nfreq = nfreq
         self.ntime = ntime
         self.nthreads = int(nthreads)
@@ -539,6 +545,7 @@ class ChimeOfflineDedisperser:
         record = np.zeros((nblocks, self.nfreq_bins))
         data_mask_diff = []
         saved = []
+        rfimask = None        # rfimask.npy, made after the first data block (the masks' shape is known then)
         with AssembledChunkReader(paths, self.nthreads) as reader:
             for (i, chunk) in enumerate(reader):
                 cpd.put_chunk(chunk)
@@ -565,10 +572,20 @@ class ChimeOfflineDedisperser:
                         cd.set_weights(itree, wt)
                 data_mask_diff.append(take_masks(saved))
                 saved = []
+                if self.save_rfimask:
+                    if rfimask is None:
+                        from numpy.lib.format import open_memmap
+                        rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
+                                              shape=(len(paths),) + mask_out[0].shape)
+                    rfimask[k*cpb:(k+1)*cpb] = mask_out       # take_masks() just filled mask_out
                 if self.verbose and ((k + 1) % 50 == 0):
                     atomic_print(f'    data: {k+1} / {nblocks} blocks, {time.time() - t0:.1f} s')
         cpd.finish()
         nbytes = writer.close()
+        if rfimask is not None:
+            rfimask.flush()
+            nbytes += os.path.getsize(rfimask.filename)
+            del rfimask
         t_data = time.time() - t0
         (free1, _) = cp.cuda.runtime.memGetInfo()
 
@@ -650,6 +667,9 @@ class ChimeOfflineRun:
       out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record_from_state`), which the running estimator reads.
+    - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
+      data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
+      ``save_rfimask=False``, or made before 2026-12-13.
 
     With running weights only (:class:`ChimeRunningWeights`), per chunk, from the update after
     it, where the estimator has ``nbins`` DM bins:
@@ -777,6 +797,15 @@ class ChimeOfflineRun:
     def record(self):
         """None for a noise run."""
         return self._load('record.npy')
+
+    def rfimask(self):
+        """The RFI chain's mask of each data file, ``(nfiles, nrfifreq, nt_mask // 8)`` uint8,
+        memory-mapped, or None if the run did not save it. Each row is bit-packed like a data
+        file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
+        a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files
+        (misc/chimefrb/oldpipe_runner/read_run.py), compares with it byte for byte. File i is
+        line i of ``files.txt``."""
+        return self._load('rfimask.npy')
 
     def steady_it0(self, itree):
         """For each DM row of ``out_max``, the first steady output time, counted from the start
