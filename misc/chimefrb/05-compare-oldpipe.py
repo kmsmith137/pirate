@@ -1341,8 +1341,8 @@ def parse_windows(ws):
 def masked_cells(side, windows):
     """The trigger mask of one run, per DM range (pirate's tree ranges) and time selection (all
     times, and each window): {(range index, window or None): (cells masked, cells counted)}, each
-    DM row counted from its first live trigger on. Pirate: the rows of its trigger mask (empty for
-    static weights). Bonsai: cells where either trial is zero, each row counted from when both
+    DM row counted from its first live trigger on. Pirate: the rows of its trigger mask. Bonsai:
+    cells where either trial is zero, each row counted from when both
     trials have had a nonzero trigger (read_run.trigger_mask_percentage()'s 'any_trial'); a cell's
     time is its reported time."""
     sels = [None] + list(windows)

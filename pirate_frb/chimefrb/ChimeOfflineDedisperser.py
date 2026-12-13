@@ -1,5 +1,5 @@
 """ChimeOfflineDedisperser: one beam of CHIME's saved data through all of pirate (the front
-end, the dedisperser, and static or running peak-finding weights), written to a run directory;
+end, the dedisperser, and bonsai's running peak-finding weights), written to a run directory;
 and ChimeOfflineRun, which reads one.
 
 The class docstring of ChimeOfflineDedisperser describes the run, and ChimeOfflineRun's the
@@ -175,11 +175,12 @@ class ChimeOfflineRunWriter:
 class ChimeOfflineDedisperser:
     """Searches one beam of CHIME's saved data with pirate: the files go through the front end
     (:class:`ChimePreDedisperser`: decode, RFI chain, mask filler) and the dedisperser
-    (:class:`ChimeDedisperser`), with static or running peak-finding weights, and the triggers
-    go to a run directory, read by :class:`ChimeOfflineRun`. Usage::
+    (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
+    (:class:`ChimeRunningWeights`), and the triggers go to a run directory, read by
+    :class:`ChimeOfflineRun`. Usage::
 
         files = select_files(acqdir)                                  # (pirate_frb.chimefrb.acquisition)
-        s = ChimeOfflineDedisperser(dd_config, rfi_chain, seed=0)     # or weights='running'
+        s = ChimeOfflineDedisperser(dd_config, rfi_chain, seed=0)     # or prelude=False
         s.run(files, rundir)
 
     The command line is ``pirate_frb cfrb offline_dedisperser``. The class is pirate's
@@ -188,8 +189,8 @@ class ChimeOfflineDedisperser:
 
     THE PRELUDE. The mask filler starts from a zero state, and its weight W_f then takes up to
     the reweighting timescale (400 s) to settle, during which the variance of the
-    dedisperser's input grows. Static weights computed for the steady state would make every
-    SNR too low until then. So before the data, :meth:`run` feeds the front end a prelude:
+    dedisperser's input grows, and the running estimator's stability test fails. So before the
+    data, :meth:`run` feeds the front end a prelude:
     the first files of the data, played backwards (the files in reverse order, each reversed
     by ``AssembledChunk.time_reversed()``), with timestamps that end exactly where the data
     begin. The front end sees one continuous stream, the mirror image of the data's
@@ -208,33 +209,30 @@ class ChimeOfflineDedisperser:
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    STATIC WEIGHTS (``weights='static'``, the default). From the filler's state during the
-    prelude, each channel's noise variance is ``sigma2[f] = W_f^2 * median(V_f)``: W_f at the
-    junction (the end of the prelude, where the data begin), and the median of V_f, the
-    filler's running variance, over the prelude's blocks after the channel was first unmasked
-    (0 for a channel never unmasked). The weights are :func:`static_weights` of ``sigma2``,
-    set before the first data block and kept for the whole run. Static weights need the
-    prelude.
+    THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every
+    data block from the variance record (the filler's state) and the dedisperser's ``acc``: its
+    weights apply from the next block, and its trigger mask to the block's own triggers. The
+    weights start at zero, so each DM bin has a startup: its sweeps must lie inside the data,
+    and the prediction must then be stable for 5 blocks. The record and the estimators start at
+    the first data block, as the dedisperser does. With ``prelude=True`` (the default) the
+    filler is settled by then; with ``prelude=False``, the whole search starts from zero at the
+    first data block, as bonsai did, the filler's ramp lengthens the startup, and there is no
+    minimum length. The run directory keeps ``out_max`` unmasked, and saves the trigger mask
+    beside it (:meth:`ChimeOfflineRun.trigger_mask`).
 
-    RUNNING WEIGHTS (``weights='running'``). Bonsai's running estimator,
-    :class:`ChimeRunningWeights`, updated after every data block from the variance record (the
-    filler's state) and the dedisperser's ``acc``: its weights apply from the next block, and
-    its trigger mask to the block's own triggers. The weights start at zero, so each DM bin
-    has a startup: its sweeps must lie inside the data, and the prediction must then be
-    stable for 5 blocks. The record and the estimators start at the first data block, as the
-    dedisperser does. With ``prelude=True`` (the default) the filler is settled by then; with
-    ``prelude=False``, the whole search starts from zero at the first data block, as bonsai
-    did, the filler's ramp lengthens the startup, and there is no minimum length. The run
-    directory keeps ``out_max`` unmasked, and saves the trigger mask beside it
-    (:meth:`ChimeOfflineRun.trigger_mask`). ``sigma2`` is computed and saved whenever there is
-    a prelude, whatever the weights.
+    THE NOISE VARIANCE. With a prelude, each channel's noise variance is also estimated from
+    the filler's state during it, and saved (``sigma2.npy``) for the noise runs of
+    misc/chimefrb/04-check-offline.py; the search itself does not use it. It is
+    ``sigma2[f] = W_f^2 * median(V_f)``: W_f at the junction (the end of the prelude, where the
+    data begin), and the median of V_f, the filler's running variance, over the prelude's
+    blocks after the channel was first unmasked (0 for a channel never unmasked).
 
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is
     made by each run and freed afterwards (it has no reset). Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB, almost all of it triggers, and 100 MB the RFI chain's masks (see
-    ``save_rfimask``). Each run with running weights also builds a
-    :class:`ChimeRunningWeights`, whose transfer matrix takes a second or two.
+    ``save_rfimask``). Each run also builds a :class:`ChimeRunningWeights`, whose transfer
+    matrix takes a second or two.
 
     Attributes (read-only):
 
@@ -246,12 +244,12 @@ class ChimeOfflineDedisperser:
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
     - ``nfreq``, ``ntime`` (int) -- channels, and samples per block.
-    - ``weights`` (str) -- ``'static'`` or ``'running'``, and ``prelude`` (bool).
+    - ``prelude`` (bool).
     - ``nthreads`` (int), ``verbose`` (bool).
     - ``cuda_device_id`` (int) -- the GPU the run uses: the one the chain was built on.
     """
 
-    def __init__(self, dd_config, rfi_chain, seed=0, *, weights='static', prelude=True, prescale=REALTIME_PRESCALE,
+    def __init__(self, dd_config, rfi_chain, seed=0, *, prelude=True, prescale=REALTIME_PRESCALE,
                  dt_sample=BONSAI_DT_SAMPLE, variance_timescale=BONSAI_VARIANCE_TIMESCALE,
                  reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, w_cutoff=BONSAI_W_CUTOFF,
                  nfreq_bins=NFREQ_BINS, save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
@@ -259,9 +257,9 @@ class ChimeOfflineDedisperser:
         Parameters
         ----------
         dd_config : DedispersionConfig
-            For :class:`ChimeDedisperser`, e.g. ``configs/chimefrb/dedisperser_nosb.yml``. With
-            running weights, it must have one frequency zone and no early triggers
-            (:class:`ChimeTreeAdapter`), as the CHIME configs do.
+            For :class:`ChimeDedisperser`, e.g. ``configs/chimefrb/dedisperser_nosb.yml``. It
+            must have one frequency zone and no early triggers (:class:`ChimeTreeAdapter`), as
+            the CHIME configs do.
         rfi_chain : GpuTransform
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
             with ``nbeams = 1``, the config's channels, and one block of the config's
@@ -270,12 +268,9 @@ class ChimeOfflineDedisperser:
             keeps its GPU memory there.
         seed : int, optional
             The mask filler's seed.
-        weights : str, optional
-            ``'static'`` (weights from the prelude, fixed for the run) or ``'running'``
-            (bonsai's running estimator, with its trigger mask). See the class docstring.
         prelude : bool, optional
-            Whether the front end is fed the time-reversed prelude before the data. False
-            only with running weights.
+            Whether the front end is fed the time-reversed prelude before the data. See the
+            class docstring.
         prescale : float, optional
             As in :class:`ChimePreDedisperser`. The default is the L1 server's.
         dt_sample, variance_timescale, reweighting_timescale, w_cutoff : float, optional
@@ -299,16 +294,11 @@ class ChimeOfflineDedisperser:
 
         if not isinstance(rfi_chain, GpuTransform):
             raise TypeError(f'ChimeOfflineDedisperser: expected rfi_chain to be a GpuTransform, got {type(rfi_chain).__name__}')
-        if weights not in ('static', 'running'):
-            raise ValueError(f"ChimeOfflineDedisperser: expected weights='static' or 'running', got {weights!r}")
-        if (weights == 'static') and not prelude:
-            raise ValueError('ChimeOfflineDedisperser: static weights need the prelude, which their noise variance'
-                             ' comes from (prelude=False is for running weights)')
-        if weights == 'running':
-            # Rejects early triggers and several zones here, rather than in run(). The rest of
-            # ChimeRunningWeights is built by each run, since it has state.
-            from .ChimeTreeAdapter import ChimeTreeAdapter
-            ChimeTreeAdapter(dd_config)
+
+        # Rejects early triggers and several zones here, rather than in run(). The rest of
+        # ChimeRunningWeights is built by each run, since it has state.
+        from .ChimeTreeAdapter import ChimeTreeAdapter
+        ChimeTreeAdapter(dd_config)
 
         nfreq = int(dd_config.get_total_nfreq())
         ntime = int(dd_config.time_samples_per_chunk)
@@ -330,7 +320,6 @@ class ChimeOfflineDedisperser:
         self.config = dd_config
         self.rfi_chain = rfi_chain
         self.seed = int(seed)
-        self.weights = weights
         self.prelude = bool(prelude)
         self.prescale = float(prescale)
         self.dt_sample = dt_sample
@@ -446,9 +435,8 @@ class ChimeOfflineDedisperser:
         }
         m['wall_time'] = time.time() - t_start
         tr['t0'] = tr['fpga0'] * SECONDS_PER_FPGA_COUNT
-        if self.weights == 'running':
-            masks = [np.load(os.path.join(rundir, f'mask_tree{i}.npy'), mmap_mode='r') for i in range(m['ntrees'])]
-            m['trigger_mask_percentage'] = _trigger_mask_percentage(masks)
+        masks = [np.load(os.path.join(rundir, f'mask_tree{i}.npy'), mmap_mode='r') for i in range(m['ntrees'])]
+        m['trigger_mask_percentage'] = _trigger_mask_percentage(masks)
 
         with open(os.path.join(rundir, 'files.txt'), 'w') as f:
             f.write(''.join(p + '\n' for p in paths))
@@ -461,7 +449,7 @@ class ChimeOfflineDedisperser:
         """The GPU part of run(), on the current device and stream. Returns the manifest so far."""
         import cupy as cp
         from . import AssembledChunkReader, ChimePreDedisperser, GpuMaskFillingKernel
-        from .ChimeDedisperser import ChimeDedisperser, static_weights
+        from .ChimeDedisperser import ChimeDedisperser
         from .ChimeRunningWeights import ChimeRunningWeights
         from .ChimeVarianceRingbuf import variance_record_from_state
 
@@ -522,22 +510,18 @@ class ChimeOfflineDedisperser:
             W = prelude_filler[-1, 0, :].astype(np.float64)
             sigma2 = W * W * med
 
-        # The weights for the first data block: static, or the running estimator's zeros.
+        # The weights for the first data block: the running estimator's zeros.
         t0 = time.time()
-        rw = None
-        if self.weights == 'running':
-            rw = ChimeRunningWeights(self.config, nfreq_bins=self.nfreq_bins)
-            weights = rw.weights
-        else:
-            weights = static_weights(self.config, sigma2)
+        rw = ChimeRunningWeights(self.config, nfreq_bins=self.nfreq_bins)
+        weights = rw.weights
         for (itree, wt) in enumerate(weights):
             cd.set_weights(itree, wt)
         t_weights = time.time() - t0
 
         # The data, forwards: the front end, the dedisperser, the running estimator, and the
-        # writer, block by block. With running weights, block k is dedispersed with the
-        # weights from block k-1's update ('weights'), and its own update gives its trigger
-        # mask and the weights for block k+1.
+        # writer, block by block. Block k is dedispersed with the weights from block k-1's
+        # update ('weights'), and its own update gives its trigger mask and the weights for
+        # block k+1.
         t0 = time.time()
         t_est = 0.0
         writer = ChimeOfflineRunWriter(rundir, cd, nblocks, rw=rw)
@@ -561,15 +545,13 @@ class ChimeOfflineDedisperser:
                 state = cpd.state.get()
                 data_filler[k] = (state[2], state[0])
                 record[k] = variance_record_from_state(state, self.nfreq_bins)
-                if rw is not None:
-                    t1 = time.time()
-                    rw.update(record[k], cd.acc)
-                    t_est += time.time() - t1
+                t1 = time.time()
+                rw.update(record[k], cd.acc)
+                t_est += time.time() - t1
                 writer.write_chunk(k, cd, weights, rw=rw)
-                if rw is not None:
-                    weights = rw.weights
-                    for (itree, wt) in enumerate(weights):
-                        cd.set_weights(itree, wt)
+                weights = rw.weights
+                for (itree, wt) in enumerate(weights):
+                    cd.set_weights(itree, wt)
                 data_mask_diff.append(take_masks(saved))
                 saved = []
                 if self.save_rfimask:
@@ -619,18 +601,17 @@ class ChimeOfflineDedisperser:
             'time_reference': {'beam_id': int(first.beam_id), 'fpga0': b0, 'fpga_counts_per_sample': fpc,
                                'seconds_per_fpga_count': SECONDS_PER_FPGA_COUNT,
                                'frame0_nano': int(first.frame0_nano), 'dt_sample': self.dt_sample},
-            'weights': self.weights,
+            'weights': 'running',
             'prelude': ({'nblocks': nprelude, 'nfiles': n, 'fpga_begin': b0 - n * span,
                          'mask_mismatch_samples': prelude_mask_diff,
                          'wall_time': t_prelude, 'seconds_per_block': t_prelude / nprelude}
                         if (nprelude > 0) else None),
             'data': {'mask_mismatch_samples': data_mask_diff,
                      'wall_time': t_data, 'seconds_per_block': t_data / nblocks},
-            'estimator': (None if (rw is None) else
-                          {'nfreq_bins': rw.nfreq_bins, 'nbins': rw.nbins, 'nclip': rw.adapter.nclip,
-                           'nt_min': rw.estimators[0].nt_min, 'nt_max': rw.estimators[0].nt_max,
-                           'stability_threshold': rw.estimators[0].stability_threshold,
-                           'setup_time': t_weights, 'seconds_per_block': t_est / nblocks}),
+            'estimator': {'nfreq_bins': rw.nfreq_bins, 'nbins': rw.nbins, 'nclip': rw.adapter.nclip,
+                          'nt_min': rw.estimators[0].nt_min, 'nt_max': rw.estimators[0].nt_max,
+                          'stability_threshold': rw.estimators[0].stability_threshold,
+                          'setup_time': t_weights, 'seconds_per_block': t_est / nblocks},
             'gpu_memory_gb': (free0 - free1) / 1.0e9,
             'disk_bytes': nbytes,
         }
@@ -639,6 +620,9 @@ class ChimeOfflineDedisperser:
 class ChimeOfflineRun:
     """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run` (or a noise run of
     misc/chimefrb/04-check-offline.py, which has the same layout without the front end's files).
+    A run of ChimeOfflineDedisperser has running weights; a noise run can instead have static
+    weights (:func:`static_weights` of ``sigma2``), and then lacks the files and values that
+    belong to the running estimator.
 
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
@@ -660,7 +644,7 @@ class ChimeOfflineRun:
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
     - ``sigma2.npy`` -- ``(nfreq,)`` float64: each channel's noise variance from the prelude,
-      highest frequency first, from which static weights are computed. Only with a prelude.
+      highest frequency first (see :class:`ChimeOfflineDedisperser`). Only with a prelude.
     - ``prelude_filler.npy`` -- ``(nprelude, 2, nfreq)`` float32: the mask filler's W and V after
       each prelude block, in the order processed (backwards in time); only with a prelude.
       ``filler.npy`` is the same for the data blocks, ``(nchunks, 2, nfreq)``; both are laid
@@ -690,7 +674,8 @@ class ChimeOfflineRun:
     Attributes (read-only):
 
     - ``rundir``, ``manifest`` (dict).
-    - ``weights_mode`` (str) -- ``'static'`` or ``'running'``, and ``has_prelude`` (bool).
+    - ``weights_mode`` (str) -- ``'running'``, or ``'static'`` (a noise run with static
+      weights), and ``has_prelude`` (bool).
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).

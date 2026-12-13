@@ -1211,29 +1211,27 @@ file, an array, or a constant.
 \par\noindent
 {\bf In pirate.} {\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
 cfrb offline\_dedisperser}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
-{\tt ChimeDedisperser} with static weights, into a run directory of triggers. It solves the
-startup problem with a variant of the two-pass idea. Before the data, the front end is fed a
-{\em prelude}: the first $\min(T, 2\tau_{\rm rw})$ of the data (at most 800 s), played backwards
-(the files in reverse order, each reversed in time), with timestamps that end where the data
-begin.
-The mask filler, whose rules work the same either way in time, starts from zero at the
-beginning of the prelude, and has settled by the time the data start; the RFI chain, which
-keeps no state between blocks and works on aligned windows, makes the same decisions on the
-reversed data, up to a few near a threshold (on B0458+46, the masks differ from the saved ones
-in 42 of 2340 prelude blocks and 43 data blocks, 38 of them mirror images of each other). From
-the filler's state during the prelude, each channel's noise variance is $\sigma_f^2 = W_f^2$ at
-the junction times the median of $V_f$ over the prelude, and the weights are the exact ones of
-\S\ref{sec:cf_normalization}, fixed for the run. The search finds the pulsar in B0458+46: it is
-the global maximum in both of the beams where bonsai finds it, at DM 41.8 and 42.0, and in
-beam 2121 at 67 s, before bonsai's startup ends. Elsewhere, broadband RFI events give the largest
-triggers. With bonsai's running normalization in place of the static weights ({\tt
-weights='running'}; \S\ref{sec:cf_normalization}), after the same prelude, the pulsar is still the
-global maximum in both beams, and the variance of the SNR is 1 at every DM and width. The running
-weights of the wide profiles are larger than the static ones, so the broadband events give more
-triggers than with static weights. The strongest event, undispersed, at 349-354 s, reaches SNR 33
-in beam 2123, against 11.5 in bonsai. The difference is in the widths searched, not in the
-normalization: dedispersion turns an undispersed burst into a long pulse, best matched by
-pirate's widest profiles (31-47 ms), while bonsai's trees for widths above 8 ms
+{\tt ChimeDedisperser} with bonsai's running normalization (\S\ref{sec:cf_normalization}), into a
+run directory of triggers. It shortens the startup with a variant of the two-pass idea. Before
+the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm rw})$ of the data
+(at most 800 s), played backwards (the files in reverse order, each reversed in time), with
+timestamps that end where the data begin. The mask filler, whose rules work the same either way
+in time, starts from zero at the beginning of the prelude, and has settled by the time the data
+start; the RFI chain, which keeps no state between blocks and works on aligned windows, makes
+the same decisions on the reversed data, up to a few near a threshold (on B0458+46, the masks
+differ from the saved ones in 42 of 2340 prelude blocks and 43 data blocks, 38 of them mirror
+images of each other). Only the running estimator's own startup then remains
+(\S\ref{sec:cf_normalization}). From the filler's state during the prelude, each channel's noise
+variance is also estimated, as $\sigma_f^2 = W_f^2$ at the junction times the median of $V_f$
+over the prelude. The search does not use it, but the exact weights of
+\S\ref{sec:cf_normalization} computed from it ({\tt static\_weights()}) normalize Gaussian noise
+of that variance exactly, which makes it a reference for checks. The search finds the pulsar in
+B0458+46: it is the global maximum in both of the beams where bonsai finds it, and in beam 2121
+at 67 s, before bonsai's startup ends; and the variance of the SNR is 1 at every DM and width.
+Elsewhere, broadband RFI events give the largest triggers. The strongest event, undispersed, at
+349-354 s, reaches SNR 33 in beam 2123, against 11.5 in bonsai. The difference is in the widths
+searched, not in the normalization: dedispersion turns an undispersed burst into a long pulse,
+best matched by pirate's widest profiles (31-47 ms), while bonsai's trees for widths above 8 ms
 (\S\ref{sec:cf_trees}) are still starting up at that time; limited to the widths of bonsai's tree
 0, pirate gives 12.5. Without the prelude, as bonsai ran, the startup ends after the pulsar's
 brightest pulses, and the trigger mask removes most of the strongest event.

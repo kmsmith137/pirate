@@ -2224,12 +2224,9 @@ def parse_cfrb_offline_dedisperser(subparsers):
     parser.add_argument('--rfi', default=_chimefrb_config_path('rfi_21_03_07.yml'),
                         help='the RFI chain in the chimefrb yaml format (default %(default)s)')
     parser.add_argument('--seed', type=int, default=0, help='the mask filler\'s seed (default 0)')
-    parser.add_argument('--weights', choices=['static', 'running'], default='static',
-                        help='peak-finding weights: static, from the prelude (the default), or running,'
-                             ' bonsai\'s estimator updated every block, with its trigger mask')
     parser.add_argument('--no-prelude', action='store_true',
                         help='start the front end from zero at the first data block, as bonsai did, instead of'
-                             ' after the time-reversed prelude (only with --weights running)')
+                             ' after the time-reversed prelude')
     parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
                         help='use only the first N blocks of 4096 samples (default: all)')
     parser.add_argument('--no-rfimask', action='store_true',
@@ -2256,7 +2253,7 @@ def cfrb_offline_dedisperser(args):
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
             chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
-        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, weights=args.weights, prelude=not args.no_prelude,
+        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, prelude=not args.no_prelude,
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
@@ -2285,14 +2282,14 @@ def cfrb_offline_dedisperser(args):
         if g is None:
             gmax = 'no steady trigger above zero (every trigger masked, e.g. a run shorter than the startup)'
         else:
-            gmax = (f"steady{' masked' if args.weights == 'running' else ''} global max"
+            gmax = (f"steady masked global max"
                     f" SNR {g['snr']:.2f} in tree {g['tree']} at DM {g['dm']:.2f},"
                     f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
         tmp = m.get('trigger_mask_percentage')
         tm = '' if (tmp is None) else ('; trigger mask after the burn-in: ' + ('no live rows' if tmp['all'] is None else f"{tmp['all']:.3f}%"))
         atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
-                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks; {args.weights} weights,"
+                     f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks;"
                      f" {gmax}{tm}")
 
 

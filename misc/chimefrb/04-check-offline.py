@@ -3,8 +3,7 @@
 their own, against noise, against each other, and against the old pipeline's runs
 (02-run-oldpipe.py).
 
-    04-check-offline.py noise RUNDIR --outdir DIR [--weights static|running] [--seed N] [--gpu G]
-    04-check-offline.py modes RUNDIR ... --static STATICDIR
+    04-check-offline.py noise RUNDIR --outdir DIR [--weights running|static] [--seed N] [--gpu G]
     04-check-offline.py prelude RUNDIR ... [--oldpipe OLDDIR]
     04-check-offline.py norm RUNDIR ... [--full]
     04-check-offline.py hist RUNDIR ... --noise NOISEDIR ... --oldpipe OLDDIR
@@ -18,25 +17,19 @@ run directories of the same beams, under the same names (beam_2121, ...). Output
 table per check.
 
 The checks that compare modes (norm, hist, pulsar, startup, cost) take runs of several modes at
-once and group them by mode (static weights, running weights, running weights without the
-prelude, and noise runs of either), so that e.g. 'norm $R/nosb/beam_* $R/running/nosb/beam_*'
-puts the static and running runs of the same beams side by side. With running weights, the
-triggers are read after the trigger mask (ChimeOfflineRun.out_max()), and a trigger "counts"
-where it is steady and its row is not masked (live_triggers()).
+once and group them by mode (with the prelude, without it, and noise runs with running or
+static weights), so that e.g. 'norm $R/running/nosb/beam_* $R/running_noprelude/nosb/beam_*'
+puts the runs of the same beams with and without the prelude side by side. Triggers are read
+after the trigger mask (ChimeOfflineRun.out_max(); a noise run with static weights has none),
+and a trigger "counts" where it is steady and its row is not masked (live_triggers()).
 
 noise   The reference run: Gaussian noise with the run's sigma2 (each channel's variance) goes
         straight into ChimeDedisperser, for the same number of chunks, and is written to DIR as
         a run directory of the same layout (with ChimeOfflineRunWriter, the writer of the real
-        runs), minus the front end's files. With static weights (the default), the run's
-        weights; with --weights running, ChimeRunningWeights fed the constant record entry of
-        sigma2 (what the mask filler gives with W_f = 1).
-
-modes   A running run with the prelude against the static run of the same beam (in STATICDIR):
-        the two give the dedisperser the same input, so the front end's files must be identical
-        (sigma2, prelude_filler, filler, record, the mask counts, the inputs), and the
-        unweighted output too, so that per chunk and weight element nmsq_running / nmsq_static
-        = (w_running / w_static)^2, to the rounding of nmsq to float32 (MODES_RTOL). On a
-        failure, which trees, chunks, DM cells, profiles and subbands.
+        runs), minus the front end's files. With --weights running (the default),
+        ChimeRunningWeights fed the constant record entry of sigma2 (what the mask filler gives
+        with W_f = 1); with --weights static, the exact weights for this noise
+        (ChimeDedisperser.static_weights() of sigma2).
 
 prelude The time-reversed prelude on real data, from the manifests: per beam, the prelude blocks
         and the data blocks where the RFI chain's mask differs from the mask saved in the
@@ -51,7 +44,7 @@ norm    The variance of the SNR, nmsq, per tree, DM bin (8 equal bins of the tre
         profile and subband: its median (and with --full its 10th and 90th percentiles) over
         chunks and DM cells, per mode, over the chunks after every given run's startup (steady,
         and every weight of the cell nonzero in each running run of the beam) and the elements
-        with a weight. For static weights, also the same divided by the fraction expected on
+        with a weight. For a static noise run, also the same divided by the fraction expected on
         noise. For running weights: each DM bin's startup, the scatter of Omega over chunks per
         profile, the fraction of rows masked after their first unmasked chunk, and how often
         ChimeTreeAdapter.weights() sets a negative extrapolation to 0. For a static noise run,
@@ -83,9 +76,8 @@ pulsar  PSR B0458+46 (DM 42.2, P0 = 0.638565 s). Per beam and mode: pirate's glo
         the tree-0 coarse triggers above 7 within 1.6 of DM 42.2 in each; for the two pulsar
         beams, the 5 brightest pulses at the pulsar's DM in each after bonsai's tree-0 startup
         (121 s), and how many are bonsai's (within 0.1 s); the same pulses' SNR in every mode
-        and in bonsai, with the static-to-running weight ratio of the trial that won in the
-        static run, and 1/sqrt(nmsq) of the static run there, which predicts it; the pulses above
-        7 that come before bonsai's startup at the pulsar's DM; whether each run's file list is
+        and in bonsai; the pulses above 7 that come before bonsai's startup at the pulsar's DM;
+        whether each run's file list is
         the old run's; and the strongest trigger in 345-357 s (a broadband event seen by bonsai
         in several beams). If the pulsar is not the global maximum of a pulsar beam, where the
         maximum is, and the rank of the pulsar's best trigger.
@@ -138,12 +130,6 @@ THRESHOLDS = (6.0, 7.0, 8.0, 10.0)
 # through the profile width and the delay spread of a 64-DM cell, under 3% of a chunk here).
 NSIGMA = 6.0
 
-# 'modes': the tolerance on nmsq_running / nmsq_static against (w_running / w_static)^2. nmsq is
-# computed in float64 (from the same acc in both runs) and saved as float32, so each of the two
-# carries a relative rounding error of at most 2^-24, and their ratio at most 2^-23 (plus
-# float64 roundoff, which is far smaller).
-MODES_RTOL = 2.0**-23 * (1.0 + 1e-6)
-
 # The broadband event that stage 6 found in several beams' bonsai runs, in seconds after the
 # first sample.
 EVENT_WINDOW = (345.0, 357.0)
@@ -154,8 +140,8 @@ EVENT_WINDOW = (345.0, 357.0)
 # 340-390 s, most of them in 3 beams.
 EVENT_EXCLUDE = (340.0, 390.0)
 
-# The broadband events in which static weights give tree 0 a large trigger excess, in
-# seconds after the first sample ('hist' counts the triggers inside each).
+# The three broadband events of B0458+46, in seconds after the first sample ('hist' counts the
+# triggers inside each).
 EVENT_WINDOWS = ((110.0, 140.0), (340.0, 390.0), (470.0, 480.0))
 
 # Bonsai's tree-0 startup on beam 2121 (the stage 6 run): its first triggers in the highest DM
@@ -172,8 +158,8 @@ def relative_time(run, t):
 
 
 def run_label(run):
-    """The run's mode, by which the checks that compare modes group their runs: 'static',
-    'running', 'running, no prelude', or 'noise, static' and 'noise, running'."""
+    """The run's mode, by which the checks that compare modes group their runs: 'running',
+    'running, no prelude', 'noise, running' or 'noise, static'."""
     if run.manifest.get('mode') == 'noise':
         return 'noise, ' + run.weights_mode
     return run.weights_mode + ('' if run.has_prelude else ', no prelude')
@@ -292,10 +278,6 @@ def cmd_noise(args):
     rw = vbar = None
     if args.weights == 'static':
         weights = static_weights(run.config, sigma2)
-        if run.weights_mode == 'static':
-            for (itree, wt) in enumerate(weights):
-                if not np.array_equal(wt[0, :, 0], run.weights(itree)[0]):
-                    sys.exit(f'{args.rundir}: static_weights() of its sigma2 differs from its weights in tree {itree}')
     else:
         # The record entry that the mask filler would make with W_f = 1 and V_f = sigma2[f].
         state = np.stack([sigma2, np.zeros_like(sigma2), np.ones_like(sigma2)])
@@ -353,73 +335,6 @@ def cmd_noise(args):
     shutil.copyfile(os.path.join(run.rundir, 'files.txt'), os.path.join(outdir, 'files.txt'))
     print(f'{outdir}: {run.nchunks} chunks of noise in {time.time() - t_start:.1f} s')
     return 0
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# modes
-
-
-def cmd_modes(args):
-    status = 0
-    worst = []
-    print(f'Running runs against the static runs in {args.static} (same beams): identical front end, and per chunk'
-          f' and weight element nmsq_running / nmsq_static = (w_running / w_static)^2 within {MODES_RTOL:.3g}:')
-    for d in args.rundirs:
-        nm = beam_name(d)
-        (r, s_) = (ChimeOfflineRun(d), ChimeOfflineRun(os.path.join(args.static, nm)))
-        problems = []
-        if (r.weights_mode, s_.weights_mode) != ('running', 'static') or not (r.has_prelude and s_.has_prelude):
-            sys.exit(f'{nm}: expected a running run with the prelude and a static run, got {r.weights_mode}'
-                     f' (prelude {r.has_prelude}) and {s_.weights_mode} (prelude {s_.has_prelude})')
-
-        # The inputs, the front end and its masks.
-        with open(os.path.join(r.rundir, 'files.txt')) as f1, open(os.path.join(s_.rundir, 'files.txt')) as f2:
-            if f1.read() != f2.read():
-                problems.append('files.txt differs')
-        skip = ('command', 'started', 'host')
-        (ir, is_) = ({k: v for (k, v) in x.manifest['inputs'].items() if k not in skip} for x in (r, s_))
-        if ir != is_:
-            problems.append('inputs differ: ' + ', '.join(k for k in ir if ir.get(k) != is_.get(k)))
-        for key in ('prelude', 'data'):
-            if r.manifest[key]['mask_mismatch_samples'] != s_.manifest[key]['mask_mismatch_samples']:
-                problems.append(f'{key} mask counts differ')
-        for name in ('sigma2', 'prelude_filler', 'filler', 'record'):
-            (a, b) = (np.asarray(getattr(r, name)()), np.asarray(getattr(s_, name)()))
-            if (a.shape != b.shape) or (a.dtype != b.dtype) or (a.tobytes() != b.tobytes()):
-                problems.append(f'{name}.npy differs')
-
-        # nmsq = (mean square of the unweighted output) * w^2, and the mean square is the same
-        # in both runs (the same input, through the same dedisperser): compare nmsq / w^2.
-        line = []
-        for itree in range(r.ntrees):
-            (wr, ws) = (np.asarray(r.weights(itree), dtype=np.float64), np.asarray(s_.weights(itree), dtype=np.float64))
-            (nr, ns) = (np.asarray(r.nmsq(itree), dtype=np.float64), np.asarray(s_.nmsq(itree), dtype=np.float64))
-            ws = np.broadcast_to(ws, wr.shape)
-            if np.any((wr == 0) & (nr != 0)) or np.any((ws == 0) & (ns != 0)):
-                problems.append(f'tree {itree}: nmsq != 0 where the weight is 0')
-            both = (wr > 0) & (ws > 0)
-            (msr, mss) = (nr[both] / wr[both]**2, ns[both] / ws[both]**2)
-            dead = (msr == 0) & (mss == 0)
-            dev = np.zeros(msr.shape)
-            np.divide(np.abs(msr - mss), mss, out=dev, where=~dead & (mss > 0))
-            dev[~dead & (mss == 0)] = np.inf
-            mx = float(dev.max()) if dev.size else 0.0
-            worst.append(mx)
-            nbad = int(np.count_nonzero(dev > MODES_RTOL))
-            if nbad:
-                bad = np.argwhere(both)[np.flatnonzero(dev > MODES_RTOL)]
-                problems.append(f'tree {itree}: {nbad} of {dev.size} elements beyond tolerance (max {mx:.3g}), from chunk'
-                                f' {int(bad[:, 0].min())}; DM cells {sorted(set(bad[:, 1].tolist()))[:8]}, profiles'
-                                f' {sorted(set(bad[:, 2].tolist()))}, subbands {sorted(set(bad[:, 3].tolist()))}')
-            line.append(f't{itree} {int(both.sum())} el., max {mx:.2e}')
-        status = max(status, 2 if problems else 0)
-        print(f'  {nm}: ' + '; '.join(line) + ('  ok' if not problems else ''))
-        for p in problems:
-            print(f'      FAIL: {p}')
-    print(f'Largest relative deviation over all runs and trees: {max(worst):.4g} = {max(worst) / 2.0**-23:.4f} x 2^-23'
-          f' (tolerance {MODES_RTOL:.4g}): {"ok" if status == 0 else "FAIL"}')
-    return status
 
 
 # -------------------------------------------------------------------------------------------------
@@ -1003,18 +918,6 @@ def snr_near(series, t, t0, tol=0.1):
     return (float(series[c, k]), int(c), int(k))
 
 
-def weight_element(run, c, row, k):
-    """The weight element (DM cell, profile, subband) of the trial that won trigger (c, row, k)
-    of tree 0, from its token."""
-    tree = run.plan.trees[0]
-    token = int(run.out_argmax(0)[c, row, k])
-    (fmin, fmax, tlo, thi, p) = run.plan.decode_argmax(token, 0, run.Dcores[0], int(row), int(k))
-    fs = tree.frequency_subbands
-    n = [j for j in range(int(fs.N)) if (tree.n_to_toplevel_flo(j), tree.n_to_toplevel_fhi(j)) == (fmin, fmax)]
-    cell = int(row) * int(tree.ndm_wt) // int(tree.ndm_out)
-    return (cell, int(p), n[0] if n else 0)
-
-
 def count_near_pulsar_pirate(run, thresh=7.0):
     """Tree-0 live triggers above 'thresh' within PULSAR_DM_MATCH of the pulsar's DM: (all of
     them, those outside the broadband event at EVENT_WINDOW)."""
@@ -1130,10 +1033,7 @@ def cmd_pulsar(args):
         print(f'    {"bonsai":22s}              ' + ', '.join(f'{s_:.2f} at {t:.2f} s' for (s_, t, _) in pb))
 
         # The same pulses in every mode: the first mode's 5 (and bonsai's), each mode's largest
-        # trigger within 0.1 s. With a static and a running run, whose unweighted outputs are
-        # the same, the running SNR of the static winner's trial is its static SNR times
-        # w_running / w_static; the static run's nmsq there (its median over chunks: a chunk
-        # with a bright pulse has a larger one) predicts that ratio as 1/sqrt(nmsq).
+        # trigger within 0.1 s.
         series = {label: pulsar_series_pirate(by[(label, nm)]) for label in labels if (label, nm) in by}
         (bs, _, bt) = pulsar_series_bonsai(olds[nm])
         times = []
@@ -1141,26 +1041,12 @@ def cmd_pulsar(args):
             if not times or (t - times[-1] > 0.1):
                 times.append(t)
         fmt = lambda x: f'{x:6.2f}' if np.isfinite(x) else '    --'
-        print(f'    the same pulses (the {labels[0]} run\'s 5 and bonsai\'s 5), SNR in each ("--": masked or not steady):'
-              + ('  [w_running / w_static of the static winner\'s trial; 1/sqrt(median nmsq_static) there]'
-                 if ('static' in series and 'running' in series) else ''))
+        print(f'    the same pulses (the {labels[0]} run\'s 5 and bonsai\'s 5), SNR in each ("--": masked or not steady):')
         for t0 in times:
             parts = []
             for (label, (ser, rows, t)) in series.items():
                 parts.append(f'{label} {fmt(snr_near(ser, t, t0)[0])}')
-            extra = ''
-            if ('static' in series) and ('running' in series):
-                (ss, rows_s, ts) = series['static']
-                (snr_s, c, k) = snr_near(ss, ts, t0)
-                if c >= 0:
-                    rs = by[('static', nm)]
-                    rr = by[('running', nm)]
-                    (cell, p, n) = weight_element(rs, c, rows_s[c, k], k)
-                    ratio = float(rr.weights(0)[c, cell, p, n] / rs.weights(0)[c, cell, p, n])
-                    nms = np.asarray(rs.nmsq(0)[:, cell, p, n])
-                    nms = float(np.median(nms[steady_cells(rs, 0)[:, cell]]))
-                    extra = f'   [{ratio:.3f}; {1 / np.sqrt(nms):.3f}]'
-            print(f'      t = {t0:7.2f} s: ' + ', '.join(parts) + f', bonsai {fmt(snr_near(bs, bt, t0)[0])}' + extra)
+            print(f'      t = {t0:7.2f} s: ' + ', '.join(parts) + f', bonsai {fmt(snr_near(bs, bt, t0)[0])}')
 
     print(f'\nPulsar pulses above 7 in tree 0 (DM within {PULSAR_DM_MATCH}, at least P0/2 apart) before bonsai\'s'
           f' startup at the pulsar\'s DM (its first tree-0 trigger there), which only pirate can find:')
@@ -1299,13 +1185,9 @@ def main():
     s = sub.add_parser('noise')
     s.add_argument('rundir')
     s.add_argument('--outdir', required=True)
-    s.add_argument('--weights', choices=['static', 'running'], default='static')
+    s.add_argument('--weights', choices=['running', 'static'], default='running')
     s.add_argument('--seed', type=int, default=1)
     s.add_argument('--gpu', type=int, default=0)
-
-    s = sub.add_parser('modes')
-    s.add_argument('rundirs', nargs='+')
-    s.add_argument('--static', required=True)
 
     s = sub.add_parser('prelude')
     s.add_argument('rundirs', nargs='+')
@@ -1331,7 +1213,7 @@ def main():
     sub.add_parser('cost').add_argument('rundirs', nargs='+')
 
     args = p.parse_args()
-    return {'noise': cmd_noise, 'modes': cmd_modes, 'prelude': cmd_prelude, 'norm': cmd_norm, 'hist': cmd_hist,
+    return {'noise': cmd_noise, 'prelude': cmd_prelude, 'norm': cmd_norm, 'hist': cmd_hist,
             'pulsar': cmd_pulsar, 'startup': cmd_startup, 'cost': cmd_cost}[args.cmd](args)
 
 

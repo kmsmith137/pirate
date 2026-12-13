@@ -312,42 +312,38 @@ the chain's device. (CUDA's current device is per thread, and a new thread start
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's
-production parameters) -> `ChimeDedisperser`, with static or running peak-finding weights, into a run
+production parameters) -> `ChimeDedisperser`, normalized by `ChimeRunningWeights`, into a run
 directory that `ChimeOfflineRun` reads (`pirate_frb cfrb offline_dedisperser`; it is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose their files with
 `acquisition.select_files()`, so block k of one is block k of the other). The filler starts
-from zero, and its weight W_f takes up to 400 s to settle, which would ruin the first minutes
-of a run with fixed weights. So before the data, the front end is fed a PRELUDE: the data's
-first min(T, 800 s), in whole blocks, played backwards (the files in reverse order, each
-reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the data begin.
-The filler's rules, and the RFI chain (no state between blocks, aligned windows), work the
-same in either direction, so the data start with the filler in its steady state. Only the
-data are dedispersed. From the filler's state during the prelude, sigma_f^2 = W_f^2 at the
-junction times the median of V_f over the prelude's blocks (after the channel is first
-unmasked), and the weights are `ChimeDedisperser.static_weights()` of it: for each weight cell,
-1/sqrt of the largest exact variance over its 64 DMs, the rule of `fill_analytic_weights()`,
-with CHIME's frequency order reversed into pirate's there. The run directory holds, per data
-block, the triggers and tokens, the weights, and `nmsq`, the variance of the SNR per weight
-element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state,
-the variance record, sigma_f^2, per block the number of mask samples that differ from the
-saved masks (in the prelude, both reversed), and the RFI chain's mask of every data file
-(`rfimask.npy`, unless `save_rfimask=False`). With `weights='running'` (`--weights running`),
-the weights come from `ChimeRunningWeights` instead, updated after every data block from the
-block's record entry and `acc`: block k is dedispersed with block k-1's weights (zeros for block
-0), and block k's trigger mask is saved beside its unmasked triggers (`ChimeOfflineRun.out_max()`
-and `global_max()` apply it by default), with Omega, m and vhat. The prelude is the default in
-running mode too; `prelude=False` (`--no-prelude`, running weights only) starts the whole search
-from zero at the first data block, as bonsai did, and has no minimum length. The record and the
-estimators always start at the first data block, with the dedisperser. A static and a running
-run of the same beam with the prelude give the dedisperser the same input, so their `nmsq` must
-differ exactly by the squared ratio of their weights: on the 24 runs of B0458+46 they do, to
-float32 rounding (`04-check-offline.py modes`). There, the running weights normalize the output
-(the variance of the SNR is 0.99-1.01 at every DM and profile, against 0.78 for the widest
-profile with static weights), the pulsar remains the global maximum of beams 2121 and
-3121, and each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in
-tree 3; 260-590 s without the prelude, against bonsai's 93-592 s). The running weights of the
-wide profiles are larger than the static ones (by about 1/sqrt(0.78)), so outside the strongest
-broadband RFI event tree 0 has 2-3 times as many triggers above 6 as with static weights. That event
+from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
+grows and the estimator's stability test fails. So before the data, the front end is fed a
+PRELUDE: the data's first min(T, 800 s), in whole blocks, played backwards (the files in reverse
+order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
+data begin. The filler's rules, and the RFI chain (no state between blocks, aligned windows),
+work the same in either direction, so the data start with the filler in its steady state. Only
+the data are dedispersed. The weights come from `ChimeRunningWeights`, updated after every data
+block from the block's record entry and `acc`: block k is dedispersed with block k-1's weights
+(zeros for block 0), and block k's trigger mask is saved beside its unmasked triggers
+(`ChimeOfflineRun.out_max()` and `global_max()` apply it by default), with Omega, m and vhat.
+The record and the estimators start at the first data block, with the dedisperser.
+`prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
+bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
+and tokens, the weights, and `nmsq`, the variance of the SNR per weight element
+(`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
+variance record, per block the number of mask samples that differ from the saved masks (in the
+prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless
+`save_rfimask=False`). With a prelude it also holds sigma_f^2 = W_f^2 at the junction times the
+median of V_f over the prelude's blocks (after the channel is first unmasked), which the search
+does not use: `04-check-offline.py noise` puts Gaussian noise of that variance through the
+dedisperser as a reference, with running weights or with `ChimeDedisperser.static_weights()` of
+it (for each weight cell, 1/sqrt of the largest exact variance over its 64 DMs, the rule of
+`fill_analytic_weights()`, with CHIME's frequency order reversed into pirate's there). On the 12
+beams of B0458+46, the running weights normalize the output (the variance of the SNR is
+0.99-1.01 at every DM and profile, where the static weights of sigma_f^2, exact for noise, give
+0.78 for the widest profile), the pulsar remains the global maximum of beams 2121 and 3121, and
+each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in tree 3;
+260-590 s without the prelude, against bonsai's 93-592 s). The strongest broadband RFI event
 (349-354 s, undispersed) reaches SNR 33 with the prelude, against 11.5 in bonsai. That is a
 difference in widths, not in normalization: dedispersion turns an undispersed burst into a long
 pulse, best matched by pirate's widest profiles (31-47 ms), and bonsai's trees for widths above
