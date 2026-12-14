@@ -246,7 +246,7 @@ class PfVarianceConvolver:
             # "Identity" of impulses: DM row j carries a unit impulse at time j.
             in_ = np.zeros((1, J, 1, nt_in), dtype=np.float32)
             in_[0, np.arange(J), 0, np.arange(J)] = 1.0
-            wt = np.ones((1, 1, 1, P, 1), dtype=np.float32)          # weights = 1 -> read raw y
+            wt = np.ones((1, 1, 1, 1, P), dtype=np.float32)          # weights = 1 -> read raw y
             out_max = np.zeros((1, J, nt_out), dtype=np.float32)
             out_arg = np.zeros((1, J, nt_out), dtype=np.uint32)
             ker.apply(out_max, out_arg, in_, wt, 0)                  # one apply builds all temp arrays

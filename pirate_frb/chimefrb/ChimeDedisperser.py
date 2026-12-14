@@ -17,6 +17,9 @@ def expand_pf_weights(layout, wt, out=None):
     already doing. That is what makes it safe to change the weights of a dedisperser while
     earlier chunks are still running on the same stream.
 
+    INTERIM (step 3 removes): ``to_gpu()`` takes its logical weights as ``(..., N, P)``, and
+    this function as ``(..., P, N)``: they agree after the last two axes are swapped.
+
     Parameters
     ----------
     layout : GpuPfWeightLayout

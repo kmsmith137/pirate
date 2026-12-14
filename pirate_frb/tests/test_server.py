@@ -591,7 +591,7 @@ class ServerTester:
         self.wt = []
         for t, tree in enumerate(trees):
             shape = (self.nbw, self.B, tree.ndm_wt, tree.nt_wt,
-                     tree.nprofiles, tree.frequency_subbands.N)
+                     tree.frequency_subbands.N, tree.nprofiles)
             w = rng.random(size=shape, dtype=np.float32)
             w = w.astype(np.float16).astype(np.float32)
             dd.fill_all_weights(t, w)

@@ -469,7 +469,7 @@ void CoalescedDdKernel2::test_random()
     Array<void> max_gpu(dtype, {B,ndm_out,Tout}, af_gpu | af_zero);
     Array<uint> argmax_gpu({B,ndm_out,Tout}, af_gpu | af_zero);
 
-    Array<float> wt_cpu({B, pf_params.ndm_wt, pf_params.nt_wt, ref_pf_kernel.nprofiles, fs.N}, af_rhost | af_zero);
+    Array<float> wt_cpu({B, pf_params.ndm_wt, pf_params.nt_wt, fs.N, ref_pf_kernel.nprofiles}, af_rhost | af_zero);
     
     // Tmp buffer for comparing "argmax" arrays, see below.
     Array<float> max_x({B,ndm_out,Tout}, af_uhost | af_zero);

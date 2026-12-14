@@ -1001,7 +1001,7 @@ void register_core_bindings(pybind11::module &m)
         "- ``ndm_out``, ``nt_out`` (int) -- this tree's ``out_max`` and ``out_argmax`` arrays\n"
         "  have shape ``(beams_per_batch, ndm_out, nt_out)``.\n"
         "- ``ndm_wt``, ``nt_wt`` (int) -- this tree's weights array has shape\n"
-        "  ``(beams_per_batch, ndm_wt, nt_wt, nprofiles, frequency_subbands.N)``.\n"
+        "  ``(beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles)``.\n"
         "- ``dm_min``, ``dm_max`` (float) -- DM range searched by this tree, in pc/cm^3.\n"
         "- ``trigger_frequency`` (float) -- trigger frequency in MHz, for early-trigger trees.\n"
         "\n"

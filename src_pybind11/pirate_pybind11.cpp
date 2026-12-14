@@ -753,7 +753,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Args:\n"
                "    itree: tree index, in [0, ntrees)\n"
                "    pf_weights: host numpy array, float32, shape (nbatches_wt, beams_per_batch,\n"
-               "        t.ndm_wt, t.nt_wt, t.nprofiles, t.frequency_subbands.N) with\n"
+               "        t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles) with\n"
                "        t = plan.trees[itree]. Weights may differ per slot and per beam.")
           .def("fill_analytic_weights", &GpuDedisperser::fill_analytic_weights,
                py::arg("freq_variances"),

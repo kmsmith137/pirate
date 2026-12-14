@@ -44,7 +44,7 @@ struct DedispersionTree
     long time_downsampling = 0;     // = 2^ceil(dd_rank/2), mirroring GPU kernel
 
     // Array shapes for peak-finding and related kernels.
-    // 'wt' array shape is (beams_per_batch, ndm_wt, nt_wt, nprofiles, frequency_subbands.N).
+    // 'wt' array shape is (beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles).
     // 'out_max', 'out_argmax' shapes are (beams_per_batch, ndm_out, nt_out).
     long nprofiles = 0;             // = 1 + 3*log2(primary_tree.max_width)
     long ndm_out = 0;               // = pow2(tree_rank) / dm_downsampling

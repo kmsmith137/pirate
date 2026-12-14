@@ -95,7 +95,7 @@ namespace pirate {
 // (see above) through its frequency subband 0 <= n < N. Then, the 'wt' array is
 // a logical 4-d array (for each beam) with shape:
 //
-//   (ndm_wt, nt_wt, P, N)    (*)
+//   (ndm_wt, nt_wt, N, P)    (*)
 //
 // where (ndm_wt, nt_wt) divide evenly into (ndm_out, nt_out).
 //
@@ -123,7 +123,7 @@ struct PeakFindingKernelParams
     // Peak-finding input array has shape (beams_per_batch, ndm_out << K, fs.M, nt_in),
     // where nt_in = nt_out * time_downsampling.
     // Output arrays have shape (beams_per_batch, ndm_out, nt_out).
-    // Weight array has shape (beams_per_batch, ndm_wt, nt_wt, nprofiles, fs.N).
+    // Weight array has shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles).
 
     long ndm_out = 0;
     long ndm_wt = 0;
@@ -134,7 +134,7 @@ struct PeakFindingKernelParams
 
     // Fill 'out' with peak-finding weights.
     //
-    //   'out'          shape (beams_per_batch, ndm_wt, nt_wt, nprofiles, fs.N)
+    //   'out'          shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
     //   'variances'    shape (ndm_wt, fs.N, nprofiles), or empty (see below)
     //
     // If 'variances' is non-empty, sets weights[d,n,p] = 1/sqrt(variances[d,n,p]).
@@ -199,7 +199,7 @@ struct ReferencePeakFindingKernel
     void apply(ksgpu::Array<float> &out_max,     // shape (beams_per_batch, ndm_out, nt_out)
                ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
                const ksgpu::Array<float> &in,    // shape (beams_per_batch, ndm_out << K, fs.M, nt_in)
-               const ksgpu::Array<float> &wt,    // shape (beams_per_batch, ndm_wt, nt_wt, nprofiles, fs.N)
+               const ksgpu::Array<float> &wt,    // shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
                long ibatch,                      // 0 <= ibatch < nbatches
                bool debug = false);              // enables verbose debugging output
 
@@ -237,7 +237,7 @@ struct ReferencePeakFindingKernel
 
     void eval_tokens(ksgpu::Array<float> &out,  // output array, shape (beams_per_batch, ndm_out, nt_out)
         const ksgpu::Array<uint> &in_tokens,    // input array, shape (beams_per_batch, ndm_out, nt_out)
-        const ksgpu::Array<float> &wt);         // input array, shape (beams_per_batch, ndm_wt, nt_wt, nprofiles, fs.N)
+        const ksgpu::Array<float> &wt);         // input array, shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
 
     // Make a mean-zero input array for testing.
     // Returns shape (nbeams_per_batch, ndm_out << K, fs.M, nt_in)
@@ -309,7 +309,7 @@ struct ReferencePeakFindingKernel
 //
 // Peak-finding weights are logically a 5-d array with shape:
 //
-//   (beams_per_batch, ndm_wt, nt_wt, P, N)        (*)
+//   (beams_per_batch, ndm_wt, nt_wt, N, P)        (*)
 //
 // where:
 //
@@ -352,7 +352,7 @@ struct GpuPfWeightLayout
     std::vector<long> get_strides(long nbeams, long ndm_wt, long nt_wt) const;
 
     // Copies weights array from host to GPU (also converts fp32 -> fp16 if needed).
-    // The source array has the straightforward layout (nbeams, ndm_wt, nt_wt, P, N).
+    // The source array has the straightforward layout (nbeams, ndm_wt, nt_wt, N, P).
     // The destination array has the complicated layout assumed by the GPU kernel.
     // This function is intended to help hide details of the GPU layout.
     // Note: poorly optimized! (Intended for unit tests.)
@@ -392,7 +392,7 @@ struct GpuPeakFindingKernel
 
     void allocate(BumpAllocator &allocator);
 
-    // The 'weights' array has logical shape (beams_per_batch, ndm_wt, nt_wt, P, N),
+    // The 'weights' array has logical shape (beams_per_batch, ndm_wt, nt_wt, N, P),
     // but is passed to the gpu kernel in a complicated, non-contiguous layout. To put
     // an array into the proper layout, call GpuPfWeightLayout::to_gpu().
 

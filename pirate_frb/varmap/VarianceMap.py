@@ -23,8 +23,7 @@ Per tree, with tree_rank = r, pf_rank = R, nmultiplets = M, nsubbands = N, nprof
 
 The peak-finder's weights array is coarse in this sense, at L = log2(wt_dm_downsampling) of
 the tree's primary tree: its (ndm_wt, N, P) per tree is beta's (2^(r-L), N, P). (The weights
-array itself is laid out (ndm_wt, nt_wt, P, N), profile OUTER and subband INNER, which is the
-transpose of beta's last two axes.)
+array itself is laid out (ndm_wt, nt_wt, N, P), with beta's order of subband and profile.)
 """
 
 import numpy as np

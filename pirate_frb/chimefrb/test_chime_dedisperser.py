@@ -203,8 +203,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             wt = _random_weights(rng, cd.wt_shapes[itree])
             # set_weights() takes either kind of array, and checks a cupy one on the GPU.
             cd.set_weights(itree, wt if (rng.uniform() < 0.5) else cp.asarray(wt))
-            gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
-            np.asarray(rdd.wt_arrays[itree])[...] = wt
+            # INTERIM (step 3 removes): the port's weights are (..., P, N), core's (..., N, P).
+            gdd.fill_all_weights(itree, np.swapaxes(wt, -1, -2)[None])     # (nbatches_wt, 1, ...)
+            np.asarray(rdd.wt_arrays[itree])[...] = np.swapaxes(wt, -1, -2)
         nchanges += (len(change) > 0) and (ichunk > 0)
 
         # Uniform in [-1, 1], as in GpuDedisperser::test_one().
@@ -341,7 +342,7 @@ def _test_weight_expansion(rng):
 
     B = int(pfp.beams_per_batch)
     wt = _random_weights(rng, (B, int(pfp.ndm_wt), int(pfp.nt_wt), int(layout.P), int(layout.N)))
-    want = layout.to_gpu(wt)
+    want = layout.to_gpu(np.ascontiguousarray(np.swapaxes(wt, -1, -2)))   # INTERIM (step 3 removes): to_gpu() takes (..., N, P)
 
     # Once into a new array, and once into an existing one full of NaNs, which checks that
     # every element of the view is written. Both from a cupy array: the numpy path is a

@@ -504,7 +504,7 @@ def _test_pf_kernel_quantization(ntrials=None):
     ntrials = random.randint(4, 12) if ntrials is None else ntrials
     P = (3 * wmax.bit_length() - 2) if wmax > 1 else 1  # = 3*log2(Wmax) + 1
 
-    wt = np.ones((1, 1, nt_out, P, 1), dtype=np.float32)
+    wt = np.ones((1, 1, nt_out, 1, P), dtype=np.float32)
 
     for _ in range(ntrials):
         p = random.randrange(P)

@@ -229,7 +229,7 @@ def run_pirate(config, x, weights, descending=True):
     plan = DedispersionPlan(config, input_freq_descending=descending)
     rdd = ReferenceDedisperser(plan, SOPHISTICATION)
     for (i, w) in enumerate(weights):
-        np.asarray(rdd.wt_arrays[i])[...] = w
+        np.asarray(rdd.wt_arrays[i])[...] = np.swapaxes(w, -1, -2)    # INTERIM (step 3 removes): (..., P, N) -> (..., N, P)
 
     ntrees = int(plan.ntrees)
     (out_max, out_argmax) = ([[] for _ in range(ntrees)], [[] for _ in range(ntrees)])

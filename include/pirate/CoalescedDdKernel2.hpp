@@ -67,7 +67,7 @@ struct CoalescedDdKernel2
 
     void allocate(BumpAllocator &allocator);
 
-    // The 'weights' array has logical shape (beams_per_batch, ndm_wt, nt_wt, P, N),
+    // The 'weights' array has logical shape (beams_per_batch, ndm_wt, nt_wt, N, P),
     // but is passed to the gpu kernel in a complicated, non-contiguous layout. To put
     // an array into the proper layout, call GpuPfWeightLayout::to_gpu().
     //

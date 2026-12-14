@@ -212,11 +212,11 @@ class PeakFinder:
         k.emit('//   - nt_in is a multiple of (32 * simd_width)')
         k.emit('//   - total warps (B*W) is a multiple of ndm_out_per_wt')
         k.emit('//')
-        k.emit('// Note: the PfWeightLayout parameters (ndm_wt,nt_wt,P,N) are given by:')
+        k.emit('// Note: the PfWeightLayout parameters (ndm_wt,nt_wt,N,P) are given by:')
         k.emit('//   - ndm_wt = (B*W) / ndm_out_per_wt')
         k.emit('//   - nt_wt = nt_in / nt_in_pwer_wt')
-        k.emit('//   - P = 3*log2(W) + 1')
         k.emit('//   - N = frequency_subbands.N')
+        k.emit('//   - P = 3*log2(W) + 1')
         k.emit('//')
         k.emit('// FIXME assuming 32 threads/block and 16 threadblocks/SM for now')
         k.emit()
@@ -830,12 +830,12 @@ class PfWeightLayout:
         The W-array in global memory
         ----------------------------
         
-        The W-array is a logical 4-d array with shape (ndm_wt,nt_wt,P,N) parameterized by:
+        The W-array is a logical 4-d array with shape (ndm_wt,nt_wt,N,P) parameterized by:
         
           - ndm_wt = number of coarse DMs in weights array
           - nt_wt = number of coarse time samples in weights array
-          - P = number of peak-finding profiles
           - N = number of frequency subbands N
+          - P = number of peak-finding profiles
 
         Before describing the global memory layout, a few more definitions:
 

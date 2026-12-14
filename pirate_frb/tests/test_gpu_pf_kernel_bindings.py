@@ -24,20 +24,20 @@ from ..utils import atomic_print
 def _expand_weights(wt, layout):
     """Numpy version of GpuPfWeightLayout.to_gpu(), following its docstring.
 
-    Maps logical weights (nbeams, ndm_wt, nt_wt, P, N) to the 7-d GPU shape
+    Maps logical weights (nbeams, ndm_wt, nt_wt, N, P) to the 7-d GPU shape
     (nbeams, ndm_wt, Touter, Pouter, N, Tinner, Pinner), padding the profile axis by
     repeating profile P-1. Returns a contiguous host array (no Touter padding).
     """
 
-    B, D, T, P, N = wt.shape
+    B, D, T, N, P = wt.shape
     Pi, Ti = layout.Pinner, layout.Tinner
     Po = layout.Pouter
-    assert (P, N) == (layout.P, layout.N)
+    assert (N, P) == (layout.N, layout.P)
 
     p = np.minimum(np.arange(Po * Pi), P-1)
-    x = wt[:, :, :, p, :]                              # (B, D, T, Po*Pi, N)
-    x = x.reshape(B, D, T // Ti, Ti, Po, Pi, N)        # (B, D, To, Ti, Po, Pi, N)
-    return x.transpose(0, 1, 2, 4, 6, 3, 5).copy()     # (B, D, To, Po, N, Ti, Pi)
+    x = wt[..., p]                                     # (B, D, T, N, Po*Pi)
+    x = x.reshape(B, D, T // Ti, Ti, N, Po, Pi)        # (B, D, To, Ti, N, Po, Pi)
+    return x.transpose(0, 1, 2, 5, 4, 3, 6).copy()     # (B, D, To, Po, N, Ti, Pi)
 
 
 def _random_weights(shape):
@@ -91,7 +91,7 @@ def test_gpu_pf_kernel_bindings():
     assert kernel.nbatches == nbatches
     assert kernel.Dout == pf.time_downsampling
     assert (kernel.nprofiles, fs.M, fs.N, kernel.K) == (ref.P, ref.M, ref.N, ref.xdm_rank)
-    assert (layout.P, layout.N) == (kernel.nprofiles, fs.N)
+    assert (layout.N, layout.P) == (fs.N, kernel.nprofiles)
     assert list(kernel.params.subband_counts) == list(pf.subband_counts)
     assert kernel.expected_wt_shape == layout.get_shape(B, pf.ndm_wt, pf.nt_wt)
     assert kernel.expected_wt_strides == layout.get_strides(B, pf.ndm_wt, pf.nt_wt)
@@ -102,7 +102,7 @@ def test_gpu_pf_kernel_bindings():
 
     in_shape = (B, pf.ndm_out << kernel.K, fs.M, nt_in)
     out_shape = (B, pf.ndm_out, pf.nt_out)
-    wt_shape = (B, pf.ndm_wt, pf.nt_wt, kernel.nprofiles, fs.N)
+    wt_shape = (B, pf.ndm_wt, pf.nt_wt, fs.N, kernel.nprofiles)
     stream = cp.cuda.Stream()
 
     for ichunk in range(nchunks):

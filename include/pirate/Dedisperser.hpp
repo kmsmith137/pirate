@@ -264,7 +264,7 @@ struct GpuDedisperser
 
     // Copies host-side peak-finding weights to the GPU weight arrays (wt_arrays[itree]) for a
     // single tree, filling all 'nbatches_wt' weight slots. 'pf_weights' has shape
-    // (nbatches_wt, beams_per_batch, t.ndm_wt, t.nt_wt, t.nprofiles, t.frequency_subbands.N),
+    // (nbatches_wt, beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles),
     // with t = plan->trees[itree]. Unlike fill_analytic_weights(), the weights may differ per
     // slot and per beam. Must be called after allocate(). Does NOT synchronize -- the caller
     // owns any race conditions on the pf_weights (see the FIXME in the High-level API section).
@@ -498,7 +498,7 @@ struct ReferenceDedisperserBase
     ksgpu::Array<float> input_array;
 
     // Befre calling dedisperse(), caller should fill 'wt_arrays' (peak-finding weights).
-    // Shape is (beams_per_batch, t.ndm_wt, t.nt_wt, t.nprofiles, t.frequency_subbands.N)
+    // Shape is (beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles)
     //   where t = plan->trees.at(itree).
     std::vector<ksgpu::Array<float>> wt_arrays;    // length ntrees
 

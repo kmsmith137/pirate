@@ -127,12 +127,12 @@ void GpuPfWeightLayout::to_gpu(Array<void> &dst, const Array<float> &src) const
 
     if (src.ndim != 5) {
         stringstream ss;
-        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, P, N), got " << src.shape_str();
+        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, N, P), got " << src.shape_str();
         throw runtime_error(ss.str());
     }
 
-    xassert_eq(src.shape[3], P);
-    xassert_eq(src.shape[4], N);
+    xassert_eq(src.shape[3], N);
+    xassert_eq(src.shape[4], P);
     xassert(src.on_host());   // read element by element below
 
     long nbeams = src.shape[0];
@@ -164,7 +164,7 @@ void GpuPfWeightLayout::to_gpu(Array<void> &dst, const Array<float> &src) const
                                 long tw = touter*Tinner + tinner;
                                 long p = min(pouter*Pinner + pinner, P-1);
 
-                                float w = src.at({b,dm_wt,tw,p,n});
+                                float w = src.at({b,dm_wt,tw,n,p});
                                 tmp.at({b,dm_wt,touter,pouter,n,tinner,pinner}) = w;
                             }
                         }
@@ -185,12 +185,12 @@ Array<void> GpuPfWeightLayout::to_gpu(const Array<float> &src) const
 
     if (src.ndim != 5) {
         stringstream ss;
-        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, P, N), got " << src.shape_str();
+        ss << "GpuPfWeightLayout::to_gpu(): expected shape (nbeams, ndm_wt, nt_wt, N, P), got " << src.shape_str();
         throw runtime_error(ss.str());
     }
 
-    xassert_eq(src.shape[3], P);
-    xassert_eq(src.shape[4], N);
+    xassert_eq(src.shape[3], N);
+    xassert_eq(src.shape[4], P);
 
     long nbeams = src.shape[0];
     long ndm_wt = src.shape[1];
@@ -271,14 +271,14 @@ void ReferencePeakFindingKernel::apply(
     ksgpu::Array<float> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
     ksgpu::Array<uint> &out_argmax,    // shape (beams_per_batch, ndm_out, nt_out)
     const ksgpu::Array<float> &in,     // shape (beams_per_batch, ndm_out << K, M, nt_in)
-    const ksgpu::Array<float> &wt,     // shape (beams_per_batch, ndm_wt, nt_wt, nprofiles, N)
+    const ksgpu::Array<float> &wt,     // shape (beams_per_batch, ndm_wt, nt_wt, N, nprofiles)
     long ibatch, bool debug)
 {
     const PeakFindingKernelParams &p = params;
     xassert_shape_eq(out_max, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
     xassert_shape_eq(out_argmax, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
     xassert_shape_eq(in, ({p.beams_per_batch, p.ndm_out << K, fs.M, nt_in}));
-    xassert_shape_eq(wt, ({p.beams_per_batch, p.ndm_wt, p.nt_wt, nprofiles, fs.N}));
+    xassert_shape_eq(wt, ({p.beams_per_batch, p.ndm_wt, p.nt_wt, fs.N, nprofiles}));
 
     xassert(out_max.on_host());
     xassert(out_argmax.on_host());
@@ -355,7 +355,6 @@ void ReferencePeakFindingKernel::apply(
     // ---- _peak_find() logic starts here ----
 
     long P = nprofiles;
-    long N = fs.N;
 
     long Wds = xdiv(params.ndm_out, params.ndm_wt);  // downsampling factor ndm_out -> ndm_wt
     long Tds = xdiv(params.nt_out, params.nt_wt);    // downsampling factor nt_out -> nt_wt
@@ -363,13 +362,13 @@ void ReferencePeakFindingKernel::apply(
 
     xassert_shape_eq(out_max, ({B,D,nt_out}));
     xassert_shape_eq(out_argmax, ({B,D,nt_out}));
-    xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, nprofiles, fs.N}));
-    xassert(wt.get_ncontig() >= 2);  // (p,n) must be contiguous
+    xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, fs.N, nprofiles}));
+    xassert(wt.get_ncontig() >= 2);  // (n,p) must be contiguous
 
     for (long b = 0; b < B; b++) {
         for (long d = 0; d < D; d++) {
             for (long tout = 0; tout < nt_out; tout++) {
-                const float *wp = &wt.at({b,d/Wds,tout/Tds,0,0});  // shape (P,N) contiguous
+                const float *wp = &wt.at({b,d/Wds,tout/Tds,0,0});  // shape (N,P) contiguous
 
                 // Inner loops compute one output array element, by looping over
                 // peak-finding kernels, with loop ordering (p,m,isamp).
@@ -387,10 +386,10 @@ void ReferencePeakFindingKernel::apply(
                       for (int m = 0; m < M; m++) {
                         const float *row = &tmp_arr.at(l).at({b,d,mu,m,0});   // length tmp_nt[l]
                         int n = fs.m_to_n[m];
-                        float w0 = l ? 0.0f : wp[n];      // p = 0 (only for l=0)
-                        float w1 = wp[(3*l+1)*N + n];     // p = (3*l+1)
-                        float w2 = wp[(3*l+2)*N + n];     // p = (3*l+2)
-                        float w3 = wp[(3*l+3)*N + n];     // p = (3*l+3)
+                        float w0 = l ? 0.0f : wp[n*P];    // p = 0 (only for l=0)
+                        float w1 = wp[n*P + 3*l+1];       // p = (3*l+1)
+                        float w2 = wp[n*P + 3*l+2];       // p = (3*l+2)
+                        float w3 = wp[n*P + 3*l+3];       // p = (3*l+3)
 
                         // Each iteration of the isamp-loop corresponds to one time sample in the
                         // tmp[l] array, or (dt) time samples in the original input array.
@@ -461,8 +460,8 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
 
     xassert_shape_eq(out_max, ({B,D,nt_out}));
     xassert_shape_eq(in_tokens, ({B,D,nt_out}));
-    xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, P, N}));
-    xassert(wt.get_ncontig() >= 2);  // (p,n) must be contiguous
+    xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, N, P}));
+    xassert(wt.get_ncontig() >= 2);  // (n,p) must be contiguous
 
     xassert(out_max.on_host());
     xassert(in_tokens.on_host());
@@ -507,7 +506,7 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
                 // Token parsing (token -> (m,mu,isamp,p)) ends here!
 
                 long n = fs.m_to_n.at(m);
-                float w = wt.at({b, d/Wds, tout/Tds, p, n});
+                float w = wt.at({b, d/Wds, tout/Tds, n, p});
 
                 int nsamp = tmp_nout[l];       // count
                 int S = tmp_sout[l];       // spacing
@@ -537,8 +536,8 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
                          << " -> (w=" << w << ", x0=" << x0 << ", x1=" << x1 << ", x2=" << x2 << ", x3=" << x3 << ")"
                          << " -> " << out_max.at({b,d,tout}) << endl;
 
-                    cout << "  wt.at(" << b << "," << (d/Wds) << "," << (tout/Tds) << "," << p << "," << n << ")"
-                         << " = " << wt.at({b,d/Wds,tout/Tds,p,n}) << endl;
+                    cout << "  wt.at(" << b << "," << (d/Wds) << "," << (tout/Tds) << "," << n << "," << p << ")"
+                         << " = " << wt.at({b,d/Wds,tout/Tds,n,p}) << endl;
 
                     for (int i = 0; i < 4; i++)
                         cout << "  tmp_arr.at(" << l << ").at(" << b << "," << d << "," << mu << "," << m << "," << (I + tout*nsamp + isamp + (i-3)*S) << ")"
@@ -591,13 +590,13 @@ Array<float> ReferencePeakFindingKernel::make_random_input_array()
 //         base_weights[d,n,p] = 1/sqrt(pf_var[p]). Appropriate for testing a bare peak-finding
 //         or cdd2 kernel (whose input is unit-variance).
 //
-//   out shape = (beams_per_batch, ndm_wt, nt_wt, nprofiles, N)   (float)
+//   out shape = (beams_per_batch, ndm_wt, nt_wt, N, nprofiles)   (float)
 //
 // Then fill 'out':
-//   randomize=true:  out[b,d,t,p,n] = x * base_weights[d,n,p], where 'x' is a sparse random
+//   randomize=true:  out[b,d,t,n,p] = x * base_weights[d,n,p], where 'x' is a sparse random
 //                    value -- per (b,d,t) we draw an "occupancy" p0, then for each (n,p) the
 //                    weight is zero with probability ~(1-p0), else uniform in [0,1).
-//   randomize=false: out[b,d,t,p,n] = base_weights[d,n,p] (no random multiplier).
+//   randomize=false: out[b,d,t,n,p] = base_weights[d,n,p] (no random multiplier).
 
 void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<double> &variances, bool randomize) const
 {
@@ -610,7 +609,7 @@ void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<d
 
     const bool bare = (variances.size == 0);
 
-    xassert_shape_eq(out, ({B,D,T,P,N}));
+    xassert_shape_eq(out, ({B,D,T,N,P}));
     xassert(out.on_host());
     xassert(out.is_fully_contiguous());
 
@@ -646,12 +645,12 @@ void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<d
         }
     }
 
-    // Phase 2: fill 'out'. The (p,n) block of 'out' is contiguous (p outer, n inner), so
-    // we write it sequentially through 'op'. For a fixed d, base_weights is a tiny (N*P)
-    // array that stays in cache, so the strided read base_weights[d,n,p] = bw_d[n*P+p] is cheap.
+    // Phase 2: fill 'out'. The (n,p) block out[b,d,t] has the layout of base_weights[d], so
+    // each block is a (scaled) copy of the contiguous N*P block bw_d, written sequentially
+    // through 'op'.
     std::mt19937 &rng = ksgpu::default_rng();
     const float *bw = base_weights.data;      // (D,N,P)
-    float *op = out.data;                      // (B,D,T,P,N), fully contiguous
+    float *op = out.data;                      // (B,D,T,N,P), fully contiguous
 
     for (long b = 0; b < B; b++) {
         for (long d = 0; d < D; d++) {
@@ -660,18 +659,15 @@ void PeakFindingKernelParams::fill_host_weights(Array<float> &out, const Array<d
                 // 'randomize' is loop-invariant; branch here rather than per element.
                 if (randomize) {
                     float p0 = rand_uniform(0.01f, 1.1f, rng);
-                    for (long p = 0; p < P; p++) {
-                        for (long n = 0; n < N; n++) {
-                            float r = rand_uniform(0.0f, 1.0f, rng);
-                            float x = (r < p0) ? rand_uniform(0.0f, 1.0f, rng) : 0.0f;
-                            *op++ = x * bw_d[n*P + p];
-                        }
+                    for (long i = 0; i < N*P; i++) {
+                        float r = rand_uniform(0.0f, 1.0f, rng);
+                        float x = (r < p0) ? rand_uniform(0.0f, 1.0f, rng) : 0.0f;
+                        *op++ = x * bw_d[i];
                     }
                 }
                 else {
-                    for (long p = 0; p < P; p++)
-                        for (long n = 0; n < N; n++)
-                            *op++ = bw_d[n*P + p];
+                    for (long i = 0; i < N*P; i++)
+                        *op++ = bw_d[i];
                 }
             }
         }
@@ -930,7 +926,7 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
     Array<float> cpu_in_large = ref_kernel_large.make_random_input_array();
     xassert_shape_eq(cpu_in_large, ({total_beams, ndm_out << K, M, nchunks * nt_in_per_chunk}));
 
-    Array<float> cpu_wt_large({total_beams, ndm_wt, nchunks * nt_wt_per_chunk, P, N}, af_uhost | af_zero);
+    Array<float> cpu_wt_large({total_beams, ndm_wt, nchunks * nt_wt_per_chunk, N, P}, af_uhost | af_zero);
     params_large.fill_host_weights(cpu_wt_large, Array<double>(), /*randomize=*/true);
 
     Array<float> cpu_out_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
@@ -1228,8 +1224,8 @@ void PfWeightReaderMicrokernel::test_random()
     int Mpad = val.Mouter * val.Minner;
     int Ppad = wl.Pouter * wl.Pinner;
 
-    // Input array: (1,1,nt_wt,P,N), where the length-1 axes are beams and DMs.
-    Array<float> in_cpu({1,1,nt_wt,P,N}, af_rhost | af_random);
+    // Input array: (1,1,nt_wt,N,P), where the length-1 axes are beams and DMs.
+    Array<float> in_cpu({1,1,nt_wt,N,P}, af_rhost | af_random);
 
     // Output array: (nt_out, Mouter*Minner, Pouter*Pinner)
     Array<float> out_cpu({nt_out,Mpad,Ppad}, af_rhost | af_zero);
@@ -1243,7 +1239,7 @@ void PfWeightReaderMicrokernel::test_random()
 
                 for (int ppad = 0; ppad < Ppad; ppad++) {
                     int p = min(ppad, P-1);
-                    out_cpu.at({tout,mpad,ppad}) = in_cpu.at({0,0,tw,p,n});
+                    out_cpu.at({tout,mpad,ppad}) = in_cpu.at({0,0,tw,n,p});
                 }
             }
         }
@@ -1667,7 +1663,7 @@ void ReferencePfSquare::test_vs_peak_finder()
          << "    nchunks = " << nchunks << endl;
 
     // Weights = 1, so the peak-finder's (w*y) is the raw linear response y.
-    Array<float> wt({beams_per_batch, 1L, nt_in, P, N}, af_uhost | af_zero);
+    Array<float> wt({beams_per_batch, 1L, nt_in, N, P}, af_uhost | af_zero);
     for (long i = 0; i < wt.size; i++)
         wt.data[i] = 1.0f;
 

@@ -1212,7 +1212,7 @@ void GpuDedisperser::_fill_analytic_weights(const Array<double> &freq_variances)
         pf_params.total_beams = 1;
 
         // Non-random weights from the analytic variances.
-        Array<float> host_weights({1, t.ndm_wt, t.nt_wt, t.nprofiles, N}, af_rhost | af_zero);
+        Array<float> host_weights({1, t.ndm_wt, t.nt_wt, N, t.nprofiles}, af_rhost | af_zero);
         pf_params.fill_host_weights(host_weights, tree_variance.at(itree), /*randomize=*/ false);
 
         // Fill the first beam slot via to_gpu(), then duplicate it to all 'nslots' beam slots with
@@ -1281,11 +1281,11 @@ void GpuDedisperser::_fill_all_weights(long itree, const Array<float> &pf_weight
     xassert((itree >= 0) && (itree < ntrees));
 
     const DedispersionTree &t = plan->trees.at(itree);
-    xassert_shape_eq(pf_weights, ({params.nbatches_wt, beams_per_batch, t.ndm_wt, t.nt_wt, t.nprofiles, t.frequency_subbands.N}));
+    xassert_shape_eq(pf_weights, ({params.nbatches_wt, beams_per_batch, t.ndm_wt, t.nt_wt, t.frequency_subbands.N, t.nprofiles}));
 
     // wt_arrays[itree] flattens (nbatches_wt, beams_per_batch, ...inner); slot 's' is the
     // (beams_per_batch, ...inner) block, matching one pf_weights[s] of logical shape
-    // (beams_per_batch, ndm_wt, nt_wt, nprofiles, N) after to_gpu()'s layout transform
+    // (beams_per_batch, ndm_wt, nt_wt, N, nprofiles) after to_gpu()'s layout transform
     // (which also converts fp32 -> fp16 if needed).
     const GpuPfWeightLayout &wl = cdd2_kernels.at(itree)->pf_weight_layout;
     for (long s = 0; s < params.nbatches_wt; s++) {
@@ -1346,7 +1346,7 @@ std::pair<double, double> peak_finding_test_tolerance(Dtype dtype, long n, doubl
 
 // Helper for test_one(): checks PeakFindingKernelParams::fill_host_weights() with
 // randomize=false, element by element, against its definition in PeakFindingKernel.hpp:
-// out[b,d,t,p,n] = 1/sqrt(variances[d,n,p]), or 1/sqrt(pf_var[p]) if 'variances' is empty.
+// out[b,d,t,n,p] = 1/sqrt(variances[d,n,p]), or 1/sqrt(pf_var[p]) if 'variances' is empty.
 //
 // The other checks in test_one() give the GPU and reference dedispersers the same weights, so
 // they would still pass with fill_host_weights() mapping (subband, profile) wrongly. Every
@@ -1370,24 +1370,24 @@ static void check_fill_host_weights(const PeakFindingKernelParams &pf_params, co
     conv.variance(&x, /*S=*/1, /*nt=*/1, P, pf_var.data());
 
     for (bool bare : {false, true}) {
-        Array<float> out({B,D,T,P,N}, af_uhost | af_zero);
+        Array<float> out({B,D,T,N,P}, af_uhost | af_zero);
         pf_params.fill_host_weights(out, bare ? Array<double>() : variances, /*randomize=*/ false);
 
         // fill_host_weights() computes rsqrtf() of the variance rounded to float, so it agrees
         // with 1/sqrt() to float rounding, not exactly.
-        const float *op = out.data;   // (B,D,T,P,N), fully contiguous
+        const float *op = out.data;   // (B,D,T,N,P), fully contiguous
         for (long b = 0; b < B; b++) {
             for (long d = 0; d < D; d++) {
                 for (long t = 0; t < T; t++) {
-                    for (long p = 0; p < P; p++) {
-                        for (long n = 0; n < N; n++) {
+                    for (long n = 0; n < N; n++) {
+                        for (long p = 0; p < P; p++) {
                             double v = bare ? pf_var[p] : variances.data[(d*N + n)*P + p];
                             double want = 1.0 / sqrt(v);
                             double got = *op++;
                             if (!(fabs(got - want) <= 1.0e-6 * want)) {
                                 stringstream ss;
-                                ss << "check_fill_host_weights(): bare=" << bare << ", (b,d,t,p,n)=("
-                                   << b << "," << d << "," << t << "," << p << "," << n << "): got "
+                                ss << "check_fill_host_weights(): bare=" << bare << ", (b,d,t,n,p)=("
+                                   << b << "," << d << "," << t << "," << n << "," << p << "): got "
                                    << got << ", expected 1/sqrt(" << v << ") = " << want;
                                 throw runtime_error(ss.str());
                             }
@@ -1546,7 +1546,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         long T = t.nt_wt;
         long P = t.nprofiles;
         long N = t.frequency_subbands.N;
-        pf_wt_cpu.at(itree) = Array<float> ({nbatches_wt,B,D,T,P,N}, af_rhost | af_zero);
+        pf_wt_cpu.at(itree) = Array<float> ({nbatches_wt,B,D,T,N,P}, af_rhost | af_zero);
     }
     
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
