@@ -623,7 +623,7 @@ def _sec_sweep(rep, ncase):
     raises rather than hangs but only after max_attempts. The rates live in comments today,
     which is exactly where a measured number goes stale.
 
-    Only the two draws that are NAMED FUNCTIONS are reported. test_varmap_vs_sweep and
+    Only the draw that is a NAMED FUNCTION is reported. test_varmap_vs_sweep and
     test_sweep_column_norms_random build their arguments inline, so there is nothing to call;
     factoring them out is what it would take to add them here.
 
@@ -631,12 +631,11 @@ def _sec_sweep(rep, ncase):
     acceptance rate is defined by a cost model evaluated on it. Skipped without a device.
     """
 
-    from ..varmap.tests import _draw_gpu_vs_cpu_case, _draw_restriction_config, _rng
+    from ..varmap.tests import _draw_gpu_vs_cpu_case, _rng
 
     rep.section('varmap.tests: the sweep rejection loops',
                 subtitle=f'{ncase} accepted cases each (every attempt builds a DedispersionPlan)',
-                consumer='test --varmap: test_sweep_gpu_vs_cpu_random,'
-                         ' test_restriction_vs_sweep')
+                consumer='test --varmap: test_sweep_gpu_vs_cpu_random')
 
     rng = _rng()
     try:
@@ -647,10 +646,8 @@ def _sec_sweep(rep, ncase):
         return
 
     for (label, fn, band, consumer) in [
-        ('_draw_gpu_vs_cpu_case', lambda: _draw_gpu_vs_cpu_case(rng=rng)[3], (20, 100),
+        ('_draw_gpu_vs_cpu_case', lambda: _draw_gpu_vs_cpu_case(rng=rng)[2], (20, 100),
          'test_sweep_gpu_vs_cpu_random'),
-        ('_draw_restriction_config', lambda: _draw_restriction_config(rng)[2], (0.5, 40),
-         'test_restriction_vs_sweep; the tightest filter in varmap/tests.py'),
     ]:
         t0 = time.time()
         attempts = [fn() for _ in range(ncase)]

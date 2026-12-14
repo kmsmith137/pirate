@@ -31,7 +31,6 @@ from .lp import (LpConfig, solve_covering_lps, q_step, w_step, covering_lp_data,
                  fix_nonneg, apply_repair, violation_stats, check_nonneg,
                  blocking_is_exact,
                  solve_cover_lp, solve_cover_lp_cuts)
-from .brute_force import compute_variance_multimap
 from .detrender_free import (SdMatrix, SdPlan,
                              compute_detrender_free_base_map,
                              compute_detrender_free_multi_map)

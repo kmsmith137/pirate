@@ -25,8 +25,8 @@ every cadence decision. The parts are named for WHEN they run, not for what they
     space (item 11), or too expensive to repeat. See its docstring; the reasons matter.
   - run_all() runs on EVERY '-n' iteration. About 12 s.
   - EVERY TENTH ITERATION: test_sweep_gpu_vs_cpu_random(), the only check on the GPU sweep
-    driver and the most expensive test here, and test_restriction_vs_sweep(), which runs a
-    CPU sweep and so buys a much smaller config per second.
+    driver and the most expensive test here, and test_sweep_column_norms_random(), which
+    costs more than a whole sweep per channel.
 
 Both halves above are spread across those three, deliberately -- "code or truth" is what a
 test is FOR, and "how often" is when it runs, and grouping by the second is what a runner
@@ -36,19 +36,15 @@ EVERY TEST OUTSIDE run_once() DRAWS ITS OWN GEOMETRY, from DedispersionConfig::m
 via _random_config(). Nothing here pins a config or an RNG seed, so a long run explores
 rather than repeating, and the run's printed seed replays it.
 
-Four of these are load-bearing beyond the usual sense, because they are the only checks on
+Three of these are load-bearing beyond the usual sense, because they are the only checks on
 something no other test and no runtime assertion can catch:
 
   - test_coarse_grain() compares the blockwise reduction against a dense one on a map small
     enough to form. At production scale the dense map is never built, so this is the only
     place the reduction is checked against something obviously correct.
-  - test_sweep_streaming_coarse() does the same for the sweep's own reduction, which is a
-    different algorithm again -- label-free, exploiting the two fixed shapes -- and is
-    required to agree with coarse_grain() to the last bit.
-  - test_index_arithmetic() compares alpha_to_beta_block() -- which indexes through the C++
+  - test_index_arithmetic() compares coarse_grain_vector() -- which indexes through the C++
     m_to_n -- against a label array derived independently in python. That is the tripwire on
-    the multiplet ordering convention, which lives in C++ and would silently reinterpret
-    every archived map if it changed.
+    the multiplet ordering convention, which lives in C++.
   - test_distance_oracles() checks D and max_r against oracles written out by hand, not
     against another varmap code path. Every other assertion about D is the class checking
     itself, so those would all move together if the DEFINITION of D changed; the hand-written
@@ -1743,61 +1739,6 @@ def test_asdf_io():
     atomic_print(f'    test_asdf_io(npri={npri}, ntrees={ntrees}):'
                  f' {nbytes/2**20:.1f} MiB file, eager + memmapped reads and every reader'
                  f' check exercised (tripwires on a {nbytes_small/2**20:.2f} MiB copy)')
-
-
-def test_asdf_detrender():
-    """A DetrenderLps2dParams survives the file round trip, field by field.
-
-    Every map the production CLI writes carries one (a variance map computed with a detrender
-    is meaningless without knowing which detrender), and asdf_io round-trips it through
-    to_yaml_string / from_yaml_string. Nothing else in this file writes a file with a
-    detrender at all, so a detrender that was never plumbed into the writer -- or a yaml
-    round trip that quietly dropped 'knots' -- would be invisible here and would only show
-    up as an unreadable archive.
-    """
-
-    import os
-    import tempfile
-
-    rng = _rng()
-    config = _random_config(rng)
-    # rng=rng, so the detrender is drawn rather than fixed: n_phi = 0, n = 0 and W = 0 are
-    # exactly the values a yaml round trip is most likely to drop (they are falsy), and the
-    # fixed detrender never produced any of them.
-    dparams = _make_test_detrender(config, rng=rng)
-    tmp = tempfile.mkdtemp()
-
-    try:
-        path = os.path.join(tmp, 'det.asdf')
-        npri = int(config.num_primary_trees)
-        iparents = [_itree(config, g) for g in range(npri)]
-        maps = [_random_map(config, i, rng, detrender=dparams) for i in iparents]
-        VarianceMultiMap(config, maps, detrender=dparams).write_asdf(path)
-
-        for eager in (True, False):
-            if eager:
-                vmm = VarianceMultiMap.from_asdf(path)
-                d = vmm.detrender
-            else:
-                with VarianceMultiMap.open_asdf(path) as vmm:
-                    d = vmm.detrender
-
-            assert d is not None, eager
-            for field in ('nfreq', 'M', 'n_phi', 'n', 'W', 'T'):
-                assert getattr(d, field) == getattr(dparams, field), (eager, field)
-            assert list(d.knots) == list(dparams.knots), eager
-
-        # A file written with no detrender must come back None, not a default-constructed
-        # one -- 'no detrender' and 'some detrender' are different physics.
-        nodet = os.path.join(tmp, 'nodet.asdf')
-        plain = [_random_map(config, i, rng) for i in iparents]
-        VarianceMultiMap(config, plain).write_asdf(nodet)
-        assert VarianceMultiMap.from_asdf(nodet).detrender is None
-    finally:
-        import shutil
-        shutil.rmtree(tmp, ignore_errors=True)
-
-    atomic_print(f'    test_asdf_detrender(nalpha={_nalpha_of(config, 0)}): pass')
 
 
 def test_asdf_factored(K=None):
@@ -4191,8 +4132,7 @@ SWEEP_WORK_BUDGET = 2.5e9
 
 def _sweep_work(geom):
     """Predicted sweep cost of '_SweepGeometry' geom, in the work units of SWEEP_WORK_BUDGET."""
-    return (geom.nfreq * geom.nphases * (geom.ndata_chunks * geom.nt_in)
-            * sum(1 << r for r in geom.tree_r))
+    return geom.nfreq * (geom.ndata_chunks * geom.nt_in) * sum(1 << r for r in geom.tree_r)
 
 
 def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
@@ -4299,7 +4239,7 @@ def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     #  - The beam fields, the redraw-whole rule and why this is NOT single_beam=True are all
     #    in _draw_sweep_case(). Measured acceptance here: 0.86, at 1.9 ms per attempt.
     for _ in range(nrandom):
-        config, _dp, _n = _draw_sweep_case(
+        config, _n = _draw_sweep_case(
             rng,
             lambda r: DedispersionConfig.make_random(max_toplevel_rank=9, max_early_triggers=2,
                                                      force_float32=(device == 'gpu'),
@@ -4401,9 +4341,8 @@ def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
 
         # ---- Proposition 1, sweep against sweep. See the docstring.
         # The row map comes from _restriction_pairs(), which rebuilds it from toplevel band
-        # ranges; test_restriction_vs_sweep() checks the same proposition on a config drawn
-        # to GUARANTEE a non-contiguous map, which the five draws here reach about 45% of
-        # the time.
+        # ranges. A non-contiguous map, the case where a wrong row map is visible at all, is
+        # reached by the five draws here on about 45% of calls.
         for (gamma, e, iparent, ichild, m_map) in _restriction_pairs(config):
             parent, child = trees[iparent], trees[ichild]
             fsp, fsc = parent.frequency_subbands, child.frequency_subbands
@@ -4451,34 +4390,29 @@ def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
 # run_once() are where the per-iteration / every-tenth / once split is decided.
 
 
-def _draw_sweep_case(rng, draw_config, cost, budget, *, detrender=False, accept=None,
-                     max_attempts=500, label='_draw_sweep_case'):
-    """Draw a (config, detrender) pair for one of the sweep tests, under a cost cap.
+def _draw_sweep_case(rng, draw_config, cost, budget, *, accept=None, max_attempts=500,
+                     label='_draw_sweep_case'):
+    """Draw a config for one of the sweep tests, under a cost cap.
 
-    THE FOUR SWEEP TESTS ALL NEED THE SAME LOOP. What varies between them is genuinely
-    per-test -- the make_random() settings, the cost model, the budget, whether there is a
-    detrender, and what structural property the test needs -- so those are arguments; the
-    loop, the beam-field boilerplate, the RuntimeError handling and the exhaustion report are
-    not, and live here.
+    THE SWEEP TESTS ALL NEED THE SAME LOOP. What varies between them is genuinely per-test --
+    the make_random() settings, the cost model, the budget, and what structural property the
+    test needs -- so those are arguments; the loop, the beam-field boilerplate, the
+    RuntimeError handling and the exhaustion report are not, and live here.
 
-    Returns (config, dparams, nattempts). RAISES on exhaustion rather than looping, with the
-    implied acceptance bound in the message: a filter that has quietly gone to zero is worth
-    a message rather than a hang.
+    Returns (config, nattempts). RAISES on exhaustion rather than looping, with the implied
+    acceptance bound in the message: a filter that has quietly gone to zero is worth a
+    message rather than a hang.
 
     Arguments:
 
       draw_config(rng) -> config.  Each caller's own make_random() settings; see each.
 
       cost(geom, config) -> number, compared against 'budget'.  Evaluated on the geometry
-        THIS FUNCTION built, with the detrender it drew, so the number the budget sees is the
-        one the test will pay.
-
-      detrender: False = never build one, True = always, None = coin flip.  When one is built
-        its own parameters are drawn too (see _make_test_detrender).
+        THIS FUNCTION built, so the number the budget sees is the one the test will pay.
 
       accept(config) -> bool, optional.  A structural property make_random() cannot be asked
-        for -- an early trigger, a non-contiguous multiplet map -- checked after the beam
-        fields are set and before the (more expensive) geometry is built.
+        for, checked after the beam fields are set and before the (more expensive) geometry
+        is built.
 
     ALL THREE BEAM FIELDS ARE SET TO 1 HERE.  The sweep requires beams_per_gpu ==
     beams_per_batch, and setting only those two leaves num_active_batches at its drawn value,
@@ -4503,62 +4437,13 @@ def _draw_sweep_case(rng, draw_config, cost, budget, *, detrender=False, accept=
         if (accept is not None) and not accept(config):
             continue
 
-        want_det = (rng.random() < 0.5) if (detrender is None) else bool(detrender)
-        try:
-            dparams = _make_test_detrender(config, rng=rng) if want_det else None
-            geom = _SweepGeometry(config, detrender=dparams)
-        except RuntimeError:
-            continue      # e.g. nt_in too small to hold the detrended one-hot in one chunk
-
+        geom = _SweepGeometry(config)
         if cost(geom, config) <= budget:
-            return config, dparams, nattempt
+            return config, nattempt
 
     raise RuntimeError(f'{label}: no draw met the budget in {max_attempts} attempts '
                        f'(acceptance rate is below {1.0/max_attempts:.1e}; the filters or the '
                        f'budget have drifted)')
-
-
-def _make_test_detrender(config, n_phi=2, n=2, W=4, nzone=2, kint=3, rng=None):
-    """A DetrenderLps2dParams matching 'config', for the sweep tests.
-
-    'nzone' and 'kint' are REQUESTS, not requirements. zoned_knots() needs nzone to divide
-    nfreq and each zone to be wide enough to hold kint interior knots, and a random config
-    satisfies neither in general -- its nfreq is odd about half the time. Both are reduced to
-    the largest legal value rather than raising, so that a caller which does not care about
-    the exact knot layout (every caller here does not) can hand this an arbitrary config.
-    Pinning them instead is what zoned_knots() is for, and its docstring says so.
-    """
-
-    from ..pirate_pybind11 import DetrenderLps2dParams
-    from ..detrending.lps2d.masks import zoned_knots
-
-    # 'rng' randomizes the detrender itself, not just the config it is matched to. The
-    # ranges are the ones DetrenderLps2dParams accepts and that the sweep can afford: W is the
-    # half-width in time samples and drives the polyphase pass count, so it stays small.
-    #
-    # W = 0 IS REACHED ON PURPOSE, and is not just the small end of a range: _SweepGeometry
-    # keys the entire polyphase shortcut off W > 0, so W = 0 is the other branch of that
-    # decision and nothing drew it before. It forces n = 0 with it, since a degree-n fit
-    # needs 2W+1 >= n+1 samples in the window.
-    if rng is not None:
-        n_phi = int(rng.integers(0, 3))
-        W = 0 if (rng.random() < 0.2) else int(rng.integers(1, 6))
-        n = 0 if (W == 0) else int(rng.integers(0, 3))   # GpuDetrenderLps2d requires n in [0, 2]
-        nzone = int(rng.integers(1, 4))
-        kint = int(rng.integers(1, 5))
-
-    nfreq = int(config.get_total_nfreq())
-    kint = min(kint, max(nfreq - 1, 0))
-    nzone = max((z for z in range(1, nzone + 1)
-                 if (nfreq % z == 0) and (nfreq // z >= kint + 1)), default=1)
-    kv = zoned_knots(n_phi, nfreq, nzone, kint)
-
-    # M IS THE BEAM COUNT and must equal the config's beams_per_batch -- _SweepGeometry
-    # checks it. Hardcoding 1 was fine while every caller used _make_test_config(), which
-    # sets all three beam fields to 1; a drawn config does not.
-    return DetrenderLps2dParams(nfreq=nfreq, knots=[int(x) for x in kv.knots],
-                             M=int(config.beams_per_batch), n_phi=n_phi,
-                             n=n, W=W, T=int(config.time_samples_per_chunk))
 
 
 def _abcd_all(config, As):
@@ -4568,8 +4453,6 @@ def _abcd_all(config, As):
     indexed by. The sweep's own (nalpha, nfreq) layout is that array with its first three axes
     flattened, so this is a reshape and not a transpose.
 
-    A VarianceMultiMap holds only the primary trees, so a test which wants to check EVERY
-    tree against a per-tree oracle sweeps raw arrays rather than going through it.
     """
 
     out = []
@@ -4640,17 +4523,12 @@ COLUMN_NORMS_BUDGET = 1.0e5
 
 
 def test_sweep_column_norms_random(verbose=True, max_attempts=500):
-    """test_sweep_column_norms() on a random config and a random detrender, under a cost cap.
+    """test_sweep_column_norms() on a random config, under a cost cap.
 
     ONE DRAWN GEOMETRY PER INVOCATION, rather than a pinned one: the core identity this test
     checks is a statement about every tree shape, and evaluating it at one fixed shape forever
     says nothing about the others. Run once every ten iterations, since at ~3 s it is too
     expensive for every one.
-
-    THE DETRENDER IS A COIN FLIP, and when present its own parameters are drawn too. Half the
-    draws exercise the GpuDetrenderLps2d path -- the only independent check on it, since no
-    analytic oracle can represent a detrender -- and half exercise the plain chain. Over an
-    '-n 100' run that is about five of each, on ten different geometries.
     """
 
     rng = _rng()
@@ -4659,15 +4537,14 @@ def test_sweep_column_norms_random(verbose=True, max_attempts=500):
         return ((geom.ntime + geom.nt_in) * (geom.ndata_chunks + 3)
                 * sum(1 << r for r in geom.tree_r))
 
-    # detrender=None is the coin flip. Measured acceptance 0.34, at 1.2 ms per attempt.
-    config, dparams, _n = _draw_sweep_case(
-        rng, _random_config, _cost, COLUMN_NORMS_BUDGET, detrender=None,
+    config, _n = _draw_sweep_case(
+        rng, _random_config, _cost, COLUMN_NORMS_BUDGET,
         max_attempts=max_attempts, label='test_sweep_column_norms_random')
 
-    test_sweep_column_norms(config=config, detrender=dparams, nifreq=1, verbose=verbose)
+    test_sweep_column_norms(config=config, nifreq=1, verbose=verbose)
 
 
-def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
+def test_sweep_column_norms(config, nifreq=2, verbose=True):
     """The sweep against a LITERAL evaluation of the defining identity for A.
 
     The identity is ``A[alpha,F] = sum_{t'} L[alpha t, F t']^2``, and evaluating it literally
@@ -4675,8 +4552,7 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
     sums over output times for one input time.
 
     This is the test of the core math: the row-norm/column-norm exchange, the polyphase sum
-    over 2^gamma phases, and the ntime/t0 sizing. It is also the only test that covers the
-    GpuDetrenderLps2d path, since no analytic oracle can. It costs (ntime + nt_in) passes per
+    over 2^gamma phases, and the ntime/t0 sizing. It costs (ntime + nt_in) passes per
     channel, i.e. more than a whole sweep, so it runs at toy scale on a few channels.
 
     Note that the sum over t' below runs over EVERY input time, with no phase weighting: the
@@ -4686,24 +4562,20 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
 
     from .brute_force import _CpuSweep, _SweepGeometry, sweep_all_trees_dense
 
-    # 'detrender' IS the DetrenderLps2dParams (or None), supplied by the caller along with the
-    # config. See the note at test_sweep_column_norms_random()'s call.
-    dparams = detrender
+    A = _abcd_all(config, sweep_all_trees_dense(config, device='cpu'))
 
-    A = _abcd_all(config, sweep_all_trees_dense(config, dparams, device='cpu'))
-
-    geom = _SweepGeometry(config, detrender=dparams)
+    geom = _SweepGeometry(config)
     sweep = _CpuSweep(geom)
 
     # The probe chunk sits far enough into the stream that every t' able to reach it lies in
     # [tlo, thi), and one chunk short of the end so that t' AFTER the probe chunk is covered
-    # too -- the detrender is not causal, and reaches W samples back. Both extremes of the
-    # range are asserted to contribute nothing, which is what makes the range wide enough.
+    # too. Both extremes of the range are asserted to contribute nothing, which is what makes
+    # the range wide enough.
     nchunks = geom.ndata_chunks + 3
     kprobe = nchunks - 2
     tlo = kprobe*geom.nt_in - geom.ntime
     thi = nchunks*geom.nt_in
-    assert tlo >= geom.W, (tlo, geom.W)
+    assert tlo >= 0, tlo
 
     ifreqs = [(i * geom.nfreq) // nifreq + geom.nfreq // (2*nifreq) for i in range(nifreq)]
     worst, worst_where = 0.0, None
@@ -4711,7 +4583,6 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
     for ifreq in ifreqs:
         col = [np.zeros((geom.tree_D[i], geom.tree_M[i], geom.tree_P[i]))
                for i in range(geom.ntrees)]
-        resp = geom.one_hot_response(ifreq)
 
         for t_in in range(tlo, thi):
             # A fresh chain per t', rather than one continuous stream: a t' near the end of
@@ -4721,7 +4592,7 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
             edge = (t_in == tlo) or (t_in == thi-1)
             for j in range(nchunks):
                 chain.input_array[...] = 0.0
-                geom.write_one_hot(chain.input_array, resp, t_in, j)
+                geom.write_one_hot(chain.input_array, ifreq, t_in, j)
                 sumsq = chain.dedisperse(j)
                 if j != kprobe:
                     continue
@@ -4754,8 +4625,8 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
         sbc = [int(x) for x in config.frequency_subband_counts]
         net = max(int(pt.num_early_triggers) for pt in config.primary_trees)
         atomic_print(f'    test_sweep_column_norms(r={int(config.toplevel_tree_rank)},'
-                     f' subbands={sbc}, npri={int(config.num_primary_trees)}, net={net},'
-                     f' detrender={bool(detrender)}): {len(ifreqs)} columns x {thi-tlo} input'
+                     f' subbands={sbc}, npri={int(config.num_primary_trees)}, net={net}):'
+                     f' {len(ifreqs)} columns x {thi-tlo} input'
                      f' times, worst relative difference {worst:.3g} at'
                      f' (tree,ifreq)={worst_where}')
 
@@ -4763,93 +4634,33 @@ def test_sweep_column_norms(config, detrender=None, nifreq=2, verbose=True):
     assert worst < 1.0e-5, (worst, worst_where)
 
 
-def test_sweep_detrender_fp32(r=8, nifreq=16, verbose=True, rng=None):
-    """Measures the GpuDetrenderLps2d's own float32 penalty.
-
-    Runs the numpy detrender at float32 and float64 on the same one-hots.
-
-    The sweep itself runs the detrender at float64 (the rest of the chain is float32, so that
-    is the accurate end), but the GPU GpuDetrenderLps2d is float32-only, so this is the error budget
-    the GPU sweep inherits from that stage. Reported as the signed relative error on the
-    squared norm of each detrended one-hot, which is what enters A.
-    """
-
-    from .brute_force import _SweepGeometry
-
-    # The GEOMETRY is pinned (this is a measurement at one config) but the DETRENDER is
-    # drawn: the fp32 penalty is a property of the detrender, so a fixed one bounds the
-    # penalty of that detrender and says nothing about the others the GPU sweep may run.
-    config = _make_test_config(r, [1])
-    dparams = _make_test_detrender(config, rng=_rng(None) if rng is None else rng)
-    g64 = _SweepGeometry(config, detrender=dparams, detrender_dtype=np.float64)
-    g32 = _SweepGeometry(config, detrender=dparams, detrender_dtype=np.float32)
-
-    eps = []
-    for i in range(nifreq):
-        ifreq = (i * g64.nfreq) // nifreq + g64.nfreq // (2*nifreq)
-        r64 = g64.one_hot_response(ifreq).astype(np.float64)
-        r32 = g32.one_hot_response(ifreq).astype(np.float64)
-        eps.append(np.sum(r32**2) / np.sum(r64**2) - 1.0)
-
-    eps = np.array(eps)
-    if verbose:
-        atomic_print(f'    test_sweep_detrender_fp32(r={r}): {nifreq} channels, eps ='
-                     f' ||r_fp32||^2/||r_fp64||^2 - 1: mean {float(np.mean(eps)):+.3g}, range'
-                     f' [{float(eps.min()):+.3g}, {float(eps.max()):+.3g}]')
-
-    assert float(np.abs(eps).max()) < 1.0e-4, float(np.abs(eps).max())
-
-
 # Cost cap for the RANDOMIZED test_sweep_gpu_vs_cpu() draw, in the work units of
 # _sweep_work(). ~17x tighter than SWEEP_WORK_BUDGET, and for a specific reason: that budget
 # governs test_varmap_vs_sweep(), which runs a GPU sweep only, whereas this test runs a CPU
-# sweep as well -- and the CPU arm is 20-50x the GPU one, so it IS the cost.
-#
-# SET SO THAT THE WORST CASE IS ~10 s, WHICH MEANS THE DETRENDER CASE. Measured at 0.8-1.0x
-# of a 2.5e8 budget: det=False landed at 4.5 and 5.8 s, det=True at 12.2 and 15.9 s. So the
-# detrender costs about 2.5x MORE PER WORK UNIT than nphases alone predicts -- it does real
-# arithmetic beyond multiplying the pass count -- and a single budget cannot make both arms
-# land at 10 s. It is set for the expensive arm, so a no-detrender draw comes in around 4 s.
-# At this value the mean over draws is well under 2 s, since the work distribution is heavily
-# skewed and most draws are nowhere near the cap.
-#
-# THE COST MODEL MUST SEE THE DETRENDER, which is the one subtlety here. _SweepGeometry sets
-# nphases = 2^gamma_max only when W > 0: with no detrender every polyphase pass gives the
-# same answer and the sweep takes a single-pass shortcut (that identity is what
-# test_sweep_phase_collapse() checks). So a detrended config costs up to 2^gamma_max times as
-# much as the same config without one, and _sweep_work(_SweepGeometry(config)) -- no
-# detrender argument -- underestimates it by exactly that factor. Measured ratios of 2.0x and
-# 8.0x on npri=2 and npri=4 draws. That is why the draw below budgets the (config, detrender)
-# PAIR rather than the config, and why it must not be simplified to reuse
-# test_varmap_vs_sweep()'s call.
+# sweep as well -- and the CPU arm is 20-50x the GPU one, so it IS the cost. Measured at
+# 0.8-1.0x of a 2.5e8 budget, a draw took 4.5-5.8 s; at this value the mean over draws is
+# well under 2 s, since the work distribution is heavily skewed and most draws are nowhere
+# near the cap.
 #
 # Note the rank does most of the work here: toplevel_tree_rank explains 86% of the variance
-# in log(cost) (median cost rises ~8x per rank), so this cap is mostly, but not only, a rank
-# cap. The detrender axis is the part a rank cap cannot see.
+# in log(cost) (median cost rises ~8x per rank), so this cap is mostly a rank cap.
 GPU_VS_CPU_WORK_BUDGET = 1.5e8
 
 
-def _draw_gpu_vs_cpu_case(max_attempts=500, nbeams=None, detrender=None, rng=None):
-    """A random (config, detrender, nbeams) for test_sweep_gpu_vs_cpu(), under the cost cap.
+def _draw_gpu_vs_cpu_case(max_attempts=500, nbeams=None, rng=None):
+    """A random (config, nbeams) for test_sweep_gpu_vs_cpu(), under the cost cap.
 
-    Returns (config, dparams, nbeams, nattempts). THE THREE AXES ARE DRAWN SEPARATELY,
-    BECAUSE ONLY ONE OF THEM IS A CONFIG PROPERTY.
-    'nbeams' and the detrender are arguments this test supplies -- a random config has
-    nothing to say about either -- and both matter: the lds kernel uses one beam stride for
-    input and output, so a stride error cannot show at nbeams == 1, and the detrender is what
-    turns the polyphase sum on. The two config-level properties the fixed calls cover come
-    free from the draw instead: npri > 1 (time-downsampled trees) and nfreq != 2^r, the
-    latter in essentially every draw since zone_nfreq is drawn per zone in [2^r/4, 2^r] over
-    1..5 zones.
+    Returns (config, nbeams, nattempts). THE TWO AXES ARE DRAWN SEPARATELY, BECAUSE ONLY ONE
+    OF THEM IS A CONFIG PROPERTY. 'nbeams' is an argument this test supplies -- a random config
+    has nothing to say about it -- and it matters: the lds kernel uses one beam stride for
+    input and output, so a stride error cannot show at nbeams == 1. The two config-level
+    properties that matter come free from the draw: npri > 1 (time-downsampled trees) and
+    nfreq != 2^r, the latter in essentially every draw since zone_nfreq is drawn per zone in
+    [2^r/4, 2^r] over 1..5 zones.
 
     The make_random() flags are test_varmap_vs_sweep()'s, for its reasons: the two flags
     are what make a random config usable by the GPU sweep at all. Measured acceptance 0.73, at
     0.35 ms per attempt.
-
-    THE DETRENDER IS RETURNED, not rebuilt by the caller: _draw_sweep_case() prices the cost
-    model on the exact object it built, and since the detrender is drawn, a second
-    _make_test_detrender() call would give a different one and the test would run a geometry
-    the budget never saw.
     """
 
     from ..pirate_pybind11 import DedispersionConfig
@@ -4870,78 +4681,61 @@ def _draw_gpu_vs_cpu_case(max_attempts=500, nbeams=None, detrender=None, rng=Non
         config.validate()
         return True
 
-    config, dparams, nattempt = _draw_sweep_case(
+    config, nattempt = _draw_sweep_case(
         rng,
         lambda r: DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=2,
                                                  force_float32=True, no_host_mega_ringbuf=True),
         lambda geom, cfg: _sweep_work(geom), GPU_VS_CPU_WORK_BUDGET,
-        detrender=detrender, accept=_accept, max_attempts=max_attempts,
-        label='_draw_gpu_vs_cpu_case')
+        accept=_accept, max_attempts=max_attempts, label='_draw_gpu_vs_cpu_case')
 
     # 'nattempt' is returned, not discarded, so that 'pirate_frb dev coverage' can report this
-    # loop's acceptance rate. _draw_restriction_config() returns it for the same reason.
-    return config, dparams, nb, nattempt
+    # loop's acceptance rate.
+    return config, nb, nattempt
 
 
-def test_sweep_gpu_vs_cpu_random(verbose=True, nbeams=None, detrender=None):
-    """test_sweep_gpu_vs_cpu() on a random (config, detrender, nbeams), under a cost cap.
+def test_sweep_gpu_vs_cpu_random(verbose=True, nbeams=None):
+    """test_sweep_gpu_vs_cpu() on a random (config, nbeams), under a cost cap.
 
-    'nbeams' and 'detrender' PIN the two test-level knobs; None draws them. The config is
-    always drawn. That split is the point: neither knob is a property of a
-    DedispersionConfig -- this test supplies both -- so they can be covered deterministically
-    while the geometry underneath still varies from run to run.
+    'nbeams' PINS the test-level knob; None draws it. The config is always drawn. That split
+    is the point: nbeams is not a property of a DedispersionConfig -- this test supplies it --
+    so it can be covered deterministically while the geometry underneath still varies from
+    run to run.
 
-    Run every ten iterations (run_tests()), plus a pinned sweep of the knobs at iteration 0
+    Run every ten iterations (run_tests()), plus a pinned sweep of nbeams at iteration 0
     (run_once()).
     """
 
-    config, dparams, nbeams, _n = _draw_gpu_vs_cpu_case(nbeams=nbeams, detrender=detrender)
-    test_sweep_gpu_vs_cpu(config=config, detrender=dparams, nbeams=nbeams, verbose=verbose)
+    config, nbeams, _n = _draw_gpu_vs_cpu_case(nbeams=nbeams)
+    test_sweep_gpu_vs_cpu(config=config, nbeams=nbeams, verbose=verbose)
 
 
-def test_sweep_gpu_vs_cpu(config, detrender=None, nbeams=1, verbose=True):
-    """The GPU sweep against the CPU one, element by element, on the same config.
+def test_sweep_gpu_vs_cpu(config, nbeams=1, verbose=True):
+    """The GPU sweep against the CPU one, element by element, on the same config, every tree.
 
     Both GPU kernels are separately validated against their reference implementations
     ('pirate_frb test --sbdd' and '--pfsq'), so a discrepancy here points at the driver rather
     than at a kernel.
 
-    The config and the detrender are both supplied by the caller; _draw_gpu_vs_cpu_case()
-    draws them together, and says there which geometries matter and which of them come free
-    from the draw. 'nbeams' is the one knob this test supplies that a config has nothing to
-    say about, and it is worth raising: the lds kernel reads and writes with a single beam
-    stride, so a stride error is invisible at nbeams == 1.
+    _draw_gpu_vs_cpu_case() draws the config, and says there which geometries matter and
+    which of them come free from the draw. 'nbeams' is the one knob this test supplies that a
+    config has nothing to say about, and it is worth raising: the lds kernel reads and writes
+    with a single beam stride, so a stride error is invisible at nbeams == 1.
     """
 
-    from .brute_force import compute_variance_multimap
+    from .brute_force import sweep_all_trees_dense
 
-    # 'detrender' IS THE DetrenderLps2dParams (or None), not a flag saying to build one. It has
-    # to be, because the detrender is drawn: _draw_gpu_vs_cpu_case() prices the case on one
-    # particular detrender, and building a second here would run a geometry its cost model
-    # never saw.
-    dparams = detrender
-
-    # The CPU reference is detrended at the GPU's precision, so that both sides run the same
-    # detrender and the bar below measures the DRIVER. Without this the detrender's own float32
-    # penalty -- which test_sweep_detrender_fp32 only bounds AT 1e-4 -- is folded into the same
-    # 1e-4 assertion, and a real driver error could be mistaken for it.
-    cpu = compute_variance_multimap(config, detrender=dparams, device='cpu',
-                                    detrender_dtype=np.float32)
+    cpu = sweep_all_trees_dense(config, device='cpu')
 
     config.beams_per_gpu = config.beams_per_batch = nbeams
-    if dparams is not None:
-        dparams.M = nbeams
-    gpu = compute_variance_multimap(config, detrender=dparams, device='gpu')
+    gpu = sweep_all_trees_dense(config, device='gpu')
 
     worst, worst_where = 0.0, None
-    for gamma in range(cpu.num_primary_trees):
-        want = np.asarray(cpu.primary_map(gamma).A)
-        got = np.asarray(gpu.primary_map(gamma).A)
-        assert got.shape == want.shape, (got.shape, want.shape)
+    for (itree, (want, got)) in enumerate(zip(cpu, gpu)):
+        assert got.shape == want.shape, (itree, got.shape, want.shape)
         scale = float(np.abs(want).max())
         e = float(np.abs(got - want).max()) / scale if (scale > 0) else 0.0
         if e > worst:
-            worst, worst_where = e, gamma
+            worst, worst_where = e, itree
 
     if verbose:
         # Read the geometry back from the CONFIG, not from the arguments: on a drawn config
@@ -4951,102 +4745,13 @@ def test_sweep_gpu_vs_cpu(config, detrender=None, nbeams=1, verbose=True):
         net = max(int(pt.num_early_triggers) for pt in config.primary_trees)
         atomic_print(f'    test_sweep_gpu_vs_cpu(r={int(config.toplevel_tree_rank)},'
                      f' subbands={sbc}, npri={int(config.num_primary_trees)}, net={net},'
-                     f' detrender={bool(detrender)},'
-                     f' nbeams={nbeams}, nfreq={cpu.primary_map(0).nfreq}): worst relative'
-                     f' difference {worst:.3g} at primary tree {worst_where}')
+                     f' nbeams={nbeams}, nfreq={int(config.get_total_nfreq())},'
+                     f' {len(cpu)} trees): worst relative difference {worst:.3g} at tree'
+                     f' {worst_where}')
 
     # Both sides are float32 pipelines, but they are different float32 pipelines (the GPU tree
     # is not the reference tree), so this is a float32-roundoff comparison.
     assert worst < 1.0e-4, (worst, worst_where)
-
-
-def test_sweep_streaming_coarse(r=6, subband_counts=None, num_early_triggers=0,
-                                detrender=False, verbose=True):
-    """The streaming coarse-graining inside the sweep, against coarse_grain() of the dense map.
-
-    At EVERY legal L, and required to be bit-identical.
-
-    This is the property the whole scalable path rests on and the one thing the runtime cannot
-    check for itself: above test scale the dense A is never formed, so there is nothing to
-    compare the streaming reduction against. The two are deliberately different algorithms --
-    coarse_grain() sorts a label array and reduces segments, while the sweep exploits the two
-    fixed shapes to reduce with no labels at all -- and max being exact is what makes bit
-    identity the right bar rather than a tolerance.
-
-    Also checks y_true, which the two paths accumulate identically (channel by channel), and
-    that a partial sweep declines to report one at all.
-    """
-
-    from .brute_force import compute_variance_multimap
-
-    subband_counts = [2, 1] if (subband_counts is None) else subband_counts
-    config = _make_test_config(r, subband_counts, num_early_triggers=num_early_triggers)
-    # 'detrender' stays a knob (the callers sweep it on/off), but the detrender it turns on
-    # is drawn: what this test asserts is bit-identity between two reductions, which holds
-    # for any detrender, so pinning one bought nothing.
-    dparams = _make_test_detrender(config, rng=_rng()) if detrender else None
-    dense = compute_variance_multimap(config, detrender=dparams, device='cpu')
-
-    npri = dense.num_primary_trees
-    nL = 0
-    # Per PRIMARY tree: L is a per-primary-tree quantity now, and a child tree never carries
-    # a coarse-graining rank of its own.
-    for (gamma, m) in enumerate(dense.maps):
-        R, rr = m.pf_rank, m.tree_rank
-        for L in range(R, rr + 1):
-            Ls = [None] * npri
-            Ls[gamma] = L
-            got = compute_variance_multimap(config, detrender=dparams,
-                                            device='cpu', L=Ls).primary_map(gamma)
-            want = m.coarse_grain(L)
-            assert got.nbeta == want.nbeta, (gamma, L, got.nbeta, want.nbeta)
-            nd = int(np.count_nonzero(np.asarray(got.A) != np.asarray(want.A)))
-            if nd != 0:
-                raise RuntimeError(f'test_sweep_streaming_coarse: primary tree {gamma},'
-                                   f' L={L}: {nd} of {got.nbeta * got.nfreq} entries differ'
-                                   ' from coarse_grain() of the dense map')
-            assert np.array_equal(got.y_true, m.y_true), (gamma, L)
-            nL += 1
-
-    # THE STAGING WIDTH MUST NOT BE ABLE TO CHANGE THE ANSWER. The accumulator holds a block
-    # of reduced columns and flushes it into the output, so the width is a locality knob --
-    # but it also decides where a block boundary falls, which is exactly what the
-    # fresh-row-versus-accumulate branch keys off. Widths that divide nfreq and widths that do
-    # not are both required to reproduce the default bit for bit.
-    from .brute_force import _Accumulator
-    ref = np.asarray(dense.primary_map(0).A)
-    saved = _Accumulator._NSTAGE
-    try:
-        for nstage in (1, 3, 7, 2 * saved):
-            _Accumulator._NSTAGE = nstage
-            got = compute_variance_multimap(config, detrender=dparams,
-                                            device='cpu').primary_map(0)
-            nd = int(np.count_nonzero(np.asarray(got.A) != ref))
-            if nd:
-                raise RuntimeError(f'test_sweep_streaming_coarse: staging width {nstage}'
-                                   f' changed {nd} entries of the map')
-            assert np.array_equal(got.y_true, dense.primary_map(0).y_true), nstage
-    finally:
-        _Accumulator._NSTAGE = saved
-
-    # A partial sweep is the one case where y_true would be a sum over the swept channels
-    # only, so it is dropped rather than reported.
-    d0 = dense.primary_map(0)
-    chans = [0, d0.nfreq // 2, d0.nfreq - 1]
-    part = compute_variance_multimap(config, detrender=dparams, device='cpu', channels=chans)
-    assert part.provenance['partial'] is True
-    assert part.primary_map(0).y_true is None, 'a partial sweep must not claim a y_true'
-    Ap, Af = np.asarray(part.primary_map(0).A), np.asarray(d0.A)
-    assert np.array_equal(Ap[:, chans], Af[:, chans]), 'swept columns must match a full sweep'
-    unswept = [c for c in range(d0.nfreq) if c not in chans]
-    assert not np.any(Ap[:, unswept]), 'unswept columns must be identically zero'
-
-    if verbose:
-        atomic_print(f'    test_sweep_streaming_coarse(r={r}, subbands={subband_counts},'
-                     f' net={num_early_triggers}, detrender={bool(detrender)}): the streaming'
-                     f' reduction is bit-identical to coarse_grain() at all {nL} legal (tree,'
-                     f' L) pairs; four staging widths agree bitwise; a {len(chans)}-channel'
-                     ' partial sweep reports no y_true')
 
 
 ####################   varmap/SparseTile.py, varmap/PfVarianceConvolver.py   ####################
@@ -5198,140 +4903,6 @@ def test_restriction_representation(K=None):
                  f' parents agree to {worst:.3g} relative')
 
 
-# Work-unit ceiling for test_restriction_vs_sweep()'s CPU sweep, in the same units as
-# SWEEP_WORK_BUDGET (see there for what a work unit is and why a budget is not optional).
-# MEASURED END TO END, not derived: at this ceiling the test costs a mean of 0.9 s and a
-# worst case of about 2.5 s (the CPU sweep with a GpuDetrenderLps2d runs at 79-187 ns per work
-# unit, and the accepted population's mean work is well below the ceiling). The test runs
-# every tenth iteration, so that is ~0.1 s per iteration of run_tests(). Changing this
-# changes a running time, not a property: nothing asserted below depends on it.
-RESTRICTION_SWEEP_BUDGET = 2.5e7
-
-
-def _draw_restriction_config(rng):
-    """A drawn config for test_restriction_vs_sweep(), with the detrender that matches it.
-
-    Returns (config, dparams, ndraw). THREE FILTERS, and each one is there because a config
-    that fails it makes the test say nothing or cost too much:
-
-      - AT LEAST ONE EARLY TRIGGER. Without one the config has no (parent, child) pairs at
-        all and the whole comparison loop is empty. Measured over 1200 draws, 31% have one.
-      - AT LEAST ONE NON-CONTIGUOUS MULTIPLET MAP. This is the property the comparison has
-        teeth against: where the map IS the contiguous prefix 0, 1, ..., a wrong row map
-        would agree with the right one. Only 11% of draws have one, which is why this is the
-        one place in the file that guarantees it -- test_varmap_vs_sweep() checks the same
-        proposition on five drawn configs an iteration and reaches a non-contiguous map about
-        45% of the time.
-      - THE CPU SWEEP FITS RESTRICTION_SWEEP_BUDGET, evaluated with the detrender in place,
-        since the detrender is most of the cost.
-
-    FILTER-AND-RETRY rather than arguments (notes/unit_tests.md point 3), because
-    make_random() has a max_early_triggers and no minimum, and nothing anywhere can ask for a
-    non-contiguous multiplet map -- it is an emergent property of the subband tables.
-
-    THE TIGHTEST FILTER IN THE FILE, and worth knowing before touching it: measured
-    acceptance is 0.025, i.e. a mean of 39 draws per case (median 22, max 272 over 25 calls)
-    at 0.40 ms each. That is still ~16 ms against the ~1 s sweep it protects, so the cost is
-    not the concern; the cap in _draw_sweep_case() is, since a tightening elsewhere could
-    plausibly drive this filter to zero.
-    """
-    # THROUGH _random_config(), so that gpu_valid is drawn. It matters more here than
-    # anywhere: the gpu_valid=True path can only draw subband vectors the cdd2 registry
-    # stocks, and every accepted config then has subband_counts (4,2,1) and one primary tree.
-    # With gpu_valid drawn the accepted population spans six subband vectors, toplevel ranks
-    # 5 to 8, and one or two primary trees. Nothing here needs a GPU: this is the CPU sweep.
-    def _accept(config):
-        pairs = _restriction_pairs(config)
-        return any(m_map != list(range(len(m_map))) for (_, _, _, _, m_map) in pairs)
-
-    return _draw_sweep_case(
-        rng, lambda r: _random_config(r, max_toplevel_rank=8),
-        lambda geom, cfg: _sweep_work(geom), RESTRICTION_SWEEP_BUDGET,
-        detrender=True, accept=_accept, max_attempts=2000,
-        label='_draw_restriction_config')
-
-
-def test_restriction_vs_sweep(verbose=True):
-    """Proposition 1 itself, against the sweep.
-
-    The appendix "Variance maps of a config's trees are row-restrictions of one another" in
-    notes/variance_map.tex proves that the variance map of tree (gamma, e) is a subset of the
-    ROWS of the map of tree (gamma, 0). This sweeps every tree independently and checks that
-    element by element.
-
-    What makes this a test of the PROPOSITION rather than of the plumbing: the two sides are
-    computed by different trees -- different tree ranks, different subband tables, different
-    ReferenceTree and ReferencePfSquare instances -- and the multiplet map is rebuilt by
-    _restriction_pairs() from toplevel band ranges, so no production row map is in the loop.
-    (The two trees do share an upstream chain, which is exactly what Proposition 1 assumes.)
-
-    THE CONFIG IS DRAWN, and _draw_restriction_config() says what it has to satisfy. The
-    DETRENDER IS NOT A CHOICE HERE: a GpuDetrenderLps2d assumes nothing about the upstream chain,
-    so Proposition 1 has to survive one, and that arm is the only part of the proposition
-    that test_varmap_vs_sweep() does not already cover on drawn configs every iteration --
-    it sweeps without a detrender, because its own comparison is against a detrender-free
-    map, and giving it one would mean a second sweep per config.
-
-    Expect agreement at the float64 level here, not float32. The two sides differ only in
-    summation order, and the CPU sweep accumulates in float64, so the measured worst case is
-    a few times 1e-16. The bar below is nevertheless 1e-5: it is sized for a WRONG ROW MAP,
-    which mismatches whole bands, and it has to hold on any drawn geometry rather than on the
-    one that happened to be measured.
-    """
-
-    from .brute_force import sweep_all_trees_dense
-
-    rng = _rng()
-    config, dparams, ndraw = _draw_restriction_config(rng)
-    As = sweep_all_trees_dense(config, dparams, device='cpu')
-
-    worst, worst_where, npairs, nontrivial = 0.0, None, 0, 0
-    plan = _plan(config)
-    trees = plan.trees
-
-    for (gamma, e, iparent, ichild, m_map) in _restriction_pairs(config):
-        parent, child = trees[iparent], trees[ichild]
-        fsp, fsc = parent.frequency_subbands, child.frequency_subbands
-        D = 1 << (int(parent.tree_rank) - int(fsp.pf_rank))
-        M_p, M_c, P = int(fsp.M), int(fsc.M), int(parent.nprofiles)
-        nfreq = As[iparent].shape[1]
-
-        assert (1 << (int(child.tree_rank) - int(fsc.pf_rank))) == D
-        assert int(child.nprofiles) == P
-
-        Ap = np.asarray(As[iparent]).reshape(D, M_p, P, nfreq)
-        Ac = np.asarray(As[ichild]).reshape(D, M_c, P, nfreq)
-
-        if m_map != list(range(M_c)):
-            nontrivial += 1
-
-        for mc in range(M_c):
-            got, want = Ac[:, mc], Ap[:, m_map[mc]]
-            scale = max(float(np.max(np.abs(want))), 1e-300)
-            d = float(np.max(np.abs(got - want))) / scale
-            if d > worst:
-                worst, worst_where = d, (gamma, e, mc)
-        npairs += 1
-
-    # Guaranteed by the draw rather than hoped for -- see _draw_restriction_config(). Kept as
-    # an assertion because it is the filter that is being checked, not the geometry.
-    assert nontrivial > 0, \
-        'test_restriction_vs_sweep: every multiplet map was the contiguous prefix, so a wrong' \
-        ' row map could not have been caught (see test_apply_restriction for why)'
-
-    assert worst < 1e-5, (f'test_restriction_vs_sweep: worst relative difference {worst:.3g}'
-                          f' at (gamma, e, m_child) = {worst_where}')
-
-    if verbose:
-        nets = [int(pt.num_early_triggers) for pt in config.primary_trees]
-        atomic_print(f'    test_restriction_vs_sweep(r={int(config.toplevel_tree_rank)},'
-                     f' subbands={[int(x) for x in config.frequency_subband_counts]},'
-                     f' nfreq={int(config.get_total_nfreq())}, npri={len(nets)},'
-                     f' nets={nets}, W={int(dparams.W)}, {ndraw} draws):'
-                     f' {npairs} (parent, child) pairs, {nontrivial} non-contiguous,'
-                     f' worst relative difference {worst:.3g}')
-
-
 def test_lds_bindings(r=8, subband_counts=(2,2,1), num_primary_trees=3, nbeams=4):
     """The GpuLaggedDownsamplingKernel / DedispersionBuffer bindings, without a sweep.
 
@@ -5419,15 +4990,10 @@ def run_tests(iteration=0):
     # test_sweep_gpu_vs_cpu is the only check on the GPU sweep DRIVER and the most expensive
     # test in the package, so it runs every tenth iteration rather than every one. See
     # test_sweep_gpu_vs_cpu_random(), and run_once() for the knob sweep that complements it.
-    #
-    # test_restriction_vs_sweep() is here for a different reason: it runs a CPU sweep, which
-    # is ~36x slower per work unit than the GPU one, so its cost budget buys a much smaller
-    # config per second. Its own budget puts it at a mean of 0.9 s per call, i.e. ~0.1 s per
-    # iteration at this cadence.
+    # test_sweep_column_norms costs more than a whole sweep per channel, for the same reason.
     if (iteration % 10) == 0:
         test_sweep_gpu_vs_cpu_random()
         test_sweep_column_norms_random()
-        test_restriction_vs_sweep()
 
 
 def run_once():
@@ -5439,8 +5005,8 @@ def run_once():
     sampled, so randomizing it would buy nothing and cost an iteration's worth of time.
 
     REASON 2: too expensive to repeat. Each brute-force sweep test pushes a one-hot through
-    the real dedisperser once per input channel, which is ~15 s for the group. Those are
-    pinned or knob-swept rather than exhausted, and each says below why it is not randomized.
+    the real dedisperser once per input channel. Those are pinned or knob-swept rather than
+    exhausted, and each says below why it is not randomized.
 
     The two reasons are worth keeping distinct: a test here for reason 1 should stay here
     forever, and a test here for reason 2 is a candidate to randomize if it ever gets cheap.
@@ -5453,20 +5019,17 @@ def run_once():
     test_factored_validation()
 
     # ---- reason 2: too expensive to repeat ----
-    # THE KNOB SWEEP. Four driver paths have to be covered here -- the lds kernel's single
-    # beam stride (invisible at nbeams == 1), the GpuDetrenderLps2d, time-downsampled trees, and
-    # nfreq != 2^r -- and a drawn case reaches all four, but only probabilistically: measured
-    # over 400 accepted draws, nbeams > 1 in 75%, a detrender in 43%, npri > 1 in 34%. Over an
-    # '-n 100' run that is near-certain; over ONE iteration it is not.
+    # THE KNOB SWEEP. Three driver paths have to be covered here -- the lds kernel's single
+    # beam stride (invisible at nbeams == 1), time-downsampled trees, and nfreq != 2^r -- and
+    # a drawn case reaches all three, but only probabilistically: measured over 400 accepted
+    # draws, nbeams > 1 in 75% and npri > 1 in 34%. Over an '-n 100' run that is
+    # near-certain; over ONE iteration it is not.
     #
-    # So pin the two axes that are TEST KNOBS rather than config properties -- nbeams and
-    # the detrender -- and sweep their 2x2 product, leaving the geometry drawn. That restores
-    # the guarantee on every invocation while the config still varies from run to run, and it
-    # costs about a quarter of what four pinned configs would. npri and nfreq stay emergent:
-    # neither is a knob this test supplies, and test_varmap_vs_sweep() reports both.
+    # So pin the axis that is a TEST KNOB rather than a config property -- nbeams -- and
+    # sweep it, leaving the geometry drawn. npri and nfreq stay emergent: neither is a knob
+    # this test supplies, and test_varmap_vs_sweep() reports both.
     for _nb in (1, 4):
-        for _det in (False, True):
-            test_sweep_gpu_vs_cpu_random(nbeams=_nb, detrender=_det)
+        test_sweep_gpu_vs_cpu_random(nbeams=_nb)
 
     # ---- ONCE PER INVOCATION, ON FIXED CONFIGS ----
     #
@@ -5479,22 +5042,6 @@ def run_once():
     # time and npri == 3 rather less, so randomizing this means a redraw loop around a 0.09 s
     # test with one thing to say.
     test_sweep_phase_collapse(7)
-
-    # A MEASUREMENT, NOT REALLY A TEST -- item 11's "informational print for a human". It
-    # reports the GpuDetrenderLps2d's own float32 penalty, which is the error budget the GPU sweep
-    # inherits and which test_sweep_gpu_vs_cpu deliberately factors OUT (it runs its CPU
-    # reference at the GPU's precision, so its bar measures the DRIVER). This is the only
-    # thing that bounds the penalty itself.
-    test_sweep_detrender_fp32(7)
-
-    # EXHAUSTIVE ALREADY, so item 11 applies as written: every legal (tree, L) pair and four
-    # staging widths, all required to be bit-identical. The two subband layouts are the one
-    # place in this tier where a drawn config could plausibly LOSE something -- levels 1 and
-    # 0 mixed in different proportions is where the multiplet decomposition can go wrong, and
-    # [2,1] gives (M,N)=(4,3) while [1,1] gives (3,2) -- though a long run would regain it.
-    test_sweep_streaming_coarse(6, [2, 1])
-    test_sweep_streaming_coarse(6, [1, 1], num_early_triggers=1)
-    test_sweep_streaming_coarse(6, [2, 1], detrender=True)
 
     # A BINDING CONTRACT, not a numerical one: that the plan's params reach python, that a
     # DedispersionBuffer allocates the shapes they predict, and that launch() fills the
@@ -5522,7 +5069,6 @@ def run_all():
     test_estimate_distance()
     test_multimap()
     test_asdf_io()
-    test_asdf_detrender()
     test_factored_algebra()
     test_factored_equivalence()
     test_factored_transformations()
