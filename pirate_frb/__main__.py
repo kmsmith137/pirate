@@ -625,7 +625,7 @@ def varmap_bf(args):
 
     import numpy as np
     from .utils import integer_log2
-    from .varmap.NewVarianceMap import VarianceMap, coarse_grain_vector
+    from .varmap.VarianceMap import VarianceMap, coarse_grain_vector
     from .varmap.brute_force import _SweepGeometry, _CpuSweep, _GpuSweep
 
     config = DedispersionConfig.from_yaml(args.config_file)
@@ -1462,7 +1462,7 @@ def parse_coverage(subparsers):
     parser.add_argument('--reg', action='store_true',
                         help='Kernel registry marginals (what this build compiled, not a draw)')
     parser.add_argument('--varmap', action='store_true',
-                        help='varmap draws: _random_config(), the LP cell, the sweep loops')
+                        help='varmap draws: _random_config(), the sweep loops')
     parser.add_argument('--dt', action='store_true',
                         help='Detrending draws: random_knots(), random_nfreq(), the 2-d masks')
     parser.add_argument('--cfrb', action='store_true',

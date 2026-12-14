@@ -495,15 +495,9 @@ PYFILES = \
   pirate_frb/varmap/PfVarianceConvolver.py \
   pirate_frb/varmap/SparseTile.py \
   pirate_frb/varmap/VarianceMap.py \
-  pirate_frb/varmap/VarianceMultiMap.py \
-  pirate_frb/varmap/asdf_io.py \
-  pirate_frb/varmap/basis.py \
   pirate_frb/varmap/brute_force.py \
   pirate_frb/varmap/detrender_free.py \
-  pirate_frb/varmap/distance.py \
-  pirate_frb/varmap/lp.py \
   pirate_frb/varmap/mc.py \
-  pirate_frb/varmap/report.py \
   pirate_frb/varmap/tests.py \
   pirate_frb/fast_varmap/__init__.py \
   pirate_frb/fast_varmap/test_fast_varmap.py \

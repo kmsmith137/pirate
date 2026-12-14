@@ -68,7 +68,7 @@ def run_mc(config, freq_variances, *, device='gpu', nchunks=None, report_every=1
     """
 
     from .brute_force import _SweepGeometry
-    from .NewVarianceMap import VarianceMap
+    from .VarianceMap import VarianceMap
 
     v = np.asarray(freq_variances, dtype=np.float64)
 

@@ -35,7 +35,7 @@ def sweep_all_trees_dense(config, *, device='cpu', guard_chunk=True, progress=Fa
     """Sweep every input channel, and return every tree's dense matrix.
 
     The return value is a length-ntrees list of ``(nalpha, nfreq)`` float64 arrays, indexed
-    by itree, with rows in the FINE index order of the NewVarianceMap module docstring. TEST
+    by itree, with rows in the FINE index order of the VarianceMap module docstring. TEST
     SCALE only: at CHORD the base tree's matrix is 1.2 TiB.
 
     A CUDA device must already be selected (``ksgpu.set_cuda_device()``), even for

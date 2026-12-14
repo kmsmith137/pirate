@@ -1,15 +1,11 @@
-"""Analytic variance maps of a DedispersionConfig's trees, with no detrender.
+"""The analytic variance map of a DedispersionConfig's base tree, with no detrender.
 
-compute_detrender_free_base_map(config) returns the variance map A of the tree with
-(primary_tree_index, early_trigger_level) == (0, 0), computed analytically -- no dedisperser
-run, no DedispersionPlan, no GPU -- and returned in FACTORED form, A = Q W^T. The map is
-numerically low-rank because variances vary smoothly with input channel; see
-notes/variance_map.tex, subsection "Per-group SVD and stacking".
-
-Only the base tree is needed: with no detrender, every other tree's map is a ROW RESTRICTION
-of the base tree's (notes/variance_map.tex, appendix "Variance maps of a config's trees are
-row-restrictions of one another"). compute_detrender_free_multi_map() cashes that in,
-slicing one base map into a VarianceMultiMap that covers every primary tree.
+The base tree is the one with (primary_tree_index, early_trigger_level) == (0, 0). With no
+detrender every other tree's map is a subset of the base tree's ROWS (notes/variance_map.tex,
+appendix "Variance maps of a config's trees are row-restrictions of one another"), so the base
+tree's map determines them all; VarianceMap (VarianceMap.py) does that bookkeeping. This file
+computes the base tree's map -- no dedisperser run and no GPU -- in the form class SdPlan
+stores it.
 
 The algorithm, in outline:
 
@@ -17,64 +13,36 @@ The algorithm, in outline:
      range. Group those (channel, subband-set) entries by a key 'sdbits' which packs the
      delay-bit mask and the subband set, so that ONE tile computation and ONE convolution
      serve every subband seeing the same range. Measured, that is 2.9x to 5.7x fewer
-     convolutions than a per-multiplet route (one tile per (channel, multiplet) pair), which
-     is how the superseded pirate_frb.slow_avar did it.
-  2. Build one dense (capacity, D*P) matrix per group and SVD it, dropping small singular
-     values.
-  3. Lift each group's factors into a global (nbeta, Ktot) / (nfreq, Ktot) pair.
+     convolutions than one tile per (channel, multiplet) pair.
+  2. For each entry, compute one short row of variances, one per (delay, profile) pair of its
+     group, and store the rows group by group. At chord_sb2_et.yml (nalpha = 5.96e6) this
+     runs in about 15 seconds and the rows take 16 MiB, against 1.2 TiB for the dense map.
+  3. LIFT the rows to rows of the map: a fixed broadcast over coarse DMs and multiplets, with
+     a factor 2^(R-l) per subband at level l. SdPlan.lift() evaluates it at any set of rows,
+     for any array indexed like a stored row, which is what VarianceMap's apply(), column(),
+     dense() and factorize() are all built on.
 
-THE COST IS ALL IN STEP 3. Steps 1 and 2 run at full CHORD scale (chord_sb2_et.yml, nalpha =
-5.96e6) in 14 seconds and hold 17 MB of rows -- a scale at which a per-multiplet route
-cannot be built at all. The lift then materializes a dense (nbeta, Ktot) Q, which for a FINE map (L = None)
-is 0.36 GiB on toy.yml but 63.8 GiB at CHORD.
-
-THERE ARE TWO WAYS OVER THAT WALL, and which one applies depends on what the caller needs.
-
-THE FIRST IS 'L', and it is nearly free here. With no detrender the coarse-grained map is not
-a max at all but a SLICE -- keep the bottom of each dyadic DM block -- so the coarse map is
-built directly rather than by building the fine one and reducing it. At chord_sb2_et.yml the
-lifted Q goes 63.8 GiB (fine) -> 17.5 (L = R = 4) -> 4.3 (L = 6) -> 0.96 (L = 8). Almost all
-of that is the row count: Ktot only moves 1435 -> 1399 at L = 6, so what L buys is 14.6x
-SHORTER columns of Q, not more compressible groups. Steps 1 and 2 are unchanged by L by
-design -- it is the lift that goes away.
-
-THE SECOND IS TO SKIP STEP 3 ENTIRELY, which a caller who needs only A v can do: one variance
-vector per tree, for given input-channel variances, is what production actually consumes, and
-it comes from weighting each group's rows by v_F and lifting the sum -- no Q, no SVD. That is
-VarianceMap.apply() in python, and the C++ port in src_lib/varmap.cpp, reachable as
+THIS FILE IS THE REFERENCE for the C++ port in src_lib/varmap.cpp, reachable as
 pirate_frb.fast_varmap.compute_detrender_free_{varfine,varcoarse}, which is what production
-runs. THIS FILE REMAINS THE REFERENCE: the C++ is tested by asserting agreement with
-VarianceMap.apply(), which is built on SdPlan. If you change the algorithm, change it here
-first.
-
-A second, global SVD round reduces the rank further, and is now applied by default: Ktot is
-the SUM of the per-group ranks and nothing made those columns independent across groups, so
-the stacked factorization is routinely far from minimal. See VarianceMap.svd_optimize(),
-which runs AFTER the lift and removes 24% (toy.yml) to 60% (CHORD) of the rank, exactly.
+runs. The C++ is tested by asserting agreement with VarianceMap.apply(). If you change the
+algorithm, change it here first.
 
 TWO THINGS HERE ARE NON-OBVIOUS, and getting either wrong gives a wrong ANSWER rather than a
 crash. Both are derived at the code that implements them.
 
   - Every row is stored in a common "level-r" normalization, and the lift undoes it per
-    subband with a factor 2^(R-l). See SdPlan._emit() and the lift. Measured: omitting it
-    moves apply() by 75% on toy.yml.
+    subband with a factor 2^(R-l). See SdPlan._emit() and SdPlan.lift(). Measured: omitting
+    it moves apply() by 75% on toy.yml.
   - Half-aligned subbands whose footprint straddles the subband midpoint need their own
     branch. See SdPlan._tile_pass(). Measured: omitting it moves apply() by 1.6e-3 on
     toy.yml -- rare (1 row of 645) but not negligible.
-
-A THIRD, for the L path: y_true is defined at FINE granularity whatever the map's
-coarse-graining rank (VarianceMap's class docstring is explicit about this), so it cannot be
-read off the coarse factors. It is accumulated separately, in the full delay-bit basis, in
-'sd_vectors' -- see class SdPlan.
 """
 
-import time
+
 import dataclasses
 
 import numpy as np
 
-from .VarianceMap import VarianceMap, make_plan
-from .VarianceMultiMap import VarianceMultiMap
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
 from ..utils import atomic_print
@@ -269,14 +237,11 @@ class SdMatrix:
 
 
 class SdPlan:
-    """Everything except the lift, for the base tree of 'config'.
+    """The base tree's map of 'config', stored as per-group rows, and the lift to its rows.
 
     The constructor runs the four passes -- planning, sizing, tiles, factorization -- and
-    leaves two parallel accumulators. THE CONSTRUCTOR DOES NO LIFTING; lift_sd_vectors() is a
-    separate, opt-in step. That split is the reason this is a class rather than a function
-    call inside compute_detrender_free_base_map(): the per-group factors, not the lifted Q,
-    are what a second (global) SVD round and a coarse-graining pass would consume, and those
-    callers would otherwise be handed an O(nalpha) vector to discard.
+    leaves two parallel accumulators. THE CONSTRUCTOR DOES NO LIFTING: rows() and lift(), and
+    lift_sd_vectors(), are separate steps, so that a caller can lift to just the rows it needs.
 
     THE TWO ACCUMULATORS DO NOT SHARE A KEY SPACE, and that is the one thing to get right
     here:
@@ -351,7 +316,7 @@ class SdPlan:
           the two accumulators above.
 
       stats:
-          dict, which the caller folds into VarianceMap.history.
+          dict of counts, for reports and for 'pirate_frb dev coverage'.
     """
 
     def __init__(self, config, *, Lmat=None, epsilon=None, freq_variances=None,
@@ -389,8 +354,7 @@ class SdPlan:
 
         if Lmat is not None:
             Lmat = int(Lmat)
-            # Same bounds and the same wording as VarianceMap.coarse_grain(), so the two read
-            # the same. Below R is meaningless because beta's definition uses dc = d >>
+            # Below R is meaningless because beta's definition uses dc = d >>
             # (Lmat-R); above r is impossible because there are only 2^(r-R) coarse DMs to
             # merge. The message names the caller's spelling as well as this class's: nobody
             # outside SdPlan types 'Lmat'.
@@ -594,9 +558,10 @@ class SdPlan:
                 keys += [e.sdbits for e in self.straddled_plan[s0:]]
                 assert len(set(keys)) == len(keys), (ifreq, keys)
 
-        # A subband seeing no channel at all would give identically-zero rows of A, which
-        # breaks y_true and hence get_distance(). (The C++ twin asserts the same thing per
-        # subband rather than per multiplet; see SdPlan::plan_pass() in src_lib/varmap.cpp.)
+        # A subband seeing no channel at all would give identically-zero rows of A: outputs
+        # with no variance, whose peak-finding weight 1/sqrt(variance) would be infinite.
+        # (The C++ twin asserts the same thing per subband rather than per multiplet; see
+        # SdPlan::plan_pass() in src_lib/varmap.cpp.)
         assert seen_subbands == ((1 << N) - 1), \
             f'subband(s) {_iter_bits(((1 << N) - 1) & ~seen_subbands)} see no input channel'
 
@@ -760,8 +725,7 @@ class SdPlan:
             # d_full = d_m << (R-l) turns d_m's low (Lmat-R+l) bits into d_full's low Lmat.
             # And _remap_d() packs selected bits in order, so those bits occupy the LOWEST
             # n_rm packed positions, contiguously -- hence a reshape and a slice. Taking
-            # [:, -1, :] instead of [:, 0, :] would give a min-envelope, which is why the test
-            # set checks n_sliced > 0 and calls check_ref_covers_y_true().
+            # [:, -1, :] instead of [:, 0, :] would give a min-envelope.
             #
             # The max commutes with the group structure per column: at fixed F every alpha in
             # beta gets its value from ONE plan entry (they share the subband, and each
@@ -983,413 +947,3 @@ class _SdRows:
             dfull = (d[pos] << R) | ((m[pos] - mb) << (R - ll))
             du, inv = np.unique(dfull, return_inverse=True)
             self.by_subband.append((pos, du, inv.reshape(-1), p[pos]))
-
-
-def compute_detrender_free_base_map(config, *, L=None, epsilon=None, max_bytes=None,
-                                    svd_optimize=True, progress=False, debug=False):
-    """Analytic variance map of 'config''s base tree (ipri = et_level = 0), factored.
-
-    No detrender, no DedispersionPlan and no GPU. See the module docstring for the algorithm
-    and for the scaling limit.
-
-    Parameters
-    ----------
-    L : int or None
-        Coarse-graining rank, R <= L <= r, or None for a FINE map. The result equals
-        ``compute_detrender_free_base_map(config).coarse_grain(L)`` up to the SVD truncation
-        (measured, 8e-14 relative), and is very much cheaper: at chord_sb2_et.yml the lifted
-        Q goes from 63.8 GiB to 17.5 at L = R = 4, 4.3 at L = 6 and 0.96 at L = 8. See
-        VarianceMap's module docstring for the beta convention, and note L = R is NOT the
-        same as fine -- it leaves the DM axis alone but still merges M -> N, which is 3.6x at
-        chord_sb2_et.yml.
-
-        The whole optimization rests on the no-detrender monotonicity theorem
-        (notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM bits"),
-        which makes the max-envelope a SLICE. See SdPlan._emit().
-    epsilon : float or None
-        Relative singular-value threshold, per group. None uses
-        SdMatrix.default_epsilon().
-    max_bytes : int or None
-        Ceiling on the lifted Q, which is the only large allocation here (63.8 GiB for a fine
-        map at chord_sb2_et.yml scale), PLUS the svd-optimization scratch when that is on --
-        np.linalg.svd allocates its own (nbeta, Ktot) U, so the peak is about twice the Q.
-        None means NO LIMIT; the size is reported before the allocation either way, so a run
-        that is about to fail says why rather than being killed by the OOM reaper.
-    svd_optimize : bool
-        Rebuild the returned factorization at its true rank (VarianceMap.svd_optimize()).
-        Exact, and measured to remove 24% of the rank at toy.yml, 54-57% at CHIME and 59-60%
-        at CHORD. It is NOT free: it dominates this function's cost at scale (26 s to build
-        the map at chord_sb2_et.yml, 854 s to optimize it) and doubles the peak memory, which
-        is why it is a knob rather than unconditional.
-    debug : bool
-        Turn on SdPlan's planning-pass cross-checks.
-
-    Notes
-    -----
-    y_true IS FINE WHATEVER L IS -- a length-nalpha vector, per VarianceMap's convention --
-    so it is not the row sums of the returned (possibly coarse) matrix, and it cannot be read
-    off the coarse factors. It is accumulated separately; see SdPlan.
-
-    It is also the PRE-TRUNCATION row sum, i.e. the TRUE map's rather than the stored map's.
-    row_sums() will therefore differ from it at the 1e-11 level, and get_distance() will
-    return ~1 + 1e-11 rather than exactly 1. That is normal and is exactly what the distance
-    machinery is built to measure -- it is not a bug to fix.
-
-    is_admissible is True, for both values of L. Before truncation the fine map IS A_true and
-    the coarse map IS Abar (the max-envelope dominates every member by construction), so both
-    qualify. What is left is the SVD truncation, which is SIGNED: admissibility can fail by
-    O(epsilon) in max_diff, where epsilon is the per-group threshold -- measured between 1.0
-    and 7.6 times epsilon across four decades. Tighten epsilon if a stricter guarantee is
-    needed. Do not read max_r for this: it is a per-element relative measure with no floor,
-    so on toy.yml it reports 2.0e-9 for the same 2.7e-11 error, amplified ~200x by the
-    matrix's dynamic range.
-
-    pinned_columns stays empty; a caller who needs a nonnegative W column for the LP
-    machinery calls pin_column() afterwards.
-    """
-
-    t0 = time.time()
-
-    plan = SdPlan(config, Lmat=L, epsilon=epsilon, progress=progress, debug=debug)
-
-    r, R, N, M, P = plan.r, plan.R, plan.N, plan.M, plan.P
-    nfreq, ndm, nalpha = plan.nfreq, plan.ndm, plan.nalpha
-    lev, mbase = plan.lev, plan.mbase
-    stats = plan.stats
-    Ktot, nbeta = stats['Ktot'], stats['nbeta']
-    L = plan.Lmat                              # int()-ed and range-checked by SdPlan
-
-    nbytes = 8 * nbeta * Ktot
-    # Unconditional, not under 'progress': this is the number that makes an OOM diagnosable.
-    what = 'nalpha' if (L is None) else f'nbeta at L={L}'
-    atomic_print(f'compute_detrender_free_base_map: lifting to Q ({nbeta} x {Ktot}),'
-                 f' {nbytes/(1<<30):.2f} GiB ({what})')
-
-    # THE PEAK IS TWICE Q WHEN svd_optimize IS ON, not Q: np.linalg.svd(Q,
-    # full_matrices=False) allocates an (nbeta, Ktot) U of its own before the old Q can be
-    # freed. Checking only the lift would let a caller validate a budget and then need double
-    # it -- discovered, at CHORD scale, some minutes into a run that had already passed its
-    # own check.
-    peak = 2 * nbytes if svd_optimize else nbytes
-    if (max_bytes is not None) and (peak > max_bytes):
-        raise RuntimeError(f'compute_detrender_free_base_map: the lifted Q is'
-                           f' {nbytes/(1<<30):.1f} GiB ({what}={nbeta}, Ktot={Ktot})'
-                           + (f', and svd_optimize=True needs about twice that'
-                              f' ({peak/(1<<30):.1f} GiB peak)' if svd_optimize else '')
-                           + f', over the caller-supplied'
-                             f' max_bytes={max_bytes/(1<<30):.1f} GiB.'
-                           + ('' if (L is not None) else
-                              ' Passing L would shrink it by 2^(L-R) * M/N.')
-                           + (' Passing svd_optimize=False would halve the peak, at the cost'
-                              ' of a larger factor_rank.' if svd_optimize else ''))
-
-    Wtot = np.zeros((nfreq, Ktot))
-
-    # ---- the Q lift. Two branches; W is unchanged by L (coarse-graining acts on ROWS of A).
-
-    if L is None:
-        # A 4-d view of Q, so the per-subband writes are natural. Reshaped to (nalpha, Ktot)
-        # at the end, which is a no-op: alpha = (d*M + m)*P + p is exactly this axis order.
-        Qtot = np.zeros((ndm, M, P, Ktot))
-        k0 = 0
-        for sdm in plan.sd_matrices.values():
-            K = sdm.factor_rank
-            Qg = sdm.Q_factor.reshape(sdm.D, P, K)
-            dbits = sdm.sdbits >> _SBITS_WIDTH
-
-            for n in _iter_bits(sdm.sdbits & _SBITS_MASK):
-                ll, mb = int(lev[n]), int(mbase[n])
-
-                # Undo the level-r normalization for THIS subband (see SdPlan._emit()).
-                # Sanity: at l == R (a full-band subband) the factor is 2^0 = 1 and
-                # d_full = (d << R) | e is the honest r-bit index; at l == 0 the factor is
-                # 2^R, matching the fact that a level-0 subband sums 2^(r-R) tree-freqs with
-                # normalization 2^-((r-R)/2) while the level-r tile carries 2^-(r/2).
-                fac = 2.0 ** (R - ll)
-
-                # The virtual level-r delay index of multiplet (n, e) at coarse DM d. Its low
-                # R-l bits are zero, which is why dbits is required to have none there.
-                dfull = ((np.arange(ndm)[:, None] << R)
-                         | (np.arange(1 << ll)[None, :] << (R - ll)))
-                idx = SparseTile._remap_d(dfull, (1 << r) - 1, dbits)     # (ndm, 2^ll)
-
-                # ASSIGN: each group owns a disjoint column block, and within a group the
-                # subbands own disjoint multiplet ranges.
-                Qtot[:, mb:mb + (1 << ll), :, k0:k0+K] = fac * Qg[idx]
-
-            Wtot[sdm.freq_indices, k0:k0+K] = sdm.W_factor
-            k0 += K
-    else:
-        # The coarse lift is a simpler sibling: beta = (dc*N + n)*P + p has no fine-DM axis,
-        # and the delay index is dc << L -- the dyadic block's bottom (see SdPlan._emit()),
-        # which is l-INDEPENDENT. So 'idx' hoists out of the subband loop, which it cannot do
-        # above.
-        Qtot = np.zeros((1 << (r - L), N, P, Ktot))
-        dc_full = np.arange(1 << (r - L), dtype=np.int64) << L
-        k0 = 0
-        for sdm in plan.sd_matrices.values():
-            K = sdm.factor_rank
-            Qg = sdm.Q_factor.reshape(sdm.D, P, K)
-            dbits = sdm.sdbits >> _SBITS_WIDTH                 # COARSE: no bits below L
-            idx = SparseTile._remap_d(dc_full, (1 << r) - 1, dbits)       # (2^(r-L),)
-
-            # The 2^(R-l[n]) factor is still per subband, and coarse-graining does not touch
-            # it -- it undoes the stored row's level-r normalization, which is orthogonal.
-            for n in _iter_bits(sdm.sdbits & _SBITS_MASK):
-                Qtot[:, n, :, k0:k0+K] = (2.0 ** (R - int(lev[n]))) * Qg[idx]
-
-            Wtot[sdm.freq_indices, k0:k0+K] = sdm.W_factor
-            k0 += K
-
-    assert k0 == Ktot, (k0, Ktot)
-
-    # ---- the y_true lift, which is FINE for both branches. A tripwire, not a check: y_true
-    # is BY DEFINITION the untruncated row sums, so a weighted plan would silently return
-    # A v here instead.
-    assert plan.freq_variances is None
-    ytrue = plan.lift_sd_vectors()
-
-    dt = time.time() - t0
-    if progress:
-        atomic_print(f'  compute_detrender_free_base_map: done in {dt:.2f} seconds')
-
-    vmap = VarianceMap.from_factors(
-        config, plan.itree0, Qtot.reshape(nbeta, Ktot), Wtot, detrender=None, L=L,
-        y_true=ytrue.reshape(nalpha), plan=plan.plan, is_admissible=True,
-        history=[dict(step='compute_detrender_free_base_map', time=dt, L=L, nalpha=nalpha,
-                      nbeta=nbeta, Ktot=Ktot, Q_nbytes=nbytes,
-                      n_matrices=stats['n_matrices'], n_entries=stats['n_entries'],
-                      n_straddled=stats['n_straddled'], n_sliced=stats['n_sliced'],
-                      Ftot=stats['Ftot'], epsilon=epsilon, eps_max=stats['eps_max'])])
-
-    if not svd_optimize:
-        return vmap
-
-    # Ktot is the SUM of the per-group ranks, and nothing made those columns independent
-    # ACROSS groups, so the assembled factorization is routinely far from minimal. This
-    # rebuilds it at its true rank, exactly. Unconditional print (like the lift's above): at
-    # chord_sb2_et.yml this is 854 seconds against the map's own 26, so a silent step here
-    # would be the least explicable part of a long run.
-    t1 = time.time()
-    vmap = vmap.svd_optimize()
-    dt1 = time.time() - t1
-    K1 = vmap.factor_rank
-    if K1 < Ktot:
-        atomic_print(f'compute_detrender_free_base_map: svd-optimized, rank {Ktot} -> {K1}'
-                     f' ({100*(Ktot-K1)/Ktot:.1f}% smaller), {dt1:.2f} sec')
-    else:
-        atomic_print(f'compute_detrender_free_base_map: svd-optimized, rank {Ktot}'
-                     f' (no reduction available), {dt1:.2f} sec')
-    return vmap
-
-
-####################################   the multimap   ####################################
-
-
-def compute_detrender_free_multi_map(config, *, L=None, epsilon=None, max_bytes=None,
-                                     svd_optimization_level=2, progress=False, debug=False,
-                                     provenance=None):
-    """Analytic variance map of EVERY primary tree, as a VarianceMultiMap. No detrender.
-
-    Computes the base tree once with compute_detrender_free_base_map() and SLICES it for
-    every other primary tree, so the whole multimap costs one base-map computation plus some
-    array copies -- no second tile pass, no second SVD. Compare compute_variance_multimap(),
-    which runs one dedispersion pass per input channel.
-
-    A caller who needs only ``A v`` per tree, rather than the maps, wants
-    VarianceMap.apply() instead: it never forms Q at all.
-
-    Parameters are compute_detrender_free_base_map()'s, and mean the same thing, with two
-    differences:
-
-    L : int or None
-        The legal range is [R, r-1] when num_primary_trees > 1, since a downsampled primary
-        tree has rank r-1. Checked BEFORE the base map is computed.
-    max_bytes : int or None
-        Still bounds the BASE map's Q, which is roughly half of what this function
-        allocates. The multimap total is
-        ``(1 + 0.5 * sum over gamma>0 of P_gamma/P_0)`` times the base Q -- 1.94x at every
-        shipped CHORD/CHIME config, 1.65x at toy.yml -- and is reported before any slice is
-        taken.
-    svd_optimization_level : int
-        How much of the factorization to rebuild at its true rank (see
-        VarianceMap.svd_optimize()):
-
-          0  none;
-          1  the base tree only, i.e. compute_detrender_free_base_map(svd_optimize=True);
-          2  the base tree, and then EVERY higher tree again after the row restriction.
-
-        The base pass is where the rank goes: measured 24% off at toy.yml, 54-57% at CHIME,
-        59-60% at CHORD. The second pass adds 0.8% to 3.6% -- toy.yml 274 -> 266 and 264,
-        chime_sb1 194 -> 190, chime_sb2_et 381 -> 378. It is worth knowing WHY it is small:
-        on both CHIME configs every gamma lands on the SAME rank whatever P_gamma is, so what
-        the second pass recovers is the upper-DM-half restriction, not the profile
-        truncation, and the DM half is where the map's content is.
-
-        LEVEL 2 COSTS ONE SVD PER TREE and gives every tree its own W and mid, where levels
-        0 and 1 SHARE one (nfreq, K) pair across all of them. The extra storage is small
-        (0.06 GiB per tree at CHORD); the time is not (roughly half the base map's SVD per
-        tree, so ~1300 s on top of 854 s at chord_sb2_et.yml).
-
-        Note level 2 is not "level 1 plus a bit": running the base pass first costs the
-        children NOTHING. Measured, restricting the RAW base map and optimizing gives exactly
-        the same rank as restricting the ALREADY-OPTIMIZED base and optimizing again (266 and
-        264 at toy.yml, 190 at chime_sb1, 378 at chime_sb2_et, both ways round).
-    provenance : dict, optional
-        Merged into the multimap's provenance, after this function's own record. Same
-        contract as compute_variance_multimap()'s, so the two algorithms' CLI paths can be
-        written the same way -- the CLI puts its command line here.
-
-    Notes
-    -----
-    THE SLICE IS PROPOSITION 2 of notes/variance_map.tex, appendix "Variance maps of a
-    config's trees are row-restrictions of one another" (\\label{ssec:restriction_ds}), read
-    as an array operation. Every primary tree's map is the same slice of the base tree's on
-    three axes -- the upper half of the coarse-DM axis, every multiplet, and the first
-    P_gamma profiles -- with W and mid untouched, since the restriction acts on ROWS of A.
-
-    Early-trigger trees are not stored: they are Proposition 1, which
-    VarianceMultiMap.apply_fine() derives from the parent. See that class's docstring.
-    """
-
-    t0 = time.time()
-
-    # VALIDATE BEFORE COMPUTING: the base map can take minutes and tens of GiB, and raising
-    # afterwards for a reason knowable from the config alone is pure waste. SdPlan validates
-    # too, but not until after the geometry below -- and P_gamma <= P_0, one of the three
-    # facts the slice needs, is validate()'s to enforce. make_plan() needs no GPU and no map.
-    config.validate()
-
-    plan = make_plan(config)
-    trees = plan.trees          # plan.trees builds a new list on each access
-
-    npri = int(config.num_primary_trees)
-    itree0 = int(plan.dedispersion_tree_index(0, 0))
-    tree0 = trees[itree0]
-    r0, R = int(tree0.tree_rank), int(tree0.frequency_subbands.pf_rank)
-
-    # THE LEGAL RANGE FOR 'L' IS THE DOWNSAMPLED TREES', NOT THE BASE TREE'S. Left unchecked
-    # this still fails, but loudly and confusingly: VarianceMap.__init__ raises "L=6 is out of
-    # range [R, r] = [2, 5]" from the CHILD's constructor, naming a rank the caller never
-    # asked for.
-    if L is not None:
-        hi = r0 if (npri == 1) else (r0 - 1)   # a downsampled primary tree has rank r0 - 1
-        if not (R <= int(L) <= hi):
-            raise RuntimeError(
-                f'compute_detrender_free_multi_map: L={L} is out of range [R, r] ='
-                f' [{R}, {hi}].'
-                + (f' The upper bound is {r0-1} rather than the base tree\'s own {r0}'
-                   f' because this config has num_primary_trees={npri}, and a downsampled'
-                   f' primary tree has rank {r0-1}.' if (npri > 1) else ''))
-
-    itrees = [int(plan.dedispersion_tree_index(g, 0)) for g in range(1, npri)]
-    Ps = [int(trees[i].nprofiles) for i in itrees]
-
-    # THE ONE PRECONDITION OF THE SLICE THAT WOULD FAIL SILENTLY. Proposition 2 needs three
-    # facts, and the other two are already enforced where they would fail LOUDLY: r_gamma =
-    # r_0 - 1 with R unchanged, which VarianceMap.__init__'s shape check catches because the
-    # slice would then have the wrong row count; and P_gamma <= P_0, which is
-    # config.validate()'s non-increasing max_width rule above. This one is different -- if a
-    # primary tree carried the base tree's multiplet index over PERMUTED rather than
-    # unchanged, every shape would still match and the slice would simply select the wrong
-    # rows.
-    #
-    # It cannot happen today, and not because of anything validate() does: both trees get
-    # FrequencySubbands(restrict_subband_counts(counts, 0), fmin, fmax), and no argument
-    # there depends on the primary tree index (DedispersionPlan.cpp). So this is a tripwire
-    # on that C++ rather than a check on the caller -- which is why it is an assert, and why
-    # it is the only one of the three left. Note test_subband_property() checks the weaker
-    # statement: m_index_mapping() in both argument orders gives set EQUALITY, not identity.
-    M0 = int(tree0.frequency_subbands.M)
-    for (g, itree) in enumerate(itrees):
-        m_map = plan.m_index_mapping(itree0, itree)
-        assert np.array_equal(m_map, np.arange(M0)), (g + 1, np.asarray(m_map))
-
-    if int(svd_optimization_level) not in (0, 1, 2):
-        raise RuntimeError('compute_detrender_free_multi_map: svd_optimization_level='
-                           f'{svd_optimization_level} is not one of 0 (none), 1 (base tree'
-                           ' only) or 2 (base tree + higher trees).')
-    svd_optimization_level = int(svd_optimization_level)
-
-    prov = dict(algorithm='detrender_free', L=L, epsilon=epsilon,
-                num_primary_trees=npri, svd_optimization_level=svd_optimization_level)
-
-    base = compute_detrender_free_base_map(config, L=L, epsilon=epsilon,
-                                           max_bytes=max_bytes, progress=progress,
-                                           debug=debug,
-                                           svd_optimize=(svd_optimization_level >= 1))
-    if npri == 1:
-        prov['total_seconds'] = time.time() - t0
-        if provenance:
-            prov.update(provenance)
-        return VarianceMultiMap(config, [base], detrender=None, plan=plan, provenance=prov)
-
-    N, M, P0 = base.nsubbands, base.nmultiplets, base.nprofiles
-    K = base.factor_rank
-    D0 = 1 << (r0 - R)
-
-    # Rows of Q are alpha = (d*M + m)*P + p when fine, and beta = (dc*N + n)*P + p when
-    # coarse, so the same 4-d view serves both with (D0, M) or (2^(r0-L), N) as the first two
-    # axes. y_true is FINE WHATEVER L IS (VarianceMap's convention), so its view is always the
-    # (D0, M, P0) one -- the single easiest thing to get wrong here.
-    nrow0, ax1 = ((1 << (r0 - L)), N) if (L is not None) else (D0, M)
-    Q4 = np.asarray(base.Q).reshape(nrow0, ax1, P0, K)
-    y3 = np.asarray(base.y_true).reshape(D0, M, P0)
-
-    # The coarse groups line up because dc_0 = d_0 >> (L-R) and d_0 = d_gamma + D0/2 give
-    # dc_0 = dc_gamma + 2^(r0-L-1) exactly, provided 2^(L-R) divides D0/2 = 2^(r0-R-1), i.e.
-    # L <= r0-1. That is not an extra assumption: it is exactly the L range validated above.
-
-    nbytes = 8 * K * (base.nbeta + sum((base.nbeta // 2) * P // P0 for P in Ps))
-    atomic_print(f'compute_detrender_free_multi_map: {npri} primary trees, P='
-                 f'{[P0] + Ps}, total Q {nbytes/(1<<30):.2f} GiB'
-                 f' ({1 + 0.5*sum(P/P0 for P in Ps):.3f}x the base map)')
-
-    maps = [base]
-    for gamma in range(1, npri):
-        itree, Pg = itrees[gamma - 1], Ps[gamma - 1]
-
-        # THE NO-DETRENDER HYPOTHESIS IS THE WHOLE ARGUMENT, not a formality. Proposition 1
-        # (early triggers) holds whatever the upstream chain; Proposition 2 does NOT, and the
-        # appendix says so twice. Measured on _make_test_config(6, [2,2,1], num_primary_trees=2)
-        # against the brute-force sweep: 4.9e-7 without a detrender, and 2.1 WITH one -- a
-        # factor of two wrong, not a rounding difference. If a detrender path is ever added to
-        # this module, this function must not be part of it.
-        #
-        # np.ascontiguousarray COPIES ONLY WHEN Pg < P0, which is when the sliced view is
-        # non-contiguous; at Pg == P0 it hands back a view of base.Q. That is safe here and
-        # only here, because VarianceMap stores its arrays read-only, so the sharing cannot be
-        # observed.
-        maps.append(VarianceMap.from_factors(
-            config, itree,
-            np.ascontiguousarray(Q4[nrow0//2:, :, :Pg, :].reshape(-1, K)),
-            base.W, mid=base.mid, detrender=None, L=L, plan=plan,
-            y_true=np.ascontiguousarray(y3[D0//2:, :, :Pg].reshape(-1)),
-            # A row subset of a map that dominates A_true elementwise also dominates it, so
-            # whatever the base earned, each gamma earns. W and mid are SHARED objects rather
-            # than copies: they are identical across trees and VarianceMap stores them
-            # read-only, which saves npri copies of (nfreq, K). At
-            # svd_optimization_level=2 the sharing ends on the next line, since each tree's
-            # optimization gives it its own W and mid.
-            is_admissible=base.is_admissible,
-            history=list(base.history) + [dict(step='restrict_to_primary_tree', gamma=gamma,
-                                               itree=itree, P=Pg, D=D0//2)]))
-
-        # THE ROW RESTRICTION CAN LOWER THE RANK: a column of Q whose support lay entirely in
-        # the discarded rows -- the lower DM half, or a profile past P_gamma -- is zero in the
-        # child. Measured, this is worth 0.8% to 3.6%; see the svd_optimization_level docstring
-        # for why it is not more.
-        if svd_optimization_level >= 2:
-            K_g = maps[-1].factor_rank
-            maps[-1] = maps[-1].svd_optimize()
-            atomic_print(f'compute_detrender_free_multi_map: svd-optimized primary tree'
-                         f' {gamma}, rank {K_g} -> {maps[-1].factor_rank}')
-
-    dt = time.time() - t0
-    prov['total_seconds'] = dt
-    if provenance:
-        prov.update(provenance)
-    if progress:
-        atomic_print(f'  compute_detrender_free_multi_map: {npri} maps in {dt:.2f} seconds')
-
-    return VarianceMultiMap(config, maps, detrender=None, plan=plan, provenance=prov)

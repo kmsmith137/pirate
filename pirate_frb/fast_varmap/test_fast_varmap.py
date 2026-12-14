@@ -194,7 +194,7 @@ def test_cpp_detrender_free(verbose=False):
     over 1000x that; a failure at that level is a bug, not a tolerance problem.
     """
 
-    from ..varmap.NewVarianceMap import VarianceMap
+    from ..varmap.VarianceMap import VarianceMap
     # _random_config() is what every randomized varmap test draws from, and pirate_frb/tests/
     # coverage.py reports its rates. Drawing here from a fresh make_random() instead would let this
     # test's population drift away from the one the coverage rows describe.

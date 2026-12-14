@@ -194,23 +194,22 @@ def _plan(config):
 # that starves one of them shows up as the SAME row reading differently, rather than as a row
 # someone forgot to add. WHAT EACH ROW GATES, once, here rather than repeated in every row:
 #
-#   npri > 1              The multi-tree paths. test_asdf_io's duplicate-gamma tripwire and
-#                         its "covers EVERY primary tree" rejection, test_multimap's
-#                         short-list rejection, test_primary_tree_chains' four chains.
+#   npri > 1              The multi-tree paths: the Proposition 2 slice in VarianceMap's row
+#                         tables (test_variance_map, test_varmap_vs_sweep), and
+#                         test_primary_tree_chains' four chains.
 #   max_width varies      Makes the profile restriction P_gamma < P_0 something other than a
-#                         no-op (test_multimap_vs_base, test_varmap_vs_sweep). On the gpu_valid path
+#                         no-op (test_variance_map, test_varmap_vs_sweep). On the gpu_valid path
 #                         it needs the cdd2 registry to stock two Wmax for the DOWNSAMPLED
 #                         tree's key, so it is partly a property of what this build compiled.
 #   early triggers        Proposition 1: the early-trigger trees, restrict_fine_vector(),
 #                         VarianceMap's row tables (test_apply_restriction, test_variance_map).
 #   R == 0                Degenerate subband geometry, N = M = 1, no coarse DM axis to speak
-#                         of (test_varmap_vs_sweep, test_base_varmap_coarse).
+#                         of (test_varmap_vs_sweep, test_index_arithmetic).
 #   nfreq < 2^r           The production-like regime -- chord_sb2_et.yml grids 28160 channels
 #                         onto 65536 tree-freqs -- and the one that widens footprints.
-#   N > 1                 D is a mean over FINE rows, so a plain mean over groups is biased
-#                         only when the group sizes differ; and the greedy merge's size
-#                         weighting differs from group-blind only then (test_estimate_distance,
-#                         test_basis_constructors).
+#   N > 1                 More than one subband, so that selecting a subband's multiplets --
+#                         VarianceMap's coarse row tables, coarse_grain_vector() -- has
+#                         something to get wrong (test_variance_map, test_index_arithmetic).
 #   K > 0                 The extra-DM-bit path. Nothing in varmap READS K, but K > 0 is
 #                         precisely where 2^(r-R) and ndm_out diverge, so it is the only case
 #                         where a row count taken from the wrong one is visible
@@ -558,60 +557,7 @@ def _straddle_rate(configs):
 
 ####################################################################################################
 #
-# Section D: the LP/basis cell draw.
-
-
-def _sec_lp_cell(rep, ndraw):
-    """Coverage rows for varmap.tests._draw_lp_cell_config(), the LP/basis cell draw.
-
-    _draw_lp_cell_config() is a floor AND a ceiling, both on SIZE, and LP_CELL_BUDGET is the
-    cost knob for the whole LP and basis tier. Nothing else reports whether it still does what
-    its comment claims.
-    """
-
-    from ..varmap.tests import LP_CELL_BUDGET, _draw_lp_cell_config, _rng, _tree
-
-    rep.section('varmap.tests._draw_lp_cell_config()',
-                subtitle=f'{ndraw} cells, budget nbeta*nfreq <= {LP_CELL_BUDGET:g}',
-                consumer='test --varmap: the LP tier (test_lp_*) and the basis tier'
-                         ' (test_svd, test_column_algebra, test_map_steps, ...)')
-
-    rng = _rng()
-    nbeta, nfreq, prod, mind = [], [], [], []
-    for _ in range(ndraw):
-        config = _draw_lp_cell_config(rng)
-        tree = _tree(config, 0)
-        fs = tree.frequency_subbands
-        R, rr = int(fs.pf_rank), int(tree.tree_rank)
-        b = (1 << (rr - R - 1)) * int(fs.N) * int(tree.nprofiles)
-        f = int(config.get_total_nfreq())
-        nbeta.append(b)
-        nfreq.append(f)
-        prod.append(b * f)
-        mind.append(min(b, f))
-
-    rep.dist('nbeta', nbeta, ('p50', 16, 4096), 'the LP tier: cost tracks nbeta',
-             fmt='{:.0f}')
-    rep.dist('nfreq', nfreq, ('p50', 16, 4096), 'the LP tier', fmt='{:.0f}')
-    rep.dist('nbeta * nfreq', prod, ('max', 0, LP_CELL_BUDGET),
-             f'LP_CELL_BUDGET = {LP_CELL_BUDGET:g}', fmt='{:.0f}')
-
-    # K reaches 12 across these tests and a factorization has at most min(nbeta, nfreq)
-    # modes, so this floor is what lets every caller treat its K as fitting the cell.
-    rep.rate('min(nbeta, nfreq) >= 12', sum(1 for x in mind if x >= 12), ndraw, (100, 100),
-             'test_lp_rescue (K = 12), and _draw_K() in the basis tests')
-
-    # MEASURED ON THE RIGHT POPULATION, which is the whole reason this row moved here: it
-    # used to be reported under _random_config(), whose cells this test never sees.
-    rep.rate('nfreq a multiple of 8 (row blocking is bit-exact)',
-             sum(1 for f in nfreq if f % 8 == 0), ndraw, (2, 60),
-             'test_lp_repairs: blocking_is_exact() runs only on these draws')
-    atomic_print('')
-
-
-####################################################################################################
-#
-# Section E: the brute-force sweep draws.
+# Section D: the brute-force sweep draws.
 
 
 def _sec_sweep(rep, ncase):
@@ -662,7 +608,7 @@ def _sec_sweep(rep, ncase):
 
 ####################################################################################################
 #
-# Section F: the detrending draws.
+# Section E: the detrending draws.
 
 
 def _sec_detrending(rep, ndraw):
@@ -1383,7 +1329,6 @@ def report_coverage(select=(), scale=1.0):
         _sec_registries(rep)
     if 'varmap' in sel:
         _sec_varmap_config(rep, n(600), n(150))
-        _sec_lp_cell(rep, n(300))
         _sec_sweep(rep, n(40))
     if 'dt' in sel:
         _sec_detrending(rep, n(600))
