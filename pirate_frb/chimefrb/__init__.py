@@ -10,8 +10,9 @@ which normalizes the dedisperser's output, its transfer matrix for pirate's tree
 one chunk at a time (``ChimeRunningWeights``), and the driver that searches one beam of saved
 data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeRunReader``
 reads, and ``ChimeRunWriter`` writes). ``BonsaiRunReader`` reads the old pipeline's run
-directories, with the accessors ``ChimeRunReader`` has too, and ``compare_runs.py`` compares
-two run directories of either code (``pirate_frb cfrb compare_runs``).
+directories, with the accessors ``ChimeRunReader`` has too; ``show_run.py`` reports on a run of
+either code (``pirate_frb cfrb show_run``) and ``compare_runs.py`` compares two
+(``pirate_frb cfrb compare_runs``), both built on ``run_helpers.py``.
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the

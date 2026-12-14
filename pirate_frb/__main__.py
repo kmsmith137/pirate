@@ -2303,7 +2303,7 @@ def cfrb_run_acq(args):
 
 
 def parse_cfrb_compare_runs(subparsers):
-    from .chimefrb.compare_runs import DEFAULT_THRESHOLDS
+    from .chimefrb.run_helpers import DEFAULT_THRESHOLDS
 
     help_text = "Compare two runs of the same data, by pirate ('cfrb run_acq') or the old pipeline (02-run-oldpipe.py)"
     description = """Compares two searches of the same data, beam by beam, and prints one fixed report.
@@ -2367,13 +2367,14 @@ Comparing such a pair directly prints the same numbers."""
 
 def cfrb_compare_runs(args):
     """A thin layer over pirate_frb.chimefrb.compare_runs.compare_runs()."""
-    from .chimefrb.compare_runs import CompareError, compare_runs
+    from .chimefrb.compare_runs import compare_runs
+    from .chimefrb.run_helpers import RunError
 
     try:
         status = compare_runs(args.a, args.b, floors=[tuple(x) for x in args.floor], thresholds=args.thresholds,
                               pulsar=(tuple(args.pulsar) if args.pulsar else None), beams=args.beams,
                               nproc=args.nproc, verbose=args.verbose)
-    except CompareError as e:
+    except RunError as e:
         sys.exit(f'pirate_frb cfrb compare_runs: {e}')
     sys.exit(status)
 

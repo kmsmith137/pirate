@@ -10,32 +10,31 @@ The report is a fixed list of sections, each with totals over beams first and th
 per beam: the header and checks, identity (two runs of a deterministic code), the front end
 (RFI masks, mask filler, variance record), startup, triggers cell by cell and event by event,
 the weights, the trigger mask, and (with a pulsar) its pulses. Differences are reported, not
-judged: the exit status is 0 unless the inputs are unusable (CompareError).
+judged: the exit status is 0 unless the inputs are unusable (run_helpers.RunError).
 
-The building blocks, for other tools that compare or explore runs:
+What describes one run (the grid and a run's view of it, liveness, startup, events, a pulsar's
+pulses) is in run_helpers.py, shared with 'pirate_frb cfrb show_run'. What is pairwise is here:
 
-  - open_run(), pair_runs(): runs, and the pairing of two run sets by beam.
-  - Grid: the common grid of a set of runs (the coarsest DM and time cells of any of their trees,
-    into which every tree's coarse cells nest), and RunView, one run on it: build_grid() (the
-    run's live triggers reduced to the grid, with each cell's winner), liveness at the grid's
-    rows, the weights there, and native_cell() / winner() to go back to the run's own trigger.
-  - find_events(), match_events(): events (connected cells above a threshold) and their
-    matching between two grids.
+  - pair_runs(), check_pair(), identical_runs(): the pairing of two run sets by beam, and the
+    checks.
+  - corresponding_trials(): which of one run's trials correspond to a trial of the other.
+  - match_events(): the events of two grids, matched.
   - normalized_ratio(): the ratio of two weight series over its running median.
+  - compare_beam() and the causes of unmatched events (assign_cause()), the front end, cells,
+    floors and weights, and the report.
 """
 
 import os
 import sys
 import warnings
-from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-from .BonsaiRunReader import BonsaiRunReader
-from .ChimeRunReader import ChimeRunReader
+from .run_helpers import (DEFAULT_THRESHOLDS, NDM_BINS, PULSAR_DM_WINDOW, PULSAR_MIN_SNR, Grid, Hist, RunError, RunView,
+                          dm_bins, find_events, find_pulses, first_true, global_max, grid_tmask_counts, med_range,
+                          open_run, pool_map, pulsar_cell, pulsar_series, ranges_text, run_dirs, same_width,
+                          series_winner, startup, tmask_beam_text, tmask_grid_text, tmask_own_text, tree_summary)
 
-
-DEFAULT_THRESHOLDS = (7.0, 8.5, 10.0)
 
 # Events of two runs match if a cell of one is within this many grid cells (in DM and in time)
 # of a cell of the other above the threshold.
@@ -44,20 +43,12 @@ MATCH_RADIUS = 2
 # The cells section shows all cells live in both runs, and those above this in either.
 HIGH_SNR = 6.0
 
-# Profiles of two runs are compared as the same width if their widths agree to this fraction.
-WIDTH_RTOL = 0.01
-
 # The weights' ratio is normalized by its running median over this long (in chunks, the nearest
 # odd number; 21 chunks of CHIME's 4.03 s).
 RATIO_WINDOW_SECONDS = 85.0
 
-# Startup: DM bins per DM range.
-NDM_BINS = 8
-
-# The pulsar section: pulses are maxima above PULSAR_MIN_SNR of the largest trigger within
-# PULSAR_DM_WINDOW of the pulsar's DM, and pulses of the two runs match within PULSAR_MATCH_SECONDS.
-PULSAR_MIN_SNR = 6.0
-PULSAR_DM_WINDOW = 2.0
+# The pulsar section: pulses of the two runs match within PULSAR_MATCH_SECONDS (run_helpers
+# defines the pulses).
 PULSAR_MATCH_SECONDS = 0.05
 
 # A scale for the mask filler's V, relative: a bound on the float32 roundoff that the RFI chain
@@ -70,136 +61,19 @@ V_SCALE = 5.0e-4
 CAUSES = ('near threshold', 'startup', 'trigger mask', 'normalization', 'front end', 'band', 'unexplained')
 
 
-class CompareError(Exception):
-    """The inputs cannot be compared: missing or unreadable runs, runs of different files or time
-    axes, or trees that do not nest in a common grid. 'pirate_frb cfrb compare_runs' exits with
-    status 1."""
-
-
 # -------------------------------------------------------------------------------------------------
 #
 # Small helpers
-
-
-def first_true(x, axis=0):
-    """The first index along 'axis' where x is True, or the axis length if never."""
-    x = np.asarray(x)
-    return np.where(x.any(axis=axis), x.argmax(axis=axis), x.shape[axis])
 
 
 def _same_band(a, b):
     return abs(a[0] - b[0]) < 1e-3 and abs(a[1] - b[1]) < 1e-3
 
 
-def _same_width(a, b):
-    return abs(a - b) <= WIDTH_RTOL * max(a, b)
-
-
 def _spectral_match(a, b):
     """Two spectral trials of the same band correspond if their spectral-index trials do, or if
     either run has none (then its one trial is compared with each of the other's)."""
     return (a is None) or (b is None) or (a == b)
-
-
-def _ranges_text(ints):
-    """'1-3, 7' for [1, 2, 3, 7]."""
-    (ret, ints) = ([], sorted(int(i) for i in ints))
-    for i in ints:
-        if ret and (i == ret[-1][1] + 1):
-            ret[-1][1] = i
-        else:
-            ret.append([i, i])
-    return ', '.join(f'{a}' if (a == b) else f'{a}-{b}' for (a, b) in ret)
-
-
-class Hist:
-    """Percentiles of values that can be too many to keep (they are accumulated in one process
-    per beam, and merged): up to NEXACT values are kept, and their percentiles are numpy's;
-    beyond that, a histogram, with linear bins on [lo, hi), or logarithmic bins of |x| from 'lo'
-    to 'hi' with ``log=True``. Values outside go to an underflow or overflow count (and, for log
-    bins, exact zeros to their own count); the percentiles interpolate within a bin, so they are
-    good to a fraction of a bin. Also keeps the count, the exact maximum, and the sum of squares.
-    Two Hists of the same bins merge with '+='. With ``log=True``, the values are |x|."""
-
-    NEXACT = 100000
-
-    def __init__(self, lo, hi, nbins, log=False):
-        (self.lo, self.hi, self.nbins, self.log) = (float(lo), float(hi), int(nbins), bool(log))
-        self.counts = np.zeros(self.nbins + 2, dtype=np.int64)      # [underflow, bins..., overflow]
-        self.nzero = 0
-        self.n = 0
-        self.max = -np.inf
-        self.sumsq = 0.0
-        self.exact = []           # the values while there are at most NEXACT, else None
-
-    def _pos(self, x):
-        if self.log:
-            return (np.log(x) - np.log(self.lo)) / (np.log(self.hi) - np.log(self.lo)) * self.nbins
-        return (x - self.lo) / (self.hi - self.lo) * self.nbins
-
-    def add(self, x):
-        x = np.asarray(x, dtype=np.float64).ravel()
-        x = x[np.isfinite(x)]
-        if self.log:
-            x = np.abs(x)
-        if x.size == 0:
-            return
-        self.n += x.size
-        self.max = max(self.max, float(x.max()))
-        self.sumsq += float(np.sum(x * x))
-        if self.exact is not None:
-            self.exact.append(x)
-            if self.n > self.NEXACT:
-                self.exact = None
-        self._bin(x)
-
-    def _bin(self, x):
-        if self.log:
-            z = (x == 0)
-            self.nzero += int(np.count_nonzero(z))
-            x = x[~z]
-        k = np.floor(self._pos(x)).astype(np.int64)
-        k = np.clip(k, -1, self.nbins) + 1
-        self.counts += np.bincount(k, minlength=self.nbins + 2)
-
-    def __iadd__(self, other):
-        self.counts += other.counts
-        self.nzero += other.nzero
-        self.n += other.n
-        self.max = max(self.max, other.max)
-        self.sumsq += other.sumsq
-        if (self.exact is not None) and (other.exact is not None) and (self.n <= self.NEXACT):
-            self.exact = self.exact + other.exact
-        else:
-            self.exact = None
-        return self
-
-    def percentile(self, q):
-        """The q-th percentile (0 <= q <= 100), NaN if empty."""
-        if self.n == 0:
-            return np.nan
-        if self.exact is not None:
-            return float(np.percentile(np.concatenate(self.exact), q))
-        target = q / 100.0 * self.n
-        cum = self.nzero
-        if target <= cum:
-            return 0.0
-        for (k, c) in enumerate(self.counts):
-            if c and (cum + c >= target):
-                if k == 0:
-                    return self.lo
-                if k == self.nbins + 1:
-                    return self.max
-                frac = (target - cum) / c
-                pos = (k - 1) + frac
-                if self.log:
-                    return float(np.exp(np.log(self.lo) + pos / self.nbins * (np.log(self.hi) - np.log(self.lo))))
-                return self.lo + pos / self.nbins * (self.hi - self.lo)
-            cum += c
-        return self.max
-
-    def rms(self):
-        return np.sqrt(self.sumsq / self.n) if self.n else np.nan
 
 
 def _log_hist():
@@ -249,32 +123,6 @@ class PairStats:
 # Runs, and pairing by beam
 
 
-def open_run(rundir):
-    """The reader of a run directory: BonsaiRunReader for the old pipeline's (it has
-    runner.json), ChimeRunReader otherwise. Raises CompareError if it cannot be read."""
-    rundir = os.path.abspath(str(rundir).rstrip('/'))
-    try:
-        if os.path.exists(os.path.join(rundir, 'runner.json')):
-            return BonsaiRunReader(rundir)
-        return ChimeRunReader(rundir)
-    except (OSError, KeyError, ValueError) as e:
-        raise CompareError(f'{rundir}: not a readable run directory ({type(e).__name__}: {e})')
-
-
-def run_dirs(root):
-    """{beam name: run directory} for a run directory, or a directory of them."""
-    root = os.path.abspath(str(root).rstrip('/'))
-    if os.path.exists(os.path.join(root, 'manifest.json')):
-        return {os.path.basename(root): root}
-    if not os.path.isdir(root):
-        raise CompareError(f'{root}: no such directory')
-    ret = {d: os.path.join(root, d) for d in sorted(os.listdir(root))
-           if os.path.exists(os.path.join(root, d, 'manifest.json'))}
-    if not ret:
-        raise CompareError(f'{root}: neither a run directory nor a directory of them')
-    return ret
-
-
 def pair_runs(a, b, beams=None):
     """The beams of two run sets: ([(beam, dir_a, dir_b)], only in A, only in B), restricted to
     'beams' if given. Two single run directories are paired whatever their names."""
@@ -282,36 +130,24 @@ def pair_runs(a, b, beams=None):
     if beams:
         missing = [x for x in beams if (x not in da) and (x not in db)]
         if missing:
-            raise CompareError(f'--beams: {", ".join(missing)} in neither {a} nor {b}')
+            raise RunError(f'--beams: {", ".join(missing)} in neither {a} nor {b}')
         (da, db) = ({k: v for (k, v) in da.items() if k in beams}, {k: v for (k, v) in db.items() if k in beams})
     if (len(da) == 1) and (len(db) == 1) and (set(da) != set(db)) and not beams:
         ((na, pa), (nb, pb)) = (next(iter(da.items())), next(iter(db.items())))
         return ([(na if na == nb else f'{na}/{nb}', pa, pb)], [], [])
     names = [nm for nm in da if nm in db]
     if not names:
-        raise CompareError(f'{a} and {b} have no beam in common')
+        raise RunError(f'{a} and {b} have no beam in common')
     return ([(nm, da[nm], db[nm]) for nm in names], [nm for nm in da if nm not in db], [nm for nm in db if nm not in da])
 
 
 def check_pair(ra, rb):
-    """Raises CompareError unless the two runs are of the same files, on the same time axis."""
+    """Raises RunError unless the two runs are of the same files, on the same time axis."""
     if ra.files() != rb.files():
-        raise CompareError(f'{ra.rundir} and {rb.rundir} are not runs of the same files (files.txt)')
+        raise RunError(f'{ra.rundir} and {rb.rundir} are not runs of the same files (files.txt)')
     for key in ('t0', 'nchunks', 'nt_chunk', 'dt_sample'):
         if getattr(ra, key) != getattr(rb, key):
-            raise CompareError(f'{ra.rundir} and {rb.rundir}: different time axes ({key} {getattr(ra, key)} and {getattr(rb, key)})')
-
-
-def tree_summary(run):
-    """One string per tree: DM range, coarse cells, lag, widths and bands."""
-    ret = []
-    for i in range(run.ntrees):
-        g = run.tree_geometry(i)
-        nb = len({tuple(round(x, 3) for x in b) for b in g.bands})
-        ret.append(f'{g.dm_min:.0f}-{g.dm_max:.0f}: {g.ndm} x {g.dm_cell:.3g} DM, {g.nt_cell} samples'
-                   + (f', lag {g.lag:g}' if g.lag else '') + f', widths {min(g.widths):g}-{max(g.widths):g} ({g.nprofiles})'
-                   + f', {nb} band(s)' + (f', {g.nspectral} spectral trials' if g.nspectral != nb else ''))
-    return ret
+            raise RunError(f'{ra.rundir} and {rb.rundir}: different time axes ({key} {getattr(ra, key)} and {getattr(rb, key)})')
 
 
 def identical_runs(ra, rb):
@@ -338,253 +174,7 @@ def identical_runs(ra, rb):
 
 # -------------------------------------------------------------------------------------------------
 #
-# The common grid
-
-
-class Grid:
-    """The common grid of a set of runs of the same files: cells of ``dm_cell`` x ``nt_cell``
-    samples, the largest coarse DM cell and the largest coarse time cell of any tree of the runs.
-    Grid row r covers DMs ``(r, r + 1) * dm_cell`` (the origin is DM 0), and grid column j the
-    reported arrival times (at the bottom of the band) ``(j, j + 1) * nt_cell`` samples after the
-    run's first sample.
-
-    Every tree's coarse cells must nest in grid cells: whole ratios of the cell sizes, DM ranges
-    that start and end on grid rows, and whole-cell reporting lags. The constructor raises
-    CompareError, naming the run and tree, if one does not.
-
-    Attributes (read-only): ``dm_cell``, ``nt_cell``, ``ngrow``, ``ngcol``, ``ncpc`` (grid columns
-    per chunk), ``nchunks``, ``chunk_seconds``, ``row_lo``, ``row_hi`` (the rows that every run
-    searches), ``ranges`` (that span split at every tree's DM boundaries, as (lo, hi) rows).
-    """
-
-    def __init__(self, runs):
-        trees = [(r, i, r.tree_geometry(i)) for r in runs for i in range(r.ntrees)]
-        r0 = runs[0]
-        self.dt_sample = r0.dt_sample
-        self.nt_chunk = r0.nt_chunk
-        self.nchunks = r0.nchunks
-        self.chunk_seconds = r0.nt_chunk * r0.dt_sample
-        self.dm_cell = max(g.dm_cell for (_, _, g) in trees)
-        self.nt_cell = max(g.nt_cell for (_, _, g) in trees)
-        if self.nt_chunk % self.nt_cell:
-            raise CompareError(f'the grid\'s time cell ({self.nt_cell} samples) does not divide a chunk ({self.nt_chunk})')
-        self.ncpc = self.nt_chunk // self.nt_cell
-        self.ngcol = self.nchunks * self.ncpc
-
-        spans = {}
-        for (r, i, g) in trees:
-            (r0_, ng, _, _, _) = self.tree_map(g, f'{r.rundir}: tree {i}')
-            spans.setdefault(id(r), []).append((r0_, r0_ + ng))
-        self.ngrow = max(hi for s in spans.values() for (_, hi) in s)
-        self.row_lo = max(min(lo for (lo, _) in s) for s in spans.values())
-        self.row_hi = min(max(hi for (_, hi) in s) for s in spans.values())
-        if self.row_lo >= self.row_hi:
-            raise CompareError('the runs search no DM range in common')
-        edges = {self.row_lo, self.row_hi}
-        for s in spans.values():
-            edges |= {x for (lo, hi) in s for x in (lo, hi) if self.row_lo < x < self.row_hi}
-        edges = sorted(edges)
-        self.ranges = list(zip(edges[:-1], edges[1:]))
-
-    def tree_map(self, g, where='a tree'):
-        """How a tree's coarse cells map to the grid: (first grid row, grid rows, coarse DM cells
-        per grid row, coarse time cells per grid column, lag in coarse cells), checking that they
-        nest."""
-        ratio = self.dm_cell / g.dm_cell
-        kd = int(round(ratio))
-        if abs(ratio - kd) > 1e-4 * ratio:
-            raise CompareError(f'{where}: its coarse DM cell ({g.dm_cell:.6g}) does not divide the grid\'s ({self.dm_cell:.6g})')
-        if self.nt_cell % g.nt_cell:
-            raise CompareError(f'{where}: its coarse time cell ({g.nt_cell} samples) does not divide the grid\'s ({self.nt_cell})')
-        x = g.dm_min / self.dm_cell
-        if abs(x - round(x)) > 1e-3:
-            raise CompareError(f'{where}: its DM range starts at {g.dm_min:.6g}, inside a grid row of {self.dm_cell:.6g}')
-        if g.ndm % kd:
-            raise CompareError(f'{where}: its {g.ndm} coarse DM cells are not whole grid rows of {kd}')
-        if abs(g.lag - round(g.lag)) > 1e-6:
-            raise CompareError(f'{where}: its reporting lag ({g.lag:g} coarse cells) is not a whole number of cells')
-        return (int(round(x)), g.ndm // kd, kd, self.nt_cell // g.nt_cell, int(round(g.lag)))
-
-    def row_dm(self, row):
-        """The DM at the centre of grid row 'row'."""
-        return (np.asarray(row) + 0.5) * self.dm_cell
-
-    def col_time(self, col):
-        """The reported time at the centre of grid column 'col', in seconds after the run's
-        first sample."""
-        return (np.asarray(col) + 0.5) * self.nt_cell * self.dt_sample
-
-    def range_of_row(self, row):
-        """The index of the DM range that holds 'row', or -1."""
-        for (k, (lo, hi)) in enumerate(self.ranges):
-            if lo <= row < hi:
-                return k
-        return -1
-
-    def range_text(self, k):
-        (lo, hi) = self.ranges[k]
-        return f'{lo * self.dm_cell:.0f}-{hi * self.dm_cell:.0f}'
-
-
-class RunView:
-    """One run on a Grid: its live triggers reduced to the grid, and what the comparisons need at
-    the grid's rows (liveness, weights), each computed when first asked for. A grid row's DM is
-    its centre, and a tree's value at a grid row is that of its coarse DM cell at that DM."""
-
-    def __init__(self, run, grid):
-        self.run = run
-        self.grid = grid
-        self.trees = []
-        for i in range(run.ntrees):
-            g = run.tree_geometry(i)
-            (r0, ng, kd, kt, lag) = grid.tree_map(g, f'{run.rundir}: tree {i}')
-            self.trees.append(dict(itree=i, g=g, r0=r0, ng=ng, kd=kd, kt=kt, lag=lag))
-        self._grid = None
-        self._tl = {}
-        self._wt = {}
-        self._full = self._any = None
-
-    def covering(self, row):
-        """The trees whose DM range holds grid row 'row'."""
-        return [t for t in self.trees if t['r0'] <= row < t['r0'] + t['ng']]
-
-    # -- the grid of live triggers
-
-    def grid_values(self):
-        """The run's live triggers on the grid (:meth:`build_grid`), computed once."""
-        if self._grid is None:
-            self._grid = self.build_grid()
-        return self._grid
-
-    def build_grid(self, block_rows=128):
-        """The run's live triggers (the readers' live_triggers()) reduced to the grid: the maximum
-        over trees, trials and the coarse cells inside each grid cell. A dict of (ngrow, ngcol)
-        arrays: 'val' (float32, zero where the run has no live trigger), and the winner, 'tree'
-        (uint8), 'spec' (uint8, the spectral trial live_triggers() reported, else 0) and 'sub'
-        (int32, the winning coarse cell inside the grid cell, row offset * kt + time offset). A
-        coarse cell with global time index T goes to column (T - lag) // kt; the cells of the first
-        'lag' indices report times before the run, and are dropped."""
-        G = self.grid
-        val = np.zeros((G.ngrow, G.ngcol), dtype=np.float32)
-        tree = np.zeros(val.shape, dtype=np.uint8)
-        spec = np.zeros(val.shape, dtype=np.uint8)
-        sub = np.zeros(val.shape, dtype=np.int32)
-        for t in self.trees:
-            (i, g, kd, kt, lag) = (t['itree'], t['g'], t['kd'], t['kt'], t['lag'])
-            T = G.nchunks * g.nt_per_chunk
-            for b0 in range(0, t['ng'], block_rows):
-                b1 = min(b0 + block_rows, t['ng'])
-                (x, s) = self.run.live_triggers(i, slice(b0 * kd, b1 * kd))     # (nchunks, nr, ntc)
-                nr = x.shape[1]
-                x = x.transpose(1, 0, 2).reshape(nr, T)
-                s = np.zeros(x.shape, dtype=np.uint8) if (s is None) else s.transpose(1, 0, 2).reshape(nr, T)
-                (x, s) = (_shift_time(x, lag), _shift_time(s, lag))
-                shape = (b1 - b0, kd, G.ngcol, kt)
-                x = x.reshape(shape).transpose(0, 2, 1, 3).reshape(b1 - b0, G.ngcol, kd * kt)
-                s = s.reshape(shape).transpose(0, 2, 1, 3).reshape(b1 - b0, G.ngcol, kd * kt)
-                j = x.argmax(axis=2)
-                m = np.take_along_axis(x, j[:, :, None], axis=2)[:, :, 0]
-                rows = slice(t['r0'] + b0, t['r0'] + b1)
-                upd = m > val[rows]
-                val[rows][upd] = m[upd]
-                tree[rows][upd] = i
-                spec[rows][upd] = np.take_along_axis(s, j[:, :, None], axis=2)[:, :, 0][upd]
-                sub[rows][upd] = j[upd]
-        return dict(val=val, tree=tree, spec=spec, sub=sub)
-
-    def native_cell(self, row, col):
-        """The run's own coarse trigger that won grid cell (row, col): (tree, spectral trial,
-        chunk, coarse DM index, time index in the chunk)."""
-        gv = self.grid_values()
-        (i, s, j) = (int(gv['tree'][row, col]), int(gv['spec'][row, col]), int(gv['sub'][row, col]))
-        t = self.trees[i]
-        idm = (row - t['r0']) * t['kd'] + j // t['kt']
-        (c, it) = divmod(col * t['kt'] + j % t['kt'] + t['lag'], t['g'].nt_per_chunk)
-        return (i, s, int(c), int(idm), int(it))
-
-    def winner(self, row, col):
-        """The reader's winner() of grid cell (row, col), or None where the grid is zero."""
-        if not (self.grid_values()['val'][row, col] > 0):
-            return None
-        (i, s, c, idm, it) = self.native_cell(row, col)
-        return self.run.winner(i, c, idm, it, s)
-
-    def describe(self, row, col):
-        """One line about the winner of grid cell (row, col), for -v."""
-        w = self.winner(row, col)
-        if w is None:
-            return 'nothing live'
-        g = self.run.tree_geometry(w['tree'])
-        ws = sorted({g.widths[p] for (p, _) in w['trials']})
-        ms = 1e3 * self.run.dt_sample
-        wtxt = f'{ws[0] * ms:.1f} ms' if (len(ws) == 1) else f'{ws[0] * ms:.1f}-{ws[-1] * ms:.1f} ms'
-        spec = {g.spectral_index[s] for (_, s) in w['trials']} - {None}
-        return (f'tree {w["tree"]} DM {w["dm"]:.2f} t {w["time"] - self.run.t0:.3f} width {wtxt}'
-                f' band {w["band"][0]:.0f}-{w["band"][1]:.0f}' + (f' spectral trial {min(spec)}' if spec else ''))
-
-    # -- liveness and weights at the grid's rows
-
-    def _centre_rows(self, t):
-        """For each grid row of tree t, the coarse DM cell at the row's centre."""
-        return np.arange(t['ng']) * t['kd'] + t['kd'] // 2
-
-    def trial_live(self, i):
-        """(nchunks, ng, P, S) bool: the reader's trial_live() of tree i at its grid rows."""
-        if i not in self._tl:
-            t = self.trees[i]
-            self._tl[i] = np.ascontiguousarray(self.run.trial_live(i)[:, self._centre_rows(t)])
-        return self._tl[i]
-
-    def weights(self, i):
-        """(nchunks, ng, P, S) float64: the reader's weights_at() of tree i at its grid rows' DMs."""
-        if i not in self._wt:
-            t = self.trees[i]
-            self._wt[i] = self.run.weights_at(i, self.grid.row_dm(t['r0'] + np.arange(t['ng'])))
-        return self._wt[i]
-
-    def full_live(self):
-        """(nchunks, ngrow) bool: every trial of every tree that searches the row's DM is live
-        (False where no tree does)."""
-        if self._full is None:
-            G = self.grid
-            full = np.ones((G.nchunks, G.ngrow), dtype=bool)
-            covered = np.zeros(G.ngrow, dtype=bool)
-            for t in self.trees:
-                rows = slice(t['r0'], t['r0'] + t['ng'])
-                full[:, rows] &= self.trial_live(t['itree']).all(axis=(2, 3))
-                covered[rows] = True
-            self._full = full & covered[None, :]
-        return self._full
-
-    def any_live(self):
-        """(nchunks, ngrow) bool: some trial of some tree that searches the row's DM is live."""
-        if self._any is None:
-            G = self.grid
-            a = np.zeros((G.nchunks, G.ngrow), dtype=bool)
-            for t in self.trees:
-                a[:, t['r0']:t['r0'] + t['ng']] |= self.trial_live(t['itree']).any(axis=(2, 3))
-            self._any = a
-        return self._any
-
-    def live_for_widths(self, row, widths):
-        """(nchunks,) bool: some trial at grid row 'row' of a width in 'widths' is live; None if
-        the run searches none of those widths there."""
-        ret = None
-        for t in self.covering(row):
-            ps = [p for (p, w) in enumerate(t['g'].widths) if any(_same_width(w, x) for x in widths)]
-            if ps:
-                x = self.trial_live(t['itree'])[:, row - t['r0'], ps].any(axis=(1, 2))
-                ret = x if (ret is None) else (ret | x)
-        return ret
-
-    def bands_at(self, row):
-        return [b for t in self.covering(row) for b in t['g'].bands]
-
-    def matching_trials(self, row, width, band, spectral, ref):
-        """This run's trials at grid row 'row' that correspond to a trial of another run, of the
-        given width, band and spectral-index trial, from a tree of TreeGeometry 'ref':
-        [(tree, profile, spectral trial)] (see corresponding_trials())."""
-        return corresponding_trials(self.covering(row), width, band, spectral, ref)
+# Corresponding trials
 
 
 def corresponding_trials(trees, width, band, spectral, ref):
@@ -592,7 +182,7 @@ def corresponding_trials(trees, width, band, spectral, ref):
     correspond to a trial of another run with the given width, band and spectral-index trial,
     from a tree of TreeGeometry 'ref': [(tree, profile, spectral trial)].
 
-    A trial corresponds if it has the same width (to WIDTH_RTOL), the same band, and a
+    A trial corresponds if it has the same width (run_helpers.same_width()), the same band, and a
     corresponding spectral-index trial (_spectral_match()). Several trees can have such a trial:
     in bonsai a width is profile [1, 1] of one tree and profile [1] of the next, which is
     downsampled twice as much. If one of them has ref's geometry (DM range and coarse cells),
@@ -604,7 +194,7 @@ def corresponding_trials(trees, width, band, spectral, ref):
     for t in trees:
         g = t['g']
         for (p, w) in enumerate(g.widths):
-            if _same_width(w, width):
+            if same_width(w, width):
                 found += [(t, p, s) for s in range(g.nspectral)
                           if _same_band(g.bands[s], band) and _spectral_match(g.spectral_index[s], spectral)]
     if not found:
@@ -619,78 +209,9 @@ def corresponding_trials(trees, width, band, spectral, ref):
     return [(t['itree'], p, s) for (t, p, s) in same]
 
 
-def _shift_time(x, lag):
-    """Shifts an (nrows, T) array left by 'lag' time indices (right if negative), zero-filled."""
-    if lag == 0:
-        return x
-    z = np.zeros((x.shape[0], abs(lag)), dtype=x.dtype)
-    return np.concatenate([x[:, lag:], z], axis=1) if (lag > 0) else np.concatenate([z, x[:, :lag]], axis=1)
-
-
 # -------------------------------------------------------------------------------------------------
 #
-# Events
-
-
-class Event:
-    """A connected group of grid cells at or above a threshold (diagonal neighbours count).
-
-    Attributes: ``rows``, ``cols`` (its cells, in row-major order), ``snr`` (the largest value),
-    ``row``, ``col`` (where; the first such cell in row-major order), ``ncells``, ``rmin``,
-    ``rmax``, ``cmin``, ``cmax`` (the bounding box, inclusive); after match_events(): ``matched``,
-    ``other_max`` (the other grid's largest value within MATCH_RADIUS cells of the event, at
-    least 0) and ``other_row``, ``other_col`` (where).
-    """
-
-    def __init__(self, rows, cols, vals):
-        (self.rows, self.cols) = (rows, cols)
-        k = int(np.argmax(vals))
-        (self.snr, self.row, self.col) = (float(vals[k]), int(rows[k]), int(cols[k]))
-        self.ncells = len(rows)
-        (self.rmin, self.rmax, self.cmin, self.cmax) = (int(rows.min()), int(rows.max()), int(cols.min()), int(cols.max()))
-        self.matched = False
-        (self.other_max, self.other_row, self.other_col) = (0.0, -1, -1)
-
-
-def _components(n, ei, ej):
-    """Connected components of n nodes joined by edges (ei[k], ej[k]): each node's label is the
-    smallest node of its component (hooking and pointer jumping, all in numpy)."""
-    lab = np.arange(n)
-    while True:
-        old = lab.copy()
-        (ri, rj) = (lab[ei], lab[ej])
-        np.minimum.at(lab, np.maximum(ri, rj), np.minimum(ri, rj))
-        while True:
-            nxt = lab[lab]
-            if np.array_equal(nxt, lab):
-                break
-            lab = nxt
-        if np.array_equal(lab, old):
-            return lab
-
-
-def find_events(val, thresh):
-    """The events of a grid at a threshold, in the row-major order of their first cells."""
-    (nrow, ncol) = val.shape
-    (rows, cols) = np.nonzero(val >= thresh)
-    n = rows.size
-    if n == 0:
-        return []
-    flat = rows.astype(np.int64) * ncol + cols
-    (ei, ej) = ([], [])
-    for (dr, dc) in ((0, 1), (1, -1), (1, 0), (1, 1)):
-        (r2, c2) = (rows + dr, cols + dc)
-        ok = np.flatnonzero((r2 < nrow) & (c2 >= 0) & (c2 < ncol))
-        f2 = r2[ok].astype(np.int64) * ncol + c2[ok]
-        k = np.minimum(np.searchsorted(flat, f2), n - 1)
-        hit = (flat[k] == f2)
-        ei.append(ok[hit])
-        ej.append(k[hit])
-    lab = _components(n, np.concatenate(ei), np.concatenate(ej))
-    order = np.argsort(lab, kind='stable')
-    bounds = np.flatnonzero(np.diff(lab[order])) + 1
-    vals = val[rows, cols]
-    return [Event(rows[g], cols[g], vals[g]) for g in np.split(order, bounds)]
+# Matching events (run_helpers.find_events() finds them)
 
 
 def _dilate(mask, r):
@@ -888,10 +409,10 @@ def assign_cause(e, ctx):
             # winning width, in a band both runs search.
             tx = vx.trees[w['tree']]
             pairs = [(p, s, m) for (p, s) in w['trials']
-                     for m in vy.matching_trials(row, gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
+                     for m in corresponding_trials(vy.covering(row), gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
             if not pairs:
                 pairs = [(p, s, m) for p in sorted({p for (p, _) in w['trials']}) for s in range(gx.nspectral)
-                         for m in vy.matching_trials(row, gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
+                         for m in corresponding_trials(vy.covering(row), gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
             # Y's trigger is a maximum over its corresponding trials, so Y misses the event through
             # normalization if every one of them is relatively weaker: the smallest q of each of
             # X's trials. Where the winning trial is ambiguous (bonsai saves only the maximum over
@@ -987,7 +508,7 @@ def frontend_beam(ra, rb):
             out[name] = dict(ncells=int(np.count_nonzero(sel)), nw_differ=int(np.count_nonzero(~Wsame & sel)),
                              dw_max=float(dW[sel].max()) if sel.any() else 0.0, v_hist=h, v_hist_later=h2,
                              v_zero_one=int(np.count_nonzero(one & sel)),
-                             v_chunks_above=_ranges_text(np.flatnonzero(((np.nan_to_num(dV) > V_SCALE) & sel).any(axis=1))))
+                             v_chunks_above=ranges_text(np.flatnonzero(((np.nan_to_num(dV) > V_SCALE) & sel).any(axis=1))))
         out['nchannels_touched'] = int(np.count_nonzero(touched[-1]))
         ret['filler'] = out
 
@@ -1002,7 +523,7 @@ def frontend_beam(ra, rb):
             rel = np.where(nz, np.abs(ca - cb) / np.maximum(np.abs(ca), np.abs(cb)), 0.0)
         h = _log_hist()
         h.add(rel[nz])
-        ret['record'] = {'hist': h, 'chunks_above': _ranges_text(np.flatnonzero(rel.max(axis=1) > V_SCALE))}
+        ret['record'] = {'hist': h, 'chunks_above': ranges_text(np.flatnonzero(rel.max(axis=1) > V_SCALE))}
     return ret
 
 
@@ -1014,15 +535,13 @@ def _fe_chunks(fe):
 
 
 def _events_beam(va, vb, thresholds, snr_floor, w_floor, fe_chunks, window, assign, verbose):
-    """The events of one beam at each threshold, as records (dicts), and the global maxima."""
+    """The events of one beam at each threshold, as records (dicts)."""
     G = va.grid
     (ga, gb) = (va.grid_values(), vb.grid_values())
     (mfa, mfb) = (_max_filter(ga['val'], MATCH_RADIUS), _max_filter(gb['val'], MATCH_RADIUS))
     full = va.full_live() & vb.full_live() if assign else None
-    rows_ok = np.zeros(G.ngrow, dtype=bool)
-    rows_ok[G.row_lo:G.row_hi] = True
     # Only the common DM range is compared: outside it, one run has nothing to compare with.
-    (vala, valb) = (np.where(rows_ok[:, None], ga['val'], 0), np.where(rows_ok[:, None], gb['val'], 0))
+    (vala, valb) = (va.common_values(), vb.common_values())
     out = {}
     for th in thresholds:
         recs = []
@@ -1043,14 +562,6 @@ def _events_beam(va, vb, thresholds, snr_floor, w_floor, fe_chunks, window, assi
     return out
 
 
-def _gmax(view):
-    gv = view.grid_values()['val']
-    G = view.grid
-    j = int(np.argmax(gv))
-    (r, c) = np.unravel_index(j, gv.shape)
-    return dict(snr=float(gv[r, c]), dm=float(G.row_dm(r)), time=float(G.col_time(c)), tree=int(view.grid_values()['tree'][r, c]))
-
-
 def compare_beam(beam, dir_a, dir_b, opts):
     """Everything the report needs from one beam, as a dict of summaries (picklable, so that
     beams can be compared in parallel processes). 'opts' is a dict: thresholds, snr_floor
@@ -1065,9 +576,8 @@ def compare_beam(beam, dir_a, dir_b, opts):
 
     # Startup, per grid row of the common range: the first chunk each run is fully live, or has
     # some trial live.
-    rows = slice(G.row_lo, G.row_hi)
-    res['startup'] = {k: (first_true(getattr(va, f)()[:, rows]), first_true(getattr(vb, f)()[:, rows]))
-                      for (k, f) in (('full', 'full_live'), ('any', 'any_live'))}
+    (sa, sb) = (startup(va), startup(vb))
+    res['startup'] = {k: (sa[k], sb[k]) for k in ('full', 'any')}
 
     # Cells.
     (a, b) = (va.grid_values()['val'], vb.grid_values()['val'])
@@ -1088,29 +598,14 @@ def compare_beam(beam, dir_a, dir_b, opts):
 
     # Events.
     res['events'] = _events_beam(va, vb, opts['thresholds'], opts['snr_floor'], opts['w_floor'], fe_chunks, window, True, opts['verbose'])
-    res['gmax'] = (_gmax(va), _gmax(vb))
+    res['gmax'] = (global_max(va), global_max(vb))
 
     # Weights.
     res['weights'] = weight_stats(va, vb, window)
 
-    # The trigger mask: each code's own measure, and a common one on the grid: per DM range, the
-    # (tree, grid row, trial, chunk) where the trial produces no triggers, each trial counted from
-    # its own first live chunk at the row on. Per trial, since a code's trials can start at
-    # different times (bonsai's trees overlap and start minutes apart), and a trial that has
-    # started and then stops producing triggers is masked, whatever the others do.
+    # The trigger mask: each code's own measure, and a common one on the grid.
     res['tmask_own'] = (ra.trigger_mask_percentage(), rb.trigger_mask_percentage())
-    tm = []
-    for v in (va, vb):
-        counts = np.zeros((len(G.ranges), 2), dtype=np.int64)
-        for t in v.trees:
-            tl = v.trial_live(t['itree'])                                          # (nchunks, ng, P, S)
-            after = np.arange(G.nchunks)[:, None, None, None] >= first_true(tl)[None]
-            rng = np.array([G.range_of_row(r) for r in t['r0'] + np.arange(t['ng'])])
-            for k in range(len(G.ranges)):
-                sel = (rng == k)
-                counts[k] += (int(np.count_nonzero(~tl[:, sel] & after[:, sel])), int(np.count_nonzero(after[:, sel])))
-        tm.append(counts)
-    res['tmask_grid'] = tm
+    res['tmask_grid'] = [grid_tmask_counts(va), grid_tmask_counts(vb)]
 
     if opts['pulsar'] is not None:
         res['pulsar'] = pulsar_beam(va, vb, *opts['pulsar'], verbose=opts['verbose'])
@@ -1146,71 +641,10 @@ def floor_beam(beam, dir_a, dir_b, opts):
 # The pulsar
 
 
-def pulsar_series(view, dm, nt_s):
-    """A run's largest live trigger within PULSAR_DM_WINDOW of 'dm', over every tree, per time cell
-    of nt_s samples (by reported time): (series, winners), winners an (n, 5) int array of
-    (tree, spectral trial, chunk, coarse DM index, time index), -1 where nothing is live. A tree's
-    coarse time cell must divide nt_s or be a multiple of it."""
-    run = view.run
-    G = view.grid
-    U = G.nchunks * G.nt_chunk // nt_s
-    best = np.full(U, -np.inf)
-    win = np.full((U, 5), -1, dtype=np.int64)
-    for t in view.trees:
-        (i, g) = (t['itree'], t['g'])
-        centres = g.dm_min + (np.arange(g.ndm) + 0.5) * g.dm_cell
-        rows = np.flatnonzero(np.abs(centres - dm) <= PULSAR_DM_WINDOW)
-        if rows.size == 0:
-            continue
-        (x, s) = run.live_triggers(i, slice(int(rows[0]), int(rows[-1]) + 1))      # (nchunks, nr, ntc)
-        ntc = x.shape[2]
-        x = np.where(x != 0, x, -np.inf).transpose(1, 0, 2).reshape(x.shape[1], -1)  # (nr, T)
-        s = np.zeros(x.shape, dtype=np.int64) if (s is None) else s.transpose(1, 0, 2).reshape(x.shape)
-        j = x.argmax(axis=0)
-        T = np.arange(x.shape[1])
-        v = x[j, T]
-        info = np.stack([np.full(T.shape, i), s[j, T], T // ntc, rows[0] + j, T % ntc], axis=-1)
-        (v, info) = (v[t['lag']:], info[t['lag']:])               # reported time index T - lag
-        if g.nt_cell <= nt_s:
-            k = nt_s // g.nt_cell
-            n = (v.size // k) * k
-            vv = v[:n].reshape(-1, k)
-            jj = vv.argmax(axis=1)
-            v = vv[np.arange(vv.shape[0]), jj]
-            info = info[:n].reshape(-1, k, 5)[np.arange(vv.shape[0]), jj]
-        else:
-            k = g.nt_cell // nt_s
-            (v, info) = (np.repeat(v, k), np.repeat(info, k, axis=0))
-        n = min(v.size, U)
-        upd = v[:n] > best[:n]
-        best[:n][upd] = v[:n][upd]
-        win[:n][upd] = info[:n][upd]
-    return (best, win)
-
-
-def find_pulses(series, cell_seconds, period):
-    """The maxima of a pulsar series above PULSAR_MIN_SNR, brightest first, at most one per half
-    period: a sorted array of cell indices."""
-    order = np.argsort(-series, kind='stable')
-    order = order[series[order] > PULSAR_MIN_SNR]
-    blocked = np.zeros(series.size, dtype=bool)
-    half = int(period / 2 / cell_seconds)
-    out = []
-    for u in order:
-        if not blocked[u]:
-            out.append(int(u))
-            blocked[max(u - half, 0):u + half + 1] = True
-    return np.array(sorted(out), dtype=np.int64)
-
-
 def pulsar_beam(va, vb, dm, period, verbose=False):
     """The pulsar section for one beam."""
     G = va.grid
-    nt_s = max(min(t['g'].nt_cell for t in v.trees) for v in (va, vb))
-    for v in (va, vb):
-        for t in v.trees:
-            if (nt_s % t['g'].nt_cell) and (t['g'].nt_cell % nt_s):
-                raise CompareError(f'{v.run.rundir}: tree {t["itree"]}\'s time cell does not nest with the pulsar series\' ({nt_s} samples)')
+    nt_s = pulsar_cell([va, vb])
     cell = nt_s * G.dt_sample
     ((sa, wa), (sb, wb)) = (pulsar_series(va, dm, nt_s), pulsar_series(vb, dm, nt_s))
     (pa, pb) = (find_pulses(sa, cell, period), find_pulses(sb, cell, period))
@@ -1220,7 +654,7 @@ def pulsar_beam(va, vb, dm, period, verbose=False):
 
     def widths_of(view, w):
         g = view.run.tree_geometry(int(w[0]))
-        win = view.run.winner(int(w[0]), int(w[2]), int(w[3]), int(w[4]), int(w[1]))
+        win = series_winner(view, w)
         return ([g.widths[p] for (p, _) in win['trials']], win)
 
     pairs = []
@@ -1245,8 +679,8 @@ def pulsar_beam(va, vb, dm, period, verbose=False):
     res = dict(cell=cell, na=int(pa.size), nb=int(pb.size), pairs=pairs,
                only_a=[(float(u * cell), float(sa[u])) for u in pa if u not in paired_a],
                only_b=[(float(u * cell), float(sb[u])) for u in pb if u not in used_b],
-               dm_a=[float(va.run.winner(int(wa[u][0]), int(wa[u][2]), int(wa[u][3]), int(wa[u][4]), int(wa[u][1]))['dm']) for u in pa],
-               dm_b=[float(vb.run.winner(int(wb[u][0]), int(wb[u][2]), int(wb[u][3]), int(wb[u][4]), int(wb[u][1]))['dm']) for u in pb],
+               dm_a=[float(series_winner(va, wa[u])['dm']) for u in pa],
+               dm_b=[float(series_winner(vb, wb[u])['dm']) for u in pb],
                # Pulses of one run in chunks before the other has any trial live at the pulsar's DM.
                before_b=[float(sa[u]) for u in pa if int(wa[u][2]) < started[1]],
                before_a=[float(sb[u]) for u in pb if int(wb[u][2]) < started[0]],
@@ -1259,27 +693,11 @@ def pulsar_beam(va, vb, dm, period, verbose=False):
 # The report
 
 
-def _pool_map(fn, jobs, nproc):
-    """[fn(*job) for job in jobs], in up to nproc processes."""
-    if (nproc <= 1) or (len(jobs) <= 1):
-        return [fn(*job) for job in jobs]
-    with ProcessPoolExecutor(min(nproc, len(jobs))) as ex:
-        futs = [ex.submit(fn, *job) for job in jobs]
-        return [f.result() for f in futs]
-
-
-def _med_range(x, scale=1.0):
-    x = np.asarray(x, dtype=np.float64)
-    if x.size == 0:
-        return '-'
-    return f'{np.median(x) * scale:.1f} [{x.min() * scale:.1f}, {x.max() * scale:.1f}]'
-
-
 def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None, beams=None, nproc=4,
                  verbose=False, out=None):
     """Compares run set A with run set B, and prints the report (see the module docstring and the
     CLI's help). 'floors' is a list of (A1, B1) run sets of one code that differ only in their
-    random fill; 'pulsar' is (DM, period) or None. Returns 0; raises CompareError if the inputs are
+    random fill; 'pulsar' is (DM, period) or None. Returns 0; raises RunError if the inputs are
     unusable."""
     out = sys.stdout if (out is None) else out
 
@@ -1318,7 +736,7 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
 
     # Identity: only two runs of a deterministic code can be identical.
     if all(ra.deterministic and rb.deterministic and (ra.code == rb.code) for (ra, rb, _) in views):
-        ident = _pool_map(identity_beam, [(beam, da, db) for (beam, da, db) in pairs], nproc)
+        ident = pool_map(identity_beam, [(beam, da, db) for (beam, da, db) in pairs], nproc)
         if all(x['identical'] for x in ident):
             say('', f'IDENTICAL: the two runs are byte-identical (every .npy file) in every beam ({len(ident)}).')
             if not verbose:
@@ -1338,7 +756,7 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
     for (fa, fb) in floors:
         (fpairs, _, _) = pair_runs(fa, fb, beams)
         jobs = [(beam, da, db, dict(thresholds=thresholds, pulsar=pulsar)) for (beam, da, db) in fpairs]
-        floor_res.append((fa, fb, _pool_map(floor_beam, jobs, nproc)))
+        floor_res.append((fa, fb, pool_map(floor_beam, jobs, nproc)))
     if floor_res:
         # The SNR floor per threshold, and the weight floor per band: the larger over the pairs.
         snr_floor = {}
@@ -1353,7 +771,7 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
         (snr_floor, w_floor) = (None, None)
 
     opts = dict(thresholds=thresholds, snr_floor=snr_floor, w_floor=w_floor, pulsar=pulsar, verbose=verbose)
-    res = _pool_map(compare_beam, [(beam, da, db, opts) for (beam, da, db) in pairs], nproc)
+    res = pool_map(compare_beam, [(beam, da, db, opts) for (beam, da, db) in pairs], nproc)
 
     _report_frontend(say, res, verbose)
     _report_startup(say, res, G0)
@@ -1397,7 +815,7 @@ def _report_frontend(say, res, verbose):
         for r in res:
             pc = r['frontend']['masks']['per_chunk']
             k = np.flatnonzero(pc)
-            say(f'    {r["beam"]}: {k.size} chunks' + (f' ({_ranges_text(k)}), {int(pc.sum())} samples' if k.size else ''))
+            say(f'    {r["beam"]}: {k.size} chunks' + (f' ({ranges_text(k)}), {int(pc.sum())} samples' if k.size else ''))
             if verbose and k.size:
                 say('      samples per chunk: ' + ', '.join(f'{int(c)}: {int(pc[c])}' for c in k))
     f0 = res[0]['frontend']['filler']
@@ -1449,34 +867,30 @@ def _report_startup(say, res, G):
     say('', f'Startup: per DM bin ({NDM_BINS} per DM range), the first chunk from which each run is live at the grid rows\' DMs,'
         f' in seconds (chunk c starts at c x {G.chunk_seconds:.3f} s): median [min, max] over the rows of the bin and the beams.'
         ' "Fully live": every trial the run has at the DM; "any trial": some trial.')
-    nchunks = res[0]['nchunks']
+    # A startup equal to the beam's own chunk count means "never" (beams can differ in length).
     cs = res[0]['chunk_seconds']
     for key in ('full', 'any'):
         say(f'  {"fully live" if key == "full" else "any trial"}:')
         say(f'    {"DM bin":>15s} {"A (s)":>24s} {"B (s)":>24s} {"A - B (s)":>26s}  never (A, B)')
-        for (k, (lo, hi)) in enumerate(G.ranges):
-            for b in range(NDM_BINS):
-                r0 = lo + (hi - lo) * b // NDM_BINS
-                r1 = lo + (hi - lo) * (b + 1) // NDM_BINS
-                if r1 <= r0:
-                    continue
-                (xa, xb) = ([], [])
-                for r in res:
-                    (sa, sb) = r['startup'][key]
-                    xa.append(sa[r0 - G.row_lo:r1 - G.row_lo])
-                    xb.append(sb[r0 - G.row_lo:r1 - G.row_lo])
-                (xa, xb) = (np.concatenate(xa), np.concatenate(xb))
-                ok = (xa < nchunks) & (xb < nchunks)
-                say(f'    {r0 * G.dm_cell:7.0f}-{r1 * G.dm_cell:7.0f} {_med_range(xa[xa < nchunks], cs):>24s}'
-                    f' {_med_range(xb[xb < nchunks], cs):>24s} {_med_range(xa[ok] - xb[ok], cs):>26s}'
-                    f'  {int((xa >= nchunks).sum())}, {int((xb >= nchunks).sum())}')
+        for (_, r0, r1) in dm_bins(G):
+            (xa, xb, nc) = ([], [], [])
+            for r in res:
+                (sa, sb) = r['startup'][key]
+                xa.append(sa[r0 - G.row_lo:r1 - G.row_lo])
+                xb.append(sb[r0 - G.row_lo:r1 - G.row_lo])
+                nc.append(np.full(r1 - r0, r['nchunks']))
+            (xa, xb, nc) = (np.concatenate(xa), np.concatenate(xb), np.concatenate(nc))
+            ok = (xa < nc) & (xb < nc)
+            say(f'    {r0 * G.dm_cell:7.0f}-{r1 * G.dm_cell:7.0f} {med_range(xa[xa < nc], cs):>24s}'
+                f' {med_range(xb[xb < nc], cs):>24s} {med_range(xa[ok] - xb[ok], cs):>26s}'
+                f'  {int((xa >= nc).sum())}, {int((xb >= nc).sum())}')
     say('  per beam, A - B in seconds, median [min, max] over the rows of the common DM range (fully live; any trial):')
     for r in res:
         txt = []
         for key in ('full', 'any'):
             (sa, sb) = r['startup'][key]
-            ok = (sa < nchunks) & (sb < nchunks)
-            txt.append(_med_range(sa[ok] - sb[ok], cs))
+            ok = (sa < r['nchunks']) & (sb < r['nchunks'])
+            txt.append(med_range(sa[ok] - sb[ok], cs))
         say(f'    {r["beam"]}: {txt[0]}; {txt[1]}')
 
 
@@ -1602,29 +1016,14 @@ def _report_tmask(say, res, G, ra0, rb0):
         ' per DM range, the percentage of (tree, grid row, trial, chunk) where the trial produces no triggers, each trial counted'
         ' from its own first live chunk at the row on.')
     for (j, name) in enumerate(('A', 'B')):
-        own = [r['tmask_own'][j] for r in res]
-        if own[0] is None:
+        txt = tmask_own_text([r['tmask_own'][j] for r in res])
+        if txt is None:
             say(f'  {name}: no trigger mask (static weights)')
             continue
-        def mean_pct(v):
-            v = [x for x in v if x is not None]
-            return f'{np.mean(v):.3f}%' if v else '- (nothing counted)'
-
-        if 'any_trial' in own[0]:
-            txt = ', '.join(f'{k} {mean_pct([o[k]["all"] for o in own])}' for k in ('any_trial', 'per_trial'))
-        else:
-            txt = mean_pct([o['all'] for o in own])
         tm = sum(r['tmask_grid'][j] for r in res)
-        grid = ', '.join(f'{G.range_text(k)}: {100.0 * tm[k, 0] / tm[k, 1]:.3f}%' if tm[k, 1] else f'{G.range_text(k)}: -'
-                         for k in range(len(G.ranges)))
-        say(f'  {name} ({(ra0 if j == 0 else rb0).code}): own {txt}; on the grid {grid}')
+        say(f'  {name} ({(ra0 if j == 0 else rb0).code}): own {txt}; on the grid {tmask_grid_text(G, tm)}')
     for r in res:
-        parts = []
-        for (j, name) in enumerate(('A', 'B')):
-            o = r['tmask_own'][j]
-            v = None if (o is None) else (o['any_trial']['all'] if ('any_trial' in o) else o['all'])
-            (m, n) = r['tmask_grid'][j].sum(axis=0)
-            parts.append(f'{name} own {"-" if v is None else "%.3f%%" % v}, grid {"-" if not n else "%.3f%%" % (100.0 * m / n)}')
+        parts = [f'{name} ' + tmask_beam_text(r['tmask_own'][j], r['tmask_grid'][j]) for (j, name) in enumerate(('A', 'B'))]
         say(f'    {r["beam"]}: ' + '; '.join(parts))
 
 

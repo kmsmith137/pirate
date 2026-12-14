@@ -1,4 +1,5 @@
-"""Tests of the run readers' common interface and of pirate_frb.chimefrb.compare_runs.
+"""Tests of the run readers' common interface, of pirate_frb.chimefrb.compare_runs, and of the
+building blocks it shares with show_run (run_helpers: the grid, events).
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own random case:
 
@@ -342,7 +343,7 @@ def _check_grid_winners(view, val, rng, tag):
 def test_grid(iteration=0, rng=None):
     """One random case of the common grid of a synthetic old-format run (module docstring)."""
     from .BonsaiRunReader import BonsaiRunReader
-    from .compare_runs import CompareError, Grid, RunView
+    from .run_helpers import Grid, RunError, RunView
 
     rng = _default_rng(rng)
     tmp = _scratch_dir('grid')
@@ -401,7 +402,7 @@ def test_grid(iteration=0, rng=None):
         try:
             G = Grid([run])
             view = RunView(run, G)
-        except CompareError:
+        except RunError:
             assert broken is not None, tag
             return
         assert broken is None, f'Grid accepted a tree that does not nest: {tag}'
@@ -472,7 +473,8 @@ def _random_event_grids(rng):
 
 def test_events(iteration=0, rng=None):
     """One random case of find_events() and match_events() against brute force."""
-    from .compare_runs import MATCH_RADIUS, find_events, match_events
+    from .compare_runs import MATCH_RADIUS, match_events
+    from .run_helpers import find_events
 
     rng = _default_rng(rng)
     (a, b) = _random_event_grids(rng)
@@ -542,7 +544,8 @@ def test_end_to_end(iteration=0, rng=None):
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .BonsaiRunReader import BonsaiRunReader
-    from .compare_runs import Grid, RunView, compare_beam, compare_runs, _events_beam, ratio_window
+    from .compare_runs import compare_beam, compare_runs, _events_beam, ratio_window
+    from .run_helpers import Grid, RunView
     from .test_assembled_chunk_reader import TempChunkFiles
     from .test_chime_offline_dedisperser import _draw_case
 

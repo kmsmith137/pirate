@@ -31,7 +31,7 @@ class TreeGeometry:
     - ``nt_per_chunk`` (int) -- coarse time cells per chunk.
     - ``lag`` (float) -- the reporting lag in coarse time cells: 0 for pirate, bonsai's
       ``trigger_lag_dt`` for bonsai. A whole number in every bonsai config we know of
-      (``compare_runs`` refuses a run where it is not).
+      (``run_helpers.Grid`` refuses a run where it is not).
     - ``widths`` (tuple of float) -- the effective width of each profile, in samples.
     - ``bands`` (tuple of (float, float)) -- each spectral trial's band, ``(freq_lo,
       freq_hi)`` in MHz. Bonsai's spectral-index trials all have the full band.

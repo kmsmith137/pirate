@@ -2,7 +2,8 @@
 
 The class docstring describes the run directory, and the accessors it shares with
 BonsaiRunReader (the old pipeline's run directories), which is what lets
-pirate_frb.chimefrb.compare_runs compare runs of either code.
+pirate_frb.chimefrb.show_run and compare_runs (built on run_helpers) work on runs of either
+code.
 """
 
 import json
