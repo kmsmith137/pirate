@@ -73,21 +73,6 @@ def _iter_bits(bits):
     return out
 
 
-def _coarsen_sdbits(sdbits, L):
-    """The group key after coarse-graining at rank L: clear the dbits below L, keep sbits.
-
-    L is None for a fine map, in which case this is the identity -- so the L = None path keys,
-    sizes and pools exactly as it did before L existed.
-
-    Both boundaries behave: L = 0 gives an empty mask (right, since coarse-graining at R = 0
-    removes no delay bits), and L = r clears every delay bit, leaving D == 1.
-    """
-    if L is None:
-        return sdbits
-    mask = (1 << (L + _SBITS_WIDTH)) - (1 << _SBITS_WIDTH)    # dbits 0..L-1, shifted into place
-    return sdbits & ~mask
-
-
 ####################################   the plan entries   ####################################
 
 
@@ -134,103 +119,32 @@ class _LocalEntry:
     sbits: int
 
 
-####################################   class SdMatrix   ####################################
+####################################   class SdGroup   ####################################
 
 
-class SdMatrix:
-    """One term of the map: every (input channel, subband set) entry sharing one 'sdbits'.
-
-    The rows are input channels and the columns are (delay, profile) pairs, so the stored
-    matrix is the TRANSPOSE of the corresponding block of A. See factorize() for the
-    factorization convention, which is easy to get backwards.
+@dataclasses.dataclass(slots=True)
+class SdGroup:
+    """Every (input channel, subband set) entry sharing one 'sdbits': one block of the map.
 
     Members
     -------
-      sdbits        (dbits << 42) | sbits, the group key.
-                    sbits = bit n set iff subband n is served by this term.
-                    dbits = the delay-bit mask, IN THE LEVEL-r LABELLING (see the module
-                    docstring). A python int, not a numpy integer: numpy's fixed-width types
-                    would only add overflow warnings at these widths.
-      D             1 << popcount(dbits), the length of the delay axis. NOT the same quantity
-                    as 'ndm' = 2^(r-R), the alpha convention's coarse-DM count.
-      P             number of peak-finding profiles.
-      capacity      final row count, known before any row is filled.
-      F             rows filled so far.
-      freq_indices  (capacity,) int64: the input channel of each row. DISTINCT within a
-                    matrix, which is what makes the W lift a plain scatter.
-      dense_matrix  (capacity, D*P) float64, the rows.
-      epsilon       the relative singular-value threshold factorize() actually used.
-      is_factored, factor_rank, Q_factor (D*P, K), W_factor (F, K)
+      sdbits        (dbits << 42) | sbits, the group key. sbits has bit n set iff subband n is
+                    served by this group. dbits is the delay-bit mask, IN THE LEVEL-r
+                    LABELLING (see SdPlan._emit()). A python int, not a numpy integer: numpy's
+                    fixed-width types would only add overflow warnings at these widths.
+      freq_indices  (n,) int64: the input channel of each row. DISTINCT within a group, which
+                    is what makes scattering a group's rows to channels a plain assignment.
+      rows          (n, D*P) float64: row j holds input channel freq_indices[j]'s variances,
+                    indexed by (delay, profile), with D = 2^popcount(dbits). D is NOT the
+                    coarse-DM count 2^(r-R).
 
-    Note there is no row-sum member here. y_true is FINE whatever the coarse-graining rank,
-    so its terms are accumulated in the FULL delay-bit basis, in SdPlan's 'sd_vectors' --
-    which this matrix's columns are a slice of once Lmat is set.
+    Rows are not in channel order: the tile pass runs its two loops in sequence, so a group
+    fed by both gets its straddled rows after all its unstraddled ones. Nothing depends on
+    row order, but it is an easy thing to assume.
     """
-
-    def __init__(self, sdbits, capacity, D, P):
-        self.sdbits = int(sdbits)
-        self.capacity = int(capacity)
-        self.D, self.P = int(D), int(P)
-        assert self.capacity >= 1 and self.D >= 1 and self.P >= 1
-
-        self.F = 0
-        self.freq_indices = np.zeros(self.capacity, dtype=np.int64)
-        self.dense_matrix = np.zeros((self.capacity, self.D * self.P), dtype=np.float64)
-
-        self.epsilon = None
-        self.is_factored = False
-        self.factor_rank = None
-        self.Q_factor = None
-        self.W_factor = None
-
-    def __repr__(self):
-        return (f'SdMatrix(dbits={self.sdbits >> _SBITS_WIDTH:#x},'
-                f' sbits={self.sdbits & _SBITS_MASK:#x}, shape=({self.capacity},'
-                f' {self.D * self.P}), K={self.factor_rank})')
-
-    @staticmethod
-    def default_epsilon(nrow, ncol):
-        """Relative singular-value threshold for an (nrow, ncol) matrix.
-
-        Truncating at eps*S_max perturbs the reconstruction at the eps level, so eps is an
-        accuracy knob -- but it is only meaningful above the float64 noise floor on singular
-        values, which numpy's matrix_rank estimates as max(shape) * eps_f64 * S_max. At the
-        variance maps' sizes that floor can exceed the 1e-11 which is safe for smaller
-        matrices, so we take whichever is larger. See notes/variance_map.tex, subsection
-        "Truncation threshold".
-        """
-        return max(1.0e-11, 16.0 * max(int(nrow), int(ncol)) * float(np.finfo(np.float64).eps))
-
-    def factorize(self, epsilon=None):
-        """Truncated SVD of dense_matrix, in the TRANSPOSED convention
-
-            dense_matrix.T ~= Q_factor @ W_factor.T
-
-        i.e. Q_factor is indexed by (delay*P + profile) and W_factor by input channel. That
-        is the orientation the lift wants, and a transpose slip here is SILENT whenever
-        D*P == F, since the shapes still match -- so it is checked by a test.
-
-        The square root of each singular value is split between the two factors. Neither
-        factor is semiorthogonal afterwards, which costs nothing: the globally stacked
-        factors are not orthogonal anyway (different groups overlap in their rows of A).
-        """
-
-        assert self.F == self.capacity, (self.F, self.capacity)
-        assert not self.is_factored
-
-        eps = (self.default_epsilon(*self.dense_matrix.shape) if (epsilon is None)
-               else float(epsilon))
-        assert eps > 0.0, eps
-        self.epsilon = eps          # recorded: with epsilon=None it varies per group
-
-        u, s, vh = np.linalg.svd(self.dense_matrix, full_matrices=False)
-        K = int(np.sum(s > eps * s[0])) if ((s.size > 0) and (s[0] > 0.0)) else 0
-
-        rs = np.sqrt(s[:K])
-        self.Q_factor = vh[:K].T * rs                # (D*P, K)
-        self.W_factor = u[:, :K] * rs                # (F,   K)
-        self.factor_rank = K
-        self.is_factored = True
+    sdbits: int
+    freq_indices: np.ndarray
+    rows: np.ndarray
 
 
 ####################################   the algorithm   ####################################
@@ -239,57 +153,30 @@ class SdMatrix:
 class SdPlan:
     """The base tree's map of 'config', stored as per-group rows, and the lift to its rows.
 
-    The constructor runs the four passes -- planning, sizing, tiles, factorization -- and
-    leaves two parallel accumulators. THE CONSTRUCTOR DOES NO LIFTING: rows() and lift(), and
-    lift_sd_vectors(), are separate steps, so that a caller can lift to just the rows it needs.
-
-    THE TWO ACCUMULATORS DO NOT SHARE A KEY SPACE, and that is the one thing to get right
-    here:
-
-      sd_matrices   COARSE sdbits -> SdMatrix, each (capacity, D_coarse * P). None when
-                    init_sd_matrices is False.
-      sd_vectors    FULL   sdbits -> (D_full * P,) float64, the summed rows.
-
-    'Lmat' is spelled differently from the callers' 'L' to keep that asymmetry visible: the
-    rank governs sd_matrices AND NOTHING ELSE -- it selects their coarse key space and slices
-    the rows written into them -- while sd_vectors is accumulated in the full delay-bit basis
-    whatever Lmat is, because y_true is FINE whatever the map's coarse-graining rank. At
-    Lmat = None the two key spaces COINCIDE, so indexing one with the other's key passes every
-    fine test. It is also a QUIET bug with Lmat set: a coarse key is a syntactically valid
-    full key whenever the full dbits happen to have no bits below Lmat, so the lookup can
-    succeed and return another group's data. Hence every use site names which key it is using,
-    and the sizing pass asserts len(sd_vectors) >= len(sd_matrices) -- coarsening can only
-    merge keys, never split them.
+    The constructor runs three passes -- planning, sizing, tiles -- and leaves 'groups': one
+    SdGroup per distinct sdbits key, holding one row of variances per (input channel, subband
+    set) entry. Together they ARE the base tree's map A_0, exactly: lift() turns any array
+    indexed like a stored row into a vector over rows of A_0, and a column of A_0 is the lift
+    of one stored row. The constructor does no lifting, so that a caller can lift to just the
+    rows it needs; rows() prepares them.
 
     Parameters
     ----------
-    Lmat : int or None
-        Coarse-graining rank of sd_matrices, R <= Lmat <= r, or None. This is the callers'
-        'L'; see above for why it is named differently here.
-    epsilon : float or None
-        Relative singular-value threshold, per group. None uses SdMatrix.default_epsilon().
-    freq_variances : array or None
-        Length-nfreq input-channel variances, or None for all-ones. THE WEIGHT REACHES
-        sd_vectors ONLY, NEVER THE SdMatrix ROWS -- see _emit(). With weights set,
-        lift_sd_vectors() returns ``A v`` rather than y_true.
-    init_sd_matrices : bool
-        False skips the capacity counting, the SdMatrix allocation, the row writes and the
-        SVD, leaving sd_matrices None. sd_vectors is unaffected. Lmat and epsilon are then
-        meaningless and are rejected rather than ignored.
     debug : bool
         Turn on the O(subbands) planning-pass cross-checks: that every subband of an entry
         predicts the same dbits, and that no input channel contributes two entries with the
-        same key. Both are statements the shared-row pooling depends on, and both are too
-        expensive to leave on at production scale.
+        same key. Both are statements the row storage depends on, and both are too expensive
+        to leave on at production scale. The C++ port (src_lib/varmap.cpp) makes the same
+        plan, so the checks cover it too.
 
     Members
     -------
-      config, itree0, tree0:
-          which tree this is a plan for. NOTE itree0 IS NOT ALWAYS ZERO: early_trigger_level
-          DESCENDS within a primary-tree family, so the e = 0 tree is the LAST of its family.
-          It is 0 for every shipped config -- which is exactly what would make an assertion
-          to that effect a trap -- and 1 for _make_test_config(7, [2,2,1],
-          num_early_triggers=1).
+      config, plan, itree0, tree0:
+          which tree this is a plan for, and the minimal DedispersionPlan it comes from.
+          NOTE itree0 IS NOT ALWAYS ZERO: early_trigger_level DESCENDS within a primary-tree
+          family, so the e = 0 tree is the LAST of its family. It is 0 for every shipped
+          config -- which is exactly what would make an assertion to that effect a trap -- and
+          1 for _make_test_config(7, [2,2,1], num_early_triggers=1).
 
       r, R, N, M, P, nfreq, ndm, nalpha:
           the base tree's geometry, with ndm = 2^(r-R) and nalpha = ndm*M*P.
@@ -300,10 +187,6 @@ class SdPlan:
       m_to_n:
           the (M,) subband of each multiplet.
 
-      Lmat, epsilon, freq_variances, debug:
-          the constructor's arguments, kept. Read self.Lmat rather than stats['Lmat']: it is
-          the int()-ed, range-checked value, and stats mirrors it only for the record.
-
       cmap, convolver, footprint:
           the (nfreq+1,) input-channel edges in tree-freq units, one shared
           PfVarianceConvolver for the whole run, and each channel's UNCLIPPED [f0, f1) as
@@ -312,22 +195,19 @@ class SdPlan:
       unstraddled_plan, straddled_plan:
           the two plans, as lists of _UnstraddledEntry / _StraddledEntry; see _plan_pass().
 
-      sd_matrices, sd_vectors:
-          the two accumulators above.
+      groups:
+          list of SdGroup, in the order their keys first appear in the plans.
 
       stats:
-          dict of counts, for reports and for 'pirate_frb dev coverage'.
+          dict of counts (n_entries, n_straddled, n_groups), for reports and for
+          'pirate_frb dev coverage'.
     """
 
-    def __init__(self, config, *, Lmat=None, epsilon=None, freq_variances=None,
-                 init_sd_matrices=True, progress=False, debug=False):
+    def __init__(self, config, *, progress=False, debug=False):
         """Calls config.validate(), so an invalid config raises here rather than deeper in."""
 
         from ..pirate_pybind11 import constants, DedispersionPlan
 
-        # EVERY ENTRY POINT IN THIS MODULE GOES THROUGH HERE, so this is the one place the
-        # config is checked. const and microseconds.
-        #
         # The alpha convention assumes 2^R coarse DM channels per multiplet. That needs no
         # tripwire: DedispersionTree.dm_downsampling is pinned to 2^dd_rank1 by the
         # DedispersionPlan constructor and is not a config field at all, so no config can ask
@@ -352,37 +232,7 @@ class SdPlan:
         assert self.N <= _SBITS_WIDTH, (self.N, _SBITS_WIDTH)
         assert self.r <= constants.max_tree_rank, (self.r, constants.max_tree_rank)
 
-        if Lmat is not None:
-            Lmat = int(Lmat)
-            # Below R is meaningless because beta's definition uses dc = d >>
-            # (Lmat-R); above r is impossible because there are only 2^(r-R) coarse DMs to
-            # merge. The message names the caller's spelling as well as this class's: nobody
-            # outside SdPlan types 'Lmat'.
-            if not (self.R <= Lmat <= self.r):
-                raise RuntimeError(f"SdPlan: Lmat (the caller's L) = {Lmat} is out of range"
-                                   f" [R, r] = [{self.R}, {self.r}] for this config's base"
-                                   " tree")
-
-        if (not init_sd_matrices) and ((Lmat is not None) or (epsilon is not None)):
-            raise RuntimeError('SdPlan: init_sd_matrices=False leaves nothing for Lmat or'
-                               ' epsilon to act on -- Lmat selects the coarse key space of'
-                               ' sd_matrices and slices the rows written into them, epsilon'
-                               ' is their SVD threshold, and sd_vectors is FULL and'
-                               ' untruncated whatever either of them is. Accepting them'
-                               ' silently would hand back a fine, untruncated result to a'
-                               ' caller who asked for a coarse or truncated one.')
-
-        self.Lmat, self.epsilon = Lmat, epsilon
         self.debug = bool(debug)
-
-        self.freq_variances = None
-        if freq_variances is not None:
-            self.freq_variances = np.asarray(freq_variances, dtype=np.float64)
-            if self.freq_variances.shape != (self.nfreq,):
-                raise RuntimeError(f'SdPlan: expected freq_variances of shape'
-                                   f' ({self.nfreq},), got'
-                                   f' {self.freq_variances.shape}')
-
         self._subband_geometry()
 
         self.cmap = np.asarray(config.make_channel_map(), dtype=np.float64)
@@ -390,23 +240,18 @@ class SdPlan:
 
         self.unstraddled_plan, self.straddled_plan = [], []
         self.footprint = np.zeros((self.nfreq, 2), dtype=np.int64)
-        self.sd_matrices, self.sd_vectors = None, {}
+        self.groups = []
         self.stats = {}
-        self._n_sliced = 0                         # folded into stats by _tile_pass()
 
         self._plan_pass()
-        self._size_pass(init_sd_matrices, progress)
+        self._size_pass(progress)
         self._tile_pass()
-        if init_sd_matrices:
-            self._factorize(progress)
 
 
     def __repr__(self):
-        what = ('sd_matrices=None' if (self.sd_matrices is None)
-                else f'{len(self.sd_matrices)} matrices')
         return (f'SdPlan(itree0={self.itree0}, r={self.r}, R={self.R}, N={self.N},'
                 f' M={self.M}, P={self.P}, nfreq={self.nfreq},'
-                f' n_entries={self.stats["n_entries"]}, {what})')
+                f' n_entries={self.stats["n_entries"]}, n_groups={len(self.groups)})')
 
 
     def _subband_geometry(self):
@@ -444,7 +289,7 @@ class SdPlan:
         self.I_mid = (self.I_lo + self.I_hi) // 2
 
 
-    # ---------------- the four passes ----------------
+    # ---------------- the three passes ----------------
 
     def intersect(self, j0, j1, n):
         """This channel's footprint [j0, j1) intersected with subband n. Empty iff lo >= hi.
@@ -542,18 +387,13 @@ class SdPlan:
                     _UnstraddledEntry(ifreq, lo, hi, (dbits << _SBITS_WIDTH) | sbits))
 
             if self.debug:
-                # NO SdMatrix EVER GETS TWO ROWS FROM ONE INPUT CHANNEL, which is what makes
-                # freq_indices distinct and the W lift a plain scatter (see the assignment in
-                # _emit()). The reason is a property of the plan, checkable here: within one
-                # ifreq, distinct entries carry DISJOINT sbits -- each seen subband is
-                # assigned to exactly one entry of exactly one plan -- so their full sdbits
-                # are distinct, and since _coarsen_sdbits() clears only dbits and preserves
-                # sbits, their COARSE keys are distinct too, for EVERY Lmat.
-                #
-                # Checking it here rather than against a filling SdMatrix makes the statement
-                # Lmat-free, cheap (a few entries per channel, not an O(F) scan), and true in
-                # the init_sd_matrices=False mode as well -- where a duplicate would silently
-                # DOUBLE-COUNT into sd_vectors rather than merely overwrite a row.
+                # NO GROUP EVER GETS TWO ROWS FROM ONE INPUT CHANNEL, which is what makes
+                # freq_indices distinct and scattering rows to channels a plain assignment
+                # (see _emit()). The reason is a property of the plan, checkable here: within
+                # one ifreq, distinct entries carry DISJOINT sbits -- each seen subband is
+                # assigned to exactly one entry of exactly one plan -- so their sdbits are
+                # distinct. Checking it here rather than against the filled groups makes it
+                # cheap: a few entries per channel, not an O(rows) scan.
                 keys = [e.sdbits for e in self.unstraddled_plan[u0:]]
                 keys += [e.sdbits for e in self.straddled_plan[s0:]]
                 assert len(set(keys)) == len(keys), (ifreq, keys)
@@ -590,73 +430,49 @@ class SdPlan:
                 assert (dbits & ((1 << (R - int(lev[n]))) - 1)) == 0, (dbits, n, int(lev[n]))
 
 
-    def _count(self, sdbits, sd_capacities):
-        """One plan entry's contribution to the two accumulators' sizes.
+    def _size_pass(self, progress):
+        """Allocate one SdGroup per distinct sdbits key, with its exact row count.
 
-        'sd_capacities' is None when init_sd_matrices is off; sd_vectors is preallocated
-        either way, since it is FULL and untruncated in both modes.
-        """
-
-        if sd_capacities is not None:
-            # Keying sd_matrices by the COARSE sdbits is where the extra pooling comes from:
-            # entries whose full dbits differ only below Lmat now share a matrix. Measured,
-            # that is worth 0.2% of Ktot at Lmat = R and 26% at Lmat = R+6 -- small at the
-            # interesting end, but free, and it is the natural key.
-            key = _coarsen_sdbits(sdbits, self.Lmat)
-            sd_capacities[key] = sd_capacities.get(key, 0) + 1
-
-        if sdbits not in self.sd_vectors:
-            D_full = 1 << (sdbits >> _SBITS_WIDTH).bit_count()
-            self.sd_vectors[sdbits] = np.zeros(D_full * self.P)
-
-
-    def _size_pass(self, init_sd_matrices, progress):
-        """Allocate both accumulators.
-
-        ONE capacity dict, fed by both plans: nothing stops a straddled entry's sdbits from
+        ONE count dict, fed by both plans: nothing stops a straddled entry's sdbits from
         coinciding with an unstraddled one's (measured, it never does, but two dicts merged
         with update() would silently drop a group).
         """
 
-        sd_capacities = {} if init_sd_matrices else None       # COARSE sdbits -> row count
-
+        counts = {}
         for e in self.unstraddled_plan:
-            self._count(e.sdbits, sd_capacities)
+            counts[e.sdbits] = counts.get(e.sdbits, 0) + 1
         for e in self.straddled_plan:
             # A straddling subband always gets a row to itself, so the two fields of its
             # sdbits are redundant with each other -- and checkable.
             assert (e.sdbits & _SBITS_MASK) == (1 << e.n), (e.sdbits, e.n)
-            self._count(e.sdbits, sd_capacities)
+            counts[e.sdbits] = counts.get(e.sdbits, 0) + 1
 
-        if init_sd_matrices:
-            self.sd_matrices = {}
-            for (sdbits, capacity) in sd_capacities.items():
-                dbits = sdbits >> _SBITS_WIDTH
-                self.sd_matrices[sdbits] = SdMatrix(sdbits, capacity,
-                                                    1 << dbits.bit_count(), self.P)
-
-            # Coarsening can only merge keys, never split them, so this holds always -- and
-            # fails loudly if the two dicts are ever indexed with each other's key. See the
-            # class docstring.
-            assert len(self.sd_vectors) >= len(self.sd_matrices), \
-                (len(self.sd_vectors), len(self.sd_matrices))
+        self._group_index = {}
+        for (sdbits, n) in counts.items():
+            D = 1 << (sdbits >> _SBITS_WIDTH).bit_count()
+            self._group_index[sdbits] = len(self.groups)
+            self.groups.append(SdGroup(sdbits, np.zeros(n, dtype=np.int64),
+                                       np.zeros((n, D * self.P), dtype=np.float64)))
+        self._nfilled = [0] * len(self.groups)
 
         n_entries = len(self.unstraddled_plan) + len(self.straddled_plan)
         self.stats.update(n_entries=n_entries, n_straddled=len(self.straddled_plan),
-                          n_groups=len(self.sd_vectors), Lmat=self.Lmat)
+                          n_groups=len(self.groups))
 
         if progress:
+            nbytes = sum(g.rows.nbytes for g in self.groups)
             atomic_print(f'  SdPlan: r={self.r} R={self.R} N={self.N} M={self.M} P={self.P}'
                          f' nfreq={self.nfreq}: {n_entries} entries'
-                         f' ({len(self.straddled_plan)} straddled) -> {len(self.sd_vectors)}'
-                         f' y_true groups, {n_entries/self.nfreq:.2f} rows per input channel')
+                         f' ({len(self.straddled_plan)} straddled) in {len(self.groups)}'
+                         f' groups, {n_entries/self.nfreq:.2f} rows per input channel,'
+                         f' {nbytes / 2**20:.1f} MiB of rows')
 
 
     def _emit(self, ifreq, tile, klev, sdbits):
-        """The level-r normalization, then one term of each accumulator.
+        """The level-r normalization, then one row of the entry's group.
 
         A subband's tile lives at its own level c = r-R+l, but rows from subbands of DIFFERENT
-        levels share a matrix, so they must be stored in a COMMON labelling -- and level r is
+        levels share a group, so they must be stored in a COMMON labelling -- and level r is
         it. Lifting a tile from level c to level r is r-c = R-l single-leg dedispersion steps
         (the other half of each merge is absent, since no subband sees a footprint wider than
         itself), and a single-leg step leaves 'data' untouched, shifts dbits left by one, and
@@ -666,86 +482,34 @@ class SdPlan:
             dbits(level r) = dbits(level c) << (R-l)
             var  (level r) = var  (level c) *  2^-(R-l)
 
-        The lift undoes the second line per subband, with a factor 2^(R-l[n]). It CANNOT be
+        lift() undoes the second line per subband, with a factor 2^(R-l[n]). It CANNOT be
         folded into the stored row: two subbands sharing a row have different l.
-
-        THE FOUR STEPS BELOW HAVE AN ORDER THAT MATTERS, and it is the reason this is one
-        method with a branch rather than a row generator two consumers each accumulate from.
-        sd_vectors must see the FULL, un-sliced, WEIGHTED row; the SdMatrix must see the
-        possibly-sliced, UNWEIGHTED one.
         """
 
         # This is the assert that closes the loop between the planning pass's closed form and
-        # the actual iteration, on both plans. It reads the FULL sdbits, as does every other
-        # assertion here -- plan entries carry the full mask whatever Lmat is, and the coarse
-        # key is derived only where it is needed. Everything downstream -- the sizing, the
-        # shared rows, the lift -- is built on that prediction being right.
+        # the actual iteration, on both plans. Everything downstream -- the sizing, the shared
+        # rows, the lift -- is built on that prediction being right.
         assert (tile.dbits << (self.r - klev)) == (sdbits >> _SBITS_WIDTH), \
             (ifreq, klev, tile.dbits, sdbits >> _SBITS_WIDTH)
 
-        # scale**2 because variance is quadratic (this is what PfVariance.add_tile() does);
-        # the [0] drops the length-1 nf axis. Omitting scale**2 is silently wrong wherever an
-        # edge tile deferred its 1/sqrt(2).
-        P = self.P
-        var = (tile.scale ** 2) * self.convolver.variance(tile.data, P)[0]    # (D_full, P)
+        # scale**2 because variance is quadratic; the [0] drops the length-1 nf axis. Omitting
+        # scale**2 is silently wrong wherever an edge tile deferred its 1/sqrt(2).
+        var = (tile.scale ** 2) * self.convolver.variance(tile.data, self.P)[0]    # (D, P)
         var *= 2.0 ** (-(self.r - klev))
 
-        # y_true is FINE whatever Lmat is, so its terms accumulate in the FULL dbits basis,
-        # under the FULL key, BEFORE the slice below.
-        #
-        # THE WEIGHT GOES HERE AND NOWHERE ELSE. sd_matrices factorizes A itself, whose W
-        # factor is indexed by input channel, so folding v into its rows would corrupt the
-        # factorization -- and it would be INVISIBLE under the default, where w is exactly
-        # 1.0. Scaling 'var' in place before the slice would hit both, which is the mistake
-        # this ordering is written to prevent.
-        w = 1.0 if (self.freq_variances is None) else self.freq_variances[ifreq]
-        self.sd_vectors[sdbits] += w * var.reshape(-1)
-
-        if self.sd_matrices is None:
-            return
-
-        if self.Lmat is not None:
-            # COARSE-GRAINING IS A SLICE, NOT A MAX, and this is where that is cashed in.
-            #
-            # Group beta = (dc, n, p) contains the fine rows whose subband DM index d_m runs
-            # over an aligned dyadic block of size 2^(Lmat-R+l): d = dc*2^(Lmat-R) +
-            # [0, 2^(Lmat-R)), e = [0, 2^l). With NO DETRENDER the variance is antitone in the
-            # bits of d_m, so the max over an aligned dyadic block is attained at its BOTTOM --
-            # see notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM
-            # bits (no detrender)", eq:dyadic_property, which says in as many words that a map
-            # resolving only the top DM bits "can simply be evaluated at the bottom of each
-            # dyadic DM block: no maximization over the block is needed, and the resulting
-            # bound is tight".
-            #
-            # THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING. The same appendix shows the
-            # property is false with a GpuDetrenderLps2d in front, so the day someone adds a
-            # detrender path is the day this slice silently becomes wrong.
-            #
-            # In the level-r labelling the block bottom is "all bits below Lmat zero", since
-            # d_full = d_m << (R-l) turns d_m's low (Lmat-R+l) bits into d_full's low Lmat.
-            # And _remap_d() packs selected bits in order, so those bits occupy the LOWEST
-            # n_rm packed positions, contiguously -- hence a reshape and a slice. Taking
-            # [:, -1, :] instead of [:, 0, :] would give a min-envelope.
-            #
-            # The max commutes with the group structure per column: at fixed F every alpha in
-            # beta gets its value from ONE plan entry (they share the subband, and each
-            # subband is assigned to exactly one entry per channel), so this may be done
-            # row-by-row, before any summation over channels and before the SVD.
-            n_rm = ((sdbits >> _SBITS_WIDTH) & ((1 << self.Lmat) - 1)).bit_count()
-            self._n_sliced += int(n_rm > 0)
-            var = var.reshape(-1, 1 << n_rm, P)[:, 0, :]           # (D_coarse, P)
-
-        sdm = self.sd_matrices[_coarsen_sdbits(sdbits, self.Lmat)]     # COARSE key
-        assert sdm.F < sdm.capacity, (sdm.F, sdm.capacity)
-        sdm.dense_matrix[sdm.F, :] = var.reshape(-1)
-        # DISTINCT within a matrix, which is what makes the W lift a plain scatter. That is a
-        # property of the plan, and _plan_pass()'s debug branch is where it is checked.
-        sdm.freq_indices[sdm.F] = ifreq
-        sdm.F += 1
+        g = self._group_index[sdbits]
+        grp, j = self.groups[g], self._nfilled[g]
+        assert j < grp.rows.shape[0], (j, grp.rows.shape)
+        grp.rows[j, :] = var.reshape(-1)
+        # DISTINCT within a group, which is what makes scattering a group's rows to channels a
+        # plain assignment. That is a property of the plan, and _plan_pass()'s debug branch is
+        # where it is checked.
+        grp.freq_indices[j] = ifreq
+        self._nfilled[g] = j + 1
 
 
     def _tile_pass(self):
-        """Build the tiles and fill the accumulators. Two straight-line loops, one per plan.
+        """Build the tiles and fill the groups' rows. Two straight-line loops, one per plan.
 
         Two calls to make_tree_gridding_output() are in play and they are NOT the same call:
         the planning pass needed the UNCLIPPED footprint once per channel (cached in
@@ -783,85 +547,14 @@ class SdPlan:
             upper = tri.get_singleton(ublk)
             self._emit(ifreq, SparseTile.iterate_singletons(lower, upper), cc, sdbits)
 
-        if self.sd_matrices is None:
-            return
-
-        # Exact allocation: there is no growth and no reallocation, so 'capacity' is never an
-        # upper bound that a row count falls short of.
-        for sdm in self.sd_matrices.values():
-            assert sdm.F == sdm.capacity, (sdm.sdbits, sdm.F, sdm.capacity)
-        self.stats['n_sliced'] = self._n_sliced
-
-
-    def _factorize(self, progress):
-        """Per-group truncated SVD.
-
-        Note that "rows are in channel order" is NOT true: the tile pass runs its two loops in
-        sequence, so a matrix fed by both gets its straddled rows after all its unstraddled
-        ones. Nothing depends on row order -- the SVD does not, the W lift scatters by
-        freq_indices, and y_true sums over rows -- but it is an easy thing to assume.
-
-        NO COLUMN PRECONDITIONER. The superseded slow_avar.TmpVmapExact divided by a per-channel
-        scale before its SVD, because it stacked CHANNELS AS COLUMNS of a per-multiplet matrix, where a
-        barely-overlapping edge channel contributes an anomalously small column that a
-        relative threshold would delete. Here channels are ROWS of a much more finely divided
-        set of groups, and it is measured to make no difference. On toy.yml and chime_sb2.yml,
-        preconditioning by each row's mean leaves Ktot bit-identical (361 and 836) and moves
-        the worst per-row relative reconstruction error from 2.68e-11 to 2.71e-11 and from
-        6.36e-14 to 5.67e-14 -- i.e. one gets slightly worse and one slightly better.
-        """
-
-        for sdm in self.sd_matrices.values():
-            sdm.factorize(self.epsilon)
-
-        Ftot = sum(sdm.F for sdm in self.sd_matrices.values())
-        Ktot = sum(sdm.factor_rank for sdm in self.sd_matrices.values())
-        eps_max = max(sdm.epsilon for sdm in self.sd_matrices.values())
-        nbeta = (((1 << (self.r - self.R)) * self.M * self.P) if (self.Lmat is None)
-                 else ((1 << (self.r - self.Lmat)) * self.N * self.P))
-
-        self.stats.update(Ftot=Ftot, Ktot=Ktot, n_matrices=len(self.sd_matrices),
-                          nbeta=nbeta, eps_max=eps_max)
-
-        if progress:
-            atomic_print(f'  SdPlan: Lmat={self.Lmat}, {len(self.sd_matrices)} SdMatrices,'
-                         f' Ftot={Ftot} rows -> Ktot={Ktot}'
-                         f' ({Ftot/max(Ktot,1):.1f}x compression), nbeta={nbeta},'
-                         f' eps_max={eps_max:.3g}, {self._n_sliced} rows sliced')
+        # Exact allocation: there is no growth and no reallocation, so a group's row count is
+        # never an upper bound that the rows filled fall short of.
+        for (g, grp) in enumerate(self.groups):
+            assert self._nfilled[g] == grp.rows.shape[0], (grp.sdbits, self._nfilled[g])
+        del self._nfilled
 
 
     # ---------------- the lift ----------------
-
-    def lift_sd_vectors(self):
-        """The FINE (ndm, M, P) vector that sd_vectors' per-group terms add up to.
-
-        With freq_variances None that is y_true, the base tree's untruncated row sums; with
-        freq_variances set it is ``A v``. Either way it is UNTRUNCATED -- no SVD is involved --
-        and it is FINE whatever Lmat is, which is why it runs over sd_vectors (keyed by the
-        FULL sdbits) rather than over sd_matrices.
-
-        An explicit method rather than part of the constructor: a caller who wants only the
-        per-group factors would otherwise be handed an O(nalpha) array to discard.
-        """
-
-        r, R, ndm, P = self.r, self.R, self.ndm, self.P
-        out = np.zeros((ndm, self.M, P))
-
-        # ACCUMULATE, not assign: one alpha receives contributions from many groups. The body
-        # is the fine Q lift's index arithmetic, over one vector per group instead of one
-        # factor block.
-        for (sdbits, yg) in self.sd_vectors.items():
-            dbits = sdbits >> _SBITS_WIDTH                          # FULL key
-            yg = yg.reshape(1 << dbits.bit_count(), P)
-            for n in _iter_bits(sdbits & _SBITS_MASK):
-                ll, mb = int(self.lev[n]), int(self.mbase[n])
-                dfull = ((np.arange(ndm)[:, None] << R)
-                         | (np.arange(1 << ll)[None, :] << (R - ll)))
-                idx = SparseTile._remap_d(dfull, (1 << r) - 1, dbits)         # (ndm, 2^ll)
-                out[:, mb:mb + (1 << ll), :] += (2.0 ** (R - ll)) * yg[idx]
-
-        return out
-
 
     def rows(self, alpha):
         """A set of rows of the base tree's map, prepared for lift().
@@ -905,8 +598,12 @@ class SdPlan:
                 pos, du, inv, p = rows.by_subband[n]
                 if pos.size == 0:
                     continue
-                # The virtual level-r delay index of each row, remapped into the group's
-                # basis -- the same index arithmetic as lift_sd_vectors().
+                # The virtual level-r delay index of each row (see _SdRows), remapped into
+                # the group's delay basis, and the factor 2^(R-l) that undoes the level-r
+                # normalization of _emit(). Sanity: at l == R (a full-band subband) the factor
+                # is 1 and (d << R) | e is the honest r-bit index; at l == 0 it is 2^R,
+                # matching the fact that a level-0 subband sums 2^(r-R) tree-freqs with
+                # normalization 2^-((r-R)/2) while the level-r tile carries 2^-(r/2).
                 idx = SparseTile._remap_d(du, full, dbits)[inv]
                 val = (2.0 ** (self.R - int(self.lev[n]))) * X[idx, p]       # (len(pos), k)
                 if isinstance(cols, slice):
@@ -942,8 +639,10 @@ class _SdRows:
         for nn in range(sdp.N):
             pos = order[bounds[nn]:bounds[nn + 1]]
             ll, mb = int(sdp.lev[nn]), int(sdp.mbase[nn])
-            # Same virtual delay index as lift_sd_vectors(): (d << R) | (e << (R-l)), with
-            # e = m - mbase[n] the multiplet's fine DM within its subband.
+            # The virtual level-r delay index of multiplet m = mbase[n] + e at coarse DM d:
+            # (d << R) | (e << (R-l)), with e the multiplet's fine DM within its subband. Its
+            # low R-l bits are zero, which is why _plan_pass() requires a group's dbits to have
+            # none there.
             dfull = (d[pos] << R) | ((m[pos] - mb) << (R - ll))
             du, inv = np.unique(dfull, return_inverse=True)
             self.by_subband.append((pos, du, inv.reshape(-1), p[pos]))

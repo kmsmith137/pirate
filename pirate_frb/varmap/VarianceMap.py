@@ -30,7 +30,7 @@ transpose of beta's last two axes.)
 import numpy as np
 import scipy.linalg
 
-from .detrender_free import SdPlan, _SBITS_WIDTH, _SBITS_MASK, _iter_bits
+from .detrender_free import SdPlan
 from ..utils import integer_log2
 
 
@@ -289,15 +289,12 @@ class VarianceMap:
         self.ntrees = int(plan.ntrees)
 
         self._sd = sd
-        # One entry per group: (sdbits, freq_indices (n_g,), rows (n_g, D_g*P0)), where row j
-        # is input channel freq_indices[j]'s, indexed by (delay, profile). See SdPlan.lift().
-        self._groups = [(int(m.sdbits), np.asarray(m.freq_indices), np.asarray(m.dense_matrix))
-                        for m in sd.sd_matrices.values()]
+        self._groups = sd.groups      # list of SdGroup: the base tree's map, as stored rows
 
         # Per input channel, the (group, row) pairs it appears in.
         self._chan = [[] for _ in range(self.nfreq)]
-        for (g, (_, freq, _)) in enumerate(self._groups):
-            for (j, f) in enumerate(freq):
+        for (g, grp) in enumerate(self._groups):
+            for (j, f) in enumerate(grp.freq_indices):
                 self._chan[int(f)].append((g, j))
 
         # Each tree's rows, as row indices of A_0 in the tree's own shape.
@@ -410,8 +407,8 @@ class VarianceMap:
             raise RuntimeError('VarianceMap.apply: v must be finite and nonnegative')
 
         out = np.zeros((self._alpha.size, 1))
-        terms = [(sdbits, rows.T @ v[freq], slice(0, 1))
-                 for (sdbits, freq, rows) in self._groups]
+        terms = [(grp.sdbits, grp.rows.T @ v[grp.freq_indices], slice(0, 1))
+                 for grp in self._groups]
         self._sd.lift(self._rows, terms, out)
         return [out[t, 0] for t in self._tables]
 
@@ -429,7 +426,7 @@ class VarianceMap:
                                f' [0, {self.nfreq})')
 
         out = np.zeros((self._alpha.size, 1))
-        terms = [(self._groups[g][0], self._groups[g][2][j], slice(0, 1))
+        terms = [(self._groups[g].sdbits, self._groups[g].rows[j], slice(0, 1))
                  for (g, j) in self._chan[ifreq]]
         self._sd.lift(self._rows, terms, out)
         return [out[t, 0] for t in self._tables]
@@ -455,7 +452,7 @@ class VarianceMap:
                                f' {max_bytes / 2**30:.2f} GiB')
 
         out = np.zeros((alpha.size, self.nfreq))
-        terms = [(sdbits, rows.T, freq) for (sdbits, freq, rows) in self._groups]
+        terms = [(grp.sdbits, grp.rows.T, grp.freq_indices) for grp in self._groups]
         self._sd.lift(self._sd.rows(alpha), terms, out)
         return out
 
@@ -472,8 +469,8 @@ class VarianceMap:
         """
 
         out = []
-        for (g, (_, _, rows)) in enumerate(self._groups):
-            U, s, Vt = _svd(rows.T)                     # (D*P, r), (r,), (r, n_g)
+        for (g, grp) in enumerate(self._groups):
+            U, s, Vt = _svd(grp.rows.T)                 # (D*P, r), (r,), (r, n_g)
             if (s.size == 0) or (s[0] <= 0.0):
                 continue
             k = int(np.sum(s > rtol * s[0]))
@@ -529,9 +526,9 @@ class VarianceMap:
         terms, k0 = [], 0
         for (g, US, V) in blocks:
             k = US.shape[1]
-            sdbits, freq, _ = self._groups[g]
-            terms.append((sdbits, US, slice(k0, k0 + k)))
-            W0[freq, k0:k0+k] = V
+            grp = self._groups[g]
+            terms.append((grp.sdbits, US, slice(k0, k0 + k)))
+            W0[grp.freq_indices, k0:k0+k] = V
             k0 += k
         self._sd.lift(self._rows, terms, Q0)
 

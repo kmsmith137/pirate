@@ -17,4 +17,4 @@
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
 from .VarianceMap import VarianceMap, coarse_grain_vector, restrict_fine_vector, expand_fine_vectors
-from .detrender_free import SdMatrix, SdPlan
+from .detrender_free import SdPlan

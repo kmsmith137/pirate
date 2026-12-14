@@ -551,7 +551,7 @@ def _straddle_rate(configs):
     n = 0
     for config in configs:
         with contextlib.redirect_stdout(io.StringIO()):
-            n += int(int(SdPlan(config, init_sd_matrices=False).stats['n_straddled']) > 0)
+            n += int(int(SdPlan(config).stats['n_straddled']) > 0)
     return n, len(configs)
 
 

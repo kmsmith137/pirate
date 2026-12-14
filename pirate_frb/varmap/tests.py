@@ -377,11 +377,11 @@ def _group_bounds(vm, rtol):
     """
     from .detrender_free import _iter_bits, _SBITS_MASK
     sd = vm._sd
-    fac = [max(2.0 ** (sd.R - int(sd.lev[n])) for n in _iter_bits(sdbits & _SBITS_MASK))
-           for (sdbits, _, _) in vm._groups]
+    fac = [max(2.0 ** (sd.R - int(sd.lev[n])) for n in _iter_bits(grp.sdbits & _SBITS_MASK))
+           for grp in vm._groups]
     blocks = vm._factor_groups(rtol)
     K0 = sum(b[1].shape[1] for b in blocks)
-    G1 = max(fac[g] * float(np.linalg.norm(vm._groups[g][2], 2)) for (g, _, _) in blocks)
+    G1 = max(fac[g] * float(np.linalg.norm(vm._groups[g].rows, 2)) for (g, _, _) in blocks)
     return K0, G1
 
 
@@ -400,6 +400,9 @@ def test_variance_map(verbose=True):
     label oracle in test_index_arithmetic(). A failure here is a failure of the theorem or of
     the coarse row tables, never a tolerance problem. The coarse shape is read back from the
     TREE, (ndm_wt, N, P), since that is where the weights array gets its shape.
+
+    SdPlan(config, debug=True), whose planning-pass cross-checks nothing else turns on, gives
+    bitwise the same stored rows as the map's own SdPlan.
 
     THE ACCESS PATHS AGREE, at both granularities: column(F) is bitwise apply(e_F) and the
     F-th column of dense(); apply(v) is dense() @ v to roundoff. 'v' is drawn as the C++
@@ -425,6 +428,7 @@ def test_variance_map(verbose=True):
     """
 
     from ..fast_varmap.test_fast_varmap import random_freq_variances
+    from .detrender_free import SdPlan
 
     rng = _rng()
     config = _random_config(rng)
@@ -437,6 +441,15 @@ def test_variance_map(verbose=True):
     nfreq = fine.nfreq
     v = random_freq_variances(config, rng)
     eps = float(np.finfo(np.float64).eps)
+
+    # SdPlan's planning-pass cross-checks (debug=True), which nothing else turns on. They are
+    # statements about the plan, which the C++ port makes too, so they cover it as well. The
+    # stored rows must not depend on them.
+    sd = SdPlan(config, debug=True)
+    assert len(sd.groups) == len(fine._groups)
+    for (a, b) in zip(sd.groups, fine._groups):
+        assert (a.sdbits == b.sdbits) and np.array_equal(a.freq_indices, b.freq_indices)
+        assert np.array_equal(a.rows, b.rows), a.sdbits
 
     # ---- coarse rows, shapes, and apply() against dense()
     yf, yc = fine.apply(v), coarse.apply(v)
