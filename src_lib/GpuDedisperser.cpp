@@ -1344,6 +1344,62 @@ std::pair<double, double> peak_finding_test_tolerance(Dtype dtype, long n, doubl
 }
 
 
+// Helper for test_one(): checks PeakFindingKernelParams::fill_host_weights() with
+// randomize=false, element by element, against its definition in PeakFindingKernel.hpp:
+// out[b,d,t,p,n] = 1/sqrt(variances[d,n,p]), or 1/sqrt(pf_var[p]) if 'variances' is empty.
+//
+// The other checks in test_one() give the GPU and reference dedispersers the same weights, so
+// they would still pass with fill_host_weights() mapping (subband, profile) wrongly. Every
+// draw with N > 1 can see a transposed mapping here.
+static void check_fill_host_weights(const PeakFindingKernelParams &pf_params, const Array<double> &variances)
+{
+    const long B = pf_params.beams_per_batch;
+    const long D = pf_params.ndm_wt;
+    const long T = pf_params.nt_wt;
+    const long P = 3 * integer_log2(pf_params.max_kernel_width) + 1;   // nprofiles
+    const long N = FrequencySubbands(pf_params.subband_counts).N;
+
+    xassert_shape_eq(variances, ({D,N,P}));
+    xassert(variances.on_host());
+    xassert(variances.is_fully_contiguous());
+
+    // pf_var[p]: the output variance of profile p for a single unit sample.
+    PfVarianceConvolver conv;
+    double x = 1.0;
+    vector<double> pf_var(P);
+    conv.variance(&x, /*S=*/1, /*nt=*/1, P, pf_var.data());
+
+    for (bool bare : {false, true}) {
+        Array<float> out({B,D,T,P,N}, af_uhost | af_zero);
+        pf_params.fill_host_weights(out, bare ? Array<double>() : variances, /*randomize=*/ false);
+
+        // fill_host_weights() computes rsqrtf() of the variance rounded to float, so it agrees
+        // with 1/sqrt() to float rounding, not exactly.
+        const float *op = out.data;   // (B,D,T,P,N), fully contiguous
+        for (long b = 0; b < B; b++) {
+            for (long d = 0; d < D; d++) {
+                for (long t = 0; t < T; t++) {
+                    for (long p = 0; p < P; p++) {
+                        for (long n = 0; n < N; n++) {
+                            double v = bare ? pf_var[p] : variances.data[(d*N + n)*P + p];
+                            double want = 1.0 / sqrt(v);
+                            double got = *op++;
+                            if (!(fabs(got - want) <= 1.0e-6 * want)) {
+                                stringstream ss;
+                                ss << "check_fill_host_weights(): bare=" << bare << ", (b,d,t,p,n)=("
+                                   << b << "," << d << "," << t << "," << p << "," << n << "): got "
+                                   << got << ", expected 1/sqrt(" << v << ") = " << want;
+                                throw runtime_error(ss.str());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+
 void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, long nbatches_out, long nbatches_wt, long num_consumers, bool host_only)
 {
     cout << "\n" << "GpuDedisperser::test()" << endl;
@@ -1417,6 +1473,9 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
 
     shared_ptr<GpuDedisperser> gdd;
     long ntrees = plan->ntrees;
+
+    for (long itree = 0; itree < ntrees; itree++)
+        check_fill_host_weights(plan->stage2_pf_params.at(itree), tree_variance.at(itree));
 
     // Per-tree (primary_tree_index, early_trigger_level, K). Not an assertion -- coverage
     // reporting. K = log2(dm_downsampling) - pf_rank, the peak-finder's extra-DM bit count,

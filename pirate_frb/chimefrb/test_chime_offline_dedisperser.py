@@ -28,7 +28,7 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks, and data shorter than tau raise before anything is written; without the prelude, data
 shorter than tau run. And ChimeRunReader reads the directory back, the trigger mask applied to
-out_max and global_max() by default.
+out_max and global_max() by default, and refuses it once a weights file has the wrong shape.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
 this test alone) that fail. Of the 20 draws, 12 have a prelude; 18 have nonzero weights in
@@ -430,6 +430,20 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         for c_min in (0, 2, nblocks + 1):
             got = run.trigger_mask_percentage(tmin=c_min * t_chunk)
             assert got == by_hand(c_min), (tag, c_min, got, by_hand(c_min))
+
+        # A fresh ChimeRunReader refuses a run whose weights file has the wrong shape: one
+        # tree's weights with their last two axes swapped (when that changes the shape, i.e.
+        # P != N), then with one chunk too many. Each is written to a temporary name and then
+        # moved into place, since np.save() to the same path would truncate a file that the
+        # run's memmaps may still map.
+        itree = int(rng.integers(run.ntrees))
+        path = os.path.join(rundir, f'weights_tree{itree}.npy')
+        w = np.array(run.weights(itree))
+        swapped = np.ascontiguousarray(np.swapaxes(w, -1, -2))
+        for bad in ([swapped] if (swapped.shape != w.shape) else []) + [np.concatenate([w, w[:1]])]:
+            np.save(path + '.tmp.npy', bad)
+            os.replace(path + '.tmp.npy', path)
+            _expect_raise(ValueError, ChimeRunReader, rundir)
     finally:
         shutil.rmtree(rundir, ignore_errors=True)
 

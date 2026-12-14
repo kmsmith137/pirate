@@ -93,6 +93,10 @@ class ChimeRunReader:
     - ``vhat_tree<i>.npy`` -- ``(nchunks, nbins, N, P, 2)`` float64: the predicted variance,
       ``(vhat^-, vhat^+)``.
 
+    The constructor checks the shape and dtype of every per-tree file against the run's config,
+    and raises ValueError if one differs: for example, in a run directory written by a version of
+    ChimeOfflineDedisperser with another file layout.
+
     Times are in seconds after FPGA count 0, as in the old pipeline's run directories
     (``manifest['time_reference']``); add ``frame0_nano / 1e9`` for a unix time. Chunk c is the
     old pipeline's chunk c of the same files. A pulse's time is its arrival at the BOTTOM of the
@@ -142,11 +146,43 @@ class ChimeRunReader:
         self.t0 = float(m['time_reference']['t0'])
         self.Dcores = [int(t['Dcore']) for t in m['trees']]
         self._trees = self.plan.trees     # plan.trees builds a new list on each access
+        self._check_tree_files()
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, name):
         path = os.path.join(self.rundir, name)
         return np.load(path, mmap_mode='r') if os.path.exists(path) else None
+
+    def _check_tree_files(self):
+        """Raises ValueError unless every per-tree file has the shape and dtype that
+        ChimeRunWriter gives it for this run's config. Reads only the files' headers.
+
+        Called by the constructor rather than when a file is read, so that run_helpers.open_run()
+        refuses such a run cleanly, before compare_runs.identical_runs() (which compares the
+        files' bytes, never reading them as arrays) or a worker process gets to it."""
+        nbins = int(self.manifest['estimator']['nbins'])
+        for (itree, tree) in enumerate(self._trees):
+            (ndm_out, nt_out, ndm_wt) = (int(tree.ndm_out), int(tree.nt_out), int(tree.ndm_wt))
+            (P, N) = (int(tree.nprofiles), int(tree.frequency_subbands.N))
+            want = {'out_max': ((ndm_out, nt_out), np.float32),
+                    'out_argmax': ((ndm_out, nt_out), np.uint32),
+                    'mask': ((ndm_out,), np.bool_),
+                    'weights': ((ndm_wt, P, N), np.float32),
+                    'nmsq': ((ndm_wt, P, N), np.float32),
+                    'omega': ((nbins, N, P), np.float64),
+                    'm': ((nbins, N, P), np.float64),
+                    'vhat': ((nbins, N, P, 2), np.float64)}
+            for (key, (shape, dtype)) in want.items():
+                name = f'{key}_tree{itree}.npy'
+                a = self._load(name)
+                if a is None:
+                    continue
+                (shape, dtype) = ((self.nchunks,) + shape, np.dtype(dtype))
+                if (a.shape != shape) or (a.dtype != dtype):
+                    raise ValueError(f'ChimeRunReader: {self.rundir}: {name} has shape {a.shape} and dtype {a.dtype},'
+                                     f' expected {shape} and {dtype}. The run directory was written by a different'
+                                     ' version of ChimeOfflineDedisperser (pirate_frb cfrb run_acq), and must be'
+                                     ' regenerated.')
 
     def _make_geometry(self, itree):
         tree = self._trees[itree]
