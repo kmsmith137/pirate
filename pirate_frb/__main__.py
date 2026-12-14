@@ -556,8 +556,9 @@ def parse_varmap_bf(subparsers):
     parser.add_argument('--channels', default=None, metavar='SPEC',
                         help="Sweep only these input channels, as a comma-separated list of"
                              " indices or LO:HI[:STEP] slices, e.g. 0:28160:100 for every"
-                             " hundredth channel (default: all). The sweep costs about a"
-                             " second per channel at CHORD.")
+                             " hundredth channel (default: all). On one GPU the sweep costs"
+                             " about 8 seconds per channel at chord_sb2_et.yml and 2 at"
+                             " chime_sb2_et.yml.")
     parser.add_argument('--cpu', action='store_true',
                         help="Use the CPU sweep (ReferenceDedisperser) instead of the GPU one."
                              " Much slower; for a config the GPU pipeline refuses.")

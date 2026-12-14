@@ -1101,8 +1101,9 @@ estimate, and it is easy to get wrong by a factor of $2^\gamma$.
 
 Each pass costs one full evaluation of $L$ on an $(N_{\rm freq}, N_{\rm time})$ array, and
 $N_{\rm freq}$ passes are needed in all (the trees share one dedisperser, so one pass serves
-every tree). For a CHORD-sized config each pass dedisperses $\sim\!10^5$ downsampled time samples
-at rank $r=16$, about a second on a GPU, so the full matrix takes hours. Brute force is a
+every tree). A pass must be long enough for the slowest tree, and a downsampled tree needs $2^\gamma$
+times as many input samples, so on one GPU a pass takes about $8$ seconds for {\tt chord\_sb2\_et.yml}
+($\gamma \le 3$) and $2$ for {\tt chime\_sb2\_et.yml}: the full matrix takes hours to days. Brute force is a
 reference implementation, not a production algorithm. It has two uses:
 \begin{itemize}
 
