@@ -97,13 +97,6 @@ class ChimeOfflineDedisperser:
     minimum length. The run directory keeps ``out_max`` unmasked, and saves the trigger mask
     beside it (:meth:`ChimeRunReader.trigger_mask`).
 
-    THE NOISE VARIANCE. With a prelude, each channel's noise variance is also estimated from
-    the filler's state during it, and saved (``sigma2.npy``) for the noise runs of
-    misc/chimefrb/04-check-offline.py; the search itself does not use it. It is
-    ``sigma2[f] = W_f^2 * median(V_f)``: W_f at the junction (the end of the prelude, where the
-    data begin), and the median of V_f, the filler's running variance, over the prelude's
-    blocks after the channel was first unmasked (0 for a channel never unmasked).
-
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is
     made by each run and freed afterwards (it has no reset). Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
@@ -352,11 +345,9 @@ class ChimeOfflineDedisperser:
             return _count_mask_differences(new, saved)
 
         # The prelude: files n-1, ..., 0, each reversed, the i-th starting at b0 - (n-i)*span.
-        # After each block, the filler's state is copied (which waits for the stream), and the
-        # masks are compared with the files' saved masks, reversed with them.
+        # After each block, the masks are compared with the files' saved masks, reversed with
+        # them.
         t0 = time.time()
-        prelude_filler = np.zeros((nprelude, 2, nfreq), dtype=np.float32)     # W, V
-        seen = np.zeros((nprelude, nfreq), dtype=bool)                        # unmasked so far
         prelude_mask_diff = []
         saved = []
         if nprelude > 0:
@@ -369,25 +360,11 @@ class ChimeOfflineDedisperser:
                     if len(saved) < cpb:
                         continue
                     k = i // cpb
-                    (V, D, W) = cpd.state.get()
-                    prelude_filler[k] = (W, V)
-                    seen[k] = (D > 0) | (seen[k-1] if (k > 0) else False)
                     prelude_mask_diff.append(take_masks(saved))
                     saved = []
                     if self.verbose and ((k + 1) % 50 == 0):
                         atomic_print(f'    prelude: {k+1} / {nprelude} blocks, {time.time() - t0:.1f} s')
         t_prelude = time.time() - t0
-
-        # sigma2 = W^2 at the junction, times the median of V over the blocks after the channel
-        # was first unmasked.
-        sigma2 = None
-        if nprelude > 0:
-            med = np.zeros(nfreq)
-            live = seen.any(axis=0)
-            V = np.where(seen, prelude_filler[:, 1, :].astype(np.float64), np.nan)
-            med[live] = np.nanmedian(V[:, live], axis=0)
-            W = prelude_filler[-1, 0, :].astype(np.float64)
-            sigma2 = W * W * med
 
         # The weights for the first data block: the running estimator's zeros.
         t0 = time.time()
@@ -450,10 +427,7 @@ class ChimeOfflineDedisperser:
         t_data = time.time() - t0
         (free1, _) = cp.cuda.runtime.memGetInfo()
 
-        arrays = [('filler.npy', data_filler), ('record.npy', record)]
-        if nprelude > 0:
-            arrays += [('sigma2.npy', sigma2), ('prelude_filler.npy', prelude_filler)]
-        for (name, a) in arrays:
+        for (name, a) in [('filler.npy', data_filler), ('record.npy', record)]:
             np.save(os.path.join(rundir, name), a)
             nbytes += os.path.getsize(os.path.join(rundir, name))
 
@@ -467,7 +441,6 @@ class ChimeOfflineDedisperser:
 
         return {
             'kind': 'ChimeOfflineDedisperser',
-            'mode': 'files',
             'nchunks': nblocks,
             'nt_chunk': self.ntime,
             'nfreq': nfreq,
@@ -480,7 +453,6 @@ class ChimeOfflineDedisperser:
             'time_reference': {'beam_id': int(first.beam_id), 'fpga0': b0, 'fpga_counts_per_sample': fpc,
                                'seconds_per_fpga_count': SECONDS_PER_FPGA_COUNT,
                                'frame0_nano': int(first.frame0_nano), 'dt_sample': self.dt_sample},
-            'weights': 'running',
             'prelude': ({'nblocks': nprelude, 'nfiles': n, 'fpga_begin': b0 - n * span,
                          'mask_mismatch_samples': prelude_mask_diff,
                          'wall_time': t_prelude, 'seconds_per_block': t_prelude / nprelude}

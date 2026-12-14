@@ -1040,8 +1040,8 @@ nonzero weights. First, there is no prediction until a bin's sweeps lie entirely
 for tree 0 that is up to 32 s, for trees 3 and 4 up to 258 s. Second, the mask filler's weights
 $W_f$ ramp up linearly for 400 s (\S\ref{sec:cf_mask_filler}), so the predicted variance grows like
 $t^2$, and the 20\% stability test fails until $t$ is large compared with the times spanned by
-the sweep and by 5 iterations. Running bonsai itself on Gaussian noise with nothing masked
-({\tt misc/chimefrb/02-run-oldpipe.py --noise}), the first nonzero triggers appear after
+the sweep and by 5 iterations. Running bonsai itself on Gaussian noise with nothing masked, the
+first nonzero triggers appear after
 95--125 s in tree 0 (lowest to highest DM bin), 189--250 s in tree 1, 378--435 s in tree 2,
 419--523 s in tree 3, and 419--511 s in tree 4. These times do not change from run to run: the
 prediction depends only on the mask filler's state, not on its random numbers. The lowest DM bin
@@ -1080,18 +1080,16 @@ bins of DM), except in tree 0 below DM 414, where it reaches 1.04 for the wider 
 to 90th percentiles are 0.94--1.05 for the narrowest profile, and 0.76--1.42 for the widest (0.32
 at the 10th percentile below DM 207).
 
-{\bf Static weights.} Pirate can also compute weights from a per-channel variance $\sigma_f^2$ by
-the exact formula (\ref{eq:cf_variance_map}), without detrenders: {\tt
-GpuDedisperser::fill\_analytic\_weights()}, and {\tt ChimeDedisperser}'s {\tt static\_weights()}
-for CHIME's data (see \vmnotes{The variance map}). The weight is constant over cells of 64 DM
-indices, using the largest variance in the cell. (For realistic $\sigma_f^2$, bonsai's binned
-scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low at worst.) The port
-uses static weights only for checks on noise, because on real data they fall short: with
-$\sigma_f^2$ measured as in \S\ref{sec:cf_offline}, the variance of the SNR is about 1 for the
-narrowest profile (0.95--1.01), and falls with the profile's width, to about 0.78 for the widest at
-every DM, and 0.61 below DM 200. The formula ignores the detrenders, which correlate the noise
-(\S\ref{sec:cf_analytic}); the running estimator's measurement corrects for whatever the
-prediction misses.
+{\bf Exact weights fall short on real data.} The exact formula (\ref{eq:cf_variance_map}),
+without detrenders, also gives weights from a per-channel variance $\sigma_f^2$ ({\tt
+GpuDedisperser::fill\_analytic\_weights()}; see \vmnotes{The variance map}), constant over cells
+of 64 DM indices, using the largest variance in the cell. (For realistic $\sigma_f^2$, bonsai's
+binned scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low at worst.)
+Applied to CHIME's data, with $\sigma_f^2$ estimated from the mask filler's state, such weights
+gave a variance of the SNR of about 1 for the narrowest profile (0.95--1.01), falling with the
+profile's width to about 0.78 for the widest at every DM, and 0.61 below DM 200. The formula ignores
+the detrenders, which correlate the noise (\S\ref{sec:cf_analytic}); the running estimator's
+measurement corrects for whatever the prediction misses.
 
 {\bf Startup.} On the same beams, a DM bin gets its first weights exactly 4 blocks after its
 first prediction when the mask filler starts settled (after the time-reversed prelude of \S\ref{sec:cf_offline}): after
@@ -1255,7 +1253,7 @@ file, an array, or a constant.
 \subsection{Pirate notes}
 
 {\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
-cfrb offline\_dedisperser}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
+cfrb run\_acq}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
 {\tt ChimeDedisperser} with bonsai's running normalization (\S\ref{sec:cf_normalization}), into a
 run directory of triggers (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
 two-pass idea. Before
@@ -1267,11 +1265,7 @@ start; the RFI chain, which keeps no state between blocks and works on aligned w
 the same decisions on the reversed data, up to a few near a threshold (on B0458+46, the masks
 differ from the saved ones in 42 of 2340 prelude blocks and 43 data blocks, 38 of them mirror
 images of each other). Only the running estimator's own startup then remains
-(\S\ref{sec:cf_normalization}). From the filler's state during the prelude, each channel's noise
-variance is also estimated, as $\sigma_f^2 = W_f^2$ at the junction times the median of $V_f$
-over the prelude. The search does not use it, but the exact weights of
-\S\ref{sec:cf_normalization} computed from it ({\tt static\_weights()}) normalize Gaussian noise
-of that variance exactly, which makes it a reference for checks. The search finds the pulsar in
+(\S\ref{sec:cf_normalization}). The search finds the pulsar in
 B0458+46: it is the global maximum in both of the beams where bonsai finds it, and in beam 2121
 at 67 s, before bonsai's startup ends; and the variance of the SNR is 1 at every DM and width.
 Elsewhere, broadband RFI events give the largest triggers. The strongest event, undispersed, at
@@ -1368,9 +1362,7 @@ block $\ell$'s own triggers, when they are read from disk.}
 \label{fig:cf_pirate}
 \end{figure}
 
-Three details are left out of the figure. The driver copies the filler's whole state, including
-$D_f$, which only the estimate of $\sigma_f^2$ during the prelude uses (\S\ref{sec:cf_offline}).
-During the prelude only the pre-dedisperser runs. And the run directory also receives
+Two details are left out of the figure. During the prelude only the pre-dedisperser runs. And the run directory also receives
 diagnostics: per block, the filler's $V_f$ and $W_f$ and the variance record; per file, the RFI
 chain's mask; and per block and weight cell, the variance of the SNR.
 

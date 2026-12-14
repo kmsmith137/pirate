@@ -77,7 +77,7 @@ def trigger_mask_percentage(triggers, cell_dt, tmin=0.0):
 
 class BonsaiRunReader:
     """Reads a run directory of misc/chimefrb/02-run-oldpipe.py: the old pipeline's search of
-    one beam of saved data (or of noise). The arrays are memory-mapped, so opening a run is
+    one beam of saved data. The arrays are memory-mapped, so opening a run is
     cheap; the trigger files are 3.8 GB per 13-minute beam. Usage::
 
         run = BonsaiRunReader('/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56/beam_0121')
@@ -86,7 +86,7 @@ class BonsaiRunReader:
         dm = run.trigger_dm(0, idm)           # centre of coarse DM cell idm
         pct = run.trigger_mask_percentage()   # also in run.manifest['trigger_mask_percentage']
 
-    Times are in seconds after FPGA count 0 (for a noise run, after its first sample), as in
+    Times are in seconds after FPGA count 0, as in
     ``manifest['time_reference']``; add ``frame0_nano / 1e9`` for a unix time. Chunk c is
     bonsai's c-th chunk of ``nt_chunk`` (4096) samples, and covers the samples
     ``nt_chunk * c, ..., nt_chunk * (c+1) - 1`` of the run; it is pirate's chunk c of the same
@@ -180,8 +180,8 @@ class BonsaiRunReader:
         return ', '.join(['bonsai'] + ([name] if name else []) + ['no prelude', 'no subbands', 'unseeded'])
 
     def files(self):
-        """The data files, in order (``files.txt``), as a list of str; None for a run on noise,
-        which has none."""
+        """The data files, in order (``files.txt``), as a list of str; None if the run has no
+        ``files.txt``."""
         return _read_files_txt(self.rundir)
 
     def freq_range(self):
@@ -312,7 +312,7 @@ class BonsaiRunReader:
 
     def rfimask(self):
         """The old RFI chain's mask for each file, uint8, memory-mapped, or None for a run made
-        before the runner saved it (or on noise).
+        before the runner saved it.
 
         Shape (nfiles, nrfifreq, nt_file // 8), with nfiles = 4 * nchunks: for each file, the
         mask the L1 server would have saved in it, bit-packed the same way (bit i of byte j of a
@@ -343,14 +343,6 @@ class BonsaiRunReader:
         where bonsai's normalization is not ready or not stable.
         """
         return self._load(f'weights_tree{itree}.npy')
-
-    def dump(self, kind, ichunk):
-        """A chunk's data, written with --dump-chunks, as (2, nfreq, nt_chunk) float32 (intensity,
-        weights), memory-mapped. 'kind' is 'raw' (after the prescale, before the RFI chain) or
-        'input' (bonsai's input, after the chain)."""
-        if kind not in ('raw', 'input'):
-            raise ValueError(f"dump(): 'kind' must be 'raw' or 'input', got {kind!r}")
-        return self._load(f'{kind}_c{ichunk}.npy')
 
     def trigger_time(self, itree, ichunk, it):
         """The arrival time at the bottom of the band (400 MHz) of a pulse whose trigger is at

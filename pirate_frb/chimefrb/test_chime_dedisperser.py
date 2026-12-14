@@ -1,7 +1,9 @@
-"""Tests of ChimeDedisperser, against the float32 GpuDedisperser and ReferenceDedisperser.
+"""Tests of ChimeDedisperser, against the float32 GpuDedisperser and ReferenceDedisperser, and
+of ChimeDedisperser.normalized_mean_square().
 
-Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random()), which
-runs the test body on a small random config. The same body, test_chime_dedisperser(), is run
+Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random(), and
+test_normalized_mean_square(), described at the end), which runs the test body on a small
+random config. The same body, test_chime_dedisperser(), is run
 by hand on the two CHIME configs, since at that size the CPU reference takes minutes::
 
     from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
@@ -25,6 +27,18 @@ fail.
   - sb_out flattened as (M, Dpf) for GpuPfSquare: 15 (it needs subbands).
   - GpuPfSquare launched with accumulate=True, so that acc becomes a running total: 20 (every
     draw has two or more chunks).
+
+test_normalized_mean_square() checks normalized_mean_square() exactly (to float64 roundoff)
+against a plain loop over the rows of ``acc``, with the row -> weight element mapping written
+out here (_row_cells()), on a random config (with subbands in some draws), random input with
+some zero channels, and weights constant along the weight grid's time axis, some of them zero.
+Also its errors (before any chunk, a bad tree index, weights that vary along the time axis), and
+that it uses the weights the last chunk was dedispersed with, not any set since. MEASURED, by
+mutating normalized_mean_square() (20 iterations, default seed, this test alone): weights set
+since the chunk used, or its time-constancy judged on them, the time check or the tree-index
+check removed, the rows per cell or nt_ds left out of the mean, or w not squared: 20 each; the
+subbands in reverse order: 12. Removing the before-any-chunk check is invisible: the time check
+raises then too.
 """
 
 import numpy as np
@@ -415,6 +429,113 @@ def test_chime_dedisperser_random(iteration=0, rng=None):
     (config, nchunks) = _draw_config(rng)
     _test_constructor_rejects(config, rng)
     test_chime_dedisperser(config, nchunks, rng=rng)
+
+
+#############################   normalized_mean_square()   #####################################
+
+
+def _row_cells(tree):
+    """The row -> weight element mapping, written out: a row (c, mult) of sb_out, row c*M + mult
+    of acc, is in weight DM cell c >> (log2(wt_dm_downsampling) - R) and subband m_to_n[mult].
+    Returns (Dpf, M, ndm_wt, cells), with cells[c, mult] = (d, n)."""
+
+    fs = tree.frequency_subbands
+    (r, R, M) = (int(tree.tree_rank), int(fs.pf_rank), int(fs.M))
+    Dpf = 1 << (r - R)
+    shift = int(np.log2(int(tree.primary_tree.wt_dm_downsampling))) - R
+    m_to_n = np.asarray(fs.m_to_n)
+    cells = [[(c >> shift, int(m_to_n[m])) for m in range(M)] for c in range(Dpf)]
+    return (Dpf, M, Dpf >> shift, cells)
+
+
+def _nmsq_reference(cd, itree, wt):
+    """normalized_mean_square() of the last chunk, by a plain loop over the rows of acc.
+    'wt' is the tree's weights in force for that chunk, as given to set_weights()."""
+
+    import cupy as cp
+    (Dpf, M, ndm_wt, cells) = _row_cells(cd.trees[itree])
+    acc = cp.asnumpy(cd.acc[itree])[0]                                   # (Dpf*M, P)
+    (P, N) = cd.wt_shapes[itree][3:]
+    sums = np.zeros((ndm_wt, P, N))
+    count = np.zeros((ndm_wt, P, N))
+    for c in range(Dpf):
+        for m in range(M):
+            (d, n) = cells[c][m]
+            sums[d, :, n] += acc[c*M + m]
+            count[d, :, n] += 1
+    w = wt[0, :, 0, :, :].astype(np.float64)
+    return sums / (count * int(cd.trees[itree].nt_ds)) * w * w
+
+
+def _expect_raise(exc, f, *args):
+    try:
+        f(*args)
+    except exc:
+        return
+    raise AssertionError(f'expected {exc.__name__} from {f.__name__}{args}')
+
+
+def test_normalized_mean_square(iteration=0, rng=None):
+    """One random case of the normalized_mean_square() test (module docstring)."""
+
+    import cupy as cp
+
+    rng = _default_rng(rng)
+    (config, _) = _draw_config(rng)
+    nfreq = int(config.get_total_nfreq())
+
+    def constant_weights(shape):
+        """Random weights, some zero, the same at every time of the weight grid."""
+        w = _random_weights(rng, shape[:2] + (1,) + shape[3:])
+        return np.ascontiguousarray(np.broadcast_to(w, shape))
+
+    stream = cp.cuda.Stream(non_blocking=True)
+    with stream:
+        cd = ChimeDedisperser(config)
+        cd.allocate()
+        _expect_raise(RuntimeError, cd.normalized_mean_square, 0)          # no chunk yet
+
+        # Input: noise with a random rms per channel, some channels zero.
+        rms = rng.uniform(0.5, 2.0, size=nfreq) * (rng.uniform(size=nfreq) < rng.uniform(0.5, 1.0))
+        rms = cp.asarray(rms, dtype=cp.float32)[None, :, None]
+        crng = cp.random.RandomState(int(rng.integers(1 << 31)))
+        chunk = lambda: crng.standard_normal((1, nfreq, cd.nt_in), dtype=cp.float32) * rms
+
+        # A few chunks, each with new constant weights; after each, every tree against the loop.
+        for _ in range(int(rng.integers(1, 4))):
+            weights = [constant_weights(shape) for shape in cd.wt_shapes]
+            for (itree, wt) in enumerate(weights):
+                cd.set_weights(itree, wt)
+            cd.process_chunk(chunk())
+            for itree in range(cd.ntrees):
+                got = cp.asnumpy(cd.normalized_mean_square(itree))
+                assert got.shape == tuple(cd.wt_shapes[itree][1:2]) + tuple(cd.wt_shapes[itree][3:]), (itree, got.shape)
+                assert np.allclose(got, _nmsq_reference(cd, itree, weights[itree]), rtol=1e-12, atol=0), \
+                    f'tree {itree}: normalized_mean_square() is not the mean over the rows of acc'
+
+        for bad in (-1, cd.ntrees):
+            _expect_raise(ValueError, cd.normalized_mean_square, bad)
+
+        # Weights set after the chunk play no role: other constant weights, and (where the
+        # weight grid has several times) weights that vary in time, which could not be used.
+        itree = int(rng.integers(cd.ntrees))
+        shape = cd.wt_shapes[itree]
+        later = constant_weights(shape)
+        if shape[2] > 1:
+            later[:, :, 1:] += 1.0
+        cd.set_weights(itree, later)
+        got = cp.asnumpy(cd.normalized_mean_square(itree))
+        assert np.allclose(got, _nmsq_reference(cd, itree, weights[itree]), rtol=1e-12, atol=0), \
+            f'tree {itree}: normalized_mean_square() did not use the weights the last chunk was dedispersed with'
+
+        # A chunk dedispersed with weights that vary in time: acc cannot give the normalized
+        # mean square, and constant weights set after it do not change that. (Added to, not
+        # scaled: all of a tree's weights can be 0.)
+        if shape[2] > 1:
+            cd.process_chunk(chunk())
+            _expect_raise(RuntimeError, cd.normalized_mean_square, itree)
+            cd.set_weights(itree, weights[itree])
+            _expect_raise(RuntimeError, cd.normalized_mean_square, itree)
 
 
 ####################################   by hand, CHIME size   ####################################

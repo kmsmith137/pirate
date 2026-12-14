@@ -7,17 +7,11 @@
 // misc/chimefrb/02-run-oldpipe.py, which chooses the files, compiles this program, and turns
 // runner.json into the run's manifest.
 //
-//    runner <outdir> <bonsai.hdf5> mode=files files=<list.txt> rfi_json=<chain.json>
-//           prescale=<float> [dump_chunks=<k1>,<k2>,...]
+//    runner <outdir> <bonsai.hdf5> files=<list.txt> rfi_json=<chain.json> prescale=<float>
 //
-//       The msgpack files named in <list.txt> (one path per line, consecutive, in time order),
-//       then the intensity times 'prescale', then the RFI chain, then bonsai. The files must
-//       fill a whole number of bonsai chunks.
-//
-//    runner <outdir> <bonsai.hdf5> mode=noise noise_seconds=<float>
-//
-//       Gaussian noise of rms 1, with every weight 1, straight into bonsai (no RFI chain), for
-//       enough chunks to cover noise_seconds.
+// The msgpack files named in <list.txt> (one path per line, consecutive, in time order), then
+// the intensity times 'prescale', then the RFI chain, then bonsai. The files must fill a whole
+// number of bonsai chunks.
 //
 // Outputs in <outdir>, for chunks c = 0, ..., nchunks-1 of bonsai's nt_chunk (4096) samples:
 //
@@ -28,12 +22,9 @@
 //    filler.npy             (nchunks, 2, nfreq)   float32
 //                           the mask filler's running weight [0] and variance [1] per channel,
 //                           after chunk c, highest frequency first
-//    rfimask.npy            (nfiles, nrfifreq, 1024/8)   uint8 (mode=files only)
+//    rfimask.npy            (nfiles, nrfifreq, 1024/8)   uint8
 //                           the RFI chain's mask for each file, packed as the L1 server packed
 //                           it into the files (see mask_recorder below)
-//    raw_c<k>.npy           (2, nfreq, nt_chunk)   float32, intensity [0] and weights [1] of
-//                           chunk k after the prescale (mode=files, only for k in dump_chunks)
-//    input_c<k>.npy         the same at bonsai's input, after the RFI chain
 //    runner.json            the run's parameters, bonsai's per-tree trigger parameters, the
 //                           global maximum trigger, the run time and peak memory
 //
@@ -54,12 +45,9 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <fstream>
 #include <map>
 #include <memory>
-#include <set>
-#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -80,7 +68,7 @@ struct cmdline {
     cmdline(int argc, char **argv)
     {
         if (argc < 3)
-            throw runtime_error("usage: runner <outdir> <bonsai.hdf5> mode=files|noise key=value ...");
+            throw runtime_error("usage: runner <outdir> <bonsai.hdf5> key=value ...");
 
         outdir = argv[1];
         bonsai_hdf5 = argv[2];
@@ -125,24 +113,6 @@ struct cmdline {
             throw runtime_error("unknown argument " + kv.begin()->first + "=...");
     }
 };
-
-
-static vector<long> parse_long_list(const string &s)
-{
-    vector<long> ret;
-    stringstream ss(s);
-    string tok;
-
-    while (getline(ss, tok, ',')) {
-        char *end = nullptr;
-        long k = strtol(tok.c_str(), &end, 10);
-        if (tok.empty() || *end || (k < 0))
-            throw runtime_error("expected a comma-separated list of chunk indices, got '" + s + "'");
-        ret.push_back(k);
-    }
-
-    return ret;
-}
 
 
 static vector<string> read_file_list(const string &filename)
@@ -264,39 +234,6 @@ struct prescale_transform : rf_pipelines::wi_transform {
         for (long ifreq = 0; ifreq < nfreq; ifreq++)
             for (long it = 0; it < nt_chunk; it++)
                 intensity[ifreq*istride + it] *= prescale;
-    }
-};
-
-
-// Writes the intensity and weights of the chosen chunks to <outdir>/<prefix>_c<k>.npy, as one
-// (2, nfreq, nt_chunk) array per chunk.
-
-struct chunk_dumper : rf_pipelines::wi_transform {
-    const string path_prefix;
-    const set<long> chunks;
-
-    chunk_dumper(const string &outdir, const string &prefix, const vector<long> &chunks_, long nt_chunk_) :
-        wi_transform("chunk_dumper"),
-        path_prefix(outdir + "/" + prefix + "_c"),
-        chunks(chunks_.begin(), chunks_.end())
-    {
-        this->nt_chunk = nt_chunk_;
-    }
-
-    virtual void _process_chunk(float *intensity, ssize_t istride, float *weights, ssize_t wstride, ssize_t pos) override
-    {
-        long ichunk = pos / nt_chunk;
-        if (!chunks.count(ichunk))
-            return;
-
-        vector<float> buf(2 * nfreq * nt_chunk);
-        for (long ifreq = 0; ifreq < nfreq; ifreq++) {
-            memcpy(&buf[ifreq * nt_chunk], intensity + ifreq*istride, nt_chunk * sizeof(float));
-            memcpy(&buf[(nfreq + ifreq) * nt_chunk], weights + ifreq*wstride, nt_chunk * sizeof(float));
-        }
-
-        string filename = path_prefix + to_string(ichunk) + ".npy";
-        npy::write<float> (filename, { 2, size_t(nfreq), size_t(nt_chunk) }, &buf[0]);
     }
 };
 
@@ -585,9 +522,10 @@ static Json::Value tree_params(const bonsai::config_params &cp, int itree)
 static void run(int argc, char **argv)
 {
     cmdline cl(argc, argv);
-    string mode = cl.take("mode");
-    if ((mode != "files") && (mode != "noise"))
-        throw runtime_error("mode must be 'files' or 'noise', got '" + mode + "'");
+    vector<string> filenames = read_file_list(cl.take("files"));
+    string rfi_json = cl.take("rfi_json");
+    double prescale = cl.take_double("prescale");
+    cl.check_all_taken();
 
     // Bonsai, as in ch-frb-l1.cpp. The asynchronous mode that L1 used moves dedispersion to a worker
     // thread and changes nothing else; synchronous, bonsai's state can be read between chunks.
@@ -602,58 +540,25 @@ static void run(int argc, char **argv)
     auto dedisperser = make_shared<bonsai::dedisperser> (config, ini);
     const long nt_chunk = dedisperser->nt_chunk;
 
-    Json::Value out;
-    out["mode"] = mode;
+    long nt_tot = long(filenames.size()) * ch_frb_io::constants::nt_per_assembled_chunk;
+    if (nt_tot % nt_chunk)
+        throw runtime_error(to_string(filenames.size()) + " files do not make a whole number of " + to_string(nt_chunk) + "-sample chunks");
+    const long nchunks = nt_tot / nt_chunk;
+
+    vector<string> dropped;
+    auto rfi_chain = make_rfi_chain(rfi_json, dropped);
+    auto recorder = make_shared<mask_recorder> (long(filenames.size()));
+    add_mask_recorder(rfi_chain, rfi_json, recorder);
+
     vector<shared_ptr<rf_pipelines::pipeline_object>> elements;
-    vector<long> dump_chunks;
-    shared_ptr<mask_recorder> recorder;   // mode=files only
-    long nchunks = 0;
+    elements.push_back(rf_pipelines::make_chime_frb_stream_from_filename_list(filenames));
+    if (prescale != 1.0)
+        elements.push_back(make_shared<prescale_transform> (float(prescale)));
+    elements.push_back(rfi_chain);
 
-    if (mode == "files") {
-        vector<string> filenames = read_file_list(cl.take("files"));
-        string rfi_json = cl.take("rfi_json");
-        double prescale = cl.take_double("prescale");
-        dump_chunks = parse_long_list(cl.take("dump_chunks", ""));
-
-        long nt_tot = long(filenames.size()) * ch_frb_io::constants::nt_per_assembled_chunk;
-        if (nt_tot % nt_chunk)
-            throw runtime_error(to_string(filenames.size()) + " files do not make a whole number of " + to_string(nt_chunk) + "-sample chunks");
-        nchunks = nt_tot / nt_chunk;
-
-        vector<string> dropped;
-        auto rfi_chain = make_rfi_chain(rfi_json, dropped);
-        recorder = make_shared<mask_recorder> (long(filenames.size()));
-        add_mask_recorder(rfi_chain, rfi_json, recorder);
-
-        elements.push_back(rf_pipelines::make_chime_frb_stream_from_filename_list(filenames));
-        if (prescale != 1.0)
-            elements.push_back(make_shared<prescale_transform> (float(prescale)));
-        if (!dump_chunks.empty())
-            elements.push_back(make_shared<chunk_dumper> (cl.outdir, "raw", dump_chunks, nt_chunk));
-        elements.push_back(rfi_chain);
-        if (!dump_chunks.empty())
-            elements.push_back(make_shared<chunk_dumper> (cl.outdir, "input", dump_chunks, nt_chunk));
-
-        for (const string &s: dropped)
-            out["dropped_from_rfi_json"].append(s);
-        for (long k: dump_chunks)
-            out["dump_chunks"].append(Json::Int64(k));
-    }
-    else {
-        // The noise stream does not end after exactly nchunks chunks: when its length is a
-        // multiple of its own chunk size, rf_pipelines appends one chunk of zeros. The probe and
-        // the trigger writer ignore it.
-        double noise_seconds = cl.take_double("noise_seconds");
-        nchunks = long(ceil(noise_seconds / (nt_chunk * config.dt_sample)));
-        if (nchunks <= 0)
-            throw runtime_error("noise_seconds must be positive");
-
-        elements.push_back(rf_pipelines::make_gaussian_noise_stream(config.nfreq, nchunks * nt_chunk, config.freq_lo_MHz,
-                                                                    config.freq_hi_MHz, config.dt_sample));
-        out["noise_seconds"] = noise_seconds;
-    }
-
-    cl.check_all_taken();
+    Json::Value out;
+    for (const string &s: dropped)
+        out["dropped_from_rfi_json"].append(s);
 
     // Trigger processors, in L1's order: the global max tracker first.
     auto max_tracker = make_shared<bonsai::global_max_tracker> ();
@@ -677,8 +582,7 @@ static void run(int argc, char **argv)
 
     writer->close();
     probe->write(cl.outdir);
-    if (recorder)
-        recorder->write(cl.outdir);
+    recorder->write(cl.outdir);
 
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);

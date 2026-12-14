@@ -171,8 +171,7 @@ def _random_bonsai_set(rng, root):
             weights.append(w * (np.arange(nchunks)[:, None, None, None] >= start[None]))
         d = os.path.join(root, f'beam_{ibeam:04d}')
         write_bonsai_run(d, nt_chunk=nt_chunk, dt_sample=dt, t0=float(rng.uniform(0, 1e5)), trees=trees, triggers=triggers,
-                         weights=weights, filler=rng.uniform(0, 2, size=(nchunks, 2, 16)),
-                         files=[f'chunk_{i:08d}.msg' for i in range(4 * nchunks)])
+                         weights=weights, filler=rng.uniform(0, 2, size=(nchunks, 2, 16)))
         dirs.append(d)
     return dirs
 

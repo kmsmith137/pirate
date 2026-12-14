@@ -94,13 +94,10 @@ def _estimator(run):
     """Pirate's running estimator, per tree: its DM bins, the chunk of each bin's first
     prediction (computed, and seen in vhat), its first estimate (every Omega of the bin > 0);
     the scatter of Omega over the chunks after that, per (bin, subband, profile); and how often
-    ChimeTreeAdapter.weights() set a negative extrapolation to 0. None for a run without the
-    estimator (static weights)."""
+    ChimeTreeAdapter.weights() set a negative extrapolation to 0."""
     from .ChimeVarianceEstimator import ChimeVarianceEstimator
     from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 
-    if (run.manifest.get('estimator') is None) or (run.omega(0) is None):
-        return None
     out = []
     for itree in range(run.ntrees):
         g = run.tree_geometry(itree)
@@ -443,9 +440,6 @@ def _report_startup(say, res, G, verbose):
 
     if res[0]['code'] != 'pirate':
         return
-    if res[0]['estimator'] is None:
-        say('  The running estimator: none (static weights).')
-        return
     say('  The running estimator, per tree and estimator DM bin: the chunk of the bin\'s first prediction as the config gives it'
         ' ("pred"), and in seconds, median [min, max] over beams, its first prediction seen in vhat and its first estimate'
         ' (every Omega of the bin > 0).')
@@ -490,8 +484,6 @@ def _report_norm(say, res, verbose):
                     else:
                         cells.append(f'{np.median(x):6.3f}')
                 say(f'      DM {t0["dm_edges"][b]:7.1f}-{t0["dm_edges"][b + 1]:7.1f}: ' + ' '.join(cells))
-    if res[0]['estimator'] is None:
-        return
     say('  The running estimator\'s bin weights Omega: their scatter over the chunks after the bin\'s first estimate (std / mean,'
         ' median over beams, DM bins and subbands), per profile; and the (chunk, weight element) where'
         ' ChimeTreeAdapter.weights() set a negative extrapolation to 0, of those with a weight.')
@@ -508,11 +500,7 @@ def _report_tmask(say, res, G, run0):
     say('', 'Trigger mask: the run\'s own trigger_mask_percentage() (mean over beams), and on the grid, per DM range, the'
         ' percentage of (tree, grid row, trial, chunk) where the trial produces no triggers, each trial counted from its own'
         ' first live chunk at the row on.')
-    own = [r['tmask_own'] for r in res]
-    txt = tmask_own_text(own)
-    if txt is None:
-        say(f'  {run0.code}: no trigger mask (static weights)')
-        return
+    txt = tmask_own_text([r['tmask_own'] for r in res])
     tm = sum(r['tmask_grid'] for r in res)
     say(f'  {run0.code}: own {txt}; on the grid {tmask_grid_text(G, tm)}')
     for r in res:

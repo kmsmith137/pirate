@@ -272,7 +272,7 @@ Since the weights depend on m, `binned_mean_square()` reduces a cupy `acc` deter
 padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
 call), so a run's weights are reproducible bit for bit. `test --cfrb` checks the class against
 the four pieces run by hand, and on Gaussian noise through `ChimeDedisperser`. On noise at
-CHIME's size with a real beam's sigma_f^2 (`04-check-offline.py noise --weights running`), the
+CHIME's size with a real beam's channel variances sigma_f^2 (measured once, by hand), the
 converged Omega is the exact E[m]^(-1/2) to better than 1% and scatters by 0.04-0.9% (no subbands; up to
 1.1% with half-bands) from chunk to chunk, nmsq agrees with its expectation, and each DM bin
 gets its first weights exactly 4 chunks after its first prediction. The prediction T vbar there
@@ -334,15 +334,10 @@ and tokens, the weights, and `nmsq`, the variance of the SNR per weight element
 (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
 variance record, per block the number of mask samples that differ from the saved masks (in the
 prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless
-`save_rfimask=False`). With a prelude it also holds sigma_f^2 = W_f^2 at the junction times the
-median of V_f over the prelude's blocks (after the channel is first unmasked), which the search
-does not use: `04-check-offline.py noise` puts Gaussian noise of that variance through the
-dedisperser as a reference, with running weights or with `ChimeDedisperser.static_weights()` of
-it (for each weight cell, 1/sqrt of the largest exact variance over its 64 DMs, the rule of
-`fill_analytic_weights()`, with CHIME's frequency order reversed into pirate's there). On the 12
-beams of B0458+46, the running weights normalize the output (the variance of the SNR is
-0.99-1.01 at every DM and profile, where the static weights of sigma_f^2, exact for noise, give
-0.78 for the widest profile), the pulsar remains the global maximum of beams 2121 and 3121, and
+`save_rfimask=False`). On the 12 beams of B0458+46, the running weights normalize the output (the
+variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
+variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they
+ignore the detrenders), the pulsar remains the global maximum of beams 2121 and 3121, and
 each DM bin starts 4 chunks after its first prediction (24-52 s in tree 0, 165-278 s in tree 3;
 260-590 s without the prelude, against bonsai's 93-592 s). The strongest broadband RFI event
 (349-354 s, undispersed) reaches SNR 33 with the prelude, against 11.5 in bonsai. That is a
@@ -352,8 +347,8 @@ pulse, best matched by pirate's widest profiles (31-47 ms), and bonsai's trees f
 tree 0, pirate gives 12.5. Without the prelude, pirate's trigger mask removes most of that
 event: the mask filler's weights are still rising then, and together with the burst they move
 the predicted variance by more than the 20% stability threshold. The class
-docstrings have the details, and `misc/chimefrb/04-check-offline.py` checks runs against noise,
-against each other and against the old pipeline.
+docstrings have the details; `pirate_frb cfrb show_run` reports on a run, and `compare_runs`
+compares two (below).
 
 Surveying files is a different job from reading them, and `AssembledChunk.from_msgpack(filename,
 metadata_only=True)` is the cheap way to do it: it parses every scalar and stops before the
@@ -507,13 +502,20 @@ code is weaker evidence than it looks. Re-run before believing a disagreement.
 ### The whole search, offline
 
 The whole old search can be run offline, as a reference for end-to-end comparisons.
-`misc/chimefrb/02-run-oldpipe.py` runs the RFI chain and bonsai on one beam of saved data
-(or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
-bonsai's coarse triggers, its trigger weights and the mask filler's state, and the RFI chain's
-mask for every file; for chosen chunks it also saves the data before and after the RFI chain.
-`BonsaiRunReader` (`pirate_frb/chimefrb/BonsaiRunReader.py`) reads a run. The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
-server's 4-file alignment), as `ChimeOfflineDedisperser` chooses them, so the two run on exactly
-the same chunks. See "Running the old pipeline offline" in `misc/chimefrb/README.md`.
+`misc/chimefrb/02-run-oldpipe.py` runs the RFI chain and bonsai on one beam of saved data the
+way the L1 server ran them, and saves, after every 4096-sample chunk, bonsai's coarse triggers,
+its trigger weights and the mask filler's state, and the RFI chain's mask for every file.
+`BonsaiRunReader` (`pirate_frb/chimefrb/BonsaiRunReader.py`) reads a run. The files are chosen
+by `acquisition.select_files()` (pirate's `check_acq()` and the L1 server's 4-file alignment),
+as `ChimeOfflineDedisperser` chooses them, so the two run on exactly the same chunks. See
+"Running the old pipeline offline" in `misc/chimefrb/README.md`.
+
+`pirate_frb cfrb show_run RUNSET` (`pirate_frb/chimefrb/show_run.py`) reports on one run of
+either code (or one per beam): cost, the front end's masks, startup per DM bin and the running
+estimator's, the variance of the SNR (pirate), the trigger mask, events per hour of live data on
+the run's grid, and optionally a pulsar's pulses. It shares its building blocks
+(`pirate_frb/chimefrb/run_helpers.py`: the grid, liveness, startup, events, pulses) with
+`compare_runs`, so the two report the same quantities the same way.
 
 `pirate_frb cfrb compare_runs A B` (`pirate_frb/chimefrb/compare_runs.py`) compares two run
 directories of either code, beam by beam: pirate against the old pipeline, pirate against

@@ -1,11 +1,9 @@
 """ChimeDedisperser: one beam of CHIME data through pirate's dedispersion kernels, with the
 peak-finding weights set by the caller and the sum of squares that bonsai's running variance
-estimator needs. Also expand_pf_weights(), which puts peak-finding weights into the GPU layout,
-and static_weights(), which computes weights from each channel's noise variance.
+estimator needs. Also expand_pf_weights(), which puts peak-finding weights into the GPU layout.
 
-The tests are test_chime_dedisperser.py, which compares the class with the float32
-GpuDedisperser and with ReferenceDedisperser, and test_chime_static_weights.py, which runs
-noise through it with static_weights() and checks normalized_mean_square().
+The test is test_chime_dedisperser.py, which compares the class with the float32 GpuDedisperser
+and with ReferenceDedisperser, and normalized_mean_square() with a loop over acc.
 """
 
 import numpy as np
@@ -72,63 +70,6 @@ def expand_pf_weights(layout, wt, out=None):
     w = w.reshape(B, D, Touter, Tinner, Pouter, Pinner, N)
     out[...] = w.transpose(0, 1, 2, 4, 6, 3, 5)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
     return out
-
-
-def static_weights(config, sigma2):
-    """Peak-finding weights for :class:`ChimeDedisperser`, from each channel's noise variance,
-    so that the peak-finder's output is a signal-to-noise ratio.
-
-    For each weight element (a cell of ``wt_dm_downsampling`` consecutive DMs, 64 at CHIME's
-    size, with one profile and one subband), the weight is ``1/sqrt(var)``, where ``var`` is the
-    largest variance of the peak-finder output over the cell's DMs when the input is
-    independent noise with variance ``sigma2[f]`` in channel f; and 0 where ``var`` is 0. The
-    variances are exact for a dedisperser with no detrender in front
-    (:func:`compute_detrender_free_varcoarse`). This is the rule of
-    ``GpuDedisperser.fill_analytic_weights()``, in ChimeDedisperser's layout. Taking the largest
-    variance in a cell makes the variance of every SNR at most 1, never more.
-
-    ``sigma2`` is in ChimeDedisperser's input order, HIGHEST frequency first, as in CHIME's data
-    and the mask filler's output, whereas pirate's variance code takes the lowest first. The
-    reversal is done here.
-
-    Parameters
-    ----------
-    config : DedispersionConfig
-        The config of the ChimeDedisperser. Only its geometry is used.
-    sigma2 : array_like
-        Shape ``(nfreq,)``: the noise variance of each input channel, highest frequency first.
-        Finite and >= 0.
-
-    Returns
-    -------
-    list of numpy.ndarray
-        One per tree, float32, shape ``(1, ndm_wt, nt_wt, P, N)`` (``ChimeDedisperser.wt_shapes``),
-        the same at every ``nt_wt``: the argument of :meth:`ChimeDedisperser.set_weights`.
-    """
-
-    from ..fast_varmap import compute_detrender_free_varcoarse
-    from ..varmap.VarianceMap import make_plan
-
-    plan = make_plan(config)     # the minimal plan: no ring buffer, no kernels, no GPU
-    nfreq = int(config.get_total_nfreq())
-    v = np.asarray(sigma2, dtype=np.float64)
-    if v.shape != (nfreq,):
-        raise ValueError(f'static_weights(): expected sigma2 of shape ({nfreq},), got {v.shape}')
-    if not np.all(np.isfinite(v) & (v >= 0)):
-        raise ValueError('static_weights(): sigma2 has values that are negative, inf or nan')
-
-    var = compute_detrender_free_varcoarse(plan, np.ascontiguousarray(v[::-1]))
-
-    ret = []
-    for (itree, tree) in enumerate(plan.trees):
-        vc = np.asarray(var[itree], dtype=np.float64)                  # (ndm_wt, N, P)
-        w = np.zeros(vc.shape)
-        np.divide(1.0, np.sqrt(vc), out=w, where=(vc > 0))
-        w = w.transpose(0, 2, 1)                                        # (ndm_wt, P, N)
-        (ndm_wt, P, N) = w.shape
-        shape = (1, ndm_wt, int(tree.nt_wt), P, N)
-        ret.append(np.ascontiguousarray(np.broadcast_to(w[None, :, None, :, :], shape), dtype=np.float32))
-    return ret
 
 
 class ChimeDedisperser:
@@ -492,7 +433,7 @@ class ChimeDedisperser:
         subband ``n``, and over the chunk's ``nt_ds`` samples, of ``(w * (h_p * y))^2``, where
         ``w`` is the element's weight in the last chunk. It is computed from ``acc``, which
         sums over the chunk, so the last chunk's weights must be the same at every time of the
-        weight grid (as from :func:`static_weights`); otherwise this raises. Weights set since
+        weight grid (as ChimeTreeAdapter's are); otherwise this raises. Weights set since
         that chunk play no role.
 
         Queued on the current stream; does not synchronize.

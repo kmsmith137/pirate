@@ -537,10 +537,7 @@ def grid_tmask_counts(view):
 
 def tmask_own_text(owns):
     """The text of a run set's own trigger_mask_percentage(), one per beam: the mean over beams
-    of 'all', and for bonsai of its two measures ('any_trial', 'per_trial'). None if the first
-    beam has no trigger mask (static weights)."""
-    if owns[0] is None:
-        return None
+    of 'all', and for bonsai of its two measures ('any_trial', 'per_trial')."""
 
     def mean_pct(v):
         v = [x for x in v if x is not None]
@@ -561,7 +558,7 @@ def tmask_grid_text(G, counts):
 def tmask_beam_text(own, counts):
     """One beam's trigger mask in a few words: its own percentage (bonsai's 'any_trial'), and on
     the grid over every DM range."""
-    v = None if (own is None) else (own['any_trial']['all'] if ('any_trial' in own) else own['all'])
+    v = own['any_trial']['all'] if ('any_trial' in own) else own['all']
     (m, n) = counts.sum(axis=0)
     return f'own {"-" if v is None else "%.3f%%" % v}, grid {"-" if not n else "%.3f%%" % (100.0 * m / n)}'
 

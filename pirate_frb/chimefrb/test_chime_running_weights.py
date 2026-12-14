@@ -321,7 +321,7 @@ def _expected(config, rw, sigma2):
     """
     from ..fast_varmap import compute_detrender_free_varfine
     from ..varmap.VarianceMap import make_plan
-    from .test_chime_static_weights import _row_cells
+    from .test_chime_dedisperser import _row_cells
 
     ctm = rw.transfer_matrix
     plan = make_plan(config)

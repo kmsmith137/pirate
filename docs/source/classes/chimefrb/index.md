@@ -5,7 +5,7 @@ data can be processed with pirate; GPU ports of the transforms in its production
 its mask filler; its running normalization (bonsai's variance estimator) around pirate's
 dedisperser; a driver that runs the whole search on saved data (`pirate_frb cfrb run_acq`); and
 readers for the run directories of pirate and of the old pipeline, which
-`pirate_frb cfrb compare_runs` compares. See [notes/chimefrb](../../notes/chimefrb.md) for the
+`pirate_frb cfrb show_run` reports on and `pirate_frb cfrb compare_runs` compares. See [notes/chimefrb](../../notes/chimefrb.md) for the
 porting rules this subpackage follows, and for how it is spot-checked against the original code.
 
 The classes are grouped by where they sit in the search, in the order the data flows through
@@ -144,7 +144,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 * - [`ChimeRunReader`](ChimeRunReader.md)
   - Reads a pirate run directory: triggers, weights, nmsq, trigger mask, estimator state, filler state, RFI masks; and the accessors shared with `BonsaiRunReader`.
 * - [`BonsaiRunReader`](BonsaiRunReader.md)
-  - Reads an old-pipeline run directory (`misc/chimefrb/02-run-oldpipe.py`) through the same shared accessors. Used with `ChimeRunReader` by `pirate_frb cfrb compare_runs`.
+  - Reads an old-pipeline run directory (`misc/chimefrb/02-run-oldpipe.py`) through the same shared accessors. Used with `ChimeRunReader` by `pirate_frb cfrb show_run` and `compare_runs`.
 * - &emsp;&#8627;&nbsp;[`TreeGeometry`](TreeGeometry.md)
   - *Helper of both readers.* One tree of a run in shared terms: its coarse trigger cells, their reporting lag, and its trials' widths and bands.
 ```

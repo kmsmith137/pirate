@@ -52,13 +52,15 @@ def write_bonsai_run(rundir, *, nt_chunk, dt_sample, t0, trees, triggers, weight
 
     'trees' are bonsai's per-tree parameter dicts (the keys BonsaiRunReader reads), 'triggers'
     and 'weights' one array per tree, shaped as BonsaiRunReader.triggers() and weights() give
-    them. 'filler', 'rfimask' and 'files' (a list of names, for files.txt) are left out if
-    None."""
+    them. 'filler' and 'rfimask' are left out if None. 'files' is a list of names for
+    files.txt, made up (four per chunk) if None: the readers only read the list."""
     os.makedirs(rundir, exist_ok=True)
     nchunks = int(triggers[0].shape[0])
     if nfreq is None:
         nfreq = int(filler.shape[2]) if (filler is not None) else 16
-    m = {'mode': 'files' if (files is not None) else 'noise', 'nchunks': nchunks, 'nt_chunk': int(nt_chunk),
+    if files is None:
+        files = [f'chunk_{i:08d}.msg' for i in range(4 * nchunks)]
+    m = {'nchunks': nchunks, 'nt_chunk': int(nt_chunk),
          'nfreq': int(nfreq), 'ntrees': len(trees), 'dt_sample': float(dt_sample),
          'time_reference': {'t0': float(t0), 'dt_sample': float(dt_sample)},
          'freq_lo_MHz': float(freq_range[0]), 'freq_hi_MHz': float(freq_range[1]),
@@ -75,9 +77,8 @@ def write_bonsai_run(rundir, *, nt_chunk, dt_sample, t0, trees, triggers, weight
         np.save(os.path.join(rundir, 'filler.npy'), np.asarray(filler, dtype=np.float32))
     if rfimask is not None:
         np.save(os.path.join(rundir, 'rfimask.npy'), np.asarray(rfimask, dtype=np.uint8))
-    if files is not None:
-        with open(os.path.join(rundir, 'files.txt'), 'w') as f:
-            f.write(''.join(x + '\n' for x in files))
+    with open(os.path.join(rundir, 'files.txt'), 'w') as f:
+        f.write(''.join(x + '\n' for x in files))
 
 
 def bonsai_tree_params(*, tree_size, dm_per_index, f_dm, nt_cell, nt_chunk, dt_sample, lag, nds, npf, nbeta,
@@ -133,7 +134,7 @@ def _random_bonsai_run(rng, rundir):
     nfreq = int(rng.integers(1, 20))
     nfreq_bins = int(rng.integers(1, nfreq + 1))
     filler = rng.uniform(0, 2, size=(nchunks, 2, nfreq))
-    files = [f'chunk_{i:08d}.msg' for i in range(4 * nchunks)] if (rng.uniform() < 0.5) else None
+    files = [f'chunk_{i:08d}.msg' for i in range(4 * nchunks)]
     write_bonsai_run(rundir, nt_chunk=nt_chunk, dt_sample=dt_sample, t0=t0, trees=trees, triggers=triggers,
                      weights=weights, filler=filler, files=files, nfreq_bins=nfreq_bins)
     return dict(trees=trees, triggers=triggers, weights=weights, nt_chunk=nt_chunk, dt_sample=dt_sample, t0=t0,

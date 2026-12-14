@@ -12,18 +12,16 @@ pipeline, which is what a spot check runs against; the checks themselves live in
                         reruns an acquisition's RFI chain on its saved data and compares
                         the mask with the one saved in real time -- see below
     02-run-oldpipe.py   runs the whole real-time search (RFI chain and bonsai) offline,
-                        on saved data or on noise -- see below
-    04-check-offline.py checks on pirate's whole search of saved data ('pirate_frb cfrb
-                        run_acq'), against noise and against 02's runs -- see below
-    oldpipe_runner/     its C++ runner, and checks on its output (pirate_frb.chimefrb.BonsaiRunReader
-                        reads the output)
+                        on saved data -- see below
+    oldpipe_runner/     its C++ runner (pirate_frb.chimefrb.BonsaiRunReader reads the output)
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
     spot_checks/        the spot checks, their runner and their harness -- see its README
     oldpipe/            the build, plus the spot checks' compiled drivers -- gitignored
 
-Two runs of either code (02's, or pirate's 'pirate_frb cfrb run_acq') are compared by
-'pirate_frb cfrb compare_runs', which is part of pirate -- see "Comparing two runs" below.
+A run of either code (02's, or pirate's 'pirate_frb cfrb run_acq') is reported on by
+'pirate_frb cfrb show_run', and two are compared by 'pirate_frb cfrb compare_runs'; both are
+part of pirate -- see "One run" and "Comparing two runs" below.
 
 `~/ch/extern` holds pristine reference clones and is never modified.  `build_oldpipe.sh`
 rsyncs each repo into `oldpipe/src/`, applies the patches, and builds there, so a working
@@ -240,18 +238,15 @@ and saves what comparisons with pirate need:
     msgpack files -> decode, x prescale -> RFI chain (1K sub-pipeline, 16K detrenders)
                   -> bonsai (mask filler, five trees, running estimator, trigger mask)
 
-    misc/chimefrb/02-run-oldpipe.py <acqdir> ... --outdir DIR [-j 4]
-            [--max-chunks N] [--dump-chunks K1,K2,...]
-    misc/chimefrb/02-run-oldpipe.py --noise SECONDS --outdir DIR
+    misc/chimefrb/02-run-oldpipe.py <acqdir> ... --outdir DIR [-j 4] [--max-chunks N]
 
     # e.g. all twelve beams of an acquisition, four at a time:
     #   misc/chimefrb/02-run-oldpipe.py /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
     #       --outdir /scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56
 
-Each acqdir is one beam, run in its own process, in `DIR/<acqdir name>`.  `--noise` feeds
-Gaussian noise (rms 1, nothing masked) straight into bonsai instead, into `DIR/noise`.  The
-work is done by `oldpipe_runner/runner.cpp`, which the script compiles against the build
-above; `--help` has the rest.
+Each acqdir is one beam, run in its own process, in `DIR/<acqdir name>`.  The work is done
+by `oldpipe_runner/runner.cpp`, which the script compiles against the build above; `--help`
+has the rest.
 
 **What runs.**  The defaults are what `ch_frb_l1/ch-frb-l1-dispatch.sh` ran on site: the
 21-03-07 RFI json, `intensity_prescale` 1e-4 (`l1_production_8beam.yaml`), and the bonsai
@@ -296,8 +291,6 @@ the files dropped and why.
                          L1 server packed it into the files (taken after the 1K sub-pipeline's
                          last mask_counter), so it compares byte for byte with a file's
                          rfi_mask; 100 MB per beam.  Not in runs made before 2026-12-07
-    raw_c<k>.npy         (2, nfreq, 4096) float32: intensity and weights of chunk k after the
-    input_c<k>.npy       prescale, and at bonsai's input; only with --dump-chunks (512 MB each)
 
 The triggers are in `.npy` files rather than bonsai's own HDF5 trigger file because pirate's
 python has no h5py.  `pirate_frb.chimefrb.BonsaiRunReader` reads a run directory, with
@@ -313,26 +306,21 @@ seconds after FPGA count 0, with t0 = fpga0 * 2.56 us (bonsai.hpp, above
 `coarse_trigger_set`, and `bonsai::global_max_tracker`).  `BonsaiRunReader.trigger_time()` computes it.  Add
 `frame0_nano / 1e9` for a unix time.
 
-**Costs**, on cf05 with four runs at a time: 2.0-2.2 s of wall time per chunk of 4.03 s
-(noise: 1.4 s), and 11.8 GB of peak memory per run.  A 13-minute beam (195 chunks) takes 7
+**Costs**, on cf05 with four runs at a time: 2.0-2.2 s of wall time per chunk of 4.03 s,
+and 11.8 GB of peak memory per run.  A 13-minute beam (195 chunks) takes 7
 minutes and writes 3.8 GB of triggers.
 
 **Startup.**  Bonsai starts cold, so its triggers are zero for the first minutes of a run:
-on noise, from 95 s in tree 0 to 510-525 s in the highest DM bins of trees 3 and 4.
-`oldpipe_runner/check_run.py startup` makes the table.
+on Gaussian noise with nothing masked, from 95 s in tree 0 to 510-525 s in the highest DM bins
+of trees 3 and 4; on B0458+46, `show_run` gives its startup per DM bin (see "One run").
 
 **Not deterministic.**  The mask filler fills masked samples with random numbers from a
 generator seeded by `std::random_device` (`rf_kernels::online_mask_filler`), so two runs of
-the same beam differ; so do two noise runs.  The filler's own running weight and variance
+the same beam differ.  The filler's own running weight and variance
 depend only on the unmasked data, and come out identical.  On beam 2121 of B0458+46, after
 startup, the coarse triggers of two runs differ by 10-13% rms of the triggers, bonsai's
 weights by up to 1.2%, and the global maximum by 0.03% (12.042 and 12.039, from two pulses
 of the pulsar 2 periods apart).  That is the floor for any comparison with the old code.
-
-`oldpipe_runner/check_run.py` checks a run against pirate's decoding and the saved masks
-(`frontend`, on a run with `--dump-chunks`), tabulates the startup (`startup`), checks that
-B0458+46's global maximum is at the pulsar's DM (`pulsar`), and measures the spread between
-two runs (`spread`).
 
 ## Pirate's whole search of saved data
 
@@ -357,75 +345,75 @@ production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's produ
 filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
 min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
 data start; `--no-prelude` starts the whole search from zero at the first data block, as
-bonsai did.  From the filler's state during the prelude also comes each channel's noise
-variance, `sigma2.npy`, which the search does not use (`04-check-offline.py noise` does).  The
-run directory keeps `out_max` unmasked and adds the trigger mask and the estimator's state per
-block (`ChimeRunReader.out_max()` applies the mask), and the manifest the percentage of trigger
-cells the mask zeroes after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, also
-printed in the summary line).  Every run also saves the RFI chain's mask of each data file,
-`rfimask.npy`, bit-packed as in the files and as in the old pipeline's `rfimask.npy`, so the
-two chains' masks compare byte for byte (`ChimeRunReader.rfimask()`; 100 MB per beam;
-`--no-rfimask` leaves it out; runs made before 2026-12-13 do not have it).  The class
-docstrings have the details.  A beam takes about 18 s without subbands and 22 s with them (7
-s of it the prelude), and 7 GB of GPU memory (8 GB with subbands), and writes 1.35 GB, almost
-all of it triggers.
+bonsai did.  The run directory keeps `out_max` unmasked and adds the trigger mask and the
+estimator's state per block (`ChimeRunReader.out_max()` applies the mask), and the manifest the
+percentage of trigger cells the mask zeroes after the burn-in
+(`ChimeRunReader.trigger_mask_percentage()`, also printed in the summary line).  Every run also
+saves the RFI chain's mask of each data file, `rfimask.npy`, bit-packed as in the files and as
+in the old pipeline's `rfimask.npy`, so the two chains' masks compare byte for byte
+(`ChimeRunReader.rfimask()`; 100 MB per beam; `--no-rfimask` leaves it out; runs made before
+2026-12-13 do not have it).  The class docstrings have the details.  A beam takes about 22 s
+without subbands and 27 s with them (8 s of it the prelude), and 7 GB of GPU memory (8 GB with
+subbands), and writes 1.36 GB (1.44 GB with subbands), almost all of it triggers.
 
-`04-check-offline.py` checks such runs (`--help` and its docstring have the details):
+## One run: `pirate_frb cfrb show_run`
 
-    misc/chimefrb/04-check-offline.py noise RUNDIR --outdir DIR [--weights static]   # noise reference
-    misc/chimefrb/04-check-offline.py prelude RUNDIR ... [--oldpipe OLDDIR]   # masks, W_f
-    misc/chimefrb/04-check-offline.py norm RUNDIR ... [--full]      # the variance of the SNR
-    misc/chimefrb/04-check-offline.py hist RUNDIR ... --noise NOISEDIR --oldpipe OLDDIR
-    misc/chimefrb/04-check-offline.py pulsar RUNDIR ... --oldpipe OLDDIR
-    misc/chimefrb/04-check-offline.py startup RUNDIR ... [--oldpipe OLDDIR]
-    misc/chimefrb/04-check-offline.py cost RUNDIR ...
+`pirate_frb cfrb show_run RUNSET` reports on one run of either code, or on a directory of runs,
+one per beam (totals first, then a line per beam): what the run is, its cost, the front end (the
+percentage of mask samples masked, and for pirate the blocks where the RFI chain's mask differs
+from the one saved in the files), the startup per DM bin (and pirate's running estimator's), the
+variance of the SNR (pirate), the trigger mask, events per hour of live data, each beam's global
+maximum, and optionally a pulsar's pulses.  A section a code does not record says so.  It is the
+one-run counterpart of `compare_runs` (next section), and what both report has one definition.
+`--help` defines every statistic; the code is `pirate_frb/chimefrb/show_run.py`.
 
-`norm`, `hist`, `pulsar`, `startup` and `cost` take runs of several modes at once (e.g.
-`$R/running/nosb/beam_* $R/running_noprelude/nosb/beam_*`) and put the modes side by side.
+    R=/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56
+    S="python -m pirate_frb cfrb show_run -j 12"
 
-**Results** on B0458+46 (2026-12-07; the twelve beams, both configs, with and without the
-prelude, in `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{running,running_noprelude}`;
-the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks`). The runs
-were made again on 2026-12-13 to add `rfimask.npy`; every other file is byte-identical to the
-runs these results were measured on (`compare_runs`), so they stand:
+    $S $R/running/nosb --pulsar 42.2 0.638565     # pirate without subbands, and the pulsar
+    $S $R/running/sb -v                           # with subbands; -v: percentiles, largest events
+    $S $R/running_noprelude/nosb                  # without the prelude
+    $S /scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks     # the old pipeline
 
-- The prelude: its masks differ from the (reversed) saved ones in 42 of 2340 blocks, the data's
-  in 43, 38 of them mirror images of each other (threshold decisions; the old chain's own
-  masks, now in the runs' `rfimask.npy`, differ from the saved ones in 28 blocks, 20 of them
-  blocks where pirate's do too); the filler's W_f at the junction matches W_f at the end of the data to 0.02 in 90%
-  of the live channels.
-- On noise with a run's sigma_f^2 and the static weights of it (`noise --weights static`), the
-  variance of the SNR is the exact expected fraction (0.998 to 1.000) to within its statistical
-  error in every weight element. On the real data the same static weights fall short of
-  normalizing the output: the variance of the SNR falls with the profile's width, to about 0.78
-  for the widest at every DM (0.61 below DM 200).
-- With the running weights, the variance of the SNR is 0.99-1.01 at every DM and profile (1.04
-  for the wide profiles below DM 414).
-- Startup: each DM bin gets its first weights 4 blocks after its first prediction, 24-52 s in
-  tree 0 to 165-278 s in tree 3; without the prelude, 260-300 s and 440-590 s (bonsai: 93-125 s
-  and 511-592 s).
-- With the prelude, the trigger mask masks only the startup without subbands; with half-bands,
-  also up to 4% of the rows in the beams with the strongest events. Without the prelude it also
-  masks most of the strongest event (349-354 s): the mask filler's weights are still rising, and
-  together with the event they move the predicted variance past the 20% threshold.
-- The trigger mask after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, and the old
-  runs' `manifest['trigger_mask_percentage']`; each DM row counted from its first live chunk, or
-  bonsai's first live trigger, on), as a percentage of coarse trigger cells over the 12 beams:
-  without subbands 0.00 with the prelude and 0.60 without; with half-bands 0.79 and 1.42; bonsai
-  0.89 (cells where either spectral-index trial is masked; 1.29 per
-  trial). From 500 s on (`trigger_mask_percentage(tmin=500)`), when every tree of both codes is
-  running and the RFI events are over, at most 0.03 in any of them.
-- Tree-0 triggers above 6 per hour in the 10 beams without the pulsar: 163000 without subbands
-  (12600 outside 340-390 s), 165000 with half-bands (52700).
-- The strongest event reaches SNR 33 in beam 2123, against 11.5 in bonsai. It is undispersed, so
-  dedispersion turns it into a long pulse, best matched by pirate's widest profiles (31-47 ms);
-  bonsai's trees for widths above 8 ms are still starting up then. Limited to the widths of
-  bonsai's tree 0, pirate gives 12.5. Bonsai's trigger counts are not comparable with pirate's
-  (see `04-check-offline.py hist`).
-- The pulsar is the global maximum in beams 2121 (SNR 17.58, at 67 s, before bonsai's startup)
-  and 3121 (18.41), with the prelude. Without it, its brightest pulses come before the startup
-  ends, and it is not.
-- The estimator takes 2.6 ms per block without subbands (3.3 ms with).
+A report takes 3-8 s for 12 pirate beams, and about 20 s for 12 of the old pipeline's, whose
+triggers it reads in full.
+
+**Results** on B0458+46 (2026-12-14; the runs of the previous section, made on 2026-12-13, and
+the old pipeline's `_masks` runs):
+
+- The front end: about half the mask samples are masked (median 48.5% per chunk over the 12
+  beams, at most 73%), the same in both codes.  Pirate's masks differ from the saved ones in 42
+  of 2340 prelude blocks and 43 data blocks, 38 of them mirror images of each other (decisions
+  near a threshold).
+- The variance of the SNR (the median per tree, DM bin, subband and profile) is 0.99-1.00 above
+  DM 414 without subbands (0.98-1.00 with half-bands).  Below it, the wide profiles reach 1.05 at
+  DM 0-207 and 1.03 at 207-414 (1.06 and 1.05 with half-bands).
+- Startup: each DM bin's first estimate comes 4 blocks after its first prediction, 24-52 s in
+  tree 0 to 165-278 s in tree 3; without the prelude 260-300 s and 440-590 s (medians over
+  beams).  On the grid, pirate is fully live (every trial) from 32-56 s up to DM 1656, and from
+  185-282 s above DM 6625.  Bonsai has some trial live from 87-121 s up to DM 1656 and 443-487
+  s above DM 6625, and every trial from 431-604 s.
+- The trigger mask (each code's own measure, mean over beams): without subbands 0.00% with the
+  prelude and 0.62% without; with half-bands 0.79% (up to 4.1% in the three beams with the
+  strongest RFI events, 0123, 1123 and 2123) and 1.45%; bonsai 0.88% (cells where either
+  spectral-index trial is masked; 1.28% per trial).  Without the prelude, pirate's mask also
+  removes most of the strongest event (349-354 s): the mask filler's weights are still rising,
+  and together with the event they move the predicted variance past the 20% threshold.
+- Events (connected grid cells of 6.47 DM x 126 ms at or above the threshold) per hour of live
+  data, at 7, 8.5 and 10: without subbands 608, 221 and 137 (1258, 458 and 284 events), with
+  half-bands 861, 287 and 122, bonsai 205, 65 and 18 (277, 88 and 24).  Almost all are below DM
+  1656, in the broadband RFI events.
+- The strongest event, undispersed, reaches SNR 33 in beam 2123 (without subbands, in pirate's
+  widest profile, 47 ms), against 11.5 in bonsai: dedispersion turns it into a long pulse, and
+  bonsai's trees for widths above 8 ms are still starting up then.
+- The pulsar is the global maximum of beams 2121 (SNR 17.58 at 67 s, before bonsai's startup)
+  and 3121 (18.41), with the prelude; without it, its brightest pulses come before the startup
+  ends, and it is not.  Pirate finds 63 and 38 pulses there (bonsai 17 and 17), and its winning
+  DM is 0.35 and 0.22 below the catalogue's 42.2 (bonsai's 0.55).
+- The running estimator takes 2.9 ms per block without subbands (4.4 ms with).
+- B0037+56 (beam 3146, 20 minutes): no trigger mask with the prelude; 179, 132 and 82 events at
+  7, 8.5 and 10 without subbands, 248, 116 and 103 with half-bands, bonsai 80, 29 and 9; the
+  global maximum is SNR 16.3 (23.0 with half-bands; bonsai 15.6).
 
 ## Comparing two runs: `pirate_frb cfrb compare_runs`
 
@@ -467,10 +455,10 @@ over its running median (per band) are the floors that two of the causes use. A 
 the old pipeline takes about 75 s for the 12 beams with two floor pairs, an identity check 3 s
 per beam.
 
-**The runs**: pirate's runs of the previous section; `$R/running_seed1/sb` (subbands, the mask
-filler's seed 1), for the floor; `$R/identity_rerun/sb/beam_2121`, a second run of beam 2121 of
-`running/sb`, for the identity check; and one beam of a second acquisition, B0037+56 (beam 3146,
-299 blocks, 20 minutes): the old pipeline twice,
+**The runs**: pirate's runs of "Pirate's whole search of saved data"; `$R/running_seed1/sb`
+(subbands, the mask filler's seed 1), for the floor; `$R/identity_rerun/sb/beam_2121`, a second
+run of beam 2121 of `running/sb`, for the identity check; and one beam of a second acquisition,
+B0037+56 (beam 3146, 299 blocks, 20 minutes): the old pipeline twice,
 `/scratch/oldpipe_runs/frb_B0037+56_down3_2026-05-22-09-26{,_rerun}`, and pirate's
 `running/{nosb,sb}`, `running_noprelude/{nosb,sb}` and `running_seed1/sb` under
 `/scratch/pirate_runs/frb_B0037+56_down3_2026-05-22-09-26`.
@@ -498,10 +486,10 @@ spectral-index trials; `nosb` beside it):
     to 14% (of the larger of the two) and the difference falls by about 3x per chunk; W differs by
     up to 0.02, and recovers slowly, since it moves by at most 7.9e-5 per 32 samples. The variance
     record, a mean over 1024 channels, differs by at most 0.22%.
-  - The chain's own output was also checked (2026-12-05) on the chunks that 02's `--dump-chunks`
-    saves (chunks 0 and 5 of beam 0121, 0, 97 and 194 of beam 2121): the weights identical,
-    nothing non-finite, the intensity within 1.3e-5 of the data's level (1.1e-4 of the channel's
-    rms), 0.05 of the detrender spot checks' tolerances.
+  - The chain's own output was also checked (2026-12-05) on chunks of the old chain's output
+    dumped to disk (chunks 0 and 5 of beam 0121, 0, 97 and 194 of beam 2121): the weights
+    identical, nothing non-finite, the intensity within 1.3e-5 of the data's level (1.1e-4 of the
+    channel's rms), 0.05 of the detrender spot checks' tolerances.
 - The prelude (`running/nosb` against `running_noprelude/nosb`): the RFI masks are identical (the
   chain keeps no state between blocks). The filler's W is never bit-identical (one run starts
   warm, the other cold), and V agrees to 5e-4 after 6 to 20 chunks (83 in beam 1123).

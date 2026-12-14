@@ -1017,9 +1017,6 @@ def _report_tmask(say, res, G, ra0, rb0):
         ' from its own first live chunk at the row on.')
     for (j, name) in enumerate(('A', 'B')):
         txt = tmask_own_text([r['tmask_own'][j] for r in res])
-        if txt is None:
-            say(f'  {name}: no trigger mask (static weights)')
-            continue
         tm = sum(r['tmask_grid'][j] for r in res)
         say(f'  {name} ({(ra0 if j == 0 else rb0).code}): own {txt}; on the grid {tmask_grid_text(G, tm)}')
     for r in res:

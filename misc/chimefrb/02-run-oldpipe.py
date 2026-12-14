@@ -1,23 +1,19 @@
 #!/usr/bin/env python3
-"""Run the old CHIME real-time FRB search offline: on saved data, or on Gaussian noise.
+"""Run the old CHIME real-time FRB search offline, on saved data.
 
     misc/chimefrb/02-run-oldpipe.py <acqdir> [<acqdir> ...] --outdir DIR [-j 4]
-            [--rfi-json JSON] [--bonsai-config TXT] [--prescale 1e-4]
-            [--max-chunks N] [--dump-chunks K1,K2,...]
-
-    misc/chimefrb/02-run-oldpipe.py --noise SECONDS --outdir DIR
+            [--rfi-json JSON] [--bonsai-config TXT] [--prescale 1e-4] [--max-chunks N]
 
 Each <acqdir> is one beam's directory of chunk_NNNNNNNN.msg files written by the CHIME L1
 server, e.g. /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_0121. Each is run the way
 the L1 server ran one beam: the files are decoded, multiplied by --prescale, cleaned by the
 RFI chain in --rfi-json, and searched by bonsai, configured by --bonsai-config, with its mask
-filler. With --noise, Gaussian noise (rms 1, nothing masked) goes straight into bonsai, for
-SECONDS seconds rounded up to whole chunks.
+filler.
 
 The work is done by oldpipe_runner/runner.cpp, which this script compiles against the old
 pipeline (misc/chimefrb/build_oldpipe.sh) and runs, one process per acqdir, -j at a time. A
-process takes about 12 GB of memory. Each run goes in DIR/<acqdir's name>, or DIR/noise, which
-must not exist yet, and holds bonsai's coarse triggers, its trigger weights and the mask
+process takes about 12 GB of memory. Each run goes in DIR/<acqdir's name>, which must not exist
+yet, and holds bonsai's coarse triggers, its trigger weights and the mask
 filler's state after every 4096-sample chunk, the RFI chain's mask for every file (packed as in
 the files, so that it can be compared with the mask the L1 server saved), and manifest.json,
 which says what was run and how to place a trigger in time, and the percentage of trigger cells
@@ -169,10 +165,6 @@ def files_run(acqdir, args):
         atomic_print(f"{name}: left out {d['count']} file(s), {d['first']} .. {d['last']}: {d['why']}")
     nchunks = len(paths) // FILES_PER_CHUNK
 
-    for k in args.dump_chunks:
-        if k >= nchunks:
-            die(f'{acqdir}: --dump-chunks {k} is past the last chunk ({nchunks} chunks)')
-
     # Metadata the runner does not see. check_acq() has already required that the five fields
     # it checks agree across the files; binning is not one of them.
     md = [AssembledChunk.from_msgpack(p, metadata_only=True) for p in paths]
@@ -208,24 +200,11 @@ def files_run(acqdir, args):
         },
     }
 
-    rargs = ['mode=files', f'files={os.path.join(rundir, "files.txt")}', f'rfi_json={args.rfi_json}',
-             f'prescale={args.prescale!r}']
-    if args.dump_chunks:
-        rargs.append('dump_chunks=' + ','.join(str(k) for k in args.dump_chunks))
+    rargs = [f'files={os.path.join(rundir, "files.txt")}', f'rfi_json={args.rfi_json}', f'prescale={args.prescale!r}']
 
     atomic_print(f'{name}: {len(paths)} files, {os.path.basename(paths[0])} .. {os.path.basename(paths[-1])},'
                  f' {nchunks} chunks')
     return Run(name, rundir, rargs, manifest)
-
-
-def noise_run(args):
-    rundir = make_rundir(args.outdir, 'noise')
-    manifest = {
-        'inputs': {'noise_seconds': args.noise},
-        # The noise has no absolute time; sample 0 is at t = 0.
-        'time_reference': {'t0': 0.0},
-    }
-    return Run('noise', rundir, ['mode=noise', f'noise_seconds={args.noise!r}'], manifest)
 
 
 def execute(run, hdf5, common_inputs):
@@ -252,12 +231,13 @@ def execute(run, hdf5, common_inputs):
 
     tr = m['time_reference']
     tr['dt_sample'] = out['dt_sample']
-    if 't_initial' in out:
-        # The file stream's own idea of the time of sample 0 must agree with ours.
-        if abs(out['t_initial'] - tr['t0']) > 1.0e-6:
-            return f"the runner's t_initial {out['t_initial']} differs from fpga0 * 2.56e-6 = {tr['t0']}"
-        if abs(tr['fpga_counts_per_sample'] * SECONDS_PER_FPGA_COUNT - out['dt_sample']) > 1.0e-12:
-            return f"the files' sample time differs from bonsai's dt_sample = {out['dt_sample']}"
+    # The file stream's own idea of the time of sample 0 must agree with ours.
+    if 't_initial' not in out:
+        return "the runner did not report the file stream's t_initial"
+    if abs(out['t_initial'] - tr['t0']) > 1.0e-6:
+        return f"the runner's t_initial {out['t_initial']} differs from fpga0 * 2.56e-6 = {tr['t0']}"
+    if abs(tr['fpga_counts_per_sample'] * SECONDS_PER_FPGA_COUNT - out['dt_sample']) > 1.0e-12:
+        return f"the files' sample time differs from bonsai's dt_sample = {out['dt_sample']}"
 
     m.update(out)
     trig = [np.load(os.path.join(run.rundir, f'triggers_tree{i}.npy'), mmap_mode='r') for i in range(m['ntrees'])]
@@ -274,33 +254,20 @@ def execute(run, hdf5, common_inputs):
 
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('acqdirs', nargs='*', metavar='acqdir', help="one beam's directory of chunk_NNNNNNNN.msg files")
-    p.add_argument('--outdir', required=True, help='each run goes in OUTDIR/<acqdir name>, or OUTDIR/noise')
-    p.add_argument('--noise', type=float, metavar='SECONDS', help='run on Gaussian noise instead of files')
+    p.add_argument('acqdirs', nargs='+', metavar='acqdir', help="one beam's directory of chunk_NNNNNNNN.msg files")
+    p.add_argument('--outdir', required=True, help='each run goes in OUTDIR/<acqdir name>')
     p.add_argument('-j', type=int, default=4, help='runs at a time, about 12 GB each (default 4)')
     p.add_argument('--rfi-json', default=DEFAULT_RFI_JSON, help='the RFI chain (default: the production one, %(default)s)')
     p.add_argument('--bonsai-config', default=DEFAULT_BONSAI_CONFIG, help='bonsai config .txt (default %(default)s)')
     p.add_argument('--prescale', type=float, default=REALTIME_PRESCALE,
                    help="the L1 server's intensity_prescale (default %(default)g, as in production)")
     p.add_argument('--max-chunks', type=int, default=0, metavar='N', help='run only the first N chunks of 4096 samples')
-    p.add_argument('--dump-chunks', default='', metavar='K1,K2,...',
-                   help='also write the data of these chunks before and after the RFI chain (512 MB each)')
     args = p.parse_args()
 
-    if (args.noise is None) == (not args.acqdirs):
-        p.error('give either acqdirs or --noise SECONDS')
     if args.j < 1:
         p.error('-j must be at least 1')
-    try:
-        args.dump_chunks = sorted(set(int(k) for k in args.dump_chunks.split(','))) if args.dump_chunks else []
-    except ValueError:
-        p.error(f'--dump-chunks {args.dump_chunks}: expected a comma-separated list of chunk indices')
-    if any(k < 0 for k in args.dump_chunks) or (args.max_chunks < 0):
-        p.error('chunk indices and --max-chunks must not be negative')
-    if (args.noise is not None) and (args.dump_chunks or args.max_chunks):
-        p.error('--dump-chunks and --max-chunks apply to acqdirs, not to --noise')
-    if (args.noise is not None) and (args.noise <= 0):
-        p.error('--noise must be positive')
+    if args.max_chunks < 0:
+        p.error('--max-chunks must not be negative')
 
     names = [os.path.basename(os.path.abspath(a.rstrip('/'))) for a in args.acqdirs]
     if len(set(names)) != len(names):
@@ -318,7 +285,7 @@ def main():
     os.makedirs(os.path.dirname(RUNNER_EXE), exist_ok=True)
     harness.build_program(RUNNER_SRC, RUNNER_EXE)
 
-    runs = [noise_run(args)] if (args.noise is not None) else [files_run(a, args) for a in args.acqdirs]
+    runs = [files_run(a, args) for a in args.acqdirs]
 
     common_inputs = {
         'bonsai_config': file_info(args.bonsai_config),

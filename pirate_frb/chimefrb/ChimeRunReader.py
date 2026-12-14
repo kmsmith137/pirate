@@ -17,14 +17,10 @@ from .TreeGeometry import TreeGeometry
 def _live_rows(mask, weights, ndm_out):
     """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
     bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
-    bool with True = zeroed, or None for a run without one; 'weights' are the weights in force,
-    ``(nchunks, ndm_wt, P, N)``."""
+    bool with True = zeroed; 'weights' are the weights in force, ``(nchunks, ndm_wt, P, N)``."""
     w = np.asarray(weights)
     cell = np.arange(ndm_out) * w.shape[1] // ndm_out
-    live = (w > 0).all(axis=(2, 3))[:, cell]
-    if mask is not None:
-        live &= ~np.asarray(mask, dtype=bool)
-    return live
+    return (w > 0).all(axis=(2, 3))[:, cell] & ~np.asarray(mask, dtype=bool)
 
 
 def _trigger_mask_percentage(masks, lives, c_min=0):
@@ -57,44 +53,36 @@ def _read_files_txt(rundir):
 
 
 class ChimeRunReader:
-    """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run` (or a noise run of
-    misc/chimefrb/04-check-offline.py, which has the same layout without the front end's files).
-    A run of ChimeOfflineDedisperser has running weights; a noise run can instead have static
-    weights (:func:`static_weights` of ``sigma2``), and then lacks the files and values that
-    belong to the running estimator.
+    """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run`.
 
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
     - ``manifest.json`` -- what was run (files, configs, seed, prescale, the filler's
-      parameters, the weights and the prelude), the time reference, the per-tree geometry, and
-      per block of the prelude and the data, the number of mask samples where the RFI chain's
-      mask differs from the one saved in the files (in the prelude, both reversed), or None
-      where a file has no saved mask or one at another resolution; timings, GPU memory and
-      disk; with running weights, ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage`
-      with ``tmin=0``).
+      parameters and the running estimator's, and the prelude), the time reference, the per-tree
+      geometry, and per block of the prelude and the data, the number of mask samples where the
+      RFI chain's mask differs from the one saved in the files (in the prelude, both reversed),
+      or None where a file has no saved mask or one at another resolution; timings, GPU memory
+      and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
+      ``tmin=0``).
     - ``files.txt`` -- the data files, in order.
     - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
       float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
       Saved before the trigger mask (see :meth:`out_max`).
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the weights in force for
-      each chunk (the same at every time of the weight grid). With running weights, chunk c's
-      are those from the update after chunk c-1.
+      each chunk (the same at every time of the weight grid): chunk c's are those from the
+      running estimator's update after chunk c-1.
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the variance of the SNR in each
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
-    - ``sigma2.npy`` -- ``(nfreq,)`` float64: each channel's noise variance from the prelude,
-      highest frequency first (see :class:`ChimeOfflineDedisperser`). Only with a prelude.
-    - ``prelude_filler.npy`` -- ``(nprelude, 2, nfreq)`` float32: the mask filler's W and V after
-      each prelude block, in the order processed (backwards in time); only with a prelude.
-      ``filler.npy`` is the same for the data blocks, ``(nchunks, 2, nfreq)``; both are laid
-      out like the old pipeline's ``filler.npy``.
+    - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
+      chunk, highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record_from_state`), which the running estimator reads.
     - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
       data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
       ``save_rfimask=False``, or made before 2026-12-13.
 
-    With running weights only (:class:`ChimeRunningWeights`), per chunk, from the update after
+    From the running estimator (:class:`ChimeRunningWeights`), per chunk, from the update after
     it, where the estimator has ``nbins`` DM bins:
 
     - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
@@ -125,8 +113,7 @@ class ChimeRunReader:
     - ``code`` (str) -- ``'pirate'``.
     - ``deterministic`` (bool) -- True: two runs of the same files with the same config, flags
       and seed are identical, byte for byte.
-    - ``weights_mode`` (str) -- ``'running'``, or ``'static'`` (a noise run with static
-      weights), and ``has_prelude`` (bool).
+    - ``has_prelude`` (bool).
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
@@ -143,8 +130,6 @@ class ChimeRunReader:
         with open(os.path.join(self.rundir, 'manifest.json')) as f:
             self.manifest = m = json.load(f)
 
-        # A run made before running weights existed has no 'weights' key.
-        self.weights_mode = m.get('weights', 'static')
         self.has_prelude = (m.get('prelude') is not None)
 
         self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
@@ -187,7 +172,7 @@ class ChimeRunReader:
 
     def label(self):
         """One line saying what the run is: the code, the config file (if the command line
-        named one), prelude or not, subbands or not, the seed, and static weights if so."""
+        named one), prelude or not, subbands or not, and the seed."""
         m = self.manifest
         cmd = [str(x) for x in (m['inputs'].get('command') or [])]
         cfg = None
@@ -200,8 +185,6 @@ class ChimeRunReader:
         parts = ['pirate'] + ([cfg] if cfg else [])
         parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands',
                   f'seed {m["inputs"].get("seed", "?")}']
-        if self.weights_mode != 'running':
-            parts.append(f'{self.weights_mode} weights')
         return ', '.join(parts)
 
     def files(self):
@@ -229,12 +212,10 @@ class ChimeRunReader:
         (:meth:`out_argmax`) say which trial won."""
         rows = slice(None) if (rows is None) else rows
         a = np.asarray(self.out_max(itree, masked=False)[:, rows])
-        mask = self.trigger_mask(itree)
         nt_out = a.shape[2]
         t = np.arange(self.nchunks)[:, None, None] * nt_out + np.arange(nt_out)[None, None, :]
         ok = t >= self.steady_it0(itree)[rows][None, :, None]
-        if mask is not None:
-            ok &= ~np.asarray(mask[:, rows], dtype=bool)[:, :, None]
+        ok &= ~np.asarray(self.trigger_mask(itree)[:, rows], dtype=bool)[:, :, None]
         return (np.where(ok, a, np.float32(0)), None)
 
     def winner(self, itree, ichunk, idm, it, s=None):
@@ -264,11 +245,7 @@ class ChimeRunReader:
         w = np.asarray(self.weights(itree)) > 0                       # (nchunks, ndm_wt, P, N)
         ndm_out = self._geometry[itree].ndm
         cell = np.arange(ndm_out) * w.shape[1] // ndm_out
-        live = w[:, cell]
-        mask = self.trigger_mask(itree)
-        if mask is not None:
-            live &= ~np.asarray(mask, dtype=bool)[:, :, None, None]
-        return live
+        return w[:, cell] & ~np.asarray(self.trigger_mask(itree), dtype=bool)[:, :, None, None]
 
     def live(self, itree):
         """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
@@ -281,9 +258,8 @@ class ChimeRunReader:
         are still zero.
 
         Steadiness is separate (:meth:`steady`): a live row's triggers in its first chunks can
-        still come from sweeps that reach back before the run. (With running weights a row
-        becomes live several chunks after it becomes steady, since the estimator needs steady
-        output to start.)"""
+        still come from sweeps that reach back before the run. (A row becomes live several
+        chunks after it becomes steady, since the estimator needs steady output to start.)"""
         return _live_rows(self.trigger_mask(itree), self.weights(itree), self._geometry[itree].ndm)
 
     def weight_dms(self, itree):
@@ -312,7 +288,7 @@ class ChimeRunReader:
 
     def record(self):
         """``(nchunks, nfreq_bins)`` float64, memory-mapped: the variance record after each chunk
-        (``record.npy``). None for a noise run."""
+        (``record.npy``)."""
         return self._load('record.npy')
 
     def trigger_mask_percentage(self, tmin=0.0):
@@ -321,20 +297,17 @@ class ChimeRunReader:
         (:meth:`live`; its startup is left out), and only from the first chunk that starts at
         least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
         ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
-        are never live. A percentage is None where nothing is counted. None with static
-        weights.
+        are never live. A percentage is None where nothing is counted.
 
         The run saves the value for ``tmin=0`` in ``manifest['trigger_mask_percentage']``.
         :meth:`BonsaiRunReader.trigger_mask_percentage` computes bonsai's, for comparison."""
-        if self.weights_mode != 'running':
-            return None
         c_min = int(np.ceil(float(tmin) / (self.nt_chunk * self.dt_sample) - 1e-9))
         return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)],
                                         [self.live(i) for i in range(self.ntrees)], c_min)
 
     def filler(self):
         """``(nchunks, 2, nfreq)`` float32, memory-mapped: the mask filler's W [:, 0] and V [:, 1]
-        after each chunk, highest frequency first. None for a noise run."""
+        after each chunk, highest frequency first."""
         return self._load('filler.npy')
 
     def rfimask(self):
@@ -351,34 +324,31 @@ class ChimeRunReader:
     # Pirate's own.
 
     def out_max(self, itree, masked=True):
-        """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With running weights and
-        ``masked=True`` (the default), the rows of the trigger mask are zero, as in bonsai,
-        and the array is a new one in memory (400 MB for tree 0 of a 13-minute run). Otherwise
-        the saved, unmasked triggers, memory-mapped."""
+        """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With ``masked=True`` (the
+        default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
+        one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
+        triggers, memory-mapped."""
         a = self._load(f'out_max_tree{itree}.npy')
-        mask = self.trigger_mask(itree) if masked else None
-        return a if (mask is None) else np.where(mask[:, :, None], np.float32(0), a)
+        return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
         """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``out_max`` is zeroed
-        by the trigger mask. None with static weights."""
+        by the trigger mask."""
         return self._load(f'mask_tree{itree}.npy')
 
     def omega(self, itree):
         """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
-        weights after each chunk, which give the next chunk's weights. None with static
-        weights."""
+        weights after each chunk, which give the next chunk's weights."""
         return self._load(f'omega_tree{itree}.npy')
 
     def m(self, itree):
         """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's measured
-        mean square of the unweighted output in each chunk. None with static weights."""
+        mean square of the unweighted output in each chunk."""
         return self._load(f'm_tree{itree}.npy')
 
     def vhat(self, itree):
         """``(nchunks, nbins, N, P, 2)`` float64, memory-mapped: the running estimator's
-        predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction.
-        None with static weights."""
+        predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction."""
         return self._load(f'vhat_tree{itree}.npy')
 
     def out_argmax(self, itree):
@@ -392,14 +362,6 @@ class ChimeRunReader:
     def nmsq(self, itree):
         """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
         return self._load(f'nmsq_tree{itree}.npy')
-
-    def sigma2(self):
-        """None for a run without a prelude."""
-        return self._load('sigma2.npy')
-
-    def prelude_filler(self):
-        """None for a noise run, or a run without a prelude."""
-        return self._load('prelude_filler.npy')
 
     def steady_it0(self, itree):
         """For each DM row of ``out_max``, the first steady output time, counted from the start
@@ -441,7 +403,7 @@ class ChimeRunReader:
 
     def global_max(self, steady=True, masked=True):
         """The largest trigger of the run, over every tree (only steady ones by default, and
-        after the trigger mask with running weights unless ``masked=False``): a dict with
+        after the trigger mask unless ``masked=False``): a dict with
         ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys.
 
         None if no trigger is above zero (masked triggers are zero), for example a run without

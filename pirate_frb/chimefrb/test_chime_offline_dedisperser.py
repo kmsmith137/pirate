@@ -12,10 +12,8 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
 
   - the prelude: the files in reverse order, each decoded on the CPU and reversed in time with
     numpy (not AssembledChunk.time_reversed()), through a second copy of the chain and a
-    second GpuMaskFillingKernel, with one state; the filler's W and V after every block
-    (prelude_filler.npy), and the masks compared with the saved masks reversed by numpy (the
-    manifest's counts);
-  - sigma2 (W^2 at the junction times the median of V after the channel is first unmasked);
+    second GpuMaskFillingKernel, with one state (which the data blocks then continue from);
+    the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
     second ChimeRunningWeights, updated after every block from the record entry and acc, its
     weights set for the next block: out_max, out_argmax, nmsq (normalized_mean_square()), the
@@ -26,7 +24,6 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
   - ChimeRunReader.live(), against the by-hand mask and weights in force; and the accessors
     ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
     live_triggers(), winner()), against the by-hand arrays and decode().
-    Without the prelude, there is no prelude, sigma2 or prelude_filler.npy.
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks, and data shorter than tau raise before anything is written; without the prelude, data
@@ -34,17 +31,12 @@ shorter than tau run. And ChimeRunReader reads the directory back, the trigger m
 out_max and global_max() by default.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
-this test alone) that fail. Of the 20 draws, 12 have a prelude (9 of two blocks or more, 6 of
-three or more); 18 have nonzero weights in force within the run, and one more after its last
-update.
+this test alone) that fail. Of the 20 draws, 12 have a prelude; 18 have nonzero weights in
+force within the run, and one more after its last update.
 
   - The prelude's files in forward order (each still reversed): 12, every prelude (each has
-    more than one file).
-  - The mean of V in place of the median: 6, every prelude of three blocks or more (the median
-    of two is their mean).
-  - W from the first prelude block rather than the last: 9, every prelude of two or more.
-  - A channel counted from its first unmasked block on only while D > 0 (not cumulatively): 0.
-    D underflows only after minutes of masking, beyond these runs.
+    more than one file): the prelude's mask counts, and the filler's state that the data
+    blocks start from, differ.
   - The estimator updated before the block is dedispersed (so from the previous block's acc):
     20, every draw.
   - The new weights set one block late: 18, every draw with nonzero weights in force.
@@ -205,24 +197,12 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
         masks = [cp.asnumpy(gmask[j, 0]) for j in range(cpb)]
         return (x, masks, cp.asnumpy(state))
 
-    ret = {'prelude_filler': np.zeros((nprelude, 2, nfreq), np.float32), 'prelude_masks': []}
-    seen = np.zeros((nprelude, nfreq), dtype=bool)
+    ret = {'prelude_masks': []}
     order = chunks[:n][::-1]                              # the prelude's files
     for j in range(nprelude):
         block = order[j*cpb:(j+1)*cpb]
-        (_, masks, (V, D, W)) = front_end(block, True, t_prelude + j * ntime)
-        ret['prelude_filler'][j] = (W, V)
-        seen[j] = (D > 0) | (seen[j-1] if j else False)
+        (_, masks, _) = front_end(block, True, t_prelude + j * ntime)
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], True))
-
-    ret['sigma2'] = None
-    if nprelude > 0:
-        med = np.zeros(nfreq)
-        for f in range(nfreq):
-            v = ret['prelude_filler'][:, 1, f].astype(np.float64)[seen[:, f]]
-            med[f] = np.median(v) if v.size else 0.0
-        W = ret['prelude_filler'][-1, 0].astype(np.float64)
-        ret['sigma2'] = W * W * med
 
     rw = ChimeRunningWeights(config, nfreq_bins=nfreq_bins)
     weights = rw.weights
@@ -372,16 +352,14 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale, seed, nfreq_bins)
 
         run = ChimeRunReader(rundir)
-        assert (run.nchunks, run.weights_mode, run.has_prelude) == (nblocks, 'running', prelude), tag
+        assert (run.nchunks, run.has_prelude) == (nblocks, prelude), tag
         assert None not in want['prelude_masks'] + want['masks'], tag      # the counts are compared
         if prelude:
             assert m['prelude']['nblocks'] == nprelude, tag
             assert m['prelude']['mask_mismatch_samples'] == want['prelude_masks'], \
                 f"{tag}: prelude mask counts {m['prelude']['mask_mismatch_samples']}, by hand {want['prelude_masks']}"
-            _bitwise_equal(run.prelude_filler(), want['prelude_filler'], f'{tag}: prelude_filler')
-            _bitwise_equal(run.sigma2(), want['sigma2'], f'{tag}: sigma2')
         else:
-            assert (m['prelude'] is None) and (run.prelude_filler() is None) and (run.sigma2() is None), tag
+            assert m['prelude'] is None, tag
         assert m['data']['mask_mismatch_samples'] == want['masks'], \
             f"{tag}: data mask counts {m['data']['mask_mismatch_samples']}, by hand {want['masks']}"
 
