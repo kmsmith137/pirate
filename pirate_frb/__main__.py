@@ -53,6 +53,7 @@ from .chimefrb import test_chime_tree_adapter as chimefrb_cta_tests
 from .chimefrb import test_chime_static_weights as chimefrb_csw_tests
 from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
 from .chimefrb import test_chime_running_weights as chimefrb_crw_tests
+from .chimefrb import test_compare_runs as chimefrb_cmp_tests
 from . import kernels
 from . import loose_ends
 from . import core
@@ -174,7 +175,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, a noise test of static_weights() and ChimeDedisperser.normalized_mean_square(), ChimeRunningWeights against its pieces and on noise, and ChimeOfflineDedisperser against its pieces run by hand)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, a noise test of static_weights() and ChimeDedisperser.normalized_mean_square(), ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, and compare_runs)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper test')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
@@ -365,6 +366,7 @@ def test(args):
             chimefrb_csw_tests.test_chime_static_weights(i)
             chimefrb_crw_tests.test_chime_running_weights(i)
             chimefrb_cod_tests.test_chime_offline_dedisperser(i)
+            chimefrb_cmp_tests.test_compare_runs(i)
 
         if run_all_tests or args.zomb:
             loose_ends.test_avx2_m64_outbuf()
@@ -1923,6 +1925,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_time_pipeline(sub)
     parse_cfrb_reproduce_rfimask(sub)
     parse_cfrb_run_acq(sub)
+    parse_cfrb_compare_runs(sub)
 
 
 ######################################   cfrb check_acq command  ####################################
@@ -2294,6 +2297,85 @@ def cfrb_run_acq(args):
                      f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks"
                      + (f" ({nnone} blocks had no saved masks to compare);" if nnone else ";")
                      + f" {gmax}{tm}")
+
+
+####################################   cfrb compare_runs command  ###################################
+
+
+def parse_cfrb_compare_runs(subparsers):
+    from .chimefrb.compare_runs import DEFAULT_THRESHOLDS
+
+    help_text = "Compare two runs of the same data, by pirate ('cfrb run_acq') or the old pipeline (02-run-oldpipe.py)"
+    description = """Compares two searches of the same data, beam by beam, and prints one fixed report.
+
+A and B are run directories, or directories of them (one per beam, paired by name). Each is
+pirate's ('pirate_frb cfrb run_acq') or the old CHIME pipeline's (misc/chimefrb/02-run-oldpipe.py),
+and any pair works: the old pipeline against pirate, pirate against pirate (other configs, flags
+or seeds), the old pipeline against itself. Differences are information, not failures: the exit
+status is 1 only if the runs cannot be compared (not of the same files, or trees that do not nest
+in a common grid).
+
+The report:
+  - what each side is, and the trees of each;
+  - identity: two pirate runs of the same config, flags, seed and files are byte-identical, and
+    the report then says so and stops (unless -v);
+  - the front end: the RFI masks (rfimask.npy), the mask filler's state W_f and V_f (filler.npy),
+    and the variance record;
+  - startup: per DM bin, the first chunk from which each run is live;
+  - triggers, cell by cell: each run's live triggers are reduced to a common grid (the coarsest
+    DM and time cells of any tree, into which every tree's coarse cells nest), compared over the
+    cells live in both;
+  - triggers, event by event: connected groups of grid cells above each threshold, matched
+    between the runs, and each unmatched event given the first cause that applies:
+      near threshold  the event exceeds the other run's maximum nearby by less than the floor
+                      (needs --floor);
+      startup         the other run has no live trial of the winning width at the event's DM yet;
+      trigger mask    it has started there, but is not live for that width in the event's chunk;
+      normalization   the two runs' weights for the winning trial differ from their usual ratio
+                      (their running median) by more than the weight floor of the band compared,
+                      in the direction that explains the miss (needs --floor);
+      front end       the RFI masks differ in a chunk under the event's dispersion sweep;
+      band            the winning trial's band (a subband) is one the other run does not search;
+      unexplained;
+  - the weights: the ratio of the two runs' weights for the same trial, over its running median;
+  - the trigger mask: each run's own measure, and a common one on the grid (each trial counted
+    from its own first live chunk);
+  - with --pulsar, its pulses, matched between the runs.
+
+--floor A1 B1 (repeatable) names two runs of one code that differ only in the random numbers the
+mask filler puts under the mask (e.g. two seeds of pirate, or two runs of the old pipeline): the
+95th percentiles of their matched events' SNR difference (per threshold) and of their weights'
+normalized ratio (per band) are the floors of the causes above, the larger over the pairs.
+Comparing such a pair directly prints the same numbers."""
+    parser = subparsers.add_parser("compare_runs", help=help_text, description=description,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.set_defaults(func=cfrb_compare_runs)
+    parser.add_argument('a', metavar='A', help='a run directory, or a directory of run directories (one per beam)')
+    parser.add_argument('b', metavar='B', help='the same, for the other side')
+    parser.add_argument('--floor', nargs=2, action='append', default=[], metavar=('A1', 'B1'),
+                        help='two run sets of one code that differ only in their random fill (repeatable; the larger floor is used)')
+    parser.add_argument('--thresholds', type=float, nargs='+', default=list(DEFAULT_THRESHOLDS), metavar='T',
+                        help='event thresholds (default: %(default)s)')
+    parser.add_argument('--pulsar', type=float, nargs=2, default=None, metavar=('DM', 'PERIOD'),
+                        help='compare the pulses of a pulsar of this DM and period (seconds)')
+    parser.add_argument('--beams', nargs='+', default=None, metavar='NAME', help='only these beams (e.g. beam_2121)')
+    parser.add_argument('-j', '--nproc', type=int, default=4, help='beams compared in parallel processes (default 4)')
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help='more detail: the largest unmatched events with both runs\' winners, chunk lists, matched pulses;'
+                             ' and the whole report for identical runs')
+
+
+def cfrb_compare_runs(args):
+    """A thin layer over pirate_frb.chimefrb.compare_runs.compare_runs()."""
+    from .chimefrb.compare_runs import CompareError, compare_runs
+
+    try:
+        status = compare_runs(args.a, args.b, floors=[tuple(x) for x in args.floor], thresholds=args.thresholds,
+                              pulsar=(tuple(args.pulsar) if args.pulsar else None), beams=args.beams,
+                              nproc=args.nproc, verbose=args.verbose)
+    except CompareError as e:
+        sys.exit(f'pirate_frb cfrb compare_runs: {e}')
+    sys.exit(status)
 
 
 #########################################   rpc subcommands  ########################################
