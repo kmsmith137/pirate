@@ -50,16 +50,23 @@ namespace pirate {
 // array (from the previous paragraph) is responsible for the maximum SNR. The tokens
 // are defined as follows:
 //
-//   token = (t) | (p << 8) | (m << 16) | (mu << 24);   // four bytes
+//   token = (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24);
 //
-//     where  0 <= t < time_downsampling  indexes a fine-grained arrival time
-//            0 <= p < P                  indexes a peak-finding profile (see below)
-//            0 <= m < M                  indexes a "multiplet" (see below)
-//            0 <= mu < 2^K               indexes an "extra DM" (see the note on K below)
+//     bits 0-7     0 <= t < time_downsampling  indexes a fine-grained arrival time
+//     bits 8-12    0 <= p < P                  indexes a peak-finding profile (see below)
+//     bits 13-15   1 <= c <= 7                 records the kernel's Dcore: c = log2(Dcore) + 1
+//     bits 16-23   0 <= m < M                  indexes a "multiplet" (see below)
+//     bits 24-31   0 <= mu < 2^K               indexes an "extra DM" (see the note on K below)
 //
 // Note that 't' is quantized: for a profile at peak-finding level l (i.e. boxcar length
-// 2^l), 't' is a multiple of min(Dcore, 2^l), where Dcore is the kernel's internal
-// time-downsampling factor (see validate_dcore() below).
+// 2^l), 't' is a multiple of min(Dcore, 2^l), where Dcore is the internal time-downsampling
+// factor of the kernel that wrote the token (see validate_dcore() below). Each token records
+// its own Dcore in the field 'c', so a token can be decoded from the DedispersionPlan alone
+// (DedispersionPlan::decode_argmax()). The field is never zero: c = 0 marks a malformed token,
+// for example an array element that no kernel wrote. The field's 3 bits are why
+// validate_dcore() requires Dcore <= 64.
+//
+// parse_argmax_token() (below) unpacks the five fields.
 //
 // Note on K: K = log2(dm_downsampling) - pf_rank is the number of DM bits below the
 // multiplet's resolution that the peak-finder max-reduces over. Its input array has
@@ -103,6 +110,16 @@ namespace pirate {
 // on the GPU we use a complicated, non-contiguous representation which is convenient
 // for the GPU kernel. The helper class 'GpuPfWeightLayout' is intended to hide the
 // details of the GPU memory layout, by providing helper functions to convert from (*).
+
+
+// Unpacks the five fields of an out_argmax token (see the token format above). Dcore is
+// 1 << (c-1), or 0 if the token's field c is 0.
+//
+// Does no range checks and never throws: each caller checks the fields against its own
+// kernel or tree (ReferencePeakFindingKernel::eval_tokens(), DedispersionPlan::decode_argmax()),
+// and must reject Dcore == 0.
+struct ArgmaxTokenFields { long t, p, Dcore, m, mu; };
+extern ArgmaxTokenFields parse_argmax_token(uint token);
 
 
 struct PeakFindingKernelParams
@@ -153,13 +170,14 @@ struct PeakFindingKernelParams
 
 
 // Throws unless 'Dcore' is a legal peak-finder core factor for output downsampling
-// 'Dout' = nt_in / nt_out: a power of two dividing Dout.
+// 'Dout' = nt_in / nt_out: a power of two dividing Dout, and at most 64 (the largest value
+// the token's 3-bit Dcore field can record, see the token format above).
 //
 // Dcore sets the time granularity of the out_argmax tokens -- at peak-finding level l the
 // token's fine-time field is a multiple of min(Dcore, 2^l) -- and it is a property of the
 // peak-finding KERNEL, not of the params. A GPU kernel's Dcore is compiled in and read back
 // from GpuPeakFindingKernel::RegistryValue::Dcore; a ReferencePeakFindingKernel takes it as
-// a constructor argument.
+// a constructor argument. Either way, every token the kernel writes records it.
 //
 // Defined in PeakFindingKernel.cu, next to PeakFindingKernelParams::validate().
 extern void validate_dcore(long Dcore, long Dout);
@@ -234,6 +252,10 @@ struct ReferencePeakFindingKernel
     // Note: eval_tokens() reads temp arrays, which are computed in apply() and stored
     // in the ReferencePeakFinder. You'll notice that eval_tokens() doesn't take an 'in'
     // array -- the input data comes from the most recent call to apply().
+    //
+    // Every element of 'in_tokens' must be a valid token whose Dcore field matches this
+    // kernel's Dcore (otherwise eval_tokens() throws). In particular, a zero-filled array
+    // is rejected: fill unused elements with a valid token.
 
     void eval_tokens(ksgpu::Array<float> &out,  // output array, shape (beams_per_batch, ndm_out, nt_out)
         const ksgpu::Array<uint> &in_tokens,    // input array, shape (beams_per_batch, ndm_out, nt_out)

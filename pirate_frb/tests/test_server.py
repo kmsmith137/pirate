@@ -86,11 +86,12 @@ def _check_batch_decode(g):
     trees = plan.trees
     assert len(trees) == g.ntrees
 
-    # A few well-formed events per tree: token m=0/p=0/t=0 is always valid, and the
-    # (idm, itime) corners exercise the index arithmetic. Any valid input works -- this
-    # tests the vectorized wrapper (packing order, index bookkeeping), not the decode
-    # itself, which '--amax' covers exhaustively.
-    ev = [(it, 0, idm, ito)
+    # A few well-formed events per tree: the token m=0/mu=0/p=0/t=0 is always valid, given
+    # a Dcore field (c = log2(Dcore) + 1 at bit 13, see PeakFindingKernel.hpp) for the
+    # producer's Dcore. The (idm, itime) corners exercise the index arithmetic. Any valid
+    # input works -- this tests the vectorized wrapper (packing order, index bookkeeping),
+    # not the decode itself, which '--amax' covers exhaustively.
+    ev = [(it, int(g.dcores[it]).bit_length() << 13, idm, ito)    # INTERIM: g.dcores
           for it in range(g.ntrees)
           for idm in (0, trees[it].ndm_out - 1)
           for ito in (0, trees[it].nt_out - 1)]
@@ -129,6 +130,54 @@ def _check_batch_decode(g):
         pass
 
 
+def _gather_peaks(g, ibatch, out):
+    """For each tree and each beam of one batch: the (dm, time) argmax of out_max, and the
+    out_argmax token there, gathered on the GPU as pirate_frb/run_toy_grouper.py does.
+
+    Must be called inside g.get_output(), while 'out' is valid. Returns cupy arrays
+    (itrees, ibeams, idm, itime, snr, tokens) in the form FrbGrouper.create_events() takes,
+    one event per (tree, beam), with global beam indices.
+    """
+    import cupy as cp
+
+    beam0 = ibatch * g.beams_per_batch
+    cols = ([], [], [], [], [], [])
+
+    for itree, (omax, oarg) in enumerate(zip(out.out_max, out.out_argmax)):
+        bpb, ndm, nt = omax.shape
+        flat_max = omax.reshape(bpb, ndm * nt)
+        iflat = flat_max.argmax(axis=1)
+        ib = cp.arange(bpb)
+        vals = (cp.full(bpb, itree, dtype=cp.int64),
+                beam0 + cp.arange(bpb, dtype=cp.int64),
+                iflat // nt,
+                iflat % nt,
+                flat_max[ib, iflat].astype(cp.float32),
+                oarg.reshape(bpb, ndm * nt)[ib, iflat])
+        for c, v in zip(cols, vals):
+            c.append(v)
+
+    return tuple(cp.concatenate(c) for c in cols)
+
+
+def _check_create_events(g, ichunk, peaks):
+    """Decode real producer tokens through FrbGrouper.create_events(), the production event
+    path (pirate_frb.rpc.FrbGrouper), and check that it returns one event per input, with
+    finite values. 'peaks' is the output of _gather_peaks()."""
+
+    import numpy as np
+
+    itrees = peaks[0]
+    ev = g.create_events(ichunk, *peaks)
+
+    assert ev.shape == itrees.shape, (ev.shape, itrees.shape)
+    assert (ev.tree_index == itrees.get()).all()
+    for name in ('dms', 'snrs', 'widths_ms', 'subband_freqs_lo_MHz', 'subband_freqs_hi_MHz'):
+        assert np.isfinite(getattr(ev, name)).all(), name
+    assert (ev.subband_freqs_lo_MHz < ev.subband_freqs_hi_MHz).all()
+    assert (ev.dms >= 0).all() and (ev.widths_ms > 0).all()
+
+
 def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
     """Child-process main: the ad hoc grouper consumer.
 
@@ -161,12 +210,18 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
                            list(g.dcores)))
             for ichunk in range(nchunks):
                 for ibatch in range(g.nbatches):
+                    # One batch goes through create_events(), the production event path.
+                    check_events = (ichunk == nchunks - 1) and (ibatch == 0)
                     with g.get_output(ichunk, ibatch) as out:
                         assert out.ichunk_zero_based == ichunk
                         # Host-copy INSIDE the context manager -- the arrays are
                         # raw views of the IPC-mapped ring buffer, only valid here.
                         gpu_max = [cp.asnumpy(a) for a in out.out_max]
                         gpu_tok = [cp.asnumpy(a) for a in out.out_argmax]
+                        if check_events:
+                            peaks = _gather_peaks(g, ibatch, out)
+                    if check_events:
+                        _check_create_events(g, ichunk, peaks)
                     out_queue.put(('out', ichunk, ibatch, gpu_max, gpu_tok))
             out_queue.put(('done',))
             # Hold the grouper Session open until the parent has stopped the

@@ -254,9 +254,13 @@ class PfVarianceConvolver:
             kernels = PfVarianceConvolver.peak_finding_kernels(Wmax)
             assert len(kernels) == P, (Wmax, len(kernels), P)
 
+            # Token = t | (p << 8) | (c << 13) | (m << 16), with m = t = 0 and Dcore field
+            # c = log2(Dcore) + 1 (see PeakFindingKernel.hpp). eval_tokens() checks every
+            # element, so the unused columns get a valid token too (profile 0).
+            cfield = (Dcore.bit_length()) << 13             # Dcore.bit_length() = log2(Dcore) + 1
             for p in range(P):
-                in_tok = np.zeros((1, J, nt_out), dtype=np.uint32)
-                in_tok[0, :, tout] = (p << 8)                       # token = t | (p<<8) | (m<<16), m=t=0
+                in_tok = np.full((1, J, nt_out), cfield, dtype=np.uint32)
+                in_tok[0, :, tout] = (p << 8) | cfield
                 out = np.zeros((1, J, nt_out), dtype=np.float32)
                 ker.eval_tokens(out, in_tok, wt)
                 c = out[0, :, tout]                                 # c[j] = h_p[t_ref - j]

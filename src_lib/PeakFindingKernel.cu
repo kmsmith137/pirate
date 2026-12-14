@@ -66,13 +66,15 @@ void PeakFindingKernelParams::validate() const
     long nt_in = nt_out * time_downsampling;
     xassert_divisible(nt_in, 32 * simd_width);
 
-    // The argmax token gives each of (t, p, m, mu) one byte (see the top of
-    // PeakFindingKernel.hpp): t < time_downsampling, p < 3*log2(max_kernel_width) + 1,
-    // m < M, and mu < 2^K <= dm_downsampling. This is the only place the token's bit budget
-    // is stated in code.
+    // The argmax token's bit budget (see the top of PeakFindingKernel.hpp): t < time_downsampling
+    // gets 8 bits, p < 3*log2(max_kernel_width) + 1 gets 5 bits, m < M gets 8 bits, and
+    // mu < 2^K <= dm_downsampling gets 8 bits. (The remaining 3 bits record Dcore; its limit is
+    // checked in validate_dcore().) This is the only place the token's bit budget is stated in
+    // code.
     xassert_le(dm_downsampling, 256L);
     xassert_le(time_downsampling, 256L);
     xassert_le(max_kernel_width, constants::max_pf_width);
+    xassert_le(3 * integer_log2(max_kernel_width) + 1, 32);
     xassert_le(FrequencySubbands(subband_counts).M, 256L);
 }
 
@@ -83,6 +85,24 @@ void validate_dcore(long Dcore, long Dout)
     xassert(Dcore > 0);
     xassert(is_power_of_two(Dcore));
     xassert_divisible(Dout, Dcore);
+
+    // The token's 3-bit field records c = log2(Dcore) + 1 <= 7 (see PeakFindingKernel.hpp).
+    xassert_le(Dcore, 64L);
+}
+
+
+ArgmaxTokenFields parse_argmax_token(uint token)
+{
+    // Token format: (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24), see PeakFindingKernel.hpp.
+    long c = (token >> 13) & 0x7u;
+
+    ArgmaxTokenFields ret;
+    ret.t = token & 0xffu;
+    ret.p = (token >> 8) & 0x1fu;
+    ret.Dcore = c ? (1L << (c-1)) : 0;
+    ret.m = (token >> 16) & 0xffu;
+    ret.mu = (token >> 24) & 0xffu;
+    return ret;
 }
 
 
@@ -360,6 +380,9 @@ void ReferencePeakFindingKernel::apply(
     long Tds = xdiv(params.nt_out, params.nt_wt);    // downsampling factor nt_out -> nt_wt
     long nt_out = params.nt_out;
 
+    // Every token records this kernel's Dcore, in the field c = log2(Dcore) + 1 at bit 13.
+    uint cfield = uint(integer_log2(Dcore) + 1) << 13;
+
     xassert_shape_eq(out_max, ({B,D,nt_out}));
     xassert_shape_eq(out_argmax, ({B,D,nt_out}));
     xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, fs.N, nprofiles}));
@@ -400,8 +423,8 @@ void ReferencePeakFindingKernel::apply(
                             float x2 = row[I + tout*nsamp + isamp - S];
                             float x3 = row[I + tout*nsamp + isamp];
 
-                            // Token format is (t) | (p << 8) | (m << 16) | (mu << 24)
-                            uint token0 = (isamp*dt) | (m << 16) | (mu << 24);  // p=0
+                            // Token format is (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)
+                            uint token0 = (isamp*dt) | cfield | (m << 16) | (mu << 24);  // p=0
                             uint token1 = token0 | ((3*l+1) << 8);              // include p=3*l+1
                             uint token2 = token0 | ((3*l+2) << 8);              // include p=3*l+2
                             uint token3 = token0 | ((3*l+3) << 8);              // include p=3*l+3
@@ -473,15 +496,21 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
             for (long tout = 0; tout < nt_out; tout++) {
                 uint token = in_tokens.at({b,d,tout});
 
-                // Token parsing starts here.
-                // Reminder: token = (t) | (p << 8) | (m << 16) | (mu << 24).
+                // Token parsing starts here (token format: see PeakFindingKernel.hpp).
+                ArgmaxTokenFields f = parse_argmax_token(token);
+                long m = f.m;
+                long mu = f.mu;
+                long p = f.p;
+                long t = f.t;
 
-                long m  = (token >> 16) & 0xffu;
-                long mu = (token >> 24) & 0xffu;
-                long p = (token >> 8) & 0xffu;
-                long t = (token & 0xffu);
+                // A token must record the Dcore of the kernel that wrote it, and that must be
+                // this kernel's Dcore: otherwise its fine time 't' is quantized differently.
+                if (f.Dcore == 0)
+                    throw _bad_token(token, "no Dcore field");
+                if (f.Dcore != Dcore)
+                    throw _bad_token(token, "Dcore field disagrees with this kernel's Dcore");
 
-                // m and mu are independently bounded now that they occupy separate bytes:
+                // m and mu occupy separate bytes, so they are bounded independently:
                 // neither range check implies the other.
                 if (m >= M)
                     throw _bad_token(token, "m out of range");
@@ -1688,11 +1717,12 @@ void ReferencePfSquare::test_vs_peak_finder()
             for (long mu = 0; mu < pow2_K; mu++) {
                 for (long m = 0; m < M; m++) {
                     for (long p = 0; p < P; p++) {
-                        // Token format is (t) | (p << 8) | (m << 16) | (mu << 24), and with
-                        // Dcore == 1 the only legal fine time is t = 0. This test draws K > 0
-                        // most of the time, so it is the one place a (m, mu) field mix-up shows
-                        // up with no dedispersion machinery in the way.
-                        uint token = (uint(p) << 8) | (m << 16) | (mu << 24);
+                        // Token format is (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24),
+                        // and with Dcore == 1 the Dcore field is c = 1 and the only legal fine
+                        // time is t = 0. This test draws K > 0 most of the time, so it is the one
+                        // place a (m, mu) field mix-up shows up with no dedispersion machinery in
+                        // the way.
+                        uint token = (uint(p) << 8) | (1u << 13) | (m << 16) | (mu << 24);
                         for (long i = 0; i < tokens.size; i++)
                             tokens.data[i] = token;
 

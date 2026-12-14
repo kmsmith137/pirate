@@ -79,8 +79,8 @@ class PeakFinder:
     places know that m_ext is a pair:
 
       - process_pf_input(k, expr, m, mu) packs (m, mu) into m_ext;
-      - _m_field_expr() unpacks m_ext into the argmax token's two bytes, m at bit 16 and mu
-        at bit 24 (see PeakFindingKernel.hpp for the token format).
+      - _m_field_expr() unpacks m_ext into the argmax token's m and mu fields, m at bit 16
+        and mu at bit 24 (see PeakFindingKernel.hpp for the token format).
 
     mu is the fast index because that is the order in which the second-stage dedisperser's
     registers become available (all 2^K registers of a multiplet are ready together, see
@@ -674,11 +674,11 @@ class PeakFinder:
 
 
     def _m_field_expr(self, v):
-        """C++ expression unpacking a pair index m_ext into the token's two multiplet bytes.
+        """C++ expression unpacking a pair index m_ext into the token's m and mu fields.
 
-        'v' is the C++ expression holding m_ext; the two bytes are m = (v >> K) at bit 16 and
-        mu = (v & (2^K - 1)) at bit 24. The inverse of process_pf_input()'s packing, and the
-        only other place that knows m_ext is a pair (see the class docstring).
+        'v' is the C++ expression holding m_ext; the fields are m = (v >> K), one byte at bit 16,
+        and mu = (v & (2^K - 1)), one byte at bit 24. The inverse of process_pf_input()'s
+        packing, and the only other place that knows m_ext is a pair (see the class docstring).
 
         At K == 0 this is the bare (v << 16)."""
 
@@ -687,6 +687,15 @@ class PeakFinder:
             return f'({v} << 16)'
         E = 1 << K
         return f'(({v} >> {K}) << 16) | (({v} & {E-1}) << 24)'
+
+
+    def _dcore_field_expr(self):
+        """C++ expression for the token's Dcore field: the compile-time constant c << 13, where
+        c = log2(Dcore) + 1 (see PeakFindingKernel.hpp for the token format)."""
+
+        c = utils.integer_log2(self.Dcore) + 1
+        assert 1 <= c <= 7
+        return f'({c} << 13)'
 
 
     def pfz_register_ready(self, k, m_ext, p):
@@ -708,14 +717,17 @@ class PeakFinder:
         Thus, each call to pfz_register_ready() processes (32*SW) times, (Dcore) m_ext-values,
         and 1 p-value.
 
-        Recall that tokens are formatted as (t) | (p << 8) | (m << 16) | (mu << 24). To
-        convert a minitoken to a token, we do something like this:
+        Recall that tokens are formatted as (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24),
+        where c = log2(Dcore) + 1. To convert a minitoken to a token, we do something like this:
 
             tfull = minitoken | ((threadIdx.x * simd_width) & (Dout-Dcore));
             me = m_ext | (threadIdx.x & (Minner-1));   // this lane's pair index
             me = min(me, M_ext-1);                     // the last lane group can overhang M_ext
             assert (p < P);                            // p is the same on all threads
-            token = tfull | (p << 8) | _m_field_expr(me);
+            token = tfull | (p << 8) | _dcore_field_expr() | _m_field_expr(me);
+
+        The Dcore field is a compile-time constant, so it goes into the "base" registers
+        token_m{m_ext}_base, along with the m and mu fields.
         """
 
         Dcore, M_ext, Minner, P = self.Dcore, self.M_ext, self.Minner, self.P
@@ -730,22 +742,24 @@ class PeakFinder:
         # token's two bytes: the clamp exists because the last lane group can overhang M_ext,
         # which is a property of the lane layout rather than of the token format.
 
+        cf = self._dcore_field_expr()
+
         if (self.dtype == 'float') and (p == 0):
-            k.emit(f'// token_m{m_ext}_base = {self._m_field_comment()} | (t & (Dout-Dcore))')
+            k.emit(f'// token_m{m_ext}_base = {self._m_field_comment()} | (c << 13) | (t & (Dout-Dcore))')
             k.emit(f'uint token_m{m_ext}_base = {m_ext} | (threadIdx.x & (Minner-1));  // m_ext + mi')
             if m_ext + Minner >= M_ext:
                 k.emit(f'token_m{m_ext}_base = min(token_m{m_ext}_base, M_ext-1);')
             mf = self._m_field_expr(f'token_m{m_ext}_base')
-            k.emit(f'token_m{m_ext}_base = {mf} | (threadIdx.x & (Dout-Dcore));')
+            k.emit(f'token_m{m_ext}_base = {mf} | {cf} | (threadIdx.x & (Dout-Dcore));')
         
         elif (self.dtype == '__half') and (p == 1):
             for mm in [ m_ext, (m_ext+Minner) ]:
-                k.emit(f'// token_m{mm}_base = {self._m_field_comment()} | (t & (Dout-Dcore))')
+                k.emit(f'// token_m{mm}_base = {self._m_field_comment()} | (c << 13) | (t & (Dout-Dcore))')
                 k.emit(f'uint token_m{mm}_base = {mm} | (threadIdx.x & (Minner-1));  // m_ext + mi')
                 if mm + Minner >= M_ext:
                     k.emit(f'token_m{mm}_base = min(token_m{mm}_base, M_ext-1);')
                 mf = self._m_field_expr(f'token_m{mm}_base')
-                k.emit(f'token_m{mm}_base = {mf} | ((threadIdx.x << 1) & (Dout-Dcore));')
+                k.emit(f'token_m{mm}_base = {mf} | {cf} | ((threadIdx.x << 1) & (Dout-Dcore));')
 
         # Now the update code (p >= 0).
 

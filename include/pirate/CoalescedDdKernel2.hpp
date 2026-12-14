@@ -45,14 +45,8 @@ namespace pirate {
 //
 // If pf_rank < dd_rank1, then the argmax "tokens" contain an extra index 0 <= mu < 2^K,
 // where K = (dd_rank1 - pf_rank) = log2(pf_params.dm_downsampling) - pf_rank. See
-// notes/dedispersion.tex for discussion. The token format is:
-//
-//   token = (t) | (p << 8) | (m << 16) | (mu << 24)
-//
-//     where  0 <= t < time_downsampling  indexes a fine-grained arrival time
-//            0 <= p < P                  indexes a peak-finding profile
-//            0 <= m < M                  indexes a "multiplet"
-//            0 <= mu < 2^K               indexes additional fine-grained DMs
+// notes/dedispersion.tex for discussion. The token format (fields t, p, Dcore, m, mu) is
+// described at the top of PeakFindingKernel.hpp.
 
 
 struct CoalescedDdKernel2

@@ -245,12 +245,15 @@ def _fresh_rdd(plan, dcores):
 def _eval_tokens(rdd, plan, itree, tokens_by_beam):
     """Run eval_tokens for one tree, with per-beam tokens filled over all cells.
 
-    tokens_by_beam: dict beam -> token. Other beams get token 0 (always valid).
+    tokens_by_beam: dict beam -> token. Other beams get the token m = mu = p = t = 0 with the
+    kernel's Dcore field, which is always valid (eval_tokens() rejects a zero token, which has
+    no Dcore field).
     Returns the (B, ndm_out, nt_out) output array.
     """
     tree = plan.trees[itree]
     B = plan.beams_per_batch
-    toks = np.zeros((B, tree.ndm_out, tree.nt_out), dtype=np.uint32)
+    default = _token(0, 0, rdd.pf_kernels[itree].Dcore)
+    toks = np.full((B, tree.ndm_out, tree.nt_out), default, dtype=np.uint32)
     for b, token in tokens_by_beam.items():
         toks[b, :, :] = token
     out = np.zeros((B, tree.ndm_out, tree.nt_out), dtype=np.float32)
@@ -300,9 +303,14 @@ def _membership_sweep(plan, dcores, tree_bands, C, chans):
 # P1/P2/P3 probes for sampled (itree, token, idm, itout) tuples.
 
 
-def _token(m, mu, p=0, t=0):
-    """An argmax token, (t) | (p << 8) | (m << 16) | (mu << 24); see PeakFindingKernel.hpp."""
-    return t | (p << 8) | (m << 16) | (mu << 24)
+def _token(m, mu, dcore, p=0, t=0):
+    """An argmax token, (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24), where the Dcore
+    field is c = log2(dcore) + 1; see PeakFindingKernel.hpp. 'dcore' is the Dcore of the
+    kernel the token is meant for."""
+    dcore = int(dcore)
+    assert (dcore > 0) and (dcore & (dcore - 1)) == 0, dcore
+    c = dcore.bit_length()    # = log2(dcore) + 1
+    return t | (p << 8) | (c << 13) | (m << 16) | (mu << 24)
 
 
 def _sample_tuples(plan, kinfo, interesting_ms, ntuples):
@@ -326,7 +334,7 @@ def _sample_tuples(plan, kinfo, interesting_ms, ntuples):
         dt = min(Dcore, 2 ** lpf)
         nsamp = Dout // dt
         t = _pick([0, nsamp - 1, random.randrange(nsamp)]) * dt
-        token = _token(m, mu, p, t)
+        token = _token(m, mu, Dcore, p, t)
 
         idm = _pick([0, tree.ndm_out - 1, random.randrange(tree.ndm_out)])
         itout = _pick([0, tree.nt_out - 1, random.randrange(tree.nt_out)])
@@ -418,29 +426,45 @@ def _check_bad_tokens(plan, kinfo):
             return
         raise AssertionError(f"decode_argmax{args} should have thrown")
 
+    # Every token below carries a VALID Dcore field (the tree's own Dcore), so that it is
+    # rejected for the reason its comment names, not for its Dcore field. 'cf' is the field
+    # alone: the token m = mu = p = t = 0.
+    cf = _token(0, 0, Dcore)
+
     # m and mu have a byte each, so each has its own smallest out-of-range value: m < fs.M
     # and mu < 2^K, checked separately -- a reader never needs K to parse a token.
     fsM = int(tree.frequency_subbands.M)
-    expect_throw(fsM << 16, itree, Dcore, 0, 0)        # m out of range
-    expect_throw((1 << K) << 24, itree, Dcore, 0, 0)   # mu out of range
-    expect_throw(P << 8, itree, Dcore, 0, 0)           # p out of range
+    expect_throw(cf | (fsM << 16), itree, Dcore, 0, 0)        # m out of range
+    expect_throw(cf | ((1 << K) << 24), itree, Dcore, 0, 0)   # mu out of range
+    expect_throw(cf | (P << 8), itree, Dcore, 0, 0)           # p out of range
     if Dout < 256:
-        expect_throw(Dout, itree, Dcore, 0, 0)         # t out of range
+        expect_throw(cf | Dout, itree, Dcore, 0, 0)           # t out of range
 
     for p in range(P):
         lpf = (p - 1) // 3 if p else 0
         if min(Dcore, 2 ** lpf) > 1:
-            expect_throw((p << 8) | 1, itree, Dcore, 0, 0)   # t not divisible by dt
+            expect_throw(cf | (p << 8) | 1, itree, Dcore, 0, 0)   # t not divisible by dt
             break
 
-    expect_throw(0, plan.ntrees, Dcore, 0, 0)          # itree out of range
-    expect_throw(0, itree, Dcore, tree.ndm_out, 0)     # idm_coarse out of range
-    expect_throw(0, itree, Dcore, 0, tree.nt_out)      # itime_coarse out of range
+    expect_throw(cf, plan.ntrees, Dcore, 0, 0)          # itree out of range
+    expect_throw(cf, itree, Dcore, tree.ndm_out, 0)     # idm_coarse out of range
+    expect_throw(cf, itree, Dcore, 0, tree.nt_out)      # itime_coarse out of range
 
-    # Dcore is a caller-supplied kernel property, so decode_argmax() range-checks it too:
-    # it must be a power of two dividing Dout.
-    expect_throw(0, itree, 3, 0, 0)                    # Dcore not a power of two
-    expect_throw(0, itree, 2 * Dout, 0, 0)             # Dcore does not divide Dout
+    # The token's Dcore field: c = 0 (no field), and a legal-looking c whose Dcore = 2*Dout
+    # does not divide Dout (when 2*Dout fits the field's limit of 64).
+    expect_throw(0, itree, Dcore, 0, 0)                 # no Dcore field
+    if 2 * Dout <= 64:
+        expect_throw(_token(0, 0, 2 * Dout), itree, Dcore, 0, 0)   # field's Dcore does not divide Dout
+
+    # INTERIM: a token whose (legal) Dcore field disagrees with the Dcore argument.
+    if Dout > 1:
+        other = (2 * Dcore) if (2 * Dcore <= Dout) else (Dcore // 2)
+        expect_throw(_token(0, 0, other), itree, Dcore, 0, 0)       # INTERIM: field != argument
+
+    # INTERIM: Dcore is a caller-supplied kernel property, so decode_argmax() range-checks it
+    # too: it must be a power of two dividing Dout.
+    expect_throw(cf, itree, 3, 0, 0)                    # INTERIM: Dcore not a power of two
+    expect_throw(cf, itree, 2 * Dout, 0, 0)             # INTERIM: Dcore does not divide Dout
 
 
 def _check_dm_grid(plan, kinfo, dcores):
@@ -469,7 +493,7 @@ def _check_dm_grid(plan, kinfo, dcores):
         for m in range(M):
             for mu in range(1 << K):
                 for idm in (0, tree.ndm_out // 2, tree.ndm_out - 1):
-                    tok = _token(m, mu)
+                    tok = _token(m, mu, Dcore)
                     fmin, fmax, tlo, thi, p = _decode(plan, tok, itree, dcores[itree], idm, 0)
                     _, _, dm, _, _ = plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
                     d = dm / dpd
@@ -513,7 +537,7 @@ def _test_pf_kernel_quantization(ntrials=None):
         t = random.randrange(dout // dt) * dt
         tout = random.randrange(nt_out)
         T_exp = tout * dout + t + dt - 1     # decode_argmax's trailing-sample formula
-        token = (p << 8) | t
+        token = _token(0, 0, dcore, p, t)
 
         for tail_probe in (False, True):
             kern = ReferencePeakFindingKernel(
@@ -603,14 +627,14 @@ def test_decode_argmax():
     tree_bands = []
     interesting_ms = []
     for itree in range(plan.ntrees):
-        M, K = kinfo[itree][0], kinfo[itree][4]
+        M, Dcore, K = kinfo[itree][0], kinfo[itree][3], kinfo[itree][4]
         first, last = {}, {}
         for m in range(M):
             for mu in range(1 << K):
-                fmin, fmax, _, _, _ = _decode(plan, _token(m, mu), itree, dcores[itree], 0, 0)
+                fmin, fmax, _, _, _ = _decode(plan, _token(m, mu, Dcore), itree, dcores[itree], 0, 0)
                 first.setdefault((fmin, fmax), (m, mu))
                 last[(fmin, fmax)] = (m, mu)
-        tree_bands.append([(_token(m, mu), fmn, fmx) for (fmn, fmx), (m, mu) in first.items()])
+        tree_bands.append([(_token(m, mu, Dcore), fmn, fmx) for (fmn, fmx), (m, mu) in first.items()])
         interesting_ms.append(sorted(set(first.values()) | set(last.values())))
 
     # Membership sweep channels: subband edges +-1 (off-by-one killers) + a few random.

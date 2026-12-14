@@ -881,11 +881,10 @@ static const DedispersionTree &_get_tree(const DedispersionPlan &plan, long itre
 
 
 // Background for the formulas below: the token encoding and its time quantization are
-// described in PeakFindingKernel.hpp and (for the extra 'mu' field, which is what these
-// tokens carry) CoalescedDdKernel2.hpp, the subband time-lag conventions in
-// notes/dedispersion.tex (subband search section) and ReferenceTree.cpp, and the
-// output-array indexing in the "Dedispersion output arrays" section of the dedispersion
-// tex notes.
+// described at the top of PeakFindingKernel.hpp (including the extra-DM field 'mu', in its
+// note on K), the subband time-lag conventions in notes/dedispersion.tex (subband search
+// section) and ReferenceTree.cpp, and the output-array indexing in the "Dedispersion output
+// arrays" section of the dedispersion tex notes.
 
 void DedispersionPlan::decode_argmax(
     uint argmax_token, long itree, long Dcore, long idm_coarse, long itime_coarse,
@@ -903,11 +902,17 @@ void DedispersionPlan::decode_argmax(
     // Recall that K = log2(dm_downsampling) - pf_rank, the number of "extra" DM bits.
     long pow2_K = tr.dm_downsampling >> tr.frequency_subbands.pf_rank;  // 2^K
 
-    // Parse token = (t) | (p << 8) | (m << 16) | (mu << 24).
-    long m  = (argmax_token >> 16) & 0xff;
-    long mu = (argmax_token >> 24) & 0xff;
-    p       = (argmax_token >> 8) & 0xff;
-    long t  = argmax_token & 0xff;
+    // Parse the token (format: see PeakFindingKernel.hpp). The token records the Dcore of
+    // the kernel that wrote it, which sets the quantization of its fine time 't'.
+    ArgmaxTokenFields f = parse_argmax_token(argmax_token);
+    long m  = f.m;
+    long mu = f.mu;
+    p       = f.p;
+    long t  = f.t;
+
+    xassert(f.Dcore != 0);           // token has no Dcore field
+    validate_dcore(f.Dcore, Dout);
+    xassert_eq(f.Dcore, Dcore);      // INTERIM: the token's Dcore field must match the argument
 
     // Each field is bounded on its own: unlike a packed (m << K) | mu field, 'm' being in
     // range says nothing about 'mu'.
