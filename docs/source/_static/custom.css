@@ -19,12 +19,12 @@ pre.cli-help {
 /* The categorized class tables on a subpackage's index page (e.g. classes/chimefrb/index.md),
  * written as MyST list-tables with ':class: chimefrb-classes'. Every table on the page gets the
  * same column widths (the list-table's :widths:), so the columns line up from one category to
- * the next; descriptions wrap. Cells align at the top, and the first column, which carries the
- * indentation that shows nesting, is not hyphenated or broken inside a class name. */
+ * the next; descriptions wrap. The first column carries the indentation (em spaces and an arrow)
+ * that shows nesting, and must not wrap: a line break after the em spaces would put a long class
+ * name back at the left edge, so it would look less indented than its shorter siblings. */
 table.chimefrb-classes td {
     vertical-align: top;
 }
 table.chimefrb-classes td:first-child {
-    overflow-wrap: normal;
-    word-break: keep-all;
+    white-space: nowrap;
 }

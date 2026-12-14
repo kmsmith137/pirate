@@ -17,7 +17,7 @@ category here, and in alphabetical order in the toctree at the end of this file.
 ## Input data files
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -32,7 +32,7 @@ category here, and in alphabetical order in the toctree at the end of this file.
 Data files &rarr; (intensity, weights) &rarr; RFI chain &rarr; mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -49,7 +49,7 @@ Data files &rarr; (intensity, weights) &rarr; RFI chain &rarr; mask filler &rarr
 Each transform works in place on an (intensity, weights) block of shape `(nbeams, nfreq, ntime)`. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -63,36 +63,36 @@ Each transform works in place on an (intensity, weights) block of shape `(nbeams
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
   - *Subclass.* Masks samples more than sigma standard deviations from a weighted mean; the chain's principal flagger. Port of `rf_kernels::intensity_clipper`.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuStdDevClipper`](GpuStdDevClipper.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuStdDevClipper`](GpuStdDevClipper.md)
   - *Subclass.* Masks whole channels or time samples whose variance is an outlier. Port of `rf_kernels::std_dev_clipper`.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWrmsKernel`](GpuWrmsKernel.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuWrmsKernel`](GpuWrmsKernel.md)
   - *Helper.* Weighted mean and variance of each row, refined by iterated sigma clipping: the statistic both clippers use. Port of `rf_kernels::weighted_mean_rms`.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
   - *Helper.* Downsamples an (intensity, weights) pair by (Df, Dt), summing weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
 * - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
   - *Subclass.* A worked example in forty lines: a 3-sigma clip per channel.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); packs the mask at that point.
-* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPackingKernel`](RfiMaskPackingKernel.md)
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPackingKernel`](RfiMaskPackingKernel.md)
   - *Helper.* Packs the weights into the bit-packed RFI mask format of the data files.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
-* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole RFI chain is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
-* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms on a downsampled copy, then upsamples the mask and applies it. Port of `rf_pipelines::wi_sub_pipeline`.
-* - &emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWtUpsamplingKernel`](GpuWtUpsamplingKernel.md)
+* - &emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWtUpsamplingKernel`](GpuWtUpsamplingKernel.md)
   - *Helper.* Zeroes the full-resolution weights under masked low-resolution cells (the downsampling is `GpuWiDownsamplingKernel`). Port of `rf_kernels::weight_upsampler`.
 ```
 
 ## Dedisperser (GPU)
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -105,7 +105,7 @@ Each transform works in place on an (intensity, weights) block of shape `(nbeams
 Bonsai's running variance estimator, ported to python on the host: it chooses the weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio.
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -124,7 +124,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 ## Running the whole search on saved data
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
@@ -137,7 +137,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 ## Reading and comparing runs
 
 ```{list-table}
-:widths: 32 68
+:widths: 36 64
 :width: 100%
 :class: chimefrb-classes
 
