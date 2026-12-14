@@ -284,7 +284,10 @@ void ReferencePeakFindingKernel::apply(
     xassert(out_argmax.on_host());
     xassert(in.on_host());
     xassert(wt.on_host());
+    xassert(in.get_ncontig() >= 1);
 
+    // Advanced only after every check, so that a call that throws leaves the counter alone
+    // (otherwise the NEXT call would fail too, with a misleading "wrong ibatch" error).
     xassert_eq(ibatch, expected_ibatch);
     expected_ibatch = (ibatch + 1) % nbatches;
 
@@ -297,8 +300,6 @@ void ReferencePeakFindingKernel::apply(
 
     long t1 = min(tpad, nt_in);  // this part of 'pstate' is filled from 'in'
     long t0 = tpad - t1;         // this part of 'pstate' is filled from pstate
-
-    xassert(in.get_ncontig() >= 1);
 
     // Fill l=0 (with 'in' + 'pstate' wraparound). Input DM row ((d << K) | mu), multiplet m
     // is tmp_arr[0][b,d,mu,m,:] -- see the tmp_arr comment in PeakFindingKernel.hpp.
@@ -1452,7 +1453,6 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
 {
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
-    expected_ibatch = (ibatch + 1) % nbatches;
 
     xassert_shape_eq(acc, ({ beams_per_batch, ndm, nprofiles }));
     xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
@@ -1460,6 +1460,10 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
     xassert(in.on_host());
     xassert(acc.get_ncontig() >= 1);   // profile axis must be contiguous
     xassert(in.get_ncontig() >= 1);    // time axis must be contiguous
+
+    // Advanced only after every check, so that a call that throws leaves the counter alone
+    // (otherwise the NEXT call would fail too, with a misleading "wrong ibatch" error).
+    expected_ibatch = (ibatch + 1) % nbatches;
 
     constexpr float xi3 = constants::pf_xi3;
     constexpr float xi4 = constants::pf_xi4;
@@ -2022,7 +2026,6 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     xassert(this->is_allocated);
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert_eq(ibatch, expected_ibatch);
-    expected_ibatch = (ibatch + 1) % nbatches;
 
     xassert_shape_eq(acc, ({ beams_per_batch, ndm, nprofiles }));
     xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
@@ -2059,6 +2062,10 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     }
 
     static_assert(constants::max_pf_width == 32, "GpuPfSquare: switch above needs updating");
+
+    // Advanced only after every check, so that a call that throws leaves the counter alone
+    // (otherwise the NEXT call would fail too, with a misleading "wrong ibatch" error).
+    expected_ibatch = (ibatch + 1) % nbatches;
 
     kernel <<< grid_dims, block_dims, 0, stream >>>
         (acc.data, in.data, pstate.data, nrows, int(nt_in), int(tpad), accumulate);

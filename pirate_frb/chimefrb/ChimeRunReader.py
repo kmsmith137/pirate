@@ -80,7 +80,7 @@ class ChimeRunReader:
       (:func:`variance_record_from_state`), which the running estimator reads.
     - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
       data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
-      ``save_rfimask=False``, or made before 2026-12-13.
+      ``save_rfimask=False`` (``run_acq --no-rfimask``).
 
     From the running estimator (:class:`ChimeRunningWeights`), per chunk, from the update after
     it, where the estimator has ``nbins`` DM bins:

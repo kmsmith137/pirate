@@ -110,7 +110,7 @@ class ChimeDedisperser:
     several instances.
 
     **Streams.** Everything is queued on the current cupy stream, and nothing synchronizes,
-    except :meth:`set_weights` with a cupy array (see there). After :meth:`process_chunk`, the
+    except :meth:`allocate` and :meth:`set_weights` with a cupy array (see there). After :meth:`process_chunk`, the
     outputs are valid on that stream, and for the host once the stream has caught up. The
     next :meth:`process_chunk` overwrites them. Use one stream for everything: work on another
     stream is not ordered with respect to the chunks.
@@ -285,7 +285,8 @@ class ChimeDedisperser:
 
     def allocate(self):
         """Allocate GPU memory: the kernels' persistent state, the ring buffer, the outputs and
-        the weights. Everything starts at zero.
+        the weights. Everything starts at zero. Synchronizes the device before returning, so
+        the zeroing is complete before any chunk, on any stream.
 
         Each tree's weights must still be set with :meth:`set_weights` before the first chunk.
         """
@@ -350,6 +351,11 @@ class ChimeDedisperser:
         self._wt_time_constant = [False] * self.ntrees
         self._wt_last_chunk = [None] * self.ntrees
         self._wt_last_chunk_time_constant = [False] * self.ntrees
+
+        # The kernels' state is zeroed on the legacy default stream (BumpAllocator's af_zero)
+        # and the arrays above on the current stream, but the chunks may run on a non-blocking
+        # stream, which is ordered with neither.
+        cp.cuda.Device(self.cuda_device_id).synchronize()
         self.is_allocated = True
 
     def set_weights(self, itree, wt):

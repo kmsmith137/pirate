@@ -629,6 +629,8 @@ static void reverse_rows(Array<T> &dst, const Array<T> &src)
     xassert_eq(src.ndim, 2);
     xassert_eq(dst.shape[0], src.shape[0]);
     xassert_eq(dst.shape[1], src.shape[1]);
+    xassert_eq(dst.strides[1], 1);   // std::reverse_copy() below treats each row as contiguous
+    xassert_eq(src.strides[1], 1);
 
     const long m = src.shape[0];
     const long n = src.shape[1];

@@ -208,8 +208,8 @@ whole ring buffer on the GPU, as `configs/chimefrb/dedisperser_nosb.yml` and `de
 are. The input is highest frequency first, as the mask filler writes it. Like an RFI transform,
 an instance belongs to the CUDA device current at its construction (`cuda_device_id`), and every
 method raises if another device is current. Everything is queued on
-the current stream, and nothing synchronizes except `set_weights()` given a cupy array (its
-check that the weights are finite and >= 0 reads a flag back). The outputs are valid once the
+the current stream, and nothing synchronizes except `allocate()` and `set_weights()` given a
+cupy array (its check that the weights are finite and >= 0 reads a flag back). The outputs are valid once the
 stream has caught up, and the next chunk overwrites them, `acc` included: `acc` is one chunk's
 sum of squares (`GpuPfSquare` is launched with `accumulate=False`), which is what the estimator
 takes once per chunk. The peak-finding weights are the caller's, and every tree needs them
