@@ -451,6 +451,10 @@ def test_variance_map(verbose=True):
         assert (a.sdbits == b.sdbits) and np.array_equal(a.freq_indices, b.freq_indices)
         assert np.array_equal(a.rows, b.rows), a.sdbits
 
+    # The stored map is read-only (the class docstring promises it).
+    for arr in (fine._groups[0].rows, fine._groups[0].freq_indices, fine._tables[0]):
+        assert not arr.flags.writeable
+
     # ---- coarse rows, shapes, and apply() against dense()
     yf, yc = fine.apply(v), coarse.apply(v)
     assert len(yf) == len(yc) == fine.ntrees == _ntrees(config)

@@ -553,6 +553,12 @@ class SdPlan:
             assert self._nfilled[g] == grp.rows.shape[0], (grp.sdbits, self._nfilled[g])
         del self._nfilled
 
+        # The groups are the map itself (VarianceMap holds them), so they are read-only from
+        # here on.
+        for grp in self.groups:
+            grp.rows.flags.writeable = False
+            grp.freq_indices.flags.writeable = False
+
 
     # ---------------- the lift ----------------
 
@@ -645,4 +651,7 @@ class _SdRows:
             # none there.
             dfull = (d[pos] << R) | ((m[pos] - mb) << (R - ll))
             du, inv = np.unique(dfull, return_inverse=True)
-            self.by_subband.append((pos, du, inv.reshape(-1), p[pos]))
+            arrs = (pos, du, inv.reshape(-1), p[pos])
+            for a in arrs:
+                a.flags.writeable = False
+            self.by_subband.append(arrs)

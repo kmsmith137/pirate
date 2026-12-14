@@ -54,6 +54,7 @@ coverage."
 import time
 from collections import Counter
 
+import ksgpu
 import numpy as np
 
 from ..utils import atomic_print, integer_log2, print_separator
@@ -583,13 +584,18 @@ def _sec_sweep(rep, ncase):
                 subtitle=f'{ncase} accepted cases each (every attempt builds a DedispersionPlan)',
                 consumer='test --varmap: test_sweep_gpu_vs_cpu_random')
 
-    rng = _rng()
+    # Skip only when there is no device. Anything else the draws raise is a bug, and must
+    # propagate rather than be reported as a skip.
     try:
-        _draw_gpu_vs_cpu_case(rng=rng)
-    except Exception as e:
-        rep.note(f'SKIPPED (needs a CUDA device): {type(e).__name__}: {e}')
+        ndev = int(ksgpu.get_cuda_num_devices())
+    except Exception:
+        ndev = 0
+    if ndev == 0:
+        rep.note('SKIPPED: no CUDA device')
         atomic_print('')
         return
+
+    rng = _rng()
 
     for (label, fn, band, consumer) in [
         ('_draw_gpu_vs_cpu_case', lambda: _draw_gpu_vs_cpu_case(rng=rng)[2], (20, 100),

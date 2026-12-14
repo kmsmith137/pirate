@@ -262,7 +262,9 @@ class VarianceMap:
     about 15 seconds at CHORD. With coarse=False the row tables at CHORD take a few hundred
     MiB, against a few MiB for the rows themselves.
 
-    The object is immutable.
+    The object is immutable: its attributes cannot be reassigned, and the stored map (the
+    per-group rows and the row tables) is read-only. One footgun: ``config`` is the caller's
+    object, not a copy, so modifying it afterwards leaves the map describing the old config.
 
     Attributes (read-only):
 
@@ -292,10 +294,11 @@ class VarianceMap:
         self._groups = sd.groups      # list of SdGroup: the base tree's map, as stored rows
 
         # Per input channel, the (group, row) pairs it appears in.
-        self._chan = [[] for _ in range(self.nfreq)]
+        chan = [[] for _ in range(self.nfreq)]
         for (g, grp) in enumerate(self._groups):
             for (j, f) in enumerate(grp.freq_indices):
-                self._chan[int(f)].append((g, j))
+                chan[int(f)].append((g, j))
+        self._chan = tuple(tuple(c) for c in chan)
 
         # Each tree's rows, as row indices of A_0 in the tree's own shape.
         alpha = self._fine_tables(sd)
