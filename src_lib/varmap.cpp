@@ -1030,35 +1030,60 @@ Array<double> SdPlan::lift_sd_vectors() const
     //     remap_d(dfull) == remap_d(d << R) | remap_d(e << (R-ll))
     //
     // and two small tables replace every call in the inner loop. idx_d depends only on the group,
-    // idx_e on the group and the subband's level. Measured: 0.78 s -> 0.47 s, which puts the lift
-    // back on the memory traffic it cannot avoid (it touches ndm*2^ll*P doubles of a 48 MB 'out'
-    // per (group, subband)) rather than on bit arithmetic.
-    std::vector<long> idx_d, idx_e;
+    // idx_e on the group and the subband's level. Measured: 0.78 s -> 0.47 s.
+    //
+    // THE COARSE DM d IS THE OUTERMOST LOOP. Each (group, subband) term writes 2^ll*P doubles at
+    // every d, spread over all of 'out' (48 MB at CHORD). With the terms outermost, every term
+    // would stream 'out' through memory once, hundreds of passes in all. With d outermost, all
+    // writes for one d land in one (M, P) block (12 KB at CHORD), which stays in cache across the
+    // terms. Each element of 'out' still receives its terms in group order, starting from zero,
+    // so the result is bit-identical to the terms-outermost order.
 
-    for (const SdVector &g : sd_vectors) {
+    struct Term {
+        const double *y;      // the group's SdVector::y, (D_full, P)
+        long id0;             // offset of the group's row in idx_d, which has length ndm
+        long ie0;             // offset of the term's row in idx_e, which has length ne
+        long mb, ne;          // the subband's first multiplet, and its number of multiplets 2^ll
+        double w;             // 2^(R-ll)
+    };
+
+    std::vector<Term> terms;
+    std::vector<long> idx_d(sd_vectors.size() * ndm);
+    std::vector<long> idx_e;
+
+    for (size_t ig = 0; ig < sd_vectors.size(); ig++) {
+        const SdVector &g = sd_vectors[ig];
         long dbits = long(g.sdbits >> sbits_width);
+        long id0 = long(ig) * ndm;
+
+        for (long d = 0; d < ndm; d++)
+            idx_d[id0 + d] = SparseTile::remap_d(d << R, (1L << r) - 1, dbits);
+
         iter_bits(g.sdbits & sbits_mask, bit_scratch);
 
-        idx_d.resize(ndm);
-        for (long d = 0; d < ndm; d++)
-            idx_d[d] = SparseTile::remap_d(d << R, (1L << r) - 1, dbits);
-
         for (long n : bit_scratch) {
-            long ll = lev[n], mb = mbase[n], ne = 1L << ll;
-            double w = std::ldexp(1.0, R - ll);
+            long ll = lev[n];
+            Term t{g.y.data(), id0, long(idx_e.size()), mbase[n], 1L << ll, std::ldexp(1.0, R - ll)};
 
-            idx_e.resize(ne);
-            for (long e = 0; e < ne; e++)
-                idx_e[e] = SparseTile::remap_d(e << (R - ll), (1L << r) - 1, dbits);
+            for (long e = 0; e < t.ne; e++)
+                idx_e.push_back(SparseTile::remap_d(e << (R - ll), (1L << r) - 1, dbits));
 
-            for (long d = 0; d < ndm; d++) {
-                double *orow = out.data + (d * M + mb) * P;
-                for (long e = 0; e < ne; e++) {
-                    const double *yrow = &g.y[(idx_d[d] | idx_e[e]) * P];
-                    double *o = orow + e * P;
-                    for (long p = 0; p < P; p++)
-                        o[p] += w * yrow[p];
-                }
+            terms.push_back(t);
+        }
+    }
+
+    for (long d = 0; d < ndm; d++) {
+        double *od = out.data + d * M * P;
+
+        for (const Term &t : terms) {
+            long id = idx_d[t.id0 + d];
+            const long *ie = &idx_e[t.ie0];
+
+            for (long e = 0; e < t.ne; e++) {
+                const double *yrow = t.y + (id | ie[e]) * P;
+                double *o = od + (t.mb + e) * P;
+                for (long p = 0; p < P; p++)
+                    o[p] += t.w * yrow[p];
             }
         }
     }
