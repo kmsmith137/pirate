@@ -660,15 +660,24 @@ and we introduce a new index $0\le \mu < 2^K$ for the remaining $K$ bits.
 In this notation, the token encoding is:
 \begin{equation}
 \big(\mbox{32-bit {\tt argmax\_token}}\big)
- = \, \mbox{\tt (t) | (p << 8) | (m << 16) | (mu << 24)}
+ = \, \mbox{\tt (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)}
 \end{equation}
-i.e.~one byte per field, where $0 \le t < T_{\rm ds}$ is a fine-grained arrival time,
-$0 \le p < P$ is a peak-finding profile index (encoding pulse width and profile shape),
-$0 \le m < M \le 114$ is a ``multiplet'' (i.e.~(frequency subband, fine-grained DM) pair),
-and $0 \le \mu < 2^K \le 16$ is part of the fine-grained DM as defined in the previous
-paragraph. Note that $m$ and $\mu$ occupy separate bytes, so decoding a token does not
-require knowing $K$.
+where $0 \le t < T_{\rm ds}$ (8 bits) is a fine-grained arrival time,
+$0 \le p < P$ (5 bits, so $P \le 32$) is a peak-finding profile index (encoding pulse width
+and profile shape), $c$ (3 bits) is defined below,
+$0 \le m < M \le 256$ (8 bits) is a ``multiplet'' (i.e.~(frequency subband, fine-grained DM)
+pair), and $0 \le \mu < 2^K \le 256$ (8 bits) is part of the fine-grained DM as defined in
+the previous paragraph. Note that $m$ and $\mu$ occupy separate bytes, so decoding a token
+does not require knowing $K$.
 The arrival time $t$ has a small $p$-dependent time shift applied (see code for details).
+
+The arrival time $t$ is also quantized: at peak-finding level $\ell$ (boxcar length $2^\ell$),
+it is a multiple of $\min(D_{\rm core}, 2^\ell)$, where $D_{\rm core}$ is an internal
+time-downsampling factor of the peak-finding kernel. $D_{\rm core}$ is a property of the
+compiled kernel, not of the dedispersion plan, so the token records it, in the field
+$c = \log_2(D_{\rm core}) + 1$ (thus $1 \le c \le 7$, and $D_{\rm core} \le 64$). A token
+can therefore be decoded from the dedispersion plan alone. The field is never zero:
+$c = 0$ marks a malformed token, for example an array element that no kernel wrote.
 
 In practice, you shouldn't need to know the details of the token encoding -- there are helper
 functions that are intended to hide it. In particular, the method \verb|FrbGrouper.create_events()| 
