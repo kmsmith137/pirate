@@ -54,6 +54,7 @@ from .chimefrb import test_chime_static_weights as chimefrb_csw_tests
 from .chimefrb import test_chime_offline_dedisperser as chimefrb_cod_tests
 from .chimefrb import test_chime_running_weights as chimefrb_crw_tests
 from .chimefrb import test_compare_runs as chimefrb_cmp_tests
+from .chimefrb import test_show_run as chimefrb_show_tests
 from . import kernels
 from . import loose_ends
 from . import core
@@ -175,7 +176,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, a noise test of static_weights() and ChimeDedisperser.normalized_mean_square(), ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, and compare_runs)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, a noise test of static_weights() and ChimeDedisperser.normalized_mean_square(), ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper test')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
@@ -367,6 +368,7 @@ def test(args):
             chimefrb_crw_tests.test_chime_running_weights(i)
             chimefrb_cod_tests.test_chime_offline_dedisperser(i)
             chimefrb_cmp_tests.test_compare_runs(i)
+            chimefrb_show_tests.test_show_run(i)
 
         if run_all_tests or args.zomb:
             loose_ends.test_avx2_m64_outbuf()
@@ -1926,6 +1928,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_reproduce_rfimask(sub)
     parse_cfrb_run_acq(sub)
     parse_cfrb_compare_runs(sub)
+    parse_cfrb_show_run(sub)
 
 
 ######################################   cfrb check_acq command  ####################################
@@ -2376,6 +2379,72 @@ def cfrb_compare_runs(args):
                               nproc=args.nproc, verbose=args.verbose)
     except RunError as e:
         sys.exit(f'pirate_frb cfrb compare_runs: {e}')
+    sys.exit(status)
+
+
+#####################################   cfrb show_run command  #####################################
+
+
+def parse_cfrb_show_run(subparsers):
+    from .chimefrb.run_helpers import DEFAULT_THRESHOLDS
+
+    help_text = "Report on one run (or one per beam) of pirate ('cfrb run_acq') or the old pipeline (02-run-oldpipe.py)"
+    description = """Reports on one run (or one run per beam) of either code, in one fixed report.
+
+RUNSET is a run directory, or a directory of them (one per beam, all of one code and config):
+pirate's ('pirate_frb cfrb run_acq') or the old CHIME pipeline's (misc/chimefrb/02-run-oldpipe.py).
+It is the one-run counterpart of 'pirate_frb cfrb compare_runs A B', and what both report (the grid,
+startup, the trigger mask on the grid, events, a pulsar's pulses) has the same definition in both.
+Numbers are reported, not judged: the exit status is 1 only if the runs cannot be read, or the
+beams are not of one code and config.
+
+Each section gives the totals over beams first, then a line per beam:
+  - what the run is, its trees, the grid (the coarsest DM and time cells of its trees, into which
+    every tree's coarse cells nest), and the data;
+  - cost, from the manifest: pirate's wall time of the prelude and of the data, per block against
+    the block's duration, the running estimator's time per block, GPU memory and disk; bonsai's
+    wall time, time per chunk and peak RSS;
+  - the front end: the percentage of mask samples that the RFI chain masks (rfimask.npy), and for
+    pirate, the blocks where its mask differs from the one saved in the files;
+  - startup: per DM bin (8 per DM range of the grid), the first chunk in which the run is live at
+    the bin's grid rows, for every trial ("fully live") or some trial; for pirate, also the running
+    estimator's first prediction and first estimate per estimator DM bin;
+  - normalization (pirate): nmsq, the variance of the SNR per weight element (1 = normalized on
+    noise), per tree, DM bin, subband and profile, from each weight cell's first live chunk on and
+    where its outputs are steady; the scatter of the estimator's bin weights Omega over chunks, and
+    how often ChimeTreeAdapter.weights() set a negative extrapolation to 0;
+  - the trigger mask: the code's own trigger_mask_percentage(), and the common measure on the grid
+    (each trial counted from its own first live chunk at a grid row);
+  - triggers: events (connected groups of grid cells at or above a threshold) per hour of live data
+    (the time in which some trial is live at a grid row), per DM range; each beam's global maximum,
+    with its winning trial decoded;
+  - with --pulsar, its pulses: the count, the brightest, the median SNR, and the median DM of the
+    winning triggers minus the pulsar's."""
+    parser = subparsers.add_parser("show_run", help=help_text, description=description,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.set_defaults(func=cfrb_show_run)
+    parser.add_argument('runset', metavar='RUNSET', help='a run directory, or a directory of run directories (one per beam)')
+    parser.add_argument('--thresholds', type=float, nargs='+', default=list(DEFAULT_THRESHOLDS), metavar='T',
+                        help='event thresholds (default: %(default)s)')
+    parser.add_argument('--pulsar', type=float, nargs=2, default=None, metavar=('DM', 'PERIOD'),
+                        help='report the pulses of a pulsar of this DM and period (seconds)')
+    parser.add_argument('--beams', nargs='+', default=None, metavar='NAME', help='only these beams (e.g. beam_2121)')
+    parser.add_argument('-j', '--nproc', type=int, default=4, help='beams read in parallel processes (default 4)')
+    parser.add_argument('-v', '--verbose', action='store_true',
+                        help='more detail: the 10th and 90th percentiles of nmsq, the blocks where the masks differ, the'
+                             ' estimator\'s startup per beam, the largest events with their winners, every pulse')
+
+
+def cfrb_show_run(args):
+    """A thin layer over pirate_frb.chimefrb.show_run.show_run()."""
+    from .chimefrb.run_helpers import RunError
+    from .chimefrb.show_run import show_run
+
+    try:
+        status = show_run(args.runset, thresholds=args.thresholds, pulsar=(tuple(args.pulsar) if args.pulsar else None),
+                          beams=args.beams, nproc=args.nproc, verbose=args.verbose)
+    except RunError as e:
+        sys.exit(f'pirate_frb cfrb show_run: {e}')
     sys.exit(status)
 
 
