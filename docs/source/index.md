@@ -9,7 +9,7 @@ Tex notes -- mathematical details of the search, in five parts:
 
 - <a href="_static/dedispersion.pdf" target="_blank" rel="noopener">Dedispersion (PDF)</a> -- tree gridding, tree dedispersion, subband search, peak-finding, downsampled trees and early triggers, and the GPU implementation.
 - <a href="_static/detrending.pdf" target="_blank" rel="noopener">Detrending (PDF)</a> -- the two 1-d time detrenders (local polynomial subtraction, Kalman filter) and the 2-d (frequency-time) detrender.
-- <a href="_static/variance_map.pdf" target="_blank" rel="noopener">Variance map (PDF)</a> -- the per-output variances used to normalize the peak-finder, exact and approximate.
+- <a href="_static/variance_map.pdf" target="_blank" rel="noopener">Variance map (PDF)</a> -- the per-output variances used to normalize the peak-finder: their definition, the analytic and brute-force algorithms, and the theorems they rest on.
 - <a href="_static/inpainting.pdf" target="_blank" rel="noopener">Inpainting (PDF)</a> -- 1-d Kalman inpainting: replacing masked samples with a fitted baseline plus simulated noise, so that downstream variances don't depend on the mask.
 - <a href="_static/chimefrb.pdf" target="_blank" rel="noopener">Old CHIME pipeline (PDF)</a> -- the old CHIME FRB search, stage by stage (decoding, RFI removal, mask filling, dedispersion, peak finding, normalization), and what pirate has in place of each stage.
 

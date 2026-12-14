@@ -113,7 +113,7 @@ struct DedispersionPlan
     //
     // An incomplete plan (Params::mega_ringbuf=false) serializes fine: its yaml is the same
     // document with the 'mega_ringbuf' key absent. This is what lets a GPU-less process
-    // write a plan yaml (see pirate_frb.varmap's variance-map files).
+    // write a plan yaml.
     void to_yaml(YAML::Emitter &emitter, bool verbose = false, bool zones = false) const;
     std::string to_yaml_string(bool verbose = false, bool zones = false) const;
 

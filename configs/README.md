@@ -46,9 +46,7 @@ documentation snapshots (do not edit them by hand; regenerate by running
     -- run GPU timing benchmarks.
 
   They are also the second positional argument to `pirate_frb run server` (see below), and
-  are consumed by `pirate_frb run offline_dedisperser` and `pirate_frb varmap bf/df`.
-  (`varmap mc` takes a stored variance-map `.asdf` file instead: its config is
-  embedded in the map.)
+  are consumed by `pirate_frb run offline_dedisperser` and `pirate_frb varmap bf/mc`.
 
   `toy.yml` is a subscale config for quick testing; the remaining files are
   production-scale configs for CHIME and CHORD (with subband/early-trigger variants).

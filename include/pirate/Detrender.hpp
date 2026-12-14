@@ -98,8 +98,8 @@ struct GpuDetrenderLps1d
 //
 // A standalone struct rather than a member of GpuDetrenderLps2d, with no "Gpu" in its name,
 // because it describes the ALGORITHM and not the implementation: instances are written by
-// hand as yaml files, stored inside variance-map files, and passed around by pirate_frb.varmap
-// as "the detrender". The class comment on GpuDetrenderLps2d (below) says what the fields mean.
+// hand as yaml files and passed around as "the detrender", independently of any GPU. The class
+// comment on GpuDetrenderLps2d (below) says what the fields mean.
 
 struct DetrenderLps2dParams
 {
@@ -138,7 +138,7 @@ struct DetrenderLps2dParams
     static DetrenderLps2dParams from_yaml(const YamlFile &f);
 
     // Inverse of to_yaml_string(), for a parameter set that travels as a string rather
-    // than a file (e.g. embedded in a variance-map file; see pirate_frb.varmap.asdf_io).
+    // than a file (e.g. embedded in another yaml document).
     static DetrenderLps2dParams from_yaml_string(const std::string &yaml_string);
 };
 

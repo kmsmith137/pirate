@@ -324,9 +324,9 @@ void register_kernel_bindings(pybind11::module &m)
     ;
 
     // DetrenderLps2dParams. Unlike FakeXEngine (whose Params is deliberately not bound),
-    // this one is: callers that configure a detrender without constructing it -- e.g.
-    // varmap.brute_force._SweepGeometry, which needs the same parameters for both the GPU
-    // kernel and the numpy reference -- need the struct as a value.
+    // this one is: callers that configure a detrender without constructing it need the struct
+    // as a value. The lps2d tests (pirate_frb/detrending/lps2d/tests.py) are one, since they
+    // need the same parameters for both the GPU kernel and the numpy reference.
     py::class_<DetrenderLps2dParams>(m, "DetrenderLps2dParams",
         "Construction parameters for a GpuDetrenderLps2d (which see for what they mean).")
           .def(py::init([](long nfreq, const std::vector<long> &knots, long M, long n_phi,
@@ -380,7 +380,7 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("yaml_string"),
                "Load DetrenderLps2dParams from a YAML string: the inverse of to_yaml_string().\n"
                "Same keys and same errors as from_yaml(); use this when the yaml travels as\n"
-               "a string rather than a file, e.g. one embedded in a variance-map file.")
+               "a string rather than a file, e.g. one embedded in another yaml document.")
           .def("to_yaml_string", &DetrenderLps2dParams::to_yaml_string,
                py::arg("verbose") = false,
                "Convert to a YAML string. If 'verbose', include explanatory comments and\n"

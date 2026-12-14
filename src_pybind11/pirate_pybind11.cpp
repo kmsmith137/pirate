@@ -188,8 +188,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                       py::arg("yaml_string"),
                       "Load DedispersionConfig from a YAML string: the inverse of\n"
                       "to_yaml_string(). Use this wherever a config travels as a string\n"
-                      "rather than a file, e.g. one embedded in a variance-map file by\n"
-                      "pirate_frb.varmap.asdf_io.")
+                      "rather than a file, e.g. one embedded in another yaml document.")
           .def_static("make_random",
                [](int max_toplevel_rank, int max_early_triggers, int min_primary_trees,
                   bool single_beam, long tspc_multiple, long max_beams_per_gpu,

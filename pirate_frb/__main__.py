@@ -11,13 +11,13 @@ import threading
 import traceback
 
 # BLAS THREAD COUNT, for 'pirate_frb test' only, and set HERE because OpenBLAS reads these
-# once, when numpy is first imported -- which the next line does, transitively. The unit tests
-# do thousands of SMALL linear-algebra calls (varmap's run_all() alone does ~280 SVDs), and an
-# unbounded thread pool spends more time synchronizing than computing: measured on this
-# 64-core host, varmap's run_all() takes 10.5 s at the default and 6.5 s at 4 threads. The
-# PRODUCTION paths want the full pool -- varmap at CHORD scale factorizes matrices of billions
-# of entries -- so this is scoped to the 'test' command, and it is a setdefault, so
-# 'OMP_NUM_THREADS=64 pirate_frb test ...' still gets the old behaviour.
+# once, when numpy is first imported -- which the next line does, transitively. Several unit
+# tests do many SMALL linear-algebra calls, and an unbounded thread pool spends more time
+# synchronizing than computing: measured on this 64-core host, 'test --dtl2 -n 3' takes 28.0 s
+# at the default and 23.4 s at 4 threads. The PRODUCTION paths want the full pool -- e.g.
+# VarianceMap.factorize() at CHIME scale factors matrices of a billion entries -- so this is
+# scoped to the 'test' command, and it is a setdefault, so 'OMP_NUM_THREADS=64 pirate_frb test
+# ...' still gets the full pool.
 if (len(sys.argv) > 1) and (sys.argv[1] == 'test'):
     for _blas_var in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS'):
         os.environ.setdefault(_blas_var, '4')
@@ -172,7 +172,7 @@ def parse_test(subparsers):
     parser.add_argument('--casm', action='store_true', help='Runs some casm tests')
     parser.add_argument('--zomb', action='store_true', help='Runs "zombie" tests (code that I wrote during protoyping that may never get used)')
     parser.add_argument('--dd', action='store_true', help='Runs GpuDedisperser.test_random()')
-    parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (the VarianceMap class, the covering-LP and basis machinery, and the analytic map of detrender_free.py against a hand-written oracle), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
+    parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
                         help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')

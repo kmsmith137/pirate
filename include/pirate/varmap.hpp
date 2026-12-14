@@ -19,15 +19,15 @@ namespace pirate {
 
 
 // C++ port of (a subset of) pirate_frb/varmap/. See those files and notes/variance_map.tex,
-// appendix "Analytic variances from sparse tiles", for the math.
+// appendix "Detrender-free computation of the variance map", for the math.
 //
 // Contents, in dependency order:
 //
 //    SparseTile, SparseTileTriple        (port of varmap/SparseTile.py)
 //    PfVarianceConvolver                 (port of varmap/PfVarianceConvolver.py)
-//    SdPlan, compute_detrender_free_*    (port of varmap/detrender_free.py, and of the two
-//                                         free functions it needs from varmap/VarianceMap.py
-//                                         and varmap/VarianceMultiMap.py)
+//    SdPlan, compute_detrender_free_*    (the A v route through varmap/detrender_free.py, and
+//                                         the two free functions it needs from
+//                                         varmap/VarianceMap.py)
 //
 // SO THE FILE HOLDS TWO LAYERS, and the lower one is what the upper is built on: SdPlan's tile
 // pass is SparseTileTriple::iterate(), and its rows come from PfVarianceConvolver::variance().
@@ -35,17 +35,15 @@ namespace pirate {
 // compute_detrender_free_varfine() / compute_detrender_free_varcoarse() give the analytic,
 // detrender-free variance vector of every tree of a config, ported from pirate_frb/varmap/ for
 // speed (roughly 15.9 seconds -> under a second at chord_sb2_et.yml). varcoarse() is what the
-// real-time server runs, from GpuDedisperser::_fill_analytic_weights().
+// real-time server runs, from GpuDedisperser::fill_analytic_weights().
 //
-// THE PYTHON IS THE REFERENCE, AND STAYS SO. pirate_frb.varmap keeps the python
-// implementation -- which is not merely a reference: compute_detrender_free_base_map(), the
-// 'pirate_frb varmap df' path, has no C++ equivalent -- pirate_frb.fast_varmap exposes this
-// one, and pirate_frb/fast_varmap/test_fast_varmap.py asserts the two agree.
+// THE PYTHON IS THE REFERENCE, AND STAYS SO. pirate_frb.varmap keeps the python implementation,
+// which also does more than this port (it keeps the map itself, for VarianceMap's column(),
+// dense() and factorize()); pirate_frb.fast_varmap exposes this one, and
+// pirate_frb/fast_varmap/test_fast_varmap.py asserts that the two agree.
 //
 // Only the subset the above needs is ported, plus the test-only unpack() methods. Not ported:
-// SparseTilePerM, SparseTile::specialize_dbits(), the python's own test helpers, and (as of the
-// pirate_frb.slow_avar deletion) the PfVariance / PfAvarExact / PfAvarApproximation classes,
-// which were an older analytic route to the same numbers.
+// SparseTilePerM, SparseTile::specialize_dbits(), and the python's own test helpers.
 
 
 // -------------------------------------------------------------------------------------------------
@@ -195,30 +193,34 @@ struct PfVarianceConvolver
 //
 // SdPlan and the detrender-free variance vectors
 //
-// C++ port of pirate_frb/varmap/detrender_free.py, restricted to what
-// compute_detrender_free_varcoarse() needs. See that file's module docstring for the algorithm and
-// notes/variance_map.tex for the math.
+// compute_detrender_free_varfine() returns, for every tree, the vector y with
 //
-// WHAT IS NOT PORTED, and why the port is so much smaller than the python. The python SdPlan
-// serves two callers: compute_detrender_free_base_map(), which builds the factored variance MAP,
-// and compute_detrender_free_varfine(), which computes A v without ever forming the map. Only the
-// second is ported, i.e. the python's init_sd_matrices=False mode. That drops class SdMatrix and
-// its per-group SVD, the coarse-graining rank 'Lmat' and threshold 'epsilon' (which the python
-// REJECTS in this mode rather than ignoring), and the sd_matrices half of four methods. It also
-// drops the python's 'progress' reporting, its 'stats' dict, and its 'debug' cross-checks -- see
-// SdPlan::plan_pass() in the .cpp for what those checked and where they still run.
+//     y_alpha = sum_F A[alpha, F] v_F,
 //
-// The python remains the reference implementation and is fully tested (varmap/tests.py,
-// test_varfine()). The only test on this side asserts that the two agree; see
+// where A is the tree's variance map (notes/variance_map.tex, section "The variance map"), v_F is
+// the noise variance of input channel F, and y_alpha is the variance of peak-finding output alpha.
+// It is the A v route through pirate_frb/varmap/detrender_free.py; see that file's module
+// docstring for the algorithm.
+//
+// ONE STRUCTURAL DIFFERENCE FROM THE PYTHON. The python SdPlan stores one unweighted row of
+// variances per (input channel, subband set) entry, because VarianceMap needs the map itself;
+// VarianceMap.apply() then weights the rows by v and lifts. This port needs only A v, so it folds
+// v into the tile pass: each entry's row is multiplied by its channel's v_F and summed into one
+// vector per group ('sd_vectors'), and only those vectors are lifted. The numbers agree to
+// roundoff. Also not ported: the python's 'progress' reporting, its 'stats' dict, and its 'debug'
+// cross-checks -- see SdPlan::plan_pass() in the .cpp for what those checked and where they run.
+//
+// The python is tested against the brute-force sweep (varmap/tests.py, test_varmap_vs_sweep()).
+// The only test on this side asserts that the two agree; see
 // pirate_frb/fast_varmap/test_fast_varmap.py.
 
 
-// Everything except the lift, for the base tree of a plan's config. Mirrors python class SdPlan.
+// The planning, sizing and tile passes of python class SdPlan, for the base tree of a plan's
+// config, with v folded in (see above).
 //
-// The constructor runs the three passes -- planning, sizing, tiles -- and leaves one accumulator,
-// 'sd_vectors'. THE CONSTRUCTOR DOES NO LIFTING; lift_sd_vectors() is a separate, opt-in step, for
-// the same reason as in python: a caller who wants only the per-group terms would otherwise be
-// handed an O(nalpha) array to discard.
+// The constructor runs the three passes and leaves one accumulator, 'sd_vectors': per group, the
+// sum over its entries of v_F times the entry's row. THE CONSTRUCTOR DOES NO LIFTING;
+// lift_sd_vectors() is a separate step.
 
 class SdPlan
 {
@@ -235,8 +237,8 @@ public:
     static constexpr int sbits_width = 42;
     static constexpr uint64_t sbits_mask = (uint64_t(1) << sbits_width) - 1;
 
-    // One (input channel, subband set) group on the common path. Python's unstraddled_plan entry,
-    // now the dataclass _UnstraddledEntry.
+    // One (input channel, subband set) group on the common path. Mirrors the python dataclass
+    // _UnstraddledEntry.
     //
     // 'ifreq' is a field and not merely the loop variable that produced it: the tile pass walks the
     // flat plan and needs it to rebuild the channel's gridding triple. The sbits half of 'sdbits'
@@ -249,8 +251,8 @@ public:
         uint64_t sdbits;
     };
 
-    // A case-2 subband whose footprint straddles its own midpoint. Python's straddled_plan entry,
-    // now the dataclass _StraddledEntry. Carries no (lo, hi) because (ifreq, n) already determines
+    // A case-2 subband whose footprint straddles its own midpoint. Mirrors the python dataclass
+    // _StraddledEntry. Carries no (lo, hi) because (ifreq, n) already determines
     // them, via the same intersect() the tile pass calls. A straddling subband always gets a row to
     // itself, so sdbits' sbits is exactly (1 << n) -- which size_pass() asserts.
     struct StraddledEntry {
@@ -259,8 +261,8 @@ public:
         uint64_t sdbits;
     };
 
-    // One group of the accumulator: every plan entry sharing one sdbits. Python's sd_vectors dict
-    // entry. 'y' holds the summed rows in the FULL delay-bit basis.
+    // One group of the accumulator: every plan entry sharing one sdbits (a python SdGroup), with
+    // its rows weighted by v and summed. 'y' is indexed by (delay, profile), like one python row.
     struct SdVector {
         uint64_t sdbits;
         long D_full;                // 1 << popcount(dbits), the delay-axis length
@@ -279,15 +281,14 @@ public:
     // 'plan' may have any completeness: only 'config' and 'trees' are read, so a
     // DedispersionPlan::Params::minimal() plan (no GPU needed) is enough.
     //
-    // 'freq_variances' is the length-nfreq vector of input-channel variances. NOT required to be
-    // positive: this is defined against VarianceMap.apply(), which does not require it either. The
-    // length and the dtype are checked, nothing more. Unlike the python there is no all-ones
-    // default, because every C++ caller supplies one.
+    // 'freq_variances' is the length-nfreq vector v of input-channel variances. Only its length
+    // and dtype are checked. Variances are nonnegative, and python's VarianceMap.apply() requires
+    // it; varcoarse's max over a weights-array element equals the python's choice of the element's
+    // first row only for v >= 0.
     SdPlan(const DedispersionPlan &plan, const ksgpu::Array<double> &freq_variances);
 
-    // The FINE (ndm, M, P) vector that sd_vectors' per-group terms add up to, i.e. A v. It is
-    // UNTRUNCATED -- no SVD is involved anywhere on this path -- which is why it is more accurate
-    // than the expression that defines it. See python lift_sd_vectors().
+    // The base tree's A v, as a FINE (ndm, M, P) array: each group's accumulated vector, lifted to
+    // the rows of the map and summed. The index arithmetic is python SdPlan.lift()'s.
     ksgpu::Array<double> lift_sd_vectors() const;
 
     // The base tree, i.e. tree (primary_tree_index, early_trigger_level) == (0, 0).
@@ -314,11 +315,8 @@ protected:
     std::vector<Footprint> footprint;                  // (nfreq,)
 
     // The accumulator. THE VECTOR, NOT THE MAP, IS WHAT THE LIFT WALKS: it is in insertion order,
-    // which is python's dict iteration order, so the two implementations accumulate in exactly the
-    // same sequence. That is not needed for correctness, but it means any disagreement the unit
-    // test finds comes from the arithmetic kernels (SparseTileTriple::iterate(),
-    // PfVarianceConvolver::variance()) rather than from summation order -- which is worth a lot
-    // when debugging a three-pass port.
+    // the same order as the python SdPlan.groups, so the lift adds the groups in the same order on
+    // both sides. That is not needed for correctness, but it keeps the two summation orders close.
     std::vector<SdVector> sd_vectors;
     std::unordered_map<uint64_t, long> sd_vector_index;   // sdbits -> index into sd_vectors
 
@@ -361,7 +359,8 @@ protected:
 
 // Max-reduce a length-nalpha vector to the length-nbeta coarse groups at rank L, i.e.
 // out[beta] = max over alpha in beta of y[alpha], with R <= L <= r. Mirrors python
-// coarse_grain_vector(); see it and VarianceMap's module docstring for the index conventions.
+// coarse_grain_vector(); see it and pirate_frb/varmap/VarianceMap.py's module docstring for the
+// index conventions.
 //
 // 'y' has length 2^(r-R) * M * P; the result has length 2^(r-L) * N * P.
 //
@@ -391,7 +390,7 @@ extern ksgpu::Array<double> coarse_grain_vector(const DedispersionTree &tree,
 // parent's is a reshaped VIEW of the corresponding per_primary entry (Array is refcounted, so it
 // outlives the caller's vector). So the caller must hand in per_primary entries that do not alias
 // each other -- compute_detrender_free_varfine() copies rather than slices for exactly this
-// reason, and the python says the same thing about ascontiguousarray().
+// reason.
 extern std::vector<ksgpu::Array<double>>
 expand_fine_vectors(const DedispersionPlan &plan,
                     const std::vector<ksgpu::Array<double>> &per_primary);
@@ -400,8 +399,10 @@ expand_fine_vectors(const DedispersionPlan &plan,
 // 'A v' at FINE granularity for EVERY tree of 'plan'. No detrender, no map formed.
 //
 // Returns a length-ntrees vector of (2^(r-R), M, P) arrays INDEXED BY ITREE, each in its own tree's
-// geometry. Mirrors python compute_detrender_free_varfine(); see it for why this is more accurate
-// than the expression that defines it, and for the two propositions it rests on.
+// geometry: y_alpha = sum_F A[alpha, F] v_F, as at the top of this section. The python counterpart
+// is VarianceMap(config, coarse=False).apply(v). The other trees come from the base tree by the
+// two propositions of notes/variance_map.tex, appendix "Variance maps of a config's trees are
+// row-restrictions of one another".
 //
 // THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING. The step from the base tree to the other PRIMARY
 // trees is Proposition 2, which is FALSE with a GpuDetrenderLps2d in front (measured against the
@@ -424,9 +425,9 @@ compute_detrender_free_varfine(const DedispersionPlan &plan,
 // property of the PRIMARY tree while r is not, so L is constant within an early-trigger family and
 // ndm_wt still varies across it.
 //
-// NOT THE SAME AS compute_detrender_free_base_map(config, L=...).apply(v) on the python side, which
-// is sum_F max_alpha A[alpha,F] v_F and DOMINATES the max_alpha (A v)[alpha] computed here -- that
-// one maxes the MAP, this one maxes the ANSWER.
+// The python counterpart is VarianceMap(config, coarse=True).apply(v), which selects each
+// element's first row instead of taking the max; with no detrender and v >= 0 the two agree
+// (notes/variance_map.tex, appendix "Monotonicity of the variance map in the DM bits").
 extern std::vector<ksgpu::Array<double>>
 compute_detrender_free_varcoarse(const DedispersionPlan &plan,
                                  const ksgpu::Array<double> &freq_variances);

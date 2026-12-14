@@ -754,8 +754,8 @@ long SdPlan::predict_dbits_r(long lo, long hi, long n) const
 //
 // TWO CHECKS THE PYTHON HAS AND THIS DOES NOT. Both are guarded by the python's 'debug' flag,
 // both are O(subbands) per entry, and both are statements about the PLAN rather than about the
-// arithmetic -- so running them once in python covers this port too. varmap/tests.py calls
-// compute_detrender_free_varfine(config, v, debug=True), which is where they still run:
+// arithmetic -- so running them once in python covers this port too. varmap/tests.py's
+// test_variance_map() builds SdPlan(config, debug=True), which is where they run:
 //
 //   (a) every subband of an entry predicts the same dbits, which is what makes ONE shared row
 //       legitimate;
@@ -834,9 +834,9 @@ void SdPlan::plan_pass()
 
     this->n_straddled = long(straddled_plan.size());
 
-    // A subband seeing no channel at all would give identically-zero rows of A, which breaks
-    // y_true and hence get_distance(). (The python asserts the same thing, per multiplet
-    // rather than per subband; see detrender_free.py.)
+    // A subband seeing no channel at all would give identically-zero rows of A: outputs with no
+    // variance, whose peak-finding weight 1/sqrt(variance) would be infinite. (The python asserts
+    // the same thing; see detrender_free.py.)
     uint64_t all_subbands = (N == 64) ? ~uint64_t(0) : ((uint64_t(1) << N) - 1);
     if (seen_subbands != all_subbands) {
         iter_bits(all_subbands & ~seen_subbands, bit_scratch);
@@ -942,17 +942,17 @@ void SdPlan::emit(long ifreq, const SparseTile &tile, long klev, uint64_t sdbits
 
     // TWO SEPARATE SCALINGS, matching the python line for line. scale**2 because variance is
     // quadratic; omitting it is silently wrong wherever an edge tile deferred its 1/sqrt(2)
-    // (measured: it moves both varfine and the map by a factor of ~250). The second is the level-r normalization above. They
-    // could be folded into one multiply -- 2^-(r-klev) is a power of two, so the fold happens to be
-    // exact -- but keeping them apart keeps the correspondence with the reference readable.
+    // (measured: it moves the map by a factor of 31-255). The second is the level-r normalization
+    // above. They could be folded into one multiply -- 2^-(r-klev) is a power of two, so the fold
+    // happens to be exact -- but keeping them apart keeps the correspondence with the reference
+    // readable.
     double s2 = tile.scale * tile.scale;
     double p2 = std::ldexp(1.0, -(r - klev));
     for (long i = 0; i < nvar; i++)
         var_scratch[i] = (var_scratch[i] * s2) * p2;
 
-    // THE WEIGHT GOES HERE AND NOWHERE ELSE. With freq_variances all ones this multiply is bitwise
-    // the identity, which is what makes compute_detrender_free_varfine(config, ones) equal to the
-    // base map's pre-truncation row sum on the python side.
+    // The weight v_F: this is where the port folds v into the tile pass, which the python does
+    // later, in VarianceMap.apply() (see SdPlan's comment in varmap.hpp).
     double w = freq_variances_vec[ifreq];
     std::vector<double> &yg = sd_vectors[sd_vector_index.at(sdbits)].y;
     xassert_eq(long(yg.size()), nvar);
@@ -1012,13 +1012,12 @@ Array<double> SdPlan::lift_sd_vectors() const
     Array<double> out({ndm, M, P}, af_uhost | af_zero);
 
     // ACCUMULATE, not assign: one alpha receives contributions from many groups. The body is the
-    // fine Q lift's index arithmetic, over one vector per group instead of one factor block.
+    // python SdPlan.lift()'s index arithmetic, over one vector per group.
     //
     // THE INDEX IS FACTORED, which the python does not do. This is the one place this function
     // departs from its reference for speed, so here is the argument.
     //
-    // The python builds the whole (ndm, 2^ll) index array with a VECTORIZED _remap_d() and gathers
-    // through it. Calling the scalar remap_d() once per element instead costs O(popcount(dbits))
+    // The python builds the index array with a VECTORIZED _remap_d() and gathers through it. Calling the scalar remap_d() once per element instead costs O(popcount(dbits))
     // -- up to r = 16 bit operations -- against an inner loop of only P multiply-adds, and
     // measured that way it was 0.78 of the 0.89 seconds this whole path takes at chord_sb2_et.yml.
     //
@@ -1138,7 +1137,7 @@ Array<double> coarse_grain_vector(const DedispersionTree &tree, const double *y,
 // second name would widen this file's surface for nothing.
 //
 // This is the row map of Proposition 1: the child's variance map is a subset of the parent's ROWS,
-// so the child's apply() result is the corresponding subset of the parent's. Row selection commutes
+// so the child's A v is the corresponding subset of the parent's. Row selection commutes
 // with a matrix-vector product -- if A_child = A_parent[rows] then A_child @ v == (A_parent @ v)
 // [rows] -- which is what lets a caller restrict the small vector rather than the large matrix.
 static Array<double> restrict_fine_vector(const double *y, long ylen,
@@ -1277,9 +1276,8 @@ compute_detrender_free_varfine(const DedispersionPlan &plan, const Array<double>
     // Proposition 2 as an array operation: the map of primary tree gamma > 0 is the UPPER DM half
     // of the base tree's, truncated to gamma's own profile count.
     //
-    // Every entry is a fresh allocation, including gamma == 0. The python can hand back a reshaped
-    // view of y0 there, and says so; here y0 is a local, so a view would dangle. The cost is one
-    // memcpy of nalpha doubles.
+    // Every entry is a fresh allocation, including gamma == 0: y0 is a local, so a view would
+    // dangle. The cost is one memcpy of nalpha doubles.
     std::vector<Array<double>> per_primary;
     per_primary.reserve(npri);
     {

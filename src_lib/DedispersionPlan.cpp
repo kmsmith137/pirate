@@ -101,8 +101,8 @@ DedispersionPlan::DedispersionPlan(const DedispersionConfig &config_, const Para
 
         // These two loops ARE the tree enumeration: primary tree, then DECREASING
         // early-trigger level. This is the only place it is defined, and it is not free to
-        // change -- an 'itree' is a bare integer in the plan yaml and in variance-map files,
-        // so a different order would silently reinterpret every archived index. (A producer
+        // change -- an 'itree' is a bare integer in the plan yaml and in python's per-tree
+        // lists, so a different order would silently reinterpret every archived index. (A producer
         // and consumer that disagree do fail loudly: _verify_tree_yaml() checks each tree's
         // primary_tree_index and early_trigger_level against its position in the yaml.)
         //

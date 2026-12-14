@@ -36,7 +36,7 @@
 \newcommand{\ipnotes}[1]{{\em inpainting.pdf}, ``#1''}
 \newcommand{\cfnotes}[1]{{\em chimefrb.pdf}, ``#1''}
 
-\title{Notes on the ``pirate'' dedisperser: the variance map (in progress)}
+\title{Notes on the ``pirate'' dedisperser: the variance map}
 \author{Kendrick Smith}
 
 \begin{document}
@@ -53,9 +53,6 @@
 \section{The variance map}
 \label{sec:variance_map}
 
-This section is work in progress, and its relation to the rest of the real-time
-pipeline won't be clear yet!
-
 \subsection{Setup}
 \label{ssec:variance_map_setup}
 
@@ -71,11 +68,9 @@ Consider a linear operator $L$, whose input is an $(N_{\rm freq}, N_{\rm time})$
 and whose output is a $(2^{r-R}, M, P, N_{\rm time}/2^\gamma)$ array defined by the
 following sequence of steps:
 \begin{enumerate}
-\item Apply a {\tt GpuDetrenderLps2d} to the $(N_{\rm freq}, N_{\rm time})$ array
-  in-place with {\bf no mask}. The parameters of the {\tt GpuDetrenderLps2d} are
-  part of the problem specification -- we might ``warm up'' with a simple
-  case (e.g.\ $n=W=0$).
-\item Apply tree dedispersion, including peak-finding convolution for each $0 \le p < P$, 
+\item Optionally, apply a {\tt GpuDetrenderLps2d} to the $(N_{\rm freq}, N_{\rm time})$ array
+  in-place with {\bf no mask}. The code assumes there is none; see \S\ref{ssec:varmap_code}.
+\item Apply tree dedispersion, including peak-finding convolution for each $0 \le p < P$,
   but {\bf not} multiplying by a weight array to normalize to ``sigmas'', or coarse-graining.
   Thus, $L$ is the unnormalized dedispersion transform with explicit indices for subbands
   and peak-finding kernel.
@@ -92,1513 +87,66 @@ y_\alpha = \sum_F A_{\alpha F} v_F  \label{eq:variance_map_def}
 \end{equation}
 where this equation defines the {\bf variance map} $A$, a $(2^{r-R}MP)$-by-$N_{\rm freq}$ matrix.
 
-In its dense matrix representation, the variance map is too expensive to compute (or even store)
-at CHIME/CHORD scale.
-This section is concerned with the following central, currently unsolved, problem:
-can we find a {\bf low-rank} approximation to the variance map $A \approx QW^T$, which can be computed
-in a reasonable amount of time?
-That is, we are trying to achieve three goals:
-\begin{enumerate}
-\item We want to minimize the rank of the approximation $A^{\rm approx} \equiv QW^T$.
-\item We want the approximation $A^{\rm approx} \approx A^{\rm true}$ to be accurate,
- in the sense that a certain distance function $D(A^{\rm true}, A^{\rm approx})$ is
- small. The choice of distance function is unusual, and is discussed in the next subsection.
-\item We want $A^{\rm approx}$ to be computable in a reasonable amount of time.
- In particular, we'd like to avoid computing every matrix element of $A^{\rm true}$,
- since this is cost-prohibitive at CHIME/CHORD scale.
- This aspect of the problem is particularly challenging, so I suggest ``warming up'' by
- exploring subscale examples, where computing $A^{\rm true}$ is feasible, and finding
- a scalable solution later.
-\end{enumerate}
+{\bf Underestimating a variance is much worse than overestimating it.} In the real-time search,
+we normalize dedispersion outputs to ``sigmas'' by multiplying by $(Av)^{-1/2}$, where $v_F$ is a
+real-time estimate for the RFI-masked variance. We search a gigantic number of trials
+($\sim\!10^{15}$) for rare events, with a high threshold (9--10$\sigma$) due to the high trial
+factor, so underestimating a variance, even in a corner case, can generate a large number of false
+positives in the far tail of the SNR distribution. The RFI mask is unpredictable and can produce
+corner cases, such as a small number of frequency channels contributing. In contrast,
+overestimating a variance only reduces the event rate somewhat, which is a statistical concern
+rather than a hard constraint.
 
-\subsection{Distance function}
-\label{ssec:distance_function}
-
-Given matrices $A^{\rm true}_{\alpha F}, A^{\rm approx}_{\alpha F}$,
-our distance function $D(A^{\rm true}, A^{\rm approx})$ is defined as follows.
-First, we define vectors
-$y^{\rm true}_{\alpha}$, $y^{\rm approx}_{\alpha}$ by:
-\begin{equation}
-y^{\rm true}_{\alpha} \equiv \sum_F A^{\rm true}_{\alpha F}
-  \hspace{1.5cm}
-y^{\rm approx}_{\alpha} \equiv \sum_F A^{\rm approx}_{\alpha F}
-\label{eq:ytrue_def}
-\end{equation}
-Then we define:
-\begin{equation}
-D(A^{\rm true}, A^{\rm approx})
- \equiv \begin{cases}
-   \infty & \mbox{if $A^{\rm approx}_{\alpha F} < A^{\rm true}_{\alpha F}$ for any $(\alpha,F)$} \\
-   N_\alpha^{-1} \sum_\alpha f(y_\alpha^{\rm approx}/y_\alpha^{\rm true})
-    & \mbox{otherwise}
-\end{cases} 
-\label{eq:distance_function}
-\end{equation}
-where $N_\alpha = \sum_\alpha 1$ is the number of $\alpha$-values, and $f(x)$ is defined by:
-\begin{equation}
-f(x) \equiv \frac{x-1}{1+(x/10)}
-\end{equation}
-This is implemented by \verb|VarianceMap.get_distance()| (in \verb|pirate_frb/varmap/|),
-which should be used wherever a distance is reported, so that results are comparable.
-Its companion \verb|VarianceMap.measure_admissibility()| reports the worst per-element ratio
-$\max_{\alpha F} (A^{\rm true}_{\alpha F} / A^{\rm approx}_{\alpha F})$ (\verb|max_r|)
-together with the $(\alpha,F)$ where it occurs, and with \verb|inflate=True| also the distance
-\verb|D_inflated| of $A^{\rm approx}$ rescaled by that ratio. These are more informative than
-$D$ alone: if the max ratio is only a little larger than $1$, then inflating $A^{\rm approx}$
-slightly gives a finite distance, so such an approximation is nearly usable -- whereas
-$D = \infty$ by itself does not distinguish it from a hopeless one.
-
-This unusual distance function has the following properties:
-\begin{enumerate}
-\item Underestimating any matrix element of $A$ is catastrophic -- the approximation
- is considered infinitely bad.
-\item Overestimating is okay, but our goal is to minimize the average level of
- overestimation.
-\item Extreme overestimation is fine, as long as it's confined to a small number
- of $\alpha$-values. (If we send $y_\alpha \rightarrow \infty$ for a few $\alpha$
- values, then it has a bounded effect on the distance function.)
-\end{enumerate}
-The motivation is as follows.
-In the real-time search, we normalize dedispersion outputs to ``sigmas'' by multiplying
-by $(Av)^{-1/2}$, where $v_F$ is a real-time estimate for the RFI-masked variance.
-We search a gigantic number of trials ($\sim\!10^{15}$) for rare events, and we use
-a high threshold (9--10$\sigma$) due to the high trial factor.
-
-Underestimating variance is catastrophic, even in corner cases, since it can generate
-a large number of false positives in the far tail of the SNR distribution.
-The RFI mask is unpredictable and can produce corner cases, such as a small number
-of frequency channels contributing.
-Therefore, we impose a strict constraint (per matrix element!) that we never underestimate
-variance.
-
-In contrast, overestimating variance is undesirable, since it reduces the total event rate,
-but this is a statistical concern, not a hard constraint.
-Because it's a statistical concern, our cost function focuses on the typical case where
-all channels have similar variance, not per-matrix-element analysis.
-
-\subsection{Tools and current status}
-
-\begin{itemize}
-
-\item The \verb|pirate_frb.varmap| subpackage contains tools for working with variance
- maps. The central object is a \verb|VarianceMap| class which represents a variance map $A$,
- in a flexible sense: $A$ can be either exact or approximate, can be either dense or low-rank,
- and can be coarse-grained (in the sense defined by Eq.\ (\ref{eq:coarse_grain_def}) below).
- The \verb|VarianceMap| class has methods that can manipulate a variance map (e.g.\ saving
- to an asdf file).
-
-\item There is a ``brute-force'' algorithm to compute the variance map $A$ in dense form 
- (\S\ref{sec:variance_map_bruteforce}), for any linear operator $L$ which commutes
- with time translations. In our case of interest, where $L$ is defined by a {\tt DetrenderLps2dParams}
- and a {\tt DedispersionConfig}, this algorithm is implemented (CLI: {\tt pirate\_frb varmap bf}).
- This may be a useful ``crutch'' for initial exploration, although in the long run it won't
- scale to CHIME/CHORD. It would be a significant milestone
- to develop an algorithm which works well starting from a dense representation of $A$.
-
-\item In the ``detrender-free'' special case, there is a theorem that $A$ does not have
- full rank (in general), and an algorithm for computing $A$ in low-rank form, without
- computing a dense matrix as an intermedate.
- This algorithm is implemented as {\tt pirate\_frb varmap df}.
- Unfortunately, this algorithm does not generalize to the case where a {\tt GpuDetrenderLps2d}
- is specified.
-
-\item There is a general notion of coarse-graining the variance map $A_{\alpha F}$.
-Recall that $0 \le \alpha < (2^{r-R}MP)$ is a ``flattened'' index. 
-Let $0\le \beta < (2^{r-L}NP)$ be a coarser ``flattened''
-index obtained by coarse-graining DM. Here, $L \ge R$ is a coarse-graining factor, 
-and $N \le M$ is the number of frequency subbands (a multiplet is a subband plus
-a fine-grained DM). Define the coarse-grained variance map $\bar A$ by:
+{\bf Coarse-graining.} The peak-finder's weights array is coarser than the output index $\alpha$.
+It resolves DM only to {\tt wt\_dm\_downsampling} $= 2^L$ tree channels, with $R \le L \le r$, and
+frequency only to the $N \le M$ subbands (a multiplet is a subband plus a fine-grained DM). Let
+$0\le \beta < 2^{r-L}NP$ be the corresponding flattened index. Because of the previous paragraph,
+the variance stored for weights-array element $\beta$ is the {\em maximum} over the outputs it
+covers. Applied to the map, this defines the coarse-grained map $\bar A$:
 \begin{equation}
 \bar A_{\beta F} = \max_{\alpha\in\beta} A_{\alpha F}
 \label{eq:coarse_grain_def}
 \end{equation}
-Conversely, $\bar A$ (or a low-rank approximation to $\bar A$) can be ``lifted''
-to an approximation of $A$.
-At CHIME/CHORD scale, and with $L=6$ (say), working with $\bar A_{\beta F}$ is much
-more feasible than working with $A$, and the distance penalty due to the ``lift''
-turns out to be small.
-The {\tt varmap bf} and {\tt varmap df} CLI commands have a {\tt -L} flag to
-output a coarse-grained variance map.
+Production stores $\max_{\alpha \in \beta} (Av)_\alpha$, which is in general smaller than
+$(\bar A v)_\beta$. With no detrender the two are equal for every $v \ge 0$, since the maximum in
+Eq.\ (\ref{eq:coarse_grain_def}) is attained at the same row $\alpha$ for every $F$
+(\S\ref{ssec:df_rowtables}).
 
-\item One detail: when we either coarse-grain a map $A_{\alpha F} \rightarrow \bar A_{\beta F}$,
- or construct a low-rank approximation $A^{\rm approx} \approx A^{\rm true}$, we retain
- the {\em true, fine-grained} vector $y^{\rm true}_\alpha$ defined in Eq.\ (\ref{eq:ytrue_def}).
- We also retain a boolean flag \verb|is_admissible| which keeps track of whether the constraint
- $A^{\rm approx}_{\alpha F} \ge A^{\rm true}_{\alpha F}$ is satisfied.
- Together, these two pieces of data suffice to compute $D(A^{\rm true}, A^{\rm approx})$, and
- thereby gauge the quality of the approximation (including coarse-graining distance penalty).
-
-\item In the general case (i.e.\ including a {\tt GpuDetrenderLps2d}), we're currently in the
- process of exploring algorithms which start from the ``brute-force'' dense $A$, and
- obtain a low-rank approximation, using a sequence of steps (e.g.\ coarse-graining,
- SVD decomposition, linear programming).
- Since this is work in progress and the details are still evolving,
- I haven't written up the details in the tex -- see {\tt misc/varmap\_ladder/README.md}
- for current status.
-
-\end{itemize}
-
-\section{Notes from ch-research campaigns}
-\label{sec:first_milestone}
-
-In this section, we'll explore algorithms for finding low-rank approximations,
-under the assumption that the dense $A$-matrix has been precomputed and saved to disk.
-
-This section is organized as alternating subsections which are human-authored
-or agent-authored.
-The human-authored sections usually propose ideas for the agent to explore, and the
-agent-authored sections usually report results (after running a ``campaign'' via the
-\verb|ch-research| skill).
-
-\subsection{Campaign 1 setup [human-authored]}
-
-Let's start by considering the following question.
-Suppose that we've precomputed the variance map $A$, given a {\tt DedispersionConfig} 
-and a {\tt DetrenderLps2dParams}, and written it to disk.
-What are some interesting algorithms for finding a low-rank approximation with
-small $D(A^{\rm true}, A^{\rm approx})$?
-
-An ideal milestone would be to have some code which reads a precomputed variance map $A$,
-and returns a few (matrix rank, distance) pairs, to get a sense for how the level of approximation
-might depend on the rank of the approximation.
-
-Some practical notes, to get started:
-\begin{itemize}
-
-\item To compute an $A$-matrix, use \verb|pirate_frb varmap bf <config> -o A.asdf| (the
- brute-force sweep, \S\ref{sec:variance_map_bruteforce}, which takes an optional
- \verb|<detrender>| positional argument or \verb|--no-detrender|) or
- \verb|pirate_frb varmap df <config> -o A.asdf| (the analytic map, no detrender). To read one
- back, use \verb|varmap.VarianceMultiMap.from_asdf()|, and to check one against Monte Carlo,
- \verb|pirate_frb varmap mc A.asdf|.
-
-\item To evaluate the distance function, use \verb|VarianceMap.get_distance()| (in
- \verb|pirate_frb/varmap/|, see \S\ref{ssec:distance_function}). Please use it, rather than
- reimplementing $D$, so that distances reported by different experiments are comparable.
- Besides \verb|D|, report \verb|max_r|, \verb|max_diff| and \verb|D_inflated| from
- \verb|measure_admissibility(inflate=True)|: the first and third distinguish an approximation
- which is nearly usable from one which is hopeless, and the second is the accuracy figure
- (\verb|max_r| is an inflation factor, not an error -- see \S\ref{ssec:distance_function}).
-
-\item There is no subscale config in \verb|configs/dedispersion/| yet, so part of the task is to
- create a variety of them, exploring the {\tt DedispersionConfig} and {\tt DetrenderLps2dParams}
- parameter space. We are more interested in {\em typical} cases than in adversarial or edge
- cases: the goal is an algorithm that works well on the configs we would actually run, not one
- that survives a worst case we will never encounter.
-
-\end{itemize}
-
-Here are some initial thoughts and directions that may be interesting, but
-I encourage you to propose new ideas and directions:
+\subsection{What the code computes}
+\label{ssec:varmap_code}
 
 \begin{itemize}
 
-\item I suspect that heuristic algorithms and empirical approaches will
- work best, and that making rigorous guarantees will be hard. (But I'd love to
- be wrong about this!)
+\item In its dense form, $A$ is too large to compute or even store at CHIME/CHORD scale: for
+CHORD's base tree it is $5{,}963{,}776 \times 28{,}160$, or 1.2~TiB. Production needs only the
+vector $Av$ for the current input variances, reduced to the weights array's granularity, once at
+startup. With no detrender, the analytic algorithm of \S\ref{sec:analytic_variance} computes it
+without forming $A$, in under a second at CHORD scale: this is the C++ function
+{\tt compute\_detrender\_free\_varcoarse()}, called from
+{\tt GpuDedisperser::fill\_analytic\_weights()}.
 
-\item Let's disable downsampled trees and early triggers. I suspect that
- if we can solve the problem for a single {\tt DedispersionTree}, we'll
- be able to solve the multi-tree case.
+\item The python reference implementation ({\tt pirate\_frb.varmap}) also keeps $A$ itself,
+exactly, in the compact form the analytic algorithm produces it (\S\ref{ssec:df_rows}): $16$~MiB
+for {\tt chord\_sb2\_et.yml}. The class \verb|VarianceMap| holds it for every tree of a config, at
+either the fine granularity $\alpha$ or the weights-array granularity $\beta$, and provides $Av$,
+single columns, dense blocks for tests, and a rank-minimized factorization
+$A \approx Q \, {\rm diag}(s) \, W^T$ (\S\ref{ssec:df_factorize}).
 
-\item To start out, let's also disable frequency subbands, so that the
- main parameters to explore are the frequency zones, and the {\tt GpuDetrenderLps2d}.
- Let's also use subscale instances (say rank-10 and $\sim$400 frequency channels).
- Later, we can scale up, and add frequency subbands.
+\item The brute-force algorithm of \S\ref{sec:variance_map_bruteforce} computes $A$ one column at a
+time, by running the real dedisperser on one-hot inputs. It is slow, but it shares no code with
+the analytic algorithm, so it is the ground truth the analytic algorithm is tested against
+(\S\ref{sec:avar_validation}). On a real config, {\tt pirate\_frb varmap bf} compares the two
+column by column, and {\tt pirate\_frb varmap mc} compares $Av$ with the variance of simulated
+noise.
 
-\item Our distance function (\ref{eq:distance_function}) is discontinuous,
- which makes it hard to use optimization-based approaches. It may be useful to
- ``relax'' to a continuous distance function in an intermediate stage. Or, if
- continuity turns out to be very helpful, then we could think about changing
- the definition of the cost function.
-
-\item Suppose we have an accurate approximation $A_1 = Q W^T$ with
- a large rank (say 1000). Can we find an algorithm to search for a lower-rank
- (say 100) representation $A_2$ with small $D(A_1,A_2)$? If such an algorithm
- exists, it could be useful for ``bootstrapping'' low-rank approximations from
- medium-rank ones.
-
-\item Is coarse-graining DM a useful idea? Recall that $0 \le \alpha < (2^{r-R}MP)$
-is a ``flattened'' index. Let $0\le \beta < (2^{r-L}NP)$ be a coarser ``flattened''
-index obtained by coarse-graining DM. Here, $L \ge R$ is a coarse-graining factor, 
-and $N \le M$ is the number of frequency subbands (a multiplet is a subband plus
-a fine-grained DM). Define the coarse-grained variance map $\bar A$ by:
-\begin{equation}
-\bar A_{\beta F} = \max_{\alpha\in\beta} A_{\alpha F}
-\end{equation}
-One approach to controlling rank/cost is to find a low-rank approximation to $\bar A$, 
-and ``lift'' it to a low-rank approximation to $A$. (Note that our current ``production''
-GPU kernels use coarse-grained weights, which implicitly assumes that this approach is
-viable at some level.)
-
-\item If we're having trouble at low DM specifically, then we could inflate variance
-estimates at low DM (with little or no change in the rank). Given our unusual distance
-function $D$, it may not change the value of $D$ dramatically.
+\item All of this assumes no detrender. With a {\tt GpuDetrenderLps2d} in front of the
+dedisperser, two facts the analytic algorithm rests on are false: Proposition 2 of
+\S\ref{sec:tree_restrictions} (a downsampled tree's map is a row subset of the base tree's), and
+the monotonicity theorem of \S\ref{sec:dyadic_block} (the maximum over a coarse-grained cell is
+attained at its first row). The sparse propagation of \S\ref{sec:avar_sparsetile} would also lose
+its efficiency. Nothing in the code computes the variance map with a detrender.
 
 \end{itemize}
-
-\subsection{Campaign 1 results [agent-authored]}
-\label{ssec:varmap_proposed}
-
-This subsection describes an algorithm which came out of an initial exploration of the
-milestone above, and the numbers it produces. The short version: the approximation which works is
-a {\em one-sided nonnegative factorization at coarse-grained DM}, built by alternating two
-linear programs. It is more accurate than any clustering we tried, it turns out to be cheaper to
-apply than the alternatives, it never forms the dense $A$, and its output is the array the
-production peak-finding kernel already stores.
-
-Throughout, $Q$ and $W$ are the factors of $A^{\rm approx} = QW^T$ as in
-\S\ref{ssec:variance_map_setup}: $W$ is $N_{\rm freq}$-by-$K$ and $Q$ is $(2^{r-R}MP)$-by-$K$.
-Note the symbol clash with the {\tt GpuDetrenderLps2d} time half-width $W$ of \dtnotes{2-d detrending};
-below, the detrender's half-width is always named in words, never as $W$.
-
-\paragraph*{Why not least squares.}
-It is worth being explicit about why the obvious tool fails, because it shapes everything else.
-The constraint in Eq.\ (\ref{eq:distance_function}) is {\em per matrix element}: a single
-$A^{\rm approx}_{\alpha F} < A^{\rm true}_{\alpha F}$ anywhere sends $D$ to infinity. So this is
-a {\em one-sided} (upper-bound) approximation problem, not a least-squares problem, and a
-truncated SVD is not merely suboptimal but usually inadmissible. A truncation has negative
-entries; clipping them to zero still leaves it underestimating $A$ somewhere, and no rescaling
-can repair that. On a rank-8 map with a detrender, truncations at rank 8, 16, 32 and 64 are all
-inadmissible ($D = \infty$); the first admissible one is rank 128, and it scores $D = 0.10$
-where a rank-128 envelope scores $0.054$. Least-squares accuracy is close to irrelevant here,
-and at low rank it is actively misleading.
-
-The exception is instructive. With {\em no} {\tt GpuDetrenderLps2d}, $A$ really is close to low rank
--- numerically ${\rm rank}(A) = 54$ to $138$ on our maps -- and a clipped, inflated rank-16 SVD
-reaches $D \approx 10^{-6}$, four orders of magnitude better than any clustering at the same
-rank. Frequency subbands alone do not break this. It is the {\tt GpuDetrenderLps2d} that destroys the
-algebraic structure (\dtnotes{2-d detrending}: it smears every one-hot across its whole spline
-zone, which also destroys the exact zeros of $A$), and once it is switched on the SVD is dead at
-every rank below $N_{\rm freq}$. The algorithm below is aimed at that case, since it is the one
-we run.
-
-\paragraph*{The shape of the approximation: a coarse-grained $Q$.}
-Partition the $N_\alpha \equiv 2^{r-R}MP$ output indices $\alpha$ into $N_\beta$ groups, indexed by
-$\beta$, and write $\beta(\alpha)$ for the group containing $\alpha$. Give each {\em group} a
-single coefficient vector $q_\beta \in \mathbb{R}^K_{\ge 0}$, and let every $\alpha$ in that
-group share it:
-\begin{equation}
-A^{\rm approx}_{\alpha F} = (W q_{\beta(\alpha)})_F
-\label{eq:varmap_coarse_assign}
-\end{equation}
-To fix the shapes: $W$ is $N_{\rm freq}$-by-$K$, so its $K$ columns are frequency vectors;
-$q_\beta$ is a column vector of $K$ nonnegative numbers; $W q_\beta$ is
-therefore an $N_{\rm freq}$-vector, and $(\cdot)_F$ takes its $F$-th component. In words,
-Eq.\ (\ref{eq:varmap_coarse_assign}) says {\em every output row in a group is the same
-nonnegative combination of the same $K$ columns of $W$}.
-
-This is the notes' own coarse-graining of \S\ref{sec:first_milestone} with one generalization:
-instead of giving each group a single column of $W$, we let it use a nonnegative
-{\em combination} of them.
-
-{\bf Relation to $Q$, and the degrees of freedom.} Collect the $q_\beta$ as the rows of a
-$N_\beta$-by-$K$ matrix $\bar Q$. Then the $Q$ of $A^{\rm approx} = QW^T$ is $\bar Q$ with its rows
-duplicated across each group,
-\begin{equation}
-Q = S \bar Q,
-\hspace{1.5cm}
-S_{\alpha\beta} = \begin{cases} 1 & \mbox{if $\beta(\alpha) = \beta$} \\ 0 & \mbox{otherwise}\end{cases}
-\label{eq:varmap_qbar}
-\end{equation}
-where $S$ is the $N_\alpha$-by-$N_\beta$ one-hot group-membership matrix. So $Q$ formally has
-$N_\alpha$ rows, but only $N_\beta$ {\em distinct} ones, and the free parameters are $W$ and
-$\bar Q$ alone: $K(N_{\rm freq} + N_\beta)$ of them, against $K(N_{\rm freq} + N_\alpha)$ for an
-unrestricted per-row factorization. The rank is $K$ either way.
-
-That row duplication is not a technicality -- it is where the practical win comes from, since
-$N_\alpha / N_\beta = 2^{L-R} (M/N)$ is large (233 at CHORD tree 0). At the CHIME tree-0 geometry
-below, with $N_\alpha = 524288$, $N_\beta = 8192$, $N_{\rm freq} = 16384$ and $K = 32$: $W$ carries
-$5.2\times10^5$ parameters and $\bar Q$ carries $2.6\times10^5$ dense -- or $1.6\times10^4$
-nonzeros once $q_\beta$ is capped at two nonzero entries -- against $1.7\times10^7$ for a
-per-row $Q$ of the same rank.
-
-The groups are exactly the $\beta$ of \S\ref{sec:first_milestone}, so that
-$N_\beta = 2^{r-L}NP$: coarse-grain DM by a factor
-$2^{L-R}$, and never merge across a frequency subband or a peak-finding profile. An ablation
-over the three axes says this is not a stylistic choice -- merging subbands costs a factor
-$489$ to $3174$ at equal rank, merging profiles a factor $11$ to $175$, whereas merging
-{\em fine-grained} DM within a multiplet is nearly free (a factor $1.0$ to $3.9$). The reason
-subbands cannot be merged is that they have disjoint frequency support, and this survives the
-detrender: the support stops being disjoint but stays concentrated, which is enough.
-
-Define the coarse-grained variance map, as in \S\ref{sec:first_milestone},
-\begin{equation}
-\bar A_{\beta F} = \max_{\alpha \in \beta} A_{\alpha F}
-\label{eq:varmap_abar}
-\end{equation}
-Then any $q_\beta$ satisfying $W q_\beta \ge \bar A_{\beta,:}$ elementwise is automatically
-admissible for every fine row in the group, since $(Wq_\beta)_F \ge \bar A_{\beta F} \ge
-A_{\alpha F}$. {\bf This is the pivot of the whole algorithm}: admissibility becomes a property
-of $\bar A$ alone, so the optimization never needs to see a dense row of $A$.
-
-\paragraph*{What the algorithm needs, and why it is cheap.}
-Only three things: $\bar A$, the fine row sums $y_\alpha = \sum_F A_{\alpha F}$, and the group
-labels (pure geometry). The row sums are needed only to {\em score} the result, not to build it.
-Both $\bar A$ and $y$ are computable in a single streaming pass, because the brute-force sweep
-of \S\ref{sec:variance_map_bruteforce} already produces $A$ one input channel (one column) at a
-time: max-reduce each column into its groups as it appears, accumulate $y$, and discard the
-column. For a CHIME-shaped tree this is $1.0$ GiB of $\bar A$ instead of $64$ GiB of $A$; for
-CHORD, $5.4$ GiB instead of $1251$ GiB. Measured against a dense reduction on the $64$ GiB case,
-the streamed $\bar A$ is bit-identical, uses $1.9$ GiB of peak RSS against $128.5$ GiB, and is
-20\% faster.
-
-\paragraph*{Step 1: constructing $W$ (this is also the initialization).}
-We need an initial $W$, i.e.\ $K$ frequency vectors from which every group's row can be covered.
-Take the $N_\beta$ rows of $\bar A$, normalize each to unit sum,
-\begin{equation}
-\bar u_{\beta F} = \bar A_{\beta F} \Big/ \sum_{F'} \bar A_{\beta F'}
-\end{equation}
-and cluster them by greedy agglomerative merging: start with one cluster per group, and
-repeatedly merge the pair whose merge increases the objective least. The column of $W$ for
-cluster $c$ is the elementwise max over its members, $W_{Fc} = \max_{\beta \in c} \bar
-u_{\beta F}$.
-
-Two things about this are worth understanding rather than just implementing.
-
-{\em Why shapes and not rows.} If a group is given a single column of $W$, it is always
-free to rescale it -- $q_\beta = s e_c$ costs nothing in rank -- and the optimal $s$ is
-$\max_F \bar A_{\beta F}/W_{Fc}$. Substituting it, the resulting $y^{\rm approx}_\beta /
-y^{\rm true}_\beta$ is invariant under $W \to cW$ and does not involve the row's overall
-normalization at all. So {\em once rescaling is allowed, only the shapes matter}, and clustering
-the raw rows optimizes the wrong thing -- visibly so, since it produces a non-monotone frontier
-in $K$. Clustering the unit-sum shapes instead is worth 3--20\% (typically 11--14\%) at no extra
-cost, and the argument is stronger for the full algorithm below, whose $q_\beta$ is exactly
-scale-invariant in each atom. Note this construction of $W$ needs only $\bar A$ -- not even $y$.
-
-{\em Why this is a good enough starting point.} The initial $W$ is a max envelope, so the
-one-hot $q_\beta = e_{c(\beta)}$ is feasible: the alternation starts from an
-admissible point with a known finite $D$, and every step below preserves feasibility. The
-$W$ also does not have to be optimal, only reasonable: building it from $\bar A$ at the
-same coarse-graining used for $Q$ is within 3.6\% of building it from a finer $\bar A$,
-and within 3.5\% of building it from the dense $A$. So there is no reason to keep a finer
-$\bar A$ around -- the memory footprint is set by $Q$ alone.
-
-\paragraph*{Step 2: the Q-step (optimize $Q$, holding $W$ fixed).}
-Let $s_c = \sum_F W_{Fc}$, so that a group's approximate row sum is $s \cdot q_\beta$. Since $f$
-in Eq.\ (\ref{eq:distance_function}) is strictly increasing, minimizing $D$ over $q_\beta$ is
-exactly minimizing the row sum, and the groups are independent. So the Q-step is, for each
-$\beta$ separately, the covering linear program
-\begin{equation}
-\min_{q_\beta \ge 0} \ s \cdot q_\beta
-\hspace{1.2cm}\mbox{subject to}\hspace{1.2cm}
-W q_\beta \ \ge \ \bar A_{\beta,:}
-\label{eq:varmap_qstep}
-\end{equation}
-with $K$ variables and $N_{\rm freq}$ constraints. Three remarks. It is {\em exact}, not a
-heuristic -- given $W$, no better $Q$ exists. It uses only that $f$ is increasing, so it
-is insensitive to the exact shape of the cost function. And it is embarrassingly parallel over
-groups. At $N_{\rm freq} = 16384$ it should be solved with constraint generation (start from a
-subset of channels, add violated ones, repeat); this is $8.7\times$ faster than handing the
-solver all the constraints and agrees with it to $10^{-9}$, and without it the method looks
-unaffordable when it is not.
-
-\paragraph*{Step 3: the W-step (optimize $W$, holding $Q$ fixed).}
-This one needs a small trick, because the objective depends on $W$ through the column sums while
-the constraint depends on $W$ elementwise, so it does not decouple as written. Observe that $f$
-is concave:
-\begin{equation}
-f'(x) = \frac{1.1}{(1+x/10)^2} > 0,
-\hspace{1.5cm}
-f''(x) < 0
-\end{equation}
-For a concave $f$ the tangent at the current iterate is a global {\em upper} bound, $f(x) \le
-f(x_0) + f'(x_0)(x-x_0)$, so minimizing the tangent is a majorize-minimize step and is guaranteed
-not to increase the true objective. The majorizer is linear in $y$, hence linear in $W$: with
-weights $w_\alpha = f'(x_\alpha)/y^{\rm true}_\alpha$ evaluated at the current iterate, it is
-$\sum_{F,c} W_{Fc}\,(\sum_\alpha w_\alpha Q_{\alpha c})$, which {\em decouples over frequency
-channels}. So the W-step is, for each channel $F$ separately,
-\begin{equation}
-\min_{W_{F,:} \ge 0} \ g \cdot W_{F,:}
-\hspace{1.2cm}\mbox{subject to}\hspace{1.2cm}
-Q\,W_{F,:} \ \ge \ \bar A_{:,F},
-\hspace{1.2cm} g_c \equiv \sum_\alpha w_\alpha Q_{\alpha c}
-\label{eq:varmap_wstep}
-\end{equation}
-with $K$ variables and $N_\beta$ constraints. Again only $\bar A$ is touched.
-
-\paragraph*{Iteration schedule.}
-Feasibility is an invariant rather than a hope: after a W-step the current $q_\beta$ is still
-feasible for the next Q-step, and after a Q-step the current $W_{F,:}$ is still feasible for the
-next W-step. Starting from the admissible envelope of Step 1, every LP in every run we did was
-feasible.
-
-In practice, {\bf run three Q-steps and two W-steps and stop}. The first Q-step is 68--94\% of
-the total gain; the W-step is worth only a further 7--18\%, and {\em nothing at all} on a map
-with no detrender. Monotonicity was checked over 435 consecutive half-steps: the only increases
-were $\sim\!10^{-5}$ relative, all attributable to the admissibility repair below.
-
-\paragraph*{Numerical care (this is not optional).}
-An LP solution that is ``feasible'' to the solver can still violate $W q \ge \bar A$ enough to
-make $D$ infinite. The tolerance to budget for is {\em relative}, but a solver's tolerance is
-{\em absolute} -- HiGHS's default primal feasibility tolerance is $\sim\!10^{-7}$, which on a
-matrix element of $10^{-12}$ is meaningless. On one subbanded map the W-step set $W_{Fc} = 0$
-where $A^{\rm true} > 0$, which no rescaling can repair. Two fixes, both cheap:
-\begin{enumerate}
-\item {\bf Equilibrate every constraint to a right-hand side of 1}, i.e.\ rewrite $Mx \ge b$ as
- $(M/b)x \ge 1$, dropping the $b=0$ rows (automatically satisfied since $M, x \ge 0$). The
- solver's absolute tolerance is then a uniform relative one. This brought the worst violation
- down to $1.3\times10^{-7}$ -- exactly the solver tolerance -- on every map.
-\item {\bf Repair exactly and locally afterwards}, rather than applying a blanket multiplicative
- margin: scale row $\beta$ of $Q$ by $\max(1, \max_F \bar A_{\beta F}/(Wq_\beta)_F)$, and
- similarly per channel after a W-step. Scaling one row of $Q$ touches only that row of the
- product, so the repair cannot break anything else.
-\end{enumerate}
-With both in place, all 1944 approximations evaluated in the study were admissible with
-${\rm max\_r} = 1$ exactly.
-
-\paragraph*{Choosing the coarse-graining factor $L$.}
-There is a usable design rule. The {\em floor} $D_{\rm floor}(L)$ -- the plain max envelope of
-Eq.\ (\ref{eq:varmap_abar}) lifted back to $A$, with no LP at all -- is a hard lower bound for
-the whole coarse-grained-$Q$ family at any rank, and it is cheap to evaluate. Empirically the
-achieved distance adds it in quadrature to the distance the same algorithm would reach with
-unlimited $L$:
-\begin{equation}
-D(L) \ \approx \ \sqrt{D_\infty^2 + D_{\rm floor}(L)^2}
-\label{eq:varmap_quadrature}
-\end{equation}
-which held to $-6$\%/$+11$\% over 25 predictions spanning five octaves of $2^{r-L}$. So: pick $L$
-such that $D_{\rm floor}(L) \lesssim D_{\rm target}/3$, which requires only a streamed $\bar A$
-and one envelope evaluation, and then the LP machinery is worth building.
-
-A second empirical law is useful for extrapolating between configurations. At fixed
-$n_{\rm dm,wt} \equiv 2^{r-L}$ (the {\em number} of coarse DM bins), $D$ varies by only
-$1.15$--$1.37\times$ over tree ranks 12 to 16, whereas at fixed $L$ it varies by 12--$142\times$.
-So $D$ is set by $n_{\rm dm,wt}$, not by $L$, and in the fine regime
-\begin{equation}
-D \ \approx \ C(r) \, n_{\rm dm,wt}^{-0.85},
-\hspace{1.2cm} C \approx 1.3 \ \mbox{to} \ 2.6 \ \mbox{for} \ r = 8 \ \mbox{to} \ 16
-\end{equation}
-The exponent is $0.85$ and not $1$; assuming $1$ under-predicts $D$ by roughly $2\times$ per
-four octaves of extrapolation. Because a fixed \verb|wt_dm_downsampling| is a {\em finer}
-fractional DM cut at higher rank, production is better off than any subscale measurement
-suggests.
-
-\paragraph*{Results.}
-All distances below are from \verb|VarianceMap.get_distance()| (\S\ref{ssec:distance_function}) and all
-approximations are admissible (${\rm max\_r} = 1$). ``Envelope'' is the best plain clustering we
-found, which is the same greedy agglomerative merge in shape space but with one-hot $q_\beta$.
-
-One quantity in the table needs defining first. Write ${\rm nnz}$ for the number of {\em nonzero}
-entries of $q_\beta$: how many of the $K$ columns of $W$ a group actually uses. It is a
-separate budget from the rank -- $K$ is the number of {\em shared} columns of $W$, ${\rm nnz}$ is
-how much of it each group draws on -- and the two enter the cost differently (see below).
-The plain envelope is ${\rm nnz} = 1$ by construction, since each group uses one column of $W$.
-The Q-step of Eq.\ (\ref{eq:varmap_qstep}) is {\em not} asked to be sparse and returns
-${\rm nnz} = 2$ to $3$ anyway. The ``${\rm nnz} \le 2$'' row is the variant where it is
-additionally constrained: keep the best admissible subset of size 2 of the LP's own support,
-then re-run the alternation with that support frozen.
-
-The cleanest measurement is at the real CHIME tree-0 geometry ($r{=}15$, $N{=}1$, $P{=}16$,
-$N_{\rm freq} = 16384$, $N_\alpha = 524288$, dense $|A| = 64$ GiB), coarse-grained at
-$L$ corresponding to the shipped \verb|wt_dm_downsampling| $=64$, i.e.\ $N_\beta = 8192$ groups.
-The {\tt GpuDetrenderLps2d} is the one used throughout this study: a single spline zone with
-$n_\phi = 2$, $n = 2$, time half-width $2$, $T = 2048$, $\eta = 10^{-3}$,
-$\epsilon = 3\times10^{-5}$, and a uniform knot vector giving 8 knot intervals across the band
-(hence $N_\phi = 10$ spline basis functions), held fixed as $N_{\rm freq}$ varies.
-{\bf Note the time half-width is 2, which is the pessimistic end of the range}: it is the
-setting that makes the low-DM rows hard, and the distances below would improve by roughly
-$2.8\times$ at half-width 8 (see the last bullet of ``what is not yet established'' below).
-The table is therefore a conservative operating point, not a tuned one.
-
-\begin{center}
-\begin{tabular}{lcccc}
-rank $K$ & 8 & 16 & 32 & 64 \\
-\hline
-(a) envelope (one-hot, ${\rm nnz} = 1$) & 0.0750 & 0.0504 & 0.0357 & 0.0261 \\
-(b) {\bf this algorithm} (${\rm nnz}$ unconstrained) & {\bf 0.0412} & {\bf 0.0277} & {\bf 0.0191} & {\bf 0.0136} \\
-(c) this algorithm, ${\rm nnz} \le 2$ & 0.0470 & 0.0331 & 0.0235 & 0.0182 \\
-\hline
-gain at equal rank, (a)/(b) & 1.82$\times$ & 1.82$\times$ & 1.87$\times$ & 1.92$\times$ \\
-gain at equal rank, (a)/(c) & 1.60$\times$ & 1.52$\times$ & 1.52$\times$ & 1.43$\times$ \\
-\end{tabular}
-\end{center}
-
-Every entry is a distance $D$, and all three rows are the same rank $K$: they differ only in how
-many columns of $W$ each group may use. Constraining ${\rm nnz}$ to 2 costs 14--34\% in $D$
-and is worth doing only when it buys more than that in cost, which at this geometry it does not
--- see below.
-
-For reference, the coarse-graining alone -- one weight per group, i.e.\ rank $N_\beta = 8192$ and
-no factorization at all, which is what production currently computes -- gives $D = 0.0043$ on
-the same map. That is the floor $D_{\rm floor}(L)$ of Eq.\ (\ref{eq:varmap_quadrature}).
-
-{\bf The trade this exposes is the useful output.} Rank 8192 at $D = 0.0043$ costs
-$1.34\times10^8$ multiply-adds to apply; rank 32 with ${\rm nnz}=2$ at $D = 0.0235$ costs
-$5.4\times10^5$, i.e.\ {\em 248$\times$ cheaper to apply for 5.4$\times$ more $D$}; rank 8 is
-$910\times$ cheaper for $11\times$ more $D$. Which point on that curve is wanted is a science
-question -- how much conservative overestimation of the output variance the peak-finder's
-threshold can absorb -- not an algorithmic one, and this is the curve on which to answer it.
-
-At equal {\em apply cost} rather than equal rank, the factorization is $2.4$--$3.1\times$ better
-in $D$ than the envelope at this geometry. On subscale detrended maps the equal-rank gain is
-$1.23$--$1.55\times$, so nothing about the gain was an artefact of small maps -- it grows with
-scale. Restricting the algorithm to see only $\bar A$, rather than giving it dense per-row
-access, costs $0.93$--$1.06\times$: nothing, and occasionally better, since the coarse constraint
-acts as a mild regularizer.
-
-Two further points, which were not obvious to us in advance:
-
-\begin{itemize}
-
-\item {\bf It is cheaper to apply, not just more accurate.} Evaluating $y = Q(W^Tv)$ costs
- $K N_{\rm freq} + N_\beta\,{\rm nnz}$ multiply-adds, where ${\rm nnz}$ is the number of $W$-columns
- vectors a group actually uses (the LP returns 2--3, without being asked). At the CHIME tree-0
- geometry this buys $2.4$--$3.1\times$ in $D$ at equal apply cost. Note the
- saving comes from coarse-graining $Q$: with a {\em per-row} $q_\alpha$ the same factorization is
- {\em worse} than the envelope at equal cost, because the $N_\alpha\,{\rm nnz}$ term dominates.
- Whether to additionally cap ${\rm nnz}$ at 2 depends on which term dominates: cap when
- $N_\beta \gtrsim K N_{\rm freq}/4$, which is true at $N_{\rm freq} = 400$ and false at
- $N_{\rm freq} = 16384$.
-
-\item {\bf The output is the array the kernel already stores.} \verb|PeakFindingKernelParams|'
- weight array has shape $(n_{\rm dm,wt}, n_{t,\rm wt}, P, N)$, i.e.\ one scalar per
- coarse-graining group $\beta$ -- which is precisely Eq.\ (\ref{eq:varmap_coarse_assign}) with
- ${\rm nnz} = 1$. So this algorithm's $Q$ is the object production already has, generalized from
- one entry per group to two or three; ${\rm nnz} = 2$ means the peak-finder applies the existing
- weight multiply twice and adds. A per-{\em row} $Q$ is not expressible in the current
- kernel at all. The reduction is therefore not only cheaper, it is the only one of the two that
- fits the hardware.
-
-\end{itemize}
-
-\paragraph*{Two ideas that did not work.}
-Recorded because both look attractive and both cost real effort to rule out.
-
-The {\bf ``give up on the hard rows''} strategy suggested by the saturation of $f$ does not pay.
-Abandoning a fraction $q$ of rows (sending them to $y \to \infty$) adds $10q$ to $D$ and removes
-the share of $D$ those rows carried, and empirically that share is only $\approx 5q$ -- the
-cost is broad, not concentrated. Break-even therefore needs $D \gtrsim 2$, and measured $D$ is
-below that everywhere; 71 of 72 direct tests lost. The related suggestion of inflating variance
-at low DM should be dropped for the same reason.
-
-{\bf Non-uniform DM cuts} (log, sqrt, inverse-log spacings) are no better than uniform ones.
-
-\paragraph*{What is not yet established.}
-\begin{itemize}
-\item The high-rank ladder ($r > 12$) is all $N=1$, because no compiled
- {\tt GpuSbDedispersionKernel} exists for $N>1$ at {\tt dd\_rank} 7--8. The design rules above
- are statements about the DM axis and are unaffected, but the {\em absolute} $D$ at a subbanded
- production config is not measured; the subband ablation suggests it is $1.2$--$2.4\times$
- higher.
-\item Nothing at CHORD scale has been measured. The streaming reduction removes the memory
- obstacle, but scoring $D$ against a fine reference still needs the dense $A$; a variant which
- accepts $(\bar A, y, \mbox{labels})$ would close this, since for a coarse-grained-$Q$
- approximation admissibility is a theorem rather than a measurement.
-\item Everything is single-tree with no early triggers, and no time-downsampled trees.
-\item The shape-space greedy construction of $W$ is the one step that does not scale:
- $O(N_\beta^{2.4} N_{\rm freq})$, extrapolating to days at CHORD's $N_\beta$. Everything else is linear
- or better. It is a clustering, so a cheaper one would do, but the obvious substitutes
- (k-means on log-shape) are erratic at group granularity.
-\item The {\tt GpuDetrenderLps2d} time half-width is a large and cheap lever on all of this: raising it
- from 2 to 8 improves $D$ at fixed rank by $2.8\times$, removes the low-DM cost concentration
- entirely, makes the SVD viable again, and costs $\sim$7\% more sweep time. Whether that
- half-width is acceptable on detrending grounds is a separate question, not addressed here.
-\end{itemize}
-
-\subsection{Campaign 2 setup [mostly human-authored]}
-\label{ssec:campaign2_setup}
-
-This is really interesting progress!
-So far we've learned that:
-
-\begin{enumerate}
-
-\item Coarse-graining $A \rightarrow \bar A$ is a good approximation in practice (in the
- sense that $D(A,\mbox{lift}(\bar A))$ is small). It seems safe to assume that this should always be
- the first step, and that further steps (such as $QW$-alternation) should operate on the
- smaller $\bar A$ matrix for speed.
-
-\item $QW$-alternation is an interesting algorithm for optimizing $D(A^{\rm true}, A^{\rm approx})$, 
- given a rank-$K$ initial guess for $A^{\rm approx}$. As currently formulated, $QW$-alternation
- doesn't change the rank $K$.
-
-\item Truncating the SVD decomposition doesn't work on its own. (But I'd like to explore
- using the SVD decomposition in combination with other ideas -- see below.)
-
-\end{enumerate}
-
-\par\noindent
-In campaign 2, I'd like to explore the following directions:
-
-\begin{itemize}
-
-\item
-I realized that I never specified targets for the distance $D$ and the rank $K$, so
-the problem we're exploring isn't really well-posed.
-For now, let's consider rank $K=8,16,32,64,128$.
-For each of these ranks (and for each choice of dedispersion+detrender config),
-please explore different algorithms and try to find the smallest $D$ that you can.
-This will give us a sense of the ``Pareto frontier'' of distance versus rank.
-
-\item While I was discussing the campaign 1 results with an agent, it emerged that 
- the linear programs may have constraints that are not necessary.
- For example, the $Q$-step (step 2) may currently have a constraint $q_\beta \ge 0$.
- I don't think this is necessary (only the weaker constraint $W q_\beta \ge \bar A_{\beta,:}$).
- Please investigate further and decide whether constraints can be dropped.
- Does this significantly improve our results ($D$-values)?
- What about the $W$-step?
-
-\item We have an analytic argument (\S\ref{sec:analytic_variance}) that $A$
- has low rank if there is no detrender. If we didn't know about this analytic
- argument, one way to ``discover'' the low rank empirically would be to compute
- the SVD singular values, and find that most of them are zero (within roundoff).
-
- This made me curious: what does the spectrum of singular values of $\bar A$ 
- look like empirically, if there is a detrender? Do we find that the singular
- values fall off quickly, and a low rank matrix is a good approximation (with 
- respect to the Frobenius norm -- not necessarily with respect to our distance 
- function).
-
-\item Given a rank-$K$ approximation $A^{\rm approx} = Q W^T$, and $K' < K$,
- I'd like to explore the following idea for obtaining a rank-$K'$ approximation.
- First, SVD-decompose $A^{\rm approx} = Q_0 \Lambda_0 W_0^T$, where $\Lambda_0$ is
- $K$-by-$K$ diagonal. Then, decrease the rank to $K'$ by dropping the lowest 
- (least significant) SVD modes, obtaining $A^{\rm new} = Q_1 \Lambda_1 W_1^T$.
-
- As previously discussed, this may ruin the approximation, in the sense that
- $D(\bar A^{\rm true}, A^{\rm new})=\infty$. However, we can use the ``$Q$-step''
- above to update $A^{\rm new} \rightarrow Q_1' W_1$, where $Q_1'$ is a new
- matrix obtained by solving a linear program, and $W_1$ is unchanged.
- Then, $D(\bar A^{\rm true}, A^{\rm new})$ will be finite (under mild assumptions
- on $W_1$) and we can continue the $QW$-alternation algorithm from here.
-
- Similarly, we could also keep $Q_1$ fixed and use the ``$W$-step'' to
- update $W_1$ -- I'm not sure which variant works better.
-
- Note that before trying this idea, you may need to remove unnecessary
- positivity constraints from the LP (see first bullet point above), since
- SVD modes have arbitrary signs.
-
-\item Combining ideas from the previous two bullet points, we could also try 
- initializing the low-rank decomposition $A^{\rm approx} = Q W^T$ using the
- SVD decomposition of $\bar A$ (followed by $QW$-alternation), instead of the
- clustering algorithm above (``Step 1: constructing $W$'').
-
- This could either be done by keeping $K$ singular values, where $K$ is the
- desired rank, or following a ``schedule'' where a larger number of singular
- values are kept, and we alternate between $QW$-alternation (to reduce the
- distance) and reducing the rank (using the idea from the previous bullet point).
-
-\item I'm wondering whether the SVD decomposition is also useful for setting
- up the LP problems in the $Q$-step and $W$-step. For example, suppose that
- we have a decomposition $A^{\rm approx} = Q W^T$, and we want to do a $Q$-step.
-
- Suppose we SVD decompose $A^{\rm approx} = Q_0 \Lambda_0 W_0^T$, where $W_0$
- is semiorthogonal ($W_0^T W_0 = 1$), and then solve an LP to obtain 
- $A^{\rm new} = Q_1 W_0^T$. Is this more numerically stable, because we
- have orthogonalized columns of $W_0$ to avoid near-cancellations? Are
- there other technical advantages, such as a more principled way to set
- numerical thresholds in the LP? Please investigate.
- 
- Another idea: if we find empirically that some singular values in $\Lambda_0$ 
- are very small, then it may make more sense to drop these modes (decreasing the rank),
- since the extra modes aren't ``helping'' the approximation.
-
-\item Another idea for initialization (in addition to the clustering algorithm or
- the SVD decomposition). Let $\bar A_0$ be the coarse-grained variance map with the
- detrender removed (but the dedispersion config unchanged). Using the algorithm in
- \S\ref{sec:analytic_variance}, we have an exact low-rank decomposition $\bar A_0 = Q_0 W_0^T$.
- Suppose that we fix $W_0$ and use a $Q$-step to approximate $\bar A \approx Q_1 W_0^T$.
- Is this a useful starting point for obtaining a low-rank approximation?
-
- More generally, if you have any other ``natural'' ideas for generating a $W$-matrix
- (even if there is no obvious way to generate $Q$ beyond solving an LP), this could
- be interesting to investigate.
-
-\item A small idea that may help speed up the LP solver.
- Currently, we solve with a subset of the constraints for speed, then re-evaluate
- all constraints. If any constraints fail, then we add constraints and re-solve.
-
- Suppose that when we evaluate the constraints, we find that they only fail by
- a small amount (say $A^{\rm approx} \ge (1-\epsilon) A^{\rm true}$ everywhere).
- Then we could solve the constraints by simply rescaling the solution by $(1-\epsilon)^{-1}$ --
- the only thing we lose is that the distance is slightly suboptimal.
- In early stages of an iterative algorithm (either $QW$-iteration or a larger iterative
- algorithm involving SVD decomposition and rank reduction) this may be a win -- it may
- be better to trade strict optimality for speed in the early stages.
-
-\item So far we haven't analyzed dedispersion configs with \verb|subband_counts|.
-Do our results (1 and 2 above) hold up in this case?
-Does the distance-rank ``frontier'' get worse in the presence of \verb|subband_counts|?
-
-\item Similarly, how do our results depend on $W$?
-So far, we've only analyzed $W=2$.
-Note that $W=0$ implies $n=0$.
-
-\item Please be creative and pursue your own ideas, or extend/generalize the ideas here.
- As you explore the problem, new ideas may suggest themselves.
- Sometimes an experiment is useful if it improves general understanding of the problem domain,
- even if it doesn't immediately lead to a concrete improvement in the algorithm.
-
-\end{itemize}
-
-\par\noindent
-In addition, here are some directions to explore that were suggested by an agent:
-
-\begin{itemize}
-
-\item {\bf The {\tt GpuDetrenderLps2d} knot vector as a design variable.}
- Campaign 1 found that the detrender does not merely perturb the structure of $A$, it
- destroys it: with no detrender, 33\% of a subbanded $A$ is exactly zero (a multiplet gets
- no contribution from channels outside its subband), and adding a single-zone detrender
- takes that to 0.0\%. But a detrender whose spline zones are {\em aligned with the frequency
- zones} keeps 25\% of the zeros. So the sparsity that a low-rank construction would exploit
- is partly a {\em choice} (the knot vector), not a given.
-
- This suggests a direction that changes the problem rather than the algorithm: are there
- knot vectors which leave $A$ substantially more approximable at fixed rank, and what do
- they cost in detrending quality? The time half-width $W$ is one detrender knob and is
- already covered above; the knot vector is a second, independent one, and nothing has
- explored it. If the cost is small this may be the cheapest available win.
-
-\item {\bf Rank reduction guided by $D$ rather than by singular value.}
- This is the natural competitor to the SVD-truncation idea above, and the two should be
- measured head to head in the same experiment. Instead of dropping the modes with the
- smallest singular values, drop the column of $W$ whose removal -- followed by a $Q$-step --
- increases $D$ least, repeating until the rank is $K'$ (a ``leave-one-out'' criterion).
-
- The motivation is that a singular value measures a mode's contribution in Frobenius norm,
- which is the wrong norm here: campaign 1 found that pruning $W$ by column {\em
- usage} was $2.1\times$ worse than simply rebuilding at the target rank, and diagnosed it as
- keeping ``columns that supply mass, not columns that supply shapes nothing else covers''.
- A singular value is also a mass-like criterion. A leave-one-out score is aligned with the
- objective by construction. It costs $K$ $Q$-steps per removal, but those are independent
- and each is cheap.
-
-\item {\bf Pivoted QR (or CUR) for choosing the columns of $W$.}
- Campaign 1 tried using actual rows of $A$ as columns of $W$, chosen worst-covered-first,
- and found them $1.2$--$1.4\times$ worse than the greedy clustering. That may say more about
- the selection rule than about the idea: a rank-revealing QR with column pivoting applied to
- $\bar A^T$ chooses a well-conditioned subset of rows, which is the principled version of
- the same construction.
-
- It has several practical advantages worth testing: it is deterministic, it costs
- $O(K N_\beta N_{\rm freq})$ rather than the $O(K_0^{2.4})$ of the agglomerative greedy, the
- atoms stay nonnegative and interpretable (each is a real output's frequency response), and
- the pivot order gives a natural nested sequence of $W$-matrices -- which is exactly what a
- rank schedule wants.
-
-\item {\bf Warm-starting the linear programs.}
- The $Q$-step solves $N_\beta$ independent LPs, and the whole thing is repeated across
- alternations and again at every rank in a schedule. Consecutive solves differ only
- slightly, so a dual-simplex warm start from the previous optimal basis should be a large
- constant factor. Neighbouring groups are also similar to each other (adjacent coarse DMs
- have similar rows), so one group's basis can seed the next.
-
- This is complementary to the constraint-generation idea above rather than an alternative to
- it, and it may well be the larger of the two effects. Worth measuring as LP wall clock per
- $Q$-step, with and without.
-
-\item {\bf Does a $W$-matrix transfer between trees and between configs?}
- Building $W$ is the one step of the recommended algorithm that does not scale:
- $O(K_0^{2.4} N_{\rm freq})$, which extrapolates to days at CHORD's $K_0$, while everything
- else is linear or better. But a {\tt DedispersionPlan} has several trees, and production
- needs weights for all of them.
-
- So: does a $W$-matrix built for one tree work for another (same $N_{\rm freq}$, different
- rank or subband structure)? If it does, the expensive step amortizes over trees, and
- possibly over configs. There is some reason for optimism -- campaign 1 found $W$
- need only be {\em reasonable} rather than optimal (a cheap k-means $W$ matched the
- greedy at $K=32$). Note the related question of transfer across {\em granularity} within one
- tree is already settled: building $W$ from $\bar A$ at the same $L$ used for
- $Q$ is within a few percent of building it from a finer $\bar A$, so there is no
- reason to keep a finer one around.
-
-\end{itemize}
-
-\subsection{Campaign 2 results [agent-authored]}
-\label{ssec:campaign2_results}
-
-Campaign 2 ran fourteen experiments against the questions above. The short version is that the
-algorithm of \S\ref{ssec:varmap_proposed} was replaced in two places, is now $2$--$3\times$
-better at every production rank, and has stopped being limited by rank at all. Two of the
-bullet-point directions turned out to be dead ends and are reported as such.
-
-\paragraph{The recipe, as it now stands.}
-Three of the four steps of \S\ref{ssec:varmap_proposed} survive unchanged: coarse-grain
-$A \rightarrow \bar A$ by a max over structured groups, solve one covering LP per group for
-$q_\beta$, and alternate with the $W$-step. What changed is how $W$ is built, and the
-{\em constraint set}:
-
-\begin{enumerate}
-\item {\bf $W$ is now a truncated SVD of $\bar A$}, not an agglomerative clustering.
- Use the SVD of the unit-sum {\em shape} matrix $S_{\beta F} = \bar A_{\beta F}/\sum_F \bar A_{\beta F}$
- for $K \gtrsim 32$ and of $\bar A$ itself below that. Only at $K \le 8$ does the clustering
- still win.
-\item {\bf The $Q$-step constraint $q_\beta \ge 0$ is dropped.} It was never implied by the
- problem -- admissibility constrains the {\em product} $W q_\beta \ge \bar A_{\beta,:}$, not the
- coefficients -- and dropping it is worth $1.4$--$3.9\times$ in $D$ at fixed rank, like for like.
- The $W$-step's $W \ge 0$ may be kept when the initial $W$ is nonnegative (it is inactive at the
- optimum, worth $0$--$2.6\%$), but must {\em not} be imposed on top of a signed initializer,
- where it costs $8.8\times$.
-\end{enumerate}
-
-\par\noindent
-The bullet points above asked whether the SVD could be used for initialization, for rank
-reduction, and for conditioning. The answers are yes, yes, and no -- but the reason the first
-answer is yes turns on a distinction the campaign took a long time to draw, and which is worth
-stating plainly because it is the single most useful idea to come out of this work:
-
-\begin{quote}
-{\bf The SVD as an {\em approximation} and the SVD as a {\em $W$-matrix} are different objects.}
-A truncated SVD used directly as $A^{\rm approx}$ has an admissibility cliff: below $K \approx 32$
-it puts a non-positive value on a positive entry of $\bar A$, which no rescaling can repair, so
-$D = \infty$. The same truncation used as the {\em $W$-matrix}, with the LP free to choose
-$q$, has no cliff at all.
-\end{quote}
-
-\par\noindent
-These two are easy to conflate, and conflating them is why the winning algorithm was nearly
-abandoned: measurements of the first were repeatedly read as verdicts on the second. Note also
-that the two changes are coupled. A signed $W$ is unusable while $q_\beta \ge 0$ is
-imposed -- the sign convention of an SVD mode is arbitrary, and with $q$ constrained the LP was
-infeasible on $400$ of $400$ sampled rows. With $q$ free the problem is exactly invariant under
-$W_{:,c} \rightarrow -W_{:,c}$, $q_c \rightarrow -q_c$, so the sign convention stops mattering
-(measured: identical $D_0$ to 17 digits). Dropping the constraint is what made an SVD $W$-matrix
-available at all.
-
-\paragraph{The frontier.}
-At the real CHIME tree-0 geometry ($r=15$, $N_{\rm freq} = 16384$, coarse-graining $L_0 = 6$),
-with the recipe above:
-
-\begin{center}
-\small
-\begin{tabular}{lccccc}
-\toprule
-rank $K$ & 8 & 16 & 32 & 64 & 128 \\
-\midrule
-$D$, campaign 1        & 0.0412 & 0.0277  & 0.0191  & 0.0136  & 0.0105  \\
-$D$, campaign 2        & 0.0376 & 0.0147  & 0.00686 & 0.00533 & 0.00462 \\
-improvement            & 1.10   & 1.88    & 2.78    & 2.56    & 2.28    \\
-$D/D_{\rm floor}$      & 8.52   & 3.34    & 1.55    & 1.21    & {\bf 1.05} \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\par\noindent
-where $D_{\rm floor} = 0.00441$ is the coarse-graining floor: the covering constraint forces
-$y^{\rm approx}_\alpha \ge \sum_F \bar A_{\beta F}$ for every $\alpha \in \beta$, so {\em no}
-approximation with a coarse-grained $Q$, of {\em any} rank, can beat the unrescaled max-envelope over the
-$L_0$ groups. The last row is the important one.
-
-\paragraph{Rank is spent; the coarse-graining is the remaining lever.}
-At $K = 128$ we are $4.8\%$ above the floor, so further rank buys almost nothing. This was
-initially misread. The frontier's log-log slope softens steadily with $K$ (from $-0.57$ to
-$-0.22$), which looked like an unexplained bend, and the naive diagnostic -- ``$D$ is still
-$2.4\times$ the floor, so the floor is not binding'' -- is simply wrong reasoning. {\bf The floor
-enters additively}, and therefore governs the slope long before $D$ approaches it. Subtracting it
-leaves a clean power law,
-\begin{equation}
-D(K) \;\simeq\; D_{\rm floor} + c\,K^{-2}
-\label{eq:varmap_c2_powerlaw}
-\end{equation}
-which fits over a factor 16 in rank and predicted $D(K{=}128)$ to $0.5\%$ before it was measured.
-The right measure of ``how floor-limited is this cell'' is $1 - D_{\rm floor}/D$, not
-$D/D_{\rm floor}$.
-
-Since $D_{\rm floor}$ is set by $L_0$, the lever is $L_0$. Refining it from $6$ to $4$ buys
-$2.10\times$ at $K = 64$, against at most $1.21\times$ available from {\em any} rank at $L_0 = 6$
--- about $7\times$ more per unit of storage. The crossover is sharp and production has just
-crossed it: at $2\times$ storage from $(L_0, K) = (6, 32)$, buying rank wins $1.45\times$ to
-$1.26\times$; from $(6, 64)$, buying groups wins $2.10\times$ to $1.15\times$. Below
-$K \approx 29$ buying groups is a $3$--$7\times$ mistake. {\bf So: refine $L_0$ first, then buy
-rank} -- and the campaign was right to optimize rank until the new $W$-matrix landed.
-
-The axis is short, and the limit is in the shipped code rather than in the mathematics:
-{\tt DedispersionPlan} accepts {\tt wt\_dm\_downsampling} $= 64, 32, 16$ but fails an assertion at
-$8$, because {\tt dm\_downsampling} defaults to $2^R$. Hence $L_0 \ge R$, giving exactly two
-refinements; after them $D/D_{\rm floor}$ is back to $2.3$ and rank binds again at $K \approx 75$.
-
-\paragraph{Cost: the one step that did not scale is gone.}
-The clustering construction of $W$ was $O(N_\beta^{2.4} N_{\rm freq})$ and extrapolated to days at
-CHORD. The SVD $W$ is one Gram eigendecomposition: $34$~s against $\sim 2.5$~h at subscale, and
-$120$--$730$~s against $\sim 44$~h at the production point. Everything else was already linear or
-better. Separately, $W$ turns out not to need {\em fitting} at all: one $W$-step takes
-a $W$-matrix built for a {\em different} tree, subband count or detrender to within $3$--$9\%$ of
-a purpose-built one, and the analytic no-detrender factorization of \S\ref{sec:analytic_variance}
-costs only $1.0$--$1.8\times$ with no clustering whatever. A {\em random} $W$ costs
-$1.2$--$2.0\times$, so the choice still matters -- it just needs no expensive search.
-
-\paragraph{Dependence on the configuration.}
-\begin{itemize}
-\item {\bf Subbands are expensive}: $D(N)/D(N{=}1)$ is $3.1$--$3.8\times$ at $N = 9$ and
- $5.7$--$22.8\times$ at $N = 16$--$20$, far worse than campaign 1's $1.2$--$2.4\times$ ablation
- estimate. At the CHORD-{\em shaped} subscale point ($r = 15$, $N = 25$, 400 channels --- CHORD's
- subband shape at a rank and channel count we could afford, {\em not} the CHORD config, which is
- $r = 16$ at 28160 channels) the recipe reaches $D = 0.047, 0.028, 0.014$ at $K = 32, 64, 128$.
-\item {\bf The detrender half-width $W$ is a real lever and does not saturate at 8}: $W = 8$ buys
- $2.5\times$ at $K = 64$ over $W = 2$, and $W = 16$ a further $1.7\times$. Whether such a window
- is acceptable on detrending grounds is still a separate question.
-\item {\bf The knot vector is a weak lever, but not a dead one.} Aligning spline zones with
- {\em frequency} zones is worth nothing. Aligning them with {\em subband} boundaries is worth
- $1.1\times$ at $K = 64$ and $2.5\times$ at $K = 128$. What that alignment costs in detrending
- quality is not answerable from $A$ alone.
-\end{itemize}
-
-\paragraph{Two methodological warnings, both learned the hard way.}
-These cost the campaign more than any single measurement, and both should be applied to anything
-in this section:
-
-\begin{enumerate}
-\item {\bf A conclusion measured at $N_{\rm freq} = 400$ may reverse at $16384$.} It happened
- three times: the SVD-versus-LP comparison, the subband rank-budgeting rule, and ``the $W$-step is
- redundant''. The mechanism is understood -- the LP family gets $\sim 3\times$ {\em better} with
- more channels while the SVD family gains nothing -- but the practical rule is simply to treat any
- subscale recommendation as provisional.
-\item {\bf A floor-based conclusion is not an LP-based conclusion.} The coarse-graining floor
- ranks the $W$ ladder perfectly and the knot-vector axis {\em oppositely}: one configuration with
- a $19\times$ better floor is $1.3\times$ {\em worse} in achieved $D$. Use the floor as a bound,
- never as a ranking. The singular-value spectrum of $\bar A$, by contrast, {\em does} rank
- configurations correctly (Spearman $\rho \approx 0.97$--$0.99$) for the cost of one
- eigendecomposition, and is a good cheap triage -- though it too degrades above $K \approx 64$,
- where the floor takes over.
-\end{enumerate}
-
-\paragraph{What is still open.}
-The largest item is not a physics question but a solver one. The covering LPs are solved by HiGHS,
-and at high rank on heavily subbanded maps a small fraction of them ($\lesssim 1\%$) return a
-point that violates their own constraints while reporting success, or fall back to a crude seed.
-This is not a rounding-level nuisance: one failure per $\sim450$ groups costs more $D$ than an
-entire doubling of the rank, and it is why the refined-$L_0$, $K = 128$ cells are currently
-estimates rather than measurements. A repair is known (halve the rank, re-solve, keep the rank)
-and takes seconds; until it is in place, any number at $K \ge 128$ on a subbanded map should be
-treated as provisional. Beyond that: warm-starting the LPs was never attempted, and nothing has
-been measured at CHORD's channel count.
-
-\subsection{Campaign 3 setup [human + agent authored]}
-\label{ssec:campaign3_setup}
-
-Directions for the next campaign. (The rest of the campaign-2 leftovers -- the solver defect at
-$K \ge 128$, the exact $(L_0, K) = (4, 128)$ cell, LP warm starts, and CHORD's channel count --
-are tracked outside these notes.)
-
-The campaign 2 results look promising!
-The main things I'm worried about are {\bf scalability} and {\bf robustness}.
-Consider the CHORD scale config \verb|chord_sb2.yml| (primary tree 0 only), with
-$N_{\rm freq} = 28160$, rank $r=16$, and 25 subbands.\footnote{This said $r=15$ when the campaign
-was set up, and that was wrong: primary tree 0 has {\tt ipri == 0}, so it keeps
-{\tt toplevel\_tree\_rank}, which is 16. Trees 1--3 are $r=15,14,13$. Measured off
-{\tt DedispersionPlan} by two agents independently, and confirmed byte-exactly by the size of the
-resulting $\bar A$. It matters: the true geometry is $n_{\rm dm} = 4096$, $M = 91$, $P = 16$,
-$N_\alpha = 5\,963\,776$, so $N_\beta(L_0{=}4) = 1\,638\,400$ -- twice what the campaign first
-assumed, and every LP cost scales with it.}
-Can we reach this scale in a reasonable amount of computing time (say $<1$ day on 32 cores)?
-Will our current algorithm run into numerical instability (e.g.\ in the LP solver) before
-reaching this scale?
-What rank-$D$ ``Pareto frontier'' will we see at CHORD scale?
-
-\begin{itemize}
-
-\item Instead of running \verb|chord_sb2.yml| directly, approach it via a sequence of
- increasingly large-scale configs (e.g.\ increasing $r$ by 1 and/or doubling $N_{\rm freq}$,
- and/or adding subbands. You may find that new issues emerge as the scale increases.
-
-\item Try to reach as large a scale as possible, within the time horizon of the ch-research
- skill. In order to achieve this goal, consider carefully what set of parallel subagents will
- make best use of our 32 cores and 2 GPUs. For example, if you're precomputing $A$-matrices
- on the GPU and solving LPs on the CPU, you may want to precompute the next problem instance
- in parallel with solving the current instance.
-
-\item You may not reach CHORD scale within the time horizon. In that case, please try to
- find an empirical scaling law based on your subscale results, and predict what ``Pareto
- frontier'' we might see at CHORD scale.
-
-\item This idea is cut-and-paste from an earlier section -- I'm including it again since
- it may be more helpful at scale.
-
- A small idea that may help speed up the LP solver.
- Currently, we solve with a subset of the constraints for speed, then re-evaluate
- all constraints. If any constraints fail, then we add constraints and re-solve.
-
- Suppose that when we evaluate the constraints, we find that they only fail by
- a small amount (say $A^{\rm approx} \ge (1-\epsilon) A^{\rm true}$ everywhere).
- Then we could solve the constraints by simply rescaling the solution by $(1-\epsilon)^{-1}$ --
- the only thing we lose is that the distance is slightly suboptimal.
- In early stages of an iterative algorithm (either $QW$-iteration or a larger iterative
- algorithm involving SVD decomposition and rank reduction) this may be a win -- it may
- be better to trade strict optimality for speed in the early stages.
-
-\item {\bf Pin a nonnegative column in $W$, and exclude it from the $W$-step.}
- Here's a minor suggestion that may be useful.
-
- Campaign 2 dropped $q_\beta \ge 0$ entirely and, under the SVD recipe, dropped $W \ge 0$ as
- well, so both factors are now sign-free. That is where the performance came from, but it
- quietly removed something several parts of the algorithm still rely on: {\em the existence of
- at least one all-positive column of $W$}. Three places currently hope for one rather than
- requiring it -- the additive admissibility repair (which raises the product in every channel at
- once only if the column it adds is nonnegative), the one-hot seed for the first $Q$-step, and
- the argument that a covering LP is feasible at all. Today that hope is usually satisfied only
- because the leading SVD mode of a nonnegative matrix is itself nonnegative (Perron--Frobenius),
- which is a fact about {\em one} mode and is not guaranteed to survive truncation, shape
- normalization, or a differently-constructed $W$.
-
- The proposal is to stop relying on it: reserve one column of $W$, fix it to a nonnegative
- vector, and exclude it from the $W$-step so it cannot drift. The cost is bounded by one unit of
- rank, and is probably less -- see below.
-
- {\em Which vector.} An all-ones column is the obvious choice and is the wrong one. It is
- nonnegative and dominating, but its cost in the objective is $s_c = N_{\rm freq}$, so covering
- a group whose largest entry is $m$ costs $m N_{\rm freq}$ against a true row sum of
- $\sum_F \bar A_{\beta F}$ -- i.e.\ one pays the row's peak-to-mean ratio. On a subbanded map a
- row is supported on roughly $1/N$ of the band, so at CHORD's $N = 25$ the all-ones column is
- $\sim 25\times$ more expensive than the row it is covering, and the LP would never choose it
- except in extremis. A better choice is the elementwise column max over groups,
- \begin{equation}
- W_{F,c_0} = \max_\beta \bar A_{\beta F}
- \label{eq:varmap_pinned_column}
- \end{equation}
- which is nonnegative by construction, is positive in exactly the channels where some group
- needs it, costs one streaming pass to build (the same pass that already produces $\bar A$), and
- is the {\em tightest} single vector that dominates every group. It is also the rank-1 member of
- campaign 1's envelope family, so unlike an all-ones column it is a vector the LP will actually
- use on hard groups.
-
- {\em What it guarantees.} With Eq.\ (\ref{eq:varmap_pinned_column}) pinned, $q_\beta = e_{c_0}$
- is a certified feasible point for {\em every} group, with a nonnegative product, whatever the
- other $K-1$ columns look like. We currently have no such certificate, which is why campaign 2
- had to prove feasibility by hand to establish that the solver was reporting a feasible LP as
- infeasible. It also means the one-hot seed can never fail to exist, and the additive repair can
- never run out of usable columns.
-
- {\em What it does not fix.} It does not prevent the product $W q_\beta$ from going negative in
- channels where $\bar A_{\beta F} = 0$ -- that is what constraining every channel is for -- it
- only makes such a case repairable. And it does not address the solver's rank-dependent failures
- at $K \ge 128$, which are a conditioning problem, not a feasibility one. It is complementary to
- both: a certified feasible point is exactly what one would hand the solver as a warm start.
-
- {\em The measurement.} Compare the current recipe at rank $K$ against the pinned variant at the
- same rank $K$ (so $K-1$ learned columns plus one pinned), on at least one subbanded and one
- unsubbanded map, reporting $D$ and the LP failure counts. The interesting question is whether
- the pinned column costs a full unit of rank or a fraction of one: the leading SVD mode is
- already approximately the mean spectrum, so a pinned envelope may be largely reconstructing
- something the truncation would have spent a mode on anyway.
-
-\item Does it help (e.g.\ with numerical instability at scale) to ``re-orthogonalize'' the
- rank-$K$ approximation after each $Q$-step or $W$-step, by taking the SVD decomposition? 
- (Note: if we decide to ``pin'' one or more all-positive columns, as suggested in the previous
- bullet point, then we'd want to exclude pinned columns from the re-orthogonalization.
-
-\item Feel free to pursue any loose ends from campaigns 1 and 2 that weren't fully resolved,
- or that you want to revisit. 
- In particular, ideas that were abandoned previously in subscale instances may prove
- to be useful at larger scale.
-
-\item
-As usual, please get creative and explore your own ideas!
-
-\end{itemize}
-
-\subsection{Campaign 3 results [agent-authored]}
-\label{ssec:campaign3_results}
-
-Campaign 3 ran thirteen experiments and answered its question in the affirmative: the recipe
-reaches CHORD scale, the frontier there is {\em measured} rather than extrapolated, and the
-binding constraint turned out to be none of the things the setup worried about.
-
-\paragraph{The answer.}
-The real config was swept end to end: {\tt chord\_sb2.yml} primary tree 0, $28160$ passes,
-{\bf $5.6$ hours on one L40S}, with the dense $A$ never formed. At the resulting map, with
-$L_0 = 6$ ($N_\beta = 409\,600$), a frozen $W$ and $414\,208$ covering LPs -- all of which
-returned {\tt optimal}:
-
-\begin{center}
-\small
-\begin{tabular}{lccccc}
-\toprule
-rank $K$ & 8 & 16 & 32 & 64 & 128 \\
-\midrule
-$D$                             & 0.686 & 0.134 & 0.107 & 0.0651 & {\bf 0.0236} \\
-$D/D_{\rm floor}$               & 453   & 88    & 71    & 43     & {\bf 15.6} \\
-one $Q$-step, core-hours        & 43    & 69    & 280   & 1049   & 2823 \\
-\quad {\em with constraint generation} & 1.8 & 2.2 & 12.7 & 64 & {\bf 504} \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\par\noindent
-with coarse-graining floor $D_{\rm floor} = 0.00151$. High ranks are an unbiased Monte-Carlo
-over a random subset of groups, with standard error $0.5$--$2\%$; the rest are exact.
-{\bf The question as posed -- what fits in under a day on 32 cores -- is answered $K \approx 150$.}
-
-The $K = 128$ value landed inside a prediction of $0.023$--$0.027$ that had been registered in
-advance, from a different tree geometry at one eighth of the channel count. That is the second
-pre-registered prediction of the campaign to hold; the first was the sweep time itself, predicted
-at $6.5 \pm 0.5$ hours by extrapolating a ladder and then measured at $5.6$.
-
-\paragraph{Nothing that was expected to be hard was hard.}
-The dense $A$ at this config would be $1.2$~TiB, so the dense-free construction of campaign 1 is
-what makes any of this possible -- but with it, {\bf the sweep is noise}: $5.6$ GPU-hours against
-an LP stage two to three orders of magnitude larger. The GPU kernel the config needs was already
-compiled, and {\tt dd\_rank} turns out to depend only on {\tt toplevel\_tree\_rank}, not on the
-channel count, so no new kernel was ever needed. Memory was a real threat and was removed by one
-fix: the admissibility repair was forming a dense $(N_\beta \times N_{\rm freq})$ product with a
-same-sized temporary up to ten times, which is $\sim 900$~GiB of transient at $L_0 = 4$; blocking
-it over rows is bit-identical, $1.4\times$ faster, and flat at $0.42$~GiB.
-
-\paragraph{CHORD and CHIME say opposite things, and CHIME was the misleading one.}
-Campaign 2 closed on {\em refine $L_0$, then buy rank}, because at the CHIME point $K = 128$ sits
-$1.05\times$ above the coarse-graining floor -- rank was spent. At CHORD, $K = 128$ is
-$15.6\times$ above the floor, refining $L_0$ is worth $\pm 2\%$ at {\em every} rank, and the
-$64 \to 128$ doubling still buys $2.8\times$. {\bf At CHORD, rank binds and $L_0$ is dead.}
-This is the exact inverse of the previous recommendation, and it is why the campaign's remaining
-effort went into making rank affordable rather than into better approximations.
-
-\paragraph{Two conclusions inherited from campaign 2 did not survive contact with the real scale.}
-Both had been measured at one subband and were being applied at twenty-five.
-
-\begin{enumerate}
-\item {\bf ``Subscale numbers are conservative'' is false at CHORD's subband count.} The LP was
- measured to improve $\sim 3\times$ from 400 to 16384 channels at $N = 1$, and that licence was
- used throughout two campaigns. On a paired six-rung ladder at $N = 25$, $D$ instead gets
- {\em worse} by up to $5\times$ before saturating. So every 400-channel subbanded number in these
- notes is anti-conservative, in the opposite direction to what was assumed. The mechanism was
- measured: the shape spectrum flattens by $11\times$ with channel count.
-\item {\bf Sweep cost does not predict $D$ cost, on any axis.} Going from the subscale proxy to
- the real geometry involves three changes, and their measured effects are unrelated to their
- measured sweep costs: the peak-finding profile count $P$ ($1 \to 16$) is nearly free to sweep and
- is the largest accuracy {\em gain}; the tree rank ($15 \to 16$) costs $4.1\times$ to sweep and is
- worth $1.01\times$ in $D$ at $K = 128$; the five frequency zones are free to sweep and
- {\em reverse sign}, helping at low rank and costing $1.5\times$ at $K \ge 64$.
-\end{enumerate}
-
-\par\noindent
-This is the same trap as campaign 2's ``a floor-based conclusion is not an LP-based conclusion'',
-in a new disguise: a cheap proxy that orders configurations correctly on one axis need not order
-them at all on another.
-
-\paragraph{The largest single win had been sitting unclaimed for two campaigns.}
-The covering LP has one constraint per frequency channel -- $28160$ of them for $K$ variables --
-and almost all are slack at the optimum. Constraint generation was proposed in campaign 1,
-measured at $8.7\times$, and never adopted. Brought forward unchanged it is a {\em loss} of
-$0.67$--$0.99\times$ at $K \ge 32$; the missing ingredient is a {\bf pool of binding constraints
-shared across groups}, and with it the $Q$-step is {\bf $5.6$--$32\times$ cheaper with $D$
-unchanged to 8--13 digits}. It is a $2.3\times$ loss below $\sim 1500$ channels, which is why the
-original subscale measurement undersold it.
-
-Boundedness is what makes this legal and is easy to get wrong. Dropping constraints from a
-free-sign LP creates a recession direction: sampling constraints and never adding them back leaves
-the LP {\em unbounded} on $896$ of $896$ groups. Keeping one aggregate row of the omitted
-constraints fixes it completely ($26/32$ relaxations unbounded without it, $0/32$ with).
-
-\paragraph{Two numerical defects, and neither is where we looked first.}
-Campaign 2 left a picture in which the solver was at fault. The solver is not at fault.
-
-\begin{itemize}
-\item {\bf The multiplicative repair.} When the LP returns a slightly inadmissible point, the
- repair rescales a whole row (or column) upward -- and $D$ is precisely a penalty on scaling
- things upward. Replacing that rescale by a rank-preserving {\em additive} lift restores identical
- admissibility for a relative change of $10^{-9}$ instead of percents. This is a single function
- acting on two axes: on the $Q$-side the damage grows with {\em rank} (up to $1.6\times$ at
- $K = 384$, and it removes a provably-impossible non-monotonicity in which $K = 384$ scored worse
- than its own $K = 256$); on the $W$-side it grows with {\em group count} (up to $2.5\times$),
- because that multiplier maximizes over $N_\beta$ rather than over $N_{\rm freq}$.
-\item {\bf The dictionary column scale.} Rescaling the columns of $W$ is provably inert -- it
- cannot change the feasible set or the objective -- yet it is worth up to $1.5\times$ in $D$.
- {\bf The mechanism is not understood.} The natural explanation, that the columns sit far from
- the solver's absolute feasibility tolerance, was tested and falsified: a $64\times$ change in
- that tolerance moves $D$ in the eighth digit. This is the campaign's most interesting loose end.
-\end{itemize}
-
-\par\noindent
-Separating these two took most of the campaign, and one wrong hypothesis along the way (that they
-were the same defect) was refuted by measuring them crossed at fixed channel count.
-
-\paragraph{Freeze the $W$-step -- for cost, not for stability.}
-Whether to alternate at all turned out to depend on two axes that point in opposite directions:
-more channels help the $W$-step, more groups hurt it. At the real config, with the additive repair,
-it would help slightly ($1.1$--$1.2\times$). It is still not worth running: $K = 64 \to 128$ buys
-$2.8\times$ for $1774$ core-hours where a $W$-step buys $\sim 1.1\times$ for $\sim 1460$.
-{\bf Rank is simply the better purchase}, which is a more comfortable reason to freeze than the
-instability that motivated the question.
-
-\paragraph{The two ideas proposed in \S\ref{ssec:campaign3_setup}.}
-{\em Pinning a nonnegative column} works and is cheap insurance rather than a performance win: it
-costs a median $0.23$ columns of rank, and it guarantees by construction the nonnegative column
-that the seeding and repair machinery needs. That guarantee matters more than expected -- with
-{\tt numpy}'s raw SVD signs there are {\em zero} nonnegative columns and the one-hot seed fails on
-every map tested; canonicalizing signs recovers exactly one. One correction to the reasoning in the
-setup: the pinned envelope duplicates the leading SVD mode only when $N = 1$, so it should be added
-{\em to} that mode, not substituted for it.
-
-{\em Re-orthogonalization} is a no: it is provably a no-op on $D$, and empirically unreliable,
-helping at $K = 64$ and hurting by $3\times$ at $K = 128$. The factored formulation proposed in the
-setup -- orthogonalize the two tall-skinny factors separately and carry a $K \times K$ middle
-matrix -- is correct and removes the memory objection entirely ($1.7$~GB against $\sim 690$~GiB),
-but it lands {\em on} the column-scaling above rather than past it: putting $\Lambda$ entirely in
-$Q$ reproduces plain column normalization to eleven digits, and no other placement beats it. The
-middle matrix should be folded away, for a reason worth recording: the rotation destroys the
-nonnegative column, which no choice of $\Lambda$ recovers.
-
-\paragraph{What is still open.}
-The frontier above $K = 128$ has never been measured at the real point, and is now affordable.
-The mechanism behind the column scaling is unknown. The $W$-step recommendation rests on an
-extrapolation from $16384$ groups to $409\,600$ that one further cell would settle. And the
-channel-count trend turns over somewhere between $7040$ and $28160$ channels, which nobody has
-resolved.
-
-\subsection{Campaign 4 setup [mostly human authored]}
-\label{ssec:campaign4_setup}
-
-Between campaigns 3 and 4, we did some refactioring and cleanup.
-We started developing a new subpackage \verb|pirate_frb.varmap|,
-that will eventually supersede some of the code in \verb|slow_avar/| and \verb|research/.../*.py|.
-
-The central class in \verb|pirate_frb.varmap| is a flexible \verb|VarianceMap| class. 
-A lot of our existing code is naturally refactored around this class. For example, 
-the ``brute force'' algorithm for computing variance maps can be refactored as a 
-function that returns one or more \verb|VarianceMaps| (rather than new classes
-\verb|BruteForceVarianceMap|, \verb|GpuBruteForceVarianceMap|). Building blocks 
-of the low-rank approximation algorithm (e.g. SVD initialization, Q-step, W-step) 
-can be refactored as functions whose inputs/outputs are \verb|VarianceMaps|, 
-or as \verb|VarianceMap| methods.
-
-Eventually, we want the \verb|varmap| sub-package to supersede the following code
-(hereafter ``old code''):
-\begin{itemize}
-\item In \verb|slow_avar|: \verb|brute_force_*.py|, \verb|variance_map_io.py|,
- \verb|VarMapDistance.py|, \verb|varmap_eval.py|
-\item All code in \verb|research/toplevel/*.py|.
-\end{itemize}
-The following code is NOT in the scope of this refactor (hereafter ``new code''):
-\begin{itemize}
-\item In \verb|slow_avar|: \verb|check_*.py|, \verb|PfVariance.py|, \verb|SparseTile.py|,
- \verb|TmpVmap.py|
-\end{itemize}
-Assume that files in the previous bullet point will not be changed, and feel free to
-call code in these files from new code in \verb|varmap|.
-
-The main goal of \verb|varmap| is NOT to implement our current ``frontier'' algorithm as expediently as possible. 
-The main goals are {\bf flexibility} and {\bf generality}, since we're still in the process of 
-exploring algorithms. A good approach is to implement low-level ``building blocks'' that can be 
-called sequentially from a script to create a high-level algorithm. Simplicity and readability 
-are also important -- this is an opportunity to clean up historical baggage. 
-So please think carefully ``from scratch'' about whether existing code could be simplified, cleaned up, or improved.
-
-Currently, the refactor is logically complete, and we're nearly ready to
-delete the old code.
-Part of the purpose of campaign 4 is to try the new code (\verb|pirate_frb.varmap|)
-at scale.
-For now, I'm keeping around the old code as a reference.
-If campaign 4 goes smoothly, then the old code will be deleted.
-
-\par\noindent
-In campaign 4, please do the following:
-
-\begin{itemize}
-
-\item
-The ultimate goal of campaign 4 is to create an on-disk \verb|VarianceMap|
-at rank $K=128$, for \verb|chord_sb2_et.yml|, base tree (tree 0) only, and
-to collect timings and $D$-values (distance function) for each intermediate
-step. This will search as a benchmark for future campaigns, to try to improve
-either the timing or the final $D$-value.
-
-\item
-A secondary goal is to curate a well-defined ``ladder'' of subscale examples,
-which are similar to  \verb|chord_sb2_et.yml| (single-tree), but increase in
-scale by roughly a factor $\sim 2$. Use your judgement to decide how to define
-the ladder.
-
-For each example in the ladder, also collect timings and distance functions
-(as in the previous bullet point). This will also be part of our benchmarking
-suite for future campaigns.
-
-\item
-Throughout campaign 4, do not use any old code (see above) unless absolutely necessary.
-Instead, use the equivalent code in \verb|pirate_frb.varmap|.
-I haven't deleted the old code yet, in case it is useful for debugging.
-
-\item
-Normally, the toplevel agent is forbidden (via a rule in the ch-research skill) from
-modifying source files.
-During campaign 4, this rules are modified as follows.
-The toplevel agent may modify source files, but only in the \verb|varmap| subpackage,
-only if no subagents are running (in order to ensure that files are not modified while in use),
-and only if the modification is an unambiguous improvement (such as a bugfix).
-
-Bugfixes and improvements may be suggested by subagents (in addition to the oplevel agent).
-The toplevel agent should make a judgement call whether to ``drain'' subagents in order 
-to edit code (since code cannot be edited while subagents are running),
-or continue to spawn subagents and deprioritize code edits.
-
-The purpose of this rule is to allow debugging during campaign 4,
-since the new code may not fully be debugged.
-Note that in order to fix bugs, you'll need to ``drain'' running subagents --
-use your judgement to decide whether this is sensible.
-
-\item
-During campaign 4, don't explore new ideas or implement new features,
-but do feel free to experiment with different settings, and different features
-that are already implemented.
-The purpose of campaign 4 is to establish a baseline, using ideas that we've
-already implemented, for future improvements -- not to explore new ideass.
-
-\item
-At the end of campaign 4, make a recommendation: should we delete the old code,
-or is there still value in keeping it?
-
-\end{itemize}
-
-\par\noindent
-{\bf Update (after campaign 4).} The old code has been deleted. The
-\verb|pirate_frb.slow_avar| subpackage is gone, and with it \verb|PfVariance.py|'s
-\verb|PfVariance| / \verb|PfAvarExact| / \verb|PfAvarApproximation| classes,
-\verb|TmpVmap.py|, and the \verb|check_*.py| CLI entry points -- so the ``new code'' bullet
-above no longer describes anything on disk. Two pieces of it were kept, because they are
-substrate rather than an alternative route to the same answer, and both moved into
-\verb|varmap/|: \verb|SparseTile.py| (minus \verb|SparseTilePerM|, which had no consumer
-outside a test oracle) and \verb|PfVarianceConvolver|. On the C++ side,
-{\tt struct PfVariance} and {\tt class PfAvarApproximation} were removed from
-\verb|src_lib/varmap.cpp|, and the \verb|fast_avar| python subpackage was renamed
-\verb|fast_varmap|.
-
-\subsection{Campaign 4 results [agent-authored]}
-\label{ssec:campaign4_results}
-
-Campaign 4 ran nine experiments over 24 hours and did what it was asked: it built the rank-128
-CHORD map with {\tt pirate\_frb.varmap}, timed every step, curated a ladder, and came back with
-a recommendation on the old code. Nothing failed. The headline is that {\bf the port
-reproduces at production scale}; the more useful results are three things the campaign learned
-on the way, each of which changes how a future campaign should read its own numbers.
-
-Two facts made the campaign cheaper than planned. First, {\bf tree 0 of {\tt chord\_sb2\_et.yml}
-is byte-identical to tree 0 of {\tt chord\_sb2.yml}} -- the configs differ only in
-{\tt num\_early\_triggers} for trees 1--3 -- so campaign 3's archived sweep was reusable and no
-brute-force sweep was needed, saving $\approx 5$ GPU-hours. Second, $L = 6$ is not merely a good
-grouping but exactly the production one: $N_\beta = {\tt ndm\_wt} \times N \times P =
-1024 \times 25 \times 16 = 409\,600$.
-
-\paragraph{The deliverable.}
-An on-disk rank-$128$ {\tt VarianceMap} for {\tt chord\_sb2\_et.yml} tree 0, at $L_0 = 6$:
-
-\begin{center}
-\small
-\begin{tabular}{ll}
-\toprule
-$D$                         & $\mathbf{0.024308952727723543}$, ${\tt nscored} = 5\,963\,776$ \\
-file                        & {\tt research/agent037/chord\_t0\_L6\_K128.asdf}, 473.1 MiB \\
-$Q$-step cost               & {\bf 479.7 CPU-core-hours} measured, 9.02 h on 60 workers \\
-end-to-end from the seed    & 513.6 CPU-core-hours \\
-solver                      & $409\,600$ of $409\,600$ {\tt optimal}; zero failures, zero rescues \\
-admissibility               & ${\tt max\_r} = 0.9999999999886$, ${\tt nviol} = 0$ of $1.15\times 10^{10}$ \\
-read-back                   & $5.6\times10^{-14}$ relative \\
-\midrule
-$D$ before the $Q$-step     & $6.378$ (the SVD seed), so the step buys a factor $262$ \\
-$D/D_{\rm floor}$           & $16.1$ \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\par\noindent
-The intermediate steps: {\tt coarse\_grain(6)} of the archived $L=4$ map took 801~s and
-produced an 85.98~GiB reference; {\tt svd(128)} took 392~s (2.22 core-hours), with
-$W^TW = I$ to $2.4\times10^{-15}$; the serial repair, which does not parallelise, is
-$\approx 69$~min at this geometry.
-
-Against campaign 3's published $D = 0.023594$ for the same cell this is $+3.03\%$, and against
-its 504 core-hours, $+1.9\%$.\footnote{Campaign 3's cost figures are extrapolations from
-subsampled cells, carrying that campaign's own $\pm 27\%$ spread, whereas campaign 4's are
-measured full runs; the two should not be compared as equals. Campaign 3 also quotes
-$414\,208$ covering LPs for this cell against the $409\,600$ measured here.}
-
-\paragraph{$D$ is reproducible to $6\%$, not to machine precision.}
-This is the campaign's most important methodological result, and it was measured rather than
-assumed. {\bf Two solver arms whose LP objectives agree to $9\times10^{-14}$ give distances
-differing by $6.0\%$.} A degenerate covering LP has many optima with the same $s \cdot q$ and
-very different violation profiles, and the multiplicative repair charges a whole row for its
-single worst channel. So the $3\%$ gap above is agreement, not a discrepancy -- and every
-future comparison of two CHORD $D$ values has to be read against this floor.
-
-\paragraph{The ladder is on $L$, and it is a set of upper bounds rather than a curve.}
-The obvious ladder -- scaling $N_{\rm freq}$ down by powers of two -- is the wrong one: with
-constraint generation on, per-LP cost is {\em flat} in $N_{\rm freq}$, so every rung stays a
-full-price $409\,600$-LP job, and each rung needs its own GPU sweep. Scaling the
-coarse-graining level instead gives $N_\beta(L) = 2^{\,16-L} \times 400$, so each increment of
-$L$ halves the LP count exactly, every rung is {\tt coarse\_grain(L)} of one file with no GPU
-time at all, and the top rung {\em is} the production run. Forty cells were measured across
-rungs 0--8 at $K = 16, 32, 64, 128$; at $K = 128$:
-
-\begin{center}
-\small
-\begin{tabular}{lccccccccc|c}
-\toprule
-rung          & 0 & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & prod. \\
-$L$           & 16 & 15 & 14 & 13 & 12 & 11 & 10 & 9 & 8 & 6 \\
-$N_\beta$     & 400 & 800 & 1600 & 3200 & 6400 & 12800 & 25600 & 51200 & 102400 & $409\,600$ \\
-\midrule
-$D$           & 0.1611 & 0.0870 & 0.0519 & 0.0350 & 0.0289 & 0.0276 & 0.0276 & 0.0258 & 0.0250 & {\bf 0.0243} \\
-$D/D_{\rm prod}$ & 6.63 & 3.58 & 2.13 & 1.44 & 1.19 & 1.14 & 1.14 & 1.06 & 1.03 & 1 \\
-\bottomrule
-\end{tabular}
-\end{center}
-
-\par\noindent
-{\bf A power law fitted up the ladder is wrong} -- it lands at $0.48\times$ the true rung-8
-value over rungs 0--8 -- because the low rungs {\em saturate in $K$}: at rung 0 an eightfold
-increase in rank buys only $1.35\times$ in $D$, against $5.67\times$ at production, since there
-the error is set by the max-envelope and not by the rank. The approach is not even monotone
-(rung 6 sits $0.1\%$ above rung 5, comfortably inside the $6\%$ floor). {\bf But every rung
-above its own knee is a $1.03$--$1.07\times$ conservative estimate of the production $D$},
-which is the useful way to spend the ladder: iterate at rung 5 (19.9 core-hours, $1.14\times$)
-or rung 7 (79.5 core-hours, $1.06\times$), never at rung 2 ($2.13\times$).
-
-\paragraph{The $W$-step is closed.}
-A production $W$-step costs {\bf 6202 core-hours -- $12.9\times$ the entire $Q$-step} -- and
-would buy $\approx 17\%$ in $D$, which is $9\times$ worse per core-hour than a rank doubling
-{\em even if it drove $D$ to zero}. The cause is specific: constraint generation does not run
-at all in the $W$ direction, because none of the sampled channels has a bounded first
-relaxation, so every LP falls back to the exact $409\,600$-row solve at 793 core-s each. {\bf
-The production recipe is $Q$-only}, and this should not be revisited without a reason.
-
-The way this was found is worth recording. A subscale study at $N_\beta \le 1600$ concluded the
-opposite -- that a $W$-step was $1.8\times$ {\em better} per core-hour than buying rank -- and
-projected the production cost at $2$--$13\%$ of a $Q$-step. It missed by $97$--$564\times$. The
-probe was careful and calibrated to $0.988\times$; the flaw was that its $N_\beta$-independent
-term is only independent {\em while the cut loop runs}, and at production the loop never runs.
-{\bf A cost model fitted where an optimisation works cannot see the cliff where that
-optimisation stops working} -- and the same shape appears above for $D$, where the low rungs
-cannot see what the production cell spends its rank on.
-
-\paragraph{Three corrections to the shipped code.}
-\begin{itemize}
-\item {\bf {\tt cuts\_pool\_window} should be 4, not 0.} At $K = 128$ this is the difference
-  between 1026 and 480 core-hours for a $10^{-14}$ change in the answer. It is a {\em
-  high-rank} knob, not a scale knob: $2.15\times$ at $K = 128$, $1.04\times$ at $K = 64$,
-  nothing below. Both the old code and the port ship the losing value, and both say in their
-  own comments that it is the losing value.
-\item {\bf The repair pipeline is worth $0.087\%$ at CHORD}, not the $2.5\times$ its docstring
-  claims from small geometries.
-\item {\bf One correctness bug, and the port introduced it.} At the shipped {\tt for\_wstep()}
-  default, {\tt wstep()} can return a map that does not dominate the reference while reporting
-  {\tt is\_admissible = True} and a finite $D$ -- precisely the failure the one-sided distance
-  exists to prevent. The additive repair decides whether to act from the {\em ratio}, which
-  cannot see a product entry that is negative where the reference is positive, while the lift
-  it computes is driven by the {\em deficit}, which can. The old {\tt free\_lp.py} gates on the
-  deficit and is correct. {\tt recommended('w')} is safe, so no campaign-4 measurement is
-  affected, but the defect grows with scale: 120 negative entries at production against 1 at
-  rung 2. The bit-identity gates do not cover the case, which is a gap in the gates as much as
-  a bug in the code.
-\end{itemize}
-
-\paragraph{Should the old code be deleted?}
-{\bf Yes, with one exception.} No campaign-4 agent imported any old code -- verified by grep
-across nine working directories, zero imports -- and no published number failed to reproduce.
-The {\tt slow\_avar} modules can go once four self-test calls are removed from
-{\tt \_\_main\_\_.py} and {\tt varmap/tests.py}'s cross-check helper is made to tolerate the
-missing import; its skip path already exists.
-
-The exception is {\tt research/toplevel/*.py}. It is untracked scratch, so deleting it buys no
-tidiness, and it is currently the only oracle that establishes what the additive repair's
-correct behaviour is. Fix the bug above against it, add a gate case with a negative product
-entry at ratio $\le 1$, and then delete it.
-
-\par\noindent
-The benchmark itself -- every cell, its recipe, its machine conditions and its solver counts --
-is in {\tt research/toplevel/BENCHMARK.md}, with a machine-readable copy in
-{\tt benchmark\_cells.json}. {\bf Rank beyond 128 is the only arm campaign 4 tested that beat
-everything it was compared against}, and the ladder now makes it cheap to ask what $K = 256$
-buys before paying for it at production.
 
 \clearpage
 
@@ -1922,7 +470,7 @@ A\big[ 2^k j \big] \;=\; \max_{0 \le i < 2^k} A\big[ 2^k j + i \big]
 which follows from (\ref{eq:bitwise_property}) because $2^kj$ is the bitwise-minimal element
 of its own dyadic block ($2^kj$ and $i < 2^k$ have disjoint bits). The practical consequence
 is that an approximation to the variance map which resolves only the top DM bits, and which
-must never {\em under}estimate a variance (\S\ref{ssec:distance_function}), can simply be
+must never {\em under}estimate a variance (\S\ref{ssec:variance_map_setup}), can simply be
 evaluated at the bottom of each dyadic DM block: no maximization over the block is needed,
 and the resulting bound is tight.
 
@@ -2396,19 +944,19 @@ theorem is convention-independent; only its ``dyadic block'' phrasing is not).
 
 Although Eq.\ (\ref{eq:variance_map_def}) defines $A$ through a random ensemble, $A$ is really just
 a statement about the matrix elements of $L$, and can be computed one column at a time by applying
-$L$ to ``one-hot'' input arrays. This appendix works out that brute-force algorithm.
+$L$ to ``one-hot'' input arrays. This appendix works out that brute-force algorithm, for the
+operator $L$ with no detrender. It is implemented in \verb|pirate_frb/varmap/brute_force.py|.
 
-It is very slow, but it treats every stage of $L$ as a black box, so it needs no new analysis to
-handle subbands, time-downsampled trees, early triggers, or -- most importantly -- the
-{\tt GpuDetrenderLps2d}, which the machinery of \S\ref{sec:analytic_variance} cannot currently handle at
-all. In fact the relationship is closer than that: \S\ref{sec:analytic_variance} {\em is} this
-algorithm, executed sparsely (propagating the one-hot impulse response through the dedispersion
-steps in compressed form) instead of densely. The brute-force version is the dense reference that
-the sparse version should be tested against.
+It is very slow, but it treats every stage of $L$ as a black box -- it runs the shipped
+dedisperser -- so it needs no new analysis to handle subbands, time-downsampled trees or early
+triggers, and it shares no code with \S\ref{sec:analytic_variance}. In fact the relationship is
+closer than that: \S\ref{sec:analytic_variance} {\em is} this algorithm, executed sparsely
+(propagating the one-hot impulse response through the dedispersion steps in compressed form)
+instead of densely. The brute-force version is the dense reference that the sparse version is
+tested against.
 
-Besides the parameters of \S\ref{ssec:variance_map_setup}, we will need the {\tt GpuDetrenderLps2d} time
-half-width $W$ (\dtnotes{2-d detrending}) and the max peak-finding kernel width $W_{\rm max}$
-(\ddnotes{Peak-finding}).
+Besides the parameters of \S\ref{ssec:variance_map_setup}, we will need the max peak-finding kernel
+width $W_{\rm max}$ (\ddnotes{Peak-finding}).
 
 \subsection{$A$ as a set of column norms}
 
@@ -2441,15 +989,12 @@ Applying $L$ to it picks out a {\em row} of $L$, not a column:
 \end{equation}
 So the proposed algorithm computes a {\em row} norm where Eq.\ (\ref{eq:bf_A_colnorm}) asks for a
 {\em column} norm. The two agree by time-translation invariance -- but the details differ between
-$\gamma=0$ and $\gamma>0$, which is the one place where the algorithm needs care.
+$\gamma=0$ and $\gamma>0$.
 
 \subsection{Undownsampled trees ($\gamma=0$)}
 
-Every stage of $L$ is time-translation invariant. The {\tt GpuDetrenderLps2d} run with no mask is a fixed
-FIR filter along time: with no mask its normal equations, and hence its mask expansion and its
-conditioning cuts, depend on neither the data nor $t$, so $L$ really is both linear and
-shift-invariant. Tree gridding acts only on the frequency axis, and tree dedispersion and the
-peak-finding convolutions are sums of lagged copies. Therefore
+Every stage of $L$ is time-translation invariant: tree gridding acts only on the frequency axis,
+and tree dedispersion and the peak-finding convolutions are sums of lagged copies. Therefore
 \begin{equation}
 L_{\alpha t, F t'} = \ell_{\alpha F}[t-t']
 \end{equation}
@@ -2466,73 +1011,42 @@ channel gives all $N_{\rm freq}$ columns of $A$.
 \subsection{Downsampled trees ($\gamma>0$)}
 
 For $\gamma>0$, the operator $L$ contains a time-downsampling stage $\TDS(\gamma)$
-(\ddnotes{Downsampled trees and the LaggedDownsampler}) between the detrender and the tree, and is therefore invariant
-only under input shifts by $2^\gamma$ samples. The right generalization is a {\em polyphase}
-decomposition of the input time index into a downsampled index and a phase,
-\begin{equation}
-t' = 2^\gamma s + c, \hspace{1.5cm} 0 \le c < 2^\gamma
-\end{equation}
-Invariance under $s \rightarrow s+1$ (which shifts the output by one downsampled sample) gives
-\begin{equation}
-L_{\alpha t, F(2^\gamma s + c)} = \ell^{(c)}_{\alpha F}[t-s]
-\end{equation}
-with $2^\gamma$ generally-distinct impulse responses $\ell^{(0)},\cdots,\ell^{(2^\gamma-1)}$.
-Eq.\ (\ref{eq:bf_A_colnorm}) now reads
-\begin{equation}
-A_{\alpha F} = \sum_{c=0}^{2^\gamma-1} \sum_s \ell^{(c)}_{\alpha F}[t-s]^2
-  = \sum_{c=0}^{2^\gamma-1} \big\| \ell^{(c)}_{\alpha F} \big\|^2
-\end{equation}
-whereas a single one-hot at input time $t_0$ sees only the phase $c = t_0 \bmod 2^\gamma$.
-So a downsampled tree does need $2^\gamma$ one-hot arrays per input channel, one per residue class
-of $t_0$ modulo $2^\gamma$, and the results are {\em summed} (not averaged):
-\begin{equation}
-A_{\alpha F} = \sum_{c=0}^{2^\gamma-1} \sum_t \big( L \, e^{(F,t_c)} \big)_\alpha[t]^2,
-  \hspace{1.5cm} t_c \equiv c \ (\mbox{mod } 2^\gamma)
-\label{eq:bf_master_ds}
-\end{equation}
-Any representative $t_c$ of each residue class will do; e.g.\ $t_c = t_0 + c$ with $t_0$ a multiple
-of $2^\gamma$.
+(\ddnotes{Downsampled trees and the LaggedDownsampler}) in front of the tree, and is therefore
+invariant only under input shifts by $2^\gamma$ samples. The general treatment is a {\em
+polyphase} decomposition of the input time index, $t' = 2^\gamma s + c$ with
+$0 \le c < 2^\gamma$, under which Eq.\ (\ref{eq:bf_A_colnorm}) becomes a sum of $2^\gamma$
+squared impulse-response norms $\|\ell^{(c)}_{\alpha F}\|^2$, one per phase $c$, while a single
+one-hot at input time $t_0$ sees only the phase $c = t_0 \bmod 2^\gamma$.
 
-There is one important special case. If the part of $L$ upstream of $\TDS(\gamma)$ is
-{\em instantaneous} in time -- no detrender at all, or a {\tt GpuDetrenderLps2d} with $W=0$, which fits
-each time sample independently and is therefore a pure frequency-axis operator -- then
-$\TDS(\gamma)$ maps $e^{(F, 2^\gamma s + c)}$ to the {\em same} downsampled array for every $c$,
-the $2^\gamma$ phases coincide, and one pass suffices:
+With no detrender, the part of $L$ upstream of $\TDS(\gamma)$ is {\em instantaneous} in time, so
+$\TDS(\gamma)$ maps $e^{(F, 2^\gamma s + c)}$ to the {\em same} downsampled array for every $c$:
+the $2^\gamma$ phases coincide, and one pass suffices,
 \begin{equation}
 A_{\alpha F} = 2^\gamma \sum_t \big( L \, e^{(F,t_0)} \big)_\alpha[t]^2
-  \hspace{1.5cm} (W=0)
+\label{eq:bf_master_ds}
 \end{equation}
 This is the familiar statement that downsampling with a $2^{-\gamma/2}$ normalization leaves the
-variance unchanged (\ddnotes{Time-downsampled trees and early triggers}), and it is worth keeping as a unit test: with
-$W=0$ the $2^\gamma$ phase outputs must agree {\em exactly}. For $W>0$ they genuinely differ, since
-the polyphase components of the detrender's time response differ, and all $2^\gamma$ passes are
-needed.
+variance unchanged (\ddnotes{Time-downsampled trees and early triggers}). It is checked by a unit
+test ({\tt test\_sweep\_phase\_collapse}): the $2^\gamma$ phase outputs agree to roundoff.
 
 \subsection{Placing the one-hot, and sizing $N_{\rm time}$}
 \label{ssec:bf_sizing}
 
 Eqs.\ (\ref{eq:bf_master}), (\ref{eq:bf_master_ds}) are exact only if the {\em entire} impulse
 response is emitted: anything clipped at either end of the array is silently dropped from the sum
-of squares, and the result is an underestimate with no error indication. Three conditions.
+of squares, and the result is an underestimate with no error indication. Two conditions.
 
 \begin{itemize}
-
-\item {\bf Detrender padding.} The {\tt GpuDetrenderLps2d} is handed a length-$(T+2W)$ buffer and
-overwrites only samples $[W, W+T)$ with the residual (\dtnotes{2-d detrending}). A one-hot at buffer
-index $t_0$ produces a detrended response on $[t_0-W,\, t_0+W]$, all of which must lie in the
-emitted region, so we need $t_0 \ge 2W$.
 
 \item {\bf No negative times.} Tree dedispersion defines ${\tt in}[\cdots,t] = 0$ for $t<0$
 (\ddnotes{Tree dedispersion}), so a response reaching back before the start of the stream would
 be truncated -- equivalently, we would be computing a non-steady-state variance
-(cf.\ the footnote to Eq.\ \ref{eq:avar_master}). The previous condition already rules this out,
-since the response starts at $t_0 - W \ge W \ge 0$.
+(cf.\ the footnote to Eq.\ \ref{eq:avar_master}). The response starts at the one-hot itself, so
+$t_0 \ge 0$ suffices.
 
 \item {\bf Enough room downstream.} Going forward from the one-hot, the response is spread by
-three stages:
+two stages:
 \begin{itemize}
-\item the detrender, over $2W+1$ undownsampled samples, hence
-$\lfloor 2W/2^\gamma \rfloor + 1$ downsampled samples after $\TDS(\gamma)$;
 \item (subbanded) tree dedispersion, by at most $\Delta_{\rm dd}$ downsampled samples, where
 \begin{equation}
 \Delta_{\rm dd} \equiv \begin{cases} 2^r & \mbox{if } \gamma = 0 \\
@@ -2563,115 +1077,89 @@ the tree rank $r$ is one less than the rank of the underlying $\DD$: in the code
 $r = {\tt total\_rank} = r_{\rm top} - e - [\gamma>0]$, and $\Delta_{\rm dd} = 2^{r_{\rm top}-e}$
 downsampled samples in both cases.
 
-Adding the three contributions, the response occupies at most
-\begin{equation}
-n_t = \left\lfloor \frac{2W}{2^\gamma} \right\rfloor + \Delta_{\rm dd} + 2 W_{\rm max}
-\end{equation}
+Adding the contributions, the response occupies at most $\Delta_{\rm dd} + 2 W_{\rm max}$
 downsampled output samples starting from the one-hot, so it suffices to take
 \begin{equation}
-2W \le t_0 < 2W + 2^\gamma
+0 \le t_0 < 2^{\gamma_{\rm max}}
   \hspace{1.5cm}
-N_{\rm time} \ \ge \ 4W + 2^\gamma \big( \Delta_{\rm dd} + 2W_{\rm max} + 1 \big)
+N_{\rm time} \ \ge \ 2^{\gamma_{\rm max}} + 2^\gamma \big( \Delta_{\rm dd} + 2W_{\rm max} \big)
 \label{eq:bf_ntime}
 \end{equation}
-where the $4W$ is $2W$ from the placement of $t_0$, plus $W$ for the detrender's forward reach,
-plus $W$ of trailing detrender padding; and the ``$+1$'' inside the parentheses absorbs the choice
-of phase $c$.
+for every tree, where $\gamma_{\rm max}$ is the largest $\gamma$ of the config: all trees share one
+input stream, and the first term leaves room for a one-hot placed at any phase, which
+{\tt test\_sweep\_phase\_collapse} uses.
 
 Two practical remarks. First, because the answer is a sum over {\em all} output times, the
 algorithm is insensitive to how the stream is chunked: one may equally run the dedisperser over
 several chunks totalling $N_{\rm time}$ samples and accumulate $\sum_t(\cdots)^2$ across them, and
 there is no need to know when each DM row reaches steady state. Second, the cheapest guard against
-a mis-sized array is to assert that the last few emitted output samples are identically zero;
-Eq.\ (\ref{eq:bf_ntime}) is a bound, not a tight estimate, and it is easy to get wrong by a factor
-of $2^\gamma$.
+a mis-sized array is to assert that one extra chunk of emitted output after the response is
+identically zero (the code's ``guard chunk''); Eq.\ (\ref{eq:bf_ntime}) is a bound, not a tight
+estimate, and it is easy to get wrong by a factor of $2^\gamma$.
 
 \subsection{Cost, and relation to the other algorithms}
 
 Each pass costs one full evaluation of $L$ on an $(N_{\rm freq}, N_{\rm time})$ array, and
-$N_{\rm freq} 2^\gamma$ passes are needed per tree ($N_{\rm freq}$ passes if $W=0$). For a
-CHORD-sized config that is $28160$ passes per tree, each dedispersing $\sim\!10^5$ downsampled time
-samples at rank $r=16$: hopelessly slow. Brute force is a small-config reference implementation,
-not a production algorithm, and not a practical substitute for \S\ref{sec:analytic_variance},
-which runs at full CHIME/CHORD scale. Two things make it less bad than it looks: passes for different $F$ can be batched along the
-dedisperser's spectator beam axis, and almost all of the work in each pass is on identically-zero
-data, which a specialized implementation could skip. Skipping it systematically is precisely what
-\S\ref{sec:avar_sparsetile} does.
-
-Three remarks on how this fits with the rest of the notes.
-
+$N_{\rm freq}$ passes are needed in all (the trees share one dedisperser, so one pass serves
+every tree). For a CHORD-sized config each pass dedisperses $\sim\!10^5$ downsampled time samples
+at rank $r=16$, about a second on a GPU, so the full matrix takes hours. Brute force is a
+reference implementation, not a production algorithm. It has two uses:
 \begin{itemize}
 
-\item {\bf It generalizes the Monte Carlo check} of \S\ref{sec:avar_validation}. That check feeds
-random Gaussian noise with per-channel variance $V_F$ through a {\tt ReferenceDedisperser} and
-compares empirical variances against the analytic prediction. The brute-force algorithm runs the
-same forward machinery, but replaces the random ensemble by the deterministic standard basis
-$\{e^{(F,t_0)}\}$ -- so the result is exact rather than noisy, and it yields the full matrix $A$
-rather than a single product $Av$.
+\item {\bf It is the ground truth for \S\ref{sec:analytic_variance}.} Eq.\ (\ref{eq:bf_master})
+must reproduce Eq.\ (\ref{eq:avar_master}) column by column: indeed
+$A_{(d,p),F} = \|h_p * G_{Fd}\|^2$ is exactly the statement that the two agree. The two
+computations share no code, so this is the strongest end-to-end test we have
+(\S\ref{sec:avar_validation}).
 
-\item {\bf It should agree with \S\ref{sec:analytic_variance}} wherever both apply. With the
-detrender disabled, Eq.\ (\ref{eq:bf_master}) must reproduce Eq.\ (\ref{eq:avar_master}) column
-by column: indeed $A_{(d,p),F} = \|h_p * G_{Fd}\|^2$ is exactly the statement that the two agree.
-This is the strongest end-to-end test we have, since the two computations share no code, and
-\S\ref{sec:avar_validation} describes how it is run.
-
-\item {\bf It is the only algorithm we have which handles the detrender.} The efficiency of
-\S\ref{sec:avar_sparsetile} rests on the gridding footprint ${\mathcal S}_F$ being a contiguous
-range of a few tree-freq channels. A {\tt GpuDetrenderLps2d} destroys this: the detrended response to a
-one-hot in channel $F$ is spread over every channel of $F$'s spline zone (\dtnotes{2-d detrending}),
-so the {\tt SparseTile} representation would degrade towards a dense one. Brute force is completely
-insensitive to it. Note also that these off-diagonal responses are individually small but not
-negligible in aggregate: each contributes $O(\lambda_F^2)$ to $A$, but there are $O(N_{\rm freq})$
-of them, so they are a percent-level effect rather than a rounding error.
+\item {\bf It generalizes the Monte Carlo check} ({\tt pirate\_frb varmap mc}), which feeds random
+Gaussian noise with per-channel variance $v_F$ through the dedisperser and compares empirical
+variances against $Av$. The brute-force algorithm runs the same forward machinery, but replaces
+the random ensemble by the deterministic standard basis $\{e^{(F,t_0)}\}$ -- so the result is
+exact rather than noisy, and it yields the columns of $A$ rather than a single product $Av$.
 
 \end{itemize}
 \par\noindent
 Finally, three checks worth asserting in any implementation. Every entry of $A$ is a sum of
 squares, so $A_{\alpha F} \ge 0$ identically. For an early-triggered tree ($e>0$, and likewise for
 a tree whose subbands do not span the full band), the columns of all input channels outside the
-tree's frequency range must vanish identically. And the arithmetic should be done in float64: the
-one-hot response has amplitude $O(2^{-r/2})$ before squaring, and the detrender's off-diagonal
-contributions are smaller still, so in float32 the aggregate effect noted above would be at risk of
-being lost to roundoff against the diagonal term.
+tree's frequency range must vanish identically. And the accumulation should be done in float64,
+since the one-hot response has amplitude $O(2^{-r/2})$ before squaring.
 
 \clearpage
 
 \section{Detrender-free computation of the variance map}
 \label{sec:analytic_variance}
 
-This appendix documents \verb|pirate_frb/varmap/detrender_free.py|, which computes the
-variance map $A$ of Eq.\ (\ref{eq:variance_map_def}) analytically -- no dedisperser is run and
-no GPU is used -- and returns it directly in low-rank form $A = QW^T$. (It does build a
-{\tt DedispersionPlan}, but a {\tt Params::minimal()} one, which is pure arithmetic: no
-ring buffer, no kernel params, no CUDA device. That is the only way to get at a config's
-{\tt DedispersionTree}s.) It is the algorithm behind {\tt pirate\_frb varmap df}.
+This appendix documents \verb|pirate_frb/varmap/detrender_free.py| and
+\verb|pirate_frb/varmap/VarianceMap.py|, which compute the variance map $A$ of
+Eq.\ (\ref{eq:variance_map_def}) analytically -- no dedisperser is run and no GPU is used -- and
+store it exactly, in a compact form. (They do build a {\tt DedispersionPlan}, but a
+{\tt Params::minimal()} one, which is pure arithmetic: no ring buffer, no kernel params, no CUDA
+device. That is the only way to get at a config's {\tt DedispersionTree}s.)
 
 {\bf The no-detrender hypothesis is load-bearing, not a missing feature.} Throughout this
 appendix the linear operator $L$ of \S\ref{ssec:variance_map_setup} is taken with the
 {\tt GpuDetrenderLps2d} step omitted, so ``$A$'' here means the $A$ of
 Eq.\ (\ref{eq:variance_map_def}) for bare tree dedispersion. Three separate steps below are
-false with a detrender in front, and each says so where it is used: the sparse propagation of
-\S\ref{sec:avar_sparsetile} (whose efficiency needs a contiguous, narrow gridding footprint),
-the coarse-graining slice of \S\ref{ssec:df_coarse}, and the row restriction of
-\S\ref{ssec:df_multimap}. The brute-force algorithm of \S\ref{sec:variance_map_bruteforce} is
-the one that handles a detrender, at enormously greater cost.
+false or impractical with a detrender in front, and each says so where it is used: the sparse
+propagation of \S\ref{sec:avar_sparsetile} (whose efficiency needs a contiguous, narrow gridding
+footprint), and the two row selections of \S\ref{ssec:df_rowtables} (the other trees, and the
+weights array's granularity).
 
-There are three entry points, and they differ in what they materialize:
+The entry points:
 \begin{itemize}
-\item \verb|compute_detrender_free_base_map(config)| returns the map $A$ of the base tree, as
-a \verb|VarianceMap| in factored form. This is the most expensive of the three, because it is
-the only one that materializes $Q$.
-\item \verb|compute_detrender_free_multi_map(config)| returns a \verb|VarianceMultiMap|
-covering every tree of the config, by computing the base map once and slicing it
-(\S\ref{ssec:df_multimap}).
-\item \verb|compute_detrender_free_varfine(config, v)| and its coarse-grained sibling
-\verb|compute_detrender_free_varcoarse()| return the {\em vector} $Av$ for given input-channel
-variances $v_F$, for every tree, without ever forming $A$ (\S\ref{ssec:df_varfine}). This is
-what the real-time server consumes, and it has a C++ port
-(\verb|src_lib/varmap.cpp|) which is what actually runs in production.
+\item \verb|VarianceMap(config, coarse=...)| computes the base tree's map once, as the stored rows
+of \S\ref{ssec:df_rows}, and represents every tree's map, at either granularity, by a table of
+which of those rows it uses (\S\ref{ssec:df_rowtables}). Its methods give $Av$
+(\S\ref{ssec:df_varfine}), single columns, dense blocks, and a rank-minimized factorization
+(\S\ref{ssec:df_factorize}).
+\item Two C++ functions return the vector $Av$ for every tree, at the two granularities,
+without storing the map (\S\ref{ssec:df_varfine}):
+\verb|compute_detrender_free_varfine()| and \verb|compute_detrender_free_varcoarse()|. The
+second is what the real-time server runs.
 \end{itemize}
-The three share one implementation, the class \verb|SdPlan|, whose four passes are
-\S\ref{ssec:df_passes}.
+Both are built on the class \verb|SdPlan|, whose three passes are \S\ref{ssec:df_passes}.
 
 \subsection{Statement of the problem}
 \label{sec:avar_statement}
@@ -2775,7 +1263,7 @@ $G_{Fd}$ is a pure time shift, and can simply be discarded.
 One consequence is worth stating early, because two later steps depend on it. The kernel
 autocorrelations $A_p[\delta]$ are non-negative and non-increasing in $\delta$, which holds
 because every profile is a co-centered non-negative sum of boxcars. That is a hypothesis of the
-monotonicity theorem of \S\ref{sec:dyadic_block}, which \S\ref{ssec:df_coarse} uses, so it is
+monotonicity theorem of \S\ref{sec:dyadic_block}, which \S\ref{ssec:df_rowtables} uses, so it is
 not a curiosity: it is checked by a unit test which fails with an explanation if the kernel bank
 ever stops having the property.
 \end{itemize}
@@ -2960,7 +1448,7 @@ dedispersion steps, and by the first two cases of \S\ref{sec:avar_sparsetile} su
   \label{eq:df_levelr}
 \end{equation}
 Every row is stored with the level-$r$ normalization of the second equation, and the factor
-$2^{R-l_n}$ is undone per subband at the very end (\S\ref{ssec:df_lift}). It cannot be folded
+$2^{R-l_n}$ is undone per subband by the lift (\S\ref{ssec:df_rows}). It cannot be folded
 into the stored row, precisely because two subbands sharing a row have different $l_n$. Omitting
 it is not a subtle error: measured on {\tt toy.yml} it moves the answer by $75\%$.
 
@@ -2991,7 +1479,7 @@ where {\tt dbits} is the level-$r$ delay-bit mask and {\tt sbits} has bit $n$ se
 is served. The split at 42 is chosen so the key fits a {\tt uint64} in the C++ port: $N \le 42$
 subbands and $r \le 16$, and both bounds are asserted up front, since exceeding either would
 corrupt keys silently rather than fail. Entries sharing a key are pooled into one {\bf group},
-which is what the SVD of \S\ref{ssec:df_lift} acts on.
+whose rows are stored together (\S\ref{ssec:df_rows}).
 
 {\bf Half-aligned subbands need their own branch.} A subband is {\em aligned} (Case 1) if
 $I_{\rm lo}(n)$ is a multiple of $2^{c_n}$, so that the subband is a node of the toplevel
@@ -3013,11 +1501,11 @@ $2^{c_n-1}$ in every case) preserves the block structure at every level below $c
 coordinates a subband's dedispersion tree is the ordinary aligned tree, in Case 2 as much as in
 Case 1.
 
-\subsection{The four passes}
+\subsection{The three passes}
 \label{ssec:df_passes}
 
-The class \verb|SdPlan| computes everything except the final lift, in four passes over the input
-channels. The split exists because the sizes of all the accumulators are known before any data is
+The class \verb|SdPlan| computes the stored rows of \S\ref{ssec:df_rows} in three passes over the
+input channels. The split exists because the sizes of all the arrays are known before any data is
 touched, so nothing has to grow.
 
 \begin{enumerate}
@@ -3025,242 +1513,190 @@ touched, so nothing has to grow.
 $[{\rm lo}, {\rm hi})$ and the level-$r$ {\tt dbits} from the closed form of
 \S\ref{sec:avar_dbits}, classify the entry as straddled or not, and pool subbands sharing a range
 into one entry. This pass touches no data at all: it is pure integer arithmetic on footprints.
-\item {\bf Sizing.} Count how many rows each group will receive, and allocate one dense
-$({\rm capacity}, D\cdot P)$ matrix per group, where $D = 2^{|{\tt dbits}|}$. Because the
-planning pass is exact, capacity is a count and not an upper bound.
+\item {\bf Sizing.} Count how many rows each group will receive, and allocate one
+$(n_g, D\cdot P)$ array per group, where $D = 2^{|{\tt dbits}|}$. Because the planning pass is
+exact, $n_g$ is a count and not an upper bound.
 \item {\bf Tiles.} Walk both plans, build each entry's tile by the propagation of
 \S\ref{sec:avar_sparsetile}, convert it to variances with Eq.\ (\ref{eq:avar_autocorr}), apply
 the level-$r$ normalization of Eq.\ (\ref{eq:df_levelr}), and write one row into the group's
-matrix. This is where essentially all the arithmetic happens.
-\item {\bf Factorization.} SVD each group's matrix and truncate (\S\ref{ssec:df_lift},
-\S\ref{ssec:df_epsilon}).
+array. This is where essentially all the arithmetic happens: about $15$ seconds at
+{\tt chord\_sb2\_et.yml} in python.
 \end{enumerate}
 
-Two accumulators are filled in parallel, and they do {\em not} share a key space, which is the
-one thing to get right when reading the code:
-\begin{itemize}
-\item {\tt sd\_matrices}, the per-group dense matrices, keyed by the {\em coarse} {\tt sdbits}
-(\S\ref{ssec:df_coarse}) and holding the possibly-sliced, {\em unweighted} rows;
-\item {\tt sd\_vectors}, keyed by the {\em full} {\tt sdbits} and holding the row {\em sums},
-weighted by $V_F$. These are what produce $y^{\rm true}$, which is defined at fine granularity
-whatever the map's coarse-graining rank (\S\ref{ssec:df_coarse}), and they are also the whole of
-the map-free route of \S\ref{ssec:df_varfine}.
-\end{itemize}
-At coarse-graining rank $L = R$ the two key spaces coincide, so indexing one with the other's key
-would pass every test that does not set $L$ -- and with $L$ set it is a quiet wrong answer rather
-than a crash, since a coarse key is a syntactically valid full key. Hence the code names which
-key it is using at every use site, and asserts that the full key space is never smaller than the
-coarse one.
+\subsection{The stored rows, and the lift}
+\label{ssec:df_rows}
 
-\subsection{Per-group SVD, and the lift to $Q$ and $W$}
-\label{ssec:df_lift}
+After the three passes, group $g$ holds one row per entry: an array $S_g$ of shape
+$(n_g, D_g P)$, whose row $j$ is the variance of input channel $F_j$'s impulse response, indexed by
+(stored delay row, profile), in the level-$r$ normalization of Eq.\ (\ref{eq:df_levelr}). The
+channels $F_j$ within one group are distinct -- a property of the plan, which the planning pass
+checks in its debug mode -- and every (channel, subband) pair belongs to exactly one entry.
 
-Each group holds a dense matrix whose rows are input channels and whose columns are
-(delay, profile) pairs -- that is, the {\em transpose} of the corresponding block of $A$. The map
-is numerically low-rank because the variance varies smoothly with input channel: two neighbouring
-channels have nearly the same footprint and hence nearly the same impulse response. So we take a
-truncated SVD in the transposed convention
+{\bf These rows are the base tree's map $A_0$, exactly.} The {\em lift} turns any array $X$
+indexed like one stored row into a vector over the rows $\alpha = (d, m, p)$ of $A_0$: for each
+subband $n$ served by group $g$ and each multiplet $m = m_{\rm base}(n) + e$ of it, the level-$r$
+index $d_{\rm full}$ of Eq.\ (\ref{eq:df_dfull}) is mapped through the group's {\tt dbits} to a
+stored delay row, and the result is multiplied by $2^{R-l_n}$ to undo
+Eq.\ (\ref{eq:df_levelr}):
 \begin{equation}
-{\tt dense\_matrix}^T \; \approx \; Q_{\rm grp} \, W_{\rm grp}^T
-  \label{eq:df_group_svd}
+{\rm lift}_g(X)\big[ (d, \, m_{\rm base}(n) + e, \, p) \big]
+  = 2^{R-l_n} \; X\big[ d_{\rm full}|_{\tt dbits}, \, p \big]
+  \label{eq:df_lift}
 \end{equation}
-with $Q_{\rm grp}$ of shape $(DP, K)$ and $W_{\rm grp}$ of shape $(F, K)$, splitting
-$\sqrt{\sigma_k}$ between the two factors. (Neither factor is semiorthogonal afterwards, which
-costs nothing here: the globally stacked factors are not orthogonal anyway, since different
-groups overlap in their rows of $A$.) A transpose slip in Eq.\ (\ref{eq:df_group_svd}) is silent
-whenever $DP = F$, since the shapes still match, so it is checked by a test rather than left to
-inspection.
-
-The groups are then stacked. Each group owns a disjoint block of $K$ columns, so
-$K_{\rm tot} = \sum_{\rm groups} K$, and:
-\begin{itemize}
-\item {\bf $W$ is a scatter.} $W[\,{\tt freq\_indices}, \, k_0{:}k_0{+}K\,] = W_{\rm grp}$. This
-is a plain scatter because the input channels within one group are distinct -- a property of the
-plan, which the planning pass checks in its debug mode.
-\item {\bf $Q$ is a gather, with the per-subband factor.} For each subband $n$ served by the
-group, and each $(d, e)$, the level-$r$ index $d_{\rm full}$ of Eq.\ (\ref{eq:df_dfull}) is
-mapped through the group's {\tt dbits} to pick the stored row, and the result is multiplied by
-$2^{R - l_n}$ to undo Eq.\ (\ref{eq:df_levelr}):
+and ${\rm lift}_g(X)[\alpha] = 0$ for rows $\alpha$ in subbands that $g$ does not serve. The lift
+is linear, and column $F$ of $A_0$ is the lift of channel $F$'s stored row -- or rather the sum of
+the lifts of its rows, one per entry, which serve disjoint sets of subbands. So
 \begin{equation}
-Q\big[ (d, \, m_{\rm base}(n) + e, \, p), \; k_0{+}k \big]
-  = 2^{R-l_n} \; Q_{\rm grp}\big[ (d_{\rm full}|_{\tt dbits}, \, p), \; k \big]
+A_0 v = \sum_g {\rm lift}_g\Big( \sum_j v_{F_j} \, S_g[j, \cdot\,] \Big)
+  \label{eq:df_lift_av}
 \end{equation}
-These writes are assignments rather than accumulations: each group owns a disjoint column block,
-and within a group the subbands own disjoint multiplet ranges.
-\end{itemize}
-The result is $A \approx Q W^T$ with $Q$ of shape $(n_\beta, K_{\rm tot})$ and $W$ of shape
-$(N_{\rm freq}, K_{\rm tot})$, which is returned as a \verb|VarianceMap|.
+and every other way of reading the map (a column, a dense block, the factorization of
+\S\ref{ssec:df_factorize}) is a lift of some combination of stored rows. The code evaluates the
+lift only at a requested set of rows (\verb|SdPlan.rows()|, \verb|SdPlan.lift()|), so nothing of
+size $O(n_\alpha)$ is formed unless it is asked for.
 
-{\bf The lift is where the memory goes.} The per-group matrices are small -- at
-{\tt chord\_sb2\_et.yml} the first three passes run in $14$ seconds and hold $17$ MB of rows --
-but $Q$ is dense and $O(n_\beta K_{\rm tot})$, which is $63.8$ GiB for a fine map at that config.
-\S\ref{ssec:df_coarse} and \S\ref{ssec:df_varfine} are the two ways around that, and they are the
-reason \verb|SdPlan| is a class whose constructor does {\em not} lift: a caller who wants only
-the per-group factors, or only $Av$, would otherwise be handed an $O(n_\alpha)$ array to discard.
+The storage is small, because a row has at most a few hundred entries and there are about as many
+entries as input channels:
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+config & entries & groups & stored rows & dense $A_0$ \\
+\midrule
+{\tt chord\_sb2\_et} & $28{,}185$ & $353$ & $16$ MiB & $1{,}251$ GiB \\
+{\tt chime\_sb2\_et} & $16{,}407$ & $229$ & $8$ MiB & $312$ GiB \\
+{\tt toy} & $645$ & $60$ & $0.8$ MiB & $0.6$ GiB \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-\subsection{Truncation threshold}
-\label{ssec:df_epsilon}
+\subsection{Every tree, at either granularity, as rows of the base tree's map}
+\label{ssec:df_rowtables}
 
-The per-group SVD keeps singular values above $\varepsilon \sigma_{\rm max}$. Truncating there
-perturbs the reconstruction at the $\varepsilon$ level, so $\varepsilon$ is an accuracy knob --
-but it is only meaningful above the float64 noise floor on singular values, which for an
-$(n_{\rm row}, n_{\rm col})$ matrix is of order $\max(n_{\rm row}, n_{\rm col}) \, \epsilon_{64}
-\, \sigma_{\rm max}$. At these matrices' sizes that floor can exceed the $10^{-11}$ which is safe
-for smaller ones, so the default takes whichever is larger,
-\begin{equation}
-\varepsilon = \max\Big( 10^{-11}, \; 16 \max(n_{\rm row}, n_{\rm col}) \, \epsilon_{64} \Big)
-  \label{eq:df_epsilon}
-\end{equation}
-and is computed per group, since the groups differ widely in shape. The CLI exposes it as
-{\tt varmap df -e}.
-
-\subsection{Coarse-graining is a slice, not a maximization}
-\label{ssec:df_coarse}
-
-Recall the coarse-grained map of Eq.\ (\ref{eq:coarse_grain_def}): $\bar A_{\beta F} =
-\max_{\alpha \in \beta} A_{\alpha F}$, where $\beta = (d_c, n, p)$ with
-$0 \le d_c < 2^{r-L}$ ranges over coarse DM and {\em subband} rather than multiplet. Computing
-this by building $A$ and reducing it would defeat the purpose, since building $A$ is the
-expensive step. With no detrender it is unnecessary:
-
-\begin{quote}
-The group $\beta$ consists of the fine rows whose subband DM index runs over an {\em aligned
-dyadic block}, and by the monotonicity theorem of \S\ref{sec:dyadic_block} the variance is
-antitone in the bits of that index. So the maximum over the block is attained at its
-{\em bottom}, and Eq.\ (\ref{eq:coarse_grain_def}) is evaluated by a slice rather than a
-reduction (Eq.\ \ref{eq:dyadic_property} says exactly this).
-\end{quote}
-
-This is cashed in at the point where a row is written, before any summation over channels and
-before the SVD. In the level-$r$ labelling the bottom of the block is ``all bits below $L$ are
-zero'', since Eq.\ (\ref{eq:df_dfull}) puts the low bits of the subband DM index into the low $L$
-bits of $d_{\rm full}$; and since the bit-packing of Eq.\ (\ref{eq:avar_tile}) preserves bit
-order, those bits occupy the lowest packed positions contiguously. So the slice is a reshape and
-an index. Taking the {\em top} of the block instead would produce a min-envelope, which is why
-the tests check both that some rows were actually sliced and that the resulting map still
-dominates $y^{\rm true}$.
-
-The maximization commutes with the group structure per column, which is what licenses doing it
-row by row: at fixed $F$ every $\alpha \in \beta$ takes its value from one plan entry, since the
-subbands within a group are disjoint and each subband is assigned to exactly one entry per
-channel.
-
-{\bf The no-detrender hypothesis is load-bearing here.} The same appendix shows the monotonicity
-property is false with a {\tt GpuDetrenderLps2d} in front, so the day a detrender path is added is the
-day this slice silently becomes wrong.
-
-Coarse-graining is nearly free, and it is the main lever on cost. At {\tt chord\_sb2\_et.yml} the
-lifted $Q$ goes $63.8$ GiB (fine) $\rightarrow 17.5$ ($L = R = 4$) $\rightarrow 4.3$ ($L=6$)
-$\rightarrow 0.96$ ($L=8$). Almost all of that is the row count: $K_{\rm tot}$ only moves
-$1435 \rightarrow 1399$ at $L=6$, so what $L$ buys is columns of $Q$ that are $14.6$ times
-shorter, not groups that compress better. The first three passes are unchanged by $L$ by design.
-
-One asymmetry is worth stating because it is easy to assume away: $y^{\rm true}$ of
-Eq.\ (\ref{eq:ytrue_def}) is {\em fine} whatever the map's coarse-graining rank, so it cannot be
-read off the coarse factors. It is accumulated separately, in the full delay-bit basis -- which is
-the second accumulator of \S\ref{ssec:df_passes}.
-
-\subsection{Reducing the rank: global svd-optimization}
-\label{ssec:df_svdopt}
-
-$K_{\rm tot}$ is the {\em sum} of the per-group ranks, and nothing in the construction makes
-columns from different groups independent of each other. So the stacked factorization is
-routinely far from minimal, and a global pass can reduce it, {\em exactly}. Given $A = Q\,{\rm
-mid}\,W^T$ at rank $K_0$, take thin SVDs $Q = Q'R$ and $W = W'S$ with $Q', W'$ semiorthogonal, so
-that
-\begin{equation}
-A = Q' \big( R \, {\rm mid} \, S^T \big) W'^T
-\end{equation}
-SVD the $K_0 \times K_0$ middle as $U {\rm diag}(\sigma) V^T$, and keep the $K_1$ singular values
-above a numerical cutoff. Then
-\begin{equation}
-Q_1 = Q'U, \hspace{1cm} {\rm mid}_1 = {\rm diag}(\sigma), \hspace{1cm} W_1 = W'V
-\end{equation}
-is a rank-$K_1$ factorization of the same matrix, with both factors semiorthogonal. If no
-singular value is below the cutoff the factorization cannot be improved and the map is returned
-unchanged.
-
-Measured, this removes $24\%$ of the rank at {\tt toy.yml}, $54$--$57\%$ at the CHIME configs and
-$59$--$60\%$ at the CHORD configs, at a relative change in $A$ of $10^{-12}$ or below -- far
-inside the margin that the admissibility bookkeeping of \S\ref{ssec:distance_function} allows, so
-the {\tt is\_admissible} flag survives.
-
-Two implementation notes. The cutoff is {\em numerical}, not an accuracy knob: it is
-$K_0 \epsilon_{64}$ relative to the largest singular value, and only removes modes that are
-numerically absent. (The accuracy knob is $\varepsilon$ of \S\ref{ssec:df_epsilon}, applied per
-group before this.) And the semiorthogonalization must be done with SVDs, not with the faster
-Gram-matrix or QR routes: forming $Q^TQ$ squares the condition number, and on these spectra --
-which span eleven decades -- that was measured to lose seven to eight digits and, worse, to
-{\em over}-truncate, reporting a smaller $K_1$ and discarding real content. A rank-revealing step
-is exactly where a non-SVD factorization cannot be trusted.
-
-One cost to be aware of: the thin SVD of $Q$ allocates a second array of the same shape, so the
-peak memory of the map path is about twice the $Q$ of \S\ref{ssec:df_lift} when this is on. That
-is accounted for in the {\tt max\_bytes} ceiling, which fails early and says so rather than
-letting a caller validate a budget and then need double it.
-
-The CLI exposes this as {\tt varmap df -s}, with level $0$ (off), $1$ (base tree) or $2$ (base
-tree and, after the restriction of \S\ref{ssec:df_multimap}, every other tree).
-
-\subsection{The other trees are row restrictions of the base tree}
-\label{ssec:df_multimap}
-
-Everything above computes the map of the {\em base} tree, i.e.\ the tree with
+Everything above computes the map $A_0$ of the {\em base} tree, i.e.\ the tree with
 (primary\_tree\_index, early\_trigger\_level) $= (0,0)$. That suffices for the whole config,
-because with no detrender every other tree's map is a subset of the base tree's {\em rows}, as
-proved in \S\ref{sec:tree_restrictions}. \verb|compute_detrender_free_multi_map()| cashes this in:
-it computes the base map once and slices it.
+because with no detrender every tree's map is a subset of the rows of $A_0$, at either of the two
+granularities of \S\ref{ssec:variance_map_setup}. So \verb|VarianceMap| represents each tree by
+a table of which rows of $A_0$ it uses, built once at construction.
 
-For a downsampled primary tree $\gamma > 0$ (Proposition 2, \S\ref{ssec:restriction_ds}) the
-slice keeps the upper half of the coarse-DM axis, every multiplet, and the first $P_\gamma$
-profiles, with $W$ untouched -- the restriction acts on rows of $A$, not columns. Early-trigger
-trees (Proposition 1) are not stored at all: they are derived from their parent on demand by
-\verb|VarianceMultiMap|.
-
-Since a row subset of a map that dominates $A^{\rm true}$ elementwise also dominates it, each
-tree inherits whatever the base map earned, and the {\tt is\_admissible} flag carries over.
-
-The restriction can lower the rank: a column of $Q$ whose support lay entirely in the discarded
-rows is identically zero in the child. Re-running \S\ref{ssec:df_svdopt} on each child recovers
-that, and measured it is worth a further $0.8\%$ to $3.6\%$. It is worth knowing why it is
-small: on the CHIME configs every $\gamma$ lands on the same rank whatever $P_\gamma$ is, so what
-the second pass recovers is the DM-half restriction and not the profile truncation.
-
+{\bf Fine granularity: Propositions 1 and 2} of \S\ref{sec:tree_restrictions}. For a downsampled
+primary tree $\gamma > 0$ (Proposition 2), the rows are the upper half of the coarse-DM axis,
+every multiplet, and the first $P_\gamma$ profiles. For an early-trigger tree (Proposition 1), they
+are its parent's rows at the multiplets of the parent's index mapping. Applied to the table of
+the base tree's own row indices, these two row selections give every tree's table.
 Proposition 2 is false with a detrender, and by a wide margin rather than marginally: measured
 against the brute-force sweep on a small config, agreement is $5 \times 10^{-7}$ without a
 detrender and $2.1$ with one.
+
+{\bf Coarse granularity: the weights array's cells are rows too.} The element $\beta = (d_c, n, p)$
+of a tree's weights array covers the fine rows with coarse DM in an aligned dyadic block
+$[d_c 2^{L-R}, (d_c+1) 2^{L-R})$, multiplet in subband $n$, and profile $p$, where
+$L = \log_2({\tt wt\_dm\_downsampling})$ of the tree's primary tree. By the monotonicity theorem
+of \S\ref{sec:dyadic_block} the variance is antitone in the bits of the subband DM index
+$2^{l_n} d + e$, so the maximum in Eq.\ (\ref{eq:coarse_grain_def}) is attained at the
+bitwise-smallest member of the block, its {\em first} row ($d = d_c 2^{L-R}$, $e = 0$), for every
+input channel $F$ (Eq.\ \ref{eq:dyadic_property} says exactly this). So $\bar A$ is a row
+selection of the fine map, and hence of $A_0$, and the maximization costs nothing. Selecting the
+{\em last} row of the block instead would produce a min-envelope; the tests compare the coarse
+map with an explicit maximization, per channel and exactly.
+
+Two consequences. First, the coarse map's $\bar A v$ equals production's
+$\max_{\alpha \in \beta} (Av)_\alpha$ for every $v \ge 0$, since every column attains its maximum
+at the same row. Second, early-trigger trees share rows with their parents, so the union of the
+rows the trees use is smaller than the sum: at the coarse granularity of the shipped configs it
+is exactly the base tree's own weights cells.
+
+{\bf The no-detrender hypothesis is load-bearing here as well.} The monotonicity theorem is false
+with a {\tt GpuDetrenderLps2d} in front (\S\ref{ssec:dyadic_sharpness}), so with a detrender
+this row selection would silently underestimate.
+
+\subsection{Factorization}
+\label{ssec:df_factorize}
+
+\verb|VarianceMap.factorize(rtol)| returns a factorization
+$A \approx Q \, {\rm diag}(s) \, W^T$ of every tree's map at once, at the object's granularity, at
+minimal rank. Internally it works on the union of the rows of $A_0$ that the trees use; call that
+set $S$. There are three stages.
+
+\begin{enumerate}
+\item {\bf Per group.} Take a thin SVD of each group's stored rows,
+$S_g^T = U_g \Sigma_g V_g^T$, and keep the $k_g$ singular values above ${\tt rtol}$ times the
+group's largest. The map is numerically low-rank because the variance varies smoothly with input
+channel: neighbouring channels have nearly the same footprint and hence nearly the same impulse
+response.
+\item {\bf Assemble.} Stack the groups into
+$Q_0 = \big[\,{\rm lift}_g(U_g \Sigma_g)\,\big]_S$ and $W_0 = \big[\,{\rm scatter}_g(V_g)\,\big]$,
+where the scatter puts each group's rows of $V_g$ at its channels (a plain assignment, since the
+channels within a group are distinct). Then $A_0[S] \approx Q_0 W_0^T$ at rank
+$K_0 = \sum_g k_g$. The lift is evaluated only at the rows in $S$, so a coarse factorization never
+forms the fine $Q_0$.
+\item {\bf Minimize the rank.} Nothing makes columns from different groups independent, so
+$K_0$ is routinely far from minimal. Take thin QR factorizations $Q_0 = Q_1 R_1$ and
+$W_0 = W_1 R_2$, so that $Q_0 W_0^T = Q_1 (R_1 R_2^T) W_1^T$, and take an SVD of the small
+middle, $R_1 R_2^T = U \Sigma V^T$, keeping the $K$ singular values above ${\tt rtol}$ times the
+largest. Then $Q = Q_1 U_K$, $s = {\rm diag}(\Sigma_K)$, $W = W_1 V_K$ is an SVD of the whole,
+since products of matrices with orthonormal columns again have orthonormal columns. (When
+$N_{\rm freq} < K_0$, which is common on small configs, $R_2$ is short and wide rather than square;
+the algebra is unchanged.) Each tree's $Q$ is the rows of the stacked $Q$ it uses, in the order of
+its own rows; $s$ and $W$ are shared by all trees.
+\end{enumerate}
+
+The result is in SVD form, so truncating to a lower rank is taking the first columns, and applying
+it to a new $v$ costs $W^T v$ once and then one small product per tree. One parameter, {\tt rtol},
+governs both places where anything is dropped. Since an element of a matrix is bounded by its
+spectral norm, the elementwise reconstruction error is at most about
+${\tt rtol} \cdot (s_0 + \max_g 2^{R-l} \|S_g\|_2)$, plus roundoff; the default
+${\tt rtol} = 10^{-11}$ is far below the float32 precision that anything downstream works at.
+
+{\bf Why QR, and which QR.} Householder QR is backward stable, like the SVD, and the rank is
+decided by the small middle SVD either way. Measured against a reduction that SVDs both tall
+factors instead, at the same thresholds, the ranks agree and the singular values agree to
+$2 \times 10^{-15}$ of the largest on {\tt toy}, {\tt chime\_sb1} and {\tt chime\_sb2\_et}, at both
+granularities. Unlike the SVD, QR is a direct algorithm and cannot fail to converge, and the SVDs
+that remain are all of small matrices. What must be avoided is a shortcut that squares the
+condition number -- the Gram matrix $Q_0^T Q_0$, Cholesky-QR, or classical Gram-Schmidt: these
+spectra span more than ten decades, and the Gram matrix was measured to lose seven to eight digits
+and, worse, to {\em over}-truncate, discarding real content. The QR is scipy's, run in place on a
+$Q_0$ stored in Fortran order: on a $1{,}179{,}648 \times 406$ matrix that took $16.6$ s, against
+$37.1$ s for {\tt numpy.linalg.qr} and $25.7$ s for a thin SVD.
+
+{\bf The ranks.} With ${\tt rtol} = 10^{-11}$, measured:
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+config & granularity & rows in use & $K_0 \rightarrow K$ & time \\
+\midrule
+{\tt toy} & fine & $133{,}120$ & $326 \rightarrow 252$ & $1.5$ s \\
+{\tt toy} & weights & $16{,}640$ & $326 \rightarrow 249$ & $0.4$ s \\
+{\tt chime\_sb1} & fine & $1{,}179{,}648$ & $406 \rightarrow 198$ & $24$ s \\
+{\tt chime\_sb1} & weights & $32{,}768$ & $406 \rightarrow 159$ & $1.1$ s \\
+{\tt chime\_sb2\_et} & fine & $2{,}555{,}904$ & $749 \rightarrow 372$ & $89$ s \\
+{\tt chime\_sb2\_et} & weights & $131{,}072$ & $749 \rightarrow 328$ & $4.3$ s \\
+\bottomrule
+\end{tabular}
+\end{center}
+The weights granularity has $8$ to $36$ times fewer rows and a rank $1$ to $20\%$ lower, and is the
+one to use for the real-time weights. A fine factorization at CHORD scale ($6.0$ million rows)
+needs tens of GiB for $Q_0$; it works where there is memory.
 
 \subsection{$Av$ without the map}
 \label{ssec:df_varfine}
 
 Production does not need $A$. What it needs, given the current input-channel variances $v_F$, is
 the single vector $y = Av$ per tree, from which the peak-finder's weights are the inverse square
-roots. That can be had by skipping the lift of \S\ref{ssec:df_lift} entirely: put the weight
-$v_F$ on the row {\em sums} -- the second accumulator of \S\ref{ssec:df_passes} -- and lift
-those. There is no $Q$, there are no dense group matrices, and there is no SVD.
+roots. Eq.\ (\ref{eq:df_lift_av}) gives it directly: weight each group's rows by $v_F$, sum them,
+and lift the sum, at the rows of whichever trees and granularity are wanted. There is no $Q$ and
+no SVD. This is \verb|VarianceMap.apply()|.
 
-This is \verb|compute_detrender_free_varfine()|, and the saving is dramatic: at
-{\tt chord\_sb2\_et.yml} it delivers all ten trees in $16$ seconds within $0.49$ GiB, against
-$63.8$ GiB of $Q$ for the base tree alone.
-
-\verb|compute_detrender_free_varcoarse()| is the same result reduced to the granularity the
-weights array actually has, namely $L = \log_2({\tt wt\_dm\_downsampling})$ in DM and subbands
-rather than multiplets in frequency. The reduction is a {\em max}, because a stored variance has
-to dominate every output it covers. Note this is not the same thing as coarse-graining the map:
-$\bar A v$ maxes the map and then applies it, and dominates $\max_\alpha (Av)_\alpha$, which is
-what is computed here.
-
-The two routes share one code path, and share it exactly rather than approximately:
-\verb|compute_detrender_free_varfine(config, ones)| for the base tree is {\em bitwise} equal to
-the base map's $y^{\rm true}$. That is a deliberate property -- the weight is applied as a
-multiplication by exactly $1.0$ on a path the two share -- and it is asserted by a test, because
-it is what fails the moment the two paths stop being shared.
-
-This route, and only this route, is ported to C++ (\verb|src_lib/varmap.cpp|, exposed as
-\verb|pirate_frb.fast_varmap|). The port is $27$ times faster at {\tt chord\_sb2\_et.yml}
-($15.1$ s $\rightarrow 0.57$ s) and agrees with the python to $1.1 \times 10^{-14}$ relative.
-The python remains the reference implementation: the C++ ports only the map-free path, and is
-tested by asserting that it agrees with the python.
+The C++ port (\verb|src_lib/varmap.cpp|, exposed as \verb|pirate_frb.fast_varmap|) does the same
+with $v$ folded into the tile pass: each entry's row is multiplied by $v_F$ as it is computed and
+summed into one vector per group, so the rows are never stored.
+\verb|compute_detrender_free_varfine()| returns $Av$ for every tree, and
+\verb|compute_detrender_free_varcoarse()| the same reduced to the weights array's granularity by an
+explicit maximum, which by \S\ref{ssec:df_rowtables} agrees with the python's row selection for
+$v \ge 0$. The port is $27$ times faster than the python at {\tt chord\_sb2\_et.yml}
+($15.1$ s $\rightarrow 0.57$ s), and it is what the real-time server runs. The python remains the
+reference implementation, and the C++ is tested by asserting that the two agree (to
+$4 \times 10^{-15}$ relative, measured).
 
 \subsection{Validation}
 \label{sec:avar_validation}
@@ -3276,27 +1712,32 @@ compared to the python.
 
 End-to-end, the map is checked against the brute-force sweep of
 \S\ref{sec:variance_map_bruteforce}, which pushes a one-hot through the real dedisperser once per
-input channel and reads $A$ off the output column norms. The comparison is elementwise over the
-full matrix, for every primary tree, on random configs. The two sides share no code -- one is
-this appendix's analysis, the other is the shipped dedisperser -- so this is the only numerical
-oracle for the algorithm, and it is what licenses everything above. Agreement is at the float32
-floor of the dedispersion chain, measured $5 \times 10^{-7}$ to $2 \times 10^{-6}$. The same test
-covers \verb|compute_detrender_free_varfine()| against the same swept matrices, and covers
-Proposition 1 of \S\ref{sec:tree_restrictions} by comparing each early-trigger tree's swept matrix
-against a row subset of its parent's.
+input channel and reads $A$ off the output column norms. The comparison is column by column, for
+every tree, on random configs, and requires exact zeros wherever the sweep's are. The two sides
+share no code -- one is this appendix's analysis, the other is the shipped dedisperser -- so this
+is the only numerical oracle for the algorithm, and it is what licenses everything above.
+Agreement is at the float32 floor of the dedispersion chain, measured $5 \times 10^{-7}$ to
+$2 \times 10^{-6}$. The same test checks the C++ \verb|compute_detrender_free_varfine()| against
+the swept matrices' $Av$, and Proposition 1 of \S\ref{sec:tree_restrictions} by comparing each
+early-trigger tree's swept matrix against a row subset of its parent's.
 
-Several properties which no comparison against another map would catch are tested separately:
-that the coarse construction of \S\ref{ssec:df_coarse} agrees with an explicit reduction of the
-fine map, that the resulting map still dominates $y^{\rm true}$, that the per-group
-factorization convention of Eq.\ (\ref{eq:df_group_svd}) is not transposed, and that
-\S\ref{ssec:df_svdopt} recovers the exactly-correct rank on a factorization with known
-redundancy.
+The random configs never reach $R = 3$ or $4$, which every shipped config uses, so the same
+comparison is also available on a real config, one sampled channel at a time:
+{\tt pirate\_frb varmap bf CONFIG --channels LO:HI:STEP} compares both granularities of the map
+with the sweep, column by column, holding only a few columns at a time. On every 64th channel of
+{\tt chime\_sb2\_et.yml} (whose trees have $R = 4$ down to $1$) the worst error is
+$7 \times 10^{-7}$, with exact zeros off-support.
 
-Finally, a stored \verb|VarianceMap| can be checked by Monte Carlo
-({\tt pirate\_frb varmap mc}): Gaussian noise with per-channel variance $V_F$ is fed through the
-dedisperser, a {\tt PfSquare} is run over each tree's subband array, and the resulting empirical
-per-chunk variances are compared to the map's prediction, restricted to output channels which
-have reached steady state. It reports the worst {\em under}-estimate and the worst
-{\em over}-estimate separately, since an admissible map may do the second but never the first.
+Several properties which no comparison against the sweep would catch are tested separately: that
+the coarse map of \S\ref{ssec:df_rowtables} equals an explicit maximization of the fine map, per
+channel and exactly; that each tree's row table agrees with an independently rebuilt multiplet
+map; and that \S\ref{ssec:df_factorize} returns orthonormal factors, a reconstruction within a
+bar derived from {\tt rtol}, and the numerical rank of the stacked dense rows.
+
+Finally, $Av$ can be checked by Monte Carlo ({\tt pirate\_frb varmap mc}): Gaussian noise with
+per-channel variance $v_F$ is fed through the dedisperser, a {\tt PfSquare} is run over each tree's
+subband array, and the resulting empirical per-chunk variances are compared with $Av$, restricted
+to output channels which have reached steady state. It reports the worst {\em under}-estimate and
+the worst {\em over}-estimate separately, since the first is the one that matters downstream.
 
 \end{document}
