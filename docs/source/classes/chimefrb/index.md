@@ -1,42 +1,164 @@
 # chimefrb
 
-Pieces of the old CHIME FRB search, ported to pirate: a reader for its data files, so that
-old data can be processed with pirate, GPU ports of the transforms in its production
-RFI chain, and the two containers that chain them. See
-[notes/chimefrb](../../notes/chimefrb.md) for the porting rules this subpackage follows,
-and for how it is spot-checked against the original code.
+Pieces of the old CHIME FRB search, ported to pirate: a reader for its data files, so that old
+data can be processed with pirate; GPU ports of the transforms in its production RFI chain and of
+its mask filler; its running normalization (bonsai's variance estimator) around pirate's
+dedisperser; a driver that runs the whole search on saved data (`pirate_frb cfrb run_acq`); and
+readers for the run directories of pirate and of the old pipeline, which
+`pirate_frb cfrb compare_runs` compares. See [notes/chimefrb](../../notes/chimefrb.md) for the
+porting rules this subpackage follows, and for how it is spot-checked against the original code.
+
+The classes are grouped by where they sit in the search, in the order the data flows through
+them: data files &rarr; pre-dedisperser &rarr; dedisperser &rarr; normalization &rarr; run
+directory &rarr; analysis. A class indented under another is a subclass of it or a helper it uses
+inside, as its description says. (The sidebar lists them alphabetically. Keep a new class in its
+category here, and in alphabetical order in the toctree at the end of this file.)
+
+## Input data files
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`AssembledChunk`](AssembledChunk.md)
+  - One CHIME data file ("assembled_chunk" in msgpack format): 1024 time samples x 16K channels of quantized intensity, plus the RFI mask computed on site. Decodes on the CPU.
+* - [`AssembledChunkReader`](AssembledChunkReader.md)
+  - Reads a list of data files with a thread pool, and hands back AssembledChunks in filename order.
+```
+
+## Pre-dedisperser (GPU)
+
+Data files &rarr; (intensity, weights) &rarr; RFI chain &rarr; mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`ChimePreDedisperser`](ChimePreDedisperser.md)
+  - Drives a stream of chunks through decode, the RFI chain and (optionally) the mask filler; hands back one RFI mask per chunk. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
+* - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
+  - *Helper.* Decodes one block of data files into the (intensity, weights) pair the RFI chain runs on, times the prescale.
+* - &emsp;&#8627;&nbsp;[`GpuMaskFillingKernel`](GpuMaskFillingKernel.md)
+  - *Helper (optional).* The mask filler: fills masked samples with noise of variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Port of `rf_kernels::online_mask_filler`.
+```
+
+## RFI chain (GPU transforms)
+
+Each transform works in place on an (intensity, weights) block of shape `(nbeams, nfreq, ntime)`. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`GpuTransform`](GpuTransform.md)
+  - Base class of every transform: the block geometry (nbeams, nfreq, ntime), a checked `launch()`, and reading/writing its yaml form.
+* - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
+  - *Subclass.* Zeroes the weights of a fixed list of bad frequency channels. Port of `rf_pipelines::badchannel_mask`.
+* - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
+  - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; zeroes poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
+* - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
+  - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
+* - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
+  - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
+  - *Subclass.* Masks samples more than sigma standard deviations from a weighted mean; the chain's principal flagger. Port of `rf_kernels::intensity_clipper`.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuStdDevClipper`](GpuStdDevClipper.md)
+  - *Subclass.* Masks whole channels or time samples whose variance is an outlier. Port of `rf_kernels::std_dev_clipper`.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWrmsKernel`](GpuWrmsKernel.md)
+  - *Helper.* Weighted mean and variance of each row, refined by iterated sigma clipping: the statistic both clippers use. Port of `rf_kernels::weighted_mean_rms`.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
+  - *Helper.* Downsamples an (intensity, weights) pair by (Df, Dt), summing weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
+* - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
+  - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
+  - *Subclass.* A worked example in forty lines: a 3-sigma clip per channel.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
+  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); packs the mask at that point.
+* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPackingKernel`](RfiMaskPackingKernel.md)
+  - *Helper.* Packs the weights into the bit-packed RFI mask format of the data files.
+* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
+  - *Subclass.* Base class of a transform that runs other transforms.
+* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
+  - *Subclass.* Runs a list of transforms in order; the whole RFI chain is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
+* - &emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
+  - *Subclass.* Runs a list of transforms on a downsampled copy, then upsamples the mask and applies it. Port of `rf_pipelines::wi_sub_pipeline`.
+* - &emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWtUpsamplingKernel`](GpuWtUpsamplingKernel.md)
+  - *Helper.* Zeroes the full-resolution weights under masked low-resolution cells (the downsampling is `GpuWiDownsamplingKernel`). Port of `rf_kernels::weight_upsampler`.
+```
+
+## Dedisperser (GPU)
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`ChimeDedisperser`](ChimeDedisperser.md)
+  - One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the caller's weights &&omega;;<sub>*dsp*</sub>. Also the sum of squares (acc) that normalization reads.
+```
+
+## Normalization (CPU, once per chunk)
+
+Bonsai's running variance estimator, ported to python on the host: it chooses the weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio.
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`ChimeRunningWeights`](ChimeRunningWeights.md)
+  - Once per chunk, from the variance record and the dedisperser's acc: the weights &&omega;;<sub>*dsp*</sub> for the next chunk and the trigger mask for this one. Holds the pieces below.
+* - &emsp;&#8627;&nbsp;[`ChimeTreeAdapter`](ChimeTreeAdapter.md)
+  - *Helper.* The conventions that map pirate's trees onto the estimator: its arguments per tree, and its weights and trigger mask in the dedisperser's layout.
+* - &emsp;&#8627;&nbsp;[`ChimeVarianceRingbuf`](ChimeVarianceRingbuf.md)
+  - *Helper.* The variance record, one per beam: the mask filler's variance in a few frequency bins per chunk, evaluated along dispersion sweeps.
+* - &emsp;&#8627;&nbsp;[`ChimeTransferMatrix`](ChimeTransferMatrix.md)
+  - *Helper.* Per tree, the matrix T from the variance record to the predicted mean square per DM bin, and the measured binned mean square m from acc.
+* - &emsp;&#8627;&nbsp;[`ChimeVarianceEstimator`](ChimeVarianceEstimator.md)
+  - *Helper, one per tree.* Bonsai's estimator: bin weights &Omega; from predicted and measured variance, interpolated to &omega;; and the trigger mask.
+```
+
+## Running the whole search on saved data
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
+  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser` (after a time-reversed prelude), `ChimeDedisperser` and `ChimeRunningWeights`, into a run directory.
+* - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
+  - *Helper.* Writes the run directory's per-chunk arrays (triggers, weights, trigger mask, estimator state).
+```
+
+## Reading and comparing runs
+
+```{list-table}
+:widths: 32 68
+:width: 100%
+:class: chimefrb-classes
+
+* - [`ChimeRunReader`](ChimeRunReader.md)
+  - Reads a pirate run directory: triggers, weights, nmsq, trigger mask, estimator state, filler state, RFI masks; and the accessors shared with `BonsaiRunReader`.
+* - [`BonsaiRunReader`](BonsaiRunReader.md)
+  - Reads an old-pipeline run directory (`misc/chimefrb/02-run-oldpipe.py`) through the same shared accessors. Used with `ChimeRunReader` by `pirate_frb cfrb compare_runs`.
+* - &emsp;&#8627;&nbsp;[`TreeGeometry`](TreeGeometry.md)
+  - *Helper of both readers.* One tree of a run in shared terms: its coarse trigger cells, their reporting lag, and its trials' widths and bands.
+```
+
+(chimefrb-writing-transform)=
+## Writing your own transform
 
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
 `(nbeams, nfreq, ntime)` block through `launch(intensity, weights, scratch, stream=None)`,
 which the base class supplies and which checks its arguments before running the
 transform's `launch_checked()`, and it reads and writes a yaml form through
-`to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms are C++; a transform
-written in python subclasses `GpuPythonTransform`, a plain python class on top of the
-base. `Pipeline` runs a list of transforms in order; `RfiMaskPipeline` runs a list on a
-downsampled copy of the data and feeds the mask back. Both read the old rf_pipelines json
-configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml.
-`RfiMaskExtractor` marks the point in a chain where the RFI mask is taken, and packs it;
-`ChimePreDedisperser` drives a whole stream of chunks through a chain and hands back one
-mask per chunk, which is how `pirate_frb cfrb reproduce_rfimask` compares pirate's masks
-with the ones the telescope saved. After dedispersion, `ChimeVarianceRingbuf` and
-`ChimeVarianceEstimator` port bonsai's running variance estimator, which normalizes each
-tree's output, to python on the host, and `ChimeTransferMatrix` supplies the estimator's
-transfer matrix for pirate's trees, and the mean square it predicts. `ChimeDedisperser` is
-the dedisperser in between: one beam through pirate's kernels, with peak-finding weights set
-by the caller, and the sum of squares that the estimator reads. `ChimeTreeAdapter` connects
-the two: the estimator's arguments for each of pirate's trees, and its weights and trigger
-mask in the dedisperser's layout. `ChimeRunningWeights` holds one beam's estimator state, and
-gives the weights for the next chunk and the trigger mask of this one, once per chunk.
-`ChimeOfflineDedisperser` runs the whole search on one beam of saved data, from files to a run
-directory of triggers (`pirate_frb cfrb run_acq`), with running weights from
-`ChimeRunningWeights`; `ChimeRunWriter` writes the run directory's per-chunk arrays, and
-`ChimeRunReader` reads it. `BonsaiRunReader` reads the old pipeline's run directories
-(`misc/chimefrb/02-run-oldpipe.py`), with the accessors `ChimeRunReader` has too, in the same
-terms (`TreeGeometry` describes one tree in them), which is what lets `pirate_frb cfrb
-compare_runs` compare two runs of either code.
-
-**Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
+`to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms are C++. To write one in
+python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
 that does the work in cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
@@ -72,46 +194,6 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
 further down. That is how the yaml reader knows to pass `classes` on to it, so that the
 elements it holds are resolved too.
-
-The table and the sidebar below are ALPHABETICAL -- keep a new class in order rather than
-next to its relatives. The subpackage is large enough that finding a name beats reading a
-grouping, and the paragraphs above are where the relationships are explained.
-
-| Class | Description |
-|---|---|
-| [`AssembledChunk`](AssembledChunk.md) | One "assembled_chunk in msgpack format" data file, and its decode methods |
-| [`AssembledChunkReader`](AssembledChunkReader.md) | Reads a list of those files with a thread pool, and hands them back in filename order |
-| [`BonsaiRunReader`](BonsaiRunReader.md) | Reads a run directory of the old pipeline run offline (`misc/chimefrb/02-run-oldpipe.py`): bonsai's triggers, weights and mask filler, and the RFI chain's masks, with the accessors it shares with `ChimeRunReader` |
-| [`ChimeDedisperser`](ChimeDedisperser.md) | Dedisperses one beam with pirate's kernels and peak-finds with the caller's weights; also the sum of squares the variance estimator needs |
-| [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
-| [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md) | Searches one beam of saved data: the front end (after a time-reversed prelude that settles the mask filler), the dedisperser and running weights, into a run directory |
-| [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
-| [`ChimeRunningWeights`](ChimeRunningWeights.md) | Bonsai's running estimator for one beam of the dedisperser, once per chunk: the weights for the next chunk and the trigger mask of this one (host only) |
-| [`ChimeRunReader`](ChimeRunReader.md) | Reads a run directory of `ChimeOfflineDedisperser`: the triggers, weights and variance of the SNR per chunk, with DM and time, and with running weights the trigger mask and the estimator's state; also the accessors it shares with `BonsaiRunReader` |
-| [`ChimeRunWriter`](ChimeRunWriter.md) | Writes the per-chunk arrays of a run directory, one chunk of a `ChimeDedisperser` at a time |
-| [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
-| [`ChimeTreeAdapter`](ChimeTreeAdapter.md) | The conventions that connect the variance estimator to pirate's trees: its arguments per tree, and its weights and trigger mask in the dedisperser's layout (host only) |
-| [`ChimeVarianceEstimator`](ChimeVarianceEstimator.md) | Bonsai's running variance estimator, for one tree: the bin weights that normalize the dedisperser's output, their interpolation to DMs, and the trigger mask (host only) |
-| [`ChimeVarianceRingbuf`](ChimeVarianceRingbuf.md) | The variance record, one per beam: the mask filler's predicted variance in a few frequency bins, kept per chunk and evaluated along dispersion sweeps (host only) |
-| [`ExamplePythonTransform`](ExamplePythonTransform.md) | A worked example of a cupy transform: a 3-sigma clip per channel |
-| [`GpuBadChannelMask`](GpuBadChannelMask.md) | Zeroes the weights of whole frequency channels (a port of `rf_pipelines::badchannel_mask`) |
-| [`GpuClipperBase`](GpuClipperBase.md) | What the chimefrb RFI clippers share on top of `GpuTransform`: axis, downsampling, the per-row statistic |
-| [`GpuContainerBase`](GpuContainerBase.md) | Base class of a transform that RUNS other transforms: what `Pipeline` and `RfiMaskPipeline` share |
-| [`GpuIntensityClipper`](GpuIntensityClipper.md) | Zeroes the weights of samples more than `sigma` standard deviations from a weighted mean; the chain's principal flagger (a port of `rf_kernels::intensity_clipper`) |
-| [`GpuMaskFillingKernel`](GpuMaskFillingKernel.md) | Fills masked samples with noise and applies a slowly varying weight, turning a chain's (intensity, weights) pair into the one array that is dedispersed (a port of `rf_kernels::online_mask_filler`) |
-| [`GpuPolynomialDetrender`](GpuPolynomialDetrender.md) | Fits and subtracts a polynomial in time per channel and chunk, zeroing the weights of poorly conditioned rows (a port of `rf_pipelines::polynomial_detrender`) |
-| [`GpuPythonTransform`](GpuPythonTransform.md) | Base class of a transform written in python: what to define, and the contract `launch_checked()` gets |
-| [`GpuSplineDetrender`](GpuSplineDetrender.md) | Fits and subtracts a regularized cubic spline in frequency, per time sample (a port of `rf_kernels::spline_detrender`) |
-| [`GpuStdDevClipper`](GpuStdDevClipper.md) | Zeroes channels or time samples whose variance is an outlier (a port of `rf_kernels::std_dev_clipper`) |
-| [`GpuTransform`](GpuTransform.md) | Base class of every transform, C++ or python: the geometry and the checked `launch()` |
-| [`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md) | Reduces an (intensity, weights) pair by `(Df, Dt)`, summing the weights rather than averaging them (a port of `rf_kernels::wi_downsampler`) |
-| [`GpuWrmsKernel`](GpuWrmsKernel.md) | The weighted mean and variance of each row, refined by iterated sigma clipping; the statistic both clippers are built on (a port of `rf_kernels::weighted_mean_rms`) |
-| [`GpuWtUpsamplingKernel`](GpuWtUpsamplingKernel.md) | Zeroes the full-resolution weights under masked low-resolution cells (a port of `rf_kernels::weight_upsampler`) |
-| [`Pipeline`](Pipeline.md) | Runs a list of transforms in order on one block (a port of `rf_pipelines::pipeline`) |
-| [`RfiMaskExtractor`](RfiMaskExtractor.md) | The transform whose position in a chain defines the RFI mask, and which packs it (the old `mask_counter` in its mask-saving role) |
-| [`RfiMaskPackingKernel`](RfiMaskPackingKernel.md) | Packs the weights a chain leaves behind into a data file's bit-packed RFI mask, on the GPU |
-| [`RfiMaskPipeline`](RfiMaskPipeline.md) | Runs a list of transforms on a downsampled copy and feeds the mask back (a port of `rf_pipelines::wi_sub_pipeline`) |
-| [`TreeGeometry`](TreeGeometry.md) | One tree of a run, in the terms both run readers share: its coarse trigger cells, their reporting lag, and its trials' widths and bands |
 
 ```{toctree}
 :hidden:

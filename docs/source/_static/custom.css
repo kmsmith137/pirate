@@ -15,3 +15,16 @@ pre.cli-help {
     white-space: pre-wrap;      /* keep argparse's alignment spaces, but wrap */
     overflow-wrap: anywhere;    /* break the rare over-long unbreakable token */
 }
+
+/* The categorized class tables on a subpackage's index page (e.g. classes/chimefrb/index.md),
+ * written as MyST list-tables with ':class: chimefrb-classes'. Every table on the page gets the
+ * same column widths (the list-table's :widths:), so the columns line up from one category to
+ * the next; descriptions wrap. Cells align at the top, and the first column, which carries the
+ * indentation that shows nesting, is not hyphenated or broken inside a class name. */
+table.chimefrb-classes td {
+    vertical-align: top;
+}
+table.chimefrb-classes td:first-child {
+    overflow-wrap: normal;
+    word-break: keep-all;
+}
