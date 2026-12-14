@@ -257,7 +257,7 @@ def _check_common_accessors(rng, run, want, tag):
         assert sum(1 for b in g.bands if np.allclose(b, run.freq_range())) == 1, (t, g.bands)
 
         mask = np.stack(want['mask'][itree])                          # (nblocks, ndm_out)
-        w = np.stack(want['weights'][itree])                          # (nblocks, ndm_wt, P, N)
+        w = np.stack(want['weights'][itree])                          # (nblocks, ndm_wt, N, P)
         ndm_wt = w.shape[1]
 
         # A trial is live in a row: the row is not masked, and the trial's weight in force in
@@ -290,7 +290,7 @@ def _check_common_accessors(rng, run, want, tag):
             (c, idm, it) = np.unravel_index(int(np.argmax(v)), v.shape)
             win = run.winner(itree, c, idm, it)
             d = run.decode(itree, c, idm, it)
-            ((p, n),) = win['trials']
+            ((n, p),) = win['trials']
             assert p == d['profile'] and np.isclose(g.widths[p] * run.dt_sample, d['width']), (t, g.widths, d)
             assert np.allclose(g.bands[n], (d['freq_lo'], d['freq_hi'])) and win['band'] == g.bands[n], (t, g.bands, d)
 
@@ -395,7 +395,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         lives = []
         for itree in range(run.ntrees):
             mask = np.stack(want['mask'][itree])
-            w = np.stack(want['weights'][itree])                       # (nblocks, ndm_wt, P, N)
+            w = np.stack(want['weights'][itree])                       # (nblocks, ndm_wt, N, P)
             (ndm_out, ndm_wt) = (mask.shape[1], w.shape[1])
             live = np.zeros(mask.shape, dtype=bool)
             for row in range(ndm_out):

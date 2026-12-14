@@ -17,15 +17,12 @@ def expand_pf_weights(layout, wt, out=None):
     already doing. That is what makes it safe to change the weights of a dedisperser while
     earlier chunks are still running on the same stream.
 
-    INTERIM (step 3 removes): ``to_gpu()`` takes its logical weights as ``(..., N, P)``, and
-    this function as ``(..., P, N)``: they agree after the last two axes are swapped.
-
     Parameters
     ----------
     layout : GpuPfWeightLayout
         From ``GpuPeakFindingKernel.pf_weight_layout``.
     wt : cupy.ndarray or numpy.ndarray
-        float32, logical shape ``(nbeams, ndm_wt, nt_wt, P, N)``, with ``(P, N)`` the
+        float32, logical shape ``(nbeams, ndm_wt, nt_wt, N, P)``, with ``(N, P)`` the
         layout's. A numpy array is copied to the GPU first, on the current stream.
     out : cupy.ndarray, optional
         Where to write: shape ``layout.get_shape(nbeams, ndm_wt, nt_wt)``, the layout's dtype,
@@ -45,11 +42,11 @@ def expand_pf_weights(layout, wt, out=None):
     wt = cp.asarray(wt)
     if wt.dtype != np.float32:
         raise ValueError(f'expand_pf_weights: expected float32 weights, got {wt.dtype}')
-    if (wt.ndim != 5) or (wt.shape[3:] != (layout.P, layout.N)):
+    if (wt.ndim != 5) or (wt.shape[3:] != (layout.N, layout.P)):
         raise ValueError(f'expand_pf_weights: expected weights of shape (nbeams, ndm_wt, nt_wt,'
-                         f' P={layout.P}, N={layout.N}), got {wt.shape}')
+                         f' N={layout.N}, P={layout.P}), got {wt.shape}')
 
-    (B, D, T, P, N) = wt.shape
+    (B, D, T, N, P) = wt.shape
     shape = tuple(layout.get_shape(B, D, T))        # raises unless Tinner divides nt_wt
     (Touter, Pouter, Tinner, Pinner) = (shape[2], shape[3], shape[5], shape[6])
     dtype = np.dtype(layout.dtype)
@@ -65,13 +62,13 @@ def expand_pf_weights(layout, wt, out=None):
                          f' out.strides={strides} (bytes), got {out.shape}, {out.dtype},'
                          f' {out.strides}')
 
-    # out[b, d, to, po, n, ti, pi] = wt[b, d, to*Tinner + ti, min(po*Pinner + pi, P-1), n].
+    # out[b, d, to, po, n, ti, pi] = wt[b, d, to*Tinner + ti, n, min(po*Pinner + pi, P-1)].
     # The profile axis is padded first, then both axes are split and moved into place. The
     # assignment converts to the layout's dtype.
     pidx = cp.minimum(cp.arange(Pouter * Pinner), P-1)
-    w = wt[:, :, :, pidx, :]                                    # (B, D, T, Pouter*Pinner, N)
-    w = w.reshape(B, D, Touter, Tinner, Pouter, Pinner, N)
-    out[...] = w.transpose(0, 1, 2, 4, 6, 3, 5)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
+    w = wt[..., pidx]                                           # (B, D, T, N, Pouter*Pinner)
+    w = w.reshape(B, D, Touter, Tinner, N, Pouter, Pinner)
+    out[...] = w.transpose(0, 1, 2, 5, 4, 3, 6)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
     return out
 
 
@@ -141,9 +138,9 @@ class ChimeDedisperser:
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
     - ``Dcores`` (list of int) -- each peak-finder's internal time downsampling. Pass
       ``Dcores[itree]`` to ``plan.decode_argmax()`` to decode ``out_argmax[itree]``.
-    - ``wt_shapes`` (list of tuple) -- the logical weight shape ``(1, ndm_wt, nt_wt, P, N)``
-      that :meth:`set_weights` takes, where P is the number of peak-finding profiles and N
-      of frequency subbands.
+    - ``wt_shapes`` (list of tuple) -- the logical weight shape ``(1, ndm_wt, nt_wt, N, P)``
+      that :meth:`set_weights` takes, where N is the number of frequency subbands and P of
+      peak-finding profiles.
     - ``sb_out`` -- ``(1, Dpf, M, nt_ds)`` float32, the dedispersed subband array. M is the
       number of (subband, DM) pairs, and ``nt_ds = nt_in / 2^primary_tree_index``.
     - ``out_max`` -- ``(1, ndm_out, nt_out)`` float32, the weighted peak-finder output.
@@ -250,8 +247,8 @@ class ChimeDedisperser:
             self.sb_kernels.append(sb)
             self.pf_kernels.append(pf)
             self.Dcores.append(int(pf.Dcore))
-            self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(pf.nprofiles),
-                                   int(fs.N)))
+            self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(fs.N),
+                                   int(pf.nprofiles)))
             self._sb_shapes.append((Dpf, M, nt_ds))
 
             # For normalized_mean_square(): which weight element each row of sb_out belongs to.
@@ -334,7 +331,7 @@ class ChimeDedisperser:
         self.sb_out, self.out_max, self.out_argmax, self.acc, self._wt = [], [], [], [], []
         for (itree, tree) in enumerate(self.trees):
             (Dpf, M, nt_ds) = self._sb_shapes[itree]
-            P = self.wt_shapes[itree][3]
+            P = int(tree.nprofiles)
             out_shape = (1, int(tree.ndm_out), int(tree.nt_out))
             self.sb_out.append(cp.zeros((1, Dpf, M, nt_ds), dtype=np.float32))
             self.out_max.append(cp.zeros(out_shape, dtype=np.float32))
@@ -377,9 +374,9 @@ class ChimeDedisperser:
         itree : int
             Tree index, ``0 <= itree < ntrees``.
         wt : numpy.ndarray or cupy.ndarray
-            float32, shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, P, N)``. Element
-            ``[0, d, t, p, n]`` multiplies DM ``d`` and time ``t`` of the tree's weight grid,
-            profile ``p`` and subband ``n``.
+            float32, shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, N, P)``. Element
+            ``[0, d, t, n, p]`` multiplies DM ``d`` and time ``t`` of the tree's weight grid,
+            subband ``n`` and profile ``p``.
         """
 
         import cupy as cp
@@ -469,7 +466,7 @@ class ChimeDedisperser:
         the mean square of the peak-finder's WEIGHTED output, before the maximum is taken.
 
         For pure noise and weights that normalize it exactly, every element is 1. Element
-        ``[d, p, n]`` is the mean, over the rows of ``sb_out`` in weight DM cell ``d`` and
+        ``[d, n, p]`` is the mean, over the rows of ``sb_out`` in weight DM cell ``d`` and
         subband ``n``, and over the chunk's ``nt_ds`` samples, of ``(w * (h_p * y))^2``, where
         ``w`` is the element's weight in the last chunk. It is computed from ``acc``, which
         sums over the chunk, so the last chunk's weights must be the same at every time of the
@@ -486,7 +483,7 @@ class ChimeDedisperser:
         Returns
         -------
         cupy.ndarray
-            Shape ``(ndm_wt, P, N)`` (the weights' layout without the beam and time axes),
+            Shape ``(ndm_wt, N, P)`` (the weights' layout without the beam and time axes),
             float64.
         """
 
@@ -505,15 +502,15 @@ class ChimeDedisperser:
 
         (Dpf, M, nt_ds) = self._sb_shapes[itree]
         (ncell_rows, mbase) = self._nmsq_geometry[itree]
-        (_, ndm_wt, _, P, N) = self.wt_shapes[itree]
+        (_, ndm_wt, _, N, P) = self.wt_shapes[itree]
 
         # Sums over the rows of each (weight DM cell, subband): first over the cell's coarse
         # DMs, then over the subband's contiguous multiplets. Plain reductions, so that the
         # result is deterministic (atomic adds in some order would not be).
         a = self.acc[itree].reshape(ndm_wt, ncell_rows, M, P).sum(axis=1)       # (ndm_wt, M, P)
-        sums = cp.stack([a[:, mbase[n]:mbase[n+1], :].sum(axis=1) for n in range(N)], axis=2)
+        sums = cp.stack([a[:, mbase[n]:mbase[n+1], :].sum(axis=1) for n in range(N)], axis=1)
         nrows = ncell_rows * np.diff(mbase)                                    # (N,)
-        m = sums / cp.asarray(nrows * nt_ds, dtype=cp.float64)                 # (ndm_wt, P, N)
+        m = sums / cp.asarray(nrows[:, None] * nt_ds, dtype=cp.float64)        # (ndm_wt, N, P)
 
-        w = self._wt_last_chunk[itree][0, :, 0, :, :].astype(cp.float64)       # (ndm_wt, P, N)
+        w = self._wt_last_chunk[itree][0, :, 0, :, :].astype(cp.float64)       # (ndm_wt, N, P)
         return m * w * w

@@ -229,7 +229,7 @@ def run_pirate(config, x, weights, descending=True):
     plan = DedispersionPlan(config, input_freq_descending=descending)
     rdd = ReferenceDedisperser(plan, SOPHISTICATION)
     for (i, w) in enumerate(weights):
-        np.asarray(rdd.wt_arrays[i])[...] = np.swapaxes(w, -1, -2)    # INTERIM (step 3 removes): (..., P, N) -> (..., N, P)
+        np.asarray(rdd.wt_arrays[i])[...] = w
 
     ntrees = int(plan.ntrees)
     (out_max, out_argmax) = ([[] for _ in range(ntrees)], [[] for _ in range(ntrees)])
@@ -299,7 +299,7 @@ def snr_bounds(plan, weights, config):
         v = np.asarray(var[g])[:, 0, :]                     # (ndm, P): no subbands, so M = 1
         ndm = v.shape[0]
         k = ndm // w.shape[1]
-        W = np.repeat(w[0, :, 0, :, 0], k, axis=0)          # (ndm, P), constant over each cell
+        W = np.repeat(w[0, :, 0, 0, :], k, axis=0)          # (ndm, P), constant over each cell
         (lo, hi) = (int(0.05 * ndm) - 4, int(np.ceil(0.95 * ndm)) + 4)
         r = (W * np.sqrt(v))[lo:hi]
         ret.append((float(r.min()), float(r.max())))
@@ -479,7 +479,7 @@ def negative_controls(t, config, x, pulses, pp, weights, bounds, bp, step):
     swapped = []
     for w in weights:
         w = np.array(w)
-        w[:, :, :, [2, 3], :] = w[:, :, :, [3, 2], :]
+        w[..., [2, 3]] = w[..., [3, 2]]
         swapped.append(w)
     (plan_s, Dcores_s, om_s, oa_s) = run_pirate(config, x, swapped)
     ex = []

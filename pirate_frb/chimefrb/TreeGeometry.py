@@ -19,9 +19,9 @@ class TreeGeometry:
       The code reports it as a pulse arriving at the BOTTOM of the band ``(T - lag + 1/2) *
       nt_cell`` samples after the run's first sample.
 
-    A tree searches ``P x S`` trials: P profiles (the weights' second-last axis), each with an
-    effective width, times S "spectral trials" (the weights' last axis), which are pirate's
-    frequency subbands and bonsai's spectral-index trials.
+    A tree searches ``S x P`` trials: S "spectral trials" (the weights' second-last axis), which
+    are pirate's frequency subbands and bonsai's spectral-index trials, times P profiles (the
+    weights' last axis), each with an effective width.
 
     Attributes (read-only):
 

@@ -49,12 +49,12 @@ class ChimeRunWriter:
                              f' ChimeDedisperser {cd.ntrees}')
 
         for (itree, tree) in enumerate(cd.trees):
-            (_, ndm_wt, _, P, N) = cd.wt_shapes[itree]
+            (_, ndm_wt, _, N, P) = cd.wt_shapes[itree]
             out_shape = (int(tree.ndm_out), int(tree.nt_out))
             mm('out_max', itree, np.float32, out_shape)
             mm('out_argmax', itree, np.uint32, out_shape)
-            mm('weights', itree, np.float32, (ndm_wt, P, N))
-            mm('nmsq', itree, np.float32, (ndm_wt, P, N))
+            mm('weights', itree, np.float32, (ndm_wt, N, P))
+            mm('nmsq', itree, np.float32, (ndm_wt, N, P))
             shape = rw.estimators[itree].omega.shape            # (nbins, N, P)
             mm('mask', itree, bool, (int(tree.ndm_out),))
             mm('omega', itree, np.float64, shape)

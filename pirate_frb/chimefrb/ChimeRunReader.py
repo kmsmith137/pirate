@@ -17,7 +17,7 @@ from .TreeGeometry import TreeGeometry
 def _live_rows(mask, weights, ndm_out):
     """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
     bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
-    bool with True = zeroed; 'weights' are the weights in force, ``(nchunks, ndm_wt, P, N)``."""
+    bool with True = zeroed; 'weights' are the weights in force, ``(nchunks, ndm_wt, N, P)``."""
     w = np.asarray(weights)
     cell = np.arange(ndm_out) * w.shape[1] // ndm_out
     return (w > 0).all(axis=(2, 3))[:, cell] & ~np.asarray(mask, dtype=bool)
@@ -68,10 +68,10 @@ class ChimeRunReader:
     - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
       float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
       Saved before the trigger mask (see :meth:`out_max`).
-    - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the weights in force for
+    - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
       each chunk (the same at every time of the weight grid): chunk c's are those from the
       running estimator's update after chunk c-1.
-    - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the variance of the SNR in each
+    - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
@@ -163,12 +163,12 @@ class ChimeRunReader:
         nbins = int(self.manifest['estimator']['nbins'])
         for (itree, tree) in enumerate(self._trees):
             (ndm_out, nt_out, ndm_wt) = (int(tree.ndm_out), int(tree.nt_out), int(tree.ndm_wt))
-            (P, N) = (int(tree.nprofiles), int(tree.frequency_subbands.N))
+            (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
             want = {'out_max': ((ndm_out, nt_out), np.float32),
                     'out_argmax': ((ndm_out, nt_out), np.uint32),
                     'mask': ((ndm_out,), np.bool_),
-                    'weights': ((ndm_wt, P, N), np.float32),
-                    'nmsq': ((ndm_wt, P, N), np.float32),
+                    'weights': ((ndm_wt, N, P), np.float32),
+                    'nmsq': ((ndm_wt, N, P), np.float32),
                     'omega': ((nbins, N, P), np.float64),
                     'm': ((nbins, N, P), np.float64),
                     'vhat': ((nbins, N, P, 2), np.float64)}
@@ -260,7 +260,7 @@ class ChimeRunReader:
 
         - ``tree``, and ``dm`` and ``time`` (seconds after FPGA count 0, the pulse's arrival at
           the bottom of the band), here the trial's own (:meth:`decode`);
-        - ``trials``, the (profile, spectral trial) it may be, here exactly one;
+        - ``trials``, the (spectral trial, profile) it may be, here exactly one;
         - ``band``, ``(freq_lo, freq_hi)`` in MHz.
         """
         d = self.decode(itree, ichunk, idm, it)
@@ -271,14 +271,14 @@ class ChimeRunReader:
             raise RuntimeError(f'ChimeRunReader.winner(): {self.rundir}: tree {itree}: the decoded band {band}'
                                f' is not one of the tree\'s subbands {g.bands}')
         return {'tree': int(itree), 'dm': float(d['dm']), 'time': float(d['time']),
-                'trials': [(d['profile'], n[0])], 'band': g.bands[n[0]]}
+                'trials': [(n[0], d['profile'])], 'band': g.bands[n[0]]}
 
     def trial_live(self, itree):
-        """``(nchunks, ndm_out, P, N)`` bool: True where a trial (profile, subband) produces
+        """``(nchunks, ndm_out, N, P)`` bool: True where a trial (subband, profile) produces
         triggers in a row of ``out_max`` in the chunk: the trigger mask does not zero the row,
         and the trial's weight in force in the row's weight cell is nonzero. :meth:`live` is
         the same for every trial at once."""
-        w = np.asarray(self.weights(itree)) > 0                       # (nchunks, ndm_wt, P, N)
+        w = np.asarray(self.weights(itree)) > 0                       # (nchunks, ndm_wt, N, P)
         ndm_out = self._geometry[itree].ndm
         cell = np.arange(ndm_out) * w.shape[1] // ndm_out
         return w[:, cell] & ~np.asarray(self.trigger_mask(itree), dtype=bool)[:, :, None, None]
@@ -286,7 +286,7 @@ class ChimeRunReader:
     def live(self, itree):
         """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
         chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
-        weight cell (all profiles and subbands) is nonzero.
+        weight cell (all subbands and profiles) is nonzero.
 
         "Unmasked" alone is not enough. The update after chunk c gives chunk c's trigger mask
         but chunk c+1's weights, so at the end of a row's startup the mask clears one chunk
@@ -305,12 +305,12 @@ class ChimeRunReader:
         return g.dm_min + (np.arange(ndm_wt) + 0.5) * (g.dm_max - g.dm_min) / ndm_wt
 
     def weights_in_force(self, itree):
-        """``(nchunks, ndm_wt, P, N)`` float32: the weights in force for each chunk, at
+        """``(nchunks, ndm_wt, N, P)`` float32: the weights in force for each chunk, at
         :meth:`weight_dms`. The same as :meth:`weights`, which already holds them."""
         return self.weights(itree)
 
     def weights_at(self, itree, dms):
-        """``(nchunks, len(dms), P, N)`` float64: the weights in force at the given DMs, by
+        """``(nchunks, len(dms), N, P)`` float64: the weights in force at the given DMs, by
         pirate's rule: those of the weight cell that contains the DM. Zero at a DM outside the
         tree's range."""
         g = self._geometry[itree]
@@ -392,11 +392,11 @@ class ChimeRunReader:
         return self._load(f'out_argmax_tree{itree}.npy')
 
     def weights(self, itree):
-        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
+        """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""
         return self._load(f'weights_tree{itree}.npy')
 
     def nmsq(self, itree):
-        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
+        """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""
         return self._load(f'nmsq_tree{itree}.npy')
 
     def steady_it0(self, itree):

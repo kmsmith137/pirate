@@ -55,7 +55,7 @@ class ChimeRunningWeights:
       (list of :class:`ChimeVarianceEstimator`) -- the pieces. ``estimators[itree].omega`` and
       ``.vhat`` are the bin weights and the prediction of the last update.
     - ``nchunks`` (int) -- updates so far.
-    - ``weights`` -- per tree, ``(1, ndm_wt, nt_wt, P, N)`` float32, read-only: the argument of
+    - ``weights`` -- per tree, ``(1, ndm_wt, nt_wt, N, P)`` float32, read-only: the argument of
       ``ChimeDedisperser.set_weights()`` for the next chunk. All zero before the first update.
     - ``mask_rows`` -- per tree, ``(ndm_out,)`` bool: the rows of the last updated chunk's
       ``out_max`` to zero. All True before the first update.

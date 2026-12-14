@@ -208,13 +208,13 @@ class BonsaiRunReader:
 
         - ``tree``, and ``dm`` and ``time`` (:meth:`trigger_dm`, :meth:`trigger_time`; bonsai
           saves no finer position);
-        - ``trials``, the (profile, spectral trial) it may be: every profile of the tree, since
-          bonsai saves the maximum over its profiles, with trial 's';
+        - ``trials``, the (spectral trial, profile) it may be: trial 's', with every profile of
+          the tree, since bonsai saves the maximum over its profiles;
         - ``band``, ``(freq_lo, freq_hi)`` in MHz, the full band.
         """
         g = self._geometry[itree]
         return {'tree': int(itree), 'dm': float(self.trigger_dm(itree, idm)), 'time': float(self.trigger_time(itree, ichunk, it)),
-                'trials': [(p, int(s)) for p in range(g.nprofiles)], 'band': g.bands[int(s)]}
+                'trials': [(int(s), p) for p in range(g.nprofiles)], 'band': g.bands[int(s)]}
 
     def weight_dms(self, itree):
         """``(nent,)``: the DM of each weight entry of the tree. Entry k is at fine DM index
@@ -226,12 +226,10 @@ class BonsaiRunReader:
         return j * (t['COARSE_TRIGGER_DM'] / t['dm_coarse_graining_factor'])
 
     def weights_in_force(self, itree):
-        """``(nchunks, nent, npf, nbeta)`` float32: the weights in force for each chunk, at
-        :meth:`weight_dms`: the saved weights of the previous chunk, zero for chunk 0, with the
-        axes in pirate's order (profile, then spectral trial)."""
+        """``(nchunks, nent, nbeta, npf)`` float32: the weights in force for each chunk, at
+        :meth:`weight_dms`: the saved weights of the previous chunk, zero for chunk 0."""
         w = np.asarray(self.weights(itree))                               # (nchunks, nent, nbeta, npf)
-        w = np.concatenate([np.zeros_like(w[:1]), w[:-1]])
-        return np.ascontiguousarray(np.swapaxes(w, 2, 3))
+        return np.concatenate([np.zeros_like(w[:1]), w[:-1]])
 
     def _around(self, itree, dms):
         """For each DM, the two weight entries bonsai interpolates between, and the fraction:
@@ -242,7 +240,7 @@ class BonsaiRunReader:
         return (k - 1, k, frac)
 
     def weights_at(self, itree, dms):
-        """``(nchunks, len(dms), npf, nbeta)`` float64: the weights in force at the given DMs,
+        """``(nchunks, len(dms), nbeta, npf)`` float64: the weights in force at the given DMs,
         by bonsai's rule: linear interpolation between the two weight entries around the DM,
         and zero if either entry is zero. Zero at a DM outside the tree's range."""
         g = self._geometry[itree]
@@ -256,8 +254,8 @@ class BonsaiRunReader:
         return out
 
     def trial_live(self, itree):
-        """``(nchunks, ndm_coarse, npf, nbeta)`` bool: True where a trial (profile, spectral-index
-        trial) produces triggers in a coarse DM row in the chunk. That takes two things:
+        """``(nchunks, ndm_coarse, nbeta, npf)`` bool: True where a trial (spectral-index trial,
+        profile) produces triggers in a coarse DM row in the chunk. That takes two things:
 
         - its weights in force at both weight entries around the row's DM are nonzero (bonsai's
           rule, see :meth:`weights_at`);
@@ -269,11 +267,11 @@ class BonsaiRunReader:
         g = self._geometry[itree]
         w = self.weights_in_force(itree) > 0
         (k0, k1, _) = self._around(itree, self.trigger_dm(itree, np.arange(g.ndm)))
-        live = w[:, k0] & w[:, k1]                                         # (nchunks, ndm, npf, nbeta)
+        live = w[:, k0] & w[:, k1]                                         # (nchunks, ndm, nbeta, npf)
         tr = self.triggers(itree)
         for d0 in range(0, g.ndm, 256):                                    # blocks of rows, to bound memory
             nz = (np.asarray(tr[:, d0:d0+256, 0]) != 0).any(axis=3)        # (nchunks, nd, nbeta)
-            live[:, d0:d0+256] &= nz[:, :, None, :]
+            live[:, d0:d0+256] &= nz[:, :, :, None]
         return live
 
     def live(self, itree):

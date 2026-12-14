@@ -180,7 +180,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     ref_pfsq, acc_ref = [], []
     for (itree, tree) in enumerate(trees):
         (Dpf, M, nt_ds) = sb_shapes[itree]
-        P = cd.wt_shapes[itree][3]
+        P = int(tree.nprofiles)
         ref_pfsq.append(ReferencePfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M, nt_ds))
         acc_ref.append(np.zeros((1, Dpf * M, P)))
 
@@ -203,9 +203,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             wt = _random_weights(rng, cd.wt_shapes[itree])
             # set_weights() takes either kind of array, and checks a cupy one on the GPU.
             cd.set_weights(itree, wt if (rng.uniform() < 0.5) else cp.asarray(wt))
-            # INTERIM (step 3 removes): the port's weights are (..., P, N), core's (..., N, P).
-            gdd.fill_all_weights(itree, np.swapaxes(wt, -1, -2)[None])     # (nbatches_wt, 1, ...)
-            np.asarray(rdd.wt_arrays[itree])[...] = np.swapaxes(wt, -1, -2)
+            gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
+            np.asarray(rdd.wt_arrays[itree])[...] = wt
         nchanges += (len(change) > 0) and (ichunk > 0)
 
         # Uniform in [-1, 1], as in GpuDedisperser::test_one().
@@ -341,8 +340,8 @@ def _test_weight_expansion(rng):
     layout = GpuPeakFindingKernel(pfp).pf_weight_layout
 
     B = int(pfp.beams_per_batch)
-    wt = _random_weights(rng, (B, int(pfp.ndm_wt), int(pfp.nt_wt), int(layout.P), int(layout.N)))
-    want = layout.to_gpu(np.ascontiguousarray(np.swapaxes(wt, -1, -2)))   # INTERIM (step 3 removes): to_gpu() takes (..., N, P)
+    wt = _random_weights(rng, (B, int(pfp.ndm_wt), int(pfp.nt_wt), int(layout.N), int(layout.P)))
+    want = layout.to_gpu(wt)
 
     # Once into a new array, and once into an existing one full of NaNs, which checks that
     # every element of the view is written. Both from a cupy array: the numpy path is a
@@ -503,14 +502,14 @@ def _nmsq_reference(cd, itree, wt):
     import cupy as cp
     (Dpf, M, ndm_wt, cells) = _row_cells(cd.trees[itree])
     acc = cp.asnumpy(cd.acc[itree])[0]                                   # (Dpf*M, P)
-    (P, N) = cd.wt_shapes[itree][3:]
-    sums = np.zeros((ndm_wt, P, N))
-    count = np.zeros((ndm_wt, P, N))
+    (N, P) = cd.wt_shapes[itree][3:]
+    sums = np.zeros((ndm_wt, N, P))
+    count = np.zeros((ndm_wt, N, P))
     for c in range(Dpf):
         for m in range(M):
             (d, n) = cells[c][m]
-            sums[d, :, n] += acc[c*M + m]
-            count[d, :, n] += 1
+            sums[d, n, :] += acc[c*M + m]
+            count[d, n, :] += 1
     w = wt[0, :, 0, :, :].astype(np.float64)
     return sums / (count * int(cd.trees[itree].nt_ds)) * w * w
 

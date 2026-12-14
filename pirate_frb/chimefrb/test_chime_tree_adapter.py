@@ -25,7 +25,7 @@ iterations that fail, and in which test.
     samples below a chunk boundary (see _test_startup()).
   - dsfac off by a factor 2 in the adapter: 20 (test 2, and test 3).
   - weights() at the cell's first DM index instead of its centre: 20 (test 4).
-  - P and N swapped in weights() (a reshape instead of a transpose): 20 (test 4).
+  - P and N swapped in weights() (each cell's (N, P) block filled in (P, N) order): 20 (test 4).
   - mask_rows() reducing over profiles only (subband 0's flags): 20 (test 4).
 """
 
@@ -79,7 +79,7 @@ def _random_nclip0(rng, config):
 def _random_estimator(rng, ad, itree, *, nfreq_bins=None, nbins=None):
     """An estimator for tree 'itree' of adapter 'ad', with its own record, and a random T (the
     tests here do not depend on what T is). Returns (est, vrb)."""
-    (_, _, _, P, N) = ad.wt_shapes[itree]
+    (_, _, _, N, P) = ad.wt_shapes[itree]
     kw = ad.estimator_kwargs(itree)
     nfb = int(rng.integers(1, 17)) if (nfreq_bins is None) else nfreq_bins
     if nbins is None:
@@ -433,7 +433,7 @@ def _check_weights_and_mask(rng, ad, plan, itree):
     extrapolation below the first bin's centre is often negative, which weights() sets to 0.
     Returns (fraction of rows masked, number of negative centres)."""
     tree = plan.trees[itree]
-    (_, ndm_wt, nt_wt, P, N) = ad.wt_shapes[itree]
+    (_, ndm_wt, nt_wt, N, P) = ad.wt_shapes[itree]
     (est, _) = _random_estimator(rng, ad, itree)
     est.omega = _random_omega(rng, est)
 
@@ -441,14 +441,14 @@ def _check_weights_and_mask(rng, ad, plan, itree):
     k = ndm // ndm_wt
     w_all = est.interpolate(np.arange(ndm))                       # (ndm, N, P)
 
-    want = np.zeros((ndm_wt, P, N), dtype=np.float32)
+    want = np.zeros((ndm_wt, N, P), dtype=np.float32)
     nneg = 0
     for i in range(ndm_wt):
         centre = est.interpolate([i * k + (k - 1) / 2.0])[0]      # (N, P)
         for n in range(N):
             for p in range(P):
                 if np.all(w_all[i*k : (i+1)*k, n, p] != 0):
-                    want[i, p, n] = max(centre[n, p], 0.0)
+                    want[i, n, p] = max(centre[n, p], 0.0)
                     nneg += int(centre[n, p] < 0)
 
     got = ad.weights(itree, est)
@@ -578,8 +578,8 @@ def show_chime_tables(rng=None):
                 est.update(m)
             assert np.allclose(est.omega, m**-0.5, rtol=1e-12, atol=0.0), i
 
-            w = ad.weights(i, est)[0, :, 0]                                  # (ndm_wt, P, N)
-            w_ex = np.asarray(exact[i]).transpose(0, 2, 1) ** -0.5           # (ndm_wt, P, N)
+            w = ad.weights(i, est)[0, :, 0]                                  # (ndm_wt, N, P)
+            w_ex = np.asarray(exact[i]) ** -0.5                              # (ndm_wt, N, P)
             r = (w / w_ex)[w > 0]
             q = np.percentile(r, [0, 1, 50, 99, 100])
             print(f'    tree {i}: ' + ', '.join(f'{x:.4f}' for x in q)

@@ -312,11 +312,11 @@ def _expected(config, rw, sigma2):
       binned as ChimeTransferMatrix.binned_mean_square() bins acc. If sigma2 is constant over
       each of the record's frequency bins, this is T vbar (ChimeTransferMatrix's identity);
       otherwise the record, which averages over the bins, only approximates it;
-    - w_exact, (ndm_wt, P, N): ChimeTreeAdapter.weights() of Omega = m_exp^(-1/2) (0 where
+    - w_exact, (ndm_wt, N, P): ChimeTreeAdapter.weights() of Omega = m_exp^(-1/2) (0 where
       m_exp = 0), the converged weights of a noise-free estimator. (With a constant record, the
       record cancels from a converged Omega: it is median(r) / sqrt(vhat), with r = sqrt(vhat /
       m), so it tends to E[m]^(-1/2).);
-    - nmsq_exp, (ndm_wt, P, N): E[nmsq] with the weights w_exact: the mean over the cell's rows of
+    - nmsq_exp, (ndm_wt, N, P): E[nmsq] with the weights w_exact: the mean over the cell's rows of
       var_row * w_exact^2.
     """
     from ..fast_varmap import compute_detrender_free_varfine
@@ -338,7 +338,7 @@ def _expected(config, rw, sigma2):
                                                                       rw.vrb.nt_chunk, capacity=3),
                                          **rw.adapter.estimator_kwargs(itree))
         scratch.omega = np.divide(1.0, np.sqrt(m_exp), out=np.zeros_like(m_exp), where=(m_exp > 0))
-        w_exact = rw.adapter.weights(itree, scratch)[0, :, 0].astype(np.float64)    # (ndm_wt, P, N)
+        w_exact = rw.adapter.weights(itree, scratch)[0, :, 0].astype(np.float64)    # (ndm_wt, N, P)
 
         cell_sum = np.zeros((ndm_wt, N, P))
         cell_n = np.zeros((ndm_wt, N))
@@ -347,7 +347,7 @@ def _expected(config, rw, sigma2):
                 (d, n) = cells[c][mu]
                 cell_sum[d, n] += v[c, mu]
                 cell_n[d, n] += 1
-        mean = (cell_sum / cell_n[:, :, None]).transpose(0, 2, 1)             # (ndm_wt, P, N)
+        mean = cell_sum / cell_n[:, :, None]                                  # (ndm_wt, N, P)
         ret.append((m_exp, w_exact, mean * w_exact**2))
     return ret
 

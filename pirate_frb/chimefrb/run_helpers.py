@@ -436,10 +436,10 @@ class RunView:
         if w is None:
             return 'nothing live'
         g = self.run.tree_geometry(w['tree'])
-        ws = sorted({g.widths[p] for (p, _) in w['trials']})
+        ws = sorted({g.widths[p] for (_, p) in w['trials']})
         ms = 1e3 * self.run.dt_sample
         wtxt = f'{ws[0] * ms:.1f} ms' if (len(ws) == 1) else f'{ws[0] * ms:.1f}-{ws[-1] * ms:.1f} ms'
-        spec = {g.spectral_index[s] for (_, s) in w['trials']} - {None}
+        spec = {g.spectral_index[s] for (s, _) in w['trials']} - {None}
         return (f'tree {w["tree"]} DM {w["dm"]:.2f} t {w["time"] - self.run.t0:.3f} width {wtxt}'
                 f' band {w["band"][0]:.0f}-{w["band"][1]:.0f}' + (f' spectral trial {min(spec)}' if spec else ''))
 
@@ -450,14 +450,14 @@ class RunView:
         return np.arange(t['ng']) * t['kd'] + t['kd'] // 2
 
     def trial_live(self, i):
-        """(nchunks, ng, P, S) bool: the reader's trial_live() of tree i at its grid rows."""
+        """(nchunks, ng, S, P) bool: the reader's trial_live() of tree i at its grid rows."""
         if i not in self._tl:
             t = self.trees[i]
             self._tl[i] = np.ascontiguousarray(self.run.trial_live(i)[:, self._centre_rows(t)])
         return self._tl[i]
 
     def weights(self, i):
-        """(nchunks, ng, P, S) float64: the reader's weights_at() of tree i at its grid rows' DMs."""
+        """(nchunks, ng, S, P) float64: the reader's weights_at() of tree i at its grid rows' DMs."""
         if i not in self._wt:
             t = self.trees[i]
             self._wt[i] = self.run.weights_at(i, self.grid.row_dm(t['r0'] + np.arange(t['ng'])))
@@ -494,7 +494,7 @@ class RunView:
         for t in self.covering(row):
             ps = [p for (p, w) in enumerate(t['g'].widths) if any(same_width(w, x) for x in widths)]
             if ps:
-                x = self.trial_live(t['itree'])[:, row - t['r0'], ps].any(axis=(1, 2))
+                x = self.trial_live(t['itree'])[:, row - t['r0']][..., ps].any(axis=(1, 2))
                 ret = x if (ret is None) else (ret | x)
         return ret
 
@@ -537,7 +537,7 @@ def grid_tmask_counts(view):
     G = view.grid
     counts = np.zeros((len(G.ranges), 2), dtype=np.int64)
     for t in view.trees:
-        tl = view.trial_live(t['itree'])                                       # (nchunks, ng, P, S)
+        tl = view.trial_live(t['itree'])                                       # (nchunks, ng, S, P)
         after = np.arange(G.nchunks)[:, None, None, None] >= first_true(tl)[None]
         rng = np.array([G.range_of_row(r) for r in t['r0'] + np.arange(t['ng'])])
         for k in range(len(G.ranges)):

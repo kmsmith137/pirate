@@ -67,7 +67,7 @@ class ChimeTreeAdapter:
       ``nt_chunk``.
     - ``max_delay`` (int) -- the longest sweep the estimators evaluate, in data samples, the
       largest ``(t_pad + dm_offset + ndm) * dsfac``: the record's ``max_delay``.
-    - ``wt_shapes`` -- list of ``ntrees`` tuples, ``(1, ndm_wt, nt_wt, P, N)``: the shape of
+    - ``wt_shapes`` -- list of ``ntrees`` tuples, ``(1, ndm_wt, nt_wt, N, P)``: the shape of
       :meth:`weights`, which is ``ChimeDedisperser.wt_shapes``.
     """
 
@@ -123,8 +123,8 @@ class ChimeTreeAdapter:
             self._kwargs.append(dict(ndm=ndm, nt_iter=int(tree.nt_ds), t_pad=4 * int(tree.primary_tree.max_width),
                                      dsfac=float(1 << g), nclip=nclip, dm_offset=(ndm if (g > 0) else 0)))
             self.nclip.append(nclip)
-            self.wt_shapes.append((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.nprofiles),
-                                   int(tree.frequency_subbands.N)))
+            self.wt_shapes.append((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N),
+                                   int(tree.nprofiles)))
             self._ndm_out.append(int(tree.ndm_out))
 
         self.max_delay = max(int((kw['t_pad'] + kw['dm_offset'] + kw['ndm']) * kw['dsfac']) for kw in self._kwargs)
@@ -154,11 +154,11 @@ class ChimeTreeAdapter:
         Returns
         -------
         numpy.ndarray
-            Shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, P, N)``, float32. A
+            Shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, N, P)``, float32. A
             read-only view (``np.broadcast_to``) over the time axis.
         """
         itree = self._check_estimator(itree, est, 'weights')
-        (_, ndm_wt, nt_wt, P, N) = self.wt_shapes[itree]
+        (_, ndm_wt, nt_wt, N, P) = self.wt_shapes[itree]
         k = est.ndm // ndm_wt
 
         w = est.interpolate(np.arange(ndm_wt) * k + 0.5 * (k - 1))     # (ndm_wt, N, P)
@@ -171,7 +171,7 @@ class ChimeTreeAdapter:
         # The extrapolation below the first bin's centre can be negative (class docstring).
         np.maximum(w, 0.0, out=w)
 
-        w = w.transpose(0, 2, 1).astype(np.float32)                      # (ndm_wt, P, N)
+        w = w.astype(np.float32)
         return np.broadcast_to(w[None, :, None], self.wt_shapes[itree])
 
     def mask_rows(self, itree, est):
@@ -208,7 +208,7 @@ class ChimeTreeAdapter:
             raise TypeError(f'ChimeTreeAdapter.{where}(): expected a ChimeVarianceEstimator, got {type(est).__name__}')
 
         kw = self._kwargs[itree]
-        (_, _, _, P, N) = self.wt_shapes[itree]
+        (_, _, _, N, P) = self.wt_shapes[itree]
         want = dict(ndm=kw['ndm'], nclip=kw['nclip'], dm_offset=kw['dm_offset'], nspec=N, nprof=P)
         got = {key: getattr(est, key) for key in want}
         if got != want:

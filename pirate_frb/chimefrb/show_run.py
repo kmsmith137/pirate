@@ -151,25 +151,25 @@ def _norm_start(run, itree):
 
 
 def _norm(run):
-    """Pirate's nmsq, per tree: {(DM bin, profile, subband): the counted values} (_norm_start(),
+    """Pirate's nmsq, per tree: {(DM bin, subband, profile): the counted values} (_norm_start(),
     and only elements with a weight), and the DMs of the bins' edges."""
     out = []
     for itree in range(run.ntrees):
         g = run.tree_geometry(itree)
-        nm = np.asarray(run.nmsq(itree))                                     # (nchunks, ndm_wt, P, N)
+        nm = np.asarray(run.nmsq(itree))                                     # (nchunks, ndm_wt, N, P)
         w = np.asarray(run.weights(itree))
-        (nchunks, ndm_wt, P, N) = nm.shape
+        (nchunks, ndm_wt, N, P) = nm.shape
         sel = np.arange(nchunks)[:, None] >= _norm_start(run, itree)[None, :]
         edges = [b * ndm_wt // NORM_DM_BINS for b in range(NORM_DM_BINS + 1)]
         vals = {}
         for b in range(NORM_DM_BINS):
             cells = slice(edges[b], edges[b + 1])
-            for p in range(P):
-                for n in range(N):
-                    keep = sel[:, cells] & (w[:, cells, p, n] > 0)
-                    vals[(b, p, n)] = nm[:, cells, p, n][keep]
+            for n in range(N):
+                for p in range(P):
+                    keep = sel[:, cells] & (w[:, cells, n, p] > 0)
+                    vals[(b, n, p)] = nm[:, cells, n, p][keep]
         dms = g.dm_min + (g.dm_max - g.dm_min) * np.array(edges) / ndm_wt
-        out.append(dict(vals=vals, dm_edges=dms, P=P, N=N, bands=g.bands))
+        out.append(dict(vals=vals, dm_edges=dms, N=N, P=P, bands=g.bands))
     return out
 
 
@@ -471,7 +471,7 @@ def _report_norm(say, res, verbose):
         + ' over beams, chunks and weight cells, from the cell\'s first live chunk on, only where its outputs are steady, and'
         ' only elements with a weight.')
     for (itree, t0) in enumerate(res[0]['norm']):
-        (P, N) = (t0['P'], t0['N'])
+        (N, P) = (t0['N'], t0['P'])
         say(f'  tree {itree} ({t0["dm_edges"][0]:.0f}-{t0["dm_edges"][-1]:.0f}), profiles in columns:')
         for n in range(N):
             (flo, fhi) = t0['bands'][n]
@@ -479,7 +479,7 @@ def _report_norm(say, res, verbose):
             for b in range(NORM_DM_BINS):
                 cells = []
                 for p in range(P):
-                    x = np.concatenate([r['norm'][itree]['vals'][(b, p, n)] for r in res]).astype(np.float64)
+                    x = np.concatenate([r['norm'][itree]['vals'][(b, n, p)] for r in res]).astype(np.float64)
                     if x.size == 0:
                         cells.append('    --         ' if verbose else '   -- ')
                     elif verbose:

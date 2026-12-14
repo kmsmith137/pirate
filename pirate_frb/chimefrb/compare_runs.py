@@ -180,7 +180,7 @@ def identical_runs(ra, rb):
 def corresponding_trials(trees, width, band, spectral, ref):
     """Among 'trees' (RunView tree dicts, those of one run that search a DM), the trials that
     correspond to a trial of another run with the given width, band and spectral-index trial,
-    from a tree of TreeGeometry 'ref': [(tree, profile, spectral trial)].
+    from a tree of TreeGeometry 'ref': [(tree, spectral trial, profile)].
 
     A trial corresponds if it has the same width (run_helpers.same_width()), the same band, and a
     corresponding spectral-index trial (_spectral_match()). Several trees can have such a trial:
@@ -195,7 +195,7 @@ def corresponding_trials(trees, width, band, spectral, ref):
         g = t['g']
         for (p, w) in enumerate(g.widths):
             if same_width(w, width):
-                found += [(t, p, s) for s in range(g.nspectral)
+                found += [(t, s, p) for s in range(g.nspectral)
                           if _same_band(g.bands[s], band) and _spectral_match(g.spectral_index[s], spectral)]
     if not found:
         return []
@@ -206,7 +206,7 @@ def corresponding_trials(trees, width, band, spectral, ref):
     if not same:
         fine = min(t['g'].dm_cell for (t, _, _) in found)
         same = [x for x in found if x[0]['g'].dm_cell <= fine * (1 + 1e-6)]
-    return [(t['itree'], p, s) for (t, p, s) in same]
+    return [(t['itree'], s, p) for (t, s, p) in same]
 
 
 # -------------------------------------------------------------------------------------------------
@@ -318,10 +318,10 @@ def weight_pairs(va, vb):
             wb_cache = {}
             for p in range(ga.nprofiles):
                 for s in range(ga.nspectral):
-                    for (j, p2, s2) in corresponding_trials(trees_b, ga.widths[p], ga.bands[s], ga.spectral_index[s], ga):
+                    for (j, s2, p2) in corresponding_trials(trees_b, ga.widths[p], ga.bands[s], ga.spectral_index[s], ga):
                         if j not in wb_cache:
                             wb_cache[j] = vb.run.weights_at(j, dms[sel])
-                        yield (dms[sel], rows[sel], ga.widths[p], ga.bands[s], wa_all[:, sel, p, s], wb_cache[j][:, :, p2, s2])
+                        yield (dms[sel], rows[sel], ga.widths[p], ga.bands[s], wa_all[:, sel, s, p], wb_cache[j][:, :, s2, p2])
 
 
 def _band_key(band):
@@ -396,7 +396,7 @@ def assign_cause(e, ctx):
         return 'near threshold'
     w = vx.winner(row, col)
     gx = vx.run.tree_geometry(w['tree'])
-    widths = sorted({gx.widths[p] for (p, _) in w['trials']})
+    widths = sorted({gx.widths[p] for (_, p) in w['trials']})
     ylive = vy.live_for_widths(row, widths)
     if ylive is not None:
         if c < first_true(ylive):
@@ -408,10 +408,10 @@ def assign_cause(e, ctx):
             # search), the other spectral trials of the winning profiles: the weights of the
             # winning width, in a band both runs search.
             tx = vx.trees[w['tree']]
-            pairs = [(p, s, m) for (p, s) in w['trials']
+            pairs = [(s, p, m) for (s, p) in w['trials']
                      for m in corresponding_trials(vy.covering(row), gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
             if not pairs:
-                pairs = [(p, s, m) for p in sorted({p for (p, _) in w['trials']}) for s in range(gx.nspectral)
+                pairs = [(s, p, m) for p in sorted({p for (_, p) in w['trials']}) for s in range(gx.nspectral)
                          for m in corresponding_trials(vy.covering(row), gx.widths[p], gx.bands[s], gx.spectral_index[s], gx)]
             # Y's trigger is a maximum over its corresponding trials, so Y misses the event through
             # normalization if every one of them is relatively weaker: the smallest q of each of
@@ -419,12 +419,12 @@ def assign_cause(e, ctx):
             # its profiles), the median of that over X's candidate trials.
             # Each q is judged against the weight floor of the band compared (band_floor()).
             qmin = {}
-            for (p, s, (j, p2, s2)) in pairs:
-                wx = vx.weights(w['tree'])[:, row - tx['r0'], p, s]
+            for (s, p, (j, s2, p2)) in pairs:
+                wx = vx.weights(w['tree'])[:, row - tx['r0'], s, p]
                 ty = vy.trees[j]
-                (q, _) = normalized_ratio(wx, vy.weights(j)[:, row - ty['r0'], p2, s2], ctx.window)
-                qmin[(p, s)] = min(qmin.get((p, s), np.inf), q[c] if np.isfinite(q[c]) else np.inf)
-            excess = [x - 1 - band_floor(ctx.w_floor, gx.bands[s]) for ((p, s), x) in qmin.items() if np.isfinite(x)]
+                (q, _) = normalized_ratio(wx, vy.weights(j)[:, row - ty['r0'], s2, p2], ctx.window)
+                qmin[(s, p)] = min(qmin.get((s, p), np.inf), q[c] if np.isfinite(q[c]) else np.inf)
+            excess = [x - 1 - band_floor(ctx.w_floor, gx.bands[s]) for ((s, p), x) in qmin.items() if np.isfinite(x)]
             if excess and (np.median(excess) > 0):
                 return 'normalization'
     if ctx.fe_chunks is not None:
@@ -655,7 +655,7 @@ def pulsar_beam(va, vb, dm, period, verbose=False):
     def widths_of(view, w):
         g = view.run.tree_geometry(int(w[0]))
         win = series_winner(view, w)
-        return ([g.widths[p] for (p, _) in win['trials']], win)
+        return ([g.widths[p] for (_, p) in win['trials']], win)
 
     pairs = []
     used_b = set()

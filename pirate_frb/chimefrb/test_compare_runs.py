@@ -205,15 +205,11 @@ def test_bonsai_run_reader(iteration=0, rng=None):
                 assert np.isclose(r.trigger_time(i, c, it), tt, rtol=0, atol=1e-6 * dt + 1e-14 * abs(w['t0'])), tag
                 assert np.isclose(r.trigger_dm(i, idm), g.dm_min + (idm + 0.5) * g.dm_cell), tag
 
-            # The weights in force: the saved weights of the chunk before, zero for chunk 0, as
-            # (nent, profile, trial).
+            # The weights in force: the saved weights of the chunk before, zero for chunk 0.
             raw = w['weights'][i]                                   # (nchunks, nent, nbeta, npf)
             nent = raw.shape[1]
-            wif = np.zeros((nchunks, nent, npf, nbeta))
-            for c in range(1, nchunks):
-                for p in range(npf):
-                    for b in range(nbeta):
-                        wif[c, :, p, b] = raw[c - 1, :, b, p]
+            wif = np.zeros((nchunks, nent, nbeta, npf))
+            wif[1:] = raw[:-1]
             assert np.array_equal(r.weights_in_force(i), wif.astype(np.float32)), tag
             e = (t['weight_dm_stride'] * np.arange(nent) + t['weight_dm_offset']) * t['COARSE_TRIGGER_DM'] / t['dm_coarse_graining_factor']
             assert np.allclose(r.weight_dms(i), e), tag
@@ -222,22 +218,22 @@ def test_bonsai_run_reader(iteration=0, rng=None):
             # linearly between the two entries around the DM, zero if either is zero.
             dms = rng.uniform(-0.1 * g.dm_max, 1.1 * g.dm_max, size=6)
             got = r.weights_at(i, dms)
-            assert got.shape == (nchunks, len(dms), npf, nbeta), tag
+            assert got.shape == (nchunks, len(dms), nbeta, npf), tag
             for (j, dm) in enumerate(dms):
                 inside = (0 <= dm < g.dm_max)
                 (k0, k1, f) = _bonsai_entries_around(e, dm)
                 for c in range(nchunks):
                     for p in range(npf):
                         for b in range(nbeta):
-                            (x0, x1) = (wif[c, k0, p, b], wif[c, k1, p, b])
+                            (x0, x1) = (wif[c, k0, b, p], wif[c, k1, b, p])
                             want = ((1 - f) * x0 + f * x1) if (inside and x0 > 0 and x1 > 0) else 0.0
-                            assert np.isclose(got[c, j, p, b], want, rtol=1e-6, atol=0), (tag, dm, c, p, b, got[c, j, p, b], want)
+                            assert np.isclose(got[c, j, b, p], want, rtol=1e-6, atol=0), (tag, dm, c, p, b, got[c, j, b, p], want)
 
             # Liveness: a trial is live in a row if its weights in force at both entries around
             # the row's DM are nonzero, and some trigger of the row and spectral trial is nonzero
             # in the chunk (bonsai's trigger mask).
             tl = r.trial_live(i)
-            assert tl.shape == (nchunks, ndm, npf, nbeta), tag
+            assert tl.shape == (nchunks, ndm, nbeta, npf), tag
             trig = w['triggers'][i]
             for idm in range(ndm):
                 (k0, k1, _) = _bonsai_entries_around(e, (idm + 0.5) * t['COARSE_TRIGGER_DM'])
@@ -245,8 +241,8 @@ def test_bonsai_run_reader(iteration=0, rng=None):
                     for b in range(nbeta):
                         unmasked = any(trig[c, idm, 0, b, it] != 0 for it in range(t['nt_coarse_per_chunk']))
                         for p in range(npf):
-                            want = (wif[c, k0, p, b] > 0) and (wif[c, k1, p, b] > 0) and unmasked
-                            assert tl[c, idm, p, b] == want, (tag, c, idm, p, b)
+                            want = (wif[c, k0, b, p] > 0) and (wif[c, k1, b, p] > 0) and unmasked
+                            assert tl[c, idm, b, p] == want, (tag, c, idm, p, b)
             assert np.array_equal(r.live(i), tl.all(axis=(2, 3))), tag
 
             # The live triggers: the maximum over the trials, and the first trial that has it.
@@ -267,7 +263,7 @@ def test_bonsai_run_reader(iteration=0, rng=None):
             (c, idm, it) = (int(rng.integers(nchunks)), int(rng.integers(ndm)), int(rng.integers(ntc)))
             b = int(rng.integers(nbeta))
             win = r.winner(i, c, idm, it, b)
-            assert win['trials'] == [(p, b) for p in range(npf)] and win['band'] == (400.0, 800.0), tag
+            assert win['trials'] == [(b, p) for p in range(npf)] and win['band'] == (400.0, 800.0), tag
             assert np.isclose(win['dm'], r.trigger_dm(i, idm)) and np.isclose(win['time'], r.trigger_time(i, c, it)), tag
 
         # The variance record, from W and V (filler.npy's rows 0 and 1).
