@@ -73,10 +73,9 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-from pirate_frb import DedispersionConfig
+from pirate_frb import DedispersionConfig, DedispersionPlan
 from pirate_frb.chimefrb import ChimeTransferMatrix
 from pirate_frb.fast_varmap import compute_detrender_free_varfine
-from pirate_frb.varmap.VarianceMap import make_plan
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 U = 2.0**-24     # float32 unit roundoff
@@ -174,7 +173,7 @@ def check(t, nfreq, tree_size):
     t.note("%s: bonsai %.2f s, ChimeTransferMatrix %.2f s" % (label, t_bonsai, t_pirate))
 
     # The pirate tree must be the one the docstring describes: no subbands, so one row per DM.
-    plan = make_plan(config)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     tree = plan.trees[0]
     fs = tree.frequency_subbands
     assert (int(tree.tree_rank), int(fs.M), int(fs.N), int(tree.nprofiles)) == (r, 1, 1, 4)

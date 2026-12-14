@@ -23,9 +23,9 @@
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
 from .distance import YTRUE_FLOOR, f, fprime, AdmissibilityResult, DistanceEstimate
-from .VarianceMap import VarianceMap, coarse_grain_vector
-from .VarianceMultiMap import (VarianceMultiMap, restrict_fine_vector,
-                               expand_fine_vectors)
+from .VarianceMap import VarianceMap
+from .NewVarianceMap import coarse_grain_vector, restrict_fine_vector, expand_fine_vectors
+from .VarianceMultiMap import VarianceMultiMap
 from .lp import (LpConfig, solve_covering_lps, q_step, w_step, covering_lp_data,
                  majorizer_weights, repair_rows, repair_cols, repair_additive,
                  fix_nonneg, apply_repair, violation_stats, check_nonneg,
@@ -34,9 +34,7 @@ from .lp import (LpConfig, solve_covering_lps, q_step, w_step, covering_lp_data,
 from .brute_force import compute_variance_multimap
 from .detrender_free import (SdMatrix, SdPlan,
                              compute_detrender_free_base_map,
-                             compute_detrender_free_multi_map,
-                             compute_detrender_free_varfine,
-                             compute_detrender_free_varcoarse)
+                             compute_detrender_free_multi_map)
 from .basis import (basis_svd, basis_envelope_column, basis_greedy_envelope,
                     greedy_envelope_tree, basis_pivoted_qr, basis_random, svd_init,
                     spectrum_effective_rank, shape_cover_statistic)

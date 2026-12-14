@@ -82,7 +82,7 @@ class ChimeTreeAdapter:
             ``nclip`` of the tree with ``primary_tree_index = 0`` (bonsai's
             ``variance_est_nclip``). The downsampled trees get 0.
         """
-        from ..varmap.VarianceMap import make_plan
+        from ..pirate_pybind11 import DedispersionPlan
 
         config.validate()
 
@@ -94,7 +94,8 @@ class ChimeTreeAdapter:
             raise ValueError(f'ChimeTreeAdapter: expected no early triggers, got num_early_triggers={net}'
                              f' (an early-trigger tree\'s output time refers to the bottom of its own band)')
 
-        plan = make_plan(config)     # the minimal plan: no ring buffer, no kernels, no GPU
+        # The minimal plan: no ring buffer, no kernels, no GPU.
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         trees = plan.trees           # plan.trees builds a new list on each access
         nclip0 = int(nclip0)
 

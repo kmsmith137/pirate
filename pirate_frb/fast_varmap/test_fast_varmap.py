@@ -7,15 +7,15 @@ next to the python they guard:
     the gridding+iterate sweep (which exercises SparseTile), plus predict_dbits. A few key
     methods, not every method, per the design. Dispatched by varmap/tests.py's
     run_primitive_tests().
-  - pirate_frb.varmap.detrender_free: compute_detrender_free_varfine() and _varcoarse(). The
-    python is tested in its own right by test_varfine() and against the brute-force sweep by
-    test_multimap_vs_sweep(), so the ONLY thing needed on this side is that the two agree.
-    Dispatched from varmap/tests.py's run_all().
+  - compute_detrender_free_varfine() and _varcoarse(), against the python
+    pirate_frb.varmap VarianceMap.apply() at fine and coarse granularity. VarianceMap is
+    tested in its own right by varmap/tests.py, against the brute-force sweep among other
+    things, so the ONLY thing needed on this side is that the two agree. Dispatched from
+    varmap/tests.py's run_all().
 
-BOTH SIDES OF EVERY COMPARISON HERE ARE LIVE CODE. The python primitives are what
-detrender_free.py runs (and hence what 'pirate_frb varmap df' runs, since
-compute_detrender_free_base_map() has no C++ equivalent); the C++ is what the real-time server
-runs via GpuDedisperser::_fill_analytic_weights(). This is not an old-vs-new comparison.
+BOTH SIDES OF EVERY COMPARISON HERE ARE LIVE CODE. The python primitives are what VarianceMap
+is built on; the C++ is what the real-time server runs via
+GpuDedisperser::fill_analytic_weights(). This is not an old-vs-new comparison.
 
 Tolerances: cross-language float results are NOT bit-exact (numpy uses pairwise/vectorized
 summation, and BLAS for matmuls; the C++ uses sequential loops), so we use np.allclose tolerances
@@ -169,11 +169,16 @@ def random_freq_variances(config, rng, verbose=False):
 
 
 def test_cpp_detrender_free(verbose=False):
-    """C++ compute_detrender_free_{varfine,varcoarse}() vs python, on a random config.
+    """C++ compute_detrender_free_{varfine,varcoarse}() vs VarianceMap.apply(), on a random config.
 
     BOTH LEVELS ARE COMPARED, not just varcoarse. varcoarse is varfine followed by a per-tree
     max-reduction, and the extra C++ call is nearly free, so checking both turns "the answer is
     wrong" into "wrong before the reduction" or "wrong after it" -- very different bugs.
+
+    THE COARSE COMPARISON ALSO RE-CHECKS MONOTONICITY. The C++ varcoarse takes the max over each
+    weights-array element explicitly, while VarianceMap(coarse=True) selects the element's first
+    row, which equals the max only by the no-detrender monotonicity theorem
+    (notes/variance_map.tex, appendix B).
 
     Runs every iteration: measured, the PYTHON reference costs a median of 0.06 s and a max of
     0.13 s on a _random_config() draw, and the C++ side is negligible. No work-proxy cap is needed
@@ -181,21 +186,15 @@ def test_cpp_detrender_free(verbose=False):
     max_toplevel_rank=7, revisit -- cost is roughly nfreq*r for the tile pass plus ndm*M*P for the
     lift, and an uncapped draw at CHORD scale is 15 seconds of python.
 
-    THE TOLERANCE IS NOT epsabs=0, and it cannot be. The accumulation order is identical by
-    construction (SdPlan's sd_vectors is a vector in insertion order, which is python's dict
-    order), so the only difference is inside PfVarianceConvolver::variance(): python ends it with
-    'rho @ A[:P,:d].T', a numpy matmul that goes through BLAS, against the C++'s sequential 'for
-    lag' accumulation. That would be exact only if d == 1, and measured the tiles reaching emit()
-    have nt in [3, 18] with d = min(nt, 32). Measured worst relative difference: 1.09e-14 over 200
-    random draws, and at the shipped configs 5.0e-15 (chord_sb2_et.yml), 4.7e-15 (chime_sb2.yml),
-    4.2e-15 (toy.yml). rtol=1e-11 is ~900x the observed worst case; a failure at that level is a
-    bug, not a tolerance problem.
+    THE TOLERANCE IS NOT epsabs=0, and it cannot be. The C++ folds v into the tile pass and sums
+    sequentially, while the python sums each group's rows with a BLAS matrix-vector product and
+    then lifts, and PfVarianceConvolver::variance() also differs ('rho @ A[:P,:d].T' through
+    BLAS in python, a sequential 'for lag' accumulation in C++). Measured worst relative
+    difference: 4.1e-15 over 30 random draws, toy.yml and chime_sb2_et.yml. rtol=1e-11 is
+    over 1000x that; a failure at that level is a bug, not a tolerance problem.
     """
 
-    from ..pirate_pybind11 import DedispersionConfig
-    from ..varmap import (compute_detrender_free_varfine as py_varfine,
-                          compute_detrender_free_varcoarse as py_varcoarse)
-    from ..varmap.VarianceMap import make_plan
+    from ..varmap.NewVarianceMap import VarianceMap
     # _random_config() is what every randomized varmap test draws from, and pirate_frb/tests/
     # coverage.py reports its rates. Drawing here from a fresh make_random() instead would let this
     # test's population drift away from the one the coverage rows describe.
@@ -206,13 +205,13 @@ def test_cpp_detrender_free(verbose=False):
     nfreq = int(config.get_total_nfreq())
     v = random_freq_variances(config, rng, verbose=verbose)
 
-    # The C++ entry points take a plan and the python ones take a config: every C++ caller
-    # holds a plan, whereas the python package's public surface is config-keyed throughout.
-    plan = make_plan(config)
-
-    for (label, py_f, cpp_f) in [('varfine', py_varfine, compute_detrender_free_varfine),
-                                 ('varcoarse', py_varcoarse, compute_detrender_free_varcoarse)]:
-        want = py_f(config, v)
+    # The C++ entry points take a plan and the python ones a config: every C++ caller holds a
+    # plan, whereas the python package's public surface is config-keyed throughout.
+    for (label, coarse, cpp_f) in [('varfine', False, compute_detrender_free_varfine),
+                                   ('varcoarse', True, compute_detrender_free_varcoarse)]:
+        vm = VarianceMap(config, coarse=coarse)
+        plan = vm.plan
+        want = vm.apply(v)
         got = cpp_f(plan, v)
         assert len(got) == len(want), (label, len(got), len(want))
         for itree in range(len(want)):

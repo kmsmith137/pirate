@@ -534,12 +534,11 @@ class SparseTile:
         unpack multiplies data by scale, and iterate_aligned folds it into its output
         (scale_out == 1) rather than dropping it.
 
-        The third property scale has -- that a scale-s singleton contributes s^2 to a
-        VARIANCE, since variance is quadratic in the data -- used to be checked here against
-        PfVariance.add_tile(). That class is gone; the factor is now applied by
-        SdPlan._emit() (varmap/detrender_free.py, and its C++ twin in src_lib/varmap.cpp),
-        where it is covered end-to-end by test_varfine() and test_multimap_vs_sweep().
-        Measured: dropping it moves both by a factor of ~250.
+        The third property of scale -- that a scale-s singleton contributes s^2 to a
+        VARIANCE, since variance is quadratic in the data -- is not checked here. The factor
+        is applied by SdPlan._emit() (varmap/detrender_free.py, and its C++ twin in
+        src_lib/varmap.cpp), where test_varmap_vs_sweep() covers it end to end. Measured:
+        dropping it moves that comparison to 31-255, against a bar of 1e-5.
         """
         import ksgpu
         s = float(np.random.uniform(0.25, 4.0))

@@ -363,9 +363,9 @@ def _check_binning(config, ctm):
     tolerance on T is bonsai's float32 rounding, about 1e-3) can make.
     """
     from ..fast_varmap import compute_detrender_free_varfine
-    from ..varmap.VarianceMap import make_plan
+    from ..pirate_pybind11 import DedispersionPlan
 
-    plan = make_plan(config)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     trees = plan.trees
     (nfreq, e) = (ctm.nfreq, ctm.freq_bin_edges)
 

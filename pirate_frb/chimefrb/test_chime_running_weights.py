@@ -320,11 +320,10 @@ def _expected(config, rw, sigma2):
       var_row * w_exact^2.
     """
     from ..fast_varmap import compute_detrender_free_varfine
-    from ..varmap.VarianceMap import make_plan
     from .test_chime_dedisperser import _row_cells
 
     ctm = rw.transfer_matrix
-    plan = make_plan(config)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     varfine = compute_detrender_free_varfine(plan, np.ascontiguousarray(np.asarray(sigma2, dtype=np.float64)[::-1]))
 
     ret = []

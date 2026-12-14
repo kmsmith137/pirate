@@ -94,10 +94,11 @@ class ChimeTransferMatrix:
             needs ``ndm - nclip >= nbins``.
         """
         from ..fast_varmap import compute_detrender_free_varfine
-        from ..varmap.VarianceMap import make_plan
+        from ..pirate_pybind11 import DedispersionPlan
 
         config.validate()
-        plan = make_plan(config)   # the minimal plan: no ring buffer, no kernels, no GPU
+        # The minimal plan: no ring buffer, no kernels, no GPU.
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         trees = plan.trees         # plan.trees builds a new list on each access
 
         nfreq = int(config.get_total_nfreq())

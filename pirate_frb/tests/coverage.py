@@ -198,13 +198,13 @@ def _plan(config):
 #                         its "covers EVERY primary tree" rejection, test_multimap's
 #                         short-list rejection, test_primary_tree_chains' four chains.
 #   max_width varies      Makes the profile restriction P_gamma < P_0 something other than a
-#                         no-op (test_multimap_vs_base, test_varfine). On the gpu_valid path
+#                         no-op (test_multimap_vs_base, test_varmap_vs_sweep). On the gpu_valid path
 #                         it needs the cdd2 registry to stock two Wmax for the DOWNSAMPLED
 #                         tree's key, so it is partly a property of what this build compiled.
 #   early triggers        Proposition 1: the early-trigger trees, restrict_fine_vector(),
-#                         apply_fine()'s expansion (test_varfine, test_apply_restriction).
+#                         VarianceMap's row tables (test_apply_restriction, test_variance_map).
 #   R == 0                Degenerate subband geometry, N = M = 1, no coarse DM axis to speak
-#                         of (test_multimap_vs_sweep, test_base_varmap_coarse).
+#                         of (test_varmap_vs_sweep, test_base_varmap_coarse).
 #   nfreq < 2^r           The production-like regime -- chord_sb2_et.yml grids 28160 channels
 #                         onto 65536 tree-freqs -- and the one that widens footprints.
 #   N > 1                 D is a mean over FINE rows, so a plain mean over groups is biased
@@ -214,7 +214,7 @@ def _plan(config):
 #   K > 0                 The extra-DM-bit path. Nothing in varmap READS K, but K > 0 is
 #                         precisely where 2^(r-R) and ndm_out diverge, so it is the only case
 #                         where a row count taken from the wrong one is visible
-#                         (test_multimap_vs_sweep). For test_decode_argmax it is sharper
+#                         (test_varmap_vs_sweep). For test_decode_argmax it is sharper
 #                         still: the argmax token's 'mu' byte is a no-op at K == 0, so a run
 #                         that draws no K > 0 tree says nothing about the token format.
 #   rank over bound       toplevel_tree_rank > the max_toplevel_rank that was asked for. Was
@@ -395,7 +395,7 @@ _CAP_CONSUMER = {
     6:  'test --net/--serv, test --amax (low end of its draw)',
     7:  'test --varmap (_random_config)',
     8:  'test --dd validate loop, the gpu-vs-cpu sweep, test --amax',
-    9:  'test_multimap_vs_sweep',
+    9:  'test_varmap_vs_sweep',
     10: 'make_random() default: GpuDedisperser::test_random() (test --dd)',
     12: 'test --sb (test_subband_property)',
 }
@@ -623,7 +623,7 @@ def _sec_sweep(rep, ncase):
     raises rather than hangs but only after max_attempts. The rates live in comments today,
     which is exactly where a measured number goes stale.
 
-    Only the two draws that are NAMED FUNCTIONS are reported. test_multimap_vs_sweep and
+    Only the two draws that are NAMED FUNCTIONS are reported. test_varmap_vs_sweep and
     test_sweep_column_norms_random build their arguments inline, so there is nothing to call;
     factoring them out is what it would take to add them here.
 

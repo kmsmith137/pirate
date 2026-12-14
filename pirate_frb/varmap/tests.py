@@ -10,8 +10,8 @@ TWO HALVES OF ONE JOB, both run by 'python -m pirate_frb test --varmap':
   - IS THE ANALYTIC MAP TRUE? Push a one-hot through the REAL dedisperser once per input
     channel, measure the variance that comes out, and compare. This is the brute-force
     sweep group, and it is why the flag needs a DedispersionPlan and a GPU. It is the ONLY
-    numerical oracle for the analytic map and for compute_detrender_free_varfine();
-    test_multimap_vs_sweep() is where both comparisons live.
+    numerical oracle for the analytic map and for the C++ compute_detrender_free_varfine();
+    test_varmap_vs_sweep() is where both comparisons live.
 
 Those two fail independently and are debugged differently, so the distinction is worth
 keeping in mind -- but a single flag is the right granularity for a command line. The sweep
@@ -98,12 +98,19 @@ import itertools
 import numpy as np
 
 from .distance import YTRUE_FLOOR
-from .VarianceMap import VarianceMap, coarse_grain_vector, make_plan
+from .VarianceMap import VarianceMap
+from .NewVarianceMap import coarse_grain_vector
 from .VarianceMultiMap import VarianceMultiMap
 from ..utils import atomic_print
 
 
 ####################################   helpers   ####################################
+
+
+def _plan(config):
+    """The "minimal" DedispersionPlan of 'config': it allocates nothing and needs no GPU."""
+    from ..pirate_pybind11 import DedispersionPlan
+    return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
 
 def _tree(config, itree):
@@ -112,7 +119,7 @@ def _tree(config, itree):
     Tests are the one place a throwaway tree copy is the right tool -- library code should
     hold the plan and index plan.trees.
     """
-    return make_plan(config).trees[int(itree)]
+    return _plan(config).trees[int(itree)]
 
 
 def _itree(config, primary_tree_index, early_trigger_level=0):
@@ -121,13 +128,13 @@ def _itree(config, primary_tree_index, early_trigger_level=0):
     Same throwaway-plan convention as _tree() above: library code should hold the plan and
     call DedispersionPlan.dedispersion_tree_index() on it.
     """
-    return int(make_plan(config).dedispersion_tree_index(primary_tree_index,
+    return int(_plan(config).dedispersion_tree_index(primary_tree_index,
                                                         early_trigger_level))
 
 
 def _ntrees(config):
     """The number of dedispersion trees of 'config' (= plan.ntrees). See _tree() above."""
-    return int(make_plan(config).ntrees)
+    return int(_plan(config).ntrees)
 
 
 def _restriction_pairs(config):
@@ -144,7 +151,7 @@ def _restriction_pairs(config):
     that cares reports how many of its pairs have one.
     """
 
-    plan = make_plan(config)
+    plan = _plan(config)
     trees = plan.trees           # a new list per access; take it once
     out = []
 
@@ -284,26 +291,29 @@ def _make_test_config(toplevel_tree_rank, subband_counts, num_primary_trees=1,
     return config
 
 
-def _obvious_labels(m, L):
-    """The alpha -> beta map, computed the long way round.
+def _obvious_labels(tree, L):
+    """The alpha -> beta map of a DedispersionTree, computed the long way round.
 
-    Goes through the FULL-RESOLUTION DM of each output rather than through the two lines of
-    arithmetic VarianceMap uses.
+    Goes through the FULL-RESOLUTION DM of each output rather than through the index
+    arithmetic the code under test uses, and derives each multiplet's subband and fine DM
+    from the tree's subband counts rather than from the C++ FrequencySubbands tables.
 
     A row's physical DM is a function of BOTH the coarse DM index d and the multiplet m,
 
         dm_full = d * 2^R + fine_dm(m) * 2^(R - level(subband(m)))
 
     and the notes' coarse-graining groups a contiguous range of dm_full. That is a genuinely
-    different route to the same answer -- it mixes d and m, where alpha_to_beta_block() shifts
+    different route to the same answer -- it mixes d and m, where the code under test shifts
     d alone -- so an off-by-one in the multiplet decomposition shows up here and nowhere else.
     """
 
-    M, N, P, R = m.nmultiplets, m.nsubbands, m.nprofiles, m.pf_rank
+    fs = tree.frequency_subbands
+    M, N, P, R = int(fs.M), int(fs.N), int(tree.nprofiles), int(fs.pf_rank)
+    nalpha = (1 << (int(tree.tree_rank) - R)) * M * P
 
     # m -> (subband, fine DM), derived independently of the C++ FrequencySubbands.
     m_to_n, m_to_d, n_level = [], [], []
-    for level, count in enumerate(m.subband_counts):
+    for level, count in enumerate(fs.subband_counts):
         for _ in range(int(count)):
             n = len(n_level)
             for d in range(1 << level):
@@ -314,7 +324,7 @@ def _obvious_labels(m, L):
     m_to_d = np.array(m_to_d, dtype=np.int64)
     n_level = np.array(n_level, dtype=np.int64)
 
-    alpha = np.arange(m.nalpha, dtype=np.int64)
+    alpha = np.arange(nalpha, dtype=np.int64)
     p = alpha % P
     mi = (alpha // P) % M
     d = alpha // (P * M)
@@ -324,15 +334,15 @@ def _obvious_labels(m, L):
     return (dm_full >> L, n, p)
 
 
-def _obvious_beta(m, L):
+def _obvious_beta(tree, L):
     """The composite label beta, from _obvious_labels().
 
-    Tests that need a label array use THIS rather than alpha_to_beta_block(), so that they
+    Tests that need a label array use THIS rather than the code under test, so that they
     stay end-to-end checks: taking the labels from the code under test would make a
     transposed or shifted beta self-consistent, and invisible.
     """
-    dm_key, n, p = _obvious_labels(m, L)
-    return (dm_key * m.nsubbands + n) * m.nprofiles + p
+    dm_key, n, p = _obvious_labels(tree, L)
+    return ((dm_key * int(tree.frequency_subbands.N) + n) * int(tree.nprofiles) + p)
 
 
 def _nalpha_of(config, itree):
@@ -425,67 +435,46 @@ def _random_map(config, itree, rng, *, nzero=None, dtype=np.float64, **kwargs):
 
 
 def test_index_arithmetic():
-    """alpha_to_beta_block() and group_sizes(), against label arrays built the long way."""
+    """coarse_grain_vector(), against a label array built the long way. No GPU.
+
+    coarse_grain_vector() is a reshape and two reductions that rely on the index convention's
+    two fixed shapes. _obvious_beta() instead derives each row's group from its
+    FULL-RESOLUTION DM, and each multiplet's subband from the tree's subband counts rather
+    than from the C++ FrequencySubbands, so it is a genuinely independent oracle -- and the
+    tripwire on the multiplet ordering convention, which lives in C++. EXACT equality is the
+    right bar: max is exact, so the reduction order cannot matter.
+
+    Every tree of a drawn config, at every legal rank R <= L <= r rather than only the
+    weights array's, since varmap bf and VarianceMap's tests both lean on this function.
+    """
 
     rng = _rng()
     config = _random_config(rng)
+    trees = _plan(config).trees
+    ncase = 0
 
-    for itree in range(_ntrees(config)):
-        m = _random_map(config, itree, rng)
-        R, N, P = m.pf_rank, m.nsubbands, m.nprofiles
+    for (itree, tree) in enumerate(trees):
+        fs = tree.frequency_subbands
+        R, r = int(fs.pf_rank), int(tree.tree_rank)
+        N, P = int(fs.N), int(tree.nprofiles)
+        nalpha = (1 << (r - R)) * int(fs.M) * P
 
-        for L in range(R, m.tree_rank + 1):
-            dm_key, n, p = _obvious_labels(m, L)
+        for L in range(R, r + 1):
+            beta = _obvious_beta(tree, L)
+            nbeta = (1 << (r - L)) * N * P
+            assert beta.shape == (nalpha,), (itree, L, beta.shape)
+            assert np.all(np.bincount(beta, minlength=nbeta) > 0), (itree, L)   # all occupied
+            assert beta.max() == nbeta - 1, (itree, L)
 
-            # Ragged block boundaries on purpose: a latent bug in a block splitter once
-            # survived a verification precisely because every test case divided exactly.
-            beta = np.empty(m.nalpha, dtype=np.int64)
-            start = 0
-            for nb in (1, 7, 13, 1000, m.nalpha):
-                while start < m.nalpha:
-                    stop = min(start + nb, m.nalpha)
-                    beta[start:stop] = m.alpha_to_beta_block(start, stop, L)
-                    start = stop
-                    if nb < 1000:
-                        break
-                if start >= m.nalpha:
-                    break
-
-            # The two derivations of the coarse DM index: dm_full >> L (which mixes d and m)
-            # versus d >> (L-R). They agree for L >= R, and that identity is the whole reason
-            # the grouping collapses to one integer.
-            expect = (dm_key * N + n) * P + p
-            assert np.array_equal(beta, expect), (itree, L)
-
-            nbeta = (1 << (m.tree_rank - L)) * N * P
-            assert beta.min() == 0 and beta.max() == nbeta - 1, (itree, L)
-
-            sizes = m.group_sizes(L)
-            assert sizes.shape == (nbeta,)
-            assert np.array_equal(sizes, np.bincount(beta, minlength=nbeta)), (itree, L)
-            assert sizes.sum() == m.nalpha
-
-            # group_members() is the inverse, and estimate_distance() depends on it.
-            for b in rng.choice(nbeta, size=min(8, nbeta), replace=False):
-                members = m.group_members(int(b), L)
-                assert np.array_equal(np.sort(members), np.flatnonzero(beta == b)), (L, b)
-
-            # coarse_grain_vector() is LABEL-FREE -- a reshape and two reductions, exploiting
-            # the two fixed shapes -- so 'beta' above is a genuinely independent oracle for
-            # it, derived from each row's full-resolution DM rather than from any arithmetic
-            # it shares. Requiring EXACT equality is legitimate here and elsewhere in this
-            # file: max is exact, so the reduction order cannot matter.
-            y = rng.uniform(0.5, 1.5, size=m.nalpha)
+            y = rng.uniform(0.5, 1.5, size=nalpha)
             want = np.full(nbeta, -np.inf)
             np.maximum.at(want, beta, y)
-            assert np.array_equal(coarse_grain_vector(m.tree, y, L), want), (itree, L)
-
-        # A fine map's default is the identity, not "coarse at L = R".
-        assert np.array_equal(m.alpha_to_beta_block(0, m.nalpha), np.arange(m.nalpha))
+            assert np.array_equal(coarse_grain_vector(tree, y, L), want), (itree, L)
+            ncase += 1
 
     atomic_print(f'    test_index_arithmetic(r={int(config.toplevel_tree_rank)},'
-                 f' subbands={[int(x) for x in config.frequency_subband_counts]}): pass'
-                 ' (including coarse_grain_vector against the same label oracle)')
+                 f' subbands={[int(x) for x in config.frequency_subband_counts]}):'
+                 f' coarse_grain_vector exact on {ncase} (tree, L) pairs')
 
 
 def test_constructor_validation():
@@ -580,7 +569,7 @@ def test_coarse_grain():
     R = m.pf_rank
 
     for L in range(R, m.tree_rank + 1):
-        labels = _obvious_beta(m, L)
+        labels = _obvious_beta(m.tree, L)
         nbeta = (1 << (m.tree_rank - L)) * m.nsubbands * m.nprofiles
 
         # Dense reference, built the obvious way.
@@ -689,7 +678,7 @@ def test_distance():
         capprox = ref.inflated(1.5)
         Dc = capprox.get_distance()
 
-        labels = _obvious_beta(true, L)
+        labels = _obvious_beta(true.tree, L)
 
         # Scoring the coarse map and scoring its lift are the same computation, and D is what
         # makes that true: y_approx is constant across a group.
@@ -932,7 +921,7 @@ def test_admissibility():
     planted = capprox.replace(A=A, is_admissible=False, history_record=dict(step='test'))
     rcp = planted.measure_admissibility(ref, inflate=True)
     rfp = planted.lift().measure_admissibility(true, inflate=True)
-    labels = _obvious_beta(true, L)
+    labels = _obvious_beta(true.tree, L)
     assert rcp.argmax_r[0] == labels[rfp.argmax_r[0]], (rcp.argmax_r, rfp.argmax_r)
     assert rcp.argmax_r[1] == rfp.argmax_r[1], (rcp.argmax_r, rfp.argmax_r)
     assert rcp.max_r == rfp.max_r, (rcp.max_r, rfp.max_r)
@@ -3709,7 +3698,7 @@ def _compare_maps(got, ref, label):
 def test_base_varmap_coarse(nrandom=1, verbose=True):
     """detrender_free.compute_detrender_free_base_map(), structurally. No GPU.
 
-    NOT A NUMERICAL CHECK ON THE MAP -- that is test_multimap_vs_sweep(), which compares
+    NOT A NUMERICAL CHECK ON THE MAP -- that is test_varmap_vs_sweep(), which compares
     mm.maps[0] (which IS compute_detrender_free_base_map(config)) against the brute-force
     sweep, element by element over the full matrix, on five random draws per iteration at
     max_toplevel_rank=9. This test is what remains once the numerical check lives there: the
@@ -3873,7 +3862,7 @@ def test_multimap_vs_base(nrandom=1, verbose=True):
     derived from each tree's own geometry rather than from the implementation. It catches an
     off-by-one in the DM half, a missing profile bound, a wrong itree and a dropped W or mid;
     what it cannot catch is whether Proposition 2 is TRUE, which is
-    test_multimap_vs_sweep()'s job.
+    test_varmap_vs_sweep()'s job.
 
     THE PROFILE RESTRICTION P_gamma < P_0 is what makes the [:, :, :P_gamma, :] slice
     anything other than a no-op, and it needs a config whose primary trees do NOT all share a
@@ -4007,223 +3996,182 @@ def test_multimap_vs_base(nrandom=1, verbose=True):
                      f' {worst_opt2:.3g}')
 
 
-def test_varfine(nrandom=1, verbose=True):
-    """detrender_free.compute_detrender_free_varfine(), three ways. No GPU.
+def _shrink_nfreq(config, rng):
+    """Divide every zone's channel count by a drawn power of two (1 to 16), in place.
 
-    EVERYTHING HERE IS INTERNAL TO detrender_free.py, DELIBERATELY. varfine's comparison
-    against something outside it lives in test_multimap_vs_sweep(), which checks it against
-    the brute-force sweep -- i.e. against the real kernels -- for every tree. That is the
-    correctness check; these are the consistency checks, and they are sharper because both
-    sides are float64.
+    make_random() draws each zone with 2^r/4 to 2^r channels, which makes the number of input
+    channels large next to the rank of the variance map. VarianceMap.factorize() has a
+    branch-free but shape-sensitive case when it is the other way round (nfreq < K0, see its
+    stage 3), which an unshrunk draw reaches about 5% of the time and a shrunk one about 40%.
+    Only zone_nfreq changes, and validate() requires nothing of it beyond positivity.
+    """
+    k = int(rng.integers(1, 5))
+    config.zone_nfreq = [max(1, int(z) >> k) for z in config.zone_nfreq]
+    config.validate()
 
-    THREE ASSERTIONS, in increasing order of what they cover and decreasing order of
-    sharpness. Each catches something the next one does not:
 
-      1. BITWISE against y_true, every primary tree. varfine(config, ones) must equal
-         compute_detrender_free_multi_map(config, L=None).maps[gamma].y_true to the last bit,
-         because the weight is a multiplication by an exact 1.0 on a path the two share.
-         This is the assertion that fails the moment that path stops being shared, which is
-         the specific regression the SdPlan refactor makes possible. It covers the
-         Proposition 2 slice too, since the gamma > 0 maps' y_true IS that slice.
-      2. Against the DEFINITION, every tree: VarianceMultiMap.apply_fine(). This is the only
-         assertion that reaches the early-trigger expansion (Proposition 1). Its bar is set by
-         the REFERENCE path's SVD truncation and not by varfine, which is untruncated and
-         therefore the more accurate of the two -- measured 3.6e-13 on toy.yml (which has the
-         widest dynamic range available) and 1.3e-14 worst over the small configs here.
-         Bar 1e-9, so over three decades of margin.
+def _group_bounds(vm, rtol):
+    """(K0, G1) for VarianceMap.factorize()'s error bar; see test_variance_map().
 
-         It is also the assertion that catches an error in the LIFT, which assertion 1
-         cannot (both sides of a bitwise comparison move together). Measured: mutating the
-         lift's per-subband 2^(R-l) factor fails this on 6 of 6 random draws.
-      3. varcoarse against an independently-rebuilt grouping; see below.
+    K0 is the stacked rank after stage 1. G1 is the largest ``2^(R - l) * ||rows_g||_2``
+    over groups g and their subbands' levels l: the spectral norm of a group's lifted block,
+    which bounds what stage 1 can drop from it. Reads private state: the bar is a statement
+    about the algorithm's stages, which the public interface hides.
+    """
+    from .detrender_free import _iter_bits, _SBITS_MASK
+    sd = vm._sd
+    fac = [max(2.0 ** (sd.R - int(sd.lev[n])) for n in _iter_bits(sdbits & _SBITS_MASK))
+           for (sdbits, _, _) in vm._groups]
+    blocks = vm._factor_groups(rtol)
+    K0 = sum(b[1].shape[1] for b in blocks)
+    G1 = max(fac[g] * float(np.linalg.norm(vm._groups[g][2], 2)) for (g, _, _) in blocks)
+    return K0, G1
 
-    If either bar turns out to be tight in practice that is a signal something is wrong, not
-    a reason to loosen it.
 
-    Plus the two SdPlan properties that are SILENT when wrong: that the freq_variances weight
-    reaches sd_vectors and never the SdMatrix rows (invisible under the default, where the
-    weight is exactly 1.0), and that init_sd_matrices=False rejects Lmat and epsilon rather
-    than ignoring them.
+def test_variance_map(verbose=True):
+    """The VarianceMap class, on a drawn config: row tables, access paths, factorize(). No GPU.
+
+    Ground truth for the map itself is test_varmap_vs_sweep(), which compares the fine dense()
+    with the brute-force sweep. This test checks everything that comparison takes for granted.
+
+    COARSE ROWS ARE THE MAX OVER EACH WEIGHTS-ARRAY ELEMENT, per input channel and EXACTLY:
+    every column of the coarse map's dense() must equal coarse_grain_vector() of the same
+    column of the fine map's, at the tree's own L = log2(wt_dm_downsampling). The coarse map
+    selects each element's first row rather than taking a max, so this is the per-channel test
+    of the no-detrender monotonicity theorem (notes/variance_map.tex, appendix B) at whatever L
+    each drawn config has. coarse_grain_vector() itself is checked against an independent
+    label oracle in test_index_arithmetic(). A failure here is a failure of the theorem or of
+    the coarse row tables, never a tolerance problem. The coarse shape is read back from the
+    TREE, (ndm_wt, N, P), since that is where the weights array gets its shape.
+
+    THE ACCESS PATHS AGREE, at both granularities: column(F) is bitwise apply(e_F) and the
+    F-th column of dense(); apply(v) is dense() @ v to roundoff. 'v' is drawn as the C++
+    comparison draws it, with exact zeros.
+
+    factorize(), at both granularities and a drawn rtol (half the default 1e-11, half
+    log-uniform in [1e-12, 1e-5], so that both cuts sometimes bite):
+
+      - s is positive and descending, and the stacked Q (every row of A_0 in use, once) and W
+        have orthonormal columns to 1e-12. Rows shared between trees are identical copies.
+      - Every tree's ``Qs[itree] @ diag(s) @ W.T`` matches dense(itree) in sup norm within a
+        bar DERIVED FROM rtol, never set by hand. Elementwise, stage 1 drops less than
+        ``rtol * G1`` (G1: the largest spectral norm of a group's lifted block, see
+        _group_bounds()) and stage 3 less than ``rtol * s[0]``, since an element of a matrix
+        is bounded by its spectral norm; ``100 * K0 * eps * s[0]`` covers the QR and SVD
+        roundoff. The bar is 4x their sum. Measured worst ratio to the bar over 200 draws:
+        0.041.
+      - K is the numerical rank of the stacked dense rows at the same rtol, allowing for one
+        singular value at the cut. This is the "minimal rank" claim. Measured over 200
+        draws: exactly equal every time.
+      - Half the draws shrink zone_nfreq (_shrink_nfreq()) so that nfreq < K0, stage 3's
+        short-and-wide case, is reached on purpose; how often is reported.
     """
 
-    from ..utils import integer_log2
-    from .detrender_free import (SdPlan, compute_detrender_free_multi_map,
-                                 compute_detrender_free_varcoarse,
-                                 compute_detrender_free_varfine)
+    from .NewVarianceMap import VarianceMap as NewVarianceMap
+    from ..fast_varmap.test_fast_varmap import random_freq_variances
 
     rng = _rng()
-    configs = []
-
-    # make_random() takes no seed, so a random case that fails is not reproducible unless the
-    # config itself is printed. That is the whole cost of admitting randomness here.
-    for _ in range(nrandom):
-        configs.append((_random_config(rng), 'random'))
-
-    rng = _rng()
-    worst_def = 0.0
-    n_multi, n_varying, n_et, n_bitwise, ntrees = 0, 0, 0, 0, 0
-    n_coarse = 0
-
-    for (config, label) in configs:
-        nfreq = int(config.get_total_nfreq())
-        npri = int(config.num_primary_trees)
-        v = rng.uniform(0.5, 1.5, size=nfreq)
-
-        # debug=True turns on SdPlan's planning-pass cross-checks, which is all of them in
-        # this mode -- there is no SdMatrix here to check a capacity or a duplicate row
-        # against. These configs are small enough to pay for them.
-        got = compute_detrender_free_varfine(config, v, debug=True)
-        assert len(got) == _ntrees(config), (label, len(got))
-
-        # The returned arrays are ordinary writeable ones and MUST NOT ALIAS EACH OTHER, or a
-        # caller mutating one tree's result silently corrupts another's. The gamma > 0 slices
-        # of the base tree's vector are already contiguous whenever P_gamma == P_0 -- which is
-        # exactly the case np.ascontiguousarray() would NOT copy -- so this is the only thing
-        # standing between an ordinary-looking line and a shared buffer.
-        assert all(g.flags.writeable for g in got), label
-        for i in range(len(got)):
-            for j in range(i + 1, len(got)):
-                assert not np.shares_memory(got[i], got[j]), (label, i, j)
-
-        mm = compute_detrender_free_multi_map(config, L=None)
-        P = [m.nprofiles for m in mm.maps]
-        n_multi += int(npri > 1)
-        n_varying += int(len(set(P)) > 1)
-        n_et += int(any(int(pt.num_early_triggers) > 0 for pt in config.primary_trees))
-
-        # ---- (1) bitwise against y_true, every primary tree.
-        ones = compute_detrender_free_varfine(config, np.ones(nfreq))
-        for gamma in range(npri):
-            it = _itree(config, gamma)
-            if not np.array_equal(ones[it].reshape(-1), np.asarray(mm.maps[gamma].y_true)):
-                atomic_print(f'test_varfine: FAILED on {label}: varfine(ones) is not BITWISE'
-                             f' equal to primary tree {gamma}\'s y_true, so the two no longer'
-                             f' share an accumulation path. The config'
-                             f' was:\n{config.to_yaml_string()}')
-                raise AssertionError((label, gamma))
-            n_bitwise += 1
-
-        # ---- (2) the definition, every tree. Sup-norm relative, for the reason
-        # _compare_maps() documents: an elementwise ratio has no floor and its tail is the
-        # map's dynamic range rather than its error.
-        ref = mm.apply_fine(v)
-        e3 = 0.0
-        for (itree, (g, w)) in enumerate(zip(got, ref)):
-            assert g.shape == w.shape, (label, itree, g.shape, w.shape)
-            scale = float(np.abs(w).max())
-            assert scale > 0.0, (label, itree)      # a tree with no variance at all
-            e3 = max(e3, float(np.abs(g - w).max()) / scale)
-            ntrees += 1
-
-        if e3 >= 1.0e-9:
-            atomic_print(f'test_varfine: FAILED on {label}, with definition error'
-                         f' {e3:.3g}. The config was:\n{config.to_yaml_string()}')
-            raise AssertionError((label, e3))
-
-        # ---- (3) compute_detrender_free_varcoarse(), which is varfine coarse-grained at the
-        # WEIGHT array's downsampling. Only the glue is new here -- varfine is checked three
-        # ways above and coarse_grain_vector() against an independent label oracle in
-        # test_index_arithmetic() -- so this checks exactly the two things the glue can get
-        # wrong, and does it without re-running the function.
-        #
-        # NOT by calling coarse_grain_vector() again, which would be circular. The grouping
-        # is rebuilt the long way by _child_group_labels(), from each row's FULL-RESOLUTION
-        # DM, and the max is taken here. EXACT equality is the right bar: max is exact, so
-        # the reduction order cannot matter.
-        #
-        # MEASURED TEETH, since two of the obvious mutations self-detect and it is worth
-        # saying which assertion earns its place. Mutating varcoarse:
-        #   - transpose the output to (ndm_wt, P, N)  -> caught by the SHAPE check below.
-        #   - coarse-grain with tree 0's geometry     -> coarse_grain_vector() raises on the
-        #                                                length itself; not this test.
-        #   - L off by one                            -> the function's own ndm_wt assert.
-        #   - flatten as y.transpose(0,2,1).reshape() -> shapes IDENTICAL, values permuted,
-        #                                                caught ONLY by the max check above.
-        # The last is why the max check is here rather than just a shape assertion.
-        #
-        # THE OTHER HALF IS THE SHAPE, and it is not cosmetic. L comes from
-        # tree.primary_tree.wt_dm_downsampling -- a different quantity from any L a caller
-        # passes -- and a transposed reshape changes values without changing the total size.
-        # Reading ndm_wt/N/P back from the TREE is what makes this a check rather than a
-        # restatement: the tree is where the consumer of this array gets its own shape.
-        coarse = compute_detrender_free_varcoarse(config, v)
-        assert len(coarse) == len(got), (label, len(coarse), len(got))
-        for itree in range(len(got)):
-            tree = _tree(config, itree)
-            fs = tree.frequency_subbands
-            L = integer_log2(int(tree.primary_tree.wt_dm_downsampling))
-            want_shape = (int(tree.ndm_wt), int(fs.N), int(tree.nprofiles))
-            assert coarse[itree].shape == want_shape, (label, itree, coarse[itree].shape,
-                                                       want_shape)
-
-            labels = _child_group_labels(tree, L)
-            nbeta = int(labels.max()) + 1
-            want = np.full(nbeta, -np.inf)
-            np.maximum.at(want, labels, got[itree].reshape(-1))
-            assert np.array_equal(coarse[itree].reshape(-1), want), (label, itree)
-            n_coarse += 1
-
-        worst_def = max(worst_def, e3)
-
-    # n_varying and n_et are REPORTED, not asserted. Both are emergent properties of
-    # make_random() (a varying max_width at 27-38% per draw, an early trigger at 30-38%), so
-    # they cannot be demanded of any single config; 'pirate_frb dev coverage' tracks the rates,
-    # and the counts below make a thin run recognizable as thin.
-
-    # ---- THE WEIGHT MUST NOT REACH THE SdMatrix ROWS. This is the one failure mode the
-    # default v = ones hides completely: with the weight folded into the rows as well, every
-    # assertion above still passes, and the FACTORIZATION -- whose W factor is indexed by
-    # input channel -- is silently of A diag(v) rather than of A.
     config = _random_config(rng)
-    nfreq = int(config.get_total_nfreq())          # NOT the loop's last config
-    v = rng.uniform(0.5, 1.5, size=nfreq)
-    plain, weighted = SdPlan(config), SdPlan(config, freq_variances=v)
-    assert set(plain.sd_matrices) == set(weighted.sd_matrices)
-    for (key, sdm) in plain.sd_matrices.items():
-        assert np.array_equal(sdm.dense_matrix, weighted.sd_matrices[key].dense_matrix), key
-        assert np.array_equal(sdm.Q_factor, weighted.sd_matrices[key].Q_factor), key
-    # ... and it must reach sd_vectors, or the whole function is a no-op.
-    assert not np.array_equal(plain.lift_sd_vectors(), weighted.lift_sd_vectors())
+    if rng.random() < 0.5:
+        _shrink_nfreq(config, rng)
 
-    # ---- the illegal-argument guard. Lmat and epsilon act on sd_matrices and on nothing
-    # else, so with init_sd_matrices=False there is nothing for either to do; accepting them
-    # silently would hand back a fine, untruncated result to a caller who asked otherwise.
-    # Lmat drawn from the config's own legal range: a literal can be outside [R, r], and then
-    # SdPlan raises for that reason instead of the one under test.
-    _t = _tree(config, _itree(config, 0))
-    _Lmat = int(_t.frequency_subbands.pf_rank)
-    for kwargs in [dict(Lmat=_Lmat), dict(epsilon=1.0e-9)]:
-        try:
-            SdPlan(config, init_sd_matrices=False, **kwargs)
-        except RuntimeError as e:
-            assert 'init_sd_matrices' in str(e), (kwargs, str(e))
-            continue
-        raise AssertionError(f'SdPlan(init_sd_matrices=False, {kwargs}) should have raised')
+    fine = NewVarianceMap(config, coarse=False)
+    coarse = NewVarianceMap(config, coarse=True)
+    trees = fine.plan.trees
+    nfreq = fine.nfreq
+    v = random_freq_variances(config, rng)
+    eps = float(np.finfo(np.float64).eps)
 
-    # ---- a wrong-length freq_variances must raise, and name the length it wanted. Unlike
-    # test_multimap_vs_base()'s L-ordering check there is no way to prove this ran BEFORE the
-    # tile pass (max_bytes=0 has no analogue here -- varfine allocates nothing worth a
-    # ceiling); the exception type and message are what is available. Without the check a
-    # short vector surfaces as an IndexError from inside the tile pass instead.
-    for bad in [nfreq - 1, nfreq + 1]:
-        try:
-            compute_detrender_free_varfine(config, np.ones(bad))
-        except RuntimeError as e:
-            assert f'({nfreq},)' in str(e), (bad, str(e))
-            continue
-        raise AssertionError(f'compute_detrender_free_varfine() accepted a length-{bad}'
-                             ' freq_variances')
+    # ---- coarse rows, shapes, and apply() against dense()
+    yf, yc = fine.apply(v), coarse.apply(v)
+    assert len(yf) == len(yc) == fine.ntrees == _ntrees(config)
+    for (itree, tree) in enumerate(trees):
+        fs = tree.frequency_subbands
+        r, R, P = int(tree.tree_rank), int(fs.pf_rank), int(tree.nprofiles)
+        L = int(np.log2(int(tree.primary_tree.wt_dm_downsampling)))
+        assert yf[itree].shape == (1 << (r - R), int(fs.M), P), (itree, yf[itree].shape)
+        assert yc[itree].shape == (int(tree.ndm_wt), int(fs.N), P), (itree, yc[itree].shape)
+
+        Af, Ac = fine.dense(itree), coarse.dense(itree)
+        for F in range(nfreq):
+            want = coarse_grain_vector(tree, Af[:, F], L)
+            if not np.array_equal(Ac[:, F], want):
+                atomic_print(f'test_variance_map: FAILED: tree {itree}, channel {F}: a coarse row'
+                             ' is not the max over its weights-array element (worst gap'
+                             f' {float(np.abs(Ac[:, F] - want).max()):.3g}). The config'
+                             f' was:\n{config.to_yaml_string()}')
+                raise AssertionError((itree, F))
+
+        for (A, y) in [(Af, yf[itree]), (Ac, yc[itree])]:
+            want = A @ v
+            assert np.allclose(y.reshape(-1), want, rtol=1e-12, atol=0.0), \
+                (itree, float(np.abs(y.reshape(-1) - want).max()))
+
+    # ---- column(F), bitwise
+    for F in rng.choice(nfreq, size=min(nfreq, 3), replace=False):
+        e = np.zeros(nfreq)
+        e[F] = 1.0
+        for vm in (fine, coarse):
+            for (itree, (a, c)) in enumerate(zip(vm.apply(e), vm.column(F))):
+                assert np.array_equal(a, c), (vm.coarse, itree, F)
+                assert np.array_equal(c.reshape(-1), vm.dense(itree)[:, F]), (vm.coarse, itree, F)
+
+    # ---- factorize()
+    report = []
+    for vm in (fine, coarse):
+        rtol = 1e-11 if (rng.random() < 0.5) else float(10.0 ** rng.uniform(-12, -5))
+        Qs, s, W = vm.factorize(rtol)
+        K = s.size
+        assert len(Qs) == vm.ntrees and W.shape == (nfreq, K), (len(Qs), W.shape)
+        assert np.all(s > 0.0) and np.all(np.diff(s) <= 0.0), s
+
+        # Stacked Q and dense rows, each row of A_0 in use once. Every row in use belongs to
+        # some tree, and a row shared by several trees must come out identical in each.
+        nS = vm._alpha.size
+        QS, AS, seen = np.zeros((nS, K)), np.zeros((nS, nfreq)), np.zeros(nS, dtype=bool)
+        dense = [vm.dense(itree) for itree in range(vm.ntrees)]
+        for itree in range(vm.ntrees):
+            pos = vm._tables[itree].reshape(-1)
+            assert Qs[itree].shape == (pos.size, K), (itree, Qs[itree].shape)
+            old = seen[pos]
+            assert np.array_equal(QS[pos[old]], Qs[itree][old]), itree
+            QS[pos], AS[pos], seen[pos] = Qs[itree], dense[itree], True
+        assert np.all(seen)
+
+        orth = max(float(np.abs(QS.T @ QS - np.eye(K)).max()),
+                   float(np.abs(W.T @ W - np.eye(K)).max()))
+        assert orth < 1.0e-12, (vm.coarse, orth)
+
+        K0, G1 = _group_bounds(vm, rtol)
+        bar = 4.0 * (rtol * (s[0] + G1) + 100.0 * K0 * eps * s[0])
+        err = max(float(np.abs((Qs[i] * s) @ W.T - dense[i]).max()) for i in range(vm.ntrees))
+        if err > bar:
+            atomic_print(f'test_variance_map: FAILED: factorize(rtol={rtol:.3g}) at'
+                         f' coarse={vm.coarse}: reconstruction error {err:.3g} over the bar'
+                         f' {bar:.3g} (K0={K0}, K={K}, s0={s[0]:.3g}, G1={G1:.3g}). The config'
+                         f' was:\n{config.to_yaml_string()}')
+            raise AssertionError((vm.coarse, err, bar))
+
+        sd = np.linalg.svd(AS, compute_uv=False)
+        krank = int(np.sum(sd > rtol * sd[0]))
+        if abs(K - krank) > 1:
+            atomic_print(f'test_variance_map: FAILED: factorize(rtol={rtol:.3g}) at'
+                         f' coarse={vm.coarse} returned rank {K}, but the dense rows have'
+                         f' numerical rank {krank}. Singular values near the cut, over s0:'
+                         f' {sd[max(0, min(K, krank) - 2):max(K, krank) + 2] / sd[0]}. The'
+                         f' config was:\n{config.to_yaml_string()}')
+            raise AssertionError((vm.coarse, K, krank))
+
+        report.append(f"{'coarse' if vm.coarse else 'fine'}: rtol={rtol:.2g}, {nS} rows,"
+                      f" K0={K0} -> K={K}{' (nfreq < K0)' if nfreq < K0 else ''},"
+                      f" err/bar {err / bar:.2g}")
 
     if verbose:
-        atomic_print(f'    test_varfine({len(configs)} configs, {nrandom} random,'
-                     f' {ntrees} trees): {n_multi} with npri > 1, {n_varying} with a varying'
-                     f' max_width, {n_et} with early triggers; {n_bitwise} primary trees'
-                     f' bitwise equal to y_true; {n_coarse} varcoarse arrays exactly equal'
-                     f' to an independently-grouped max; worst relative error vs'
-                     f' apply_fine() {worst_def:.3g}')
+        atomic_print(f'    test_variance_map(nfreq={nfreq}, {fine.ntrees} trees): coarse rows'
+                     f' exact, access paths agree; ' + '; '.join(report))
 
 
-# Work-unit ceiling for the randomized part of test_multimap_vs_sweep(). The budget is in
+# Work-unit ceiling for the randomized part of test_varmap_vs_sweep(). The budget is in
 # WORK UNITS, not seconds, so that the same draws are accepted on every machine and a slow
 # machine runs the same test rather than a different one. The measured conversion is about
 # 2.0 ns per unit for the GPU sweep (72 ns for the CPU one), so this is a ~5-second ceiling
@@ -4247,15 +4195,33 @@ def _sweep_work(geom):
             * sum(1 << r for r in geom.tree_r))
 
 
-def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
-    """compute_detrender_free_multi_map() against the brute-force sweep, EVERY primary tree.
+def test_varmap_vs_sweep(device='gpu', nrandom=5, verbose=True):
+    """The analytic map and the C++ varfine against the brute-force sweep, EVERY tree.
 
     Needs a plan, and by default a GPU.
 
     THE ONLY NUMERICAL CHECK ON THE ANALYTIC MAP AGAINST ANYTHING OUTSIDE
     detrender_free.py, and the only one that ties it to the actual kernels. The sweep is the
     right oracle for that job precisely because it shares no code with detrender_free.py, and
-    because it can be drawn wide (max_toplevel_rank=9, against _random_config()'s 7).
+    because it can be drawn wide (max_toplevel_rank=9, against _random_config()'s 7). Three
+    arms, all on matrices the sweep has already built (sweep_all_trees_dense() computes every
+    tree, since they share one dedisperser):
+
+      - THE MAP: VarianceMap(config, coarse=False).dense(itree) against the sweep's matrix,
+        column by column, every tree. Off the sweep's support (a channel and multiplet that
+        do not overlap at all) the map must be EXACTLY zero: dense() is assembled from the
+        stored rows by a lift that only writes where a channel's group serves the row's
+        subband, so a nonzero there is a misdirected write, not roundoff.
+      - VARFINE: the C++ compute_detrender_free_varfine(), which is what production runs
+        (GpuDedisperser::fill_analytic_weights() calls its varcoarse sibling), against the
+        sweep's ``A v``, every tree. Same exact-zero bar off-support.
+      - PROPOSITION 1, sweep against sweep; see below.
+
+    WHY THE MAP ARM CANNOT BE REPLACED BY THE A v ONE. A v averages over channels, so an
+    error confined to one input channel is diluted by that channel's share of the sum:
+    measured, perturbing 1 channel of 575 by 1e-4 moves the map comparison by 1.0e-4 and the
+    A v one by 3.7e-7. What the A v arm catches that the map arm does not is a fault in the C++
+    port itself, which the map does not go through.
 
     THE 1e-5 BAR IS WIDE ENOUGH TO BE THE ONLY BAR, and it was measured rather than assumed.
     Deliberately breaking detrender_free.py, on a config with r=8, R=2, subbands (2,2,1),
@@ -4266,14 +4232,8 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     The floor is between 1e-6 and 1e-4 on a single-channel error, and nothing structural
     lives in that band. If the bars here are ever revisited, redo that measurement.
 
-    It is also the only check on Proposition 2 of notes/variance_map.tex against the sweep:
-    test_restriction_vs_sweep() is Proposition 1 (early triggers) only, and says so. And
-    mm.maps[0] IS compute_detrender_free_base_map(config), so the base map is covered by the
-    same assertion as the rest.
-
-    Covering every primary tree rather than the base tree alone is nearly free:
-    sweep_all_trees_dense() computes every tree anyway -- they share one dedisperser -- so the
-    per-tree matrices are already sitting there.
+    It is also the only check on Proposition 2 of notes/variance_map.tex against the sweep,
+    since the downsampled primary trees' rows are a slice of the base tree's.
 
     'device' selects which sweep is checked. The GPU sweep is the default because it is 36x
     faster, which is what lets the cost budget be large enough for the random sample to be
@@ -4281,10 +4241,9 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     -- keep it reachable, since it is the fallback if the GPU sweep is ever the thing under
     suspicion.
 
-    Tolerance 1e-5, because the dedispersion chain is float32. Measured over nine runs of this test, the worst agreement
-    across every primary tree ranged over 4.9e-7 to 1.3e-6, so there is roughly an order of
-    headroom -- and the spread is the random draws, not the restriction: a hand-built config
-    reproduces at 4.8e-7 every time.
+    Tolerance 1e-5, because the dedispersion chain is float32. Measured over nine runs of this
+    test, the worst agreement across every primary tree ranged over 4.9e-7 to 1.3e-6, so there
+    is roughly an order of headroom.
 
     RANDOM CONFIGS ONLY, and no pinned ones: make_random() reaches every geometry a pinned
     config would, including a primary-tree-dependent max_width. Measured over 250-400 draws
@@ -4295,26 +4254,19 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     on each run, which is worth more over many runs than one config pinned forever.
     'nrandom' is the knob if a single run's coverage ever needs to be denser.
 
-    ONE GAP, AND IT IS PRE-EXISTING. At max_toplevel_rank=9 the drawn R never exceeds 2
-    (measured histogram {0: 97, 1: 97, 2: 56} over 250 draws), because R <= dd_rank1 and a
-    small tree caps it. So the R = 3, 4 geometry of every shipped config is not swept here.
-    That is a property of the whole sweep tier -- nothing in it runs at production rank -- not
-    of the random draws.
+    ONE GAP. At max_toplevel_rank=9 the drawn R never exceeds 2 (measured histogram
+    {0: 97, 1: 97, 2: 56} over 250 draws), because R <= dd_rank1 and a small tree caps it. So
+    the R = 3, 4 geometry of every shipped config is not swept here. 'pirate_frb varmap bf'
+    on a shipped config covers it.
 
-    IT ALSO CHECKS PROPOSITION 1, on the early-trigger trees the sweep computes anyway. That
-    is nearly free here -- sweep_all_trees_dense() has already built every tree's matrix --
-    where a separate test would have to run its own sweep for the same data.
-
-    NEITHER SIDE OF THAT CHECK GOES THROUGH THE VARMAP, and that is the whole point.
-    Row-restriction is hardwired into how the detrender-free varmap is built, so a check
-    routed through it would be tautological. Here the child's matrix comes from the sweep
-    running the real dedispersion chain AT THE CHILD'S OWN RANK, against a row subset of the
-    parent's, with the multiplet map rebuilt from toplevel band ranges rather than imported.
-    The two sides are therefore computed by different trees, different subband tables and
-    different ReferenceTree / ReferencePfSquare instances -- which is what makes it a test of
-    the PROPOSITION rather than of the plumbing. Everything else that touches an
-    early-trigger map derives it by restriction and would be self-consistently wrong if the
-    trees ever stopped nesting.
+    THE PROPOSITION 1 ARM. Neither side goes through the varmap, and that is the whole point:
+    row-restriction is hardwired into how VarianceMap is built, so a check routed through it
+    would be tautological. Here the child's matrix comes from the sweep running the real
+    dedispersion chain AT THE CHILD'S OWN RANK, against a row subset of the parent's, with
+    the multiplet map rebuilt from toplevel band ranges rather than imported. The two sides
+    are therefore computed by different trees, different subband tables and different
+    ReferenceTree / ReferencePfSquare instances -- which is what makes it a test of the
+    PROPOSITION rather than of the plumbing.
 
     THE BAR THERE IS 1e-5, THE SAME AS ABOVE, AND IT IS NOT SLACK. On a config with ONE
     primary tree the two sides come out bit-identical or within an ulp of float64 (measured
@@ -4327,9 +4279,9 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
     """
 
     from ..pirate_pybind11 import DedispersionConfig
+    from ..fast_varmap import compute_detrender_free_varfine
     from .brute_force import sweep_all_trees_dense, _SweepGeometry
-    from .detrender_free import (compute_detrender_free_multi_map,
-                                 compute_detrender_free_varfine)
+    from .NewVarianceMap import VarianceMap as NewVarianceMap
 
     configs = []
     rng = _rng()
@@ -4353,130 +4305,93 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
                                                      force_float32=(device == 'gpu'),
                                                      no_host_mega_ringbuf=(device == 'gpu')),
             lambda geom, cfg: _sweep_work(geom), SWEEP_WORK_BUDGET,
-            label='test_multimap_vs_sweep')
+            label='test_varmap_vs_sweep')
         configs.append((config, 'random'))
 
-    worst, n_straddled, ntrees = 0.0, 0, 0
+    worst, n_straddled, ntrees_total = 0.0, 0, 0
     n_multi, n_varying, n_r0, n_wide, n_et = 0, 0, 0, 0, 0
     worst_p1, n_p1_pairs, n_nontrivial = 0.0, 0, 0
     worst_vf, n_vf = 0.0, 0
-    worst_leak = 0.0
 
     for (config, label) in configs:
         As = sweep_all_trees_dense(config, device=device)
-        mm = compute_detrender_free_multi_map(config)
+        vm = NewVarianceMap(config, coarse=False)
+        trees = vm.plan.trees
+        ntrees = vm.ntrees
+        tree0 = trees[int(vm.plan.dedispersion_tree_index(0, 0))]
 
         npri = int(config.num_primary_trees)
-        P = [m.nprofiles for m in mm.maps]
+        P = [int(trees[int(vm.plan.dedispersion_tree_index(g, 0))].nprofiles)
+             for g in range(npri)]
         n_multi += int(npri > 1)
         n_varying += int(len(set(P)) > 1)
-        n_r0 += int(mm.maps[0].pf_rank == 0)
-        n_wide += int(int(config.get_total_nfreq()) < (1 << mm.maps[0].tree_rank))
+        n_r0 += int(int(tree0.frequency_subbands.pf_rank) == 0)
+        n_wide += int(int(config.get_total_nfreq()) < (1 << int(tree0.tree_rank)))
         n_et += int(any(int(pt.num_early_triggers) > 0 for pt in config.primary_trees))
+        n_straddled += int(vm._sd.stats['n_straddled'])
 
-        for (gamma, vmap) in enumerate(mm.maps):
-            A = np.asarray(As[_itree(config, gamma)])
-            # force=True: dense() guards against forming a production-scale matrix, but the
-            # sweep above has already materialized one of exactly this shape for EVERY tree,
-            # so the budget that matters was spent long before this line.
-            got = np.asarray(vmap.dense(force=True))
-            assert got.shape == A.shape, (label, gamma, got.shape, A.shape)
+        # ---- the map, every tree.
+        for itree in range(ntrees):
+            A = np.asarray(As[itree])
+            # The sweep above has already materialized a matrix of exactly this shape, so
+            # dense()'s size guard has nothing left to protect.
+            got = vm.dense(itree, max_bytes=np.inf)
+            assert got.shape == A.shape, (label, itree, got.shape, A.shape)
 
-            # The sweep's exact zeros are (channel, multiplet) pairs that do not overlap at
-            # all. This bar is what catches a W scatter landing on the wrong channels, which
-            # a relative comparison over the support would mostly hide.
-            #
-            # A BAR RATHER THAN AN EXACT ZERO, and the structural argument for an exact zero
-            # is the thing to resist. Before any rotation the product really is 0.0 there: a
-            # channel absent from a group leaves that group's rows of W at zero, and a subband
-            # absent from a group never has those columns written into its rows of Q, so
-            # either missing factor gives exactly 0.0 (measured over 12.2M zero entries across
-            # 20 random configs). svd_optimize() ENDS THAT -- it rotates the factorization
-            # into its true rank, so every column of the new W is a combination of all the old
-            # ones and the block-sparsity is gone, leaving zeros that hold only to float64
-            # roundoff. Measured over 4 random configs at svd_optimization_level=2: worst
-            # leakage 3.35e-14 relative to max|A|, against exactly 0.0 at level 0. The bar
-            # below is 1e-10 of max|A| -- four decades over what was measured, and still tiny
-            # against the O(1) relative leak a misdirected scatter would produce.
-            #
-            # The varfine arm further down DOES hold an exact-zero bar: it does not go through
-            # the map, so the structural argument still applies there.
             nz = (A != 0.0)
-            assert np.any(nz), (label, gamma)
+            assert np.any(nz), (label, itree)
             scale = float(np.abs(A).max())
 
             # THE DENOMINATOR IS FLOORED AT 1e-2 OF max|A|, and it has to be. A plain relative
             # comparison over every nonzero entry is not well posed against a float32 sweep:
             # A spans several decades within one tree, and an entry at 1e-7 of the maximum is
             # not known to any relative precision at all. Measured on the draw that first
-            # failed this bar: worst relative error 4.9e-05, at an entry with A = 1.1e-07 of
-            # max, where the two maps differed by 8.3e-13 OF max|A| -- i.e. the bar was
-            # measuring the sweep's inability to resolve that entry, not a disagreement.
+            # failed an unfloored bar: worst relative error 4.9e-05, at an entry with
+            # A = 1.1e-07 of max, where the two maps differed by 8.3e-13 OF max|A| -- i.e. the
+            # bar was measuring the sweep's inability to resolve that entry, not a
+            # disagreement.
             #
             # So the score is |got - A| / max(|A|, 1e-2*max|A|): a true relative error on the
             # entries that carry the matrix, and an absolute one in units of max|A| below
-            # that. It costs no teeth -- a misdirected scatter moves an entry by O(max|A|),
+            # that. It costs no teeth -- a misdirected write moves an entry by O(max|A|),
             # which is 1e2 in these units, and even wholly losing an entry at 1e-4 of max
             # scores 1e-2 against a 1e-5 bar. It touches few entries: measured over 22 trees,
-            # 0.2% of nonzero entries lie below the floor (worst tree 0.9%). Measured worst
-            # score over those trees is 6.7e-07, so the bar keeps ~15x headroom.
+            # 0.2% of nonzero entries lie below the floor (worst tree 0.9%).
             denom = np.maximum(np.abs(A[nz]), 1.0e-2 * scale)
             e = float((np.abs(got[nz] - A[nz]) / denom).max())
-            e0 = (float(np.abs(got[~nz]).max()) / scale) if np.any(~nz) else 0.0
+            e0 = float(np.abs(got[~nz]).max()) if np.any(~nz) else 0.0
 
-            if (e >= 1.0e-5) or (e0 >= 1.0e-10):
-                atomic_print(f'test_multimap_vs_sweep: FAILED on {label}, primary tree'
-                             f' {gamma} of {npri} (P={P}), with on-support error {e:.3g} and'
-                             f' off-support leakage {e0:.3g} (relative to max|A|).'
+            if (e >= 1.0e-5) or (e0 != 0.0):
+                atomic_print(f'test_varmap_vs_sweep: FAILED on {label}, tree {itree} of'
+                             f' {ntrees} (P={P}), with on-support error {e:.3g} and'
+                             f' off-support value {e0:.3g} (which must be exactly zero).'
                              f' The config was:\n{config.to_yaml_string()}')
-                raise AssertionError((label, gamma, e, e0))
+                raise AssertionError((label, itree, e, e0))
 
             worst = max(worst, e)
-            worst_leak = max(worst_leak, e0)
-            ntrees += 1
+            ntrees_total += 1
 
-        n_straddled += int(mm.maps[0].history[0]['n_straddled'])
-
-        # ---- compute_detrender_free_varfine() against the sweep, EVERY tree.
-        #
-        # varfine is what PRODUCTION computes: GpuDedisperser::_fill_analytic_weights() calls
-        # the C++ port of varcoarse, which is varfine plus a max-reduction. It reaches the
-        # same numbers by a different route from the map above -- no SdMatrix, no SVD, no
-        # truncation -- and test_varfine() only ever compares it against y_true and
-        # apply_fine(), both of which are inside detrender_free.py. So this is its one
-        # comparison against ground truth, and it costs a matvec against a matrix the sweep
-        # has already materialized.
-        #
-        # NOT A SUBSTITUTE FOR THE MAP COMPARISON ABOVE, which is per-channel. This one
-        # compares A v, so an error confined to one input channel is diluted by that
-        # channel's share of the sum: measured, perturbing 1 channel of 575 by 1e-4 moves the
-        # map comparison by 1.0e-4 and this one by 3.7e-7. What this catches is an error in
-        # the LIFT, which is not per-channel -- measured, mutating the lift's per-subband
-        # 2^(R-l) factor moves this by a factor of 3 and the map comparison not at all.
-        #
-        # 'v' is drawn rather than all-ones so that a weight reaching the wrong rows is
-        # visible. Same 1e-5 / exact-zero bars as the map comparison, and the same reason.
+        # ---- the C++ varfine, every tree. 'v' is drawn rather than all-ones so that a
+        # weight reaching the wrong rows is visible. Same bars as the map arm.
         v = rng.uniform(0.5, 1.5, size=int(config.get_total_nfreq()))
-        yf = compute_detrender_free_varfine(config, v)
-        for itree in range(_ntrees(config)):
+        yf = compute_detrender_free_varfine(vm.plan, v)
+        for itree in range(ntrees):
             A = np.asarray(As[itree])
             want = A @ v
             got = np.asarray(yf[itree]).reshape(-1)
             assert got.shape == want.shape, (label, itree, got.shape, want.shape)
             nz = (want != 0.0)
             assert np.any(nz), (label, itree)
-            # Same floored denominator as the map arm above, for the same reason. This arm
-            # has not been seen to fail on a tiny entry -- it compares A v, whose entries are
-            # sums over channels and are far better conditioned (measured smallest |want| is
-            # 2.1e-05 of max, against 1.1e-07 for a single matrix entry) -- but the hazard is
-            # identical in kind and the guard costs nothing here either.
+            # Same floored denominator as the map arm, for the same reason, though A v is far
+            # better conditioned (measured smallest |want| 2.1e-05 of max, against 1.1e-07 for
+            # a single matrix entry).
             sc = float(np.abs(want).max())
             e = float((np.abs(got[nz] - want[nz])
                        / np.maximum(np.abs(want[nz]), 1.0e-2 * sc)).max())
             e0 = float(np.abs(got[~nz]).max()) if np.any(~nz) else 0.0
             if (e >= 1.0e-5) or (e0 != 0.0):
-                atomic_print(f'test_multimap_vs_sweep: FAILED varfine on {label}, tree'
-                             f' {itree} of {_ntrees(config)}, with'
+                atomic_print(f'test_varmap_vs_sweep: FAILED varfine on {label}, tree'
+                             f' {itree} of {ntrees}, with'
                              f' on-support error {e:.3g} and off-support leakage {e0:.3g}'
                              f' (which must be exactly zero). The config'
                              f' was:\n{config.to_yaml_string()}')
@@ -4489,9 +4404,8 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
         # ranges; test_restriction_vs_sweep() checks the same proposition on a config drawn
         # to GUARANTEE a non-contiguous map, which the five draws here reach about 45% of
         # the time.
-        p1_trees = make_plan(config).trees
         for (gamma, e, iparent, ichild, m_map) in _restriction_pairs(config):
-            parent, child = p1_trees[iparent], p1_trees[ichild]
+            parent, child = trees[iparent], trees[ichild]
             fsp, fsc = parent.frequency_subbands, child.frequency_subbands
             D = 1 << (int(parent.tree_rank) - int(fsp.pf_rank))
             M_p, M_c, P = int(fsp.M), int(fsc.M), int(parent.nprofiles)
@@ -4509,7 +4423,7 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
                 scale = max(float(np.max(np.abs(want))), 1e-300)
                 d = float(np.max(np.abs(got - want))) / scale
                 if d >= 1.0e-5:
-                    atomic_print(f'test_multimap_vs_sweep: FAILED Proposition 1 on'
+                    atomic_print(f'test_varmap_vs_sweep: FAILED Proposition 1 on'
                                  f' {label}, (gamma, e, m_child) = ({gamma}, {e}, {mc}):'
                                  f' relative difference {d:.3g}. The config'
                                  f' was:\n{config.to_yaml_string()}')
@@ -4518,10 +4432,10 @@ def test_multimap_vs_sweep(device='gpu', nrandom=5, verbose=True):
             n_p1_pairs += 1
 
     if verbose:
-        atomic_print(f'    test_multimap_vs_sweep(device={device}, {len(configs)} random'
-                     f' configs, {ntrees} primary trees): {n_straddled} straddled entries,'
-                     f' worst floored-relative error {worst:.3g} (off-support leak'
-                     f' {worst_leak:.3g}); varfine over {n_vf} trees, worst'
+        atomic_print(f'    test_varmap_vs_sweep(device={device}, {len(configs)} random'
+                     f' configs, {ntrees_total} trees): {n_straddled} straddled entries,'
+                     f' map worst floored-relative error {worst:.3g} (exact zeros'
+                     f' off-support); C++ varfine over {n_vf} trees, worst'
                      f' {worst_vf:.3g}; Proposition 1 over {n_p1_pairs}'
                      f' (parent, child) pairs ({n_nontrivial} with a non-contiguous multiplet'
                      f' map), worst {worst_p1:.3g}; coverage: {n_multi} npri>1,'
@@ -4888,7 +4802,7 @@ def test_sweep_detrender_fp32(r=8, nifreq=16, verbose=True, rng=None):
 
 # Cost cap for the RANDOMIZED test_sweep_gpu_vs_cpu() draw, in the work units of
 # _sweep_work(). ~17x tighter than SWEEP_WORK_BUDGET, and for a specific reason: that budget
-# governs test_multimap_vs_sweep(), which runs a GPU sweep only, whereas this test runs a CPU
+# governs test_varmap_vs_sweep(), which runs a GPU sweep only, whereas this test runs a CPU
 # sweep as well -- and the CPU arm is 20-50x the GPU one, so it IS the cost.
 #
 # SET SO THAT THE WORST CASE IS ~10 s, WHICH MEANS THE DETRENDER CASE. Measured at 0.8-1.0x
@@ -4907,7 +4821,7 @@ def test_sweep_detrender_fp32(r=8, nifreq=16, verbose=True, rng=None):
 # detrender argument -- underestimates it by exactly that factor. Measured ratios of 2.0x and
 # 8.0x on npri=2 and npri=4 draws. That is why the draw below budgets the (config, detrender)
 # PAIR rather than the config, and why it must not be simplified to reuse
-# test_multimap_vs_sweep()'s call.
+# test_varmap_vs_sweep()'s call.
 #
 # Note the rank does most of the work here: toplevel_tree_rank explains 86% of the variance
 # in log(cost) (median cost rises ~8x per rank), so this cap is mostly, but not only, a rank
@@ -4928,7 +4842,7 @@ def _draw_gpu_vs_cpu_case(max_attempts=500, nbeams=None, detrender=None, rng=Non
     latter in essentially every draw since zone_nfreq is drawn per zone in [2^r/4, 2^r] over
     1..5 zones.
 
-    The make_random() flags are test_multimap_vs_sweep()'s, for its reasons: the two flags
+    The make_random() flags are test_varmap_vs_sweep()'s, for its reasons: the two flags
     are what make a random config usable by the GPU sweep at all. Measured acceptance 0.73, at
     0.35 ms per attempt.
 
@@ -5183,143 +5097,66 @@ def run_primitive_tests(once):
 
 
 def test_apply_restriction():
-    """The row map of Proposition 1, as apply() uses it.
+    """The row map of Proposition 1, as restrict_fine_vector() and VarianceMap apply it. No GPU.
 
-    Restricts a parent's FINE apply() result to a child tree's rows.
+    Proposition 1 (notes/variance_map.tex): an early-trigger tree's map is a subset of its
+    parent's ROWS. Whether that is TRUE is checked against the brute-force sweep by
+    test_varmap_vs_sweep(); this test checks the index bookkeeping, with no dedisperser in the
+    loop. The row map is rebuilt here from toplevel band ranges (_restriction_pairs()), so the
+    production m_index_mapping() is not in the loop, and the expected values are written out
+    element by element rather than by the fancy indexing the code under test uses.
 
-    This is NOT a test of Proposition 1 itself -- that is test_restriction_vs_sweep(), which
-    needs a sweep. Here the maps are RANDOM, so the only thing under test is the index
-    bookkeeping: restrict_fine_vector()'s reshape-and-gather, and (when L is set)
-    apply_fine()'s lift. That separation is the point -- a bug in either shows up here,
-    scale-free and with no dedisperser in the loop.
-
-    The row map is rebuilt in the test from toplevel band ranges, in the manner of
-    _obvious_beta(), so the production m_index_mapping() is not in the loop.
+    Two consumers of the row map: restrict_fine_vector()'s gather, on a random vector; and
+    VarianceMap's fine row tables, where a child's table must be the parent's restricted.
 
     THE CASE THAT MAKES THE GATHER VISIBLE is a multiplet map that is not a contiguous
     prefix, which needs the restriction to clamp a level that still has populated levels
     above it (subbands [4,2,1] restricting to [2,1] gives m_map = [0,1,4,5]). When every map
-    IS a prefix, a wrong gather passes unnoticed. The draw supplies it about 10% of the time,
-    so the count is REPORTED rather than demanded; see the note above the report line.
-
-    FINE OR COARSE, DRAWN PER PRIMARY TREE, and the coarse arm is the one that matters:
-    VarianceMap.apply_fine()'s lift runs nowhere else in the package -- every other call site
-    is fine-only -- and getting it wrong changes values without changing any shape, so a
-    fine-only run never executes it at all. L is drawn from [R, r], both endpoints included:
-    R leaves the DM axis alone and only merges M -> N, r collapses it entirely.
+    IS a prefix, a wrong gather passes unnoticed. The draw supplies it in a minority of
+    draws, so the count is REPORTED rather than demanded; 'pirate_frb dev coverage' tracks the
+    rate.
     """
 
-    from .VarianceMultiMap import restrict_fine_vector
+    from .NewVarianceMap import VarianceMap as NewVarianceMap, restrict_fine_vector
 
     rng = _rng()
     config = _random_config(rng)
-    nfreq = int(config.get_total_nfreq())
-    v = rng.uniform(0.5, 2.0, size=nfreq)
+    plan = _plan(config)
+    trees = plan.trees
+    vm = NewVarianceMap(config, coarse=False)
+    tables = [vm._alpha[t] for t in vm._tables]     # each tree's rows of A_0, in its shape
 
-    npri = int(config.num_primary_trees)
-    ncheck = nontrivial = 0
+    def restrict(x, m_map):
+        # The expected restriction, element by element.
+        D, _, P = x.shape
+        out = np.empty((D, len(m_map), P), dtype=x.dtype)
+        for d in range(D):
+            for (mc, mp) in enumerate(m_map):
+                for p in range(P):
+                    out[d, mc, p] = x[d, mp, p]
+        return out
 
-    Ls = []
-    for gamma in range(npri):
-        iparent = _itree(config, gamma)
-        parent = _tree(config, iparent)
-        pm = _random_map(config, iparent, rng)
-
-        # Half fine, half coarse. Per PRIMARY TREE rather than per call, so one invocation
-        # covers both arms even at npri == 1 over a few iterations, and the legal range is
-        # the parent's own [R, r].
-        R, rr = int(parent.frequency_subbands.pf_rank), int(parent.tree_rank)
-        L = None if (rng.random() < 0.5) else int(rng.integers(R, rr + 1))
-        Ls.append(L)
-        if L is not None:
-            pm = pm.coarse_grain(L)
-
-        D = 1 << (parent.tree_rank - parent.frequency_subbands.pf_rank)
+    npairs = nontrivial = 0
+    for (gamma, e, iparent, ichild, m_map) in _restriction_pairs(config):
+        parent = trees[iparent]
+        D = 1 << (int(parent.tree_rank) - int(parent.frequency_subbands.pf_rank))
         M_p, P = int(parent.frequency_subbands.M), int(parent.nprofiles)
-        y_fine = pm.apply_fine(v)
-        assert y_fine.shape == (D * M_p * P,)
 
-        for e in range(int(config.primary_trees[gamma].num_early_triggers) + 1):
-            ichild = _itree(config, gamma, e)
-            child = _tree(config, ichild)
-            fsc = child.frequency_subbands
-            M_c = int(fsc.M)
+        y = rng.uniform(0.5, 2.0, size=D * M_p * P)
+        got = restrict_fine_vector(y, plan, iparent, ichild)
+        assert np.array_equal(got, restrict(y.reshape(D, M_p, P), m_map)), \
+            f'gamma={gamma}, e={e}: restrict_fine_vector() disagrees with the row map'
 
-            # The multiplet map, built here from toplevel band ranges rather than imported.
-            pband = {(parent.n_to_toplevel_flo(n), parent.n_to_toplevel_fhi(n)): n
-                     for n in range(int(parent.frequency_subbands.N))}
-            m_map = []
-            for mc in range(M_c):
-                nc = int(fsc.m_to_n[mc])
-                np_ = pband[(child.n_to_toplevel_flo(nc), child.n_to_toplevel_fhi(nc))]
-                m_map.append(int(parent.frequency_subbands.n_to_mbase[np_]) + int(fsc.m_to_d[mc]))
+        assert np.array_equal(tables[ichild], restrict(tables[iparent], m_map)), \
+            f'gamma={gamma}, e={e}: VarianceMap\'s child table is not its parent\'s restricted'
 
-            got = restrict_fine_vector(y_fine, make_plan(config), iparent, ichild)
-            assert got.shape == (D, M_c, P), (got.shape, (D, M_c, P))
-
-            want = np.empty((D, M_c, P))
-            for d in range(D):
-                for mc in range(M_c):
-                    for p in range(P):
-                        want[d, mc, p] = y_fine[(d * M_p + m_map[mc]) * P + p]
-            assert np.array_equal(got, want), f'gamma={gamma}, e={e}: row map disagrees'
-            if m_map != list(range(M_c)):
-                nontrivial += 1
-
-            # Independent check on the GRANULARITY of the lift, which is the thing a
-            # fine-only run never exercises. A parent coarse-grained at L induces, on the
-            # child's rows, exactly the child's own coarse-graining at rank (L - e): the
-            # child's pf_rank is R - e, so its full-resolution DM is the parent's shifted by
-            # e, and (dm_parent >> L) == (dm_child >> (L - e)). Production never computes
-            # that shift -- it lifts before it restricts -- so deriving it here is what would
-            # catch production getting it wrong.
-            if L is not None:
-                labels = _child_group_labels(child, L - e)
-                for key in np.unique(labels):
-                    vals = got.reshape(-1)[labels == key]
-                    assert np.all(vals == vals[0]), \
-                        f'gamma={gamma}, e={e}: the restricted vector is not constant on the' \
-                        f' child group {key}, so the lift used the wrong granularity'
-            ncheck += 1
-
-    # 'nontrivial' is REPORTED, not asserted: a non-contiguous multiplet map needs the
-    # restriction to clamp a level that still has populated levels above it, which is
-    # emergent at ~10% per draw and cannot be demanded of one config. Over an '-n 100' run it
-    # is exercised ~10 times, and 'pirate_frb dev coverage' tracks the rate.
+        npairs += 1
+        nontrivial += int(m_map != list(range(len(m_map))))
 
     nets = [int(pt.num_early_triggers) for pt in config.primary_trees]
-    atomic_print(f'    test_apply_restriction(npri={npri}, nets={nets}, L={Ls}):'
-                 f' {ncheck} (parent, child) pairs,'
-                 f' {nontrivial} with a non-contiguous multiplet map,'
-                 f' {sum(x is not None for x in Ls)} lifted')
-
-
-def _child_group_labels(tree, L):
-    """The coarse-graining labels of 'tree' at rank L, the long way round.
-
-    Same construction as _obvious_labels(), but from a DedispersionTree rather than a
-    VarianceMap, since a child tree has no VarianceMap of its own (that is the whole point of
-    the per-primary-tree representation).
-    """
-
-    fs = tree.frequency_subbands
-    R = int(fs.pf_rank)
-    M, N, P = int(fs.M), int(fs.N), int(tree.nprofiles)
-    D = 1 << (int(tree.tree_rank) - R)
-
-    n_level = []
-    for level, count in enumerate(fs.subband_counts):
-        n_level += [level] * int(count)
-    n_level = np.array(n_level, dtype=np.int64)
-
-    alpha = np.arange(D * M * P, dtype=np.int64)
-    p = alpha % P
-    mi = (alpha // P) % M
-    d = alpha // (P * M)
-    n = np.array(fs.m_to_n, dtype=np.int64)[mi]
-    dm_full = (d << R) + (np.array(fs.m_to_d, dtype=np.int64)[mi] << (R - n_level[n]))
-
-    return ((dm_full >> L) * N + n) * P + p
+    atomic_print(f'    test_apply_restriction(npri={int(config.num_primary_trees)}, nets={nets}):'
+                 f' {npairs} (parent, child) pairs, {nontrivial} with a non-contiguous'
+                 ' multiplet map')
 
 
 def test_restriction_representation(K=None):
@@ -5341,7 +5178,7 @@ def test_restriction_representation(K=None):
     nfreq = int(config.get_total_nfreq())
     v = rng.uniform(0.5, 2.0, size=nfreq)
 
-    plan = make_plan(config)
+    plan = _plan(config)
     iparent = int(plan.dedispersion_tree_index(0, 0))
 
     fac, dense_A = _factored_map(config, iparent, rng, K=K)
@@ -5382,7 +5219,7 @@ def _draw_restriction_config(rng):
       - AT LEAST ONE NON-CONTIGUOUS MULTIPLET MAP. This is the property the comparison has
         teeth against: where the map IS the contiguous prefix 0, 1, ..., a wrong row map
         would agree with the right one. Only 11% of draws have one, which is why this is the
-        one place in the file that guarantees it -- test_multimap_vs_sweep() checks the same
+        one place in the file that guarantees it -- test_varmap_vs_sweep() checks the same
         proposition on five drawn configs an iteration and reaches a non-contiguous map about
         45% of the time.
       - THE CPU SWEEP FITS RESTRICTION_SWEEP_BUDGET, evaluated with the detrender in place,
@@ -5431,7 +5268,7 @@ def test_restriction_vs_sweep(verbose=True):
     THE CONFIG IS DRAWN, and _draw_restriction_config() says what it has to satisfy. The
     DETRENDER IS NOT A CHOICE HERE: a GpuDetrenderLps2d assumes nothing about the upstream chain,
     so Proposition 1 has to survive one, and that arm is the only part of the proposition
-    that test_multimap_vs_sweep() does not already cover on drawn configs every iteration --
+    that test_varmap_vs_sweep() does not already cover on drawn configs every iteration --
     it sweeps without a detrender, because its own comparison is against a detrender-free
     map, and giving it one would mean a second sweep per config.
 
@@ -5449,7 +5286,7 @@ def test_restriction_vs_sweep(verbose=True):
     As = sweep_all_trees_dense(config, dparams, device='cpu')
 
     worst, worst_where, npairs, nontrivial = 0.0, None, 0, 0
-    plan = make_plan(config)
+    plan = _plan(config)
     trees = plan.trees
 
     for (gamma, e, iparent, ichild, m_map) in _restriction_pairs(config):
@@ -5626,7 +5463,7 @@ def run_once():
     # the detrender -- and sweep their 2x2 product, leaving the geometry drawn. That restores
     # the guarantee on every invocation while the config still varies from run to run, and it
     # costs about a quarter of what four pinned configs would. npri and nfreq stay emergent:
-    # neither is a knob this test supplies, and test_multimap_vs_sweep() reports both.
+    # neither is a knob this test supplies, and test_varmap_vs_sweep() reports both.
     for _nb in (1, 4):
         for _det in (False, True):
             test_sweep_gpu_vs_cpu_random(nbeams=_nb, detrender=_det)
@@ -5709,14 +5546,13 @@ def run_all():
     test_report()
     test_base_varmap_coarse()
     test_multimap_vs_base()
-    test_varfine()
+    test_variance_map()
 
-    # The C++ port of compute_detrender_free_{varfine,varcoarse} (src_lib/varmap.cpp), checked
-    # against the python above. It lives in fast_varmap with the other C++-vs-python comparisons,
-    # but it is dispatched from HERE rather than from run_primitive_tests() because the reference
-    # it guards is detrender_free.py: whoever edits that file runs '--varmap', and a port that has
-    # silently diverged is exactly what they need to be told about. Adds ~0.1 s per iteration,
-    # nearly all of it the python reference.
+    # The C++ compute_detrender_free_{varfine,varcoarse} (src_lib/varmap.cpp), checked against
+    # VarianceMap.apply(). It lives in fast_varmap with the other C++-vs-python comparisons, but
+    # it is dispatched from HERE rather than from run_primitive_tests() because the reference it
+    # guards is detrender_free.py: whoever edits that file runs '--varmap', and a port that has
+    # silently diverged is exactly what they need to be told about.
     from ..fast_varmap.test_fast_varmap import test_cpp_detrender_free
     test_cpp_detrender_free()
 
@@ -5724,4 +5560,4 @@ def run_all():
     # iteration -- about 1.4 s. The rest of the sweep group is in run_once() (pinned or knob
     # swept) or in run_tests()'s every-tenth tier; see this module's docstring for what the
     # sweep half is FOR.
-    test_multimap_vs_sweep()
+    test_varmap_vs_sweep()

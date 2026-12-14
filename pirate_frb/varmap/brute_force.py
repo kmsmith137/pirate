@@ -41,8 +41,15 @@ import time
 import numpy as np
 
 from ..utils import atomic_print
-from .VarianceMap import VarianceMap, make_plan, coarse_grain_vector, _subband_tables
+from .VarianceMap import VarianceMap
 from .VarianceMultiMap import VarianceMultiMap
+from .NewVarianceMap import coarse_grain_vector, _subband_tables
+
+
+def _minimal_plan(config):
+    """The "minimal" DedispersionPlan of 'config': it allocates nothing and needs no GPU."""
+    from ..pirate_pybind11 import DedispersionPlan
+    return DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
 
 def compute_variance_multimap(config, detrender=None, *, device='gpu', L=None,
@@ -115,7 +122,7 @@ def compute_variance_multimap(config, detrender=None, *, device='gpu', L=None,
     # 'L' is per PRIMARY tree, but the accumulator coarse-grains per tree, so spread it onto
     # the (gamma, 0) trees and leave the children fine. Their matrices are discarded below.
     npri = int(config.num_primary_trees)
-    plan = make_plan(config)   # needed to name trees; the sweep builds its own
+    plan = _minimal_plan(config)   # needed to name trees; the sweep builds its own
 
     if L is None:
         Ls_tree = None
@@ -1108,7 +1115,7 @@ class _Accumulator:
         # The plan the returned maps index through, which is NOT geom.plan: that one drives
         # GPU kernels, so it holds a MegaRingbuf's pinned host memory, which a map handed back
         # to a caller must not keep alive. Same geometry either way -- one constructor.
-        self.plan = plan = make_plan(geom.config)
+        self.plan = plan = _minimal_plan(geom.config)
         self.trees = plan.trees   # plan.trees builds a new list on each access
 
         for itree in range(geom.ntrees):

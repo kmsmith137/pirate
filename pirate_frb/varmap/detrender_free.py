@@ -40,22 +40,12 @@ design -- it is the lift that goes away.
 
 THE SECOND IS TO SKIP STEP 3 ENTIRELY, which a caller who needs only A v can do: one variance
 vector per tree, for given input-channel variances, is what production actually consumes, and
-it comes from putting the weight v_F on step 1's accumulator and lifting THAT -- no Q, no
-dense group matrices, no SVD. That is compute_detrender_free_varfine(), and at
-chord_sb2_et.yml it delivers all ten trees in 16 seconds inside 0.49 GiB, against 63.8 GiB of
-Q for the base tree alone. The two functions share one code path (class SdPlan) and share it
-EXACTLY: compute_detrender_free_varfine(config, ones)[itree0].reshape(-1) is BITWISE equal to
-compute_detrender_free_base_map(config).y_true. compute_detrender_free_varcoarse() is the
-same result reduced to the weights array's own granularity, which is what production stores.
-
-THERE IS A C++ PORT OF THAT SECOND ROUTE, in src_lib/varmap.cpp, reachable as
-pirate_frb.fast_varmap.compute_detrender_free_{varfine,varcoarse}. It is 27x faster at
-chord_sb2_et.yml (15.1 s -> 0.57 s) and agrees to 1.1e-14 relative. THIS FILE REMAINS THE
-REFERENCE: the C++ ports only the init_sd_matrices=False path (no SdMatrix, no per-group SVD,
-no Lmat, no 'debug' cross-checks), it is tested only by asserting agreement with this code,
-and the two 'debug' checks in _plan_pass() below are statements about the PLAN that cover the
-port as well -- so they are worth keeping on in varmap/tests.py even though nothing here needs
-them. If you change the algorithm, change it here first.
+it comes from weighting each group's rows by v_F and lifting the sum -- no Q, no SVD. That is
+VarianceMap.apply() in python, and the C++ port in src_lib/varmap.cpp, reachable as
+pirate_frb.fast_varmap.compute_detrender_free_{varfine,varcoarse}, which is what production
+runs. THIS FILE REMAINS THE REFERENCE: the C++ is tested by asserting agreement with
+VarianceMap.apply(), which is built on SdPlan. If you change the algorithm, change it here
+first.
 
 A second, global SVD round reduces the rank further, and is now applied by default: Ktot is
 the SUM of the per-group ranks and nothing made those columns independent across groups, so
@@ -83,11 +73,11 @@ import dataclasses
 
 import numpy as np
 
-from .VarianceMap import VarianceMap, coarse_grain_vector, make_plan
-from .VarianceMultiMap import VarianceMultiMap, expand_fine_vectors
+from .VarianceMap import VarianceMap, make_plan
+from .VarianceMultiMap import VarianceMultiMap
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
-from ..utils import atomic_print, integer_log2
+from ..utils import atomic_print
 
 
 # The sdbits key is (dbits << _SBITS_WIDTH) | sbits. The split is chosen so the key would
@@ -316,8 +306,7 @@ class SdPlan:
     freq_variances : array or None
         Length-nfreq input-channel variances, or None for all-ones. THE WEIGHT REACHES
         sd_vectors ONLY, NEVER THE SdMatrix ROWS -- see _emit(). With weights set,
-        lift_sd_vectors() returns ``A v`` rather than y_true, which is
-        compute_detrender_free_varfine()'s whole algorithm.
+        lift_sd_vectors() returns ``A v`` rather than y_true.
     init_sd_matrices : bool
         False skips the capacity counting, the SdMatrix allocation, the row writes and the
         SVD, leaving sd_matrices None. sd_vectors is unaffected. Lmat and epsilon are then
@@ -343,6 +332,9 @@ class SdPlan:
       lev, c, I_lo, I_hi, I_mid, case1, mbase:
           the length-N per-subband tables; see _subband_geometry().
 
+      m_to_n:
+          the (M,) subband of each multiplet.
+
       Lmat, epsilon, freq_variances, debug:
           the constructor's arguments, kept. Read self.Lmat rather than stats['Lmat']: it is
           the int()-ed, range-checked value, and stats mirrors it only for the record.
@@ -366,7 +358,7 @@ class SdPlan:
                  init_sd_matrices=True, progress=False, debug=False):
         """Calls config.validate(), so an invalid config raises here rather than deeper in."""
 
-        from ..pirate_pybind11 import constants
+        from ..pirate_pybind11 import constants, DedispersionPlan
 
         # EVERY ENTRY POINT IN THIS MODULE GOES THROUGH HERE, so this is the one place the
         # config is checked. const and microseconds.
@@ -378,7 +370,9 @@ class SdPlan:
         config.validate()
 
         self.config = config
-        self.plan = make_plan(config)
+        # The "minimal" plan: it allocates nothing and needs no GPU, and it is all the
+        # geometry this class reads.
+        self.plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         self.itree0 = int(self.plan.dedispersion_tree_index(0, 0))
         self.tree0 = self.plan.trees[self.itree0]
         fs = self.tree0.frequency_subbands
@@ -463,6 +457,7 @@ class SdPlan:
         r, R = self.r, self.R
 
         self.lev = np.asarray(fs.n_to_level, dtype=np.int64)
+        self.m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
         self.c = (r - R) + self.lev
         self.mbase = np.asarray(fs.n_to_mbase, dtype=np.int64)
 
@@ -737,9 +732,7 @@ class SdPlan:
         # factor is indexed by input channel, so folding v into its rows would corrupt the
         # factorization -- and it would be INVISIBLE under the default, where w is exactly
         # 1.0. Scaling 'var' in place before the slice would hit both, which is the mistake
-        # this ordering is written to prevent. (w * var with w == 1.0 is bitwise the identity,
-        # which is what makes compute_detrender_free_varfine(config, ones) bitwise equal to
-        # y_true.)
+        # this ordering is written to prevent.
         w = 1.0 if (self.freq_variances is None) else self.freq_variances[ifreq]
         self.sd_vectors[sdbits] += w * var.reshape(-1)
 
@@ -893,11 +886,6 @@ class SdPlan:
         # ACCUMULATE, not assign: one alpha receives contributions from many groups. The body
         # is the fine Q lift's index arithmetic, over one vector per group instead of one
         # factor block.
-        #
-        # Do NOT hoist the 'dfull' construction out of the subband loop. It is cacheable by l,
-        # of which there are at most R+1 <= 5 values, and it looks like free money -- measured
-        # at chord_sb2_et.yml it is worth 2% of this lift, i.e. 0.3% of
-        # compute_detrender_free_varfine().
         for (sdbits, yg) in self.sd_vectors.items():
             dbits = sdbits >> _SBITS_WIDTH                          # FULL key
             yg = yg.reshape(1 << dbits.bit_count(), P)
@@ -909,6 +897,92 @@ class SdPlan:
                 out[:, mb:mb + (1 << ll), :] += (2.0 ** (R - ll)) * yg[idx]
 
         return out
+
+
+    def rows(self, alpha):
+        """A set of rows of the base tree's map, prepared for lift().
+
+        'alpha' is an integer array of base-tree row indices in the FINE convention
+        ``alpha = (d*M + m)*P + p`` (VarianceMap's module docstring). It is flattened, and
+        lift() writes row ``alpha.ravel()[i]`` at output position i. Rows may come in any order
+        and may repeat.
+        """
+        return _SdRows(self, alpha)
+
+
+    def lift(self, rows, terms, out):
+        """Add the lift of per-group arrays to 'out', at the rows of 'rows' (from rows()).
+
+        Group g stores one row per input channel F in its channel list, indexed by (delay,
+        profile) in the group's own delay basis and in the level-r normalization (see
+        _emit()). The base tree's map is assembled from these rows by the LIFT, which takes an
+        array X indexed like one stored row to the vector over rows alpha = (d, m, p) of the map:
+
+            lift_g(X)[alpha] = 2^(R - l[n]) * X[delay_g(d, m), p]   if n = m_to_n[m] is a
+                                                                     subband of the group,
+                             = 0                                     otherwise,
+
+        where delay_g(d, m) is the group's delay index of multiplet m at coarse DM d. The
+        lift is linear, and a column of the map is the lift of one stored row: every (input
+        channel, subband) pair belongs to exactly one group, so for each channel F and row
+        alpha exactly one group contributes.
+
+        'terms' is an iterable of ``(sdbits, X, cols)``: a group key, an array of shape
+        ``(D*P, k)`` (or ``(D*P,)`` for k = 1) in that group's (delay, profile) indexing, and
+        the k columns of 'out' to add the result to, as a slice or an int array of distinct
+        columns. 'out' has one row per row of 'rows'.
+        """
+
+        full = (1 << self.r) - 1
+        for (sdbits, X, cols) in terms:
+            dbits = sdbits >> _SBITS_WIDTH
+            X = np.asarray(X).reshape(1 << dbits.bit_count(), self.P, -1)
+            for n in _iter_bits(sdbits & _SBITS_MASK):
+                pos, du, inv, p = rows.by_subband[n]
+                if pos.size == 0:
+                    continue
+                # The virtual level-r delay index of each row, remapped into the group's
+                # basis -- the same index arithmetic as lift_sd_vectors().
+                idx = SparseTile._remap_d(du, full, dbits)[inv]
+                val = (2.0 ** (self.R - int(self.lev[n]))) * X[idx, p]       # (len(pos), k)
+                if isinstance(cols, slice):
+                    out[pos, cols] += val
+                else:
+                    out[pos[:, None], np.asarray(cols)[None, :]] += val
+
+
+class _SdRows:
+    """Rows of the base tree's map, sorted by subband for SdPlan.lift(). See SdPlan.rows().
+
+    by_subband[n] is ``(pos, du, inv, p)``: the output positions of the rows in subband n,
+    their distinct virtual level-r delay indices 'du' (the lift remaps each of these once
+    per group, rather than once per profile), 'inv' with ``du[inv]`` the delay index of each
+    row, and each row's profile.
+    """
+
+    def __init__(self, sdp, alpha):
+        alpha = np.asarray(alpha, dtype=np.int64).reshape(-1)
+        if alpha.size and ((alpha.min() < 0) or (alpha.max() >= sdp.nalpha)):
+            raise RuntimeError(f'SdPlan.rows(): row index out of range [0, {sdp.nalpha})')
+
+        M, P, R = sdp.M, sdp.P, sdp.R
+        self.size = int(alpha.size)
+        p = alpha % P
+        m = (alpha // P) % M
+        d = alpha // (M * P)
+        n = sdp.m_to_n[m]
+
+        order = np.argsort(n, kind='stable')
+        bounds = np.searchsorted(n[order], np.arange(sdp.N + 1))
+        self.by_subband = []
+        for nn in range(sdp.N):
+            pos = order[bounds[nn]:bounds[nn + 1]]
+            ll, mb = int(sdp.lev[nn]), int(sdp.mbase[nn])
+            # Same virtual delay index as lift_sd_vectors(): (d << R) | (e << (R-l)), with
+            # e = m - mbase[n] the multiplet's fine DM within its subband.
+            dfull = (d[pos] << R) | ((m[pos] - mb) << (R - ll))
+            du, inv = np.unique(dfull, return_inverse=True)
+            self.by_subband.append((pos, du, inv.reshape(-1), p[pos]))
 
 
 def compute_detrender_free_base_map(config, *, L=None, epsilon=None, max_bytes=None,
@@ -1071,7 +1145,7 @@ def compute_detrender_free_base_map(config, *, L=None, epsilon=None, max_bytes=N
 
     # ---- the y_true lift, which is FINE for both branches. A tripwire, not a check: y_true
     # is BY DEFINITION the untruncated row sums, so a weighted plan would silently return
-    # A v here instead. That is compute_detrender_free_varfine()'s job, not this one's.
+    # A v here instead.
     assert plan.freq_variances is None
     ytrue = plan.lift_sd_vectors()
 
@@ -1123,7 +1197,7 @@ def compute_detrender_free_multi_map(config, *, L=None, epsilon=None, max_bytes=
     which runs one dedispersion pass per input channel.
 
     A caller who needs only ``A v`` per tree, rather than the maps, wants
-    compute_detrender_free_varfine() instead: it never forms Q at all.
+    VarianceMap.apply() instead: it never forms Q at all.
 
     Parameters are compute_detrender_free_base_map()'s, and mean the same thing, with two
     differences:
@@ -1285,8 +1359,7 @@ def compute_detrender_free_multi_map(config, *, L=None, epsilon=None, max_bytes=
         # np.ascontiguousarray COPIES ONLY WHEN Pg < P0, which is when the sliced view is
         # non-contiguous; at Pg == P0 it hands back a view of base.Q. That is safe here and
         # only here, because VarianceMap stores its arrays read-only, so the sharing cannot be
-        # observed. compute_detrender_free_varfine() takes the same slice of plain writeable
-        # arrays and has to use an unconditional .copy() instead.
+        # observed.
         maps.append(VarianceMap.from_factors(
             config, itree,
             np.ascontiguousarray(Q4[nrow0//2:, :, :Pg, :].reshape(-1, K)),
@@ -1320,173 +1393,3 @@ def compute_detrender_free_multi_map(config, *, L=None, epsilon=None, max_bytes=
         atomic_print(f'  compute_detrender_free_multi_map: {npri} maps in {dt:.2f} seconds')
 
     return VarianceMultiMap(config, maps, detrender=None, plan=plan, provenance=prov)
-
-
-####################################   A v, without A   ####################################
-
-
-def compute_detrender_free_varfine(config, freq_variances, *, progress=False, debug=False):
-    """``A v`` at FINE granularity for EVERY tree of 'config'. No detrender, no map formed.
-
-    Returns a length-ntrees list of ``(2^(r-R), M, P)`` float64 arrays INDEXED BY ITREE, each
-    in its own tree's geometry -- exactly VarianceMultiMap.apply_fine()'s contract, since that
-    is the definition::
-
-        vmm = compute_detrender_free_multi_map(config, L=None)
-        vmm.apply_fine(freq_variances)
-
-    The point is to compute that WITHOUT forming a VarianceMap, a lifted Q or an SdMatrix. The
-    weight v_F rides along on the per-group accumulator of the shared tile pass (see SdPlan),
-    and the result is lifted straight to fine granularity. At chord_sb2_et.yml that is 16
-    seconds and 0.49 GiB peak RSS for all ten trees, where the defining expression needs 63.8
-    GiB of Q for the base tree alone and cannot be run at all.
-
-    The arrays are fresh and writeable, and no two of them share storage.
-
-    Parameters
-    ----------
-    freq_variances : array
-        Length-nfreq input-channel variances. NOT required to be positive: this is defined
-        against VarianceMap.apply(), which does not require it either. The length and the
-        dtype are checked, nothing more.
-    debug : bool
-        Turn on SdPlan's planning-pass cross-checks -- which is ALL of them here, since there
-        is no SdMatrix to cross-check.
-
-    Notes
-    -----
-    THIS IS MORE ACCURATE THAN THE EXPRESSION THAT DEFINES IT. No SVD is involved anywhere, so
-    the result is the exact map applied to v; the defining expression holds only to the
-    reference path's truncation (measured 3.1e-13 relative on toy.yml). In particular
-    ``compute_detrender_free_varfine(config, ones)[itree0].reshape(-1)`` is BITWISE equal to
-    ``compute_detrender_free_base_map(config).y_true``, which is documented as the
-    pre-truncation row sum.
-
-    THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING, for the same reason it is in
-    compute_detrender_free_multi_map(): the step from the base tree to the other PRIMARY trees
-    is Proposition 2, which is false with a GpuDetrenderLps2d in front (measured against the
-    brute-force sweep: 4.9e-7 without one, 2.1 with). A future detrender path must not be
-    routed through this function.
-
-    There is deliberately no 'L'. The result is fine by definition; a caller who wants it
-    coarse-grained applies ``coarse_grain_vector(tree, y, L)`` to it, and a caller who wants a
-    coarse MAP wants compute_detrender_free_base_map(config, L=...). Those are not the same
-    thing in general -- a coarse map's apply() is ``sum_F max_alpha A[alpha,F] v_F``, which
-    dominates ``max_alpha (A v)[alpha]``. There is no 'epsilon' or 'max_bytes' either: no SVD,
-    and no allocation worth a ceiling.
-    """
-
-    t0 = time.time()
-
-    # Validate BEFORE building the plan: the tile pass is 13.5 seconds at CHORD, and both a
-    # bad config and a length mismatch are knowable without it. SdPlan validates too, but not
-    # until after the geometry below; see compute_detrender_free_multi_map().
-    config.validate()
-
-    nfreq = int(config.get_total_nfreq())
-    v = np.asarray(freq_variances, dtype=np.float64)
-    if v.shape != (nfreq,):
-        raise RuntimeError(f'compute_detrender_free_varfine: expected freq_variances of'
-                           f' shape ({nfreq},), got {v.shape}')
-
-    # Same argument for the restriction geometry: O(N) per tree, and it decides whether the
-    # slice below is legitimate at all. SdPlan builds a plan again a few lines down; that is
-    # microseconds, and building one here is what keeps the geometry ahead of the tile pass.
-    npri = int(config.num_primary_trees)
-    dd_plan = make_plan(config)
-    trees = dd_plan.trees        # plan.trees builds a new list on each access
-
-    itree0 = int(dd_plan.dedispersion_tree_index(0, 0))
-    itrees = [int(dd_plan.dedispersion_tree_index(g, 0)) for g in range(1, npri)]
-    tree0 = trees[itree0]
-    Ps = [int(trees[i].nprofiles) for i in itrees]
-
-    # The slice's one silently-failing precondition; see compute_detrender_free_multi_map(),
-    # which explains why this is the only one of Proposition 2's three facts left as a check.
-    M0 = int(tree0.frequency_subbands.M)
-    for (g, itree) in enumerate(itrees):
-        m_map = dd_plan.m_index_mapping(itree0, itree)
-        assert np.array_equal(m_map, np.arange(M0)), (g + 1, np.asarray(m_map))
-
-    plan = SdPlan(config, freq_variances=v, init_sd_matrices=False,
-                  progress=progress, debug=debug)
-    y0 = plan.lift_sd_vectors()                    # (ndm, M, P0) == A_base @ v
-    D0 = plan.ndm
-
-    # Proposition 2 as an array operation, and it is the same slice
-    # compute_detrender_free_multi_map() takes of the base map's y_true -- see the comment
-    # there, which records what makes it legitimate.
-    #
-    # .copy() rather than np.ascontiguousarray(): the slice is ALREADY contiguous whenever
-    # Pg == P0, so ascontiguousarray would hand back a view of y0 and the returned list would
-    # alias itself -- a caller mutating one tree's result would silently corrupt another's.
-    per_primary = [y0.reshape(-1)]
-    per_primary += [y0[D0//2:, :, :Pg].copy().reshape(-1) for Pg in Ps]
-
-    # Proposition 1 (early triggers), which is the same expansion apply_fine() does.
-    out = expand_fine_vectors(dd_plan, per_primary)
-
-    if progress:
-        atomic_print(f'  compute_detrender_free_varfine: {len(out)} trees in'
-                     f' {time.time() - t0:.2f} seconds')
-    return out
-
-
-def compute_detrender_free_varcoarse(config, freq_variances, *, progress=False, debug=False):
-    """``A v`` for every tree of 'config', max-reduced to the WEIGHTS array's granularity.
-
-    Returns a length-ntrees list of ``(ndm_wt, N, P)`` float64 arrays INDEXED BY ITREE, i.e.
-    compute_detrender_free_varfine() followed by a per-tree coarse_grain_vector(). This is the
-    form production stores: the weights array resolves DM only to ``pf.wt_dm_downsampling``
-    and frequency only to SUBBANDS rather than multiplets, so one entry here is one variance
-    per weights-array element.
-
-    THE COARSE-GRAINING RANK IS THE TREE'S OWN, ``L = log2(pf.wt_dm_downsampling)``, and that
-    is what makes the result line up: ``2^(r-L)`` is exactly DedispersionTree.ndm_wt, checked
-    below. It is the same L that varmap.cpp's SdPlan computes, so the two agree by
-    construction rather than by coincidence. Note L is a property of the PRIMARY tree while r
-    is not, so L is constant within an early-trigger family and ndm_wt still varies across it.
-
-    THE REDUCTION IS A MAX, not a mean: a stored variance has to dominate every output it
-    covers. See coarse_grain_vector() for the reduction and VarianceMap's module docstring for
-    the alpha/beta index conventions.
-
-    Parameters are compute_detrender_free_varfine()'s and mean the same thing; 'progress' and
-    'debug' are forwarded to it. As there, the returned arrays are fresh and writeable, and
-    freq_variances is not required to be positive.
-
-    NOT THE SAME AS ``compute_detrender_free_base_map(config, L=...).apply(v)``, which is
-    ``sum_F max_alpha A[alpha,F] v_F`` and DOMINATES the ``max_alpha (A v)[alpha]`` computed
-    here -- that one maxes the MAP, this one maxes the ANSWER. See the note on 'L' in
-    compute_detrender_free_varfine().
-    """
-
-    t0 = time.time()
-
-    varfine = compute_detrender_free_varfine(config, freq_variances, progress=progress,
-                                             debug=debug)
-
-    trees = make_plan(config).trees   # plan.trees builds a new list on each access
-
-    out = []
-    for (itree, y) in enumerate(varfine):
-        tree = trees[itree]
-        fs = tree.frequency_subbands
-        L = integer_log2(tree.primary_tree.wt_dm_downsampling)
-
-        # ndm_wt is computed by the DedispersionPlan constructor as 2^r / wt_dm_downsampling,
-        # and L here comes from wt_dm_downsampling directly, so this ties the rank the
-        # reduction uses to the shape the weights array actually has. coarse_grain_vector()
-        # checks R <= L <= r itself; the plan constructor is what guarantees it
-        # (dm_downsampling <= wt_dm_downsampling <= 2^r, with pf_rank <= log2(dm_downsampling)
-        # -- the same bound varmap.cpp asserts).
-        ndm_wt = int(tree.ndm_wt)
-        assert (1 << (int(tree.tree_rank) - L)) == ndm_wt, (itree, L, ndm_wt)
-
-        yc = coarse_grain_vector(tree, y.reshape(-1), L)
-        out.append(yc.reshape(ndm_wt, int(fs.N), int(tree.nprofiles)))
-
-    if progress:
-        atomic_print(f'  compute_detrender_free_varcoarse: {len(out)} trees in'
-                     f' {time.time() - t0:.2f} seconds (including varfine)')
-    return out

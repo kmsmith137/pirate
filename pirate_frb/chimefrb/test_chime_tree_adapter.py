@@ -383,15 +383,13 @@ def _test_startup(rng, chime=False):
     adapter ignores, so that their chunks are short. MEASURED over 300 draws: 4*Wmax / nt_ds
     has median 0.06, and exceeds 0.1 in 43% of trees (single-beam draws: median 0.01, 7%).
     """
-    from ..varmap.VarianceMap import make_plan
-
     configs = [_random_config(rng, max_toplevel_rank=10, gpu_valid=False, single_beam=False) for _ in range(2)]
     if chime:
         configs.append(chime_configs()['nosb'])
 
     for config in configs:
         ad = ChimeTreeAdapter(config, nclip0=_random_nclip0(rng, config))
-        _check_startup(rng, ad, make_plan(config), max_nbins=16)
+        _check_startup(rng, ad, DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False), max_nbins=16)
 
 
 ####################################   4. weights and mask, by plain loops   ################################
@@ -474,11 +472,9 @@ def _test_weights_and_mask(rng):
     zero in a subband other than 0 that no other zero hides.
 
     Returns (ntrees, fraction of rows masked, number of negative centres)."""
-    from ..varmap.VarianceMap import make_plan
-
     for _ in range(100):
         config = _random_config(rng, gpu_valid=bool(rng.uniform() < 0.5))
-        plan = make_plan(config)
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         if any((int(t.frequency_subbands.N) > 1) and (int(t.nprofiles) > 1)
                and (int(t.nprofiles) != int(t.frequency_subbands.N)) for t in plan.trees):
             break
@@ -492,8 +488,6 @@ def _test_weights_and_mask(rng):
 
 def _test_bad_arguments(rng):
     """The adapter rejects early triggers, several zones, and an estimator of another tree."""
-    from ..varmap.VarianceMap import make_plan
-
     config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, single_beam=True)
     if len(config.zone_nfreq) > 1:
         _expect_raise(ValueError, ChimeTreeAdapter, config)
@@ -548,13 +542,12 @@ def show_chime_tables(rng=None):
     in each weight cell. Prints the distribution of their ratio per tree. Takes a minute or so.
     """
     from ..fast_varmap import compute_detrender_free_varcoarse
-    from ..varmap.VarianceMap import make_plan
     from .ChimeTransferMatrix import ChimeTransferMatrix
 
     rng = _default_rng(rng)
     for (name, config) in chime_configs().items():
         ad = ChimeTreeAdapter(config)
-        plan = make_plan(config)
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         dt = 1.0e-3 * float(config.time_sample_ms) * ad.nt_chunk
         cap = int(np.floor(ad.max_delay / ad.nt_chunk)) + 4
         print(f'\n{name}: max_delay = {ad.max_delay}, record capacity = {cap} chunks, chunk = {dt:.3f} s')
