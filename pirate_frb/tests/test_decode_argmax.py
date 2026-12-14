@@ -2,9 +2,9 @@
 Black-box tests of decode_argmax() (run via 'test --amax').
 
 Note decode_argmax(), decode_argmax2() and compute_steady_state_it0() are DedispersionPlan
-methods; DedispersionTree has none of them. The VECTORIZED (batch) bindings live on
-FrbGrouper, which is what the production event path uses, and are tested in test_server.py
-('test --serv').
+methods; DedispersionTree has none of them. The plan's vectorized (batch) decoders, which
+the production event path uses, are checked against the scalar ones by check_batch_decode()
+below, which 'test --serv' also calls on the grouper's handshake-rebuilt plan.
 
 Strategy: for a FIXED token, eval_tokens() is a
 LINEAR functional of the input array -- the actual dedispersion + peak-finding
@@ -165,10 +165,56 @@ def _test_grouper_plan_rebuild(config, plan, tuples):
 def _decode(plan, token, itree, idm_coarse, itime_coarse):
     """Scalar decode.
 
-    Decoding is a DedispersionPlan method; the vectorized form lives on FrbGrouper (see
-    test_server.py). The plan needs no Dcore: the token records the Dcore of the kernel it
-    is meant for (see _token())."""
+    Decoding is a DedispersionPlan method (the vectorized form is checked against it by
+    check_batch_decode()). The plan needs no Dcore: the token records the Dcore of the
+    kernel it is meant for (see _token())."""
     return plan.decode_argmax(token, itree, idm_coarse, itime_coarse)
+
+
+def check_batch_decode(plan, events):
+    """Check the batch decoders DedispersionPlan.decode_argmax_batch() and
+    decode_argmax2_batch() against the scalar decode_argmax() and decode_argmax2().
+
+    'events' is a nonempty list of (itree, token, idm, itime), each a valid input to
+    decode_argmax(). Also checks that the batch decoder rejects an out-of-range itree and
+    empty input. Called by 'test --amax' (below), and by 'test --serv' on the grouper's
+    handshake-rebuilt plan (test_server.py).
+    """
+    assert len(events) > 0
+
+    itrees = np.array([e[0] for e in events], dtype=np.int64)
+    tokens = np.array([e[1] for e in events], dtype=np.uint32)
+    idms = np.array([e[2] for e in events], dtype=np.int64)
+    itimes = np.array([e[3] for e in events], dtype=np.int64)
+
+    outs = plan.decode_argmax_batch(tokens, itrees, idms, itimes)
+    outs2 = plan.decode_argmax2_batch(itrees, *outs)
+
+    for i, (it, tok, idm, ito) in enumerate(events):
+        assert tuple(int(a[i]) for a in outs) == plan.decode_argmax(tok, it, idm, ito), (i, events[i])
+        assert tuple(float(a[i]) for a in outs2) == \
+            plan.decode_argmax2(it, *(int(a[i]) for a in outs)), (i, events[i])
+
+    freqs_lo, freqs_hi, dms, ts_samp, widths_samp = outs2
+    assert (freqs_lo < freqs_hi).all() and (dms >= 0).all()
+    assert (widths_samp > 0).all() and np.isfinite(ts_samp).all()
+
+    # Range-checked, and empty inputs rejected (python callers short-circuit that case).
+    for bad in (np.full(len(events), -1, dtype=np.int64),
+                np.full(len(events), plan.ntrees, dtype=np.int64)):
+        try:
+            plan.decode_argmax_batch(tokens, bad, idms, itimes)
+        except RuntimeError:
+            continue
+        raise AssertionError("decode_argmax_batch() should have thrown (itree out of range)")
+
+    empty = np.zeros(0, dtype=np.int64)
+    try:
+        plan.decode_argmax_batch(np.zeros(0, dtype=np.uint32), empty, empty, empty)
+    except (RuntimeError, TypeError):
+        pass
+    else:
+        raise AssertionError("decode_argmax_batch() should have thrown on empty input")
 
 
 ####################################################################################################
@@ -642,6 +688,7 @@ def test_decode_argmax():
     tuples = _sample_tuples(plan, kinfo, interesting_ms,
                             ntuples=random.randint(1, 4) * max(B // 3, 1))
     _probe_tuples(plan, dcores, r_top, C, tuples)
+    check_batch_decode(plan, tuples)
 
     # Rebuild the plan from its yaml, as FrbGrouper does (reuses the sampled tuples).
     _test_grouper_plan_rebuild(config, plan, tuples)

@@ -20,6 +20,7 @@
 
 // Needed in order to wrap methods with STL arguments (e.g. const vector<int> &vcpu_list).
 #include <optional>
+#include <sstream>
 #include <pybind11/stl.h>
 
 #include <ksgpu/pybind11.hpp>
@@ -59,6 +60,23 @@ static py::tuple _plan_decode_argmax(const DedispersionPlan &plan, uint token, l
     long fmin, fmax, tlo, thi, p;
     plan.decode_argmax(token, itree, idm_coarse, itime_coarse, fmin, fmax, tlo, thi, p);
     return py::make_tuple(fmin, fmax, tlo, thi, p);
+}
+
+
+// Argument checker for the vectorized ("batch") decode_argmax*() bindings, whose bodies are
+// inlined at the binding site below. Batch inputs are 1-d contiguous nonempty host arrays, one
+// event per element. (Python callers should short-circuit the zero-event case: the
+// Array -> numpy caster rejects zero-size arrays.)
+
+template<typename T>
+static void _check_batch_arg(const char *fname, const char *arg_name, const ksgpu::Array<T> &a, long n)
+{
+    if ((a.ndim != 1) || !a.is_fully_contiguous() || !a.on_host() || (a.size != n)) {
+        stringstream ss;
+        ss << fname << ": argument '" << arg_name << "' must be a 1-d contiguous host array"
+           << " of length " << n << ", got shape " << a.shape_str();
+        throw runtime_error(ss.str());
+    }
 }
 
 
@@ -553,6 +571,94 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    early-trigger tree extrapolates to the band bottom, so the time can lie past\n"
                "    the chunk end, and the finite peak-finder kernel width can push an event\n"
                "    detected near the chunk start slightly before it.")
+          // Vectorized ("batch") forms of decode_argmax() and decode_argmax2(). These are what
+          // the production event path calls (pirate_frb.rpc.FrbGrouper.create_events(), through
+          // the grouper's handshake-rebuilt plan). Checked against the scalar methods by
+          // check_batch_decode() in pirate_frb/tests/test_decode_argmax.py, under both
+          // 'test --amax' and 'test --serv'.
+          .def("decode_argmax_batch",
+               [](const DedispersionPlan &plan, const Array<uint> &tokens, const Array<long> &itrees,
+                  const Array<long> &idms, const Array<long> &itimes) {
+                   const char *fname = "decode_argmax_batch";
+                   long n = tokens.size;
+
+                   if (n <= 0)
+                       throw runtime_error("decode_argmax_batch: empty input arrays (callers"
+                                           " should short-circuit the zero-event case)");
+
+                   _check_batch_arg(fname, "tokens", tokens, n);
+                   _check_batch_arg(fname, "itrees", itrees, n);
+                   _check_batch_arg(fname, "idms", idms, n);
+                   _check_batch_arg(fname, "itimes", itimes, n);
+
+                   Array<long> fmins({n}, af_uhost);
+                   Array<long> fmaxs({n}, af_uhost);
+                   Array<long> tlos({n}, af_uhost);
+                   Array<long> this_({n}, af_uhost);
+                   Array<long> ps({n}, af_uhost);
+
+                   // Per-element validation (out-of-range itree, malformed tokens,
+                   // out-of-range dm/time indices) all comes from decode_argmax() itself.
+                   for (long i = 0; i < n; i++) {
+                       plan.decode_argmax(tokens.data[i], itrees.data[i],
+                                          idms.data[i], itimes.data[i],
+                                          fmins.data[i], fmaxs.data[i], tlos.data[i],
+                                          this_.data[i], ps.data[i]);
+                   }
+
+                   return py::make_tuple(fmins, fmaxs, tlos, this_, ps);
+               },
+               py::arg("tokens"), py::arg("itrees"), py::arg("idms"), py::arg("itimes"),
+               "Vectorized ``decode_argmax()``: decodes many out_argmax tokens at once.\n\n"
+               "Inputs are 1-d nonempty host arrays of equal length, one event per element\n"
+               "(tokens: uint32; itrees/idms/itimes: int64). Returns TOPLEVEL-relative\n"
+               "``(fmins, fmaxs, tlos, this, ps)``, each an int64 array; element ``i`` is\n"
+               "``decode_argmax(tokens[i], itrees[i], idms[i], itimes[i])``, and any element\n"
+               "that the scalar method would reject raises. Empty arrays are rejected, so\n"
+               "callers should short-circuit the zero-event case.")
+          .def("decode_argmax2_batch",
+               [](const DedispersionPlan &plan, const Array<long> &itrees, const Array<long> &fmins,
+                  const Array<long> &fmaxs, const Array<long> &tlos, const Array<long> &this_,
+                  const Array<long> &ps) {
+                   const char *fname = "decode_argmax2_batch";
+                   long n = itrees.size;
+
+                   if (n <= 0)
+                       throw runtime_error("decode_argmax2_batch: empty input arrays (callers"
+                                           " should short-circuit the zero-event case)");
+
+                   _check_batch_arg(fname, "itrees", itrees, n);
+                   _check_batch_arg(fname, "fmins", fmins, n);
+                   _check_batch_arg(fname, "fmaxs", fmaxs, n);
+                   _check_batch_arg(fname, "tlos", tlos, n);
+                   _check_batch_arg(fname, "this", this_, n);
+                   _check_batch_arg(fname, "ps", ps, n);
+
+                   Array<double> freqs_lo({n}, af_uhost);
+                   Array<double> freqs_hi({n}, af_uhost);
+                   Array<double> dms({n}, af_uhost);
+                   Array<double> timestamps({n}, af_uhost);
+                   Array<double> widths({n}, af_uhost);
+
+                   for (long i = 0; i < n; i++) {
+                       plan.decode_argmax2(itrees.data[i],
+                                           fmins.data[i], fmaxs.data[i], tlos.data[i],
+                                           this_.data[i], ps.data[i],
+                                           freqs_lo.data[i], freqs_hi.data[i],
+                                           dms.data[i], timestamps.data[i],
+                                           widths.data[i]);
+                   }
+
+                   return py::make_tuple(freqs_lo, freqs_hi, dms, timestamps, widths);
+               },
+               py::arg("itrees"), py::arg("fmins"), py::arg("fmaxs"),
+               py::arg("tlos"), py::arg("this"), py::arg("ps"),
+               "Vectorized ``decode_argmax2()``: converts ``decode_argmax_batch()`` outputs\n"
+               "to physical params.\n\n"
+               "Returns ``(freqs_lo_MHz, freqs_hi_MHz, dms, timestamps_samp, widths_samp)``,\n"
+               "each a float64 array. Timestamps are CHUNK-RELATIVE toplevel sample counts\n"
+               "(extrapolated to the full-band lowest frequency); the caller converts to\n"
+               "absolute FPGA counts. Empty arrays are rejected.")
           .def("compute_steady_state_it0", &DedispersionPlan::compute_steady_state_it0,
                py::arg("itree"),
                "Time index at which each of tree ``itree``'s DM channels becomes\n"

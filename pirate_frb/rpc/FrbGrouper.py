@@ -71,8 +71,8 @@ class FrbGrouperInjections:
     - ``dedispersion_config`` (DedispersionConfig) -- producer's dedispersion config (from the handshake).
     - ``dedispersion_plan`` (DedispersionPlan) -- producer's dedispersion plan, rebuilt from
       the two handshake yamls by ``DedispersionPlan.from_yaml_string()``. A
-      "minimal" (GPU-less) plan; the batch decoders below go through it. It decodes the
-      producer's out_argmax tokens on its own: each token records its kernel's Dcore.
+      "minimal" (GPU-less) plan. It decodes the producer's out_argmax tokens on its own
+      (each token records its kernel's Dcore): ``create_events()`` calls its batch decoders.
     - ``xengine_metadata`` (XEngineMetadata) -- X-engine metadata (from the handshake).
     - ``xengine_metadata_yaml_string`` (str) -- X-engine metadata as a YAML string.
     - ``dedispersion_config_yaml_string`` (str) -- dedispersion config as a YAML string.
@@ -330,8 +330,8 @@ class FrbGrouperInjections:
         before sending events to the sifter.
 
         The create_events() method performs this translation by decoding the
-        out_argmax tokens (via FrbGrouper.decode_argmax_batch() and
-        FrbGrouper.decode_argmax2_batch()): the per-event dm, arrival time,
+        out_argmax tokens (via the batch decoders decode_argmax_batch() and
+        decode_argmax2_batch() of ``dedispersion_plan``): the per-event dm, arrival time,
         intrinsic width, and frequency subband are the fine-grained "winning" trial
         parameters, not coarse-pixel centers. This includes subtleties like early
         triggers: arrival times are extrapolated to the lowest frequency of the full
@@ -424,9 +424,10 @@ class FrbGrouperInjections:
             # frequency subband, DM (from the winning fine-grained delay slope), arrival
             # timestamp (chunk-relative toplevel samples, extrapolated to the lowest
             # full-band frequency), and peak-finder width (toplevel samples).
-            fmins, fmaxs, tlos, this_, ps = self.decode_argmax_batch(
+            plan = self.dedispersion_plan
+            fmins, fmaxs, tlos, this_, ps = plan.decode_argmax_batch(
                 tok_h.astype(np.uint32), itree_h, idm_h, itime_h)
-            freqs_lo, freqs_hi, dms, ts_samp, widths_samp = self.decode_argmax2_batch(
+            freqs_lo, freqs_hi, dms, ts_samp, widths_samp = plan.decode_argmax2_batch(
                 itree_h, fmins, fmaxs, tlos, this_, ps)
 
             beam_ids = self._beam_id_lut[ibeam_h]

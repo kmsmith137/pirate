@@ -252,10 +252,10 @@ Here are some details that are not obvious from the example code:
    "token" in an encoding that's convenient for the GPU kernel.
 
    `FrbGrouper.create_events()` decodes these tokens (via the vectorized
-   `decode_argmax_batch()` / `decode_argmax2_batch()` methods), so the
-   per-event `dm`, `fpga_timestamp`, `width_ms`, and frequency subband
-   (`subband_freq_{lo,hi}_MHz`) are the fine-grained "winning" trial
-   parameters, not coarse-pixel centers. The grouper's job is to gather each
+   `DedispersionPlan.decode_argmax_batch()` / `decode_argmax2_batch()` methods of
+   the grouper's `dedispersion_plan`), so the per-event `dm`, `fpga_timestamp`,
+   `width_ms`, and frequency subband (`subband_freq_{lo,hi}_MHz`) are the
+   fine-grained "winning" trial parameters, not coarse-pixel centers. The grouper's job is to gather each
    selected peak's token on the GPU (inside the `get_output()` context
    manager, while the arrays are valid -- see the example code above) and pass
    it to `create_events()` via the `argmax` argument.
