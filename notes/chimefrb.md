@@ -137,11 +137,11 @@ of the weighted variance (the record part of `bonsai::online_mask_filler`): it i
 the state, so a driver copies the state to the host after each launch, and computes it there
 with `variance_record_from_state()` (next paragraph). The output has the frequency order of the
 input, highest first, so whatever consumes it needs to set
-`DedispersionPlan::Params::input_freq_descending`. On real data (`03-compare-frontend.py`, 12
-beams of B0458+46 against bonsai run offline), the state agrees with bonsai's wherever the two
-RFI chains made the same masking decisions: W bit for bit, V typically to 1e-6. The two chains
+`DedispersionPlan::Params::input_freq_descending`. On real data (`pirate_frb cfrb compare_runs`,
+12 beams of B0458+46 against bonsai run offline), the state agrees with bonsai's wherever the two
+RFI chains made the same masking decisions: W bit for bit, V typically to 2e-6. The two chains
 disagree in about 1% of 4096-sample chunks, on decisions near a clipper's threshold, and V then
-differs by up to 17% for a few chunks in the channels concerned; see `misc/chimefrb/README.md`.
+differs by up to 14% for a few chunks in the channels concerned; see `misc/chimefrb/README.md`.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.
@@ -302,8 +302,9 @@ does everything else, inside one `with stream:` (or all on the default stream) i
 without further thought: its work is queued between the `put_chunk()` that completes a block
 and the one that completes the next. cupy's current stream is per thread, so a consumer on
 another thread enters `with cpd.stream:` itself. The class docstring has the loop.
-`misc/chimefrb/03-compare-frontend.py` compares this front end with the old pipeline on real
-data (see the mask filler paragraph above). A chain keeps GPU memory from its construction, so it
+`pirate_frb cfrb compare_runs` compares this front end with the old pipeline's on real data,
+from the masks and the filler's state that the two codes' run directories save (see the mask
+filler paragraph above). A chain keeps GPU memory from its construction, so it
 runs on the device it was built on: every transform records it (`cuda_device_id`),
 `GpuTransform::launch()` raises if another device is current, a container refuses elements
 built on another device, and `ChimePreDedisperser` and `ChimeOfflineDedisperser` default to
@@ -510,23 +511,26 @@ The whole old search can be run offline, as a reference for end-to-end compariso
 (or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
 bonsai's coarse triggers, its trigger weights and the mask filler's state, and the RFI chain's
 mask for every file; for chosen chunks it also saves the data before and after the RFI chain.
-`BonsaiRunReader` (`pirate_frb/chimefrb/BonsaiRunReader.py`) reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
-the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`.
-The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
+`BonsaiRunReader` (`pirate_frb/chimefrb/BonsaiRunReader.py`) reads a run. The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
 server's 4-file alignment), as `ChimeOfflineDedisperser` chooses them, so the two run on exactly
 the same chunks. See "Running the old pipeline offline" in `misc/chimefrb/README.md`.
 
-`misc/chimefrb/05-compare-oldpipe.py` compares pirate's whole search with the old one, run by
-run: each run's coarse triggers are reduced to a common grid of 6.47 DM x 126 ms cells (every
-coarse cell of either code nests in one), whose events (connected cells above a threshold) are
-matched between the two runs, and every unmatched one given a cause (near the threshold, the
-other code still starting up at that width, its trigger mask, normalization, the RFI chains,
-pirate's half-bands); it also compares the pulsar's pulses, the startup per DM, and the two
-estimators' weights chunk by chunk. Each comparison is a function of two runs of either code,
-so the same script measures the floor: two runs of one code differ, because the mask filler
-fills masked samples with random numbers (an unseeded generator in the old code, a seed in
-pirate's). The comparison code is deliberately outside `pirate_frb`. The width of a pulse is
-the thing to keep in mind when reading the results: the two codes search the same set of
-widths, but pirate searches them all in each tree, while bonsai splits them among trees that
-start minutes apart, so early in a run pirate finds wide events that bonsai cannot yet see. See
-"Comparing pirate with the old pipeline" in `misc/chimefrb/README.md` for the results.
+`pirate_frb cfrb compare_runs A B` (`pirate_frb/chimefrb/compare_runs.py`) compares two run
+directories of either code, beam by beam: pirate against the old pipeline, pirate against
+pirate, or the old pipeline against itself. Everything goes through the accessors that
+`ChimeRunReader` and `BonsaiRunReader` share (`TreeGeometry` describes a tree in their common
+terms), so nothing in it depends on which code made a run, or on its config. It compares the
+front end (the RFI masks, the filler's state and the variance record), the startup per DM, the
+triggers on a common grid (the coarsest DM and time cells of any tree, 6.47 DM x 126 ms for
+CHIME, into which every coarse cell of both nests), their events (connected cells above a
+threshold), matched between the runs, with a cause for every unmatched one (near the threshold,
+the other run still starting up at that width, its trigger mask, normalization, the RFI chains,
+a band the other does not search), the two estimators' weights chunk by chunk, the trigger mask,
+and optionally a pulsar's pulses. Two runs of one code differ, because the mask filler fills
+masked samples with random numbers (an unseeded generator in the old code, a seed in pirate's),
+and such pairs give the floors (`--floor`); two pirate runs of the same config, flags and seed
+are byte-identical, which the report says first. The width of a pulse is the thing to keep in
+mind when reading the results: the two codes search the same set of widths, but pirate searches
+them all in each tree, while bonsai splits them among trees that start minutes apart, so early in
+a run pirate finds wide events that bonsai cannot yet see. See "Comparing two runs" in
+`misc/chimefrb/README.md` for the results.

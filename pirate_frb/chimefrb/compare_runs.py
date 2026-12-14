@@ -60,9 +60,11 @@ PULSAR_MIN_SNR = 6.0
 PULSAR_DM_WINDOW = 2.0
 PULSAR_MATCH_SECONDS = 0.05
 
-# A scale for the mask filler's V, relative: 03-compare-frontend.py's bound on the float32
-# roundoff that the RFI chain and the filler add, measured on CHIME data where both chains made
-# the same decisions. Printed beside the counts, as a scale; nothing is judged against it.
+# A scale for the mask filler's V, relative: a bound on the float32 roundoff that the RFI chain
+# and the filler add where two chains make the same decisions. On CHIME data, the old chain's
+# output and pirate's differ by at most 2.2e-4 of a channel's rms at an unmasked sample, so V, a
+# running mean of squares, by at most 4.4e-4; the two fillers' own roundoff adds 5e-5. Printed
+# beside the counts, as a scale; nothing is judged against it.
 V_SCALE = 5.0e-4
 
 CAUSES = ('near threshold', 'startup', 'trigger mask', 'normalization', 'front end', 'band', 'unexplained')

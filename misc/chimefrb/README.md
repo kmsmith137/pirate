@@ -13,21 +13,17 @@ pipeline, which is what a spot check runs against; the checks themselves live in
                         the mask with the one saved in real time -- see below
     02-run-oldpipe.py   runs the whole real-time search (RFI chain and bonsai) offline,
                         on saved data or on noise -- see below
-    03-compare-frontend.py
-                        runs pirate's front end (RFI chain and mask filler) on the files of
-                        02's runs, and compares it with the old one -- see below
     04-check-offline.py checks on pirate's whole search of saved data ('pirate_frb cfrb
                         run_acq'), against noise and against 02's runs -- see below
-    05-compare-oldpipe.py
-                        compares two runs of either code, cell by cell, event by event, pulse
-                        by pulse, startup and weights: pirate against 02's runs, and the floors
-                        -- see below
     oldpipe_runner/     its C++ runner, and checks on its output (pirate_frb.chimefrb.BonsaiRunReader
                         reads the output)
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
     spot_checks/        the spot checks, their runner and their harness -- see its README
     oldpipe/            the build, plus the spot checks' compiled drivers -- gitignored
+
+Two runs of either code (02's, or pirate's 'pirate_frb cfrb run_acq') are compared by
+'pirate_frb cfrb compare_runs', which is part of pirate -- see "Comparing two runs" below.
 
 `~/ch/extern` holds pristine reference clones and is never modified.  `build_oldpipe.sh`
 rsyncs each repo into `oldpipe/src/`, applies the patches, and builds there, so a working
@@ -338,51 +334,6 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 B0458+46's global maximum is at the pulsar's DM (`pulsar`), and measures the spread between
 two runs (`spread`).
 
-## Comparing pirate's front end with the old pipeline
-
-`03-compare-frontend.py` runs pirate's front end -- `ChimePreDedisperser` with a
-`GpuMaskFillingKernel`: decode, RFI chain, mask filler -- on exactly the files of
-`02-run-oldpipe.py` run directories, and compares it with what the old pipeline did with them:
-
-    misc/chimefrb/03-compare-frontend.py <rundir> ... [--prescale-after-decode] [-v]
-
-    # e.g. all twelve beams of the run above:
-    #   misc/chimefrb/03-compare-frontend.py /scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56/beam_*
-
-It runs under pirate's python 3 and reads only the run directories, not `oldpipe/`.  The chain
-is built from the run's RFI json and the filler from its bonsai config, both checked against the
-manifest's sha256, and pirate's block k is bonsai's chunk k.  For each run it compares every
-file's RFI mask with the saved one; the filler's state after every block with `filler.npy` (W
-exactly, V to 5e-4 relative) and the variance record entry computed from it; and, for chunks
-dumped with `--dump-chunks`, the chain's final output with bonsai's input.  The script's
-docstring gives each tolerance and its reason.  About 5 s per 13-minute beam with the files in
-the page cache, plus 4 s per dumped chunk.  Exit status 0 if everything agrees.
-
-**Results** on B0458+46 (2026-12-05): the twelve beams above (195 chunks each), and dumps of
-chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
-
-- The chain's output agrees.  In all five dumped chunks the weights are identical, nothing is
-  non-finite, and the intensity differs by at most 1.3e-5 of the data's level (1.1e-4 of the
-  channel's rms), 0.05 of the detrender spot checks' tolerances.
-- The RFI masks differ in a few chunks, near a threshold.  Neither code reproduces every saved
-  mask: pirate misses it in 43 of the 2340 chunks, and the old code (`01-reproduce-rfimask.py`)
-  in 28, 20 of them the same way.  So the two chains disagree in 31 chunks, 1 to 4 per beam: a
-  few whole time samples across 510-570 coarse channels (a clipper along frequency), one
-  16-sample cell of one coarse channel, or single samples.  Where the prescale is applied changes the
-  masks in only 2 of the 2340 chunks (`--prescale-after-decode`).
-- The filler agrees where the masks agree: W bit for bit, and V typically to 1e-6 (beam 2121,
-  all chunks and channels: median 1.4e-6, 99th percentile 1.8e-5).  Every difference in W, and
-  every V difference above 5e-4, in every beam, is in a run of chunks that starts at one of the
-  31 chunks where the masks disagree.  There V differs by up to 17% in the channels concerned,
-  and the difference falls by about 3x per chunk (it stays in a channel that is masked from
-  then on, whose V the filler keeps).  W differs by up to 0.02, and recovers slowly, since it
-  moves by at most 7.9e-5 per 32 samples.  The variance record, a mean over 1024 channels,
-  differs by more than 5e-4 only after a disagreement, by up to 0.22%.
-- The script judges V in the channels whose mask never differed from the saved one.  These
-  agree to 8.4e-5 or better over the whole run in 8 beams.  In the other 4 they too differ
-  after a disagreement: one of the old chain's own, which the script cannot see, or through
-  channels that share a time sample (the spline detrender fits across frequency).
-
 ## Pirate's whole search of saved data
 
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
@@ -434,7 +385,9 @@ all of it triggers.
 
 **Results** on B0458+46 (2026-12-07; the twelve beams, both configs, with and without the
 prelude, in `/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/{running,running_noprelude}`;
-the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks`):
+the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_masks`). The runs
+were made again on 2026-12-13 to add `rfimask.npy`; every other file is byte-identical to the
+runs these results were measured on (`compare_runs`), so they stand:
 
 - The prelude: its masks differ from the (reversed) saved ones in 42 of 2340 blocks, the data's
   in 43, 38 of them mirror images of each other (threshold decisions; the old chain's own
@@ -474,95 +427,147 @@ the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_
   ends, and it is not.
 - The estimator takes 2.6 ms per block without subbands (3.3 ms with).
 
-## Comparing pirate with the old pipeline
+## Comparing two runs: `pirate_frb cfrb compare_runs`
 
-`05-compare-oldpipe.py` compares two sets of runs of the same files, beam by beam: pirate's
-(`pirate_frb cfrb run_acq`) against the old pipeline's (`02-run-oldpipe.py`), or two
-runs of one code, which measures the floor (both codes fill masked samples with random numbers).
-Each run's coarse triggers are first reduced to a common grid of 6.47 DM x 126 ms cells, into
-which every coarse cell of either code nests. The script's docstring defines every statistic;
-`--help` prints it.
+`pirate_frb cfrb compare_runs A B` compares two searches of the same data, beam by beam, and
+prints one fixed report. Each side is pirate's (`pirate_frb cfrb run_acq`) or the old
+pipeline's (`02-run-oldpipe.py`), and any pair works: the old pipeline against pirate, pirate
+against pirate (another config, other flags, another seed), the old pipeline against itself. The
+report covers the front end (the two RFI chains' masks, the mask filler's state and the variance
+record), when each run starts searching at each DM, the triggers cell by cell and event by event
+(with a cause for every event that only one run has), the peak finder's weights, the trigger
+mask, and optionally a pulsar's pulses. Differences are information, not failures: the exit
+status is 1 only if the two runs cannot be compared (not of the same files, or trees that do not
+fit a common grid). Two pirate runs of the same config, flags, seed and files are byte-identical;
+the report then says IDENTICAL and stops, which makes the command a regression check too.
+`--help` defines every statistic; the code is `pirate_frb/chimefrb/compare_runs.py`.
 
-    S=misc/chimefrb/05-compare-oldpipe.py
     R=/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56
-    O=/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56     # stage 6's run; ${O}_masks is stage 8's
+    O=/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56     # stage 6's runs; ${O}_masks is stage 8's
     F="--floor $O ${O}_masks --floor $R/running/sb $R/running_seed1/sb"
+    C="python -m pirate_frb cfrb compare_runs -j 12"
 
-    $S grid $R/running/sb $R/running_seed1/sb ... $O ${O}_masks --cache $R/compare   # in parallel
-    $S selfcheck $R/running/sb ... --cache $R/compare
-    $S floor $O ${O}_masks --cache $R/compare
-    $S floor $R/running/sb $R/running_seed1/sb --label ${O}_masks --cache $R/compare
-    $S cells $R/running/sb ${O}_masks --cache $R/compare
-    $S events $R/running/sb ${O}_masks $F --cache $R/compare --csv DIR
-    $S pulsar $R/running/sb ${O}_masks --dm 42.2 --period 0.638565 --beams beam_2121 beam_3121 $F
-    $S startup $R/running_noprelude/nosb ${O}_masks
-    $S weights $R/running/nosb ${O}_masks --windows 110-140 340-390 470-480 $F
+    $C $R/running/sb ${O}_masks $F                   # pirate against the old pipeline
+    $C $R/running/nosb ${O}_masks $F                 # the same without subbands
+    $C $R/running/sb ${O}_masks $F --pulsar 42.2 0.638565 --beams beam_2121 beam_3121
+    $C $R/running_noprelude/nosb ${O}_masks          # the front end, both starting cold
+    $C $R/running/nosb $R/running_noprelude/nosb     # what the prelude changes
+    $C $O ${O}_masks                                 # the floors, directly
+    $C $R/running/sb $R/running_seed1/sb
+    $C $R/running/sb/beam_2121 $R/identity_rerun/sb/beam_2121    # identity
 
-The grids are cached under `--cache` (100 MB per run; 8 GB for the 84 runs of B0458+46 below),
-and built in 2-5 s per run. The comparison code is kept out of `pirate_frb`.
+Each run's live triggers are first reduced to a common grid, here of 6.47 DM x 128 samples (126
+ms): the largest coarse DM cell and time cell of any tree of either run, into which every coarse
+cell of both nests. An event is a connected group of grid cells at or above a threshold (7, 8.5
+and 10 by default), and events of the two runs match if they come within 2 cells. Two runs of one
+code differ, because the mask filler fills masked samples with random numbers (an unseeded
+generator in the old code, a seed in pirate's); `--floor` names pairs of such runs, whose 95th
+percentiles of the SNR difference of matched events (per threshold) and of the weights' ratio
+over its running median (per band) are the floors that two of the causes use. A comparison with
+the old pipeline takes about 75 s for the 12 beams with two floor pairs, an identity check 3 s
+per beam.
 
-**The runs**: pirate's runs of the previous section, plus `$R/running_seed1/sb` (running weights
-with the prelude, subbands, the mask filler's seed 1), for the floor; and one beam of a second
-acquisition, B0037+56 (beam 3146, 299 blocks, 20 minutes): the old pipeline twice,
+**The runs**: pirate's runs of the previous section; `$R/running_seed1/sb` (subbands, the mask
+filler's seed 1), for the floor; `$R/identity_rerun/sb/beam_2121`, a second run of beam 2121 of
+`running/sb`, for the identity check; and one beam of a second acquisition, B0037+56 (beam 3146,
+299 blocks, 20 minutes): the old pipeline twice,
 `/scratch/oldpipe_runs/frb_B0037+56_down3_2026-05-22-09-26{,_rerun}`, and pirate's
 `running/{nosb,sb}`, `running_noprelude/{nosb,sb}` and `running_seed1/sb` under
 `/scratch/pirate_runs/frb_B0037+56_down3_2026-05-22-09-26`.
 
-**Results** (2026-12-13; pirate with running weights and the prelude against stage 8's old
-runs; `sb`, the subband config, is the reference, as its half-bands are pirate's counterpart of
-bonsai's spectral-index trials; `nosb` beside it):
+**Results** (2026-12-14; pirate with running weights against stage 8's old runs; `sb`, the
+subband config, is the reference, as its half-bands are pirate's counterpart of bonsai's
+spectral-index trials; `nosb` beside it):
 
-- Self-checks pass on all 91 runs: each grid keeps its run's largest trigger, a run compared with
-  itself matches every event, and the masked fractions reproduce the manifests'.
+- Identity: the second run of beam 2121 is IDENTICAL to the first. Every pirate run made again
+  on 2026-12-13 is byte-identical to the earlier one in every file they share (it adds
+  `rfimask.npy`).
+- The front end (`running_noprelude/nosb`, so that both fillers start cold):
+  - The two chains' RFI masks differ in 31 of the 2340 chunks, 1 to 4 per beam, on decisions
+    near a threshold: a few whole time samples across 510-570 coarse channels (a clipper along
+    frequency), one 16-sample cell of one coarse channel, or single samples. Neither chain
+    reproduces every mask the L1 server saved in the files: pirate's misses it in 43 chunks, the
+    old one's (`01-reproduce-rfimask.py`) in 28, 20 of them the same way. Where the prescale is
+    applied (inside the decode, as pirate and the L1 server did, or after it, as 02 does) changes
+    the masks in only 2 of the 2340 chunks.
+  - The filler agrees where the masks agree: W bit for bit, and V to 2e-6 (median; 99th
+    percentile 4.8e-6), in all channels whose mask has not differed. One exception: in beam
+    3119, before chunk 113, W differs in 448 of the 31 million (chunk, channel), downstream of
+    60 differing mask samples at chunk 85, which the spline detrender (a fit across frequency)
+    carries to other channels. In a channel whose mask has differed, from then on, V differs by up
+    to 14% (of the larger of the two) and the difference falls by about 3x per chunk; W differs by
+    up to 0.02, and recovers slowly, since it moves by at most 7.9e-5 per 32 samples. The variance
+    record, a mean over 1024 channels, differs by at most 0.22%.
+  - The chain's own output was also checked (2026-12-05) on the chunks that 02's `--dump-chunks`
+    saves (chunks 0 and 5 of beam 0121, 0, 97 and 194 of beam 2121): the weights identical,
+    nothing non-finite, the intensity within 1.3e-5 of the data's level (1.1e-4 of the channel's
+    rms), 0.05 of the detrender spot checks' tolerances.
+- The prelude (`running/nosb` against `running_noprelude/nosb`): the RFI masks are identical (the
+  chain keeps no state between blocks). The filler's W is never bit-identical (one run starts
+  warm, the other cold), and V agrees to 5e-4 after 6 to 20 chunks (83 in beam 1123).
 - The floors, on B0458+46. Two runs of one code differ by 5-9% rms in the grid cells (old
-  pipeline; pirate 6-10%), and match only 74-88% of their events: an event near the threshold in one run is often
-  just below it in the other. The 95th percentile of the SNR difference of matched events is 1.1-1.6
-  for the old pipeline and 2.1-2.4 for pirate (most events are in the strong RFI bursts), and of
-  the weights' normalized ratio (`weights`) 0.16% and 0.39%. The mask filler's state is identical
-  in the two runs of every beam, in both codes.
-- The two codes search the same widths at every DM (pirate's profiles have the shapes and widths of
-  bonsai's five trees' profiles together, up to 48 samples effective, 47 ms), but pirate searches
-  all of them from the start, while bonsai's trees for wide pulses start up only after 380-500 s
-  on these acquisitions. Most differences follow from that. Where all of bonsai's trees are running,
-  the grid cells agree to a median ratio of 1.01-1.02 (`sb`; 0.94-0.96 without subbands, where
-  bonsai's two spectral-index trials give it more trials per cell), rms 8-15%, correlation
-  0.58-0.75 (floors: 0.78-0.88).
+  pipeline; pirate 6-10%), correlation 0.79-0.88, and match only 74-88% of their events: an
+  event near the threshold in one run is often just below it in the other. The 95th percentile
+  of the SNR difference of matched events is 1.1-1.6 for the old pipeline and 2.1-2.4 for pirate
+  (most events are in the strong RFI bursts); of the weights' normalized ratio, 0.16% for the old
+  pipeline, and 0.39% for pirate's full band (0.44-0.53% for its half-bands). The mask filler's
+  state is identical in the two runs of every beam, in both codes, and so are pirate's RFI masks
+  (the old pipeline's first runs predate its rfimask.npy).
+- The two codes search the same widths at every DM (pirate's profiles have the shapes and widths
+  of bonsai's five trees' profiles together, up to 48 samples effective, 47 ms), but pirate
+  searches all of them from the start, while bonsai's trees for wide pulses start only after
+  430-600 s on these acquisitions. Most differences follow from that. Where both codes have every
+  trial live (for bonsai, its widest tree has started), the grid cells agree to a median ratio of
+  1.01-1.02 (`sb`; 0.94-0.96 without subbands, where bonsai's two spectral-index trials give it
+  more trials per cell), rms 8-14%, correlation 0.58-0.67 (0.67-0.75 without subbands; floors
+  0.79-0.88).
 - Events on B0458+46 (12 beams, 2.6 h), at thresholds 7, 8.5 (CHIME's production threshold) and
   10. Without subbands, pirate finds 261 of bonsai's 277 events at 7, 85 of 88 at 8.5 and all 24
-  at 10; the rest are within the floor. Pirate has 4-12 times as many (1258, 458, 284), mostly
-  before bonsai's tree for their width is running, in the broadband RFI events at 110-140 s and
-  340-390 s. Where bonsai is fully running, pirate has 90, 14 and 7 events; all but 5 are matched
-  or within the floor, and the matched ones are 1.04 times bonsai's value (median, at 7). The 5
-  are in the 470-480 s event, won by pirate's widest profile at 1.4-1.6 times bonsai's maximum
-  nearby (from its tree 4 in most), with or without the prelude, while the weights agree to 1-3%; one is above 10 (12.4 against
-  9.0 and 9.1 in the two old runs, beam 2123, DM 139).  They are the tail of a broad spread, not a
-  separate effect: event by event, the two codes' values scatter by about 15% (their trials
-  differ), and the events above 7 where bonsai is fully running reach 1.55 times bonsai's value
-  in pirate's events and 1.38 times pirate's in bonsai's.  Bonsai's spectral-index trials cannot
-  explain it: these events are from the run without subbands, where pirate has only the full
-  band, and for any spectrum bonsai's two trials lose at most 7% against a flat sum. With subbands, pirate's trigger mask
-  removes some of bonsai's events in the three beams with the strongest burst (153, 63 and 17
-  at the three thresholds): it masks 13% of tree-0 cells at 340-390 s, bonsai 1.8%. Pirate's
-  half-bands win 52, 28 and 10 events bonsai does not find. With subbands nothing is unexplained.
+  at 10; the rest are within the floor ("near threshold"). Pirate has 4-12 times as many (1258,
+  458, 284), mostly before bonsai's tree for their width is running ("startup": 651, 406, 259),
+  in the broadband RFI events at 110-140 s and 340-390 s. Where both codes have every trial live,
+  pirate has 90, 14 and 7 events; all but 5 are matched or within the floor, and the matched ones
+  are 1.04 times bonsai's maximum nearby (median, at 7; 16-84% 0.97-1.20, and bonsai's matched
+  events are 0.89 of pirate's, 0.81-1.00). The 5 are in the 470-480 s event, won by pirate's
+  widest profile at 1.4-1.6 times bonsai's maximum nearby (from its tree 4 in most), with or
+  without the prelude; their weights' ratio is within the floor (none is "normalization"). One is
+  above 10 (12.4 against 9.0 and 9.1 in the two old runs, beam 2123, DM 139). They are the tail of
+  a broad spread, not a separate effect: event by event, the two codes' values scatter by about
+  15% (their trials differ). Bonsai's spectral-index trials cannot explain it: these events are
+  from the run without subbands, where pirate has only the full band, and for any spectrum
+  bonsai's two trials lose at most 7% against a flat sum. With subbands, pirate's trigger mask
+  removes some of bonsai's events in the three beams with the strongest burst (153, 63 and 17 at
+  the three thresholds, "trigger mask"), and pirate's half-bands win 53, 28 and 10 events that
+  bonsai does not find ("band"); 11 and 5 more, at 7 and 8.5, have pirate's weights for the
+  winning width high against bonsai's beyond the floor ("normalization"). With subbands nothing
+  is unexplained.
 - The pulsar, B0458+46 (beams 2121 and 3121): the codes find the same 34 pulses where both are
-  running, at 1.12 times bonsai's SNR without subbands and 1.19 with them (medians; the floors
-  1.00 with 2.5% scatter). Early in the run only bonsai's tree 0 is running, which does not
-  search the widths that win in pirate (6-24 ms), and beam 2121's ratio is higher (1.20). The
-  winning DM cell agrees in 27 of 34 pulses, the time cell within one in 32. Pirate's decoded
-  DM is 0.22-0.35 below the catalogue's 42.2. In beam 2121, pirate finds 43 pulses before
-  bonsai's startup (97 s), the brightest at SNR 17.6.
-- Startup, per DM (`startup`): without the prelude, pirate starts later than bonsai by 177-185 s
-  in its tree 0 and 87-101 s in tree 1, and at about the same time in trees 2 and 3 (-12 to +34
-  s); with the prelude, earlier by 52-64 s, 153-175 s, 270-298 s and 226-272 s. Pirate's start
-  is its first live chunk (`ChimeRunReader.live()`): unmasked, with nonzero weights in force,
-  which comes one chunk after the trigger mask clears.
-- Weights, chunk by chunk (`weights`, without subbands): the ratio of pirate's to bonsai's,
-  over its 85-s running median, scatters by 0.5-3% rms (95th percentile 1.1-6.3%, against 0.16%
-  and 0.39% for two runs of one code) after both have started; up to 8% rms at 110-140 s and 12%
-  at 340-390 s, in the RFI bursts.
-- B0037+56: the pulsar is not detected in beam 3146 by either code (no periodicity near 1.118 s
-  at DM 92.5). Pirate finds 79 of bonsai's 80 events at 7, and all of them at 8.5 and 10; pirate's
-  other events all come before bonsai is fully running. Startup as on B0458+46.
+  searching, at 1.12 times bonsai's SNR without subbands and 1.19 with them (medians; the floors
+  1.00 with 2.5% scatter). Early in the run only bonsai's narrow trees are running, which do not
+  search the widths that win in pirate (6-24 ms): none of the 34 is "width-aware", and beam
+  2121's ratio is higher (1.20 without subbands, 1.22 with). Pirate's winning DM is 0.22-0.35
+  below the catalogue's 42.2 (median per beam), bonsai's 0.55 (its coarse cell's centre). In beam
+  2121, pirate finds 35 pulses (38 with subbands) before bonsai has any trial live at that DM
+  (89 s), the brightest at SNR 17.6.
+- Startup, per DM (some trial live at the DM): without the prelude, pirate starts later than
+  bonsai by 177-183 s at the DMs of its tree 0 and 89-99 s in tree 1, and at about the same time
+  above DM 3313 (-12 to +54 s); with the prelude, earlier by 52-64 s, 153-171 s, 266-290 s and
+  205-266 s. Bonsai has a first trial live at 87-121 s up to DM 1656 and at 443-487 s above DM
+  6625, and every trial (its widest tree) from 431-604 s. A run's start is its first live chunk:
+  for pirate, unmasked with nonzero weights in force (`ChimeRunReader.live()`), one chunk after
+  the trigger mask clears.
+- Weights, chunk by chunk (without subbands): the ratio of pirate's to bonsai's, over its 85-s
+  running median, scatters by 0.6-2.7% rms per DM range and width (95th percentile 1.4-5.1%,
+  against 0.16% and 0.39% for two runs of one code) after both have started.
+- The trigger mask: each code's own percentage is in the previous section. On the common grid
+  (each trial counted from its own first live chunk), bonsai masks 1.00%, 0.13%, 0.06% and
+  0.14% of its (tree, row, trial, chunk) in the four DM ranges, pirate with subbands 1.01%,
+  0.88%, 0.64% and 0.41%, and pirate without subbands nothing with the prelude, 0.94%, 1.17%,
+  0.02% and 0.04% without it.
+- B0037+56: pirate finds 79 of bonsai's 80 events at 7, and all of them at 8.5 and 10; none of
+  pirate's events comes where both codes have every trial live. The pulsar is not detected in beam
+  3146 by either code: within 2 DM of 92.5, each has a handful of maxima above 6 in 20 minutes
+  (11 and 9), and only one coincides. Startup as on B0458+46.
 
 ## Spot checks
 
