@@ -436,11 +436,11 @@ class ChimeOfflineDedisperser:
             trees.append({'ndm_out': int(tree.ndm_out), 'nt_out': int(tree.nt_out),
                           'ndm_wt': int(tree.ndm_wt), 'nt_wt': int(tree.nt_wt),
                           'nprofiles': int(tree.nprofiles), 'nsubbands': int(tree.frequency_subbands.N),
-                          'nt_ds': int(tree.nt_ds), 'dm_min': float(tree.dm_min), 'dm_max': float(tree.dm_max),
-                          'Dcore': int(cd.Dcores[itree])})
+                          'nt_ds': int(tree.nt_ds), 'dm_min': float(tree.dm_min), 'dm_max': float(tree.dm_max)})
 
         return {
             'kind': 'ChimeOfflineDedisperser',
+            'format_version': ChimeRunWriter.FORMAT_VERSION,
             'nchunks': nblocks,
             'nt_chunk': self.ntime,
             'nfreq': nfreq,

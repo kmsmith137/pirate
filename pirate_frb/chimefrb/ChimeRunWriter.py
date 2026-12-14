@@ -17,7 +17,14 @@ class ChimeRunWriter:
 
     The files are memory-mapped ``.npy`` files of the full size, created by the constructor.
     Call :meth:`write_chunk` after each chunk, then :meth:`close`.
+
+    ``FORMAT_VERSION`` is the version of the run-directory format (``manifest.json`` and the
+    ``.npy`` files): ChimeOfflineDedisperser writes it as ``manifest['format_version']``, and
+    ChimeRunReader refuses a run directory with any other value. Increment it whenever a change
+    would make ChimeRunReader misread a run directory written before the change.
     """
+
+    FORMAT_VERSION = 1
 
     def __init__(self, rundir, cd, nchunks, rw):
         """

@@ -124,10 +124,6 @@ struct DedispersionPlan
     // Returns a Params::minimal() plan built from 'config', cross-checked field by field
     // against the yaml; a disagreement throws, naming the field and both values. Nothing is
     // adopted from the yaml: a minimal plan is a pure function of its config.
-    //
-    // Note that decoding the producer's out_argmax tokens needs one thing this plan does
-    // NOT carry, because it is a property of the producer's compiled kernels rather than of
-    // the plan: their per-tree Dcore. See decode_argmax() below, and FrbGrouper::dcores.
     static std::shared_ptr<DedispersionPlan> from_yaml(const DedispersionConfig &config,
                                                        const YamlFile &plan_yaml);
 
@@ -149,16 +145,14 @@ struct DedispersionPlan
     // Inputs (see notes/dedispersion.tex for details of the out_argmax token format):
     //
     //   argmax_token = uint32 token from trees[itree]'s out_argmax array.
-    //   Dcore = the PRODUCING kernel's internal time-downsampling factor (see below)
     //   0 <= itree < ntrees
     //   0 <= idm_coarse < trees[itree].ndm_out     (dm index in out_max/out_argmax)
     //   0 <= itime_coarse < trees[itree].nt_out    (time index in out_max/out_argmax)
     //
-    // 'Dcore' sets the time granularity of the token's fine-time field, and is a property of
-    // the peak-finding kernel that WROTE the token rather than of this plan. Take it from:
-    //    - GpuDedisperser::Dcores[itree] for GPU tokens,
-    //    - ReferenceDedisperserBase::Dcores[itree] for reference tokens
-    //    - FrbGrouper::dcores[itree] on the consumer side of a grouper handshake
+    // The token records the Dcore of the peak-finding kernel that wrote it (see
+    // PeakFindingKernel.hpp), which sets the time granularity of its fine-time field. So the
+    // plan alone decodes it, whichever kernel wrote it (GPU or reference, this pirate_frb
+    // build or another).
     //
     // Outputs are TOPLEVEL-relative: tree-freq channels of the rank-toplevel_tree_rank
     // gridding, and full-resolution time samples with t=0 at the start of the current
@@ -193,10 +187,10 @@ struct DedispersionPlan
     // tmax at the two edge channels (where the tree delays are exact, not tree-rounded).
     // The range has length 1 (tmax == tmin + 1) iff (p == 0 and primary_tree_index == 0).
     //
-    // Throws an exception on out-of-range indices or a malformed token.
+    // Throws an exception on out-of-range indices or a malformed token (including a token
+    // with no Dcore field, e.g. an out_argmax element that no kernel wrote).
 
-    void decode_argmax(uint argmax_token, long itree, long Dcore,
-                       long idm_coarse, long itime_coarse,
+    void decode_argmax(uint argmax_token, long itree, long idm_coarse, long itime_coarse,
                        long &fmin, long &fmax, long &tlo, long &thi, long &p) const;
 
 

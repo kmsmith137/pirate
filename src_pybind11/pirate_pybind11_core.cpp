@@ -1940,8 +1940,7 @@ void register_core_bindings(pybind11::module &m)
           .def("_release_output", &FrbGrouper::release_output, py::arg("seq_id"),
                "Record that the caller is done with 'seq_id' (emits CONSUMED).")
           // Vectorized decode of out_argmax tokens, through the producer's DedispersionPlan
-          // (rebuilt at handshake) and the producer's per-tree 'dcores' (sent as their own
-          // handshake field), so tokens decode correctly even if this process runs a
+          // (rebuilt at handshake), so tokens decode correctly even if this process runs a
           // different pirate_frb build. Valid only after the handshake.
           //
           // These two are what the production event path calls (pirate_frb.rpc.FrbGrouper's
@@ -1973,16 +1972,8 @@ void register_core_bindings(pybind11::module &m)
 
                    // Per-element validation (out-of-range itree, malformed tokens,
                    // out-of-range dm/time indices) all comes from decode_argmax() itself.
-                   //
-                   // The one thing that has to be guarded here is the 'dcores' lookup, since
-                   // it is indexed by the caller's itree. Its fallback value is never read:
-                   // decode_argmax() range-checks itree before it looks at Dcore, so an
-                   // out-of-range itree throws there, with that function's message.
                    for (long i = 0; i < n; i++) {
-                       long it = itrees.data[i];
-                       long dc = ((it >= 0) && (it < plan.ntrees)) ? self.dcores.at(it) : 1;
-
-                       plan.decode_argmax(tokens.data[i], it, dc,
+                       plan.decode_argmax(tokens.data[i], itrees.data[i],
                                           idms.data[i], itimes.data[i],
                                           fmins.data[i], fmaxs.data[i], tlos.data[i],
                                           this_.data[i], ps.data[i]);
@@ -2069,7 +2060,6 @@ void register_core_bindings(pybind11::module &m)
           .def_readonly("ntrees", &FrbGrouper::ntrees)
           .def_readonly("ndm_out", &FrbGrouper::ndm_out)
           .def_readonly("nt_out", &FrbGrouper::nt_out)
-          .def_readonly("dcores", &FrbGrouper::dcores)
           .def_readonly("dedispersion_config", &FrbGrouper::dedispersion_config)
           .def_readonly("dedispersion_plan", &FrbGrouper::dedispersion_plan)
           .def_readonly("xengine_metadata", &FrbGrouper::xengine_metadata)

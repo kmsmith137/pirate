@@ -44,6 +44,7 @@ force within the run, and one more after its last update.
     19, the 18 and the one whose last update has nonzero weights.
 """
 
+import json
 import os
 import shutil
 
@@ -150,12 +151,17 @@ def _mask_diff(new, saved, reverse):
     return n
 
 
-def _expect_raise(exc, f, *args, **kwds):
+def _expect_raise(exc, f, *args, match=None, **kwds):
+    """Asserts that f(*args, **kwds) raises 'exc', with the substring 'match' in its message
+    if 'match' is not None."""
+    name = getattr(f, "__name__", f)
     try:
         f(*args, **kwds)
-    except exc:
+    except exc as e:
+        if (match is not None) and (match not in str(e)):
+            raise AssertionError(f'expected the {exc.__name__} from {name}() to mention {match!r}, got: {e}')
         return
-    raise AssertionError(f'expected {getattr(f, "__name__", f)}() to raise {exc.__name__}')
+    raise AssertionError(f'expected {name}() to raise {exc.__name__}')
 
 
 def _bitwise_equal(a, b, what):
@@ -301,6 +307,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     import cupy as cp
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
+    from .ChimeRunWriter import ChimeRunWriter
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
 
@@ -430,6 +437,28 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         for c_min in (0, 2, nblocks + 1):
             got = run.trigger_mask_percentage(tmin=c_min * t_chunk)
             assert got == by_hand(c_min), (tag, c_min, got, by_hand(c_min))
+
+        # A fresh ChimeRunReader refuses a manifest whose format_version is wrong or missing,
+        # naming format_version. This comes before the weights-file mutations below, which
+        # leave a run that the reader refuses for another reason. Each bad manifest is written
+        # to a temporary name and then moved into place (as below), and the original restored.
+        mpath = os.path.join(rundir, 'manifest.json')
+        with open(mpath) as f:
+            original = f.read()
+        good = json.loads(original)
+        v = ChimeRunWriter.FORMAT_VERSION
+        assert good['format_version'] == v, tag
+        wrong = [v - 1, v + 1, str(v), None][int(rng.integers(4))]
+        missing = {k: x for (k, x) in good.items() if k != 'format_version'}
+        for bad in (dict(good, format_version=wrong), missing):
+            with open(mpath + '.tmp', 'w') as f:
+                json.dump(bad, f)
+            os.replace(mpath + '.tmp', mpath)
+            _expect_raise(ValueError, ChimeRunReader, rundir, match='format_version')
+        with open(mpath + '.tmp', 'w') as f:
+            f.write(original)
+        os.replace(mpath + '.tmp', mpath)
+        ChimeRunReader(rundir)
 
         # A fresh ChimeRunReader refuses a run whose weights file has the wrong shape: one
         # tree's weights with their last two axes swapped (when that changes the shape, i.e.

@@ -136,8 +136,6 @@ class ChimeDedisperser:
     - ``plan`` -- its DedispersionPlan, built with ``input_freq_descending=True``.
     - ``nfreq``, ``nt_in`` (int) -- input channels, and time samples per chunk.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
-    - ``Dcores`` (list of int) -- each peak-finder's internal time downsampling. Pass
-      ``Dcores[itree]`` to ``plan.decode_argmax()`` to decode ``out_argmax[itree]``.
     - ``wt_shapes`` (list of tuple) -- the logical weight shape ``(1, ndm_wt, nt_wt, N, P)``
       that :meth:`set_weights` takes, where N is the number of frequency subbands and P of
       peak-finding profiles.
@@ -223,7 +221,7 @@ class ChimeDedisperser:
         self.lds_kernel = GpuLaggedDownsamplingKernel(plan.lds_params) if (self.npri > 1) else None
 
         self.sb_kernels, self.pf_kernels, self.pfsq_kernels = [], [], []
-        self.Dcores, self.wt_shapes = [], []
+        self.wt_shapes = []
         self._sb_shapes = []         # (Dpf, M, nt_ds) per tree
         self._nmsq_geometry = []     # (rows per weight DM cell, subband multiplet edges) per tree
 
@@ -246,7 +244,6 @@ class ChimeDedisperser:
                                                  Dpf * M, nt_ds))
             self.sb_kernels.append(sb)
             self.pf_kernels.append(pf)
-            self.Dcores.append(int(pf.Dcore))
             self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(fs.N),
                                    int(pf.nprofiles)))
             self._sb_shapes.append((Dpf, M, nt_ds))

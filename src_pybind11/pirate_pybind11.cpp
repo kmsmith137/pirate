@@ -54,10 +54,10 @@ namespace pirate {
 // The two decode methods return their results through reference arguments, which python
 // wants as a tuple.
 static py::tuple _plan_decode_argmax(const DedispersionPlan &plan, uint token, long itree,
-                                     long Dcore, long idm_coarse, long itime_coarse)
+                                     long idm_coarse, long itime_coarse)
 {
     long fmin, fmax, tlo, thi, p;
-    plan.decode_argmax(token, itree, Dcore, idm_coarse, itime_coarse, fmin, fmax, tlo, thi, p);
+    plan.decode_argmax(token, itree, idm_coarse, itime_coarse, fmin, fmax, tlo, thi, p);
     return py::make_tuple(fmin, fmax, tlo, thi, p);
 }
 
@@ -505,29 +505,24 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "cross-checked field by field against the yaml; a disagreement raises, naming\n"
                "the field and both values. Nothing is adopted from the yaml: a plan is a pure\n"
                "function of its config.\n\n"
-               "Decoding the producer's out_argmax tokens additionally needs its per-tree\n"
-               "Dcore, which is a property of its compiled kernels rather than of the plan\n"
-               "and travels as its own handshake field (see FrbGrouper.dcores).\n\n"
                "Args:\n"
                "    config: the producer's DedispersionConfig (from the same handshake).\n"
                "    plan_yaml: the producer's ``to_yaml_string()`` output.")
           .def("decode_argmax", &_plan_decode_argmax,
-               py::arg("token"), py::arg("itree"), py::arg("Dcore"),
+               py::arg("token"), py::arg("itree"),
                py::arg("idm_coarse"), py::arg("itime_coarse"),
                "Decode an ``out_argmax`` token into the winning trial parameters, i.e. the\n"
                "(subband, peak-finding profile, fine-grained dm, fine-grained arrival time)\n"
                "responsible for the coarse-grained maximum in tree ``itree``'s ``out_max``\n"
                "array.\n\n"
-               "Raises on out-of-range indices or a malformed token. See DedispersionPlan.hpp\n"
-               "for the full spec.\n\n"
+               "The token records the Dcore (time granularity) of the peak-finding kernel\n"
+               "that wrote it, so the plan alone decodes it.\n\n"
+               "Raises on out-of-range indices or a malformed token, including a token with\n"
+               "no Dcore field (e.g. an ``out_argmax`` element that no kernel wrote). See\n"
+               "DedispersionPlan.hpp for the full spec.\n\n"
                "Args:\n"
                "    token: uint32 token from tree ``itree``'s ``out_argmax`` array.\n"
                "    itree: tree index, in ``[0, ntrees)``.\n"
-               "    Dcore: internal time-downsampling factor of the peak-finding kernel that\n"
-               "        WROTE the token -- ``GpuDedisperser.Dcores[itree]``,\n"
-               "        ``ReferenceDedisperser.Dcores[itree]``, or ``FrbGrouper.dcores[itree]``.\n"
-               "        It is a property of that kernel, not of this plan, which is why it is\n"
-               "        an argument; a wrong (but legal) value silently mis-decodes fine times.\n"
                "    idm_coarse: dm index into ``out_max`` / ``out_argmax``, in\n"
                "        ``[0, trees[itree].ndm_out)``.\n"
                "    itime_coarse: time index into ``out_max`` / ``out_argmax``, in\n"
@@ -668,9 +663,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_readonly("Dcores", &GpuDedisperser::Dcores,
                "Per-tree internal time-downsampling factors of the GPU peak-finding kernels\n"
                "(length ntrees). Compiled into the cdd2 kernels, so they cannot be predicted\n"
-               "from the plan: pass Dcores[itree] to DedispersionPlan.decode_argmax() to\n"
-               "decode this dedisperser's out_argmax tokens, and Dcores= to\n"
-               "ReferenceDedisperser to make its tokens identical to these kernels'.")
+               "from the plan. Pass them to ``ReferenceDedisperser(Dcores=)`` to reproduce\n"
+               "this dedisperser's outputs (out_max and out_argmax). Decoding a token does\n"
+               "not need them: every token records its own Dcore.")
           .def("allocate", &GpuDedisperser::allocate,
                py::arg("gpu_allocator"), py::arg("host_allocator"),
                py::call_guard<py::gil_scoped_release>(),   // GPU/host buffer allocation + worker spawn
@@ -792,11 +787,11 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         "All three produce the same peak-finding output, modulo float roundoff.\n"
         "\n"
         "Dcores (list of int, length ntrees) sets the peak-finders' internal time\n"
-        "downsampling, which is the time granularity of their out_argmax tokens. The\n"
-        "default is one profile evaluation per output bin at the coarsest level\n"
-        "(trees[i].time_downsampling). To make the tokens identical to a GpuDedisperser's,\n"
-        "pass its ``Dcores``: the GPU values are compiled into the cdd2 kernels and cannot\n"
-        "be predicted from the plan.\n"
+        "downsampling, which is the time granularity of their out_argmax tokens (every\n"
+        "token records it). The default is one profile evaluation per output bin at the\n"
+        "coarsest level (trees[i].time_downsampling). To reproduce a GpuDedisperser's\n"
+        "outputs (out_max and out_argmax), pass its ``Dcores``: the GPU values are compiled\n"
+        "into the cdd2 kernels and cannot be predicted from the plan.\n"
         "\n"
         "FOOTGUN: in a tree with K = ``pf_kernels[itree].xdm_rank`` > 0, the fourth byte of an\n"
         "``out_argmax[itree]`` token is an extra-DM index mu, and the winning input DM row is\n"

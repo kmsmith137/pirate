@@ -129,13 +129,13 @@ def _test_plan_yaml(config):
         expect_throw(bad, key)
 
 
-def _test_grouper_plan_rebuild(config, plan, dcores, tuples):
+def _test_grouper_plan_rebuild(config, plan, tuples):
     """Rebuild the producer's plan from its yaml, as FrbGrouper does at handshake.
 
     Distinct from _test_plan_yaml() above in one way: the plan is a COMPLETE one, so its yaml
     carries a mega_ringbuf section (which from_yaml() ignores). Decoding through the rebuilt
-    plan must agree with decoding through the original -- with the SAME 'dcores', since those
-    do not travel in the yaml (the grouper gets them from their own handshake field).
+    plan must agree with decoding through the original: the rebuilt plan plus the token is
+    everything a grouper has.
     """
 
     cfg2 = DedispersionConfig.from_yaml_string(config.to_yaml_string())
@@ -146,8 +146,8 @@ def _test_grouper_plan_rebuild(config, plan, dcores, tuples):
     assert p2.ntrees == plan.ntrees
 
     for (itree, token, idm, itout) in tuples:
-        assert (p2.decode_argmax(token, itree, dcores[itree], idm, itout)
-                == _decode(plan, token, itree, dcores[itree], idm, itout)), (itree, token)
+        assert (p2.decode_argmax(token, itree, idm, itout)
+                == _decode(plan, token, itree, idm, itout)), (itree, token)
 
     # Negative test: a missing per-tree key must throw (naming the key).
     bad = yaml.safe_load(plan_yaml)
@@ -162,15 +162,13 @@ def _test_grouper_plan_rebuild(config, plan, dcores, tuples):
     return p2
 
 
-def _decode(plan, token, itree, dcore, idm_coarse, itime_coarse):
+def _decode(plan, token, itree, idm_coarse, itime_coarse):
     """Scalar decode.
 
     Decoding is a DedispersionPlan method; the vectorized form lives on FrbGrouper (see
-    test_server.py).
-
-    'dcore' is the producing peak-finding kernel's core factor, not a plan property -- here
-    it is the value the scout ReferenceDedisperser was built with."""
-    return plan.decode_argmax(token, itree, dcore, idm_coarse, itime_coarse)
+    test_server.py). The plan needs no Dcore: the token records the Dcore of the kernel it
+    is meant for (see _token())."""
+    return plan.decode_argmax(token, itree, idm_coarse, itime_coarse)
 
 
 ####################################################################################################
@@ -234,8 +232,9 @@ def _draw_dcores(plan):
 def _fresh_rdd(plan, dcores):
     """ReferenceDedisperser in tree-domain-input mode, with all pf weights = 1.
 
-    'dcores' must be the same vector the scout was built with, or its tokens would quantize
-    time differently from the ones _decode() is checked against."""
+    'dcores' must be the same vector the scout was built with: the tokens under test carry
+    the scout's Dcores, and eval_tokens() accepts only tokens that carry its own kernel's
+    Dcore. (The Dcore also changes which trials a kernel evaluates, hence its out_max.)"""
     rdd = ReferenceDedisperser(plan, sophistication=0, tree_domain_input=True, Dcores=dcores)
     for w in rdd.wt_arrays:
         w[...] = 1.0
@@ -352,7 +351,7 @@ def _probe_tuples(plan, dcores, r_top, C, tuples):
 
     for i0 in range(0, len(tuples), per_run):
         run_tuples = tuples[i0 : i0 + per_run]
-        dec = [_decode(plan, tok, it, dcores[it], idm, ito)
+        dec = [_decode(plan, tok, it, idm, ito)
                for (it, tok, idm, ito) in run_tuples]
 
         # Global (multi-chunk) positions of the decoded trailing edges (EXCLUSIVE: the
@@ -434,40 +433,30 @@ def _check_bad_tokens(plan, kinfo):
     # m and mu have a byte each, so each has its own smallest out-of-range value: m < fs.M
     # and mu < 2^K, checked separately -- a reader never needs K to parse a token.
     fsM = int(tree.frequency_subbands.M)
-    expect_throw(cf | (fsM << 16), itree, Dcore, 0, 0)        # m out of range
-    expect_throw(cf | ((1 << K) << 24), itree, Dcore, 0, 0)   # mu out of range
-    expect_throw(cf | (P << 8), itree, Dcore, 0, 0)           # p out of range
+    expect_throw(cf | (fsM << 16), itree, 0, 0)        # m out of range
+    expect_throw(cf | ((1 << K) << 24), itree, 0, 0)   # mu out of range
+    expect_throw(cf | (P << 8), itree, 0, 0)           # p out of range
     if Dout < 256:
-        expect_throw(cf | Dout, itree, Dcore, 0, 0)           # t out of range
+        expect_throw(cf | Dout, itree, 0, 0)           # t out of range
 
     for p in range(P):
         lpf = (p - 1) // 3 if p else 0
         if min(Dcore, 2 ** lpf) > 1:
-            expect_throw(cf | (p << 8) | 1, itree, Dcore, 0, 0)   # t not divisible by dt
+            expect_throw(cf | (p << 8) | 1, itree, 0, 0)   # t not divisible by dt
             break
 
-    expect_throw(cf, plan.ntrees, Dcore, 0, 0)          # itree out of range
-    expect_throw(cf, itree, Dcore, tree.ndm_out, 0)     # idm_coarse out of range
-    expect_throw(cf, itree, Dcore, 0, tree.nt_out)      # itime_coarse out of range
+    expect_throw(cf, plan.ntrees, 0, 0)          # itree out of range
+    expect_throw(cf, itree, tree.ndm_out, 0)     # idm_coarse out of range
+    expect_throw(cf, itree, 0, tree.nt_out)      # itime_coarse out of range
 
     # The token's Dcore field: c = 0 (no field), and a legal-looking c whose Dcore = 2*Dout
     # does not divide Dout (when 2*Dout fits the field's limit of 64).
-    expect_throw(0, itree, Dcore, 0, 0)                 # no Dcore field
+    expect_throw(0, itree, 0, 0)                 # no Dcore field
     if 2 * Dout <= 64:
-        expect_throw(_token(0, 0, 2 * Dout), itree, Dcore, 0, 0)   # field's Dcore does not divide Dout
-
-    # INTERIM: a token whose (legal) Dcore field disagrees with the Dcore argument.
-    if Dout > 1:
-        other = (2 * Dcore) if (2 * Dcore <= Dout) else (Dcore // 2)
-        expect_throw(_token(0, 0, other), itree, Dcore, 0, 0)       # INTERIM: field != argument
-
-    # INTERIM: Dcore is a caller-supplied kernel property, so decode_argmax() range-checks it
-    # too: it must be a power of two dividing Dout.
-    expect_throw(cf, itree, 3, 0, 0)                    # INTERIM: Dcore not a power of two
-    expect_throw(cf, itree, 2 * Dout, 0, 0)             # INTERIM: Dcore does not divide Dout
+        expect_throw(_token(0, 0, 2 * Dout), itree, 0, 0)   # field's Dcore does not divide Dout
 
 
-def _check_dm_grid(plan, kinfo, dcores):
+def _check_dm_grid(plan, kinfo):
     """decode_argmax2()'s DM must land on the tree's own delay grid, and inside its DM range.
 
     A dedispersion trial IS a full-band delay: an integer number of toplevel time samples
@@ -494,7 +483,7 @@ def _check_dm_grid(plan, kinfo, dcores):
             for mu in range(1 << K):
                 for idm in (0, tree.ndm_out // 2, tree.ndm_out - 1):
                     tok = _token(m, mu, Dcore)
-                    fmin, fmax, tlo, thi, p = _decode(plan, tok, itree, dcores[itree], idm, 0)
+                    fmin, fmax, tlo, thi, p = _decode(plan, tok, itree, idm, 0)
                     _, _, dm, _, _ = plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
                     d = dm / dpd
                     msg = f"itree={itree} m={m} mu={mu} idm={idm} band=[{fmin},{fmax}] delay={d}"
@@ -611,13 +600,13 @@ def test_decode_argmax():
         assert (1 << (K + int(fs.pf_rank))) == int(tree.dm_downsampling), (itree, K)
     atomic_print(f'test_decode_argmax: xdm_rank by tree = {xdm_ranks}')
 
-    # The Dcores argument must reach the peak-finding kernels: everything below decodes
-    # tokens with 'dcores' and compares against what these kernels actually emitted.
+    # The Dcores argument must reach the peak-finding kernels: the tokens below carry the
+    # Dcores in 'kinfo', and are evaluated by kernels built from 'dcores' (see _fresh_rdd()).
     for itree in range(plan.ntrees):
         assert kinfo[itree][3] == dcores[itree], itree
 
     _check_bad_tokens(plan, kinfo)
-    _check_dm_grid(plan, kinfo, dcores)
+    _check_dm_grid(plan, kinfo)
 
     # Per tree: one token per distinct decoded band (fmin, fmax), i.e. per subband. (Several
     # (m, mu) pairs map to one band -- the fine dms of a multiplet run, and every extra-DM
@@ -631,7 +620,7 @@ def test_decode_argmax():
         first, last = {}, {}
         for m in range(M):
             for mu in range(1 << K):
-                fmin, fmax, _, _, _ = _decode(plan, _token(m, mu, Dcore), itree, dcores[itree], 0, 0)
+                fmin, fmax, _, _, _ = _decode(plan, _token(m, mu, Dcore), itree, 0, 0)
                 first.setdefault((fmin, fmax), (m, mu))
                 last[(fmin, fmax)] = (m, mu)
         tree_bands.append([(_token(m, mu, Dcore), fmn, fmx) for (fmn, fmx), (m, mu) in first.items()])
@@ -655,4 +644,4 @@ def test_decode_argmax():
     _probe_tuples(plan, dcores, r_top, C, tuples)
 
     # Rebuild the plan from its yaml, as FrbGrouper does (reuses the sampled tuples).
-    _test_grouper_plan_rebuild(config, plan, dcores, tuples)
+    _test_grouper_plan_rebuild(config, plan, tuples)

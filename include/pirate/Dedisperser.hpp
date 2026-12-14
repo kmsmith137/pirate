@@ -318,10 +318,10 @@ public:
     std::vector<std::shared_ptr<CoalescedDdKernel2>> cdd2_kernels;
 
     // Per-tree peak-finder core factors, = cdd2_kernels[i]->Dcore (length ntrees). These are
-    // compiled into the cdd2 kernels and cannot be predicted from the plan, so they are what
-    // a consumer of this dedisperser's out_argmax tokens needs in order to decode them:
-    // pass Dcores[itree] to DedispersionPlan::decode_argmax(). Filled by the constructor, so
-    // it is readable before allocate().
+    // compiled into the cdd2 kernels and cannot be predicted from the plan. Pass them to
+    // ReferenceDedisperserBase::Params::Dcores to reproduce this dedisperser's outputs (out_max
+    // and out_argmax). Decoding a token does not need them: every token records its own Dcore
+    // (see PeakFindingKernel.hpp). Filled by the constructor, so readable before allocate().
     std::vector<long> Dcores;
 
     std::shared_ptr<GpuLaggedDownsamplingKernel> lds_kernel;
@@ -453,9 +453,9 @@ struct ReferenceDedisperserBase
 
         // Per-tree peak-finder core factors (length ntrees), or empty for the default
         // Dcores[i] = trees[i].time_downsampling, i.e. one profile evaluation per output
-        // bin at the coarsest level. To make this dedisperser's out_argmax tokens identical
-        // to a GpuDedisperser's, pass its Dcores: the GPU value is a property of the
-        // compiled cdd2 kernel and cannot be predicted from the plan.
+        // bin at the coarsest level. To reproduce a GpuDedisperser's outputs (out_max and
+        // out_argmax), pass its Dcores: the GPU value is a property of the compiled cdd2
+        // kernel and cannot be predicted from the plan.
         std::vector<long> Dcores;
     };
 

@@ -271,13 +271,10 @@ Here are some details that are not obvious from the example code:
    its config, so the rebuilt plan is authoritative and the yaml is only checked
    against it.
 
-   The one thing a consumer needs that is NOT in either yaml is the producer's
-   per-tree `Dcore`, which sets the time granularity of the out_argmax tokens. It
-   is a property of whichever peak-finding kernel the producer happens to have
-   compiled, so it travels as its own handshake field, `dcores`, surfaced as
-   `FrbGrouper::dcores`. A grouper built from a different `pirate` revision
-   cannot re-derive it and would mis-decode every token without it: pass
-   `dcores[itree]` to `DedispersionPlan::decode_argmax()`.
+   The rebuilt plan alone decodes the tokens, even in a grouper built from a
+   different `pirate` revision. The one decode input that is not a property of the
+   plan -- the `Dcore` of the peak-finding kernel that wrote a token, which sets the
+   time granularity of its fine arrival time -- is recorded in each token.
 
 The `FrbGrouper` and `FrbSifterClient` classes aren't well-optimized at all.
 However, I find empirically that the "toy" grouper does not slow down a CHORD-scale search.

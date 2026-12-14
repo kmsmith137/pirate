@@ -224,8 +224,8 @@ def simulate(pulses, ntime):
 
 
 def run_pirate(config, x, weights, descending=True):
-    """ReferenceDedisperser over the stream: (plan, Dcores, out_max, out_argmax), the last two
-    lists over trees of (ndm_out, nchunks * nt_out) arrays."""
+    """ReferenceDedisperser over the stream: (plan, out_max, out_argmax), the last two lists
+    over trees of (ndm_out, nchunks * nt_out) arrays."""
     plan = DedispersionPlan(config, input_freq_descending=descending)
     rdd = ReferenceDedisperser(plan, SOPHISTICATION)
     for (i, w) in enumerate(weights):
@@ -243,10 +243,10 @@ def run_pirate(config, x, weights, descending=True):
             out_argmax[i].append(np.array(rdd.out_argmax[i][0]))
 
     cat = lambda v: [np.concatenate(a, axis=1) for a in v]
-    return (plan, list(rdd.Dcores), cat(out_max), cat(out_argmax))
+    return (plan, cat(out_max), cat(out_argmax))
 
 
-def pirate_peak(plan, Dcores, out_max, out_argmax, p):
+def pirate_peak(plan, out_max, out_argmax, p):
     """The argmax of pirate's out_max in the pulse's window, decoded."""
     g = p['tree']
     tree = plan.trees[g]
@@ -260,7 +260,7 @@ def pirate_peak(plan, Dcores, out_max, out_argmax, p):
     (c, it) = divmod(j, nt_out)
 
     token = int(out_argmax[g][idm, j])
-    (fmin, fmax, tlo, thi, prof) = plan.decode_argmax(token, g, Dcores[g], int(idm), it)
+    (fmin, fmax, tlo, thi, prof) = plan.decode_argmax(token, g, int(idm), it)
     (_, _, dm, ts, _) = plan.decode_argmax2(g, fmin, fmax, tlo, thi, prof)
 
     # The winning trial: fine DM index (the tree's own), and the last tree sample summed at the
@@ -340,7 +340,7 @@ def main():
     tm = [tm0, tm1]
 
     t0 = time.time()
-    (plan, Dcores, out_max, out_argmax) = run_pirate(config, x, weights)
+    (plan, out_max, out_argmax) = run_pirate(config, x, weights)
     t_pirate = time.time() - t0
 
     t.note("runtimes: estimator convergence %.2f s (%d chunks), simulation %.2f s, bonsai %.2f s (incl."
@@ -359,7 +359,7 @@ def main():
     # --------------------------------------------------------------------------------------
     # The comparisons.
 
-    pp = [pirate_peak(plan, Dcores, out_max, out_argmax, p) for p in pulses]
+    pp = [pirate_peak(plan, out_max, out_argmax, p) for p in pulses]
     bp = [bonsai_peak(tm[p['tree']], par[p['tree']], p) for p in pulses]
     report_pulses(t, pulses, pp, bp, step)
 
@@ -463,11 +463,11 @@ def negative_controls(t, config, x, pulses, pp, weights, bounds, bp, step):
     report_control(t, "(a) time at the top of the band", max(ex), min(ex))
 
     # (b) The band reversed.
-    (plan_r, Dcores_r, om_r, oa_r) = run_pirate(config, x, weights, descending=False)
+    (plan_r, om_r, oa_r) = run_pirate(config, x, weights, descending=False)
     ex_dm, ex_t, ratio = [], [], []
     for (p, b) in zip(pulses, bp):
         g = p['tree']
-        a = pirate_peak(plan_r, Dcores_r, om_r, oa_r, p)
+        a = pirate_peak(plan_r, om_r, oa_r, p)
         ex_dm.append(abs(a['dm'] - p['dm']) / ((1 + p['w']) * step[g]))
         ex_t.append(abs(a['ts'] - p['arrival']) / ((1 + p['w'] / 2) * (1 << g)))
         ratio.append(a['snr'] / b['snr'])
@@ -481,10 +481,10 @@ def negative_controls(t, config, x, pulses, pp, weights, bounds, bp, step):
         w = np.array(w)
         w[..., [2, 3]] = w[..., [3, 2]]
         swapped.append(w)
-    (plan_s, Dcores_s, om_s, oa_s) = run_pirate(config, x, swapped)
+    (plan_s, om_s, oa_s) = run_pirate(config, x, swapped)
     ex = []
     for (p, b) in zip(pulses, bp):
-        a = pirate_peak(plan_s, Dcores_s, om_s, oa_s, p)
+        a = pirate_peak(plan_s, om_s, oa_s, p)
         (lo, hi) = bounds[p['tree']]
         r = a['snr'] / b['snr']
         ex.append(max(r / (hi * (1 + SNR_ALLOWANCE)), (lo * (1 - SNR_ALLOWANCE)) / r))

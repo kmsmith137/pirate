@@ -12,6 +12,7 @@ import os
 import numpy as np
 
 from .TreeGeometry import TreeGeometry
+from .ChimeRunWriter import ChimeRunWriter
 
 
 def _live_rows(mask, weights, ndm_out):
@@ -57,12 +58,13 @@ class ChimeRunReader:
 
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
-    - ``manifest.json`` -- what was run (files, configs, seed, prescale, the filler's
-      parameters and the running estimator's, and the prelude), the time reference, the per-tree
-      geometry, and per block of the prelude and the data, the number of mask samples where the
-      RFI chain's mask differs from the one saved in the files (in the prelude, both reversed),
-      or None where a file has no saved mask or one at another resolution; timings, GPU memory
-      and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
+    - ``manifest.json`` -- ``format_version`` (the version of this layout,
+      ``ChimeRunWriter.FORMAT_VERSION``), what was run (files, configs, seed, prescale, the
+      filler's parameters and the running estimator's, and the prelude), the time reference, the
+      per-tree geometry, and per block of the prelude and the data, the number of mask samples
+      where the RFI chain's mask differs from the one saved in the files (in the prelude, both
+      reversed), or None where a file has no saved mask or one at another resolution; timings,
+      GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
       ``tmin=0``).
     - ``files.txt`` -- the data files, in order.
     - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
@@ -93,9 +95,10 @@ class ChimeRunReader:
     - ``vhat_tree<i>.npy`` -- ``(nchunks, nbins, N, P, 2)`` float64: the predicted variance,
       ``(vhat^-, vhat^+)``.
 
-    The constructor checks the shape and dtype of every per-tree file against the run's config,
-    and raises ValueError if one differs: for example, in a run directory written by a version of
-    ChimeOfflineDedisperser with another file layout.
+    The constructor raises ValueError if the manifest's ``format_version`` is missing or is not
+    ``ChimeRunWriter.FORMAT_VERSION``, or if the shape or dtype of a per-tree file differs from
+    what the run's config gives: for example, in a run directory written by a version of
+    ChimeOfflineDedisperser with another layout.
 
     Times are in seconds after FPGA count 0, as in the old pipeline's run directories
     (``manifest['time_reference']``); add ``frame0_nano / 1e9`` for a unix time. Chunk c is the
@@ -121,7 +124,6 @@ class ChimeRunReader:
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
-    - ``Dcores`` (list of int) -- for ``plan.decode_argmax()``.
     """
 
     code = 'pirate'
@@ -134,6 +136,15 @@ class ChimeRunReader:
         with open(os.path.join(self.rundir, 'manifest.json')) as f:
             self.manifest = m = json.load(f)
 
+        # Checked first, before anything else is read from the manifest. (ValueError is what
+        # run_helpers.open_run() reports as "not a readable run directory".)
+        version = m.get('format_version')
+        if version != ChimeRunWriter.FORMAT_VERSION:
+            raise ValueError(f'ChimeRunReader: {self.rundir}: manifest.json has format_version={version!r},'
+                             f' expected {ChimeRunWriter.FORMAT_VERSION}. The run directory was written by a'
+                             ' different version of ChimeOfflineDedisperser (pirate_frb cfrb run_acq), and must be'
+                             ' regenerated.')
+
         self.has_prelude = (m.get('prelude') is not None)
 
         self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
@@ -144,7 +155,6 @@ class ChimeRunReader:
         self.ntrees = int(m['ntrees'])
         self.dt_sample = float(m['dt_sample'])
         self.t0 = float(m['time_reference']['t0'])
-        self.Dcores = [int(t['Dcore']) for t in m['trees']]
         self._trees = self.plan.trees     # plan.trees builds a new list on each access
         self._check_tree_files()
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
@@ -432,7 +442,7 @@ class ChimeRunReader:
         pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
         ``width`` (seconds), ``profile`` and the subband's ``freq_lo``, ``freq_hi`` (MHz)."""
         token = int(self.out_argmax(itree)[ichunk, idm, it])
-        (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, self.Dcores[itree], int(idm), int(it))
+        (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, int(idm), int(it))
         (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
         return {'dm': dm, 'time': self.t0 + (int(ichunk) * self.nt_chunk + tsamp) * self.dt_sample,
                 'width': wsamp * self.dt_sample, 'profile': int(p), 'freq_lo': flo, 'freq_hi': fhi}

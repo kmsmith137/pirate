@@ -1,6 +1,6 @@
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/MegaRingbuf.hpp"
-#include "../include/pirate/PeakFindingKernel.hpp"  // validate_dcore()
+#include "../include/pirate/PeakFindingKernel.hpp"  // parse_argmax_token(), validate_dcore()
 #include "../include/pirate/YamlFile.hpp"  // used in from_yaml()
 #include "../include/pirate/constants.hpp"
 #include "../include/pirate/inlines.hpp"  // pow2(), xdiv(), is_power_of_two(), integer_log2()
@@ -887,7 +887,7 @@ static const DedispersionTree &_get_tree(const DedispersionPlan &plan, long itre
 // arrays" section of the dedispersion tex notes.
 
 void DedispersionPlan::decode_argmax(
-    uint argmax_token, long itree, long Dcore, long idm_coarse, long itime_coarse,
+    uint argmax_token, long itree, long idm_coarse, long itime_coarse,
     long &fmin, long &fmax, long &tlo, long &thi, long &p) const
 {
     const DedispersionTree &tr = _get_tree(*this, itree, "decode_argmax");
@@ -897,7 +897,6 @@ void DedispersionPlan::decode_argmax(
     xassert((itime_coarse >= 0) && (itime_coarse < tr.nt_out));
 
     long Dout = xdiv(tr.nt_ds, tr.nt_out);   // = tr.time_downsampling
-    validate_dcore(Dcore, Dout);             // caller-supplied; see DedispersionPlan.hpp
 
     // Recall that K = log2(dm_downsampling) - pf_rank, the number of "extra" DM bits.
     long pow2_K = tr.dm_downsampling >> tr.frequency_subbands.pf_rank;  // 2^K
@@ -905,14 +904,14 @@ void DedispersionPlan::decode_argmax(
     // Parse the token (format: see PeakFindingKernel.hpp). The token records the Dcore of
     // the kernel that wrote it, which sets the quantization of its fine time 't'.
     ArgmaxTokenFields f = parse_argmax_token(argmax_token);
-    long m  = f.m;
-    long mu = f.mu;
-    p       = f.p;
-    long t  = f.t;
+    long m     = f.m;
+    long mu    = f.mu;
+    p          = f.p;
+    long t     = f.t;
+    long Dcore = f.Dcore;
 
-    xassert(f.Dcore != 0);           // token has no Dcore field
-    validate_dcore(f.Dcore, Dout);
-    xassert_eq(f.Dcore, Dcore);      // INTERIM: the token's Dcore field must match the argument
+    xassert(Dcore != 0);           // token has no Dcore field
+    validate_dcore(Dcore, Dout);
 
     // Each field is bounded on its own: unlike a packed (m << K) | mu field, 'm' being in
     // range says nothing about 'mu'.

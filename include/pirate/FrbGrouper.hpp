@@ -130,9 +130,9 @@ struct FrbGrouper
 
     // The producer's plan, rebuilt from the handshake's two yamls by
     // DedispersionPlan::from_yaml_string(). Supports decode_argmax*() and
-    // compute_steady_state_it0(). The one decode input it does NOT carry is the producer's
-    // per-tree Dcore, which is a property of the producer's compiled kernels rather than of
-    // the plan -- see 'dcores' below.
+    // compute_steady_state_it0(); it decodes the producer's out_argmax tokens on its own,
+    // even if this process runs a different pirate_frb build, since each token records the
+    // Dcore of the kernel that wrote it.
     //
     // A DedispersionPlan::Params::minimal() plan, so it needs no GPU. Held by pointer
     // because a plan has const members, hence cannot be assigned into a by-value member
@@ -174,13 +174,6 @@ struct FrbGrouper
     long ntrees = 0;              // = dedispersion_plan->ntrees
     std::vector<long> ndm_out;    // length ntrees, from dedispersion_plan->trees[:].ndm_out
     std::vector<long> nt_out;     // length ntrees, from dedispersion_plan->trees[:].nt_out
-
-    // Per-tree peak-finder core factors (length ntrees), from the handshake. These are a
-    // property of the PRODUCER's compiled cdd2 kernels rather than of the plan, so they are
-    // adopted from the wire rather than recomputed here -- which is what makes token
-    // decoding correct even if this process runs a different pirate_frb build. Pass
-    // dcores[itree] to DedispersionPlan::decode_argmax().
-    std::vector<long> dcores;
 
     // ----- Lifecycle (entry points) -----
     //

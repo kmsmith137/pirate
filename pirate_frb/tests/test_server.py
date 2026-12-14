@@ -86,12 +86,12 @@ def _check_batch_decode(g):
     trees = plan.trees
     assert len(trees) == g.ntrees
 
-    # A few well-formed events per tree: the token m=0/mu=0/p=0/t=0 is always valid, given
-    # a Dcore field (c = log2(Dcore) + 1 at bit 13, see PeakFindingKernel.hpp) for the
-    # producer's Dcore. The (idm, itime) corners exercise the index arithmetic. Any valid
-    # input works -- this tests the vectorized wrapper (packing order, index bookkeeping),
-    # not the decode itself, which '--amax' covers exhaustively.
-    ev = [(it, int(g.dcores[it]).bit_length() << 13, idm, ito)    # INTERIM: g.dcores
+    # A few well-formed events per tree: the token m=0/mu=0/p=0/t=0 with Dcore field c = 1
+    # (Dcore = 1, which is legal in any tree; see PeakFindingKernel.hpp) is always valid.
+    # The (idm, itime) corners exercise the index arithmetic. Any valid input works -- this
+    # tests the vectorized wrapper (packing order, index bookkeeping), not the decode itself,
+    # which '--amax' covers exhaustively.
+    ev = [(it, 1 << 13, idm, ito)
           for it in range(g.ntrees)
           for idm in (0, trees[it].ndm_out - 1)
           for ito in (0, trees[it].nt_out - 1)]
@@ -106,7 +106,7 @@ def _check_batch_decode(g):
 
     for i, (it, tok, idm, ito) in enumerate(ev):
         assert tuple(int(a[i]) for a in outs) == \
-            plan.decode_argmax(tok, it, g.dcores[it], idm, ito), i
+            plan.decode_argmax(tok, it, idm, ito), i
         assert tuple(float(a[i]) for a in outs2) == \
             plan.decode_argmax2(it, *(int(a[i]) for a in outs)), i
 
@@ -206,8 +206,7 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
             # ('error', traceback) on its very first queue read, rather than racing the
             # server's "grouper Session stream closed unexpectedly".
             _check_batch_decode(g)
-            out_queue.put(('handshake', g.nbatches, g.initial_chunk, g.ntrees,
-                           list(g.dcores)))
+            out_queue.put(('handshake', g.nbatches, g.initial_chunk, g.ntrees))
             for ichunk in range(nchunks):
                 for ibatch in range(g.nbatches):
                     # One batch goes through create_events(), the production event path.
@@ -676,15 +675,10 @@ class ServerTester:
         # handshake completes; the queue orders it before any outputs).
         msg = self._queue_get()
         assert msg[0] == 'handshake', f"expected handshake message, got {msg[0]!r}"
-        _, g_nbatches, g_initial_chunk, g_ntrees, g_dcores = msg
+        _, g_nbatches, g_initial_chunk, g_ntrees = msg
         assert g_nbatches == self.nbatches
         assert g_initial_chunk == self.c0
         assert g_ntrees == self.ntrees
-
-        # The end-to-end statement that the producer's KERNEL properties crossed the wire:
-        # the grouper's dcores must be the GPU cdd2 kernels' own values. Nothing else checks
-        # this -- a wrong Dcore is a legal value that silently mis-decodes token fine times.
-        assert g_dcores == list(dd.Dcores), (g_dcores, list(dd.Dcores))
 
     # ---- Compare ----
 

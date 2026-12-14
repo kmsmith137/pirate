@@ -172,8 +172,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     # The standalone peak-finders and the cdd2 kernels come from the same makefile rows, so
     # their Dcores should agree. With the reference given the same Dcores, all three emit the
     # same tokens up to ties.
-    assert list(gdd.Dcores) == cd.Dcores, (list(gdd.Dcores), cd.Dcores)
-    rdd = ReferenceDedisperser(plan, sophistication, Dcores=cd.Dcores)
+    cd_dcores = [int(pf.Dcore) for pf in cd.pf_kernels]
+    assert list(gdd.Dcores) == cd_dcores, (list(gdd.Dcores), cd_dcores)
+    rdd = ReferenceDedisperser(plan, sophistication, Dcores=cd_dcores)
 
     ntrees, trees = cd.ntrees, cd.trees
     sb_shapes = [tuple(a.shape[1:]) for a in cd.sb_out]      # (Dpf, M, nt_ds)

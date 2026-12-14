@@ -68,14 +68,11 @@ class FrbGrouperInjections:
     - ``ntrees`` (int) -- number of dedispersion trees.
     - ``ndm_out`` (list of int) -- per-tree output DM-channel counts (length ntrees).
     - ``nt_out`` (list of int) -- per-tree output time-sample counts (length ntrees).
-    - ``dcores`` (list of int) -- per-tree peak-finder core factors of the PRODUCER's cdd2
-      kernels (length ntrees), from the handshake. Sets the time granularity of the
-      out_argmax tokens; pass ``dcores[itree]`` to ``dedispersion_plan.decode_argmax()``.
     - ``dedispersion_config`` (DedispersionConfig) -- producer's dedispersion config (from the handshake).
     - ``dedispersion_plan`` (DedispersionPlan) -- producer's dedispersion plan, rebuilt from
       the two handshake yamls by ``DedispersionPlan.from_yaml_string()``. A
-      "minimal" (GPU-less) plan; the batch decoders below go through it, supplying
-      the per-tree ``Dcore`` from ``dcores`` above (the plan does not carry it).
+      "minimal" (GPU-less) plan; the batch decoders below go through it. It decodes the
+      producer's out_argmax tokens on its own: each token records its kernel's Dcore.
     - ``xengine_metadata`` (XEngineMetadata) -- X-engine metadata (from the handshake).
     - ``xengine_metadata_yaml_string`` (str) -- X-engine metadata as a YAML string.
     - ``dedispersion_config_yaml_string`` (str) -- dedispersion config as a YAML string.
