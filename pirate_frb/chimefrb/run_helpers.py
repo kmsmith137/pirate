@@ -18,6 +18,7 @@ defined once, here, and both commands use the same definition.
   - Hist (percentiles of many values), dm_bins(), and small text helpers for the reports.
 """
 
+import multiprocessing
 import os
 from concurrent.futures import ProcessPoolExecutor
 
@@ -84,10 +85,20 @@ def med_range(x, scale=1.0):
 
 
 def pool_map(fn, jobs, nproc):
-    """[fn(*job) for job in jobs], in up to nproc processes."""
+    """[fn(*job) for job in jobs], in up to nproc processes. 'fn' must be a module-level
+    function, and the jobs' arguments picklable: the workers are new processes, which import
+    fn's module (about 1 s, for pirate_frb). They also import the caller's __main__ (not in a
+    notebook), so a script that gets here needs an ``if __name__ == '__main__':`` guard;
+    without one, the script runs again inside the worker server."""
     if (nproc <= 1) or (len(jobs) <= 1):
         return [fn(*job) for job in jobs]
-    with ProcessPoolExecutor(min(nproc, len(jobs))) as ex:
+
+    # Workers come from a 'forkserver' (a clean process started by exec), not from fork() of
+    # this one. The caller may have used CUDA or started threads (any test process, or a
+    # notebook), and a forked copy of such a process inherits driver state and locks it
+    # cannot use: under 'python -m pirate_frb test --cfrb', forked workers segfaulted in np.load().
+    ctx = multiprocessing.get_context('forkserver')
+    with ProcessPoolExecutor(min(nproc, len(jobs)), mp_context=ctx) as ex:
         futs = [ex.submit(fn, *job) for job in jobs]
         return [f.result() for f in futs]
 

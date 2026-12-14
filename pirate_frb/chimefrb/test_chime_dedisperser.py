@@ -3,7 +3,9 @@ of ChimeDedisperser.normalized_mean_square().
 
 Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random(), and
 test_normalized_mean_square(), described at the end), which runs the test body on a small
-random config. The same body, test_chime_dedisperser(), is run
+random config. test_chime_dedisperser_random() also checks that every method refuses to run
+with a CUDA device current other than the one the instance was built on (with two or more
+GPUs). The same body, test_chime_dedisperser(), is run
 by hand on the two CHIME configs, since at that size the CPU reference takes minutes::
 
     from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
@@ -419,15 +421,60 @@ def _test_constructor_rejects(good_config, rng):
         raise AssertionError(f'ChimeDedisperser accepted a config with problems {expected}')
 
 
+def _test_device(config):
+    """ChimeDedisperser records the CUDA device current at construction, and every method raises
+    RuntimeError, naming the device, if another device is current. Each method is called with
+    its other preconditions met, so the device is the only thing wrong. With one GPU, only the
+    recording is checked."""
+
+    import cupy as cp
+
+    here = int(cp.cuda.Device().id)
+    ndev = cp.cuda.runtime.getDeviceCount()
+    if ndev < 2:
+        assert ChimeDedisperser(config).cuda_device_id == here
+        return
+
+    other = (here + 1) % ndev
+    with cp.cuda.Device(other):
+        cd = ChimeDedisperser(config)
+    assert cd.cuda_device_id == other, (cd.cuda_device_id, other)
+
+    def expect_device_error(f, *args):
+        try:
+            f(*args)
+        except RuntimeError as e:
+            assert 'CUDA device' in str(e), str(e)
+            return
+        raise AssertionError(f'expected a device error from {f.__name__}() on device {here}')
+
+    expect_device_error(cd.allocate)
+
+    with cp.cuda.Device(other):
+        cd.allocate()
+        for (itree, shape) in enumerate(cd.wt_shapes):
+            cd.set_weights(itree, np.ones(shape, dtype=np.float32))
+        cd.process_chunk(cp.zeros((1, cd.nfreq, cd.nt_in), dtype=cp.float32))
+        cd.normalized_mean_square(0)
+        cp.cuda.get_current_stream().synchronize()
+
+    # With 'here' current, and the input there too.
+    expect_device_error(cd.set_weights, 0, np.ones(cd.wt_shapes[0], dtype=np.float32))
+    expect_device_error(cd.process_chunk, cp.zeros((1, cd.nfreq, cd.nt_in), dtype=cp.float32))
+    expect_device_error(cd.normalized_mean_square, 0)
+    assert cd.nchunks == 1
+
+
 def test_chime_dedisperser_random(iteration=0, rng=None):
     """The wired test: test_chime_dedisperser() on a random small config, plus the weight
-    expansion against to_gpu(), and the constructor's rejections."""
+    expansion against to_gpu(), the constructor's rejections, and the device check."""
 
     rng = _default_rng(rng)
     _test_weight_expansion(rng)
 
     (config, nchunks) = _draw_config(rng)
     _test_constructor_rejects(config, rng)
+    _test_device(config)
     test_chime_dedisperser(config, nchunks, rng=rng)
 
 

@@ -850,7 +850,12 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("dst"), py::arg("src"),
                py::call_guard<py::gil_scoped_release>(),   // host loop + cudaMemcpy, pure C++
                "As to_gpu(src), but writes into an existing GPU array 'dst', which must have\n"
-               "exactly the shape, strides and dtype the one-argument version returns.")
+               "exactly the shape, strides and dtype the one-argument version returns.\n\n"
+               "FOOTGUN: the copy runs on CUDA's legacy default stream. It waits for earlier\n"
+               "work on ordinary (blocking) streams, such as pirate's CudaStreamPool and cupy's\n"
+               "default stream, and later work on them waits for it. It is NOT ordered with\n"
+               "non-blocking streams (``cupy.cuda.Stream(non_blocking=True)``): if a kernel queued\n"
+               "on one may still be reading 'dst', synchronize that stream first.")
     ;
 
     // No page in docs/source/python_class_reference.md, on purpose: this kernel exists for

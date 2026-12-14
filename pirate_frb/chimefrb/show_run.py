@@ -276,7 +276,10 @@ def _check_beams(views):
 def show_run(runset, *, thresholds=DEFAULT_THRESHOLDS, pulsar=None, beams=None, nproc=4, verbose=False, out=None):
     """Prints the report on run set 'runset' (see the module docstring and the CLI's help).
     'pulsar' is (DM, period) or None; 'beams' a list of beam names or None (all). Returns 0;
-    raises RunError if the inputs are unusable."""
+    raises RunError if the inputs are unusable.
+
+    With nproc > 1, beams are read in new worker processes (see run_helpers.pool_map()), so a
+    script that calls this needs the usual ``if __name__ == '__main__':`` guard."""
     out = sys.stdout if (out is None) else out
 
     def say(*lines):

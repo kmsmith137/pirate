@@ -698,7 +698,10 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
     """Compares run set A with run set B, and prints the report (see the module docstring and the
     CLI's help). 'floors' is a list of (A1, B1) run sets of one code that differ only in their
     random fill; 'pulsar' is (DM, period) or None. Returns 0; raises RunError if the inputs are
-    unusable."""
+    unusable.
+
+    With nproc > 1, beams are compared in new worker processes (see run_helpers.pool_map()), so
+    a script that calls this needs the usual ``if __name__ == '__main__':`` guard."""
     out = sys.stdout if (out is None) else out
 
     def say(*lines):

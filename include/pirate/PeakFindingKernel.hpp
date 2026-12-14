@@ -358,7 +358,10 @@ struct GpuPfWeightLayout
     // Note: poorly optimized! (Intended for unit tests.)
 
     // First version: copies into an existing GPU array, asserting that 'dst' is
-    // on the GPU with the expected shape and strides.
+    // on the GPU with the expected shape and strides. The copy is a cudaMemcpy on the
+    // legacy default stream: ordered with blocking streams (e.g. CudaStreamPool's), but
+    // NOT with non-blocking ones, so if a kernel on a non-blocking stream may still be
+    // reading 'dst', synchronize that stream first.
     void to_gpu(ksgpu::Array<void> &dst, const ksgpu::Array<float> &src) const;
     
     // Second version: creates a new GPU array and calls the first version.

@@ -115,6 +115,12 @@ class ChimeDedisperser:
     next :meth:`process_chunk` overwrites them. Use one stream for everything: work on another
     stream is not ordered with respect to the chunks.
 
+    **Device.** The instance belongs to the CUDA device current at construction
+    (``cuda_device_id``): its GPU memory and its kernels' settings are there. Every method
+    raises RuntimeError if another device is current. The current device is per thread, and a
+    new thread starts on device 0, so a thread that uses the instance must select it first
+    (``with cupy.cuda.Device(cd.cuda_device_id):``).
+
     **Arrays.** All are cupy, and keep the kernels' leading beam axis, of length 1. The input
     ``x`` has frequency channel 0 at the HIGHEST frequency, as CHIME's data and
     ``GpuMaskFillingKernel``'s output do (the plan is built with
@@ -126,6 +132,7 @@ class ChimeDedisperser:
     ``Dpf = 2^(r-R)`` is a tree's number of coarse DMs in ``sb_out``:
 
     - ``config`` -- the DedispersionConfig.
+    - ``cuda_device_id`` (int) -- the CUDA device current at construction (see "Device").
     - ``plan`` -- its DedispersionPlan, built with ``input_freq_descending=True``.
     - ``nfreq``, ``nt_in`` (int) -- input channels, and time samples per chunk.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
@@ -159,11 +166,16 @@ class ChimeDedisperser:
         message if a kernel is not compiled.
         """
 
+        import cupy as cp
         from ..pirate_pybind11 import DedispersionPlan
         from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel,
                                GpuPeakFindingKernel, GpuPfSquare, GpuSbDedispersionKernel,
                                GpuTreeGriddingKernel)
 
+        # Recorded before any kernel is built: some kernel constructors set per-device CUDA
+        # attributes (e.g. the shared memory limit), and allocate() puts the GPU memory on the
+        # current device, so both must happen on this device.
+        self.cuda_device_id = int(cp.cuda.Device().id)
         self.config = config
         self.plan = plan = DedispersionPlan(config, input_freq_descending=True)
         self.nfreq = int(plan.nfreq)
@@ -255,6 +267,22 @@ class ChimeDedisperser:
         self.nchunks = 0
         self.is_allocated = False
 
+    def _check_device(self, method):
+        """Raise RuntimeError unless the current CUDA device is ``cuda_device_id``. Called first
+        by every method, so that the wrong device always gives this one error. Without it the
+        symptoms vary: process_chunk() fails converting an array, set_weights() and
+        normalized_mean_square() quietly work across devices through cupy's peer access, and
+        allocate() puts the memory on a device the kernels were not set up for."""
+
+        import cupy as cp
+
+        dev = int(cp.cuda.Device().id)
+        if dev != self.cuda_device_id:
+            raise RuntimeError(f'ChimeDedisperser.{method}(): the current CUDA device is {dev}, but'
+                               f' the dedisperser was constructed on device {self.cuda_device_id},'
+                               f' where its GPU memory is (call it inside'
+                               f" 'with cupy.cuda.Device({self.cuda_device_id}):')")
+
     def allocate(self):
         """Allocate GPU memory: the kernels' persistent state, the ring buffer, the outputs and
         the weights. Everything starts at zero.
@@ -266,6 +294,7 @@ class ChimeDedisperser:
         from ..core import BumpAllocator
         from ..kernels import DedispersionBuffer
 
+        self._check_device('allocate')
         if self.is_allocated:
             raise RuntimeError('ChimeDedisperser.allocate(): called twice')
 
@@ -346,6 +375,7 @@ class ChimeDedisperser:
 
         import cupy as cp
 
+        self._check_device('set_weights')
         if not self.is_allocated:
             raise RuntimeError('ChimeDedisperser.set_weights(): allocate() must be called first')
         if not (0 <= itree < self.ntrees):
@@ -385,6 +415,7 @@ class ChimeDedisperser:
 
         import cupy as cp
 
+        self._check_device('process_chunk')
         if not self.is_allocated:
             raise RuntimeError('ChimeDedisperser.process_chunk(): allocate() must be called first')
         if not all(self._wt_is_set):
@@ -452,6 +483,7 @@ class ChimeDedisperser:
 
         import cupy as cp
 
+        self._check_device('normalized_mean_square')
         if self.nchunks == 0:
             raise RuntimeError('ChimeDedisperser.normalized_mean_square(): no chunk processed yet')
         if not (0 <= itree < self.ntrees):
