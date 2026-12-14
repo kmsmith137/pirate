@@ -20,12 +20,12 @@ The checks that compare modes (norm, hist, pulsar, startup, cost) take runs of s
 once and group them by mode (with the prelude, without it, and noise runs with running or
 static weights), so that e.g. 'norm $R/running/nosb/beam_* $R/running_noprelude/nosb/beam_*'
 puts the runs of the same beams with and without the prelude side by side. Triggers are read
-after the trigger mask (ChimeOfflineRun.out_max(); a noise run with static weights has none),
+after the trigger mask (ChimeRunReader.out_max(); a noise run with static weights has none),
 and a trigger "counts" where it is steady and its row is live (live_triggers()).
 
 noise   The reference run: Gaussian noise with the run's sigma2 (each channel's variance) goes
         straight into ChimeDedisperser, for the same number of chunks, and is written to DIR as
-        a run directory of the same layout (with ChimeOfflineRunWriter, the writer of the real
+        a run directory of the same layout (with ChimeRunWriter, the writer of the real
         runs), minus the front end's files. With --weights running (the default),
         ChimeRunningWeights fed the constant record entry of sigma2 (what the mask filler gives
         with W_f = 1); with --weights static, the exact weights for this noise
@@ -103,11 +103,7 @@ import time
 
 import numpy as np
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, 'oldpipe_runner'))
-from read_run import OldpipeRun
-
-from pirate_frb.chimefrb import ChimeOfflineRun
+from pirate_frb.chimefrb import BonsaiRunReader, ChimeRunReader
 
 # PSR B0458+46 (J0502+4654): ATNF pulsar catalogue, version 2.6.1.
 PULSAR_DM = 42.2
@@ -173,7 +169,7 @@ def group_runs(rundirs):
     groups = {}
     configs = {}
     for d in rundirs:
-        r = ChimeOfflineRun(d)
+        r = ChimeRunReader(d)
         configs.setdefault(r.manifest['inputs']['dd_config_yaml'], []).append(d)
         groups.setdefault(run_label(r), []).append(r)
     if len(configs) > 1:
@@ -192,7 +188,7 @@ def first_true(x):
 
 def live_triggers(run, itree):
     """The triggers of one tree, after the trigger mask (with running weights), and where they
-    count: steady, and in a live row (ChimeOfflineRun.live(): not zeroed by the trigger mask, and
+    count: steady, and in a live row (ChimeRunReader.live(): not zeroed by the trigger mask, and
     every weight in force nonzero). Returns (out_max, keep), both (nchunks, ndm_out, nt_out)."""
     a = np.asarray(run.out_max(itree))
     keep = run.steady(itree) & run.live(itree)[:, :, None]
@@ -258,11 +254,11 @@ def cmd_noise(args):
     import cupy as cp
     from pirate_frb.chimefrb import ChimeRunningWeights
     from pirate_frb.chimefrb.ChimeDedisperser import ChimeDedisperser, static_weights
-    from pirate_frb.chimefrb.ChimeOfflineDedisperser import ChimeOfflineRunWriter
+    from pirate_frb.chimefrb import ChimeRunWriter
     from pirate_frb.chimefrb.ChimeVarianceRingbuf import variance_record_from_state
 
     t_start = time.time()
-    run = ChimeOfflineRun(args.rundir)
+    run = ChimeRunReader(args.rundir)
     outdir = os.path.abspath(args.outdir)
     if os.path.exists(outdir) and os.listdir(outdir):
         sys.exit(f'{outdir} exists and is not empty')
@@ -290,7 +286,7 @@ def cmd_noise(args):
         cd.allocate()
         for (itree, wt) in enumerate(weights):
             cd.set_weights(itree, wt)
-        writer = ChimeOfflineRunWriter(outdir, cd, run.nchunks, rw=rw)
+        writer = ChimeRunWriter(outdir, cd, run.nchunks, rw=rw)
         crng = cp.random.RandomState(args.seed)
         rms = cp.asarray(np.sqrt(sigma2), dtype=cp.float32)[None, :, None]
         for c in range(run.nchunks):
@@ -346,7 +342,7 @@ def cmd_noise(args):
     # The trigger mask's percentage is computed by the reader, from the files just written.
     write_manifest()
     if rw is not None:
-        m['trigger_mask_percentage'] = ChimeOfflineRun(outdir).trigger_mask_percentage()
+        m['trigger_mask_percentage'] = ChimeRunReader(outdir).trigger_mask_percentage()
         write_manifest()
     shutil.copyfile(os.path.join(run.rundir, 'files.txt'), os.path.join(outdir, 'files.txt'))
     print(f'{outdir}: {run.nchunks} chunks of noise in {time.time() - t_start:.1f} s')
@@ -363,7 +359,7 @@ def old_chain_mask_differences(rundir, olddir):
     the same beam) differs from the one saved in the files."""
     from pirate_frb.chimefrb import AssembledChunkReader
 
-    old = OldpipeRun(olddir)
+    old = BonsaiRunReader(olddir)
     masks = old.rfimask()
     if masks is None:
         raise RuntimeError(f'{olddir}: no rfimask.npy (a run made before the runner saved the old chain\'s masks)')
@@ -389,7 +385,7 @@ def cmd_prelude(args):
           + (' / old chain\'s blocks' if args.oldpipe else ''))
     tot = np.zeros(6, dtype=np.int64)
     for d in args.rundirs:
-        run = ChimeOfflineRun(d)
+        run = ChimeRunReader(d)
         if not run.has_prelude:
             sys.exit(f'{d}: a run without a prelude')
         (p, q) = (run.manifest['prelude'], run.manifest['data'])
@@ -414,7 +410,7 @@ def cmd_prelude(args):
     print(f'  {"beam":10s} {"nchan":>6s} {"zero in both":>12s}  {"W junction p10/50/90":>22s}  {"W end p10/50/90":>22s}'
           f'  {"|dW| p50/90/99/max":>28s}  {"|dW|>0.05":>9s}')
     for d in args.rundirs:
-        run = ChimeOfflineRun(d)
+        run = ChimeRunReader(d)
         (wj, we) = (np.asarray(run.prelude_filler()[-1, 0], dtype=np.float64), np.asarray(run.filler()[-1, 0], dtype=np.float64))
         live = (wj > 0) | (we > 0)
         dw = np.abs(wj - we)[live]
@@ -450,7 +446,7 @@ def running_extras(run, itree):
     """With running weights, for 'norm': per DM bin, the chunk from which every Omega of the
     bin is > 0 (its startup); the relative scatter of Omega over the chunks after it, per
     (bin, subband, profile); the fraction of out_max rows masked after the row's first live
-    chunk (ChimeOfflineRun.live()); and the number of (chunk, weight element) where ChimeTreeAdapter.weights() set a
+    chunk (ChimeRunReader.live()); and the number of (chunk, weight element) where ChimeTreeAdapter.weights() set a
     negative extrapolation to 0, out of those with a weight."""
     from pirate_frb.chimefrb import ChimeVarianceEstimator, ChimeVarianceRingbuf
 
@@ -793,7 +789,7 @@ def top_triggers_bonsai(old, exclude_pulsar, thresh):
 def cmd_hist(args):
     groups = group_runs(args.rundirs + (args.noise or []))
     names = sorted({beam_name(r.rundir) for (label, rs) in groups for r in rs if not label.startswith('noise')})
-    olds = [OldpipeRun(os.path.join(args.oldpipe, nm)) for nm in names] if args.oldpipe else []
+    olds = [BonsaiRunReader(os.path.join(args.oldpipe, nm)) for nm in names] if args.oldpipe else []
     o_other = [o for (o, nm) in zip(olds, names) if nm not in PULSAR_BEAMS]
     o_psr = [o for (o, nm) in zip(olds, names) if nm in PULSAR_BEAMS]
 
@@ -976,7 +972,7 @@ def cmd_pulsar(args):
     groups = group_runs(args.rundirs)
     names = sorted({beam_name(r.rundir) for (_, rs) in groups for r in rs})
     by = {(label, beam_name(r.rundir)): r for (label, rs) in groups for r in rs}
-    olds = {nm: OldpipeRun(os.path.join(args.oldpipe, nm)) for nm in names}
+    olds = {nm: BonsaiRunReader(os.path.join(args.oldpipe, nm)) for nm in names}
     labels = [label for (label, _) in groups]
     status = 0
 
@@ -1111,7 +1107,7 @@ def cmd_startup(args):
         if any(r.weights_mode != 'running' for r in runs):
             sys.exit(f'startup: expected running runs, got {label}')
     names = sorted({beam_name(r.rundir) for (_, rs) in groups for r in rs})
-    bonsai = {nm: bonsai_first_weights(OldpipeRun(os.path.join(args.oldpipe, nm))) for nm in names} if args.oldpipe else {}
+    bonsai = {nm: bonsai_first_weights(BonsaiRunReader(os.path.join(args.oldpipe, nm))) for nm in names} if args.oldpipe else {}
     r0 = groups[0][1][0]
     tc = chunk_seconds(r0)
     T = r0.nchunks * tc

@@ -22,7 +22,8 @@ pipeline, which is what a spot check runs against; the checks themselves live in
                         compares two runs of either code, cell by cell, event by event, pulse
                         by pulse, startup and weights: pirate against 02's runs, and the floors
                         -- see below
-    oldpipe_runner/     its C++ runner, a reader for its output, and checks on the output
+    oldpipe_runner/     its C++ runner, and checks on its output (pirate_frb.chimefrb.BonsaiRunReader
+                        reads the output)
     patches/            source fixes, applied to the working copy only
     configs/            old rf_pipelines configs, kept as inputs (not part of the build)
     spot_checks/        the spot checks, their runner and their harness -- see its README
@@ -288,7 +289,7 @@ the files dropped and why.
                          reference, bonsai's per-tree trigger parameters, the global maximum
                          trigger (bonsai::global_max_tracker), wall time and peak memory, and
                          the percentage of trigger cells that bonsai's trigger mask zeroes
-                         after the burn-in (read_run.trigger_mask_percentage())
+                         after the burn-in (BonsaiRunReader.trigger_mask_percentage())
     triggers_tree<i>.npy (nchunks, ndm_coarse, nsm, nbeta, nt_coarse_per_chunk) float32:
                          bonsai's coarse triggers for each chunk, after the trigger mask
     weights_tree<i>.npy  (nchunks, tree_size/64, nbeta, npf) float32: bonsai's trigger
@@ -303,7 +304,7 @@ the files dropped and why.
     input_c<k>.npy       prescale, and at bonsai's input; only with --dump-chunks (512 MB each)
 
 The triggers are in `.npy` files rather than bonsai's own HDF5 trigger file because pirate's
-python has no h5py.  `oldpipe_runner/read_run.py` reads a run directory (`OldpipeRun`), with
+python has no h5py.  `pirate_frb.chimefrb.BonsaiRunReader` reads a run directory, with
 the arrays memory-mapped.
 
 **Time.**  Sample 0 of a run is the first sample of the first file, at FPGA count `fpga0` in
@@ -313,7 +314,7 @@ coarse trigger at time index j of chunk c, in tree i, is a pulse arriving at 400
     t = t0 + (c * nt_coarse_per_chunk[i] + j + 1/2) * COARSE_TRIGGER_DT[i] - trigger_lag_dt[i]
 
 seconds after FPGA count 0, with t0 = fpga0 * 2.56 us (bonsai.hpp, above
-`coarse_trigger_set`, and `bonsai::global_max_tracker`).  `read_run.py` computes it.  Add
+`coarse_trigger_set`, and `bonsai::global_max_tracker`).  `BonsaiRunReader.trigger_time()` computes it.  Add
 `frame0_nano / 1e9` for a unix time.
 
 **Costs**, on cf05 with four runs at a time: 2.0-2.2 s of wall time per chunk of 4.03 s
@@ -387,7 +388,7 @@ chunks 0 and 5 of beam 0121 and chunks 0, 97 and 194 of beam 2121.
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
 (`ChimeOfflineDedisperser`): decode, the RFI chain and the mask filler (`ChimePreDedisperser`),
 then `ChimeDedisperser` normalized by bonsai's running estimator (`ChimeRunningWeights`, updated
-every block, with its trigger mask), into one run directory per beam that `ChimeOfflineRun`
+every block, with its trigger mask), into one run directory per beam that `ChimeRunReader`
 reads:
 
     python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]
@@ -408,11 +409,11 @@ data start; `--no-prelude` starts the whole search from zero at the first data b
 bonsai did.  From the filler's state during the prelude also comes each channel's noise
 variance, `sigma2.npy`, which the search does not use (`04-check-offline.py noise` does).  The
 run directory keeps `out_max` unmasked and adds the trigger mask and the estimator's state per
-block (`ChimeOfflineRun.out_max()` applies the mask), and the manifest the percentage of trigger
-cells the mask zeroes after the burn-in (`ChimeOfflineRun.trigger_mask_percentage()`, also
+block (`ChimeRunReader.out_max()` applies the mask), and the manifest the percentage of trigger
+cells the mask zeroes after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, also
 printed in the summary line).  Every run also saves the RFI chain's mask of each data file,
 `rfimask.npy`, bit-packed as in the files and as in the old pipeline's `rfimask.npy`, so the
-two chains' masks compare byte for byte (`ChimeOfflineRun.rfimask()`; 100 MB per beam;
+two chains' masks compare byte for byte (`ChimeRunReader.rfimask()`; 100 MB per beam;
 `--no-rfimask` leaves it out; runs made before 2026-12-13 do not have it).  The class
 docstrings have the details.  A beam takes about 18 s without subbands and 22 s with them (7
 s of it the prelude), and 7 GB of GPU memory (8 GB with subbands), and writes 1.35 GB, almost
@@ -454,7 +455,7 @@ the old pipeline's runs in `/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56_
   also up to 4% of the rows in the beams with the strongest events. Without the prelude it also
   masks most of the strongest event (349-354 s): the mask filler's weights are still rising, and
   together with the event they move the predicted variance past the 20% threshold.
-- The trigger mask after the burn-in (`ChimeOfflineRun.trigger_mask_percentage()`, and the old
+- The trigger mask after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, and the old
   runs' `manifest['trigger_mask_percentage']`; each DM row counted from its first live chunk, or
   bonsai's first live trigger, on), as a percentage of coarse trigger cells over the 12 beams:
   without subbands 0.00 with the prelude and 0.60 without; with half-bands 0.79 and 1.42; bonsai
@@ -553,7 +554,7 @@ bonsai's spectral-index trials; `nosb` beside it):
 - Startup, per DM (`startup`): without the prelude, pirate starts later than bonsai by 177-185 s
   in its tree 0 and 87-101 s in tree 1, and at about the same time in trees 2 and 3 (-12 to +34
   s); with the prelude, earlier by 52-64 s, 153-175 s, 270-298 s and 226-272 s. Pirate's start
-  is its first live chunk (`ChimeOfflineRun.live()`): unmasked, with nonzero weights in force,
+  is its first live chunk (`ChimeRunReader.live()`): unmasked, with nonzero weights in force,
   which comes one chunk after the trigger mask clears.
 - Weights, chunk by chunk (`weights`, without subbands): the ratio of pirate's to bonsai's,
   over its 85-s running median, scatters by 0.5-3% rms (95th percentile 1.1-6.3%, against 0.16%

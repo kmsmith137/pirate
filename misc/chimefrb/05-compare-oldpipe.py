@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares two offline searches of the same CHIME data: pirate's ('pirate_frb cfrb
-run_acq', read by ChimeOfflineRun) and the old pipeline's (02-run-oldpipe.py, read by
-OldpipeRun), or two runs of one code (the floors).
+run_acq', read by ChimeRunReader) and the old pipeline's (02-run-oldpipe.py, read by
+BonsaiRunReader), or two runs of one code (the floors).
 
     05-compare-oldpipe.py grid      RUNSET ... --cache DIR
     05-compare-oldpipe.py selfcheck RUNSET ...
@@ -44,10 +44,10 @@ around that DM are nonzero for every profile and spectral-index trial; a grid ce
 running" when every bonsai tree that covers its DM is running.
 
 selfcheck  On each run: the grid keeps the run's largest live trigger (for pirate, as
-           ChimeOfflineRun.global_max() finds it); the run compared with itself gives zero
+           ChimeRunReader.global_max() finds it); the run compared with itself gives zero
            differences and matches every event; the masked fractions of 'weights' reproduce the
            run's trigger-mask percentage (bonsai's manifest['trigger_mask_percentage'], and
-           pirate's ChimeOfflineRun.trigger_mask_percentage(), recomputed from its files).
+           pirate's ChimeRunReader.trigger_mask_percentage(), recomputed from its files).
 
 cells      Cell by cell, per DM range: over the cells live in both runs, and among them those where
            bonsai is fully running (when one run, or --label, is bonsai's), the median of A/B,
@@ -133,11 +133,7 @@ from concurrent.futures import ProcessPoolExecutor
 import numpy as np
 from scipy import ndimage
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, 'oldpipe_runner'))
-from read_run import OldpipeRun
-
-from pirate_frb.chimefrb import ChimeOfflineRun
+from pirate_frb.chimefrb import BonsaiRunReader, ChimeRunReader
 
 # The grid's time cell, in samples: bonsai's tree-4 cell and pirate's tree-3 cell.
 GRID_NT = 128
@@ -185,7 +181,7 @@ class Side:
     Attributes (read-only):
 
     - ``rundir``, ``beam`` (the directory's name), ``code`` ('pirate' or 'bonsai'), ``run`` (the
-      ChimeOfflineRun or OldpipeRun).
+      ChimeRunReader or BonsaiRunReader).
     - ``t0``, ``nchunks``, ``nt_chunk``, ``dt_sample``, ``chunk_seconds``.
     - ``dm_step`` (DM per grid row), ``ngrow``, ``ngcol``, ``ncpc`` (grid columns per chunk),
       ``ranges`` (the grid rows of pirate's four tree DM ranges, as (lo, hi)).
@@ -196,9 +192,9 @@ class Side:
         self.rundir = os.path.abspath(rundir.rstrip('/'))
         self.beam = os.path.basename(self.rundir)
         if os.path.exists(os.path.join(self.rundir, 'runner.json')):
-            (self.code, self.run) = ('bonsai', OldpipeRun(self.rundir))
+            (self.code, self.run) = ('bonsai', BonsaiRunReader(self.rundir))
         else:
-            (self.code, self.run) = ('pirate', ChimeOfflineRun(self.rundir))
+            (self.code, self.run) = ('pirate', ChimeRunReader(self.rundir))
         r = self.run
         (self.t0, self.nchunks, self.nt_chunk, self.dt_sample) = (r.t0, r.nchunks, r.nt_chunk, r.dt_sample)
         self.chunk_seconds = self.nt_chunk * self.dt_sample
@@ -429,7 +425,7 @@ def native_cell(side, grid, row, col):
 
 def pirate_live_rows(side):
     """(nchunks, ngrow) bool: some out_max row inside the grid row is live in the chunk
-    (ChimeOfflineRun.live(): not masked, and its weights in force nonzero) and steady for part of
+    (ChimeRunReader.live(): not masked, and its weights in force nonzero) and steady for part of
     the chunk."""
     run = side.run
     ret = np.zeros((side.nchunks, side.ngrow), dtype=bool)
@@ -768,7 +764,7 @@ def cmd_selfcheck(args):
         (m, n) = (sum(v[0] for v in mc.values()), sum(v[1] for v in mc.values()))
         mine = (100.0 * m / n) if n else None
         # Pirate's reference is the library's own count, recomputed from the run's files: the
-        # manifests of runs made before ChimeOfflineRun.live() count from the first unmasked chunk.
+        # manifests of runs made before ChimeRunReader.live() count from the first unmasked chunk.
         man = s.run.manifest.get('trigger_mask_percentage')
         if (s.code == 'pirate') and (man is not None):
             man = s.run.trigger_mask_percentage()
@@ -1349,9 +1345,9 @@ def masked_cells(side, windows):
     """The trigger mask of one run, per DM range (pirate's tree ranges) and time selection (all
     times, and each window): {(range index, window or None): (cells masked, cells counted)}, each
     DM row counted from its first live trigger on. Pirate: the rows of its trigger mask, each row
-    counted from its first live chunk (ChimeOfflineRun.live()). Bonsai:
+    counted from its first live chunk (ChimeRunReader.live()). Bonsai:
     cells where either trial is zero, each row counted from when both
-    trials have had a nonzero trigger (read_run.trigger_mask_percentage()'s 'any_trial'); a cell's
+    trials have had a nonzero trigger (BonsaiRunReader.trigger_mask_percentage()'s 'any_trial'); a cell's
     time is its reported time."""
     sels = [None] + list(windows)
     acc = {}

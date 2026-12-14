@@ -1164,7 +1164,7 @@ channels' $W_f$ ramp down, its prediction becomes unstable, and every coarse tri
 zeroed until $W_f$ has recovered, where bonsai would keep searching the rest of the band.
 
 Pirate computes the mask on the host, and saves it beside the unmasked triggers; {\tt
-ChimeOfflineRun} applies it when the triggers are read. On B0458+46, with the prelude, it masks the startup, and without subbands
+ChimeRunReader} applies it when the triggers are read. On B0458+46, with the prelude, it masks the startup, and without subbands
 nothing after it: in the broadband events the predicted variance of the lowest DM bins changes by
 at most 19.5\% over 5 chunks, just under the threshold, while the measured one rises 20-fold for a
 chunk. With half-bands, which see the change more strongly (up to 33\%), it masks up to 4\% of the

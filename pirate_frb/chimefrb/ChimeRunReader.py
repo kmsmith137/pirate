@@ -1,0 +1,461 @@
+"""ChimeRunReader: reads a run directory of ChimeOfflineDedisperser (pirate_frb cfrb run_acq).
+
+The class docstring describes the run directory, and the accessors it shares with
+BonsaiRunReader (the old pipeline's run directories), which is what lets
+pirate_frb.chimefrb.compare_runs compare runs of either code.
+"""
+
+import json
+import os
+
+import numpy as np
+
+from .TreeGeometry import TreeGeometry
+
+
+def _live_rows(mask, weights, ndm_out):
+    """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
+    bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
+    bool with True = zeroed, or None for a run without one; 'weights' are the weights in force,
+    ``(nchunks, ndm_wt, P, N)``."""
+    w = np.asarray(weights)
+    cell = np.arange(ndm_out) * w.shape[1] // ndm_out
+    live = (w > 0).all(axis=(2, 3))[:, cell]
+    if mask is not None:
+        live &= ~np.asarray(mask, dtype=bool)
+    return live
+
+
+def _trigger_mask_percentage(masks, lives, c_min=0):
+    """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in,
+    from each tree's mask and live rows (both ``(nchunks, ndm_out)`` bool; True = zeroed, and
+    True = live), for :meth:`ChimeRunReader.trigger_mask_percentage`. Each row is counted from
+    its first live chunk on, and from chunk ``c_min`` on. A row's mask covers the whole chunk, so
+    counting (chunk, row) pairs counts coarse cells."""
+    pct = lambda m, n: (100.0 * m / n) if n else None
+    (per_tree, mtot, ntot, never) = ([], 0, 0, 0)
+    for (mask, live) in zip(masks, lives):
+        (mask, live) = (np.asarray(mask, dtype=bool), np.asarray(live, dtype=bool))
+        nchunks = mask.shape[0]
+        first = np.where(live.any(axis=0), live.argmax(axis=0), nchunks)      # (ndm_out,)
+        start = np.where(first < nchunks, np.maximum(first, c_min), nchunks)
+        after = np.arange(nchunks)[:, None] >= start[None, :]
+        (m, n) = (int(np.count_nonzero(mask & after)), int(np.count_nonzero(after)))
+        per_tree.append(pct(m, n))
+        (mtot, ntot, never) = (mtot + m, ntot + n, never + int(np.count_nonzero(first == nchunks)))
+    return {'trees': per_tree, 'all': pct(mtot, ntot), 'rows_never_live': never}
+
+
+def _read_files_txt(rundir):
+    """The lines of rundir/files.txt, or None if there is no such file."""
+    path = os.path.join(rundir, 'files.txt')
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        return f.read().split()
+
+
+class ChimeRunReader:
+    """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run` (or a noise run of
+    misc/chimefrb/04-check-offline.py, which has the same layout without the front end's files).
+    A run of ChimeOfflineDedisperser has running weights; a noise run can instead have static
+    weights (:func:`static_weights` of ``sigma2``), and then lacks the files and values that
+    belong to the running estimator.
+
+    The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
+
+    - ``manifest.json`` -- what was run (files, configs, seed, prescale, the filler's
+      parameters, the weights and the prelude), the time reference, the per-tree geometry, and
+      per block of the prelude and the data, the number of mask samples where the RFI chain's
+      mask differs from the one saved in the files (in the prelude, both reversed), or None
+      where a file has no saved mask or one at another resolution; timings, GPU memory and
+      disk; with running weights, ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage`
+      with ``tmin=0``).
+    - ``files.txt`` -- the data files, in order.
+    - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
+      float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
+      Saved before the trigger mask (see :meth:`out_max`).
+    - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the weights in force for
+      each chunk (the same at every time of the weight grid). With running weights, chunk c's
+      are those from the update after chunk c-1.
+    - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the variance of the SNR in each
+      chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
+      weights in force. 1 is a perfect normalization.
+    - ``sigma2.npy`` -- ``(nfreq,)`` float64: each channel's noise variance from the prelude,
+      highest frequency first (see :class:`ChimeOfflineDedisperser`). Only with a prelude.
+    - ``prelude_filler.npy`` -- ``(nprelude, 2, nfreq)`` float32: the mask filler's W and V after
+      each prelude block, in the order processed (backwards in time); only with a prelude.
+      ``filler.npy`` is the same for the data blocks, ``(nchunks, 2, nfreq)``; both are laid
+      out like the old pipeline's ``filler.npy``.
+    - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
+      (:func:`variance_record_from_state`), which the running estimator reads.
+    - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
+      data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
+      ``save_rfimask=False``, or made before 2026-12-13.
+
+    With running weights only (:class:`ChimeRunningWeights`), per chunk, from the update after
+    it, where the estimator has ``nbins`` DM bins:
+
+    - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
+      the chunk's ``out_max`` is zeroed.
+    - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64: the bin
+      weights Omega (which give the next chunk's weights), and the measured mean square of the
+      unweighted output.
+    - ``vhat_tree<i>.npy`` -- ``(nchunks, nbins, N, P, 2)`` float64: the predicted variance,
+      ``(vhat^-, vhat^+)``.
+
+    Times are in seconds after FPGA count 0, as in the old pipeline's run directories
+    (``manifest['time_reference']``); add ``frame0_nano / 1e9`` for a unix time. Chunk c is the
+    old pipeline's chunk c of the same files. A pulse's time is its arrival at the BOTTOM of the
+    band (400 MHz).
+
+    THE COMMON INTERFACE. :class:`BonsaiRunReader` (the old pipeline's run directories) has the
+    same accessors, with the same contracts, so that code comparing runs need not know which
+    code made them: ``code``, ``deterministic``, :meth:`label`, :meth:`files`, ``nchunks``,
+    ``nt_chunk``, ``dt_sample``, ``t0``, ``nfreq``, ``ntrees``, :meth:`freq_range`,
+    :meth:`tree_geometry`, :meth:`live_triggers`, :meth:`winner`, :meth:`trial_live`,
+    :meth:`live`, :meth:`weight_dms`, :meth:`weights_in_force`, :meth:`weights_at`,
+    :meth:`filler`, :meth:`rfimask`, :meth:`record` and :meth:`trigger_mask_percentage` (whose
+    definition differs between the codes). The rest is pirate's own.
+
+    Attributes (read-only):
+
+    - ``rundir``, ``manifest`` (dict).
+    - ``code`` (str) -- ``'pirate'``.
+    - ``deterministic`` (bool) -- True: two runs of the same files with the same config, flags
+      and seed are identical, byte for byte.
+    - ``weights_mode`` (str) -- ``'running'``, or ``'static'`` (a noise run with static
+      weights), and ``has_prelude`` (bool).
+    - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
+      with ``input_freq_descending=True``, as ChimeDedisperser's).
+    - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
+    - ``Dcores`` (list of int) -- for ``plan.decode_argmax()``.
+    """
+
+    code = 'pirate'
+    deterministic = True
+
+    def __init__(self, rundir):
+        from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
+
+        self.rundir = os.path.abspath(rundir)
+        with open(os.path.join(self.rundir, 'manifest.json')) as f:
+            self.manifest = m = json.load(f)
+
+        # A run made before running weights existed has no 'weights' key.
+        self.weights_mode = m.get('weights', 'static')
+        self.has_prelude = (m.get('prelude') is not None)
+
+        self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
+        self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False, input_freq_descending=True)
+        self.nchunks = int(m['nchunks'])
+        self.nt_chunk = int(m['nt_chunk'])
+        self.nfreq = int(m['nfreq'])
+        self.ntrees = int(m['ntrees'])
+        self.dt_sample = float(m['dt_sample'])
+        self.t0 = float(m['time_reference']['t0'])
+        self.Dcores = [int(t['Dcore']) for t in m['trees']]
+        self._trees = self.plan.trees     # plan.trees builds a new list on each access
+        self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
+
+    def _load(self, name):
+        path = os.path.join(self.rundir, name)
+        return np.load(path, mmap_mode='r') if os.path.exists(path) else None
+
+    def _make_geometry(self, itree):
+        tree = self._trees[itree]
+        (ndm_out, nt_out) = (int(tree.ndm_out), int(tree.nt_out))
+        if self.nt_chunk % nt_out:
+            raise ValueError(f'ChimeRunReader: {self.rundir}: tree {itree} has {nt_out} time cells per chunk,'
+                             f' which do not divide the chunk ({self.nt_chunk} samples)')
+        # A profile's width does not depend on where its trigger is, so decode_argmax2() is
+        # given a dummy trial. A subband's band is found the same way: decode_argmax2() takes
+        # the subband's first and last toplevel channels (inclusive).
+        widths = tuple(float(self.plan.decode_argmax2(itree, 0, 1, 0, 1, p)[4]) for p in range(int(tree.nprofiles)))
+        bands = []
+        for n in range(int(tree.frequency_subbands.N)):
+            (flo, fhi) = (int(tree.n_to_toplevel_flo(n)), int(tree.n_to_toplevel_fhi(n)))
+            bands.append(tuple(float(x) for x in self.plan.decode_argmax2(itree, flo, fhi - 1, 0, 1, 0)[:2]))
+        return TreeGeometry(dm_min=float(tree.dm_min), dm_max=float(tree.dm_max), ndm=ndm_out,
+                            nt_cell=self.nt_chunk // nt_out, nt_per_chunk=nt_out, lag=0.0,
+                            widths=widths, bands=tuple(bands), spectral_index=(None,) * len(bands))
+
+    # ------------------------------------------------------------------------------------------
+    #
+    # The common interface (see the class docstring).
+
+    def label(self):
+        """One line saying what the run is: the code, the config file (if the command line
+        named one), prelude or not, subbands or not, the seed, and static weights if so."""
+        m = self.manifest
+        cmd = [str(x) for x in (m['inputs'].get('command') or [])]
+        cfg = None
+        for (i, x) in enumerate(cmd):
+            if (x == '--config') and (i + 1 < len(cmd)):
+                cfg = os.path.basename(cmd[i + 1])
+            elif x.startswith('--config='):
+                cfg = os.path.basename(x[len('--config='):])
+        nsub = max(g.nspectral for g in self._geometry)
+        parts = ['pirate'] + ([cfg] if cfg else [])
+        parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands',
+                  f'seed {m["inputs"].get("seed", "?")}']
+        if self.weights_mode != 'running':
+            parts.append(f'{self.weights_mode} weights')
+        return ', '.join(parts)
+
+    def files(self):
+        """The data files, in order (``files.txt``), as a list of str; None if the run has no
+        ``files.txt``."""
+        return _read_files_txt(self.rundir)
+
+    def freq_range(self):
+        """``(freq_lo, freq_hi)``, the band in MHz, from the config."""
+        edges = list(self.config.zone_freq_edges)
+        return (float(edges[0]), float(edges[-1]))
+
+    def tree_geometry(self, itree):
+        """A :class:`TreeGeometry`: the tree's coarse trigger cells (``out_max``'s rows and
+        time cells; pirate reports a cell at its centre, so ``lag`` is 0), its profiles'
+        widths, and its subbands as the spectral trials."""
+        return self._geometry[itree]
+
+    def live_triggers(self, itree, rows=None):
+        """The triggers that the run produces, ``(nchunks, ndm, nt_per_chunk)`` float32: the
+        trigger mask applied (:meth:`out_max`), and zero where a trigger is not steady
+        (:meth:`steady`). 'rows', a slice of coarse DM rows, reads only those. Returns
+        ``(triggers, None)``: the second element, which is bonsai's winning spectral trial in
+        :meth:`BonsaiRunReader.live_triggers`, is None, since pirate's tokens
+        (:meth:`out_argmax`) say which trial won."""
+        rows = slice(None) if (rows is None) else rows
+        a = np.asarray(self.out_max(itree, masked=False)[:, rows])
+        mask = self.trigger_mask(itree)
+        nt_out = a.shape[2]
+        t = np.arange(self.nchunks)[:, None, None] * nt_out + np.arange(nt_out)[None, None, :]
+        ok = t >= self.steady_it0(itree)[rows][None, :, None]
+        if mask is not None:
+            ok &= ~np.asarray(mask[:, rows], dtype=bool)[:, :, None]
+        return (np.where(ok, a, np.float32(0)), None)
+
+    def winner(self, itree, ichunk, idm, it, s=None):
+        """What the run knows about the trial that won one coarse trigger (``s`` is ignored;
+        see :meth:`live_triggers`): a dict with
+
+        - ``tree``, and ``dm`` and ``time`` (seconds after FPGA count 0, the pulse's arrival at
+          the bottom of the band), here the trial's own (:meth:`decode`);
+        - ``trials``, the (profile, spectral trial) it may be, here exactly one;
+        - ``band``, ``(freq_lo, freq_hi)`` in MHz.
+        """
+        d = self.decode(itree, ichunk, idm, it)
+        g = self._geometry[itree]
+        band = (d['freq_lo'], d['freq_hi'])
+        n = [j for (j, b) in enumerate(g.bands) if abs(b[0] - band[0]) < 1e-3 and abs(b[1] - band[1]) < 1e-3]
+        if len(n) != 1:
+            raise RuntimeError(f'ChimeRunReader.winner(): {self.rundir}: tree {itree}: the decoded band {band}'
+                               f' is not one of the tree\'s subbands {g.bands}')
+        return {'tree': int(itree), 'dm': float(d['dm']), 'time': float(d['time']),
+                'trials': [(d['profile'], n[0])], 'band': g.bands[n[0]]}
+
+    def trial_live(self, itree):
+        """``(nchunks, ndm_out, P, N)`` bool: True where a trial (profile, subband) produces
+        triggers in a row of ``out_max`` in the chunk: the trigger mask does not zero the row,
+        and the trial's weight in force in the row's weight cell is nonzero. :meth:`live` is
+        the same for every trial at once."""
+        w = np.asarray(self.weights(itree)) > 0                       # (nchunks, ndm_wt, P, N)
+        ndm_out = self._geometry[itree].ndm
+        cell = np.arange(ndm_out) * w.shape[1] // ndm_out
+        live = w[:, cell]
+        mask = self.trigger_mask(itree)
+        if mask is not None:
+            live &= ~np.asarray(mask, dtype=bool)[:, :, None, None]
+        return live
+
+    def live(self, itree):
+        """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
+        chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
+        weight cell (all profiles and subbands) is nonzero.
+
+        "Unmasked" alone is not enough. The update after chunk c gives chunk c's trigger mask
+        but chunk c+1's weights, so at the end of a row's startup the mask clears one chunk
+        before the row's weights in force become nonzero, and in that chunk the row's triggers
+        are still zero.
+
+        Steadiness is separate (:meth:`steady`): a live row's triggers in its first chunks can
+        still come from sweeps that reach back before the run. (With running weights a row
+        becomes live several chunks after it becomes steady, since the estimator needs steady
+        output to start.)"""
+        return _live_rows(self.trigger_mask(itree), self.weights(itree), self._geometry[itree].ndm)
+
+    def weight_dms(self, itree):
+        """``(ndm_wt,)``: the DM at the centre of each weight cell of the tree."""
+        g = self._geometry[itree]
+        ndm_wt = int(self._trees[itree].ndm_wt)
+        return g.dm_min + (np.arange(ndm_wt) + 0.5) * (g.dm_max - g.dm_min) / ndm_wt
+
+    def weights_in_force(self, itree):
+        """``(nchunks, ndm_wt, P, N)`` float32: the weights in force for each chunk, at
+        :meth:`weight_dms`. The same as :meth:`weights`, which already holds them."""
+        return self.weights(itree)
+
+    def weights_at(self, itree, dms):
+        """``(nchunks, len(dms), P, N)`` float64: the weights in force at the given DMs, by
+        pirate's rule: those of the weight cell that contains the DM. Zero at a DM outside the
+        tree's range."""
+        g = self._geometry[itree]
+        w = np.asarray(self.weights(itree), dtype=np.float64)
+        dms = np.asarray(dms, dtype=np.float64)
+        k = np.floor((dms - g.dm_min) / (g.dm_max - g.dm_min) * w.shape[1]).astype(np.int64)
+        inside = (k >= 0) & (k < w.shape[1])
+        out = w[:, np.clip(k, 0, w.shape[1] - 1)]
+        out[:, ~inside] = 0.0
+        return out
+
+    def record(self):
+        """``(nchunks, nfreq_bins)`` float64, memory-mapped: the variance record after each chunk
+        (``record.npy``). None for a noise run."""
+        return self._load('record.npy')
+
+    def trigger_mask_percentage(self, tmin=0.0):
+        """The percentage of coarse trigger cells that the trigger mask zeroes after the
+        burn-in: each DM row of ``out_max`` is counted from its first live chunk on
+        (:meth:`live`; its startup is left out), and only from the first chunk that starts at
+        least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
+        ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
+        are never live. A percentage is None where nothing is counted. None with static
+        weights.
+
+        The run saves the value for ``tmin=0`` in ``manifest['trigger_mask_percentage']``.
+        :meth:`BonsaiRunReader.trigger_mask_percentage` computes bonsai's, for comparison."""
+        if self.weights_mode != 'running':
+            return None
+        c_min = int(np.ceil(float(tmin) / (self.nt_chunk * self.dt_sample) - 1e-9))
+        return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)],
+                                        [self.live(i) for i in range(self.ntrees)], c_min)
+
+    def filler(self):
+        """``(nchunks, 2, nfreq)`` float32, memory-mapped: the mask filler's W [:, 0] and V [:, 1]
+        after each chunk, highest frequency first. None for a noise run."""
+        return self._load('filler.npy')
+
+    def rfimask(self):
+        """The RFI chain's mask of each data file, ``(nfiles, nrfifreq, nt_mask // 8)`` uint8,
+        memory-mapped, or None if the run did not save it. Each row is bit-packed like a data
+        file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
+        a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files
+        (:meth:`BonsaiRunReader.rfimask`), compares with it byte for byte. File i is line i of
+        ``files.txt``."""
+        return self._load('rfimask.npy')
+
+    # ------------------------------------------------------------------------------------------
+    #
+    # Pirate's own.
+
+    def out_max(self, itree, masked=True):
+        """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With running weights and
+        ``masked=True`` (the default), the rows of the trigger mask are zero, as in bonsai,
+        and the array is a new one in memory (400 MB for tree 0 of a 13-minute run). Otherwise
+        the saved, unmasked triggers, memory-mapped."""
+        a = self._load(f'out_max_tree{itree}.npy')
+        mask = self.trigger_mask(itree) if masked else None
+        return a if (mask is None) else np.where(mask[:, :, None], np.float32(0), a)
+
+    def trigger_mask(self, itree):
+        """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``out_max`` is zeroed
+        by the trigger mask. None with static weights."""
+        return self._load(f'mask_tree{itree}.npy')
+
+    def omega(self, itree):
+        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
+        weights after each chunk, which give the next chunk's weights. None with static
+        weights."""
+        return self._load(f'omega_tree{itree}.npy')
+
+    def m(self, itree):
+        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's measured
+        mean square of the unweighted output in each chunk. None with static weights."""
+        return self._load(f'm_tree{itree}.npy')
+
+    def vhat(self, itree):
+        """``(nchunks, nbins, N, P, 2)`` float64, memory-mapped: the running estimator's
+        predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction.
+        None with static weights."""
+        return self._load(f'vhat_tree{itree}.npy')
+
+    def out_argmax(self, itree):
+        """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped."""
+        return self._load(f'out_argmax_tree{itree}.npy')
+
+    def weights(self, itree):
+        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
+        return self._load(f'weights_tree{itree}.npy')
+
+    def nmsq(self, itree):
+        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
+        return self._load(f'nmsq_tree{itree}.npy')
+
+    def sigma2(self):
+        """None for a run without a prelude."""
+        return self._load('sigma2.npy')
+
+    def prelude_filler(self):
+        """None for a noise run, or a run without a prelude."""
+        return self._load('prelude_filler.npy')
+
+    def steady_it0(self, itree):
+        """For each DM row of ``out_max``, the first steady output time, counted from the start
+        of the run in ``out_max`` time samples (``ichunk * nt_out + it``): before it, the row's
+        sweeps reach back before the run, and its triggers are low artifacts.
+        ``DedispersionPlan.compute_steady_state_it0()``."""
+        return np.asarray(self.plan.compute_steady_state_it0(itree))
+
+    def steady(self, itree):
+        """Bool, ``(nchunks, ndm_out, nt_out)``: which triggers are steady (see :meth:`steady_it0`)."""
+        tree = self._trees[itree]
+        nt_out = int(tree.nt_out)
+        t = np.arange(self.nchunks)[:, None, None] * nt_out + np.arange(nt_out)[None, None, :]
+        return t >= self.steady_it0(itree)[None, :, None]
+
+    def trigger_time(self, itree, ichunk, it):
+        """The arrival time at the bottom of the band of a pulse whose trigger is at time index
+        'it' of chunk 'ichunk' in tree 'itree': the centre of the coarse time cell. Works on
+        arrays. (The profiles are anchored at their trailing edge, so a wide pulse's centre is
+        a little earlier; :meth:`decode` gives the fine time.)"""
+        nt_out = int(self._trees[itree].nt_out)
+        dt = self.nt_chunk / nt_out * self.dt_sample
+        return self.t0 + (np.asarray(ichunk) * nt_out + np.asarray(it) + 0.5) * dt
+
+    def trigger_dm(self, itree, idm):
+        """The DM at the centre of coarse DM cell 'idm' of tree 'itree'. Works on arrays."""
+        tree = self._trees[itree]
+        return float(tree.dm_min) + (np.asarray(idm) + 0.5) * (float(tree.dm_max) - float(tree.dm_min)) / int(tree.ndm_out)
+
+    def decode(self, itree, ichunk, idm, it):
+        """The winning trial of one trigger, from its token: a dict with ``dm``, ``time`` (the
+        pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
+        ``width`` (seconds), ``profile`` and the subband's ``freq_lo``, ``freq_hi`` (MHz)."""
+        token = int(self.out_argmax(itree)[ichunk, idm, it])
+        (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, self.Dcores[itree], int(idm), int(it))
+        (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
+        return {'dm': dm, 'time': self.t0 + (int(ichunk) * self.nt_chunk + tsamp) * self.dt_sample,
+                'width': wsamp * self.dt_sample, 'profile': int(p), 'freq_lo': flo, 'freq_hi': fhi}
+
+    def global_max(self, steady=True, masked=True):
+        """The largest trigger of the run, over every tree (only steady ones by default, and
+        after the trigger mask with running weights unless ``masked=False``): a dict with
+        ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys.
+
+        None if no trigger is above zero (masked triggers are zero), for example a run without
+        the prelude that is shorter than the running estimator's startup."""
+        best = None
+        for itree in range(self.ntrees):
+            a = np.asarray(self.out_max(itree, masked=masked))
+            if steady:
+                a = np.where(self.steady(itree), a, -np.inf)
+            j = int(np.argmax(a))
+            if (best is None) or (a.flat[j] > best[0]):
+                best = (float(a.flat[j]), itree) + np.unravel_index(j, a.shape)
+        (snr, itree, c, idm, it) = best
+        if not (snr > 0):
+            return None
+        ret = {'snr': snr, 'tree': itree, 'chunk': int(c), 'idm': int(idm), 'it': int(it)}
+        ret.update(self.decode(itree, c, idm, it))
+        return ret

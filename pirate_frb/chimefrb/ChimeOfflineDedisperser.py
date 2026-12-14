@@ -1,10 +1,8 @@
 """ChimeOfflineDedisperser: one beam of CHIME's saved data through all of pirate (the front
-end, the dedisperser, and bonsai's running peak-finding weights), written to a run directory;
-and ChimeOfflineRun, which reads one.
+end, the dedisperser, and bonsai's running peak-finding weights), written to a run directory.
 
-The class docstring of ChimeOfflineDedisperser describes the run, and ChimeOfflineRun's the
-run directory. ChimeOfflineRunWriter writes the per-chunk arrays of a run directory, and is
-shared with the noise runs of misc/chimefrb/04-check-offline.py. The command line is
+The class docstring describes the run. ChimeRunReader reads the run directory (its docstring
+describes it), and ChimeRunWriter writes its per-chunk arrays. The command line is
 'pirate_frb cfrb run_acq'. The test is test_chime_offline_dedisperser.py.
 """
 
@@ -18,6 +16,8 @@ import time
 import numpy as np
 
 from ..utils import atomic_print
+from .ChimeRunReader import _live_rows, _trigger_mask_percentage
+from .ChimeRunWriter import ChimeRunWriter
 
 
 # The mask filler's parameters in CHIME's production bonsai config
@@ -49,147 +49,12 @@ def _count_mask_differences(new, saved):
     return int(sum(int(np.bitwise_count(np.bitwise_xor(n, s)).sum()) for (n, s) in zip(new, saved)))
 
 
-def _live_rows(mask, weights, ndm_out):
-    """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
-    bool: see :meth:`ChimeOfflineRun.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
-    bool with True = zeroed, or None for a run without one; 'weights' are the weights in force,
-    ``(nchunks, ndm_wt, P, N)``."""
-    w = np.asarray(weights)
-    cell = np.arange(ndm_out) * w.shape[1] // ndm_out
-    live = (w > 0).all(axis=(2, 3))[:, cell]
-    if mask is not None:
-        live &= ~np.asarray(mask, dtype=bool)
-    return live
-
-
-def _trigger_mask_percentage(masks, lives, c_min=0):
-    """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in,
-    from each tree's mask and live rows (both ``(nchunks, ndm_out)`` bool; True = zeroed, and
-    True = live), for :meth:`ChimeOfflineRun.trigger_mask_percentage`. Each row is counted from
-    its first live chunk on, and from chunk ``c_min`` on. A row's mask covers the whole chunk, so
-    counting (chunk, row) pairs counts coarse cells."""
-    pct = lambda m, n: (100.0 * m / n) if n else None
-    (per_tree, mtot, ntot, never) = ([], 0, 0, 0)
-    for (mask, live) in zip(masks, lives):
-        (mask, live) = (np.asarray(mask, dtype=bool), np.asarray(live, dtype=bool))
-        nchunks = mask.shape[0]
-        first = np.where(live.any(axis=0), live.argmax(axis=0), nchunks)      # (ndm_out,)
-        start = np.where(first < nchunks, np.maximum(first, c_min), nchunks)
-        after = np.arange(nchunks)[:, None] >= start[None, :]
-        (m, n) = (int(np.count_nonzero(mask & after)), int(np.count_nonzero(after)))
-        per_tree.append(pct(m, n))
-        (mtot, ntot, never) = (mtot + m, ntot + n, never + int(np.count_nonzero(first == nchunks)))
-    return {'trees': per_tree, 'all': pct(mtot, ntot), 'rows_never_live': never}
-
-
-class ChimeOfflineRunWriter:
-    """Writes the per-chunk arrays of a run directory (see :class:`ChimeOfflineRun`), one chunk
-    of a :class:`ChimeDedisperser` at a time: ``out_max_tree<i>.npy``,
-    ``out_argmax_tree<i>.npy``, ``weights_tree<i>.npy`` and ``nmsq_tree<i>.npy``; and with
-    running weights (a :class:`ChimeRunningWeights` given to the constructor), also
-    ``mask_tree<i>.npy``, ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``.
-
-    The files are memory-mapped ``.npy`` files of the full size, created by the constructor.
-    Call :meth:`write_chunk` after each chunk, then :meth:`close`.
-    """
-
-    def __init__(self, rundir, cd, nchunks, rw=None):
-        """
-        Parameters
-        ----------
-        rundir : str
-            An existing directory.
-        cd : ChimeDedisperser
-            Allocated; it fixes the shapes.
-        nchunks : int
-            Chunks to be written.
-        rw : ChimeRunningWeights, optional
-            With running weights: it fixes the shapes of the estimator's files, and
-            :meth:`write_chunk` must then be given it.
-        """
-        from numpy.lib.format import open_memmap
-
-        self.rundir = rundir
-        self.nchunks = int(nchunks)
-        self.ntrees = cd.ntrees
-        self.running = (rw is not None)
-        self._arrays = {key: [] for key in ('out_max', 'out_argmax', 'weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')}
-
-        def mm(key, itree, dtype, shape):
-            a = open_memmap(os.path.join(rundir, f'{key}_tree{itree}.npy'), mode='w+', dtype=dtype,
-                            shape=(self.nchunks,) + tuple(shape))
-            self._arrays[key].append(a)
-
-        if self.running and (rw.ntrees != cd.ntrees):
-            raise ValueError(f'ChimeOfflineRunWriter: the ChimeRunningWeights has {rw.ntrees} trees, the'
-                             f' ChimeDedisperser {cd.ntrees}')
-
-        for (itree, tree) in enumerate(cd.trees):
-            (_, ndm_wt, _, P, N) = cd.wt_shapes[itree]
-            out_shape = (int(tree.ndm_out), int(tree.nt_out))
-            mm('out_max', itree, np.float32, out_shape)
-            mm('out_argmax', itree, np.uint32, out_shape)
-            mm('weights', itree, np.float32, (ndm_wt, P, N))
-            mm('nmsq', itree, np.float32, (ndm_wt, P, N))
-            if self.running:
-                shape = rw.estimators[itree].omega.shape        # (nbins, N, P)
-                mm('mask', itree, bool, (int(tree.ndm_out),))
-                mm('omega', itree, np.float64, shape)
-                mm('m', itree, np.float64, shape)
-                mm('vhat', itree, np.float64, shape + (2,))
-
-    def write_chunk(self, ichunk, cd, weights, rw=None):
-        """Copy chunk 'ichunk' of 'cd' to the files: its ``out_max`` and ``out_argmax``, the
-        weights it used, and :meth:`ChimeDedisperser.normalized_mean_square`; and with running
-        weights, the trigger mask and the estimator's state from 'rw'. The copies are queued on
-        the current stream, which must be the one the chunk ran on, and wait for it.
-
-        Parameters
-        ----------
-        ichunk : int
-        cd : ChimeDedisperser
-            Right after its ``process_chunk()`` for this chunk.
-        weights : list of numpy.ndarray
-            The weights in force for the chunk, per tree, as given to ``set_weights()``. They
-            must be the same at every time of the weight grid (time index 0 is written).
-        rw : ChimeRunningWeights, optional
-            Given if and only if the constructor was given one: right after its ``update()``
-            for this chunk. Its ``mask_rows`` (this chunk's trigger mask), the estimators'
-            ``omega`` and ``vhat``, and ``m`` are written.
-        """
-        if self.running != (rw is not None):
-            raise ValueError('ChimeOfflineRunWriter.write_chunk(): expected rw if and only if the constructor had one')
-
-        a = self._arrays
-        for itree in range(self.ntrees):
-            cd.out_max[itree][0].get(out=a['out_max'][itree][ichunk])
-            cd.out_argmax[itree][0].get(out=a['out_argmax'][itree][ichunk])
-            a['nmsq'][itree][ichunk] = cd.normalized_mean_square(itree).get()
-            a['weights'][itree][ichunk] = np.asarray(weights[itree])[0, :, 0, :, :]
-            if self.running:
-                est = rw.estimators[itree]
-                a['mask'][itree][ichunk] = rw.mask_rows[itree]
-                a['omega'][itree][ichunk] = est.omega
-                a['m'][itree][ichunk] = rw.m[itree]
-                a['vhat'][itree][ichunk] = est.vhat
-
-    def close(self):
-        """Flush and close the files. Returns their total size in bytes."""
-        nbytes = 0
-        for arrays in self._arrays.values():
-            for a in arrays:
-                a.flush()
-                nbytes += os.path.getsize(a.filename)
-        self._arrays = None
-        return nbytes
-
-
 class ChimeOfflineDedisperser:
     """Searches one beam of CHIME's saved data with pirate: the files go through the front end
     (:class:`ChimePreDedisperser`: decode, RFI chain, mask filler) and the dedisperser
     (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
     (:class:`ChimeRunningWeights`), and the triggers go to a run directory, read by
-    :class:`ChimeOfflineRun`. Usage::
+    :class:`ChimeRunReader`. Usage::
 
         files = select_files(acqdir)                                  # (pirate_frb.chimefrb.acquisition)
         s = ChimeOfflineDedisperser(dd_config, rfi_chain, seed=0)     # or prelude=False
@@ -212,7 +77,7 @@ class ChimeOfflineDedisperser:
     decisions near a clipper's threshold, which roundoff can flip). The prelude is only run
     through the front end: it is not dedispersed, and the dedisperser starts at the first data
     block with an empty memory (outputs whose sweeps reach back before the data are not
-    steady: :meth:`ChimeOfflineRun.steady`).
+    steady: :meth:`ChimeRunReader.steady`).
 
     - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks, where T is the data's
       length and tau the reweighting timescale. Data shorter than tau raise ValueError, since
@@ -230,7 +95,7 @@ class ChimeOfflineDedisperser:
     filler is settled by then; with ``prelude=False``, the whole search starts from zero at the
     first data block, as bonsai did, the filler's ramp lengthens the startup, and there is no
     minimum length. The run directory keeps ``out_max`` unmasked, and saves the trigger mask
-    beside it (:meth:`ChimeOfflineRun.trigger_mask`).
+    beside it (:meth:`ChimeRunReader.trigger_mask`).
 
     THE NOISE VARIANCE. With a prelude, each channel's noise variance is also estimated from
     the filler's state during it, and saved (``sigma2.npy``) for the noise runs of
@@ -294,7 +159,7 @@ class ChimeOfflineDedisperser:
             estimator reads.
         save_rfimask : bool, optional
             Whether to save the RFI chain's mask of every data file (``rfimask.npy``, read by
-            :meth:`ChimeOfflineRun.rfimask`): about 100 MB for a 13-minute beam.
+            :meth:`ChimeRunReader.rfimask`): about 100 MB for a 13-minute beam.
         nthreads : int, optional
             File-reading threads.
         cuda_device_id : int or None, optional
@@ -538,7 +403,7 @@ class ChimeOfflineDedisperser:
         # block k+1.
         t0 = time.time()
         t_est = 0.0
-        writer = ChimeOfflineRunWriter(rundir, cd, nblocks, rw=rw)
+        writer = ChimeRunWriter(rundir, cd, nblocks, rw=rw)
         data_filler = np.zeros((nblocks, 2, nfreq), dtype=np.float32)        # W, V
         record = np.zeros((nblocks, self.nfreq_bins))
         data_mask_diff = []
@@ -630,254 +495,3 @@ class ChimeOfflineDedisperser:
             'disk_bytes': nbytes,
         }
 
-
-class ChimeOfflineRun:
-    """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run` (or a noise run of
-    misc/chimefrb/04-check-offline.py, which has the same layout without the front end's files).
-    A run of ChimeOfflineDedisperser has running weights; a noise run can instead have static
-    weights (:func:`static_weights` of ``sigma2``), and then lacks the files and values that
-    belong to the running estimator.
-
-    The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
-
-    - ``manifest.json`` -- what was run (files, configs, seed, prescale, the filler's
-      parameters, the weights and the prelude), the time reference, the per-tree geometry, and
-      per block of the prelude and the data, the number of mask samples where the RFI chain's
-      mask differs from the one saved in the files (in the prelude, both reversed), or None
-      where a file has no saved mask or one at another resolution; timings, GPU memory and
-      disk; with running weights, ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage`
-      with ``tmin=0``).
-    - ``files.txt`` -- the data files, in order.
-    - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
-      float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
-      Saved before the trigger mask (see :meth:`out_max`).
-    - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the weights in force for
-      each chunk (the same at every time of the weight grid). With running weights, chunk c's
-      are those from the update after chunk c-1.
-    - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, P, N)`` float32: the variance of the SNR in each
-      chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
-      weights in force. 1 is a perfect normalization.
-    - ``sigma2.npy`` -- ``(nfreq,)`` float64: each channel's noise variance from the prelude,
-      highest frequency first (see :class:`ChimeOfflineDedisperser`). Only with a prelude.
-    - ``prelude_filler.npy`` -- ``(nprelude, 2, nfreq)`` float32: the mask filler's W and V after
-      each prelude block, in the order processed (backwards in time); only with a prelude.
-      ``filler.npy`` is the same for the data blocks, ``(nchunks, 2, nfreq)``; both are laid
-      out like the old pipeline's ``filler.npy``.
-    - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
-      (:func:`variance_record_from_state`), which the running estimator reads.
-    - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
-      data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
-      ``save_rfimask=False``, or made before 2026-12-13.
-
-    With running weights only (:class:`ChimeRunningWeights`), per chunk, from the update after
-    it, where the estimator has ``nbins`` DM bins:
-
-    - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
-      the chunk's ``out_max`` is zeroed.
-    - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64: the bin
-      weights Omega (which give the next chunk's weights), and the measured mean square of the
-      unweighted output.
-    - ``vhat_tree<i>.npy`` -- ``(nchunks, nbins, N, P, 2)`` float64: the predicted variance,
-      ``(vhat^-, vhat^+)``.
-
-    Times are in seconds after FPGA count 0, as in the old pipeline's run directories
-    (``manifest['time_reference']``); add ``frame0_nano / 1e9`` for a unix time. Chunk c is the
-    old pipeline's chunk c of the same files. A pulse's time is its arrival at the BOTTOM of the
-    band (400 MHz).
-
-    Attributes (read-only):
-
-    - ``rundir``, ``manifest`` (dict).
-    - ``weights_mode`` (str) -- ``'running'``, or ``'static'`` (a noise run with static
-      weights), and ``has_prelude`` (bool).
-    - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
-      with ``input_freq_descending=True``, as ChimeDedisperser's).
-    - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
-    - ``Dcores`` (list of int) -- for ``plan.decode_argmax()``.
-    """
-
-    def __init__(self, rundir):
-        from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
-
-        self.rundir = os.path.abspath(rundir)
-        with open(os.path.join(self.rundir, 'manifest.json')) as f:
-            self.manifest = m = json.load(f)
-
-        # A run made before running weights existed has no 'weights' key.
-        self.weights_mode = m.get('weights', 'static')
-        self.has_prelude = (m.get('prelude') is not None)
-
-        self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
-        self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False, input_freq_descending=True)
-        self.nchunks = int(m['nchunks'])
-        self.nt_chunk = int(m['nt_chunk'])
-        self.nfreq = int(m['nfreq'])
-        self.ntrees = int(m['ntrees'])
-        self.dt_sample = float(m['dt_sample'])
-        self.t0 = float(m['time_reference']['t0'])
-        self.Dcores = [int(t['Dcore']) for t in m['trees']]
-        self._trees = self.plan.trees     # plan.trees builds a new list on each access
-
-    def _load(self, name):
-        path = os.path.join(self.rundir, name)
-        return np.load(path, mmap_mode='r') if os.path.exists(path) else None
-
-    def out_max(self, itree, masked=True):
-        """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With running weights and
-        ``masked=True`` (the default), the rows of the trigger mask are zero, as in bonsai,
-        and the array is a new one in memory (400 MB for tree 0 of a 13-minute run). Otherwise
-        the saved, unmasked triggers, memory-mapped."""
-        a = self._load(f'out_max_tree{itree}.npy')
-        mask = self.trigger_mask(itree) if masked else None
-        return a if (mask is None) else np.where(mask[:, :, None], np.float32(0), a)
-
-    def trigger_mask(self, itree):
-        """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``out_max`` is zeroed
-        by the trigger mask. None with static weights."""
-        return self._load(f'mask_tree{itree}.npy')
-
-    def live(self, itree):
-        """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
-        chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
-        weight cell (all profiles and subbands) is nonzero.
-
-        "Unmasked" alone is not enough. The update after chunk c gives chunk c's trigger mask
-        but chunk c+1's weights, so at the end of a row's startup the mask clears one chunk
-        before the row's weights in force become nonzero, and in that chunk the row's triggers
-        are still zero.
-
-        Steadiness is separate (:meth:`steady`): a live row's triggers in its first chunks can
-        still come from sweeps that reach back before the run."""
-        return _live_rows(self.trigger_mask(itree), self.weights(itree), int(self._trees[itree].ndm_out))
-
-    def trigger_mask_percentage(self, tmin=0.0):
-        """The percentage of coarse trigger cells that the trigger mask zeroes after the
-        burn-in: each DM row of ``out_max`` is counted from its first live chunk on
-        (:meth:`live`; its startup is left out), and only from the first chunk that starts at
-        least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
-        ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
-        are never live. A percentage is None where nothing is counted. None with static
-        weights.
-
-        The run saves the value for ``tmin=0`` in ``manifest['trigger_mask_percentage']``.
-        ``trigger_mask_percentage()`` in misc/chimefrb/oldpipe_runner/read_run.py computes
-        bonsai's, for comparison."""
-        if self.weights_mode != 'running':
-            return None
-        c_min = int(np.ceil(float(tmin) / (self.nt_chunk * self.dt_sample) - 1e-9))
-        return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)],
-                                        [self.live(i) for i in range(self.ntrees)], c_min)
-
-    def omega(self, itree):
-        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
-        weights after each chunk, which give the next chunk's weights. None with static
-        weights."""
-        return self._load(f'omega_tree{itree}.npy')
-
-    def m(self, itree):
-        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's measured
-        mean square of the unweighted output in each chunk. None with static weights."""
-        return self._load(f'm_tree{itree}.npy')
-
-    def vhat(self, itree):
-        """``(nchunks, nbins, N, P, 2)`` float64, memory-mapped: the running estimator's
-        predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction.
-        None with static weights."""
-        return self._load(f'vhat_tree{itree}.npy')
-
-    def out_argmax(self, itree):
-        """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped."""
-        return self._load(f'out_argmax_tree{itree}.npy')
-
-    def weights(self, itree):
-        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
-        return self._load(f'weights_tree{itree}.npy')
-
-    def nmsq(self, itree):
-        """``(nchunks, ndm_wt, P, N)`` float32, memory-mapped."""
-        return self._load(f'nmsq_tree{itree}.npy')
-
-    def sigma2(self):
-        """None for a run without a prelude."""
-        return self._load('sigma2.npy')
-
-    def prelude_filler(self):
-        """None for a noise run, or a run without a prelude."""
-        return self._load('prelude_filler.npy')
-
-    def filler(self):
-        """None for a noise run."""
-        return self._load('filler.npy')
-
-    def record(self):
-        """None for a noise run."""
-        return self._load('record.npy')
-
-    def rfimask(self):
-        """The RFI chain's mask of each data file, ``(nfiles, nrfifreq, nt_mask // 8)`` uint8,
-        memory-mapped, or None if the run did not save it. Each row is bit-packed like a data
-        file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
-        a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files
-        (misc/chimefrb/oldpipe_runner/read_run.py), compares with it byte for byte. File i is
-        line i of ``files.txt``."""
-        return self._load('rfimask.npy')
-
-    def steady_it0(self, itree):
-        """For each DM row of ``out_max``, the first steady output time, counted from the start
-        of the run in ``out_max`` time samples (``ichunk * nt_out + it``): before it, the row's
-        sweeps reach back before the run, and its triggers are low artifacts.
-        ``DedispersionPlan.compute_steady_state_it0()``."""
-        return np.asarray(self.plan.compute_steady_state_it0(itree))
-
-    def steady(self, itree):
-        """Bool, ``(nchunks, ndm_out, nt_out)``: which triggers are steady (see :meth:`steady_it0`)."""
-        tree = self._trees[itree]
-        nt_out = int(tree.nt_out)
-        t = np.arange(self.nchunks)[:, None, None] * nt_out + np.arange(nt_out)[None, None, :]
-        return t >= self.steady_it0(itree)[None, :, None]
-
-    def trigger_time(self, itree, ichunk, it):
-        """The arrival time at the bottom of the band of a pulse whose trigger is at time index
-        'it' of chunk 'ichunk' in tree 'itree': the centre of the coarse time cell. Works on
-        arrays. (The profiles are anchored at their trailing edge, so a wide pulse's centre is
-        a little earlier; :meth:`decode` gives the fine time.)"""
-        nt_out = int(self._trees[itree].nt_out)
-        dt = self.nt_chunk / nt_out * self.dt_sample
-        return self.t0 + (np.asarray(ichunk) * nt_out + np.asarray(it) + 0.5) * dt
-
-    def trigger_dm(self, itree, idm):
-        """The DM at the centre of coarse DM cell 'idm' of tree 'itree'. Works on arrays."""
-        tree = self._trees[itree]
-        return float(tree.dm_min) + (np.asarray(idm) + 0.5) * (float(tree.dm_max) - float(tree.dm_min)) / int(tree.ndm_out)
-
-    def decode(self, itree, ichunk, idm, it):
-        """The winning trial of one trigger, from its token: a dict with ``dm``, ``time`` (the
-        pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
-        ``width`` (seconds), ``profile`` and the subband's ``freq_lo``, ``freq_hi`` (MHz)."""
-        token = int(self.out_argmax(itree)[ichunk, idm, it])
-        (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, self.Dcores[itree], int(idm), int(it))
-        (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
-        return {'dm': dm, 'time': self.t0 + (int(ichunk) * self.nt_chunk + tsamp) * self.dt_sample,
-                'width': wsamp * self.dt_sample, 'profile': int(p), 'freq_lo': flo, 'freq_hi': fhi}
-
-    def global_max(self, steady=True, masked=True):
-        """The largest trigger of the run, over every tree (only steady ones by default, and
-        after the trigger mask with running weights unless ``masked=False``): a dict with
-        ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys.
-
-        None if no trigger is above zero (masked triggers are zero), for example a run without
-        the prelude that is shorter than the running estimator's startup."""
-        best = None
-        for itree in range(self.ntrees):
-            a = np.asarray(self.out_max(itree, masked=masked))
-            if steady:
-                a = np.where(self.steady(itree), a, -np.inf)
-            j = int(np.argmax(a))
-            if (best is None) or (a.flat[j] > best[0]):
-                best = (float(a.flat[j]), itree) + np.unravel_index(j, a.shape)
-        (snr, itree, c, idm, it) = best
-        if not (snr > 0):
-            return None
-        ret = {'snr': snr, 'tree': itree, 'chunk': int(c), 'idm': int(idm), 'it': int(it)}
-        ret.update(self.decode(itree, c, idm, it))
-        return ret

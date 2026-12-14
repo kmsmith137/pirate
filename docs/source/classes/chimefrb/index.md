@@ -30,7 +30,11 @@ mask in the dedisperser's layout. `ChimeRunningWeights` holds one beam's estimat
 gives the weights for the next chunk and the trigger mask of this one, once per chunk.
 `ChimeOfflineDedisperser` runs the whole search on one beam of saved data, from files to a run
 directory of triggers (`pirate_frb cfrb run_acq`), with running weights from
-`ChimeRunningWeights`, and `ChimeOfflineRun` reads a run directory.
+`ChimeRunningWeights`; `ChimeRunWriter` writes the run directory's per-chunk arrays, and
+`ChimeRunReader` reads it. `BonsaiRunReader` reads the old pipeline's run directories
+(`misc/chimefrb/02-run-oldpipe.py`), with the accessors `ChimeRunReader` has too, in the same
+terms (`TreeGeometry` describes one tree in them), which is what lets `pirate_frb cfrb
+compare_runs` compare two runs of either code.
 
 **Writing your own transform.** Subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
@@ -77,12 +81,14 @@ grouping, and the paragraphs above are where the relationships are explained.
 |---|---|
 | [`AssembledChunk`](AssembledChunk.md) | One "assembled_chunk in msgpack format" data file, and its decode methods |
 | [`AssembledChunkReader`](AssembledChunkReader.md) | Reads a list of those files with a thread pool, and hands them back in filename order |
+| [`BonsaiRunReader`](BonsaiRunReader.md) | Reads a run directory of the old pipeline run offline (`misc/chimefrb/02-run-oldpipe.py`): bonsai's triggers, weights and mask filler, and the RFI chain's masks, with the accessors it shares with `ChimeRunReader` |
 | [`ChimeDedisperser`](ChimeDedisperser.md) | Dedisperses one beam with pirate's kernels and peak-finds with the caller's weights; also the sum of squares the variance estimator needs |
 | [`ChimeDequantizationKernel`](ChimeDequantizationKernel.md) | Turns one chunk's raw arrays into the (intensity, weights) pair a chain runs on, on the GPU |
 | [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md) | Searches one beam of saved data: the front end (after a time-reversed prelude that settles the mask filler), the dedisperser and running weights, into a run directory |
-| [`ChimeOfflineRun`](ChimeOfflineRun.md) | Reads a run directory of `ChimeOfflineDedisperser`: the triggers, weights and variance of the SNR per chunk, with DM and time, and with running weights the trigger mask and the estimator's state |
 | [`ChimePreDedisperser`](ChimePreDedisperser.md) | Runs a chain on a stream of chunks and hands back one RFI mask per chunk: the driver around everything else here |
 | [`ChimeRunningWeights`](ChimeRunningWeights.md) | Bonsai's running estimator for one beam of the dedisperser, once per chunk: the weights for the next chunk and the trigger mask of this one (host only) |
+| [`ChimeRunReader`](ChimeRunReader.md) | Reads a run directory of `ChimeOfflineDedisperser`: the triggers, weights and variance of the SNR per chunk, with DM and time, and with running weights the trigger mask and the estimator's state; also the accessors it shares with `BonsaiRunReader` |
+| [`ChimeRunWriter`](ChimeRunWriter.md) | Writes the per-chunk arrays of a run directory, one chunk of a `ChimeDedisperser` at a time |
 | [`ChimeTransferMatrix`](ChimeTransferMatrix.md) | The variance estimator's transfer matrix T for each of pirate's trees, and the binned mean square of a tree's output that T predicts |
 | [`ChimeTreeAdapter`](ChimeTreeAdapter.md) | The conventions that connect the variance estimator to pirate's trees: its arguments per tree, and its weights and trigger mask in the dedisperser's layout (host only) |
 | [`ChimeVarianceEstimator`](ChimeVarianceEstimator.md) | Bonsai's running variance estimator, for one tree: the bin weights that normalize the dedisperser's output, their interpolation to DMs, and the trigger mask (host only) |
@@ -105,6 +111,7 @@ grouping, and the paragraphs above are where the relationships are explained.
 | [`RfiMaskExtractor`](RfiMaskExtractor.md) | The transform whose position in a chain defines the RFI mask, and which packs it (the old `mask_counter` in its mask-saving role) |
 | [`RfiMaskPackingKernel`](RfiMaskPackingKernel.md) | Packs the weights a chain leaves behind into a data file's bit-packed RFI mask, on the GPU |
 | [`RfiMaskPipeline`](RfiMaskPipeline.md) | Runs a list of transforms on a downsampled copy and feeds the mask back (a port of `rf_pipelines::wi_sub_pipeline`) |
+| [`TreeGeometry`](TreeGeometry.md) | One tree of a run, in the terms both run readers share: its coarse trigger cells, their reporting lag, and its trials' widths and bands |
 
 ```{toctree}
 :hidden:
@@ -112,12 +119,14 @@ grouping, and the paragraphs above are where the relationships are explained.
 
 AssembledChunk
 AssembledChunkReader
+BonsaiRunReader
 ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
-ChimeOfflineRun
 ChimePreDedisperser
 ChimeRunningWeights
+ChimeRunReader
+ChimeRunWriter
 ChimeTransferMatrix
 ChimeTreeAdapter
 ChimeVarianceEstimator
@@ -140,4 +149,5 @@ Pipeline
 RfiMaskExtractor
 RfiMaskPackingKernel
 RfiMaskPipeline
+TreeGeometry
 ```

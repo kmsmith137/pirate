@@ -58,10 +58,7 @@ import time
 
 import numpy as np
 
-# With PYTHONSAFEPATH set (as in pirate's venv), a script's own directory is not on sys.path.
-HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, 'oldpipe_runner'))
-from read_run import OldpipeRun
+from pirate_frb.chimefrb import BonsaiRunReader
 
 
 # The chain's intensity, relative to two scales, one per detrender at the end of the chain. The
@@ -148,7 +145,7 @@ class RunSetup:
     def __init__(self, rundir):
         from pirate_frb.chimefrb import AssembledChunk
 
-        self.run = run = OldpipeRun(rundir)
+        self.run = run = BonsaiRunReader(rundir)
         m = run.manifest
         if m.get('mode') != 'files':
             raise ValueError(f'{rundir}: a {m.get("mode")!r} run, not a run on files')

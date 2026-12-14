@@ -2241,7 +2241,7 @@ def parse_cfrb_run_acq(subparsers):
 def cfrb_run_acq(args):
     """One ChimeOfflineDedisperser for all the acqdirs, run on each in turn, with a summary line
     per beam."""
-    from .chimefrb import ChimeOfflineDedisperser, ChimeOfflineRun, Pipeline
+    from .chimefrb import ChimeOfflineDedisperser, ChimeRunReader, Pipeline
     from .chimefrb.acquisition import select_files
 
     import cupy as cp
@@ -2275,7 +2275,7 @@ def cfrb_run_acq(args):
         except (ValueError, RuntimeError, OSError) as e:
             sys.exit(f'pirate_frb cfrb run_acq: {acqdir}: {e}')
 
-        run = ChimeOfflineRun(os.path.join(args.outdir, name))
+        run = ChimeRunReader(os.path.join(args.outdir, name))
         g = run.global_max()
         p = m['prelude'] or {'nblocks': 0, 'wall_time': 0.0, 'mask_mismatch_samples': []}
         (pm, dm) = (p['mask_mismatch_samples'], m['data']['mask_mismatch_samples'])

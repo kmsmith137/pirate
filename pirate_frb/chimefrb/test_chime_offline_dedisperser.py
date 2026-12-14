@@ -23,12 +23,14 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
     does not save it, and the reader gives None). The chunks have stationary statistics, and
     there are enough blocks, that the estimator's weights become nonzero within the run;
-  - ChimeOfflineRun.live(), against the by-hand mask and weights in force.
+  - ChimeRunReader.live(), against the by-hand mask and weights in force; and the accessors
+    ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
+    live_triggers(), winner()), against the by-hand arrays and decode().
     Without the prelude, there is no prelude, sigma2 or prelude_filler.npy.
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks, and data shorter than tau raise before anything is written; without the prelude, data
-shorter than tau run. And ChimeOfflineRun reads the directory back, the trigger mask applied to
+shorter than tau run. And ChimeRunReader reads the directory back, the trigger mask applied to
 out_max and global_max() by default.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
@@ -257,11 +259,68 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     return ret
 
 
+def _check_common_accessors(rng, run, want, tag):
+    """ChimeRunReader's side of the interface it shares with BonsaiRunReader, against the
+    by-hand arrays ('want', from _by_hand()) and the plan."""
+    assert (run.code, run.deterministic) == ('pirate', True), tag
+    edges = list(run.config.zone_freq_edges)
+    assert run.freq_range() == (edges[0], edges[-1]), tag
+    for itree in range(run.ntrees):
+        t = f'{tag}: tree {itree}'
+        tree = run.plan.trees[itree]
+        g = run.tree_geometry(itree)
+        (ndm_out, nt_out) = (int(tree.ndm_out), int(tree.nt_out))
+        assert (g.ndm, g.nt_per_chunk, g.nt_cell * nt_out, g.lag) == (ndm_out, nt_out, run.nt_chunk, 0.0), t
+        assert (g.dm_min, g.dm_max) == (float(tree.dm_min), float(tree.dm_max)), t
+        assert (g.nprofiles, g.nspectral) == (int(tree.nprofiles), int(tree.frequency_subbands.N)), t
+        # Every tree searches the full band, as one of its subbands.
+        assert sum(1 for b in g.bands if np.allclose(b, run.freq_range())) == 1, (t, g.bands)
+
+        mask = np.stack(want['mask'][itree])                          # (nblocks, ndm_out)
+        w = np.stack(want['weights'][itree])                          # (nblocks, ndm_wt, P, N)
+        ndm_wt = w.shape[1]
+
+        # A trial is live in a row: the row is not masked, and the trial's weight in force in
+        # the row's weight cell is nonzero.
+        tl = run.trial_live(itree)
+        for row in range(ndm_out):
+            cell = (row * ndm_wt) // ndm_out
+            _bitwise_equal(tl[:, row], ~mask[:, row, None, None] & (w[:, cell] > 0), f'{t}: trial_live row {row}')
+
+        # The weights at random DMs (some outside the tree): those of the cell holding the DM.
+        dms = rng.uniform(g.dm_min - 0.1 * (g.dm_max - g.dm_min), g.dm_max + 0.1 * (g.dm_max - g.dm_min), size=5)
+        got = run.weights_at(itree, dms)
+        for (j, dm) in enumerate(dms):
+            cells = [k for k in range(ndm_wt) if g.dm_min + k * (g.dm_max - g.dm_min) / ndm_wt <= dm < g.dm_min + (k + 1) * (g.dm_max - g.dm_min) / ndm_wt]
+            assert np.array_equal(got[:, j], w[:, cells[0]] if cells else np.zeros_like(w[:, 0])), (t, dm)
+        assert np.allclose(run.weight_dms(itree), g.dm_min + (np.arange(ndm_wt) + 0.5) * (g.dm_max - g.dm_min) / ndm_wt), t
+
+        # The live triggers: out_max with the trigger mask's rows and the unsteady times zeroed.
+        it0 = np.asarray(run.plan.compute_steady_state_it0(itree))
+        ttot = np.arange(run.nchunks)[:, None] * nt_out + np.arange(nt_out)[None, :]
+        om = np.stack(want['out_max'][itree])
+        keep = ~mask[:, :, None] & (ttot[:, None, :] >= it0[None, :, None])
+        (v, s) = run.live_triggers(itree)
+        assert s is None, t
+        _bitwise_equal(v, np.where(keep, om, np.float32(0)), f'{t}: live_triggers')
+
+        # The winner of the largest live trigger: its trial's width and band are the
+        # TreeGeometry's for the decoded profile and subband.
+        if v.max() > 0:
+            (c, idm, it) = np.unravel_index(int(np.argmax(v)), v.shape)
+            win = run.winner(itree, c, idm, it)
+            d = run.decode(itree, c, idm, it)
+            ((p, n),) = win['trials']
+            assert p == d['profile'] and np.isclose(g.widths[p] * run.dt_sample, d['width']), (t, g.widths, d)
+            assert np.allclose(g.bands[n], (d['freq_lo'], d['freq_hi'])) and win['band'] == g.bands[n], (t, g.bands, d)
+
+
 def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     """One random case of the comparison in the module docstring."""
 
     import cupy as cp
-    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser, ChimeOfflineRun
+    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
+    from .ChimeRunReader import ChimeRunReader
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
 
@@ -312,7 +371,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             m = s.run(filenames, rundir)
             want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale, seed, nfreq_bins)
 
-        run = ChimeOfflineRun(rundir)
+        run = ChimeRunReader(rundir)
         assert (run.nchunks, run.weights_mode, run.has_prelude) == (nblocks, 'running', prelude), tag
         assert None not in want['prelude_masks'] + want['masks'], tag      # the counts are compared
         if prelude:
@@ -366,6 +425,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 live[:, row] = ~mask[:, row] & np.array([bool(np.all(w[c, cell] > 0)) for c in range(nblocks)])
             _bitwise_equal(run.live(itree), live, f'{tag}: tree {itree}: live rows')
             lives.append(live)
+        _check_common_accessors(rng, run, want, tag)
 
         # The trigger mask's percentage after the burn-in (in the manifest, and from the reader
         # with a time cut), against a count by hand from the by-hand masks: each row counted

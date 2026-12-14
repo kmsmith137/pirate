@@ -313,7 +313,7 @@ the chain's device. (CUDA's current device is per thread, and a new thread start
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (with the filler at bonsai's
 production parameters) -> `ChimeDedisperser`, normalized by `ChimeRunningWeights`, into a run
-directory that `ChimeOfflineRun` reads (`pirate_frb cfrb run_acq`; it is pirate's
+directory that `ChimeRunReader` reads (`pirate_frb cfrb run_acq`; it is pirate's
 counterpart of `02-run-oldpipe.py`, and both choose their files with
 `acquisition.select_files()`, so block k of one is block k of the other). The filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
@@ -325,7 +325,7 @@ work the same in either direction, so the data start with the filler in its stea
 the data are dedispersed. The weights come from `ChimeRunningWeights`, updated after every data
 block from the block's record entry and `acc`: block k is dedispersed with block k-1's weights
 (zeros for block 0), and block k's trigger mask is saved beside its unmasked triggers
-(`ChimeOfflineRun.out_max()` and `global_max()` apply it by default), with Omega, m and vhat.
+(`ChimeRunReader.out_max()` and `global_max()` apply it by default), with Omega, m and vhat.
 The record and the estimators start at the first data block, with the dedisperser.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
 bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
@@ -510,7 +510,7 @@ The whole old search can be run offline, as a reference for end-to-end compariso
 (or on noise) the way the L1 server ran them, and saves, after every 4096-sample chunk,
 bonsai's coarse triggers, its trigger weights and the mask filler's state, and the RFI chain's
 mask for every file; for chosen chunks it also saves the data before and after the RFI chain.
-`misc/chimefrb/oldpipe_runner/read_run.py` reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
+`BonsaiRunReader` (`pirate_frb/chimefrb/BonsaiRunReader.py`) reads a run. Pirate's front end (`ChimePreDedisperser`, `GpuMaskFillingKernel`) is compared with
 the chain's output and the filler's state by `misc/chimefrb/03-compare-frontend.py`.
 The files are chosen by `acquisition.select_files()` (pirate's `check_acq()` and the L1
 server's 4-file alignment), as `ChimeOfflineDedisperser` chooses them, so the two run on exactly

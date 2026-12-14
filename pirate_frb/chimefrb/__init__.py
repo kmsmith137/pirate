@@ -8,8 +8,10 @@ which normalizes the dedisperser's output, its transfer matrix for pirate's tree
 (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
 (``ChimeTreeAdapter``), the dedisperser itself (``ChimeDedisperser``), the estimator wired to it
 one chunk at a time (``ChimeRunningWeights``), and the driver that searches one beam of saved
-data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeOfflineRun``
-reads).
+data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeRunReader``
+reads, and ``ChimeRunWriter`` writes). ``BonsaiRunReader`` reads the old pipeline's run
+directories, with the accessors ``ChimeRunReader`` has too, and ``compare_runs.py`` compares
+two run directories of either code (``pirate_frb cfrb compare_runs``).
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
@@ -107,11 +109,16 @@ from .ChimeDedisperser import ChimeDedisperser
 # and the trigger mask of this one as its outputs.
 from .ChimeRunningWeights import ChimeRunningWeights
 
-# One beam of CHIME's saved data through all of the above (front end, dedisperser, static or
-# running weights), into a run directory; and the reader of a run directory. ChimeOfflineRunWriter, which
-# writes the per-chunk arrays, is not re-exported: import it from
-# pirate_frb.chimefrb.ChimeOfflineDedisperser.
-from .ChimeOfflineDedisperser import ChimeOfflineDedisperser, ChimeOfflineRun
+# One beam of CHIME's saved data through all of the above (front end, dedisperser, running
+# weights), into a run directory; the writer of its per-chunk arrays; and the readers of run
+# directories, pirate's and the old pipeline's (misc/chimefrb/02-run-oldpipe.py), with the
+# accessors they share (TreeGeometry describes one tree in those shared terms). The readers
+# need no GPU, and BonsaiRunReader not even the old pipeline built.
+from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
+from .ChimeRunWriter import ChimeRunWriter
+from .ChimeRunReader import ChimeRunReader
+from .BonsaiRunReader import BonsaiRunReader
+from .TreeGeometry import TreeGeometry
 
 # WARNING: the CLASSES above are load-bearing, and not merely a convenience. utils.
 # resolve_class() turns a yaml 'class_name' into a class by getattr() on this package, so

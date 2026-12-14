@@ -38,10 +38,9 @@ import sys
 
 import numpy as np
 
-# With PYTHONSAFEPATH set (as in pirate's venv), a script's own directory is not on sys.path.
+from pirate_frb.chimefrb import BonsaiRunReader
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-from read_run import OldpipeRun
 
 OLDPIPE = os.path.join(os.path.dirname(HERE), 'oldpipe')
 
@@ -305,13 +304,13 @@ def main():
     args = p.parse_args()
 
     if args.cmd == 'frontend':
-        nfail = check_frontend(OldpipeRun(args.rundir))
+        nfail = check_frontend(BonsaiRunReader(args.rundir))
     elif args.cmd == 'startup':
-        nfail = check_startup(OldpipeRun(args.rundir))
+        nfail = check_startup(BonsaiRunReader(args.rundir))
     elif args.cmd == 'pulsar':
-        nfail = check_pulsar([OldpipeRun(d) for d in args.rundirs])
+        nfail = check_pulsar([BonsaiRunReader(d) for d in args.rundirs])
     else:
-        nfail = check_spread(OldpipeRun(args.rundir_a), OldpipeRun(args.rundir_b))
+        nfail = check_spread(BonsaiRunReader(args.rundir_a), BonsaiRunReader(args.rundir_b))
 
     print(f'  {nfail} check(s) FAILED' if nfail else '  ok')
     return 1 if nfail else 0

@@ -21,8 +21,9 @@ must not exist yet, and holds bonsai's coarse triggers, its trigger weights and 
 filler's state after every 4096-sample chunk, the RFI chain's mask for every file (packed as in
 the files, so that it can be compared with the mask the L1 server saved), and manifest.json,
 which says what was run and how to place a trigger in time, and the percentage of trigger cells
-bonsai's trigger mask zeroes after the burn-in (read_run.trigger_mask_percentage()). Read a run directory with oldpipe_runner/read_run.py; the README
-in this directory describes the outputs.
+bonsai's trigger mask zeroes after the burn-in (BonsaiRunReader.trigger_mask_percentage()). Read a
+run directory with pirate_frb.chimefrb.BonsaiRunReader; the README in this directory describes the
+outputs.
 
 Files are chosen by pirate_frb.chimefrb.acquisition.select_files(), as pirate's
 'cfrb run_acq' chooses them, so that the two run on exactly the same chunks: the
@@ -54,8 +55,7 @@ OLDPIPE = os.path.join(HERE, 'oldpipe')                     # the old-pipeline b
 RUNNER_SRC = os.path.join(HERE, 'oldpipe_runner', 'runner.cpp')
 RUNNER_EXE = os.path.join(OLDPIPE, 'oldpipe_runner', 'runner')
 
-sys.path.insert(0, os.path.join(HERE, 'oldpipe_runner'))
-from read_run import trigger_mask_percentage                  # noqa: E402
+from pirate_frb.chimefrb.BonsaiRunReader import trigger_mask_percentage      # noqa: E402
 BONSAI_CACHE = os.path.join(OLDPIPE, 'bonsai_configs')
 
 DEFAULT_RFI_JSON = os.path.join(HERE, 'configs', '21-03-07-low-latency-uniform-badchannel-mask-noplot.json')
