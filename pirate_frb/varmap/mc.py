@@ -1,26 +1,27 @@
-"""Monte-Carlo check of a stored VarianceMap against simulated noise.
+"""Monte-Carlo check of the analytic variance map against simulated noise ('varmap mc').
 
 Feeds Gaussian noise (per-channel variance = freq_variances) through the dedispersion pipeline,
 runs a PfSquare over each tree's subband array to get one per-chunk variance estimate per
-output channel, and compares that to the map's own prediction, ``vmm.apply_fine(v)``. Runs
-until Ctrl-C (or 'nchunks'), printing summary statistics of
+output channel, and compares that to the analytic prediction,
+``VarianceMap(config, coarse=False).apply(v)``. Runs until Ctrl-C (or 'nchunks'), printing
+summary statistics of
 
-    eps = MC / map - 1
+    eps = MC / prediction - 1
 
 after every chunk, over all channels that have at least one steady-state estimate so far.
 
-SIGN CONVENTION, which is the point of the tool and is easy to get backwards:
+SIGN CONVENTION, which is easy to get backwards:
 
-    eps > 0  <=>  MC exceeds the map  <=>  the map UNDERESTIMATES  <=>  BAD
-    eps < 0  <=>  the map exceeds MC  <=>  the map OVERESTIMATES   <=>  fine (conservative)
+    eps > 0  <=>  MC exceeds the prediction  <=>  the prediction UNDERESTIMATES
+    eps < 0  <=>  the prediction exceeds MC  <=>  the prediction OVERESTIMATES
 
-So 'eps_max' is the worst UNDERestimate and 'eps_min' the worst OVERestimate. An admissible
-map (is_admissible=True, e.g. from 'varmap df' or the LP repair) should never underestimate
-with statistical significance, i.e. should have eps_max not significantly positive. That
-statement is the thing this tool exists to make checkable.
+So 'eps_max' is the worst UNDERestimate and 'eps_min' the worst OVERestimate. The prediction
+is exact (no truncation, no coarse-graining), so eps should scatter about zero with no
+significant outlier in either direction; an underestimate is the direction that matters
+downstream, since the weights are 1/sqrt(variance).
 
-WHAT THE NUMBERS ARE A STATEMENT ABOUT. eps is computed for ONE input-variance vector v; a map
-is admissible for all v >= 0, and this checks one of them. The header says which.
+WHAT THE NUMBERS ARE A STATEMENT ABOUT. eps is computed for ONE input-variance vector v. The
+header says which.
 
 BEWARE THE CHANNEL COUNT WHEN READING mean(eps). The channels are NOT independent -- every one
 of them sees the same noise realization each chunk -- so mean(eps) is far less precise than
@@ -35,9 +36,8 @@ TWO GRANULARITIES THAT MUST NOT BE CONFUSED, both per tree:
   - 'nt_out' is the peak-finder output's time axis, and converts compute_steady_state_it0()'s
     per-element boundary into whole chunks.
 
-Comparison is at FINE (alpha) granularity even for a coarse-grained map: apply_fine() lifts
-every stored row to its group's value, which is exactly what admissibility asserts, and it
-makes fine, coarse and LP-repaired maps all one code path.
+Comparison is at FINE granularity, one prediction per peak-finding output, which is the
+granularity of the Monte-Carlo estimates.
 """
 
 import time
@@ -52,34 +52,35 @@ from ..utils import atomic_print, integer_log2
 _MIN_COUNT_WORST = 10
 
 
-def run_mc(vmm, freq_variances, *, device='gpu', nchunks=None, report_every=1,
+def run_mc(config, freq_variances, *, device='gpu', nchunks=None, report_every=1,
            sophistication=1):
-    """Run the Monte Carlo against 'vmm' and print summaries. Returns the final stats dict.
+    """Run the Monte Carlo against the analytic prediction and print summaries.
 
-    'vmm' is a VarianceMultiMap whose config has ALREADY been overridden by the caller (see
-    varmap_mc() in pirate_frb/__main__.py): beams forced to 1, max_gpu_clag raised, dtype
-    float32. This function does not touch the config, so that the overrides and their printout
-    live in one place.
+    Returns the final stats dict.
+
+    'config' has ALREADY been overridden by the caller (see varmap_mc() in
+    pirate_frb/__main__.py): beams forced to 1, max_gpu_clag raised, dtype float32. This
+    function does not touch the config, so that the overrides and their printout live in one
+    place.
 
     A CUDA device must already be selected, on BOTH devices: DedispersionPlan allocates
     through cudaHostAlloc.
     """
 
     from .brute_force import _SweepGeometry
+    from .NewVarianceMap import VarianceMap
 
-    config, detrender = vmm.config, vmm.detrender
     v = np.asarray(freq_variances, dtype=np.float64)
 
-    geom = _SweepGeometry(config, detrender)
+    geom = _SweepGeometry(config)
     ntrees = geom.ntrees
     if geom.nbeams != 1:
         raise RuntimeError(f'varmap mc: expected beams_per_batch == 1, got {geom.nbeams}')
 
-    # The map's own prediction, per ITREE and at FINE granularity. One call, up front: it is
-    # the thing every chunk is compared against, and it does not depend on the chunk.
-    y = [np.asarray(a, dtype=np.float64).reshape(-1) for a in vmm.apply_fine(v)]
-    if len(y) != ntrees:
-        raise RuntimeError(f'varmap mc: apply_fine() returned {len(y)} trees, plan has {ntrees}')
+    # The prediction, per ITREE and at FINE granularity. One call, up front: it is the thing
+    # every chunk is compared against, and it does not depend on the chunk.
+    y = [a.reshape(-1) for a in VarianceMap(config, coarse=False).apply(v)]
+    assert len(y) == ntrees, (len(y), ntrees)
 
     # Per-tree accumulators, all indexed by the FINE alpha = (d, m, p) with d over
     # Dpf = 2^(r-R) -- which is exactly the (Dpf, M, P) layout of the subband array. See
@@ -96,8 +97,8 @@ def run_mc(vmm, freq_variances, *, device='gpu', nchunks=None, report_every=1,
         nt_out = int(tree.nt_out)
 
         if y[itree].size != D * M * P:
-            raise RuntimeError(f'varmap mc: tree {itree}: map gives {y[itree].size} channels,'
-                               f' geometry wants {D}*{M}*{P} = {D*M*P}')
+            raise RuntimeError(f'varmap mc: tree {itree}: prediction has {y[itree].size}'
+                               f' channels, geometry wants {D}*{M}*{P} = {D*M*P}')
 
         # compute_steady_state_it0() is indexed by the PEAK-FINDER's coarse DM (length
         # ndm_out), but the subband array has Dpf = ndm_out << K rows. The peak-finder reads
@@ -106,8 +107,8 @@ def run_mc(vmm, freq_variances, *, device='gpu', nchunks=None, report_every=1,
         # row 'df' belongs to peak-finder row (df >> K), and np.repeat is the broadcast.
         #
         # GETTING THIS BACKWARDS IS SILENT AND LOOKS LIKE A PASS: warmup samples would be
-        # admitted on the wrong rows, biasing variances DOWNWARD, which reads as the map
-        # overestimating.
+        # admitted on the wrong rows, biasing variances DOWNWARD, which reads as the
+        # prediction overestimating.
         it0 = np.asarray(geom.plan.compute_steady_state_it0(itree), dtype=np.int64)
         if it0.size * (1 << K) != D:
             raise RuntimeError(f'varmap mc: tree {itree}: it0 has {it0.size} rows, '
@@ -180,20 +181,8 @@ class _GpuRunner:
         import cupy as cp
 
         g, pipe = self.geom, self.pipe
-
-        if pipe.gpu_detrender is None:
-            pipe.stream_in[...] = self.sigma * self.rng.standard_normal(
-                pipe.stream_in.shape, dtype=cp.float32)
-        else:
-            # Fill the WHOLE detrender buffer, padding included: the detrender reads
-            # (B, nfreq, nt_in + 2W) and emits [W, W+nt_in), and the padding stands in for the
-            # neighbouring chunks' samples. Zero padding (which is what the sweep uses, because
-            # a one-hot's response is localized) would make the edges of every chunk see an
-            # unrealistic context and bias the emitted variance.
-            pipe.det_data[...] = self.sigma * self.rng.standard_normal(
-                pipe.det_data.shape, dtype=cp.float32)
-            pipe.detrend_into_stream()
-
+        pipe.stream_in[...] = self.sigma * self.rng.standard_normal(pipe.stream_in.shape,
+                                                                    dtype=cp.float32)
         pipe.run_chunk(ichunk)
 
         # Zero AFTER reading, not before running: 'acc' is accumulate-don't-overwrite, so each
@@ -243,8 +232,6 @@ class _CpuRunner:
         g = self.geom
 
         x = self.sigma * self.rng.standard_normal(self.in_shape, dtype=np.float32)
-        if g.spline_detrender is not None:
-            x = self._detrend(x)
         self.rdd.input_array[...] = x
         self.rdd.dedisperse(ichunk, 0)
 
@@ -257,27 +244,6 @@ class _CpuRunner:
             out.append(self.acc[itree].reshape(-1) / nt_ds)
         return out
 
-    def _detrend(self, x):
-        """Detrend one chunk with the numpy spline detrender, padding included.
-
-        See the GPU runner's comment on why the padding is noise and not zeros.
-        """
-
-        g = self.geom
-        W, nfreq, nt_in = g.W, g.nfreq, g.nt_in
-        buf = np.zeros((1, nfreq, nt_in + 2*W), dtype=g.spline_detrender.dtype)
-        buf[0, :, W:W+nt_in] = x[0]
-        buf[0, :, :W] = self.sigma[0] * self.rng.standard_normal((nfreq, W), dtype=np.float32)
-        buf[0, :, W+nt_in:] = self.sigma[0] * self.rng.standard_normal((nfreq, W),
-                                                                       dtype=np.float32)
-        mask = np.ones(buf.shape, dtype=bool)
-        residual, mask_out, _ = g.spline_detrender.detrend_chunk(buf, mask)
-        if not np.all(mask_out):
-            raise RuntimeError('varmap mc: the GpuDetrenderLps2d dropped an ill-conditioned zone even'
-                               ' with an all-ones input mask, so L is not the linear operator'
-                               ' the variance map assumes.')
-        return residual[:, :, W:W+nt_in].astype(np.float32)
-
 
 ####################################   reporting   ####################################
 
@@ -289,7 +255,7 @@ def _spread(eps):
     channel-to-channel differences in the true eps, which are fixed, and the statistical noise
     in each channel's own mean, which falls as 1/sqrt(n_chunks).
 
-    MEASURED, on a 'varmap df' map of toy.yml, the second dominates well past 4000 chunks:
+    MEASURED, on toy.yml, the second dominates well past 4000 chunks:
     Delta(eps) went 0.0145 -> 0.0094 -> 0.0044 at 400 / 1000 / 4000 chunks, i.e. 1/sqrt(n) the
     whole way. So do NOT read a shrinking Delta(eps) as anything but the statistics settling;
     it plateaus at the genuine spread only once that spread dominates, which had not happened

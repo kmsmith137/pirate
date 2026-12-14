@@ -487,144 +487,83 @@ def test_simpulse(args):
 
 
 def parse_varmap(subparsers):
-    """The 'varmap' group: utils for working with asdf-serialized variance maps.
+    """The 'varmap' group: the analytic variance map against two independent computations.
 
-    'bf' and 'df' COMPUTE a map; 'mc' CHECKS one that already exists.
-
-    The two that compute are not two speeds of one algorithm -- they produce different
-    objects. 'bf' sweeps the real dedisperser and returns A_true itself, carrying no
-    domination certificate until get_distance() scores it; 'df' is analytic and
-    SVD-truncated, and its map DOMINATES A_true by construction (is_admissible=True). Only
-    'bf' can take a detrender.
+    Both subcommands take a config, compute the analytic map from it (pirate_frb.varmap's
+    VarianceMap), and compare it with a computation through the real dedisperser: 'bf' channel
+    by channel against the brute-force sweep, 'mc' against the variance of simulated noise.
+    Neither reads or writes a file. They are how the fast map is checked on real configs,
+    which the unit tests (small random configs) do not reach.
     """
-    help_text = "Subcommand for working with asdf-serialized variance maps (see varmap --help)"
+    help_text = "Check the analytic variance map against brute force or Monte Carlo (see varmap --help)"
     sub = _add_group(subparsers, "varmap", help_text)
     parse_varmap_bf(sub)
-    parse_varmap_df(sub)
     parse_varmap_mc(sub)
 
 
-def _add_varmap_common_args(parser):
-    """The three arguments 'bf' and 'df' share, so the two cannot drift apart.
+# Config fields the varmap tools override, because the GPU sweep and the Monte Carlo require
+# them (see varmap.brute_force._SweepGeometry and _GpuPipeline). All but the last are safe
+# because none can change A: the analytic map never reads a beam count or a ring-buffer
+# placement. 'dtype' is the exception: no sweep or Monte-Carlo path implements float16, on
+# either device, so this is a conversion rather than a choice -- and it is announced in the log
+# like the rest.
+#
+# The peak-finder's Dcore is not among them, and could not be: it is a property of a
+# peak-finding kernel, not of the config. Neither tool sees it -- both end in a PfSquare,
+# which evaluates every time sample.
+def _varmap_override_config(config):
+    import numpy as np
 
-    NOTE '-g/--gpu' is NOT here -- 'df' runs no GPU kernel. See parse_varmap_df().
-    ('mc' takes a map rather than a config, so it shares none of these; it has its own -g.)
-    """
-    parser.add_argument('config_file', help="Path to dedispersion YAML config file")
-    parser.add_argument('-o', '--output', required=True, metavar='PATH',
-                        help="Output .asdf file (required)")
-    parser.add_argument('-L', '--coarse-grain', type=int, default=None, metavar='L',
-                        help="Coarse-grain at rank L rather than writing the dense fine map."
-                             " This is what makes a large config reachable: at CHORD tree 0"
-                             " the dense map is 1.2 TiB and the coarse map is 344 GiB at L=4."
-                             " Legal range is R <= L <= r per tree. Omit to write the dense"
-                             " fine map, which is only viable at subscale.")
+    overrides = []
+
+    def _set(obj, field, want, label):
+        got = getattr(obj, field)
+        if int(got) != int(want):
+            setattr(obj, field, want)
+            overrides.append(f'{label}: {int(got)} -> {int(want)}')
+
+    # One beam. The beam axis is a pure spectator, and measurement showed that batching beams
+    # does not speed up a full sweep.
+    _set(config, 'beams_per_gpu', 1, 'beams_per_gpu')
+    _set(config, 'beams_per_batch', 1, 'beams_per_batch')
+    _set(config, 'num_active_batches', 1, 'num_active_batches')
+
+    # A pure-GPU MegaRingbuf, which the GPU pipeline requires. A ring-buffer PLACEMENT
+    # decision, so it cannot change A.
+    _set(config, 'max_gpu_clag', 10000, 'max_gpu_clag')
+
+    # GpuSbDedispersionKernel is float32-only, and ReferenceDedispersionKernel "uses float32,
+    # regardless of what dtype is specified". config.dtype also drives the stage-1 kernel and
+    # the MegaRingbuf layout, so a float16 config would produce a ring buffer the float32-only
+    # stage-2 kernel cannot read.
+    if np.dtype(config.dtype) != np.float32:
+        overrides.append(f'dtype: {np.dtype(config.dtype)} -> float32'
+                         ' (no sweep or Monte-Carlo path implements float16)')
+        config.dtype = np.float32
+
+    return overrides
 
 
 ########################################   varmap bf command  #######################################
 
 
 def parse_varmap_bf(subparsers):
-    help_text = "Compute the variance map A by brute force (sweep), and write it to an ASDF file"
+    help_text = ("Compare the analytic variance map with the brute-force sweep, channel by"
+                 " channel, at both granularities")
     parser = subparsers.add_parser("bf", help=help_text, description=help_text)
     parser.set_defaults(func=varmap_bf)
-    _add_varmap_common_args(parser)
-    parser.add_argument('detrender_file', nargs='?', default=None,
-                        help="Path to DetrenderLps2dParams YAML file (omit with --no-detrender)")
-    parser.add_argument('--no-detrender', action='store_true',
-                        help="Run with no detrender; 'detrender_file' must then be omitted")
-    parser.add_argument('--cpu', action='store_true',
-                        help="Force the CPU sweep (default: GPU)")
+    parser.add_argument('config_file', help="Path to dedispersion YAML config file")
     parser.add_argument('--channels', default=None, metavar='SPEC',
                         help="Sweep only these input channels, as a comma-separated list of"
-                             " indices or LO:HI[:STEP] slices. The result is a PARTIAL map"
-                             " whose other columns are zero, written with no y_true so that"
-                             " nothing downstream can score it. For timing a sweep before"
-                             " committing to the whole thing.")
-    parser.add_argument('--scratch-dir', default=None, metavar='DIR',
-                        help="Back the arrays of matrix size with memmaps under DIR instead"
-                             " of RAM. The fallback for a config whose accumulator does not"
-                             " fit; DIR must survive until the output file is written.")
-    parser.add_argument('--no-guard-chunk', action='store_true',
-                        help="Skip the per-pass guard chunk. The guard is what proves no part"
-                             " of the impulse response was truncated, and an undersized sweep"
-                             " silently UNDERESTIMATES A, so only use this on a config you"
-                             " have already validated.")
-    parser.add_argument('-g', '--gpu', type=int, default=0, help="GPU to use (default 0)")
-
-
-########################################   varmap df command  #######################################
-
-
-def parse_varmap_df(subparsers):
-    """The analytic, detrender-free map.
-
-    NO '-g/--gpu' FLAG, deliberately: this path runs no GPU kernel, so a device flag would
-    offer a choice that does not exist. It does still need a CUDA context -- see varmap_df().
-    """
-    help_text = ("Compute the variance map A by the fast detrender-free algorithm, and write"
-                 " it to an ASDF file")
-    parser = subparsers.add_parser("df", help=help_text, description=help_text)
-    parser.set_defaults(func=varmap_df)
-    _add_varmap_common_args(parser)
-    parser.add_argument('-e', '--epsilon', type=float, default=None, metavar='EPS',
-                        help="Relative singular-value threshold, applied per group. Omit for"
-                             " the per-group default max(1e-11, 16 * max(nrow,ncol) * eps_f64),"
-                             " which is the float64 noise floor on singular values at that"
-                             " group's size.")
-    parser.add_argument('-m', '--max-bytes', type=_parse_size, default=None, metavar='SIZE',
-                        help="Ceiling on the lifted Q, which is the only large allocation"
-                             " here (32.0 GiB for a fine map at chime_sb2_et.yml, 6.9 GiB at"
-                             " L=4), doubled when svd-optimization is on (-s 1 or 2), since"
-                             " the SVD allocates a second array of the same shape. Accepts a"
-                             " K/M/G/T suffix, e.g. '64G'. Omit for no limit; the size is"
-                             " reported before the allocation either way, so a run that is"
-                             " about to fail says why rather than being killed by the OOM"
-                             " reaper.")
-    parser.add_argument('-s', '--svd-optimization-level', type=int, default=2, metavar='N',
-                        choices=(0, 1, 2),
-                        help="How much of the factorization to rebuild at its true rank:"
-                             " 0 = none, 1 = the base tree only, 2 = the base tree and every"
-                             " higher tree again after the row restriction (default)."
-                             " Exact, not an approximation. The base pass is where the rank"
-                             " goes -- measured 24%% off at toy.yml, 54-57%% at CHIME and"
-                             " 59-60%% at CHORD -- and the second pass adds 0.8-3.6%%. Use 0"
-                             " if you are short of memory or in a hurry: at"
-                             " chord_sb2_et.yml the map builds in 26 s and the base"
-                             " optimization takes 854 s.")
-    parser.add_argument('--debug', action='store_true',
-                        help="Turn on SdPlan's O(subbands) planning-pass cross-checks. Too"
-                             " expensive to leave on at production scale.")
-
-    # Accepted only so that varmap_df() can reject them with a message naming 'varmap bf'.
-    # Without these, argparse reports 'unrecognized arguments: det.yml' against the TOP-LEVEL
-    # usage line, which tells a user neither what went wrong nor where to go. SUPPRESS keeps
-    # them out of --help, so they are not offered as options.
-    parser.add_argument('detrender_file', nargs='?', default=None, help=argparse.SUPPRESS)
-    parser.add_argument('--no-detrender', action='store_true', help=argparse.SUPPRESS)
-
-
-def _parse_size(s):
-    """A '--max-bytes' argument as an integer number of bytes.
-
-    Accepts a bare integer, or a decimal with a binary K/M/G/T suffix ('64G' = 64*2^30,
-    '1.5T'). Case-insensitive. Raises argparse.ArgumentTypeError on anything else, so
-    argparse reports it as a bad argument rather than a traceback.
-    """
-    t = str(s).strip().upper()
-    mult = 1
-    if t and t[-1] in 'KMGT':
-        mult = 1 << (10 * (1 + 'KMGT'.index(t[-1])))
-        t = t[:-1]
-    try:
-        v = float(t)
-    except ValueError:
-        raise argparse.ArgumentTypeError(
-            f"{s!r} is not a size: expected an integer number of bytes, optionally with a"
-            " K/M/G/T suffix (e.g. 1048576, '512M', '64G', '1.5T')")
-    if v <= 0:
-        raise argparse.ArgumentTypeError(f"{s!r} must be positive")
-    return int(v * mult)
+                             " indices or LO:HI[:STEP] slices, e.g. 0:28160:100 for every"
+                             " hundredth channel (default: all). The sweep costs about a"
+                             " second per channel at CHORD.")
+    parser.add_argument('--cpu', action='store_true',
+                        help="Use the CPU sweep (ReferenceDedisperser) instead of the GPU one."
+                             " Much slower; for a config the GPU pipeline refuses.")
+    parser.add_argument('-g', '--gpu', type=int, default=0,
+                        help="GPU to use (default 0). Needed with --cpu too: DedispersionPlan"
+                             " allocates through cudaHostAlloc.")
 
 
 def _parse_channel_spec(spec, nfreq):
@@ -652,198 +591,121 @@ def _parse_channel_spec(spec, nfreq):
     return sorted(set(out))
 
 
-# Config keys that this tool overrides, with the value it forces, because the sweep requires
-# them (see varmap.brute_force._SweepGeometry). All but the last are safe because none can
-# change A: the analytic route (varmap.detrender_free) computes the same matrix and never
-# reads a beam count, a downsampling factor or a ring-buffer placement. 'dtype' is the
-# exception: it is not provably A-preserving, which is why it is announced in the log like the
-# rest and recorded in the file's provenance. Same list, for the same reasons, as
-# _varmap_mc_override_config().
-#
-# The peak-finder's Dcore is not among them, and could not be: it is a property of a
-# peak-finding kernel, not of the config. The sweep never sees it -- it ends in a PfSquare,
-# which evaluates h_p at every time sample.
-def _varmap_bf_override_config(config, nbeams=1):
+def _column_errors(got, ref):
+    """(on-support error, off-support value) of one column against the sweep's 'ref'.
+
+    The same measures as varmap/tests.py's test_varmap_vs_sweep(), applied per column. On the
+    sweep's support the error is |got - ref| / max(|ref|, 1e-2 * max|ref|): relative on the
+    entries that carry the column, and absolute in units of its max below that, since a
+    float32 sweep does not resolve an entry at 1e-7 of the max to any relative precision. Off
+    the support (ref exactly zero) the map must be exactly zero too; the value reported is
+    max|got| there, relative to max|ref| when the column is not all zero.
+    """
     import numpy as np
 
-    overrides = []
-
-    def _set(obj, field, want, label):
-        got = getattr(obj, field)
-        if int(got) != int(want):
-            setattr(obj, field, want)
-            overrides.append(f'{label}: {int(got)} -> {int(want)}')
-
-    _set(config, 'beams_per_gpu', nbeams, 'beams_per_gpu')
-    _set(config, 'beams_per_batch', nbeams, 'beams_per_batch')
-    _set(config, 'num_active_batches', 1, 'num_active_batches')
-
-    # A pure-GPU MegaRingbuf, which the GPU pipeline requires.
-    _set(config, 'max_gpu_clag', 10000, 'max_gpu_clag')
-
-    # No sweep path implements float16, on either device: GpuSbDedispersionKernel is
-    # float32-only (_GpuPipeline says so and refuses), and the CPU sweep's
-    # ReferenceDedispersionKernel "uses float32, regardless of what dtype is specified".
-    if np.dtype(config.dtype) != np.float32:
-        overrides.append(f'dtype: {np.dtype(config.dtype)} -> float32'
-                         ' (no sweep path implements float16)')
-        config.dtype = np.float32
-
-    return overrides
+    nz = (ref != 0.0)
+    scale = float(np.abs(ref).max())
+    e = 0.0
+    if np.any(nz):
+        e = float((np.abs(got[nz] - ref[nz]) / np.maximum(np.abs(ref[nz]), 1.0e-2 * scale)).max())
+    e0 = float(np.abs(got[~nz]).max()) if np.any(~nz) else 0.0
+    return e, (e0 / scale if (scale > 0.0) else e0)
 
 
 def varmap_bf(args):
-    """Sweep, and write a pirate_frb.varmap file.
+    """Compare VarianceMap with the brute-force sweep, one input channel at a time.
 
-    NOTE THE OUTPUT FORMAT: this writes varmap/asdf_io.py's format. An older, incompatible
-    variance-map format existed; the reader refuses such a file by name rather than
-    misreading it, and nothing can read one any more.
+    Each swept channel gives one column of every tree's map. It is compared with the fine
+    VarianceMap's column(), and, max-reduced to the weights array's granularity with
+    coarse_grain_vector(), with the coarse VarianceMap's column(); then discarded, so memory is
+    a few columns whatever the config's size. Reports the worst error per tree and
+    granularity, and exits nonzero if any is over the unit test's bars (1e-5 on support,
+    exactly zero off it).
     """
 
-    from .kernels import DetrenderLps2dParams
-
-    # ---- Argument-level rejections. The detrender arguments can contradict each other or
-    # be absent, and both are worth catching before a config is even loaded.
-    if args.no_detrender and (args.detrender_file is not None):
-        raise RuntimeError("varmap bf: --no-detrender was given together with"
-                           f" '{args.detrender_file}'. These say opposite things; pass one or"
-                           " the other.")
-    if (not args.no_detrender) and (args.detrender_file is None):
-        raise RuntimeError("varmap bf: no detrender specified. Pass a DetrenderLps2dParams"
-                           " yaml file, or --no-detrender to run without one.")
+    import numpy as np
+    from .utils import integer_log2
+    from .varmap.NewVarianceMap import VarianceMap, coarse_grain_vector
+    from .varmap.brute_force import _SweepGeometry, _CpuSweep, _GpuSweep
 
     config = DedispersionConfig.from_yaml(args.config_file)
-    detrender = DetrenderLps2dParams.from_yaml(args.detrender_file) if args.detrender_file else None
-
-    # ---- Config-level rejections. Collected rather than raised one at a time, so that a
-    # user editing a config does not discover the requirements one run at a time.
-    #
-    # Only things the SWEEP cannot check for itself belong here. Device capabilities do not:
-    # _SweepGeometry and _GpuSweep check their own, and their messages name the kernel or the
-    # quantity at fault. A blanket rejection here drifts as those capabilities change -- this
-    # block used to refuse early triggers and num_primary_trees > 1 outright, which by the
-    # time it was removed was refusing configs that both sweeps handle (early triggers) and
-    # configs the CPU sweep handles (multiple primary trees).
-    errs = []
-
-    if detrender is not None:
-        # The two files carry three quantities in common. Beam counts are overridden rather
-        # than checked (they cannot change A); the other two must agree, since a mismatch
-        # means the pair of files does not describe one computation.
-        nfreq = int(config.get_total_nfreq())
-        if int(detrender.nfreq) != nfreq:
-            errs.append(f"{args.detrender_file}: nfreq = {int(detrender.nfreq)}, but"
-                        f" {args.config_file} has sum(zone_nfreq) = {nfreq}")
-        if int(detrender.T) != int(config.time_samples_per_chunk):
-            errs.append(f"{args.detrender_file}: time_samples_per_chunk ="
-                        f" {int(detrender.T)}, but {args.config_file} has"
-                        f" {int(config.time_samples_per_chunk)}")
-
-    if errs:
-        raise RuntimeError("varmap bf: the config is not usable by this tool:\n  - "
-                           + "\n  - ".join(errs))
-
-    # ---- Overrides. One beam always: the beam axis carries passes, not beams, and
-    # measurement showed that batching does not speed up a full sweep.
-    overrides = _varmap_bf_override_config(config, nbeams=1)
-    if detrender is not None and int(detrender.M) != 1:
-        overrides.append(f'detrender num_beams: {int(detrender.M)} -> 1')
-        detrender.M = 1
-
+    overrides = _varmap_override_config(config)
     for o in overrides:
         atomic_print(f"varmap bf: overriding {o}")
-
     config.validate()
 
-    channels = (_parse_channel_spec(args.channels, int(config.get_total_nfreq()))
-                if (args.channels is not None) else None)
+    nfreq = int(config.get_total_nfreq())
+    channels = (_parse_channel_spec(args.channels, nfreq) if (args.channels is not None)
+                else list(range(nfreq)))
 
     # Before constructing the plan, not just before the GPU sweep: DedispersionPlan allocates
     # through cudaHostAlloc, so even the CPU path needs a cuda device selected.
     ksgpu.set_cuda_device(args.gpu)
 
     t0 = time.time()
-    vmm = varmap.compute_variance_multimap(
-        config, detrender=detrender, device=('cpu' if args.cpu else 'gpu'),
-        L=args.coarse_grain, guard_chunk=(not args.no_guard_chunk), progress=True,
-        channels=channels, scratch_dir=args.scratch_dir,
-        provenance=dict(overrides=overrides, command=' '.join(sys.argv)))
-    dt = time.time() - t0
+    fine = VarianceMap(config, coarse=False)
+    coarse = VarianceMap(config, coarse=True)
+    trees = fine.plan.trees
+    ntrees = fine.ntrees
+    Ls = [integer_log2(int(t.primary_tree.wt_dm_downsampling)) for t in trees]
+    atomic_print(f"varmap bf: built the fine and coarse maps in {time.time() - t0:.1f} s;"
+                 f" sweeping {len(channels)} of {nfreq} channels"
+                 f" ({'cpu' if args.cpu else 'gpu'}), {ntrees} tree(s)")
 
-    vmm.write_asdf(args.output)
+    geom = _SweepGeometry(config)
+    sweep = _CpuSweep(geom) if args.cpu else _GpuSweep(geom)
 
-    nbytes = sum(m.nbytes() for m in vmm.maps)
-    atomic_print(f"varmap bf: swept {vmm.provenance['npasses']} passes in {dt:.1f} s; wrote"
-                 f" {args.output} ({nbytes/2**20:.1f} MiB of float64 in"
-                 f" {vmm.num_primary_trees} primary tree(s), covering {vmm.ntrees} tree(s))")
+    # worst[gran][itree] = [error, channel, off-support value, channel]
+    worst = {g: [[0.0, None, 0.0, None] for _ in range(ntrees)] for g in ('fine', 'coarse')}
+    t_cmp = 0.0
+    for (ifreq, cols) in sweep.columns(channels=channels, progress=True):
+        t1 = time.time()
+        ff, cc = fine.column(ifreq), coarse.column(ifreq)
+        for itree in range(ntrees):
+            col = cols[itree]
+            cg = coarse_grain_vector(trees[itree], col, Ls[itree])
+            for (gran, got, ref) in [('fine', ff[itree].reshape(-1), col),
+                                     ('coarse', cc[itree].reshape(-1), cg)]:
+                e, e0 = _column_errors(got, ref)
+                w = worst[gran][itree]
+                if (w[1] is None) or (e > w[0]):
+                    w[0], w[1] = e, ifreq
+                if (w[3] is None) or (e0 > w[2]):
+                    w[2], w[3] = e0, ifreq
+        t_cmp += time.time() - t1
 
+    atomic_print(f"varmap bf: swept {len(channels)} channel(s) in {sweep.seconds:.1f} s,"
+                 f" compared in {t_cmp:.1f} s. Per tree, the worst floored-relative error"
+                 " (bar 1e-5) and the worst value off the sweep's support (must be 0):")
+    bad = []
+    for itree in range(ntrees):
+        t = trees[itree]
+        tag = f"tree {itree} (gamma={int(t.primary_tree_index)}, e={int(t.early_trigger_level)})"
+        for gran in ('fine', 'coarse'):
+            e, fe, e0, fe0 = worst[gran][itree]
+            atomic_print(f"  {tag:<22} {gran:<6}  error {e:.3g} (channel {fe}),  off-support"
+                         + (f" {e0:.3g} (channel {fe0})" if (e0 != 0.0) else " 0"))
+            if (e >= 1.0e-5) or (e0 != 0.0):
+                bad.append(f"{tag} {gran}")
 
-def varmap_df(args):
-    """Compute the analytic detrender-free map, and write a pirate_frb.varmap file.
-
-    NO set_cuda_device() CALL, and no -g flag: this path runs no GPU kernel. It does still
-    need a CUDA CONTEXT, because config.make_channel_map() allocates its result through
-    cudaHostAlloc -- with no device visible at all it fails with 'cudaHostAlloc
-    returned 100 (no CUDA-capable device is detected)'. CUDA picks device 0 by default;
-    a caller who needs to steer that uses CUDA_VISIBLE_DEVICES.
-
-    NO CONFIG OVERRIDES either, unlike 'varmap bf'. Those exist because the SWEEP requires
-    them (beams_per_gpu, beams_per_batch, num_active_batches); this path runs no dedisperser
-    and reads none of them. So the archived config is exactly the one the user wrote, which
-    is better provenance.
-    """
-
-    # THE NO-DETRENDER HYPOTHESIS IS LOAD-BEARING here, not a missing feature: the step from
-    # the base tree to the other primary trees is Proposition 2, which is FALSE with a
-    # GpuDetrenderLps2d in front (measured against the brute-force sweep at 4.9e-7 without one and
-    # 2.1 WITH one). So this is a real guard, and it points at the tool that can do the job.
-    if args.detrender_file is not None:
-        raise RuntimeError(f"varmap df: got a second positional argument"
-                           f" '{args.detrender_file}'. This algorithm is detrender-free by"
-                           " construction and takes no detrender file; use 'varmap bf' for a"
-                           " map with a GpuDetrenderLps2d.")
-    if args.no_detrender:
-        raise RuntimeError("varmap df: --no-detrender is not accepted, because this algorithm"
-                           " never uses a detrender -- there is nothing to switch off. It is"
-                           " 'varmap bf' that requires you to say which you want.")
-
-    config = DedispersionConfig.from_yaml(args.config_file)
-    config.validate()
-
-    t0 = time.time()
-    vmm = varmap.compute_detrender_free_multi_map(
-        config, L=args.coarse_grain, epsilon=args.epsilon, max_bytes=args.max_bytes,
-        svd_optimization_level=args.svd_optimization_level,
-        progress=True, debug=args.debug,
-        provenance=dict(command=' '.join(sys.argv)))
-    dt = time.time() - t0
-
-    vmm.write_asdf(args.output)
-
-    nbytes = sum(m.nbytes() for m in vmm.maps)
-    ranks = [m.factor_rank for m in vmm.maps]
-    atomic_print(f"varmap df: built {vmm.num_primary_trees} map(s) in {dt:.1f} s at rank(s)"
-                 f" {ranks}; wrote {args.output} ({nbytes/2**20:.1f} MiB of float64 in"
-                 f" {vmm.num_primary_trees} primary tree(s), covering {vmm.ntrees} tree(s))")
+    if bad:
+        atomic_print(f"varmap bf: FAILED: over the bar in {', '.join(bad)}")
+        raise SystemExit(1)
+    atomic_print("varmap bf: pass")
 
 
 ########################################   varmap mc command  #######################################
 
 
 def parse_varmap_mc(subparsers):
-    """Check a stored map against Monte-Carlo sims.
-
-    Takes a MAP, not a config, so it shares none of _add_varmap_common_args() -- there is no
-    -o and no -L."""
-    help_text = ("Check a stored variance map against Monte-Carlo sims of its embedded config")
+    help_text = "Compare the analytic variance map with Monte-Carlo simulations of noise"
     parser = subparsers.add_parser("mc", help=help_text, description=help_text)
     parser.set_defaults(func=varmap_mc)
-    parser.add_argument('map_file', help="Path to a .asdf variance-map file")
+    parser.add_argument('config_file', help="Path to dedispersion YAML config file")
     parser.add_argument('-v', '--freq-variances', default=None, metavar='PATH',
-                        help="Length-nfreq input-channel variances: a .npy file, or a text"
-                             " file of whitespace-separated floats. Default all ones. NOTE the"
-                             " result is a statement about THIS v; a map is admissible for all"
-                             " v >= 0, and one run checks one of them.")
+                        help="Length-nfreq input-channel variances, nonnegative: a .npy file,"
+                             " or a text file of whitespace-separated floats. Default all ones."
+                             " NOTE the result is a statement about THIS v.")
     parser.add_argument('-n', '--nchunks', type=int, default=None, metavar='N',
                         help="Stop after N chunks (default: run until Ctrl-C)")
     parser.add_argument('--report-every', type=int, default=1, metavar='N',
@@ -876,49 +738,8 @@ def _read_freq_variances(path, nfreq):
     return v
 
 
-# Config fields 'varmap mc' overrides, with why each is safe. Unlike varmap bf's list this one
-# also touches dtype, which is NOT provably A-preserving -- see the comment at its _set() call.
-def _varmap_mc_override_config(config):
-    import numpy as np
-
-    overrides = []
-
-    def _set(obj, field, want, label):
-        got = getattr(obj, field)
-        if str(got) != str(want):
-            setattr(obj, field, want)
-            overrides.append(f'{label}: {got} -> {want}')
-
-    # One beam. The beam axis is a pure spectator, so this cannot change A -- and for a fixed
-    # budget of beam-chunks, one beam wastes the least on warmup: B beams over N/B chunks give
-    # (N - B*S) steady samples against (N - S) for one beam, with S the settling chunk count.
-    _set(config, 'beams_per_gpu', 1, 'beams_per_gpu')
-    _set(config, 'beams_per_batch', 1, 'beams_per_batch')
-    _set(config, 'num_active_batches', 1, 'num_active_batches')
-
-    # A pure-GPU MegaRingbuf, which the GPU pipeline requires. This is a ring-buffer PLACEMENT
-    # decision -- where segments live, not what is computed -- so it cannot change A. The map's
-    # config is embedded in the asdf file, so without this a user would have to REGENERATE the
-    # map to check it.
-    _set(config, 'max_gpu_clag', 10000, 'max_gpu_clag')
-
-    # NO MC PATH IMPLEMENTS float16, on either device: GpuSbDedispersionKernel is float32-only,
-    # ReferenceDedispersionKernel "uses float32, regardless of what dtype is specified", and
-    # both PfSquares take float32. So there is no float16 MC to offer, and this is a conversion
-    # rather than a choice. What it does change: config.dtype drives the STAGE-1 kernel and the
-    # MegaRingbuf layout, which do support float16 -- so a float16 config would produce a ring
-    # buffer the float32-only stage-2 kernel cannot read.
-    # config.dtype is a numpy dtype on the python side, so compare and assign as one.
-    if np.dtype(config.dtype) != np.float32:
-        overrides.append(f'dtype: {np.dtype(config.dtype)} -> float32'
-                         ' (no MC path implements float16)')
-        config.dtype = np.float32
-
-    return overrides
-
-
 def varmap_mc(args):
-    """Monte-Carlo check of a stored variance map. See pirate_frb/varmap/mc.py."""
+    """Monte-Carlo check of the analytic variance map. See pirate_frb/varmap/mc.py."""
 
     import numpy as np
 
@@ -926,46 +747,30 @@ def varmap_mc(args):
         raise RuntimeError("varmap mc: -s/--sophistication applies to ReferenceDedisperser,"
                            " so it is meaningful only with --cpu.")
 
-    vmm = varmap.VarianceMultiMap.from_asdf(args.map_file)
-
-    # Collected rather than raised one at a time, as 'varmap bf' does.
-    errs = []
-    if vmm.provenance.get('partial'):
-        errs.append(f"{args.map_file} is a PARTIAL map (written by 'varmap bf --channels'):"
-                    " its unswept columns are zero and it carries no y_true, precisely so that"
-                    " nothing downstream scores it.")
-    if errs:
-        raise RuntimeError('varmap mc: this file cannot be checked:\n  - ' + '\n  - '.join(errs))
-
-    config = vmm.config
-    config.validate()
+    config = DedispersionConfig.from_yaml(args.config_file)
     nfreq = int(config.get_total_nfreq())
-
     v = (np.ones(nfreq) if (args.freq_variances is None)
          else _read_freq_variances(args.freq_variances, nfreq))
 
-    overrides = _varmap_mc_override_config(config)
+    overrides = _varmap_override_config(config)
+    config.validate()
 
-    atomic_print(f"varmap mc: {args.map_file}: algorithm="
-                 f"{vmm.provenance.get('algorithm', '?')}, {vmm.num_primary_trees} primary"
-                 f" tree(s), {vmm.ntrees} tree(s)")
+    atomic_print(f"varmap mc: {args.config_file}")
     atomic_print(f"  freq_variances: {'all ones (pass -v to override)' if args.freq_variances is None else args.freq_variances}")
-    atomic_print(f"  detrender: {'none' if vmm.detrender is None else 'from the file'}")
     for o in overrides:
         atomic_print(f"  overriding {o}")
     if any(o.startswith('dtype:') for o in overrides):
         atomic_print("  NOTE: stage-1 dedispersion therefore runs in float32, where production"
                      " would use\n        float16. Stages 2 and 3 are float32 either way, so"
                      " that is the only\n        arithmetic that differs from production.")
-    atomic_print("  eps = MC/map - 1;  eps > 0 means the map UNDERESTIMATES"
-                 " (bad for an admissible map)")
+    atomic_print("  eps = MC/prediction - 1;  eps > 0 means the prediction UNDERESTIMATES")
 
     # Before the plan is built, and needed even for --cpu: DedispersionPlan allocates through
     # cudaHostAlloc.
     ksgpu.set_cuda_device(args.gpu)
 
     from .varmap.mc import run_mc
-    run_mc(vmm, v, device=('cpu' if args.cpu else 'gpu'), nchunks=args.nchunks,
+    run_mc(config, v, device=('cpu' if args.cpu else 'gpu'), nchunks=args.nchunks,
            report_every=args.report_every, sophistication=args.sophistication)
 
 
