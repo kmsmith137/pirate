@@ -135,7 +135,7 @@ def make_simulated_acq(metadata_yaml, outdir, *, nchunks, ntime, dm, snr,
 
         # normalize=True and gaussian=True are preconditions of pulse injection,
         # and are what make the noise match metadata.noise_variance.
-        frame.randomize(normalize=True, gaussian=True, sp=sp, dt_sp=dt_sp)
+        frame.randomize(normalize=True, gaussian=True, pulses=[sp], dt_sp=dt_sp)
 
         frame.write_asdf(acq_filename(outdir, beam_id, tci))
         print(f'  wrote chunk {tci+1}/{nchunks}')

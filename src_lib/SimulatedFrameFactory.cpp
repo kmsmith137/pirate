@@ -435,7 +435,10 @@ void SimulatedFrameFactory::_randomizer_main()
 
         std::exception_ptr ex;
         try {
-            frame->randomize(params.normalized, params.gaussian, sp, dt_sp);
+            vector<shared_ptr<const simpulse::SinglePulse>> pulses;
+            if (sp)
+                pulses.push_back(sp);
+            frame->randomize(params.normalized, params.gaussian, pulses, dt_sp);
         } catch (...) {
             ex = std::current_exception();
         }

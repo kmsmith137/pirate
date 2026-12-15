@@ -20,7 +20,7 @@
 #include <fcntl.h>     // open(), O_RDONLY
 #include <unistd.h>    // fsync(), close()
 
-#include <algorithm>   // std::min, std::max (pulse-injection clamp)
+#include <algorithm>   // std::min, std::max, std::sort (pulse injection)
 #include <cmath>       // std::sqrt, std::floor
 #include <cstring>
 #include <fstream>
@@ -830,7 +830,7 @@ void AssembledFrameSet::randomize(bool normalize, bool gaussian)
     // alternative (SimulatedFrameFactory).
     for (const auto &f : frames) {
         xassert(f);   // AssembledFrameSet invariant: all frames[i] non-null
-        f->randomize(normalize, gaussian, nullptr, 0);   // no pulse injection at the set level
+        f->randomize(normalize, gaussian, {}, 0);   // no pulse injection at the set level
     }
 }
 
@@ -941,67 +941,101 @@ static void check_pulse_consistency(long nf, const XEngineMetadata &md, const si
 }
 
 
-// Helper for AssembledFrame::randomize() pulse injection: overwrite each channel's (contiguous)
-// pulse samples in the already-noise-filled int4 'data_arr'. Frame row f == SinglePulse channel f
-// (both low-to-high). The pulse occupies pulse-time [freq_it0[f], freq_it0[f]+freq_nt[f]); frame
-// time it_frame maps to pulse time (it_frame + dt_sp). Each pulse sample becomes
-// quantize(signal/S[f] + prequant_rms*gaussian) -- matching avx2_simulate_4bit_noise()'s inverse-CDF
-// levels -- where the signal (post-scaled units) is divided by S[f] into pre-scaled units first.
-static void inject_single_pulse(const ksgpu::Array<void> &data_arr, long nfreq, long ntime,
-                                const std::vector<float> &S, const simpulse::SinglePulse &sp,
-                                long dt_sp, std::mt19937 &rng)
+// Helper for AssembledFrame::randomize() pulse injection. The frame has already been filled
+// with pure noise; this recomputes every sample covered by at least one pulse, as
+// quantize(signal/S[f] + prequant_rms*gaussian) -- matching avx2_simulate_4bit_noise()'s
+// inverse-CDF levels -- where 'signal' (post-scaled units) is the sum of the pulses at that
+// sample, divided by S[f] into pre-scaled units. Frame row f == SinglePulse channel f (both
+// low-to-high), and frame time it_frame maps to pulse time (it_frame + dt_sp).
+//
+// Overlapping pulses must be summed BEFORE noise is added, so that each sample gets one noise
+// draw and one quantization. Each channel's pulse windows are therefore merged into disjoint
+// runs, and each run is filled once.
+static void inject_pulses(const ksgpu::Array<void> &data_arr, long nfreq, long ntime,
+                          const std::vector<float> &S,
+                          const std::vector<std::shared_ptr<const simpulse::SinglePulse>> &pulses,
+                          long dt_sp, std::mt19937 &rng)
 {
     std::normal_distribution<float> gdist(0.0f, avx2_4bit_prequant_noise_rms);   // rms = 2.5
     unsigned char *bytes = static_cast<unsigned char *>(data_arr.data);
 
-    const long  *it0v = sp.freq_it0.data;
-    const long  *ntv  = sp.freq_nt.data;
-    const long  *offv = sp.freq_sd_off.data;
-    const float *sd   = sp.sparse_data.data;
+    // One pulse's samples in one channel, as a frame-time window [t0,t1).
+    struct Window { long t0, t1; const simpulse::SinglePulse *sp; };
+    std::vector<Window> windows;
+    std::vector<float> signal;
 
     for (long f = 0; f < nfreq; f++) {
-        long nt_ch = ntv[f];
-        if (nt_ch == 0)
-            continue;                                   // no pulse in this channel
+        windows.clear();
 
-        // Frame-time window of this channel's pulse run, clipped to [0, ntime). Partial (or zero)
-        // overlap is fine -- a frame is one chunk of a longer stream.
-        long t0 = std::max(0L,    it0v[f]         - dt_sp);
-        long t1 = std::min(ntime, it0v[f] + nt_ch - dt_sp);
-        if (t0 >= t1)
-            continue;
+        for (const auto &sp : pulses) {
+            long it0 = sp->freq_it0.data[f];
+            long nt_ch = sp->freq_nt.data[f];
+
+            // Clipped to [0, ntime). Partial (or zero) overlap is fine -- a frame is one chunk
+            // of a longer stream. A channel with no pulse samples (nt_ch == 0) gives t0 >= t1.
+            long t0 = std::max(0L,    it0         - dt_sp);
+            long t1 = std::min(ntime, it0 + nt_ch - dt_sp);
+            if (t0 < t1)
+                windows.push_back({t0, t1, sp.get()});
+        }
+
+        std::sort(windows.begin(), windows.end(),
+                  [](const Window &a, const Window &b) { return a.t0 < b.t0; });
 
         float inv_S = 1.0f / S[f];
-        long  row = f * ntime;                          // int4 index of row start (even; ntime % 256 == 0)
-        long  sd0 = offv[f], it0 = it0v[f];
-        for (long t = t0; t < t1; t++) {
-            long  k = (t + dt_sp) - it0;                // invariant: 0 <= k < nt_ch
-            float x = sd[sd0 + k] * inv_S + gdist(rng); // pre-scaled signal + pre-scaled noise
-            // Round-half-up, clamp to [-7,7] (never -8). Clamp in the FLOAT
-            // domain before the int cast: float->int conversion of an
-            // out-of-range value is UB, and x can overflow int for
-            // pathological signal/scale combinations.
-            float xq = std::min(7.0f, std::max(-7.0f, std::floor(x + 0.5f)));
-            int   q = (int) xq;
-            long  idx = row + t;                        // int4 index; nibble parity == t parity
-            unsigned char &b = bytes[idx >> 1];
-            if (idx & 1) b = (unsigned char)((b & 0x0F) | ((q & 0xF) << 4));   // high nibble (odd t)
-            else         b = (unsigned char)((b & 0xF0) |  (q & 0xF));         // low  nibble (even t)
+        long  row = f * ntime;   // int4 index of row start (even; ntime % 256 == 0)
+        long  nwin = windows.size();
+
+        for (long i = 0; i < nwin; ) {
+            // Windows i..j-1 overlap (transitively) and form one run [r0, r1).
+            long r0 = windows[i].t0, r1 = windows[i].t1, j = i + 1;
+            while ((j < nwin) && (windows[j].t0 < r1))
+                r1 = std::max(r1, windows[j++].t1);
+
+            signal.assign(r1 - r0, 0.0f);
+            for (long w = i; w < j; w++) {
+                const simpulse::SinglePulse &sp = *windows[w].sp;
+                const float *sd = sp.sparse_data.data + sp.freq_sd_off.data[f];
+                long it0 = sp.freq_it0.data[f];
+                for (long t = windows[w].t0; t < windows[w].t1; t++)
+                    signal[t - r0] += sd[(t + dt_sp) - it0];   // invariant: 0 <= index < freq_nt[f]
+            }
+
+            for (long t = r0; t < r1; t++) {
+                float x = signal[t - r0] * inv_S + gdist(rng);   // pre-scaled signal + pre-scaled noise
+                // Round-half-up, clamp to [-7,7] (never -8). Clamp in the FLOAT
+                // domain before the int cast: float->int conversion of an
+                // out-of-range value is UB, and x can overflow int for
+                // pathological signal/scale combinations.
+                float xq = std::min(7.0f, std::max(-7.0f, std::floor(x + 0.5f)));
+                int   q = (int) xq;
+                long  idx = row + t;                             // int4 index; nibble parity == t parity
+                unsigned char &b = bytes[idx >> 1];
+                if (idx & 1) b = (unsigned char)((b & 0x0F) | ((q & 0xF) << 4));   // high nibble (odd t)
+                else         b = (unsigned char)((b & 0xF0) |  (q & 0xF));         // low  nibble (even t)
+            }
+
+            i = j;
         }
     }
 }
 
 
 void AssembledFrame::randomize(bool normalize, bool gaussian,
-                               const shared_ptr<const simpulse::SinglePulse> &sp, long dt_sp)
+                               const vector<shared_ptr<const simpulse::SinglePulse>> &pulses,
+                               long dt_sp)
 {
     // Pulse injection preconditions + consistency, validated up front (before touching buffers).
-    if (sp) {
+    if (!pulses.empty()) {
         if (!gaussian || !normalize)
-            throw std::runtime_error("AssembledFrame::randomize: signal injection (sp != null)"
+            throw std::runtime_error("AssembledFrame::randomize: pulse injection"
                                      " requires gaussian=true and normalize=true");
         xassert(metadata);   // non-null by invariant
-        check_pulse_consistency(nfreq, *metadata, *sp);
+        for (const auto &sp : pulses) {
+            if (!sp)
+                throw std::runtime_error("AssembledFrame::randomize: 'pulses' contains a null pointer");
+            check_pulse_consistency(nfreq, *metadata, *sp);
+        }
     }
 
     // Thread-safety: the array STATE (empty vs nonempty, and which slab the
@@ -1095,12 +1129,12 @@ void AssembledFrame::randomize(bool normalize, bool gaussian,
         xassert(data_arr.data != nullptr);
         xassert(data_arr.is_fully_contiguous());   // contiguous sweep below
 
-        if (sp) {
+        if (!pulses.empty()) {
             // Signal + noise (gaussian && normalize guaranteed by the precondition above; S is
             // populated). Fill the whole frame with pure noise (fast SIMD), then overwrite each
-            // channel's sparse pulse samples.
+            // channel's pulse samples.
             avx2_simulate_4bit_noise(static_cast<unsigned int *>(data_arr.data), data_arr.size);
-            inject_single_pulse(data_arr, nfreq, ntime, S, *sp, dt_sp, rng);
+            inject_pulses(data_arr, nfreq, ntime, S, pulses, dt_sp, rng);
         }
         else if (gaussian) {
             // Simulated Gaussian noise quantized to int4 in [-7,7] (the -8 sentinel is never

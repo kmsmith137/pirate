@@ -169,7 +169,7 @@ struct AssembledFrame
     make_uninitialized(const std::shared_ptr<const XEngineMetadata> &xmd,
                        long ntime, long beam_id, long time_chunk_index);
 
-    // randomize(): fill the frame with random test data (optionally with an injected FRB pulse).
+    // randomize(): fill the frame with random test data (optionally with injected FRB pulses).
     //   - gaussian=false: data buffer = uniform bits (int4s uniform over [-8,+7]).
     //   - gaussian=true:  data buffer = simulated Gaussian noise quantized to int4, clamped to
     //         [-7,+7] via avx2_simulate_4bit_noise() (the -8 sentinel never occurs).
@@ -183,28 +183,31 @@ struct AssembledFrame
     //         gaussian. See src_lib/AssembledFrame.cpp for the derivation.) 'metadata' is non-null
     //         by invariant, and its zone_nfreq sums to this frame's nfreq by construction.
     //
-    // Pulse injection ('sp' nonempty): add a simulated FRB on top of the noise. REQUIRES
-    // gaussian=true and normalize=true (throws otherwise), and that 'sp' is consistent with this
-    // frame's 'metadata' -- same nfreq, per-channel freq edges, per-channel noise variances, and
-    // time-sample duration (throws otherwise). The pulse channel i maps DIRECTLY to frame row i
-    // (both ordered low-to-high in frequency). 'dt_sp' is the frame's time offset relative to the
-    // pulse: frame time sample it_frame corresponds to pulse sample (it_frame + dt_sp). The pulse
-    // is sparse, so most of the frame is still the fast avx2 noise fill; only each channel's
-    // (contiguous) pulse samples are recomputed as quantize(signal/S[f] + prequant_rms*gaussian).
-    // Partial overlap (part of the pulse falls outside [0,ntime)) is fine -- it is simply clipped.
-    // sp->freq_it0 may be negative (a pulse whose arrival extends to t < 0); the per-channel
-    // window clipping handles any (freq_it0, dt_sp) combination.
+    // Pulse injection ('pulses' nonempty): add simulated FRBs on top of the noise. REQUIRES
+    // gaussian=true and normalize=true, and that every pulse is non-null and consistent with
+    // this frame's 'metadata' -- same nfreq, per-channel freq edges, per-channel noise
+    // variances, and time-sample duration. Otherwise throws, before either buffer is modified.
+    // Pulse channel i maps DIRECTLY to frame row i (both ordered low-to-high in frequency).
+    // 'dt_sp' is the frame's time offset relative to the pulses: frame time sample it_frame
+    // corresponds to pulse sample (it_frame + dt_sp). Pulses are sparse, so most of the frame
+    // is still the fast avx2 noise fill; only samples covered by at least one pulse are
+    // recomputed, as quantize(signal/S[f] + prequant_rms*gaussian), where 'signal' is the SUM
+    // of all pulses at that sample. (So overlapping pulses get one noise draw, as in real data.)
+    // Partial overlap (part of a pulse falls outside [0,ntime)) is fine -- it is simply clipped.
+    // freq_it0 may be negative (a pulse whose arrival extends to t < 0); the per-channel window
+    // clipping handles any (freq_it0, dt_sp) combination.
     //
     // Thread-safety: snapshots the lock-protected 'scales_offsets'/'data' Arrays
     // under the lock, then fills them without the lock held (the snapshot pins
     // the slab so a concurrent _reap_locked() cannot free it underneath). 'metadata'
-    // and 'sp' are immutable, so reading them needs no lock. Safe to call
+    // and the pulses are immutable, so reading them needs no lock. Safe to call
     // concurrently with reaping; on a reaped (empty) frame it is a no-op. Callers
     // still must not run two randomize() (or other writers) on the SAME frame
     // concurrently -- the buffer contents are not lock-protected.
 
     void randomize(bool normalize, bool gaussian,
-                   const std::shared_ptr<const simpulse::SinglePulse> &sp, long dt_sp);
+                   const std::vector<std::shared_ptr<const simpulse::SinglePulse>> &pulses,
+                   long dt_sp);
     
     // Members after this point are internal state.
     // These members are protected by the mutex, and are not saved to the ASDF file.

@@ -103,9 +103,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         return;
     }
 
-    // Register bindings from other files. simpulse is registered BEFORE core because
-    // AssembledFrame.randomize (in core) has a default argument of type
-    // shared_ptr<const SinglePulse>, which pybind can only convert once SinglePulse is registered.
+    // Register bindings from other files. simpulse is registered BEFORE core, so that
+    // AssembledFrame.randomize's signature (built when core defines it) can name SinglePulse.
     register_simpulse_bindings(m);
     register_core_bindings(m);
     register_varmap_bindings(m);

@@ -314,20 +314,23 @@ void register_core_bindings(pybind11::module &m)
             "metadata's beam_ids / beam_positions_{x,y} are length-1 (just this\n"
             "frame's beam) and freq_channels is empty.")
         .def("randomize", &AssembledFrame::randomize,
-            // normalize/gaussian required (be explicit); sp/dt_sp default to "no pulse".
+            // normalize/gaussian required (be explicit); pulses/dt_sp default to "no pulse".
             py::arg("normalize"), py::arg("gaussian"),
-            py::arg("sp") = std::shared_ptr<const simpulse::SinglePulse>(),
+            py::arg("pulses") = std::vector<std::shared_ptr<const simpulse::SinglePulse>>(),
             py::arg("dt_sp") = (long) 0,
             py::call_guard<py::gil_scoped_release>(),
             "Fill the frame with random int4 data (intended for testing), optionally\n"
-            "injecting a simulated FRB pulse.\n\n"
+            "injecting simulated FRB pulses.\n\n"
             "If gaussian=False, data is uniform over [-8, +7]. If gaussian=True, data is\n"
             "simulated Gaussian noise quantized to int4 and clamped to [-7, +7]\n"
             "(the -8 sentinel is never produced).\n\n"
             "If normalize=False, scales are uniform in [0,1] and offsets in [-1,1].\n"
             "If normalize=True, then offsets are zero, and scales are chosen to match\n"
             "metadata.noise_variance.\n\n"
-            "sp (default None): a simulated FRB to add on top of the noise.")
+            "pulses (default []): list of SinglePulse objects to add on top of the noise.\n"
+            "Requires normalize=True and gaussian=True. Where pulses overlap, their signals\n"
+            "are summed before noise is added. dt_sp: frame time sample t corresponds to\n"
+            "pulse sample t + dt_sp.")
     ;
 
     // AssembledFrameSet: container of (nbeams) AssembledFrames for one time chunk.

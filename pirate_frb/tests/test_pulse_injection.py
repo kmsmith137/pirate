@@ -9,7 +9,9 @@ dequantizes, and checks:
   - the consistency + precondition checks throw on misuse.
   The pulse is injected at three (randomized) arrival times per call -- straddling t < 0
   (a negative arrival time, early samples clipped), fully inside the frame, and straddling
-  t = ntime -- so inject_single_pulse()'s [0, ntime) clipping is exercised on both ends.
+  t = ntime -- so inject_pulses()'s [0, ntime) clipping is exercised on both ends.
+  A final block injects 0-3 pulses into one frame, at a random dt_sp, and fits one amplitude
+  per pulse, to check that overlapping pulses are summed.
 
 test_pulse_invariants(): checks SinglePulse's sparse-representation invariants, using a pulse
 whose arrival extends to t < 0 (mixed-sign freq_it0) to stress the negative-time regime: the
@@ -108,10 +110,10 @@ def test_pulse_injection():
         """Inject 'sp' into a fresh frame, dequantize, and run the checks.
 
         The checks are pulse-content + noise. 'expected' is clipped to [0, ntime)
-        exactly like inject_single_pulse(), so this
+        exactly like inject_pulses(), so this
         works whether or not the pulse straddles a frame edge."""
         frame, _alloc = _make_frame(xmd, len(beam_ids), nfreq, ntime)
-        frame.randomize(normalize=True, gaussian=True, sp=sp, dt_sp=dt_sp)
+        frame.randomize(normalize=True, gaussian=True, pulses=[sp], dt_sp=dt_sp)
 
         v = _unpack_int4(frame)
         assert not (v == -8).any(), f"[{label}] gaussian+pulse produced a -8 sentinel"
@@ -142,7 +144,7 @@ def test_pulse_injection():
     it_start0, L = int(sp0.it_start), int(sp0.it_end) - int(sp0.it_start)
     assert 2 <= L <= ntime, f"pulse span L={L} does not fit ntime={ntime}; adjust dm"
 
-    # Three placements exercising inject_single_pulse()'s [0, ntime) clipping: straddling t < 0
+    # Three placements exercising inject_pulses()'s [0, ntime) clipping: straddling t < 0
     # (negative arrival -> early samples clipped), fully inside, and straddling t = ntime. Each
     # keeps >= ceil(L/2) samples in-frame (matched filter stays robust). SinglePulse's own
     # negative-time invariants are covered separately by test_pulse_invariants().
@@ -170,19 +172,74 @@ def test_pulse_injection():
             return
         raise AssertionError(f"expected RuntimeError: {desc}")
 
-    _expect_throw("gaussian=False with sp",  lambda: frame.randomize(True, False, sp=sp, dt_sp=0))
-    _expect_throw("normalize=False with sp", lambda: frame.randomize(False, True, sp=sp, dt_sp=0))
+    _expect_throw("gaussian=False with a pulse",  lambda: frame.randomize(True, False, pulses=[sp], dt_sp=0))
+    _expect_throw("normalize=False with a pulse", lambda: frame.randomize(False, True, pulses=[sp], dt_sp=0))
 
     sp_bad_nf = _single_pulse(np.linspace(flo, fhi, nfreq // 2 + 1), np.full(nfreq // 2, V), frame_dt_ms)
-    _expect_throw("nfreq mismatch", lambda: frame.randomize(True, True, sp=sp_bad_nf, dt_sp=0))
+    _expect_throw("nfreq mismatch", lambda: frame.randomize(True, True, pulses=[sp_bad_nf], dt_sp=0))
 
     sp_bad_dt = _single_pulse(edges, variances, frame_dt_ms * 1.5)
-    _expect_throw("time_sample_ms mismatch", lambda: frame.randomize(True, True, sp=sp_bad_dt, dt_sp=0))
+    _expect_throw("time_sample_ms mismatch", lambda: frame.randomize(True, True, pulses=[sp_bad_dt], dt_sp=0))
+
+    # A bad pulse anywhere in the list throws before either buffer is modified.
+    data0, so0 = np.asarray(frame.data).copy(), np.asarray(frame.scales_offsets).copy()
+    _expect_throw("bad pulse in list", lambda: frame.randomize(True, True, pulses=[sp, sp_bad_dt], dt_sp=0))
+    _expect_throw("None in list", lambda: frame.randomize(True, True, pulses=[sp, None], dt_sp=0))
+    assert np.array_equal(np.asarray(frame.data), data0) and np.array_equal(np.asarray(frame.scales_offsets), so0)
 
     sp_bad_var = _single_pulse(edges, np.full(nfreq, V * 2.0), frame_dt_ms)
-    _expect_throw("freq_variances mismatch", lambda: frame.randomize(True, True, sp=sp_bad_var, dt_sp=0))
+    _expect_throw("freq_variances mismatch", lambda: frame.randomize(True, True, pulses=[sp_bad_var], dt_sp=0))
 
     atomic_print("    consistency/precondition checks all threw -- ok")
+
+    # ---- several pulses in one frame ----
+    # Draw 0-3 pulses, each fully inside the frame (edge clipping is covered above), in a chunk
+    # at a random offset dt_sp. With probability 1/3 the second pulse is an exact copy of the
+    # first: if a later pulse REPLACED an earlier one's samples instead of adding to them, the
+    # pair would fit with amplitude ~0.5 each instead of ~1. The SNR range sets the band's
+    # margin: the fitted amplitude has rms error ~1/SNR (~1/(2*SNR) for a copy), so SNR >= 12
+    # puts both edges of the band (0.6, 1.4) about 5 sigma from 1. SNR <= 20 keeps the int4
+    # clamp at +/-7 from biasing a copied pair low by more than ~7%.
+    npulses = np.random.randint(0, 4)
+    dt_m = ntime * np.random.randint(0, 3)
+    pulses, starts = [], []
+    for i in range(npulses):
+        if (i == 1) and (np.random.uniform() < 1/3):
+            pulses.append(pulses[0])
+            continue
+        # it_start, in frame coordinates, at least 8 samples from every other distinct pulse:
+        # closer than that, two templates are nearly collinear and the joint fit below is
+        # ill-conditioned. (Each channel's ~20-sample window still overlaps its neighbour's out
+        # to a separation of ~25 samples, so distinct pulses can still partially overlap.)
+        s = np.random.randint(0, ntime - L + 1)
+        while any(abs(s - s2) < 8 for s2 in starts):
+            s = np.random.randint(0, ntime - L + 1)
+        starts.append(s)
+        uat = (s + dt_m - it_start0) * frame_dt_ms * 1.0e-3
+        p = _single_pulse(edges, variances, frame_dt_ms, snr=np.random.uniform(12, 20), uat_sec=uat)
+        assert int(p.it_start) == s + dt_m, f"multi-pulse: placement failed, it_start={p.it_start}"
+        pulses.append(p)
+
+    frame, _alloc = _make_frame(xmd, len(beam_ids), nfreq, ntime)
+    frame.randomize(normalize=True, gaussian=True, pulses=pulses, dt_sp=dt_m)
+    assert not (_unpack_int4(frame) == -8).any(), "multi-pulse: produced a -8 sentinel"
+    deq = _dequantize(frame)
+
+    templates = np.zeros((npulses, nfreq * ntime))   # one row per pulse (npulses may be 0)
+    for i, p in enumerate(pulses):
+        templates[i] = _expected_pulse(p, nfreq, ntime, dt_m).ravel()
+    covered = templates.any(axis=0).reshape(nfreq, ntime)
+
+    # One amplitude per pulse, fit jointly so that overlapping pulses don't bias each other.
+    # For an exact copy, lstsq's minimum-norm solution splits the total equally, so both
+    # copies read ~1 iff the two were summed.
+    amps = np.linalg.lstsq(templates.T, deq.ravel(), rcond=None)[0] if npulses else np.zeros(0)
+    assert np.all((amps > 0.6) & (amps < 1.4)), f"multi-pulse: fitted amplitudes {amps}"
+
+    # Samples outside every pulse are plain noise.
+    rvar = float(deq[~covered].var())
+    assert abs(rvar / V - 1.0) < 0.15, f"multi-pulse: off-pulse variance {rvar:.4f} != V={V}"
+    atomic_print(f"    multi-pulse: {npulses} pulses, dt_sp={dt_m}, amplitudes={np.round(amps, 2)} -- ok")
 
 
 def test_pulse_invariants():

@@ -57,7 +57,7 @@ namespace pirate {
 // samples): delta_it = tci*tspc + randint(0,tspc) + frb_gap_samples - sp->it_start.
 // After the shift the pulse's sample indices ARE absolute frame-sample indices, so
 // it carries its own placement. Injection happens inside the per-beam randomize()
-// call: frame->randomize(normalized, gaussian, sp, dt_sp) with dt_sp = tci*tspc
+// call: frame->randomize(normalized, gaussian, {sp}, dt_sp) with dt_sp = tci*tspc
 // (mapping the set's frame-local itime to the absolute sample index), so successive
 // chunks receive successive time-slices of the same pulse until it retires. After
 // warmup, every beam always has an active pulse; the per-beam FRB rate is roughly
