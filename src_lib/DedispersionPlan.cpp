@@ -966,9 +966,12 @@ void DedispersionPlan::decode_argmax(
     // samples [T*2^ipri, (T+1)*2^ipri - 1]. The reported trailing edge is EXCLUSIVE
     // (one past the last full-res sample summed), i.e. the end boundary of the
     // trailing bin.
+    //
+    // Multiply, don't shift: thi_ds and tlo_ds can be negative, and left-shifting
+    // a negative value is undefined behaviour in C++17.
 
-    thi = (thi_ds + 1) << ipri;
-    tlo = (tlo_ds + 1) << ipri;
+    thi = (thi_ds + 1) * pow2(ipri);
+    tlo = (tlo_ds + 1) * pow2(ipri);
 }
 
 
