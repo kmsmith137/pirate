@@ -10,8 +10,9 @@ dequantizes, and checks:
   The pulse is injected at three (randomized) arrival times per call -- straddling t < 0
   (a negative arrival time, early samples clipped), fully inside the frame, and straddling
   t = ntime -- so inject_pulses()'s [0, ntime) clipping is exercised on both ends.
-  A final block injects 0-3 pulses into one frame, at a random dt_sp, and fits one amplitude
-  per pulse, to check that overlapping pulses are summed.
+  A final block injects 0-3 pulses into one frame at a random dt_sp, often overlapping (an
+  exact copy, or a distinct pulse a few samples away), and fits one amplitude per pulse, to
+  check that overlapping pulses are summed.
 
 test_pulse_invariants(): checks SinglePulse's sparse-representation invariants, using a pulse
 whose arrival extends to t < 0 (mixed-sign freq_it0) to stress the negative-time regime: the
@@ -194,12 +195,22 @@ def test_pulse_injection():
 
     # ---- several pulses in one frame ----
     # Draw 0-3 pulses, each fully inside the frame (edge clipping is covered above), in a chunk
-    # at a random offset dt_sp. With probability 1/3 the second pulse is an exact copy of the
-    # first: if a later pulse REPLACED an earlier one's samples instead of adding to them, the
-    # pair would fit with amplitude ~0.5 each instead of ~1. The SNR range sets the band's
-    # margin: the fitted amplitude has rms error ~1/SNR (~1/(2*SNR) for a copy), so SNR >= 12
-    # puts both edges of the band (0.6, 1.4) about 5 sigma from 1. SNR <= 20 keeps the int4
-    # clamp at +/-7 from biasing a copied pair low by more than ~7%.
+    # at a random offset dt_sp, and fit one amplitude per pulse. Overlapping pulses must be
+    # SUMMED: if a later pulse's samples REPLACED an earlier one's, an amplitude would read well
+    # below 1. Two kinds of overlap are drawn often:
+    #   - With probability 1/3 the second pulse is an exact copy of the first. A replaced copy
+    #     fits with amplitude ~0.5 each instead of ~1.
+    #   - With probability 1/2, each later distinct pulse starts 8-11 samples from one already
+    #     placed, on either side; otherwise its start is uniform. In each channel a pulse's
+    #     window is ~20 samples wide, with its energy in a few samples near the middle. So at
+    #     this separation 35-90% of each pulse's energy lies on samples the other pulse also
+    #     covers, and replacing instead of adding would erase most of one of them. Closer than
+    #     8 samples the two templates are nearly collinear and the joint fit is ill-conditioned,
+    #     so distinct pulses never start closer; beyond ~12 they overlap only in faint tails.
+    # The SNR range sets the band's margin: the fitted amplitude has rms error ~1/SNR
+    # (~1/(2*SNR) for a copy), so SNR >= 12 puts both edges of the band (0.6, 1.4) about
+    # 5 sigma from 1. SNR <= 20 keeps the int4 clamp at +/-7 from biasing a copied pair low by
+    # more than ~7%.
     npulses = np.random.randint(0, 4)
     dt_m = ntime * np.random.randint(0, 3)
     pulses, starts = [], []
@@ -207,13 +218,15 @@ def test_pulse_injection():
         if (i == 1) and (np.random.uniform() < 1/3):
             pulses.append(pulses[0])
             continue
-        # it_start, in frame coordinates, at least 8 samples from every other distinct pulse:
-        # closer than that, two templates are nearly collinear and the joint fit below is
-        # ill-conditioned. (Each channel's ~20-sample window still overlaps its neighbour's out
-        # to a separation of ~25 samples, so distinct pulses can still partially overlap.)
-        s = np.random.randint(0, ntime - L + 1)
-        while any(abs(s - s2) < 8 for s2 in starts):
-            s = np.random.randint(0, ntime - L + 1)
+        # it_start, in frame coordinates: uniform over the starts that keep the pulse inside
+        # the frame and >= 8 samples from every distinct pulse so far, and half the time also
+        # within 11 samples of one of them (see above).
+        cand = np.arange(ntime - L + 1)
+        sep = np.abs(cand[:, None] - np.array(starts, dtype=int)[None, :])   # (ncand, nstarts)
+        ok = np.all(sep >= 8, axis=1)
+        if starts and (np.random.uniform() < 1/2):
+            ok &= np.any(sep <= 11, axis=1)
+        s = int(np.random.choice(cand[ok]))
         starts.append(s)
         uat = (s + dt_m - it_start0) * frame_dt_ms * 1.0e-3
         p = _single_pulse(edges, variances, frame_dt_ms, snr=np.random.uniform(12, 20), uat_sec=uat)
