@@ -208,13 +208,12 @@ class ServerTester:
         test --net (see tests/utils.py); no_dedispersion/pacing are never used
         here, and a grouper is always configured.
 
-        min_batch_slots=2 is the one thing this needs beyond test --net: a
-        grouper-enabled FrbServer builds its dedisperser with
-        nbatches_out = 2*num_active_batches, and FrbGrouper requires that output
-        ring to fit within one chunk (num_batch_slots * beams_per_batch <=
-        total_beams; FrbGrouper.cpp).
+        FrbServer builds its dedisperser with nbatches_out = 2*num_active_batches,
+        so the output ring often holds more batches than one chunk has, and spans
+        time chunks (always, for a one-beam config). 'dev coverage --config'
+        reports how often the draw reaches both cases.
         """
-        config = make_random_subscale_config(min_batch_slots=2)
+        config = make_random_subscale_config()
         total_nfreq = sum(config.zone_nfreq)
         num_receivers, nworkers = pick_receiver_worker_counts(total_nfreq)
         nab = config.num_active_batches

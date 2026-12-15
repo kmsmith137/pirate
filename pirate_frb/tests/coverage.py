@@ -379,6 +379,16 @@ def _sec_make_random(rep, ndraw):
         n_over = sum(1 for (c, m) in zip(configs, caps) if int(c.toplevel_tree_rank) > m)
         rep.rate('toplevel_tree_rank exceeded the requested bound', n_over, ndraw, (0, 0), tag)
 
+        if note_key == 'loopback':
+            # test --serv: FrbServer gives the dedisperser 2*num_active_batches output slots,
+            # so FrbGrouper's output ring spans time chunks when that exceeds the beam-batches
+            # per chunk. The one-beam server is the extreme case.
+            n_span = sum(1 for c in configs
+                         if 2 * c.num_active_batches > c.beams_per_gpu // c.beams_per_batch)
+            n_one = sum(1 for c in configs if c.beams_per_gpu == 1)
+            rep.rate('output ring spans time chunks (test --serv)', n_span, ndraw, (40, 90), tag)
+            rep.rate('beams_per_gpu == 1', n_one, ndraw, (2, 15), tag)
+
         for line in _SETTING_NOTES.get(note_key, []):
             rep.note(line)
         atomic_print('')

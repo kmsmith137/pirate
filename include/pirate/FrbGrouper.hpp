@@ -164,8 +164,8 @@ struct FrbGrouper
                                   //   ring depth); producer seq_id = ichunk*nbatches + ibatch.
     long num_batch_slots = 0;     // = handshake num_batch_slots (== producer nbatches_out).
                                   //   The output_ringbuf leading (beam) axis has length
-                                  //   num_batch_slots * beams_per_batch, which is <=
-                                  //   total_beams (NOT equal to total_beams in general).
+                                  //   num_batch_slots * beams_per_batch, which may be
+                                  //   smaller or larger than total_beams.
     long initial_chunk = 0;       // = handshake initial_chunk (producer's
                                   //   GpuDedisperser::Params::initial_chunk). Time-chunk
                                   //   index of the first dedispersion output relative to
@@ -308,8 +308,8 @@ private:
     // initialized until the handshake is processed (see _process_handshake); it
     // is an empty Outputs before a client connects. Full ring buffer:
     // nbeams == num_batch_slots * beams_per_batch (== producer nbatches_out *
-    // beams_per_batch); this is <= total_beams (beams_per_gpu), NOT equal to it
-    // in general. Private: consumers reach per-batch slices only via acquire_output().
+    // beams_per_batch), independent of total_beams (beams_per_gpu).
+    // Private: consumers reach per-batch slices only via acquire_output().
     GpuDedisperser::Outputs output_ringbuf;
 
     // IPC mapping base; deleter calls cudaIpcCloseMemHandle. Every output

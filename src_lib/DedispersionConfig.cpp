@@ -1229,9 +1229,6 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
     xassert_le(args.min_primary_trees, max_random_npri);
     xassert_ge(args.tspc_multiple, 1L);
     xassert_ge(args.max_beams_per_gpu, 0L);
-    xassert_ge(args.min_batch_slots, 1);
-    // single_beam pins beams_per_gpu to 1, which leaves room for exactly one batch slot.
-    xassert(!args.single_beam || (args.min_batch_slots == 1));
     long max_stage2_rank = (args.max_toplevel_rank + 1) / 2;
 
     using Key2 = CoalescedDdKernel2::RegistryKey;  // (dtype, dd_rank, Tinner, Wmax, subband_counts)
@@ -1501,9 +1498,9 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
     // beams_per_gpu, i.e. the per-GPU footprint, which is why the three factors have to compete
     // for one number rather than being drawn independently.
     //
-    // args.tspc_multiple and args.min_batch_slots are folded in as a CHANGE OF VARIABLE below
-    // (w, not v), and args.max_beams_per_gpu as a two-stage draw. Under the defaults every
-    // substitution is the identity and the draw is exactly the plain three-way product.
+    // args.tspc_multiple is folded in as a CHANGE OF VARIABLE below (w, not v), and
+    // args.max_beams_per_gpu as a two-stage draw. Under the defaults every substitution is
+    // the identity and the draw is exactly the plain three-way product.
     long nt_divisor = ret.get_nelts_per_segment() * pow2(npri-1);
     long n = xdiv(8192, nt_divisor);
 
@@ -1514,17 +1511,13 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
     // npri == 1 it costs a factor of 8.
     long tspc_step = args.tspc_multiple / std::gcd(args.tspc_multiple, nt_divisor);
 
-    // Reserving min_batch_slots slots per active batch is what makes the guarantee hold by
-    // construction: with nbatch = slots*w2 and num_active_batches drawn from [1, w2],
-    // beams_per_gpu = beams_per_batch * slots * w2 >= slots * num_active_batches * beams_per_batch.
-    long slots = args.single_beam ? 1 : long(args.min_batch_slots);
-    long budget = n / (tspc_step * slots);
+    long budget = n / tspc_step;
 
     if (budget < 1) {
         stringstream ss;
         ss << "DedispersionConfig::make_random(): no config can satisfy tspc_multiple="
-           << args.tspc_multiple << " and min_batch_slots=" << args.min_batch_slots
-           << " here: num_primary_trees=" << npri << " and dtype=" << ret.dtype.str()
+           << args.tspc_multiple << " here: num_primary_trees=" << npri
+           << " and dtype=" << ret.dtype.str()
            << " give nt_divisor=" << nt_divisor << ", leaving a budget of " << n;
         throw runtime_error(ss.str());
     }
@@ -1539,16 +1532,7 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
         // instead selects the draws that happened to leave the beams small -- and since the
         // three factors compete, that means selecting for a LONG chunk, hence for high npri
         // and float16. Same bias, arrived at from the other side.
-        long beam_budget = std::min(args.max_beams_per_gpu / slots, budget);
-
-        if (beam_budget < 1) {
-            stringstream ss;
-            ss << "DedispersionConfig::make_random(): max_beams_per_gpu="
-               << args.max_beams_per_gpu << " is too small for min_batch_slots="
-               << args.min_batch_slots;
-            throw runtime_error(ss.str());
-        }
-
+        long beam_budget = std::min(args.max_beams_per_gpu, budget);   // >= 1, since both are >= 1
         vector<long> wb = ksgpu::random_integers_with_bounded_product(2, beam_budget);
         long left = budget / (wb[0] * wb[1]);       // >= 1, since wb[0]*wb[1] <= beam_budget <= budget
         xassert_ge(left, 1L);
@@ -1565,15 +1549,14 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
     }
     else {
         ret.beams_per_batch = w[1];
-        ret.beams_per_gpu = w[1] * slots * w[2];
+        ret.beams_per_gpu = w[1] * w[2];
         ret.num_active_batches = rand_int(1, w[2]+1);
     }
 
-    // The three fields are honoured by construction; these are tripwires on the arithmetic
+    // Both fields are honoured by construction; these are tripwires on the arithmetic
     // above, not on the caller.
     xassert((ret.time_samples_per_chunk % args.tspc_multiple) == 0);
     xassert(!args.max_beams_per_gpu || (ret.beams_per_gpu <= args.max_beams_per_gpu));
-    xassert_le(args.min_batch_slots * ret.num_active_batches * ret.beams_per_batch, ret.beams_per_gpu);
 
     // GPU configuration.
     // The member's own default (10000) is the "no limit, pure-GPU ring buffer" value, so

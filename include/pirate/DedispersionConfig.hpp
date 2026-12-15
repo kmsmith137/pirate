@@ -213,10 +213,6 @@ struct DedispersionConfig
         // FIRST, on its own scale, and the chunk length takes what is left of the budget.
         long max_beams_per_gpu = 0;
 
-        // Reserve this many of the GPU's batch slots per ACTIVE batch, i.e. guarantee
-        //   beams_per_gpu >= min_batch_slots * num_active_batches * beams_per_batch.
-        int min_batch_slots = 1;
-
         bool gpu_valid = true;
         bool verbose = false;
         bool force_float32 = false;

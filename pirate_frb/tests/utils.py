@@ -5,7 +5,7 @@ import random
 from ..pirate_pybind11 import DedispersionConfig
 
 
-def make_random_subscale_config(min_batch_slots=1):
+def make_random_subscale_config():
     """Return one random "subscale" DedispersionConfig for the loopback tests.
 
     "Subscale" is a size cap plus two protocol constraints, and this is the one
@@ -18,11 +18,7 @@ def make_random_subscale_config(min_batch_slots=1):
       - time_samples_per_chunk a multiple of 256, the network protocol's cadence.
       - beams_per_gpu <= 8, to keep the frame count manageable.
 
-    'min_batch_slots' is the one knob a caller varies: pass 2 for a
-    grouper-enabled FrbServer, which needs
-    beams_per_gpu >= 2 * num_active_batches * beams_per_batch.
-
-    All four are ARGUMENTS TO THE DRAW, not conditions checked afterwards, and
+    All three are ARGUMENTS TO THE DRAW, not conditions checked afterwards, and
     that distinction matters more than it looks: they correlate with
     num_primary_trees and dtype, so a caller that drew and retried would silently
     end up testing a narrow slice of configs.  See RandomArgs in
@@ -36,8 +32,7 @@ def make_random_subscale_config(min_batch_slots=1):
     """
     return DedispersionConfig.make_random(max_toplevel_rank = 6,
                                           tspc_multiple     = 256,
-                                          max_beams_per_gpu = 8,
-                                          min_batch_slots   = min_batch_slots)
+                                          max_beams_per_gpu = 8)
 
 
 def pick_receiver_worker_counts(total_nfreq):
