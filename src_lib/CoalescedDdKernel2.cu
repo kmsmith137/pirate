@@ -140,6 +140,7 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
     this->expected_wt_shape = pf_weight_layout.get_shape(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
     this->expected_wt_strides = pf_weight_layout.get_strides(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
     this->Dcore = registry_value.Dcore;
+    validate_dcore(Dcore, pf_params.time_downsampling);   // compiled-in, but it ends up in every token
 
     // The coarse-graining factors the kernel was COMPILED with must match the caller's
     // pf_params. They are not RegistryKey fields, so the key cannot pin them; the kernel

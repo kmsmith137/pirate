@@ -356,6 +356,22 @@ in the old pipeline's `rfimask.npy`, so the two chains' masks compare byte for b
 without subbands and 27 s with them (8 s of it the prelude), and 7 GB of GPU memory (8 GB with
 subbands), and writes 1.36 GB (1.44 GB with subbands), almost all of it triggers.
 
+**Regenerating runs.** `ChimeRunReader` refuses a run directory written in another format, as
+recorded in the manifest's `format_version`, or with per-tree files of the wrong shape. Such
+runs have to be regenerated.
+
+Each beam's `manifest['inputs']['command']` records the command that made it. Two parts of it
+should not be reused as they stand:
+
+- **`command[0]`** is the path of the `__main__.py` that ran, which may be another checkout.
+  Run `python -m pirate_frb` followed by `command[1:]`, from this repository.
+- **`--outdir`** is where the run was first WRITTEN, which is not necessarily where it is now.
+  Runs are usually regenerated into a temporary root, compared with the old ones, and then
+  moved into place, and the move does not edit the manifests. For example, the runs now in
+  `/scratch/pirate_runs` record `--outdir /scratch/pirate_runs_dcore/...`. So replace the
+  recorded `--outdir` value as a whole. Substituting the directory where the run lives now
+  would silently match nothing, and the command would write to the old temporary root.
+
 ## One run: `pirate_frb cfrb show_run`
 
 `pirate_frb cfrb show_run RUNSET` reports on one run of either code, or on a directory of runs,

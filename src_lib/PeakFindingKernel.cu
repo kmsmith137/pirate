@@ -748,6 +748,7 @@ GpuPeakFindingKernel::GpuPeakFindingKernel(const PeakFindingKernelParams &params
     expected_wt_shape = pf_weight_layout.get_shape(params.beams_per_batch, params.ndm_wt, params.nt_wt);
     expected_wt_strides = pf_weight_layout.get_strides(params.beams_per_batch, params.ndm_wt, params.nt_wt);
     Dcore = registry_value.Dcore;
+    validate_dcore(Dcore, params.time_downsampling);   // compiled-in, but it ends up in every token
     dtype = params.dtype;
     Dout = params.time_downsampling;
     nbatches = xdiv(params.total_beams, params.beams_per_batch);

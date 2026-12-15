@@ -669,10 +669,6 @@ class PeakFinder:
             self.pfz_register_ready(k, m_ext, 3*lgw+3)
 
     
-    def _m_field_comment(self):
-        return '(m_ext << 16) | (mu << 24)' if self.K else '(m_ext << 16)'
-
-
     def _m_field_expr(self, v):
         """C++ expression unpacking a pair index m_ext into the token's m and mu fields.
 
@@ -745,7 +741,7 @@ class PeakFinder:
         cf = self._dcore_field_expr()
 
         if (self.dtype == 'float') and (p == 0):
-            k.emit(f'// token_m{m_ext}_base = {self._m_field_comment()} | (c << 13) | (t & (Dout-Dcore))')
+            k.emit(f'// token_m{m_ext}_base = {self._m_field_expr("m_ext")} | (c << 13) | (t & (Dout-Dcore))')
             k.emit(f'uint token_m{m_ext}_base = {m_ext} | (threadIdx.x & (Minner-1));  // m_ext + mi')
             if m_ext + Minner >= M_ext:
                 k.emit(f'token_m{m_ext}_base = min(token_m{m_ext}_base, M_ext-1);')
@@ -754,7 +750,7 @@ class PeakFinder:
         
         elif (self.dtype == '__half') and (p == 1):
             for mm in [ m_ext, (m_ext+Minner) ]:
-                k.emit(f'// token_m{mm}_base = {self._m_field_comment()} | (c << 13) | (t & (Dout-Dcore))')
+                k.emit(f'// token_m{mm}_base = {self._m_field_expr("m_ext")} | (c << 13) | (t & (Dout-Dcore))')
                 k.emit(f'uint token_m{mm}_base = {mm} | (threadIdx.x & (Minner-1));  // m_ext + mi')
                 if mm + Minner >= M_ext:
                     k.emit(f'token_m{mm}_base = min(token_m{mm}_base, M_ext-1);')
