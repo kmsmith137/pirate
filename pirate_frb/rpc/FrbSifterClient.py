@@ -158,8 +158,10 @@ class FrbSifterClientInjections:
         ----------
         ichunk : int
             Absolute (FPGA-based) chunk index.
-        ibeam_start, ibeam_end : int
-            The beam range.
+        ibeam_start : int
+            The first beam index of the range.
+        ibeam_end : int
+            One past the last beam index of the range.
         events : FrbEventList
             The range's events.
         coarsegrain_snr : array_like or None

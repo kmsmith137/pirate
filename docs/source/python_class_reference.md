@@ -36,12 +36,12 @@ classes/DedispersionTree
 classes/FakeXEngine
 classes/FileSubscriber
 classes/FileWriter
+classes/FrbEventList
 classes/FrbGrouper
 classes/FrbGrouperClient
 classes/FrbSearchClient
 classes/FrbServer
 classes/FrbSifterClient
-classes/FrbSifterEvents
 classes/FrequencySubbands
 classes/GpuDedisperser
 classes/GpuDedisperserOutputs

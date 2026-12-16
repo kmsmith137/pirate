@@ -22,7 +22,7 @@ if possible, and process them with `cupy`.
 
  - `FrbGrouper`: for managing communication with pirate.
  - `FrbSifterClient`: for managing communication with the sifter.
- - `FrbSifterEvents`: helper class for sending events to the sifter.
+ - `FrbEventList`: a list of events in physical units, sent to the sifter.
  - `GpuDedisperserOutputs`: helper class for storing dedispersion output arrays.
  - Protocol for pirate-grouper communication: [`grpc/frb_grouper.proto`](../grpc/frb_grouper.proto).
  - Protocol for grouper-sifter communication: [`grpc/frb_sifter.proto`](../grpc/frb_sifter.proto).
@@ -47,16 +47,18 @@ grouper_cm = FrbGrouper(grouper_addr, restore_cuda_device=False)
 with sifter_cm as sifter, grouper_cm as grouper:
     # Send the ConfigMessage to the sifter (this is only done once).
     sifter.send_configuration(
+        grouper.xengine_metadata,
+        grouper.nt_in,
         pirate_yaml = grouper.dedispersion_config_yaml_string,
-        xengine_yaml = grouper.xengine_metadata_yaml_string,
         dedispersion_plan_yaml = grouper.dedispersion_plan_yaml_string,
         grouper_yaml = {'toy_grouper': True},  # placeholder for future expansion
         search_ip_addr = grouper.search_ip_addr)
-        
+
     beam_set_id = grouper.xengine_metadata.beamset
     nbeams_tot = grouper.total_beams
     nbatches = grouper.nbatches
     beams_per_batch = nbeams_tot // nbatches
+    fpga_per_chunk = grouper.nt_in * grouper.xengine_metadata.seq_per_frb_time_sample
     snr_threshold = 10                          # emit one event per beam above this SNR
 
     # The grouper receives dedispersion outputs as an outer loop over time chunks,
@@ -113,25 +115,47 @@ with sifter_cm as sifter, grouper_cm as grouper:
         # data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
         # width, frequency subband) by decoding the out_argmax tokens. The math is explained in
         # notes/dedispersion.tex, and is implemented in a helper method
-        # grouper.create_events(), which returns an FrbSifterEvents.
+        # grouper.create_events(), which returns an FrbEventList.
 
         ibeam = cp.nonzero(per_beam_max > snr_threshold)[0]   # global indices of above-threshold beams
         events = grouper.create_events(ichunk, per_beam_tree[ibeam], ibeam,
                                        per_beam_idm[ibeam], per_beam_itime[ibeam],
                                        per_beam_max[ibeam], per_beam_token[ibeam])
 
+        # The chunk's FPGA window. (ichunk is zero-based, and initial_chunk is the absolute
+        # index of the producer's first chunk.)
+        fpga_start = (ichunk + grouper.initial_chunk) * fpga_per_chunk
         coarse_snr_max = float(per_beam_max.max())
 
         atomic_print(f'toy_grouper: beamset={beam_set_id}, ichunk={ichunk}, '
-                     f'fpga=[{events.chunk_fpga_start}:{events.chunk_fpga_end}], '
+                     f'fpga=[{fpga_start}:{fpga_start + fpga_per_chunk}], '
                      f'coarse_snr_max={coarse_snr_max:.4g}, nevents={len(events)}')
 
-        # Send the FrbEventsMessage (even if nevents==0).
-        sifter.send_events(
-            beam_set_id = beam_set_id,
-            events = events,
-            coarsegrain_snr = per_beam_max)
+        # Hand off the chunk's events for all beams at once (even if nevents==0), with
+        # the absolute chunk index. The client sends the FrbEventsMessage from a worker
+        # thread, so this call doesn't block.
+        sifter.send_events(ichunk + grouper.initial_chunk, 0, nbeams_tot, events, per_beam_max)
 ```
+
+## FrbSifterClient
+
+ - `send_configuration()` is called once, and blocks until the sifter replies. It raises
+   if the sifter is unreachable, or rejects the configuration.
+
+ - `send_events(ichunk, ibeam_start, ibeam_end, events, coarsegrain_snr)` hands off the
+   events of one time chunk for a range of beams `[ibeam_start, ibeam_end)`, and doesn't
+   block. Here `ichunk` is the absolute chunk index (`ichunk + grouper.initial_chunk` in
+   the example above). The example hands off all beams at once, but a grouper that finds
+   events batch by batch can hand off each batch's events when the batch is done. The client
+   merges a chunk's beam ranges, and when they cover all beams, a worker thread sends the
+   chunk's message to the sifter. (Chunks must be handed off in increasing order, one at a
+   time.)
+
+ - The client copies the events it is given, so the caller may reuse its arrays at once.
+
+ - If the sifter goes away, the worker's rpc fails after a deadline (1 second by default),
+   and the next `send_events()` raises. (With `drop_on_failure=True`, the message is
+   dropped and counted instead.)
   
 ## FrbGrouper context manager
 
@@ -251,11 +275,12 @@ Here are some details that are not obvious from the example code:
    for each coarse-grained maximum SNR. Each `out_argmax` element is a uint32
    "token" in an encoding that's convenient for the GPU kernel.
 
-   `FrbGrouper.create_events()` decodes these tokens (via the vectorized
-   `DedispersionPlan.decode_argmax_batch()` / `decode_argmax2_batch()` methods of
-   the grouper's `dedispersion_plan`), so the per-event `dm`, `fpga_timestamp`,
-   `width_ms`, and frequency subband (`subband_freq_{lo,hi}_MHz`) are the
-   fine-grained "winning" trial parameters, not coarse-pixel centers. The grouper's job is to gather each
+   `FrbGrouper.create_events()` decodes these tokens (with
+   `FrbEventList.from_dedisperser_output()`, which calls the `decode_argmax()` and
+   `decode_argmax2()` methods of the grouper's `dedispersion_plan`), so the per-event
+   `dms`, `fpga_timestamps`, `widths_ms`, and frequency subbands
+   (`subband_freqs_{lo,hi}_MHz`) are the fine-grained "winning" trial parameters, not
+   coarse-pixel centers. The grouper's job is to gather each
    selected peak's token on the GPU (inside the `get_output()` context
    manager, while the arrays are valid -- see the example code above) and pass
    it to `create_events()` via the `argmax` argument.
@@ -290,9 +315,6 @@ these down somewhere so I don't forget):
    with host grpc threads on both sides. It would be more efficient to serialize and
    exchange cuda events, to directly "couple" pirate's cuda streams to cupy's streams).
 
- - (Done.) Grouper-sifter intercommunication is asynchronous by default:
-   `FrbSifterClient` holds one persistent grpc channel, and `send_events()`
-   dispatches each `FrbEvents` rpc via `stub.FrbEvents.future()` with a
-   `timeout`-second deadline (default 1 second), so the grouper does not block.
-   Constructing the client with `timeout=0` restores synchronous sends.
-   (`send_configuration()` is always synchronous, but it is sent only once.)
+ - (Done.) Grouper-sifter intercommunication doesn't block the grouper:
+   `FrbSifterClient.send_events()` queues the chunk's message, and a C++ worker thread
+   sends it. (`send_configuration()` is synchronous, but it is sent only once.)
