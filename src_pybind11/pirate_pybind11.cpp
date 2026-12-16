@@ -209,7 +209,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_static("make_random",
                [](int max_toplevel_rank, int max_early_triggers, int min_primary_trees,
                   bool single_beam, long tspc_multiple, long max_beams_per_gpu,
-                  bool gpu_valid, bool verbose,
+                  bool force_grouper, bool gpu_valid, bool verbose,
                   bool force_float32, bool no_host_mega_ringbuf) {
                    DedispersionConfig::RandomArgs args;
                    args.max_toplevel_rank = max_toplevel_rank;
@@ -218,6 +218,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                    args.single_beam = single_beam;
                    args.tspc_multiple = tspc_multiple;
                    args.max_beams_per_gpu = max_beams_per_gpu;
+                   args.force_grouper = force_grouper;
                    args.gpu_valid = gpu_valid;
                    args.verbose = verbose;
                    args.force_float32 = force_float32;
@@ -230,6 +231,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("single_beam") = false,
                py::arg("tspc_multiple") = 1,
                py::arg("max_beams_per_gpu") = 0,
+               py::arg("force_grouper") = false,
                py::arg("gpu_valid") = true,
                py::arg("verbose") = false,
                py::arg("force_float32") = false,
@@ -253,6 +255,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "        The last two are honoured BY CONSTRUCTION. Ask for them rather than\n"
                "        drawing and retrying: both correlate with num_primary_trees and\n"
                "        dtype, so filtering afterwards reshapes the population under test.\n"
+               "    force_grouper: Always give the config grouper params (default=False, in\n"
+               "        which case it has them half the time). They are accepted by the bowtie\n"
+               "        grouper for the config as drawn.\n"
                "    gpu_valid: Generate GPU-valid configuration (default=True)\n"
                "    verbose: Print debug info (default=False)\n"
                "    force_float32: Draw only float32 configs (default=False)\n"
@@ -372,6 +377,21 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Number of active batches")
           .def_readwrite("future_write_max_samples", &DedispersionConfig::future_write_max_samples,
                "Max time samples a WriteFiles RPC may extend into the future (0 = no future writes)")
+          // Bowtie grouper params (all zero = no grouper)
+          .def_readwrite("grouper_snr_threshold", &DedispersionConfig::grouper_snr_threshold,
+               "Bowtie grouper: S/N threshold for events (0 = no grouper)")
+          .def_readwrite("grouper_dm_reach", &DedispersionConfig::grouper_dm_reach,
+               "Bowtie grouper: bowtie reach, in DM rows of each tree")
+          .def_readwrite("grouper_waist_bins", &DedispersionConfig::grouper_waist_bins,
+               "Bowtie grouper: bowtie waist, in time columns of each tree")
+          .def_readwrite("grouper_max_events_per_beam", &DedispersionConfig::grouper_max_events_per_beam,
+               "Bowtie grouper: events kept per beam per chunk (0 = no grouper)")
+          .def("has_grouper", &DedispersionConfig::has_grouper,
+               "True if the grouper_* params are nonzero (i.e. the config specifies a grouper)")
+          .def("_max_dm_reach", &DedispersionConfig::_max_dm_reach,
+               "The largest grouper_dm_reach that validate() accepts: the C++ constant\n"
+               "constants::bowtie_max_dm_reach (32), or less if the trees on either side of a DM\n"
+               "seam are small. (Mainly for testing.)")
           // Testing parameter
           .def_readwrite("max_gpu_clag", &DedispersionConfig::max_gpu_clag,
                "Testing parameter: limit on-GPU ring buffer clag (default=10000)")

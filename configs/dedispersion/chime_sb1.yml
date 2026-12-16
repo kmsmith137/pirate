@@ -29,3 +29,16 @@ primary_trees:
 
 # No early triggers, so we allow WriteFiles to extend ~5K samples into the future, in case padding is desired.
 future_write_max_samples: 5000
+
+# Bowtie grouper (see include/pirate/GpuBowtieGrouper.hpp). A cell of a tree's S/N map is an
+# event if its S/N is at least grouper_snr_threshold, and it beats every cell in a "bowtie"
+# around it. The bowtie spans grouper_dm_reach DM rows above and below the cell, and in the
+# cell's own row it spans grouper_waist_bins time columns on either side. Both are in units of
+# each tree's own output cells. Each chunk reports at most grouper_max_events_per_beam events
+# per beam (the best ones).
+# For no grouper, omit all four params.
+
+grouper_snr_threshold: 9.0
+grouper_dm_reach: 16
+grouper_waist_bins: 2
+grouper_max_events_per_beam: 10

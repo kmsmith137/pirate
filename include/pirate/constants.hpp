@@ -55,6 +55,12 @@ struct constants
     static constexpr int bowtie_max_events = 32;      // hard to change
     static constexpr int bowtie_max_trees = 64;       // straightforward to change
 
+    // Caps on DedispersionConfig::grouper_dm_reach and grouper_waist_bins. The GPU grouper's
+    // shared memory per threadblock grows with both; GpuBowtieGrouper.cu static_asserts that it
+    // fits at the caps.
+    static constexpr int bowtie_max_dm_reach = 32;
+    static constexpr int bowtie_max_waist_bins = 16;
+
     // FRB params.
     // Dispersion delay (ms) = k_dm * DM * (f_lo^{-2} - f_hi^{-2}), with freqs in MHz.
     // Scattering time tau ~ (radio frequency)^{-frb_scattering_index}.
@@ -120,6 +126,7 @@ struct constants
 
     static_assert((bowtie_max_events >= 1) && (bowtie_max_events <= 32));
     static_assert((bowtie_max_trees >= 1) && (bowtie_max_trees <= 256));
+    static_assert((bowtie_max_dm_reach >= 0) && (bowtie_max_waist_bins >= 0));
     
     // The constant is power-of-two so the splitter can use bit-arithmetic.
     static_assert((cuda_host_register_chunk_size

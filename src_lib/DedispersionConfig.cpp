@@ -1,5 +1,6 @@
 #include "../include/pirate/DedispersionConfig.hpp"
 
+#include <cmath>                   // std::isfinite()
 #include <cstring>                 // strlen()
 #include <algorithm>               // std::sort()
 #include <numeric>                 // std::gcd()
@@ -405,6 +406,110 @@ static void _check_halving_chain(const std::vector<DedispersionConfig::PrimaryTr
 }
 
 
+// Helper for DedispersionConfig::_max_dm_reach(): DedispersionTree::ndm_out of tree (p,e), and
+// log2 of its cell side 2^p * time_downsampling (in native samples). MIRRORS the
+// DedispersionPlan constructor, where dd_rank = stage1_amb_rank - e, and dm_downsampling =
+// time_downsampling = 2^ceil(dd_rank/2). (GpuBowtieGrouper asserts that _max_dm_reach() agrees
+// with the plan's trees.)
+static void _tree_cells(long toplevel_tree_rank, long p, long e, long &ndm_out, long &lg2_cell_side)
+{
+    long primary_tree_rank = p ? (toplevel_tree_rank - 1) : toplevel_tree_rank;
+    long lg2_ds = ((primary_tree_rank - primary_tree_rank/2) - e + 1) / 2;
+    ndm_out = pow2(primary_tree_rank - e - lg2_ds);
+    lg2_cell_side = p + lg2_ds;
+}
+
+
+long DedispersionConfig::_max_dm_reach() const
+{
+    long ret = constants::bowtie_max_dm_reach;
+
+    // A DM seam joins trees (p,e) and (p+1,e). Every tree (p,e) with p+1 < num_primary_trees()
+    // has such a neighbour, since validate() requires num_early_triggers to be non-decreasing
+    // across primary trees.
+    for (long p = 0; p+1 < num_primary_trees(); p++) {
+        for (long e = 0; e <= primary_trees.at(p).num_early_triggers; e++) {
+            long ndm_fine, lg2_fine, ndm_coarse, lg2_coarse;
+            _tree_cells(toplevel_tree_rank, p, e, ndm_fine, lg2_fine);
+            _tree_cells(toplevel_tree_rank, p+1, e, ndm_coarse, lg2_coarse);
+
+            long fac = pow2(lg2_coarse - lg2_fine);   // ratio of cell sides, 1 or 2
+            ret = std::min(ret, std::min(ndm_fine / fac, ndm_coarse));
+        }
+    }
+
+    return ret;
+}
+
+
+// Helper for DedispersionConfig::validate(): the grouper_* params are either all zero (no
+// grouper), or valid. Called last, since _max_dm_reach() assumes valid primary_trees.
+static void _validate_grouper_params(const DedispersionConfig &c)
+{
+    bool all_zero = (c.grouper_snr_threshold == 0) && (c.grouper_dm_reach == 0)
+        && (c.grouper_waist_bins == 0) && (c.grouper_max_events_per_beam == 0);
+
+    if (all_zero)
+        return;
+
+    long R = c.grouper_dm_reach;
+    long W = c.grouper_waist_bins;
+    long K = c.grouper_max_events_per_beam;
+    float tau = float(c.grouper_snr_threshold);   // the grouper compares S/N in float32
+
+    bool in_range = std::isfinite(tau) && (tau > 0.0f)
+        && (R >= 0) && (R <= constants::bowtie_max_dm_reach)
+        && (W >= 0) && (W <= constants::bowtie_max_waist_bins)
+        && (K >= 1) && (K <= constants::bowtie_max_events);
+
+    if (!in_range) {
+        stringstream ss;
+        ss << "DedispersionConfig: the grouper_* params must be either all zero (no grouper), or all valid:"
+           << " grouper_snr_threshold > 0 (got " << c.grouper_snr_threshold << "),"
+           << " 0 <= grouper_dm_reach <= " << constants::bowtie_max_dm_reach << " (got " << R << "),"
+           << " 0 <= grouper_waist_bins <= " << constants::bowtie_max_waist_bins << " (got " << W << "),"
+           << " 1 <= grouper_max_events_per_beam <= " << constants::bowtie_max_events << " (got " << K << ")";
+        throw runtime_error(ss.str());
+    }
+
+    long rmax = c._max_dm_reach();
+
+    if (R > rmax) {
+        stringstream ss;
+        ss << "DedispersionConfig: grouper_dm_reach=" << R << " is too large for this config's DM seams"
+           << " (the largest allowed value is " << rmax << "). At a DM seam between trees"
+           << " (primary_tree_index, early_trigger_level) = (p,e) and (p+1,e), the finer tree needs at"
+           << " least fac*grouper_dm_reach rows, and the coarser tree at least grouper_dm_reach, where"
+           << " fac = 1 or 2 is the ratio of their cell sizes.";
+        throw runtime_error(ss.str());
+    }
+
+    Dtype f16 = Dtype::from_str("float16");
+    Dtype f32 = Dtype::from_str("float32");
+
+    if ((c.dtype != f16) && (c.dtype != f32))
+        throw runtime_error("DedispersionConfig: the grouper needs dtype float16 or float32");
+
+    if (c.beams_per_batch > constants::cuda_max_y_blocks) {
+        stringstream ss;
+        ss << "DedispersionConfig: the grouper needs beams_per_batch <= " << constants::cuda_max_y_blocks
+           << " (got " << c.beams_per_batch << ")";
+        throw runtime_error(ss.str());
+    }
+
+    long ntrees = 0;
+    for (const DedispersionConfig::PrimaryTree &pt: c.primary_trees)
+        ntrees += 1 + pt.num_early_triggers;
+
+    if (ntrees > constants::bowtie_max_trees) {
+        stringstream ss;
+        ss << "DedispersionConfig: the grouper supports at most " << constants::bowtie_max_trees
+           << " dedispersion trees (got " << ntrees << ")";
+        throw runtime_error(ss.str());
+    }
+}
+
+
 void DedispersionConfig::validate() const
 {
     // Check that all members have been initialized.
@@ -660,6 +765,9 @@ void DedispersionConfig::validate() const
            << " sub-bands its early-trigger trees will search.)";
         throw runtime_error(ss.str());
     }
+
+    // Last, since the grouper checks assume that everything above is valid.
+    _validate_grouper_params(*this);
 }
 
 
@@ -857,6 +965,24 @@ void DedispersionConfig::to_yaml(YAML::Emitter &emitter, bool verbose) const
     if (verbose)
         emitter << YAML::Comment("max samples a WriteFiles request may extend into the future (0 = no future writes)");
 
+    // The grouper keys are emitted only if the config has a grouper, so that a config without
+    // one serializes exactly as it did before these keys existed (and stays readable by older
+    // builds, whose from_yaml() rejects unknown keys).
+    if (has_grouper()) {
+        if (verbose)
+            emitter << YAML::Newline;
+        emitter << YAML::Key << "grouper_snr_threshold" << YAML::Value << grouper_snr_threshold;
+        emitter << YAML::Key << "grouper_dm_reach" << YAML::Value << grouper_dm_reach;
+        if (verbose)
+            emitter << YAML::Comment("bowtie reach, in DM rows of each tree");
+        emitter << YAML::Key << "grouper_waist_bins" << YAML::Value << grouper_waist_bins;
+        if (verbose)
+            emitter << YAML::Comment("bowtie waist, in time columns of each tree");
+        emitter << YAML::Key << "grouper_max_events_per_beam" << YAML::Value << grouper_max_events_per_beam;
+        if (verbose)
+            emitter << YAML::Comment("per beam, per chunk");
+    }
+
     if (max_gpu_clag < 10000) {
         if (verbose)
             emitter << YAML::Newline;
@@ -934,6 +1060,12 @@ DedispersionConfig DedispersionConfig::from_yaml(const YamlFile &f)
     ret.future_write_max_samples = f.get_scalar<long> ("future_write_max_samples");  // required (no default)
     ret.max_gpu_clag = f.get_scalar<long> ("max_gpu_clag", 10000);
 
+    // Optional: a config file without these keys has no grouper.
+    ret.grouper_snr_threshold = f.get_scalar<double> ("grouper_snr_threshold", 0.0);
+    ret.grouper_dm_reach = f.get_scalar<long> ("grouper_dm_reach", 0);
+    ret.grouper_waist_bins = f.get_scalar<long> ("grouper_waist_bins", 0);
+    ret.grouper_max_events_per_beam = f.get_scalar<long> ("grouper_max_events_per_beam", 0);
+
     ret.frequency_subband_counts = f.get_vector<long> ("frequency_subband_counts");
 
     YamlFile pts = f["primary_trees"];
@@ -1010,6 +1142,13 @@ void DedispersionConfig::emit_cpp(ostream &os, const char *name, int indent) con
 
     if (future_write_max_samples > 0)
         os << s << "future_write_max_samples = " << future_write_max_samples << ";\n";
+
+    if (has_grouper()) {
+        os << s << "grouper_snr_threshold = " << grouper_snr_threshold << ";\n"
+           << s << "grouper_dm_reach = " << grouper_dm_reach << ";\n"
+           << s << "grouper_waist_bins = " << grouper_waist_bins << ";\n"
+           << s << "grouper_max_events_per_beam = " << grouper_max_events_per_beam << ";\n";
+    }
 
     if (max_gpu_clag < 10000)
         os << s << "max_gpu_clag = " << max_gpu_clag << ";\n";
@@ -1221,6 +1360,26 @@ static bool _multi_pri_possible(const vector<CoalescedDdKernel2::RegistryKey> &a
 
 
 // static member function
+// Helper for DedispersionConfig::make_random(): draws the grouper_* params, given the rest of
+// the config (which must be valid).
+static void _randomize_grouper_params(DedispersionConfig &c)
+{
+    // A threshold on a float16-representable value makes exact ties at the threshold possible
+    // (GpuBowtieGrouper::test_random() draws S/N values on discrete levels, starting at the
+    // threshold).
+    c.grouper_snr_threshold = rand_element({ 8.0, 8.0, 7.5, 8.0078125, 10.0, 0.25, rand_uniform(0.5, 20.0) });
+    c.grouper_max_events_per_beam = rand_int(1, constants::bowtie_max_events + 1);
+
+    // waist_bins: usually small (the cost of GpuBowtieGrouper::test_random() grows with it), and
+    // sometimes up to the cap.
+    long wmax = rand_bool(0.8) ? 6 : constants::bowtie_max_waist_bins;
+    c.grouper_waist_bins = rand_int(0, wmax+1);
+
+    // dm_reach: uniform up to the largest value that validate() accepts.
+    c.grouper_dm_reach = rand_int(0, c._max_dm_reach() + 1);
+}
+
+
 DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
 {
     xassert(args.max_toplevel_rank >= 2);
@@ -1701,6 +1860,12 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
 
     for (long ipri = 0; ipri < npri; ipri++)
         ret.primary_trees.at(ipri).num_early_triggers = nets.at(ipri);
+
+    ret.validate();
+
+    // Bowtie grouper params. They are drawn last, since their limits depend on the tree geometry.
+    if (args.force_grouper || rand_bool(0.5))
+        _randomize_grouper_params(ret);
 
     ret.validate();
     return ret;

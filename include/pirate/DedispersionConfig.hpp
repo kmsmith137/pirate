@@ -98,6 +98,27 @@ struct DedispersionConfig
     // StartStream requests can always extend arbitrarily far).
     long future_write_max_samples = 0;
 
+    // Bowtie grouper params (see GpuBowtieGrouper.hpp). Either all four are zero, meaning
+    // "no grouper", or all four are valid. grouper_dm_reach and grouper_waist_bins are in units
+    // of each tree's own output cells (out_max rows and columns). Besides the ranges below,
+    // validate() checks that the trees on either side of each DM seam have enough rows for
+    // grouper_dm_reach (see _max_dm_reach()). One limit is left to the GpuBowtieGrouper
+    // constructor: its sort key must have room for the time and DM ranges, which only fails
+    // for configs far larger than CHORD.
+    double grouper_snr_threshold = 0;       // > 0
+    long grouper_dm_reach = 0;              // 0 <= R <= constants::bowtie_max_dm_reach
+    long grouper_waist_bins = 0;            // 0 <= W <= constants::bowtie_max_waist_bins
+    long grouper_max_events_per_beam = 0;   // 1 <= k <= constants::bowtie_max_events
+
+    // True if the grouper params are nonzero (i.e. the config specifies a grouper).
+    bool has_grouper() const { return grouper_max_events_per_beam != 0; }
+
+    // The largest grouper_dm_reach that validate() accepts: constants::bowtie_max_dm_reach, or
+    // less if the trees on either side of a DM seam are small. (Used by validate() and
+    // make_random(). It repeats a few lines of the DedispersionPlan constructor, and
+    // GpuBowtieGrouper asserts that the two agree.)
+    long _max_dm_reach() const;
+
     // For testing: limit on-gpu ring buffers to (clag) <= max_gpu_clag.
     // Set to 10000 to disable (this is the default).
     long max_gpu_clag = 10000;
@@ -212,6 +233,11 @@ struct DedispersionConfig
         // Upper bound on beams_per_gpu. 0 = no bound. When set, the beam geometry is drawn
         // FIRST, on its own scale, and the chunk length takes what is left of the budget.
         long max_beams_per_gpu = 0;
+
+        // The grouper_* params are nonzero half the time, or always if force_grouper is true.
+        // (A caller who then changes toplevel_tree_rank or primary_trees should call validate()
+        // again.)
+        bool force_grouper = false;
 
         bool gpu_valid = true;
         bool verbose = false;
