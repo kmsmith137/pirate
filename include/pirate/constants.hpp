@@ -87,7 +87,7 @@ struct constants
     //   - grpc_reconnect_backoff: client-side reconnection cadence
     //   - grpc_forced_shutdown_deadline: server-side shutdown time (recommend short)
     //   - grouper_ping_timeout: initial connection during server startup, "fail fast"
-    //   - grouper_connect_timeout: the real reconnect done later
+    //   - grouper_connect_timeout: the real reconnect done later (by GpuExternalGrouper's send thread)
 
     static constexpr int default_poll_cadence_ms = 250;
     static constexpr double default_print_cadence_sec = 1.0;

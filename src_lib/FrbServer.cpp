@@ -1,5 +1,6 @@
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"       // FrbGrouperClient
+#include "../include/pirate/GpuExternalGrouper.hpp"
 #include "../include/pirate/BumpAllocator.hpp"    // gpu_allocator / host_allocator (complete type)
 #include "../include/pirate/SlabAllocator.hpp"    // reaper's block_until_empty() gate (complete type)
 #include "../include/pirate/FileWriter.hpp"
@@ -38,8 +39,6 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #include "../grpc/frb_search.grpc.pb.h"
-#include "../grpc/frb_grouper.grpc.pb.h"
-#include "../grpc/frb_grouper.pb.h"
 #include <grpcpp/grpcpp.h>
 #pragma GCC diagnostic pop
 #pragma pop_macro("NDEBUG")
@@ -54,15 +53,6 @@ namespace pirate {
 #endif
 
 namespace fs = frb::search::v1;
-namespace fg = frb::grouper::v1;
-
-
-// pImpl for the FrbGrouper gRPC client state (see FrbServer.hpp). Holds the
-// channel, stub, ClientContext, and the bidi ClientReaderWriter for the active
-// Session RPC. Built + published by grouper_send_thread; cancelled by stop().
-// (The producer-side grouper connection now lives in FrbGrouperClient, in
-// FrbGrouper.{hpp,cpp}; FrbServer holds a shared_ptr<FrbGrouperClient> and drives
-// the protocol over it.)
 
 
 // GRPC service implementation. See bottom of file for implementations of individual RPCs.
@@ -242,12 +232,12 @@ FrbServer::FrbServer(const Params &p) : params(p)
             throw runtime_error(ss.str());
         }
 
-        // The handshake exports an IPC handle via params.gpu_allocator->get_base().
-        // Reject a dummy (capacity < 0) OR empty (capacity == 0) gpu_allocator early
-        // so the error is at construction rather than mid-handshake on a backing
-        // thread. Dummy mode makes get_base() throw; empty mode makes it return a
-        // null shared_ptr (cudaIpcGetMemHandle(nullptr) would then fail). Neither
-        // can back output_ringbuf, so require capacity > 0.
+        // The grouper handshake exports an IPC handle for params.gpu_allocator's base
+        // (see GpuExternalGrouper::allocate()). Reject a dummy (capacity < 0) OR empty
+        // (capacity == 0) gpu_allocator early, so the error is at construction rather
+        // than on the processing thread. Dummy mode makes get_base() throw; empty mode
+        // makes it return a null shared_ptr (cudaIpcGetMemHandle(nullptr) would then
+        // fail). Neither can back output_ringbuf, so require capacity > 0.
         if (params.gpu_allocator->capacity <= 0) {
             throw runtime_error("FrbServer: a grouper requires a non-empty, "
                                 "non-dummy gpu_allocator (CUDA IPC needs a real GPU "
@@ -255,10 +245,6 @@ FrbServer::FrbServer(const Params &p) : params(p)
                                 "allocates nothing)");
         }
     }
-
-    // Publish the (immutable-after-construction) grouper client, so the grouper
-    // threads and stop() can read it without a lock.
-    grouper_client = params.grouper_client;
 
     // Note: rpc_service is created in start(), alongside the rpc_server.
 }
@@ -280,12 +266,6 @@ FrbServer::~FrbServer()
 
     if (frame_finalizing_thread.joinable())
         frame_finalizing_thread.join();
-
-    if (grouper_send_thread.joinable())
-        grouper_send_thread.join();
-
-    if (grouper_receive_thread.joinable())
-        grouper_receive_thread.join();
 
     if (rpc_server)
         rpc_server->Wait();
@@ -381,17 +361,14 @@ void FrbServer::start()
         processing_thread       = std::thread(&FrbServer::processing_thread_main,       this);
         frame_finalizing_thread = std::thread(&FrbServer::frame_finalizing_thread_main, this);
 
-        if (!params.grouper_client) {
-            // No grouper: start receivers now.
-            for (auto &r : params.receivers)
-                r->start();
-        } else {
-            // Grouper enabled: do NOT start receivers here. grouper_send_thread
-            // starts them after the grouper connection is established (so we
-            // don't ingest data until the grouper is connected).
-            grouper_send_thread    = std::thread(&FrbServer::grouper_send_thread_main,    this);
-            grouper_receive_thread = std::thread(&FrbServer::grouper_receive_thread_main, this);
-        }
+        // Start the receivers. With a grouper, the connection to the grouper is opened
+        // later, once X-engine data has arrived (see GpuExternalGrouper); run_server pings
+        // the grouper before start(), so that a missing grouper fails fast.
+        for (auto &r : params.receivers)
+            r->start();
+
+        AtomicPrint() << "FrbServer: waiting for X-engine node(s) to connect at "
+                      << params.rpc_server_address << " (Ctrl-C to stop)";
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -428,18 +405,8 @@ void FrbServer::stop(std::exception_ptr e) const
     rb_init_cv.notify_all();
     assembled_cv.notify_all();
     dd_init_cv.notify_all();
-    grouper_hs_cv.notify_all();
     reaper_cv.notify_all();
     monitor_cv.notify_all();
-
-    // Cancel the grouper Session RPC: TryCancel() unblocks any in-flight
-    // read() (receive thread) / write() (send thread). grouper_client is set at
-    // construction and immutable, so it is safe to read here without the lock;
-    // cancel() is idempotent, and a cancel() that races grouper_send_thread's
-    // connect() makes that connect() throw (see FrbGrouperClient::cancel) --
-    // the send thread's wrapper then calls stop(), a no-op since we got here
-    // first, and exits.
-    if (grouper_client) grouper_client->cancel();
 
     // The cascades below forward 'e' (see "Error reporting" in
     // notes/stoppable_class.md), so that a thread blocked inside a downstream
@@ -462,7 +429,15 @@ void FrbServer::stop(std::exception_ptr e) const
     // Cascade to the dedisperser. GpuDedisperser::stop() also stops the
     // dedisperser's internal CudaEventRingbufs, which is how the
     // processing_thread is unblocked if it is parked in a blocking evrb_et_h2g
-    // wait inside release_input_and_launch_dd_kernels.
+    // wait inside release_input_and_launch_dd_kernels. It also stops the
+    // dedisperser's GpuExternalGrouper (if any), which cancels the grouper
+    // Session after marking itself stopped, so its threads exit quietly.
+    //
+    // (FrbServer deliberately does not cancel the grouper client itself: a cancel
+    // that ran before the cascade would make the grouper's receive thread report
+    // a spurious "stream closed unexpectedly". Before the dedisperser is
+    // published, the grouper is reachable only from the processing thread, which
+    // stops it on its way out.)
     if (dd)
         dd->stop(e);
 
@@ -911,20 +886,16 @@ void FrbServer::_processing_thread_main()
         /*num_compute_streams=*/ config_postfilled.num_active_batches,
         /*compute_stream_priority=*/ -1);
 
-    // num_consumers: 1 when a grouper is configured (the grouper_send_thread is
-    // the single output consumer), else 0 (the dedisperser drops outputs as soon
-    // as cdd2 produces them). synchronous=false: the consumer's acquire_output
-    // (send thread) and release_output (receive thread) run on different threads,
-    // and the send thread legitimately gets several seq_ids ahead of the receive
-    // thread (pipeline depth ~ nbatches_out).
+    // num_consumers = 0: the grouper (if any) is not an acquire_output() consumer,
+    // but Params::grouper (below). Without a grouper, the dedisperser drops outputs
+    // as soon as cdd2 produces them.
     GpuDedisperser::Params dd_params;
     dd_params.plan = plan_p;
     dd_params.stream_pool = stream_pool;
     dd_params.nbatches_out = 2 * config_postfilled.num_active_batches;  // leave a little headroom for grouper
     dd_params.nbatches_wt = (params.nbatches_wt > 0) ? params.nbatches_wt
                                                      : config_postfilled.num_active_batches;
-    dd_params.num_consumers = params.grouper_client ? 1 : 0;
-    dd_params.synchronous = false;
+    dd_params.num_consumers = 0;
     dd_params.cuda_device_id = params.cuda_device_id;
     // Whether the caller shares the host allocator with concurrent carvers
     // (run_server: the frame ring buffer's SlabAllocator) -- see Params.
@@ -936,6 +907,22 @@ void FrbServer::_processing_thread_main()
     // until the first Receiver-reader has parsed a per-minichunk header; harmless
     // here since this thread already blocked on get_metadata() above.
     dd_params.initial_chunk = frame_allocator->wait_for_initial_chunk();
+
+    // The grouper, if any: a GpuExternalGrouper, which the dedisperser owns and drives. Its
+    // threads start in GpuDedisperser::allocate() below, and connect to the grouper process
+    // then. Note that the handshake sends the FrbServer's canonical metadata 'm', which is
+    // frequency-scrubbed (see the xengine_metadata_yaml comment in frb_grouper.proto).
+    if (params.grouper_client) {
+        GpuExternalGrouper::Params gp;
+        gp.plan = plan_p;
+        gp.client = params.grouper_client;
+        gp.cuda_device_id = params.cuda_device_id;
+        gp.initial_chunk = dd_params.initial_chunk;
+        gp.rpc_ip_addr = params.rpc_server_address;
+        gp.xengine_metadata_yaml = m->to_yaml_string();
+        dd_params.grouper = GpuExternalGrouper::create(gp);
+    }
+
     auto t_dd0 = std::chrono::steady_clock::now();
     auto dedisperser_p = GpuDedisperser::create(dd_params);
     auto t_dd1 = std::chrono::steady_clock::now();
@@ -947,7 +934,7 @@ void FrbServer::_processing_thread_main()
 
     // Allocate GpuDedisperser resources from the FrbServer's host/gpu
     // BumpAllocators. allocate() also spawns the GpuDedisperser worker
-    // thread, which sets cudaSetDevice on itself.
+    // thread, which sets cudaSetDevice on itself, and the grouper's threads.
     //
     // Note: in run_server, the host BumpAllocator is SHARED with the frame
     // ring buffer's SlabAllocator, which carves slabs until the pool is
@@ -1050,8 +1037,7 @@ void FrbServer::_processing_thread_main()
         evrb_dq      = evrb_dq_p;
         evrb_h2g     = evrb_h2g_p;
         dedisperser_is_initialized = true;
-        // One-shot latch: wakes the frame_finalizing thread and the grouper
-        // send thread.
+        // One-shot latch: wakes the frame_finalizing thread.
         dd_init_cv.notify_all();
     }
 
@@ -1574,247 +1560,6 @@ void FrbServer::_deactivate_stream(const shared_ptr<FileStream> &st, bool cancel
     st->deactivated_at_unix_ns = _unix_time_ns();
     inactive_streams[num_deactivated_streams % constants::inactive_file_stream_capacity] = st;
     num_deactivated_streams++;
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
-// FrbGrouper client: send thread + receive thread + handshake builder.
-//
-// Only active when params.grouper_client is non-null. The send thread is the
-// single GpuDedisperser output consumer (consumer_id 0): it connects to the
-// grouper, starts the receivers, builds + sends the Handshake, then streams
-// produced_seq_ids (one per cdd2-produced batch). The receive thread reads
-// consumed_seq_ids and releases each batch back to the dedisperser.
-
-
-void FrbServer::_fill_handshake(fg::Handshake *hs,
-                                const shared_ptr<GpuDedisperser> &dd,
-                                const shared_ptr<DedispersionPlan> &plan_snap)
-{
-    hs->set_protocol_version(fg::PROTOCOL_VERSION_CURRENT);   // proto enum (shared w/ consumer)
-
-    // IPC handle for the base GPU allocation. The base + size come from the
-    // gpu_allocator (not a GpuDedisperser accessor); the FrbServer constructor
-    // already guaranteed it is non-empty/non-dummy when a grouper is configured.
-    //
-    // Note: cudaIPC requires the base pointer to be allocated with cudaMalloc
-    // (not cudaMallocAsync). The BumpAllocator code is writen so that the initial
-    // allocation is always synchronous, even if the BumpAllocator is constructed
-    // with async=true. (The 'async' arg controls whether zeroing is done in a
-    // separate thread, but does not affect the initial allocation.)
-    std::shared_ptr<void> base_sp = params.gpu_allocator->get_base();
-    void *base = base_sp.get();
-    xassert(base != nullptr);   // guaranteed by the constructor's capacity > 0 check
-    
-    // Check that the output ringbuf is the first thing allocated by the gpu_allocator.
-    // I don't know if this is really necessary, but it's true in our current implementation.
-    // This assert is just intended to flag if this changes in the future, so that we can
-    // revisit (if this assert ever fails, the most likely scenario is that it's unintentional
-    // and can made to pass by reordering a few lines of code).
-    void *ringbuf_base = dd->output_ringbuf.out_max.at(0).data;
-    xassert(base == ringbuf_base);
-    
-    cudaIpcMemHandle_t handle;
-    CUDA_CALL(cudaIpcGetMemHandle(&handle, base));
-    static_assert(sizeof(cudaIpcMemHandle_t) == 64, "");
-    hs->set_ipc_mem_handle(reinterpret_cast<const char*>(&handle), sizeof(handle));
-    hs->set_cuda_device_id(params.cuda_device_id);
-    hs->set_base_nbytes(params.gpu_allocator->capacity);
-
-    // Array descriptors: out_max + out_argmax for each tree. Layout-agnostic:
-    // each array located by byte_offset (relative to base) + shape + strides.
-    const char *cbase = static_cast<const char*>(base);
-    const auto &orb = dd->output_ringbuf;
-    auto add_array = [&](const std::string &name, long itree,
-                         const ksgpu::Array<void> &arr) {
-        fg::ArrayDescriptor *ad = hs->add_arrays();
-        ad->set_name(name);
-        ad->set_tree_index(itree);
-        ad->set_dtype(arr.dtype.str());   // canonical ksgpu dtype string
-        ad->set_byte_offset(static_cast<const char*>(arr.data) - cbase);
-        for (int i = 0; i < arr.ndim; i++) ad->add_shape(arr.shape[i]);
-        for (int i = 0; i < arr.ndim; i++) ad->add_strides(arr.strides[i]);
-    };
-    for (long t = 0; t < dd->ntrees; t++) {
-        add_array("out_max",    t, orb.out_max[t]);
-        add_array("out_argmax", t, orb.out_argmax[t]);   // Array<uint> -> const Array<void>&
-    }
-
-    // Geometry. (num_batch_slots == producer nbatches_out; the output_ringbuf
-    // leading axis is num_batch_slots * beams_per_batch.)
-    hs->set_num_trees(dd->ntrees);
-    hs->set_num_batch_slots(dd->params.nbatches_out);
-    hs->set_beams_per_batch(dd->beams_per_batch);
-    hs->set_initial_chunk(dd->params.initial_chunk);   // -> Outputs::ichunk_fpga_based
-
-    // The producer's own RPC endpoint, so the consumer can reach back to us.
-    hs->set_rpc_ip_addr(params.rpc_server_address);
-
-    // Run context (YAML). metadata is available by now (the dedisperser needed
-    // it to initialize). NOTE: frame_allocator->get_metadata() returns the
-    // FrbServer's canonical copy, which is FREQUENCY-SCRUBBED (empty
-    // freq_channels); we send it as-is. The consumer gets frequency info from
-    // dedispersion_config_yaml's zone structure, not from this. (See the
-    // xengine_metadata_yaml comment in frb_grouper.proto.)
-    shared_ptr<const XEngineMetadata> m = frame_allocator->get_metadata(/*blocking=*/true);
-    hs->set_xengine_metadata_yaml(m->to_yaml_string());
-    hs->set_dedispersion_config_yaml(plan_snap->config.to_yaml_string());
-    hs->set_dedispersion_plan_yaml(plan_snap->to_yaml_string());
-}
-
-
-void FrbServer::_grouper_send_thread_main()
-{
-    CUDA_CALL(cudaSetDevice(params.cuda_device_id));   // cudaIpcGetMemHandle, acquire_output(sync)
-
-    // (1) Open the real connection to the grouper. grouper_client was constructed
-    //     and pinged in run_server (before bump allocation), so this is a BOUNDED
-    //     reconnect: connect() builds a fresh channel + stub, waits for READY, and
-    //     opens the Session stream, throwing if the grouper is not reachable
-    //     within grouper_connect_timeout_ms (rather than the old infinite poll).
-    //     Recheck is_stopped first so we don't start an RPC we're about to abandon.
-    { unique_lock<std::mutex> lock(mutex); if (is_stopped) return; }
-    grouper_client->connect(constants::grouper_connect_timeout_ms);
-
-    // Both lines are emitted together when 'msg' goes out of scope, so with
-    // multiple servers the concurrent grouper send threads can't interleave.
-    {
-        AtomicPrint msg;
-        msg << "FrbServer: connected to grouper at "
-            << grouper_client->grouper_ip_addr << "\n"
-            << "FrbServer: waiting for X-engine node(s) to connect at "
-            << params.rpc_server_address << " (Ctrl-C to stop)\n";
-    }
-
-    // (2) Start receivers NOW (unchanged location: after the grouper is connected,
-    //     before the Handshake -- see "Thread ordering"). Data ingest begins ->
-    //     metadata arrives -> processing_thread builds the dedisperser.
-    { unique_lock<std::mutex> lock(mutex); if (is_stopped) return; }
-    for (auto &r : params.receivers)
-        r->start();
-
-    // (3) Block until the dedisperser is initialized + allocated.
-    shared_ptr<GpuDedisperser> dd;
-    shared_ptr<DedispersionPlan> plan_snap;
-    {
-        unique_lock<std::mutex> lock(mutex);
-        dd_init_cv.wait(lock, [&]{ return is_stopped || dedisperser_is_initialized; });
-        if (is_stopped) return;
-        dd = dedisperser;
-        plan_snap = plan;
-    }
-
-    // (4) Build + send the Handshake.
-    fg::ProducerMessage msg;
-    fg::Handshake *hs = msg.mutable_handshake();
-    _fill_handshake(hs, dd, plan_snap);
-    if (!grouper_client->write(msg))
-        throw runtime_error("FrbServer: grouper Write(Handshake) failed (stream closed)");
-
-    // (5) Read the single HandshakeReply (the only Read done by this thread;
-    //     receive_thread does all subsequent Reads).
-    fg::ConsumerMessage reply;
-    if (!grouper_client->read(&reply))
-        throw runtime_error("FrbServer: grouper closed stream before HandshakeReply");
-    if (reply.body_case() != fg::ConsumerMessage::kHandshakeReply)
-        throw runtime_error("FrbServer: expected HandshakeReply as first grouper message");
-    if (!reply.handshake_reply().ready())
-        throw runtime_error("FrbServer: grouper rejected handshake: "
-                            + reply.handshake_reply().error_message());
-
-    // (6) Wake receive_thread (one-shot latch; notify after releasing the mutex).
-    { lock_guard<std::mutex> lock(mutex); grouper_handshake_done = true; }
-    grouper_hs_cv.notify_all();
-
-    // (7) Steady-state produced loop.
-    for (long seq_id = 0; ; seq_id++) {
-        // Blocks the host until cdd2 has produced seq_id (or throws on stop).
-        // sync=true -> 'stream' arg ignored; noreturn=true -> no Outputs built.
-        dd->acquire_output(/*consumer_id=*/0, seq_id, /*stream=*/nullptr,
-                           /*sync=*/true, /*noreturn=*/true);
-
-        fg::ProducerMessage pm;
-        pm.set_produced_seq_id(seq_id);
-        if (!grouper_client->write(pm))
-            throw runtime_error("FrbServer: grouper Write(produced_seq_id) failed");
-    }
-}
-
-
-void FrbServer::grouper_send_thread_main()
-{
-    try {
-        _grouper_send_thread_main();
-    } catch (...) {
-        stop(std::current_exception());
-    }
-}
-
-
-void FrbServer::_grouper_receive_thread_main()
-{
-    CUDA_CALL(cudaSetDevice(params.cuda_device_id));   // release_output -> cudaEventRecord
-
-    // Dedicated stream for release_output()'s cudaEventRecord.
-    //
-    // HACK (artifact of synchronous, non-event-driven coordination): we ONLY
-    // ever cudaEventRecord() on rel_stream and NEVER enqueue any kernel on it.
-    // Because the stream is always idle, every event recorded on it is
-    // considered "transpired" the instant it is recorded -- so any downstream
-    // cudaStreamWaitEvent / cudaEventSynchronize on these events is a GPU-level
-    // no-op. That is intentional today: the real consumer<->producer ordering is
-    // enforced at the HOST level (the grouper sends CONSUMED only after it has
-    // finished reading the batch; we then call release_output(); cdd2's
-    // host-blocking wait on evrb_release_output is the actual back-pressure). The
-    // recorded event exists only to satisfy the GpuDedisperser API, which expects
-    // one recorded event per released seq_id. If we later switch to event-driven
-    // (true cross-process GPU) coordination, this hack goes away.
-    ksgpu::CudaStreamWrapper rel_stream = ksgpu::CudaStreamWrapper::create();
-
-    // (1) Wait until send_thread has completed the handshake.
-    shared_ptr<GpuDedisperser> dd;
-    {
-        unique_lock<std::mutex> lock(mutex);
-        grouper_hs_cv.wait(lock, [&]{ return is_stopped || grouper_handshake_done; });
-        if (is_stopped) return;
-        dd = dedisperser;
-        xassert(dd);
-    }
-
-    // grouper_client->connect() opened the Session stream in send_thread before
-    // it set grouper_handshake_done (same mutex), so reads here are safe. gRPC
-    // permits one concurrent Read (here) + one concurrent Write (send thread).
-
-    // (2) Steady-state consumed loop.
-    for (long seq_id = 0; ; seq_id++) {
-        fg::ConsumerMessage msg;
-        if (!grouper_client->read(&msg)) {
-            // Stream closed. If we initiated it (stop), exit quietly; else throw.
-            { unique_lock<std::mutex> lock(mutex); if (is_stopped) return; }
-            throw runtime_error("FrbServer: grouper Session stream closed unexpectedly");
-        }
-        if (msg.body_case() != fg::ConsumerMessage::kConsumedSeqId)
-            throw runtime_error("FrbServer: expected consumed_seq_id from grouper");
-
-        long got = msg.consumed_seq_id();
-        xassert_eq(got, seq_id);   // consumer must ack in order 0,1,2,...
-
-        // Host-ordered release (records event on rel_stream). cdd2 will not reuse
-        // this slot until this returns (see the rel_stream HACK comment above
-        // for why host-level ordering suffices).
-        dd->release_output(/*consumer_id=*/0, seq_id, rel_stream);
-    }
-}
-
-
-void FrbServer::grouper_receive_thread_main()
-{
-    try {
-        _grouper_receive_thread_main();
-    } catch (...) {
-        stop(std::current_exception());
-    }
 }
 
 

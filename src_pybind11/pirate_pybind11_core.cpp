@@ -1785,9 +1785,9 @@ void register_core_bindings(pybind11::module &m)
                "        for simulating slow GPU work in pacing tests.\n"
                "    grouper_client (default None): an FrbGrouperClient (already\n"
                "        pinged) for the FrbGrouper to feed (the FrbServer is the\n"
-               "        gRPC client). None => disabled (GpuDedisperser built with\n"
-               "        num_consumers=0). Its address must be loopback (CUDA IPC\n"
-               "        requires the same node/GPU).\n"
+               "        gRPC client). None => no grouper. Otherwise the server feeds\n"
+               "        the grouper from its GpuDedisperser. Its address must be\n"
+               "        loopback (CUDA IPC requires the same node/GPU).\n"
                "    no_dedispersion (default False): if True, the processing thread\n"
                "        skips ALL GPU work -- data is not even copied host->device,\n"
                "        and no dequantization/dedispersion kernels run. The\n"
@@ -1818,10 +1818,9 @@ void register_core_bindings(pybind11::module &m)
           .def("start", &FrbServer::start,
                "Start the server: bind the gRPC RPC server, and spawn the receiver,\n"
                "reaper, processing and frame-finalizing threads.\n\n"
-               "Without a grouper_client, the Receivers are started here. With a\n"
-               "grouper_client they are NOT started here: the grouper send thread\n"
-               "starts them once the grouper connection is established, so no data is\n"
-               "ingested until the grouper is connected.\n\n"
+               "The Receivers are started here. With a grouper_client, the server\n"
+               "connects to the grouper later, once X-engine data has arrived and the\n"
+               "dedisperser has been built.\n\n"
                "Raises:\n"
                "    RuntimeError: If called twice or after stop().")
           .def("stop", [](FrbServer &self) { self.stop(); },

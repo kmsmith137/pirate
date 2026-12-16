@@ -433,7 +433,9 @@ class RunServerHelper:
         # Phase 1.5: ping every grouper (a channel-level connect + drop, no
         # Session/Handshake) BEFORE the slow bump-alloc wait, so a missing grouper
         # fails fast here rather than after a long init. The real connection +
-        # Handshake happen later, from each FrbServer's grouper send thread.
+        # Handshake happen later, once X-engine data has arrived: each FrbServer's
+        # processing thread wraps its grouper client in a GpuExternalGrouper, whose
+        # send thread connects.
         for i, grouper_client in enumerate(self._grouper_clients):
             if grouper_client is None:
                 continue
@@ -577,7 +579,7 @@ class RunServerHelper:
             # The grouper connection is owned C++-side by FrbGrouperClient. We
             # only construct it here (no connect yet); it is pinged in phase 1.5
             # (before the slow bump-alloc wait), and the FrbServer opens the real
-            # connection + Handshake later, from its grouper send thread.
+            # connection + Handshake later, from its GpuExternalGrouper.
             grouper_client = (None if self.no_grouper
                               else FrbGrouperClient(self.config['grouper_ip_addrs'][i]))
             server = FrbServer(self.dedisp_config, receivers, file_writer,
@@ -681,8 +683,8 @@ def run_server(server_config_filename, dedispersion_config_filename,
     for testing the file-writing backlog seen by WriteFiles / StartStream.
 
     no_grouper (default False): if True, disable the FrbGrouper RPC even when
-    'grouper_ip_addrs' is set in the config (GpuDedisperser runs with
-    num_consumers=0, receivers start immediately).
+    'grouper_ip_addrs' is set in the config (the GpuDedisperser then runs
+    without a grouper).
 
     no_dedispersion (default False): if True, the processing thread skips ALL
     GPU work (data is not even copied host->device, and no dequantization /

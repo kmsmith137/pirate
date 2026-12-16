@@ -23,11 +23,6 @@
 // Forward declarations
 namespace grpc { class Server; }
 
-// Forward-declare the generated proto type used by _fill_handshake(), so this
-// widely-included header does not pull in grpc++/protobuf. (The .cpp includes
-// the generated headers.)
-namespace frb::grouper::v1 { class Handshake; }
-
 namespace pirate {
 #if 0
 }  // editor auto-indent
@@ -61,6 +56,11 @@ struct FrbGrouperClient;  // FrbGrouper.hpp (producer-side grouper connection)
 // CudaStreamPool) once the plan exists. 'plan' and 'dedisperser' (along with
 // evrb_dq / evrb_h2g and dedisperser_is_initialized) become
 // non-null atomically (published in the same critical section).
+//
+// If params.grouper_client is set, the processing thread also builds a
+// GpuExternalGrouper, and passes it to the GpuDedisperser, which owns it and
+// drives it (see GpuDedisperser::Params::grouper). The GpuExternalGrouper
+// forwards each output batch to the grouper process, on its own threads.
 //
 // processing_thread: after publishing, snapshots rb_curr = rb_processed once
 // rb_initialized is true, then loops over (ichunk, ibatch, beam) doing a
@@ -127,9 +127,11 @@ struct FrbServer
 
         // The FrbGrouper this server feeds, already constructed (and typically
         // pinged) by the caller and handed in -- the way receivers / file_writer
-        // are. Null => no grouper (no Session RPC; GpuDedisperser built with
-        // num_consumers=0). Its address must be loopback (CUDA IPC requires the
-        // grouper on the same physical GPU); the constructor enforces this.
+        // are. Null => no grouper. Otherwise the processing thread builds a
+        // GpuExternalGrouper around it (see the top-of-file comment), which
+        // connects to the grouper once X-engine data has arrived. Its address
+        // must be loopback (CUDA IPC requires the grouper on the same physical
+        // GPU); the constructor enforces this.
         std::shared_ptr<FrbGrouperClient> grouper_client;
 
         // Weight-ring depth (GpuDedisperser::Params::nbatches_wt) of the internal
@@ -174,7 +176,7 @@ struct FrbServer
     static std::shared_ptr<FrbServer> create(const Params &params);
 
     ~FrbServer();  // calls stop(), joins all backing threads (receivers, reaper,
-                   // processing, frame-finalizing, grouper), then rpc_server->Wait()
+                   // processing, frame-finalizing), then rpc_server->Wait()
 
     // Start/stop the Receivers and the RPC service.
     // Neither start() nor stop() calls rpc_server->Wait() or joins the receiver
@@ -208,7 +210,7 @@ struct FrbServer
     //
     // One condition variable per wait-predicate (see the "Concurrency"
     // section of notes/cpp.md). stop() notify_all's all
-    // seven. (The rb_streamed advance deliberately notifies nothing -- no
+    // six. (The rb_streamed advance deliberately notifies nothing -- no
     // wait predicate reads rb_streamed; see its declaration.)
     //
     // stop_cv -- waiters: poll_from_python() callers (predicate:
@@ -224,15 +226,10 @@ struct FrbServer
     //   every frame insertion in _receiver_thread_main() (notify_one -- single
     //   waiter; this is the hottest notify in the server), and stop().
     //
-    // dd_init_cv -- waiters: the frame_finalizing thread and the grouper
-    //   send thread (predicate: dedisperser_is_initialized, or stopped).
-    //   Signaled on: the dedisperser publish in the processing thread
-    //   (notify_all -- one-shot latch), and stop().
-    //
-    // grouper_hs_cv -- waiter: the grouper receive thread (predicate:
-    //   grouper_handshake_done, or stopped). Signaled on: the handshake
-    //   latch in the grouper send thread (notify_all -- one-shot latch),
-    //   and stop().
+    // dd_init_cv -- waiter: the frame_finalizing thread (predicate:
+    //   dedisperser_is_initialized, or stopped). Signaled on: the dedisperser
+    //   publish in the processing thread (notify_all -- one-shot latch), and
+    //   stop().
     //
     // reaper_cv -- waiter: the reaper thread (predicate: rb_reaped <
     //   rb_processed, or stopped). Signaled on: every rb_processed advance
@@ -250,7 +247,6 @@ struct FrbServer
     mutable std::condition_variable rb_init_cv;
     mutable std::condition_variable assembled_cv;
     mutable std::condition_variable dd_init_cv;
-    mutable std::condition_variable grouper_hs_cv;
     mutable std::condition_variable reaper_cv;
     mutable std::condition_variable monitor_cv;
     mutable bool is_stopped = false;
@@ -395,22 +391,6 @@ struct FrbServer
     // (signaled via evrb_h2g). See top-of-file comment.
     std::thread frame_finalizing_thread;
 
-    // ----- FrbGrouper client state (only used when params.grouper_client is set) -----
-
-    // The producer-side grouper connection (owns channel/stub/Session stream +
-    // connect/cancel). Copied from params.grouper_client at construction and
-    // immutable thereafter (so the grouper threads / stop() read it without a
-    // lock). Null unless grouper enabled.
-    std::shared_ptr<FrbGrouperClient> grouper_client;
-
-    // Set true (under mutex) by grouper_send_thread once the handshake has been
-    // sent and HandshakeReply received; wakes grouper_receive_thread.
-    bool grouper_handshake_done = false;
-
-    // Grouper threads (only spawned when params.grouper_client is non-null).
-    std::thread grouper_send_thread;
-    std::thread grouper_receive_thread;
-
     // ----- Noncopyable, nonmoveable -----
 
     FrbServer(const FrbServer &) = delete;
@@ -459,17 +439,6 @@ private:
     // Frame-finalizing thread functions.
     void _frame_finalizing_thread_main();
     void frame_finalizing_thread_main();
-
-    // Grouper send/receive thread functions (mirroring the existing pairs).
-    void _grouper_send_thread_main();
-    void grouper_send_thread_main();
-    void _grouper_receive_thread_main();
-    void grouper_receive_thread_main();
-
-    // Fills 'hs' from the (initialized) dedisperser + plan. See FrbServer.cpp.
-    void _fill_handshake(frb::grouper::v1::Handshake *hs,
-                         const std::shared_ptr<GpuDedisperser> &dd,
-                         const std::shared_ptr<DedispersionPlan> &plan_snap);
 };
 
 

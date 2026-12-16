@@ -290,13 +290,13 @@ class ServerTester:
             # Ping the grouper before start(): this both fails fast if it's not
             # coming up and (unlike run_server, where the grouper is already
             # running) WAITS for the freshly-spawned child to import cupy + bind.
-            # A generous timeout, since start()'s reconnect is only bounded at 2s.
+            # A generous timeout, since the server's later reconnect (from its
+            # GpuExternalGrouper, once data has arrived) is only bounded at 2s.
             self.grouper_client.ping(timeout_ms=60000)
             self.server.start()
-            # With a grouper, FrbServer starts its Receivers only after the
-            # grouper connection is READY (grouper_send_thread). FakeXEngine's
-            # lazy connect throws on ECONNREFUSED, so wait here until every
-            # Receiver is accepting before any minichunk can be sent.
+            # The Receivers start listening asynchronously. FakeXEngine's lazy
+            # connect throws on ECONNREFUSED, so wait here until every Receiver
+            # is accepting before any minichunk can be sent.
             for r in self.receivers:
                 self._wait_until_listening(r)
             self._build_client()
@@ -310,11 +310,12 @@ class ServerTester:
             if self.fxe is not None:
                 self.fxe.stop()
             if self.server is not None:
-                # Stop the server FIRST (before releasing the child): this sets
-                # is_stopped and cancels the grouper Session, so the server's
-                # grouper receive thread exits quietly instead of reporting the
-                # child's disconnect as unexpected. Also wakes a child still
-                # blocked in get_output() on the failure paths.
+                # Stop the server FIRST (before releasing the child): the stop
+                # cascades into the server's GpuExternalGrouper, which marks
+                # itself stopped before cancelling the grouper Session, so its
+                # receive thread exits quietly instead of reporting the child's
+                # disconnect as unexpected. Also wakes a child still blocked in
+                # get_output() on the failure paths.
                 self.server.stop()
             if self.shutdown_event is not None:
                 # Release the child from its post-'done' wait, now that the
@@ -350,8 +351,9 @@ class ServerTester:
         (unlike test --net) the allocator must be real (capacity > 0). Since the
         test builds the DedispersionConfig first and derives the XMD from it,
         config_postfilled == config, and the footprint can be computed exactly:
-        a throwaway unallocated GpuDedisperser with the same Params gives the
-        gmem footprint, plus the processing thread's per-stream scratch
+        a throwaway unallocated GpuDedisperser with the same plan and ring depths
+        gives the gmem footprint (the server's GpuExternalGrouper and consumer
+        count don't change it), plus the processing thread's per-stream scratch
         (int4_data_gpu + scales_offsets_gpu; see FrbServer.cpp) and a little
         alignment slop (BumpAllocator aligns each allocation to 128 bytes).
         """
@@ -409,7 +411,7 @@ class ServerTester:
 
         # Producer-side grouper connection (constructed now, pinged after the
         # grouper child is spawned; see __enter__). FrbServer opens the real
-        # connection + Handshake later, from its grouper send thread.
+        # connection + Handshake later, from its GpuExternalGrouper.
         self.grouper_client = FrbGrouperClient(f"127.0.0.1:{p['grouper_port']}")
 
         self.server = FrbServer(p['config'], self.receivers, self.file_writer,
@@ -517,7 +519,7 @@ class ServerTester:
             self._check_child_alive()
             if time.monotonic() - t0 > timeout:
                 raise RuntimeError("test_server: timed out waiting for a Receiver "
-                                   "to start listening (grouper never connected?)")
+                                   "to start listening")
 
     # ---- Send helpers ----
 

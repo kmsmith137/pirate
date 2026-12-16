@@ -2845,8 +2845,8 @@ def parse_run_server(subparsers):
                              'seen by write_files / start_stream.')
     parser.add_argument('-G', '--no-grouper', action='store_true',
                         help='Disable FrbGrouper RPC even if grouper_ip_addrs '
-                             'is set in the config (GpuDedisperser runs with '
-                             'num_consumers=0).')
+                             'is set in the config (the GpuDedisperser then runs '
+                             'without a grouper).')
     parser.add_argument('-D', '--no-dedispersion', action='store_true',
                         help='Skip ALL GPU work in the processing thread: data '
                              'is not even copied host->GPU, and no dequantization '
