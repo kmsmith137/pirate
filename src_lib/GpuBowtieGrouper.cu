@@ -1313,7 +1313,7 @@ bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallAr
     const int L = R + W;
 
     const BgSegmentEntry seg = tab.segments[tab.blkseg[blockIdx.x]];
-    const BgTreeEntry &P = tab.trees[seg.itree];
+    const BgTreeEntry P = tab.trees[seg.itree];
     const BgView<T> V = bg_make_view(tab, inp, ca, seg.itree, bs, ring_max, ring_argmax);
     const int TR = bg_cells_per_thread * seg.RPP;
 
@@ -1422,7 +1422,7 @@ bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallAr
 
 template<typename T>
 __global__ void __launch_bounds__(bg_nthreads)
-bowtie_grouper_ring_update(BgTables tab, const __grid_constant__ BgInputs inp, BgCallArgs ca, T *ring_max, uint *ring_argmax)
+bowtie_grouper_ring_update(BgTables tab, const __grid_constant__ BgInputs inp, BgCallArgs ca, T *__restrict__ ring_max, uint *__restrict__ ring_argmax)
 {
     constexpr int items_per_block = bg_nthreads * bg_update_items_per_thread;
     const int bs = blockIdx.y;
@@ -1431,12 +1431,14 @@ bowtie_grouper_ring_update(BgTables tab, const __grid_constant__ BgInputs inp, B
     while ((iu + 1 < tab.nupdates) && (tab.updates[iu+1].blk0 <= int(blockIdx.x)))
         iu++;
 
+    // Copies of the table entries, so that the compiler need not reload them after each store
+    // to the ring.
     const BgUpdateEntry U = tab.updates[iu];
-    const BgTreeEntry &P = tab.trees[U.itree];
+    const BgTreeEntry P = tab.trees[U.itree];
 
     // Apply per-beam offsets.
-    const T *in_max = reinterpret_cast<const T *> (inp.max[U.itree]) + bs * inp.max_bstride[U.itree];
-    const uint *in_argmax = inp.argmax[U.itree] + bs * inp.argmax_bstride[U.itree];
+    const T *__restrict__ in_max = reinterpret_cast<const T *> (inp.max[U.itree]) + bs * inp.max_bstride[U.itree];
+    const uint *__restrict__ in_argmax = inp.argmax[U.itree] + bs * inp.argmax_bstride[U.itree];
     long roff = (ca.beam0 + bs) * ca.ring_nelts_per_beam + P.ring_off;
     ring_max += roff;
     ring_argmax += roff;
@@ -2408,6 +2410,215 @@ void GpuBowtieGrouper::test_random()
 
     cout << "    " << nevents << " events, reference streaming == offline, GPU == reference"
          << (ring_checked ? ", ring depths == closed form" : "") << endl;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// GpuBowtieGrouper::time_selected()
+
+
+namespace {
+
+// CHORD config, with the same fields as configs/dedispersion/chord_sb2_et.yml (except dtype
+// and beams_per_batch, which are arguments). The grouper uses only the tree geometry and the
+// beam layout.
+static DedispersionConfig make_chord_sb2_et(Dtype dtype, long beams_per_batch)
+{
+    DedispersionConfig ret;
+    ret.zone_freq_edges = { 300, 350, 450, 600, 800, 1500 };
+    ret.zone_nfreq = { 8192, 8192, 6144, 2048, 3584 };
+    ret.time_sample_ms = 1.0;
+    ret.beams_per_gpu = 60;
+    ret.dtype = dtype;
+    ret.time_samples_per_chunk = 2048;
+    ret.frequency_subband_counts = { 5, 9, 7, 3, 1 };
+    ret.beams_per_batch = beams_per_batch;
+    ret.num_active_batches = 2;
+    ret.toplevel_tree_rank = 16;
+
+    // (num_early_triggers, max_width, wt_dm_downsampling, wt_time_downsampling)
+    ret.primary_trees = {
+        { 0, 32, 64, 64 },
+        { 1, 16, 64, 64 },
+        { 2,  8, 64, 64 },
+        { 3,  4, 64, 64 }
+    };
+
+    ret.validate();
+    return ret;
+}
+
+
+// A fast RNG for filling large timing inputs (splitmix64).
+struct BgTimingRng
+{
+    ulong state = 0;
+
+    ulong next()
+    {
+        state += 0x9e3779b97f4a7c15UL;
+        ulong z = state;
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9UL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebUL;
+        return z ^ (z >> 31);
+    }
+
+    float uniform(float lo, float hi) { return lo + (hi - lo) * float(next() >> 40) * (1.0f / 16777216.0f); }
+
+    // Approximately Gaussian, with mean 0 and variance 1 (a scaled sum of four uniforms).
+    float normal() { return 1.7320508f * (uniform(0,1) + uniform(0,1) + uniform(0,1) + uniform(0,1) - 2.0f); }
+};
+
+
+// One chunk of timing input for all beams of one tree, shape (nbeams, ndm, nt). Every token is
+// valid. The inputs are (with threshold 8):
+//
+//   noise: no cell above threshold;
+//   storm: every cell above threshold;
+//   allequal: every cell has S/N 10, so the position decides every comparison;
+//   adversarial: every cell above threshold, plus the densest lattice of events that the
+//     (16,2) bowtie allows: every 17th row and every 3rd global column.
+//
+// The adversarial lattice depends on the global column, i.e. on (ichunk mod 3) when nt is not a
+// multiple of 3, so the caller cycles through 3 input buffers.
+
+static void fill_timing_input(Array<float> &snr, Array<uint> &token, const string &scenario, long ichunk_mod3, BgTimingRng &rng)
+{
+    long nbeams = snr.shape[0];
+    long ndm = snr.shape[1];
+    long nt = snr.shape[2];
+
+    for (long b = 0; b < nbeams; b++) {
+        for (long i = 0; i < ndm; i++) {
+            for (long j = 0; j < nt; j++) {
+                float x;
+                if (scenario == "noise")
+                    x = std::min(3.2f + 0.75f * rng.normal(), 7.9f);
+                else if (scenario == "storm")
+                    x = rng.uniform(8.0f, 20.0f);
+                else if (scenario == "allequal")
+                    x = 10.0f;
+                else {
+                    bool lattice = ((i % 17) == 0) && (((ichunk_mod3 * nt + j) % 3) == 0);
+                    x = lattice ? rng.uniform(15.0f, 20.0f) : rng.uniform(8.0f, 14.0f);
+                }
+
+                long ix = (b*ndm + i) * nt + j;
+                snr.data[ix] = x;
+                token.data[ix] = (uint(rng.next()) & ~(7u << 13)) | (uint(1 + rng.next() % 7) << 13);
+            }
+        }
+    }
+}
+
+}  // anonymous namespace
+
+
+void GpuBowtieGrouper::time_selected()
+{
+    const long nbeams = 60;
+    const long nwarmup = 4;    // >= Hc+1 chunks, so that the ring holds real history
+    const long ntimed = 30;
+    const vector<string> scenarios = { "noise", "storm", "allequal", "adversarial" };
+
+    cout << "\nGpuBowtieGrouper::time_selected(): CHORD (chord_sb2_et.yml), dm_reach=16, waist_bins=2,"
+         << " max_events_per_beam=10, snr_threshold=8, " << nbeams << " beams, one CUDA stream.\n"
+         << "Times are GPU time per chunk (2.048 s of data, 60 beams), both kernels included, and the percentage"
+         << " of real time." << endl;
+
+    for (Dtype dtype: { Dtype::native<__half>(), Dtype::native<float>() }) {
+        for (const string &scenario: scenarios) {
+            // Three chunks of input (see fill_timing_input()), on the GPU.
+            DedispersionConfig config0 = make_chord_sb2_et(dtype, 1);
+            DedispersionPlan plan0(config0, DedispersionPlan::Params::minimal());
+            long ntrees = plan0.ntrees;
+            vector<vector<Array<void>>> gpu_max(3, vector<Array<void>> (ntrees));
+            vector<vector<Array<uint>>> gpu_argmax(3, vector<Array<uint>> (ntrees));
+            BgTimingRng rng;
+
+            for (long ibuf = 0; ibuf < 3; ibuf++) {
+                for (long itree = 0; itree < ntrees; itree++) {
+                    const DedispersionTree &t = plan0.trees[itree];
+                    Array<float> snr({nbeams, t.ndm_out, t.nt_out}, af_uhost);
+                    Array<uint> token({nbeams, t.ndm_out, t.nt_out}, af_uhost);
+                    fill_timing_input(snr, token, scenario, ibuf, rng);
+                    gpu_max[ibuf][itree] = snr.to_gpu(dtype);
+                    gpu_argmax[ibuf][itree] = token.to_gpu();
+                }
+            }
+
+            double events_per_call = 0;
+            vector<double> ms_per_chunk(2);
+            double chunk_ms = 0;
+
+            for (long bpb: { 1L, 2L }) {
+                BowtieGrouperParams params;
+                params.plan = make_shared<DedispersionPlan> (make_chord_sb2_et(dtype, bpb), DedispersionPlan::Params::minimal());
+                params.dm_reach = 16;
+                params.waist_bins = 2;
+                params.max_events_per_beam = 10;
+                params.snr_threshold = 8.0;
+
+                GpuBowtieGrouper gpu(params);
+                BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
+                gpu.allocate(allocator);
+                Array<ulong> scratch = gpu.allocate_scratch(allocator);
+                xassert_ge(nwarmup, gpu.layout->Hc + 1);
+
+                long nbatches = gpu.nbatches;
+                vector<Array<uint>> out_events(nbatches);
+                vector<Array<uint>> out_nevents(nbatches);
+                for (long ib = 0; ib < nbatches; ib++) {
+                    out_events[ib] = Array<uint> ({bpb, params.max_events_per_beam, 4}, af_gpu | af_zero);
+                    out_nevents[ib] = Array<uint> ({bpb}, af_gpu | af_zero);
+                }
+
+                CudaStreamWrapper stream = CudaStreamWrapper::create();
+                CudaEventWrapper ev0 = CudaEventWrapper::create(ev_time | ev_block);
+                CudaEventWrapper ev1 = CudaEventWrapper::create(ev_time | ev_block);
+
+                for (long ichunk = 0; ichunk < nwarmup + ntimed; ichunk++) {
+                    if (ichunk == nwarmup)
+                        CUDA_CALL(cudaEventRecord(ev0, stream));
+
+                    for (long ib = 0; ib < nbatches; ib++) {
+                        vector<Array<void>> in_max(ntrees);
+                        vector<Array<uint>> in_argmax(ntrees);
+                        for (long itree = 0; itree < ntrees; itree++) {
+                            in_max[itree] = gpu_max[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
+                            in_argmax[itree] = gpu_argmax[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
+                        }
+                        gpu.launch(out_events[ib], out_nevents[ib], in_max, in_argmax, scratch, ichunk, ib, stream);
+                    }
+                }
+
+                CUDA_CALL(cudaEventRecord(ev1, stream));
+                CUDA_CALL(cudaEventSynchronize(ev1));
+
+                float ms = 0;
+                CUDA_CALL(cudaEventElapsedTime(&ms, ev0, ev1));
+                ms_per_chunk.at(bpb-1) = ms / ntimed;
+                chunk_ms = params.plan->config.time_samples_per_chunk * params.plan->config.time_sample_ms;
+
+                // Events per beam, in the last chunk's calls.
+                double nev = 0;
+                for (long ib = 0; ib < nbatches; ib++) {
+                    Array<uint> h = out_nevents[ib].to_host();
+                    for (long b = 0; b < bpb; b++)
+                        nev += h.data[b];
+                }
+                events_per_call = nev / nbeams;
+            }
+
+            char line[256];
+            snprintf(line, sizeof(line), "    %-8s %-12s  events/beam/call %8.1f  |  1 beam/batch: %6.2f ms (%.3f%%)  |  2 beams/batch: %6.2f ms (%.3f%%)",
+                     dtype.str().c_str(), scenario.c_str(), events_per_call,
+                     ms_per_chunk[0], 100.0 * ms_per_chunk[0] / chunk_ms,
+                     ms_per_chunk[1], 100.0 * ms_per_chunk[1] / chunk_ms);
+            cout << line << endl;
+        }
+    }
 }
 
 

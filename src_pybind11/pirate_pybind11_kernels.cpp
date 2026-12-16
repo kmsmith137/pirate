@@ -1083,6 +1083,8 @@ void register_kernel_bindings(pybind11::module &m)
     py::class_<GpuBowtieGrouper>(m, "GpuBowtieGrouper")
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
+          .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),
+               "Timing for a CHORD config (called via 'python -m pirate_frb time --gbg')")
     ;
 
     py::class_<GpuTreeGriddingKernel>(m, "GpuTreeGriddingKernel",

@@ -797,13 +797,14 @@ def parse_time(subparsers):
     parser.add_argument('--cdd2', action='store_true', help='Runs CoalescedDdKernel2.time_selected()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.time_selected()')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.time_selected()')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.time_selected() (the bowtie grouper on a CHORD config, for several kinds of input)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
     parser.add_argument('--dtl1', action='store_true', help='Runs GpuDetrenderLps1d.time_selected() (1-d local-polynomial detrender kernel)')
     parser.add_argument('--dtl2', action='store_true', help='Runs GpuDetrenderLps2d.time_selected() (2-d spline detrender kernel)')
     parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, GpuWtUpsamplingKernel, ChimeDequantizationKernel, RfiMaskPackingKernel, GpuMaskFillingKernel)')
 
 def time_command(args):
-    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'sim', 'dtl1', 'dtl2' ]
+    timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim', 'dtl1', 'dtl2' ]
     run_all_timings = not any(getattr(args,x) for x in timing_flags)
 
     if args.ncu:
@@ -835,6 +836,8 @@ def time_command(args):
         kernels.GpuDequantizationKernel.time_selected()
     if run_all_timings or args.gtgk:
         kernels.GpuTreeGriddingKernel.time_selected()
+    if run_all_timings or args.gbg:
+        kernels.GpuBowtieGrouper.time_selected()
     if run_all_timings or args.cfrb:
         chimefrb_wi_tests.GpuWiDownsamplingKernel.time_selected()
         chimefrb_wrms_tests.GpuWrmsKernel.time_selected()
