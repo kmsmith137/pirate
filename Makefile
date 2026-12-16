@@ -240,6 +240,7 @@ GRPC_PYFILES += pirate_frb/rpc/grpc/__init__.py
 # before these objects are compiled (matters under 'make -j' on a fresh build).
 src_lib/FrbServer.o: $(GRPC_HFILES)
 src_lib/FrbGrouper.o: $(GRPC_HFILES)
+src_lib/GpuExternalGrouper.o: $(GRPC_HFILES)
 src_lib/FakeXEngine.o: $(GRPC_HFILES)
 
 
@@ -325,6 +326,7 @@ LIB_SRCFILES = \
   src_lib/GpuBowtieGrouper.cu \
   src_lib/GpuDedisperser.cpp \
   src_lib/GpuDequantizationKernel.cu \
+  src_lib/GpuExternalGrouper.cpp \
   src_lib/GpuGrouperBase.cpp \
   src_lib/GpuLaggedDownsamplingKernel.cu \
   src_lib/LaggedDownsamplingKernelParams.cpp \
@@ -576,6 +578,7 @@ HFILES = \
   include/pirate/FrequencySubbands.hpp \
   include/pirate/GpuBowtieGrouper.hpp \
   include/pirate/GpuDequantizationKernel.hpp \
+  include/pirate/GpuExternalGrouper.hpp \
   include/pirate/GpuGrouperBase.hpp \
   include/pirate/inlines.hpp \
   include/pirate/KernelRegistry.hpp \
