@@ -325,6 +325,7 @@ LIB_SRCFILES = \
   src_lib/GpuBowtieGrouper.cu \
   src_lib/GpuDedisperser.cpp \
   src_lib/GpuDequantizationKernel.cu \
+  src_lib/GpuGrouperBase.cpp \
   src_lib/GpuLaggedDownsamplingKernel.cu \
   src_lib/LaggedDownsamplingKernelParams.cpp \
   src_lib/MegaRingbuf.cpp \
@@ -575,6 +576,7 @@ HFILES = \
   include/pirate/FrequencySubbands.hpp \
   include/pirate/GpuBowtieGrouper.hpp \
   include/pirate/GpuDequantizationKernel.hpp \
+  include/pirate/GpuGrouperBase.hpp \
   include/pirate/inlines.hpp \
   include/pirate/KernelRegistry.hpp \
   include/pirate/LaggedDownsamplingKernel.hpp \

@@ -349,6 +349,10 @@ public:
     void _launch_h2g(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_cdd2(long ichunk, long ibatch, cudaStream_t stream);
 
+    // Returns batch seq_id's slot of output_ringbuf, with ichunk_zero_based, ichunk_fpga_based
+    // and ibeam set for seq_id (not for the slot).
+    Outputs _output_batch(long seq_id) const;
+
     // These helpers will run from the et_h2h thread, not the main thread.
     void _do_et_h2h(long ichunk, long ibatch);     // CPU kernel, not GPU kernel
     void _launch_et_h2g(long ichuink, long ibatch, cudaStream_t stream);

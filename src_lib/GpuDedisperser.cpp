@@ -720,16 +720,31 @@ void GpuDedisperser::_launch_h2g(long ichunk, long ibatch, cudaStream_t stream)
 }
 
 
+GpuDedisperser::Outputs GpuDedisperser::_output_batch(long seq_id) const
+{
+    xassert(seq_id >= 0);
+
+    // Slot 'iout' is the beam range [iout*beams_per_batch, (iout+1)*beams_per_batch) of
+    // output_ringbuf, whose axis 0 has length nbatches_out*beams_per_batch. slice() is
+    // pointer arithmetic plus a metadata copy, with no allocation.
+    long iout = seq_id % params.nbatches_out;
+    Outputs ret = output_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
+
+    // The chunk/beam identity fields override the values that slice() derived from the ring
+    // slot, which is NOT the true chunk/beam index: seq_id = ichunk*nbatches + ibatch, so the
+    // true chunk index is seq_id/nbatches and the first beam is (seq_id % nbatches) * beams_per_batch.
+    ret.ichunk_zero_based = seq_id / nbatches;
+    ret.ichunk_fpga_based = ret.ichunk_zero_based + params.initial_chunk;
+    ret.ibeam = (seq_id % nbatches) * beams_per_batch;
+    return ret;
+}
+
+
 void GpuDedisperser::_launch_cdd2(long ichunk, long ibatch, cudaStream_t stream)
 {
     long seq_id = ichunk * nbatches + ibatch;
-    long iout = seq_id % params.nbatches_out;
     long iwt = seq_id % params.nbatches_wt;
-
-    // Per-batch output views: slot 'iout' maps to the beam range
-    // [iout*beams_per_batch, (iout+1)*beams_per_batch) of output_ringbuf (whose
-    // axis 0 has length nbatches_out*beams_per_batch). slice() is metadata-only.
-    Outputs batch_out = output_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
+    Outputs batch_out = _output_batch(seq_id);
 
     for (long itree = 0; itree < ntrees; itree++) {
         Array<void> slice_max = batch_out.out_max.at(itree);
@@ -873,7 +888,6 @@ GpuDedisperser::Outputs GpuDedisperser::_acquire_output(long consumer_id, long s
 {
     xassert(seq_id >= 0);
 
-    long iout = seq_id % params.nbatches_out;
     Outputs outputs;
 
     {
@@ -913,23 +927,9 @@ GpuDedisperser::Outputs GpuDedisperser::_acquire_output(long consumer_id, long s
         curr_output_acquire_seq_id[consumer_id]++;
 
         // Compute the per-batch output views under the lock (unless the caller
-        // passed noreturn=true and doesn't need them). Slot 'iout' maps to the
-        // beam range [iout*beams_per_batch, (iout+1)*beams_per_batch) of
-        // output_ringbuf; slice() is pointer arithmetic + metadata copy, no
-        // allocation. The returned views have nbeams = beams_per_batch.
-        if (!noreturn) {
-            outputs = output_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
-
-            // Set the chunk/beam identity fields on the returned slice. These
-            // override the values slice() copied from output_ringbuf, because
-            // the ring slot 'iout' (= seq_id % nbatches_out) is NOT the true
-            // chunk/beam index: seq_id = ichunk*nbatches + ibatch, so the true
-            // chunk index is seq_id/nbatches and the true beam index of the
-            // first beam is (seq_id % nbatches) * beams_per_batch.
-            outputs.ichunk_zero_based = seq_id / nbatches;
-            outputs.ichunk_fpga_based = outputs.ichunk_zero_based + params.initial_chunk;
-            outputs.ibeam = (seq_id % nbatches) * beams_per_batch;
-        }
+        // passed noreturn=true and doesn't need them).
+        if (!noreturn)
+            outputs = _output_batch(seq_id);
     }
 
     // Wait for 'cdd2' to produce the output for seq_id. By default this makes the
@@ -1998,8 +1998,8 @@ GpuDedisperser::Outputs GpuDedisperser::Outputs::slice(long start_beam_index, lo
 
     // A beam-axis slice leaves the chunk indices unchanged and shifts the
     // first-beam index by start_beam_index. (Callers that slice by ring slot
-    // rather than by true beam index -- GpuDedisperser/FrbGrouper acquire_output()
-    // -- overwrite these fields afterwards; see those methods.)
+    // rather than by true beam index -- GpuDedisperser::_output_batch() and
+    // FrbGrouper::acquire_output() -- overwrite these fields afterwards.)
     ret.ichunk_zero_based = ichunk_zero_based;
     ret.ichunk_fpga_based = ichunk_fpga_based;
     ret.ibeam = ibeam + start_beam_index;
