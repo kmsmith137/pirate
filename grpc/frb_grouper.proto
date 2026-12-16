@@ -13,9 +13,10 @@ package frb.grouper.v1;
 //
 // Roles (note: client/server is "backwards" relative to data flow):
 //
-//   - PRODUCER = GpuDedisperser. Owns the GPU allocation that backs
-//     output_ringbuf. It is the gRPC *client*: it opens a persistent TCP
-//     connection into a long-lived consumer.
+//   - PRODUCER = the FrbServer process. Its GpuDedisperser owns the GPU
+//     allocation that backs output_ringbuf, and a GpuExternalGrouper attached
+//     to the GpuDedisperser speaks this protocol. It is the gRPC *client*: it
+//     opens a persistent TCP connection into a long-lived consumer.
 //
 //   - CONSUMER = downstream process. Maps the producer's GPU memory into its
 //     own address space via cudaIpcOpenMemHandle(). It is the gRPC *server*.

@@ -192,7 +192,7 @@ shutdown/error-propagation semantics.)
   `notify_all()` every cv of the class. A wait on a CONJUNCTION of set-once
   latch flags does not force a shared cv: wait for each flag sequentially,
   each on its own cv (equivalent because the flags are never cleared -- see
-  AssembledFrameAllocator's worker init gate). FrbServer (7 cvs) is the big
+  AssembledFrameAllocator's worker init gate). FrbServer (6 cvs) is the big
   worked example; CudaEventRingbuf's `_release()` shows how to justify NOT
   notifying a cv whose waiters mention the changed state.
 

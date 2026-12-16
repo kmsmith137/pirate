@@ -33,13 +33,14 @@ struct DedispersionPlan;   // defined in DedispersionPlan.hpp
 //
 // FrbGrouperClient: gRPC *client* side of the FrbGrouper service -- the producer
 // (FrbServer) end of the connection. Owns the channel / stub / Session stream and
-// the connect/ping/cancel logic; FrbServer drives the protocol (Handshake +
-// produced/consumed loops) over it, on threads FrbServer owns.
+// the connect/ping/cancel logic; GpuExternalGrouper drives the protocol (Handshake +
+// produced/consumed loops) over it, on threads GpuExternalGrouper owns.
 //
 // Usage: run_server constructs one per server, calls ping() EARLY (before bump
 // allocation) to fail fast if the grouper isn't running, then passes it into the
-// FrbServer constructor (the way Receivers / FileWriter are passed in). Later,
-// FrbServer's grouper_send_thread calls connect() just before the Handshake.
+// FrbServer constructor (the way Receivers / FileWriter are passed in). FrbServer
+// wraps it in a GpuExternalGrouper, whose send thread calls connect() just before
+// the Handshake.
 
 
 struct FrbGrouperClient
@@ -58,7 +59,7 @@ struct FrbGrouperClient
 
     // Open the real connection: build a fresh channel + stub, wait for READY
     // (throws runtime_error on timeout), and open the Session stream. Called by
-    // FrbServer::grouper_send_thread just before the Handshake. Also throws if
+    // GpuExternalGrouper's send thread just before the Handshake. Also throws if
     // cancel() has been called, before or concurrently -- but the bounded READY
     // wait itself is not cancel-interruptible (a cancel() landing during it
     // takes effect, as a throw, only when the wait finishes).
@@ -67,7 +68,7 @@ struct FrbGrouperClient
     // Session-stream I/O forwarded to the ClientReaderWriter (valid only after
     // connect()). Return false when the stream is closed (mirrors grpc Write/Read).
     // gRPC permits one concurrent Write + one concurrent Read (send vs receive
-    // thread), which is how FrbServer uses these.
+    // thread), which is how GpuExternalGrouper uses these.
     bool write(const frb::grouper::v1::ProducerMessage &msg);
     bool read(frb::grouper::v1::ConsumerMessage *msg);
 
@@ -75,7 +76,7 @@ struct FrbGrouperClient
     // including concurrently with connect()). ClientContext::TryCancel() makes
     // the pending Write/Read return false; a cancel() that runs before or
     // during connect() makes connect() throw instead of opening a Session that
-    // nothing would ever cancel. Used by FrbServer::stop().
+    // nothing would ever cancel. Used by GpuExternalGrouper::stop().
     void cancel();
 
     // Noncopyable / nonmovable (owns gRPC state).

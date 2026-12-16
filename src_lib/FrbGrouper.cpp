@@ -42,18 +42,18 @@ namespace fg = frb::grouper::v1;
 //
 // FrbGrouperClient (gRPC *client* side; declared in FrbGrouper.hpp). Owns the
 // producer-side channel / stub / Session stream + the connect/ping/cancel logic.
-// FrbServer drives the protocol (Handshake + produced/consumed loops) over it.
+// GpuExternalGrouper drives the protocol (Handshake + produced/consumed loops) over it.
 
 
 struct FrbGrouperClient::GrpcState
 {
     // Guards 'cancelled' and the members below against the one legal
-    // cross-thread overlap: cancel() (any thread, e.g. FrbServer::stop())
-    // racing connect() (FrbServer's grouper send thread). write()/read()
+    // cross-thread overlap: cancel() (any thread, via GpuExternalGrouper::stop())
+    // racing connect() (GpuExternalGrouper's send thread). write()/read()
     // deliberately do NOT take it: they only run after connect() has
     // returned, on threads ordered after it (the send thread ran connect()
-    // itself; the receive thread is ordered behind FrbServer's handshake
-    // latch), and gRPC permits TryCancel() concurrently with Read/Write.
+    // itself; the receive thread is ordered behind GpuExternalGrouper's
+    // handshake latch), and gRPC permits TryCancel() concurrently with Read/Write.
     std::mutex mutex;
     bool cancelled = false;
 
