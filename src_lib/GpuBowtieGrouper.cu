@@ -1539,18 +1539,14 @@ static void build_gpu_tables(const BowtieGrouperGeometry &g, BowtieGpuLayout &la
 
 
 GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
-    plan(plan_)
+    GpuGrouperBase(plan_)
 {
-    xassert(plan);
+    // The base class constructor has checked the plan pointer, and set ntrees and the beam layout.
     check_grouper_plan(*plan);
 
     this->max_events_per_beam = plan->config.grouper_max_events_per_beam;
     this->snr_threshold = plan->config.grouper_snr_threshold;
     this->dtype = plan->dtype;
-    this->ntrees = plan->ntrees;
-    this->total_beams = plan->beams_per_gpu;
-    this->beams_per_batch = plan->beams_per_batch;
-    this->nbatches = xdiv(total_beams, beams_per_batch);
     this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
     this->layout = make_shared<BowtieGpuLayout> (*geometry);
     build_gpu_tables(*geometry, *layout);
@@ -1597,6 +1593,11 @@ GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
     resource_tracker.add_gmem_footprint("bowtie_ring_max", total_beams * ring_nelts_per_beam * ST, true);
     resource_tracker.add_gmem_footprint("bowtie_ring_argmax", total_beams * ring_nelts_per_beam * 4, true);
     resource_tracker.add_gmem_footprint("bowtie_tables", long(layout->tables.size()) * 4, true);
+
+    // One workspace (see allocate_workspace()).
+    workspace_resource_tracker.add_gmem_footprint("bowtie_scratch", scratch_nelts * 8, true);
+    workspace_resource_tracker.add_gmem_footprint("bowtie_out_events", beams_per_batch * K * 4 * 4, true);
+    workspace_resource_tracker.add_gmem_footprint("bowtie_out_nevents", beams_per_batch * 4, true);
 }
 
 
@@ -1627,23 +1628,36 @@ void GpuBowtieGrouper::allocate(BumpAllocator &gpu_allocator)
 }
 
 
-Array<ulong> GpuBowtieGrouper::allocate_scratch(BumpAllocator &gpu_allocator) const
+GpuGrouperWorkspace GpuBowtieGrouper::allocate_workspace(BumpAllocator &gpu_allocator) const
 {
     if (!(gpu_allocator.aflags & af_gpu))
-        throw runtime_error("GpuBowtieGrouper::allocate_scratch(): allocator.aflags must contain af_gpu");
+        throw runtime_error("GpuBowtieGrouper::allocate_workspace(): allocator.aflags must contain af_gpu");
     if (!(gpu_allocator.aflags & af_zero))
-        throw runtime_error("GpuBowtieGrouper::allocate_scratch(): allocator.aflags must contain af_zero");
+        throw runtime_error("GpuBowtieGrouper::allocate_workspace(): allocator.aflags must contain af_zero");
 
-    return gpu_allocator.allocate_array<ulong> ({scratch_nelts});
+    long nbytes_before = gpu_allocator.get_nbytes_allocated();
+
+    Workspace ws;
+    ws.scratch = gpu_allocator.allocate_array<ulong> ({scratch_nelts});
+    ws.out_events = gpu_allocator.allocate_array<uint> ({beams_per_batch, max_events_per_beam, 4});
+    ws.out_nevents = gpu_allocator.allocate_array<uint> ({beams_per_batch});
+
+    long nbytes_allocated = gpu_allocator.get_nbytes_allocated() - nbytes_before;
+    xassert_eq(nbytes_allocated, workspace_resource_tracker.get_gmem_footprint());
+
+    return ws;
 }
 
 
-// Helper for launch() and flush(). The input vectors are empty in flush().
-void GpuBowtieGrouper::_launch(Array<uint> &out_events, Array<uint> &out_nevents,
-                               const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
-                               Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream, bool is_flush)
+// Helper for launch() and flush(). The input vectors are empty in flush(). In launch(), the
+// base class has already checked their shapes (GpuGrouperBase::_check_batch()).
+void GpuBowtieGrouper::_launch(Workspace &ws, const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
+                               long ichunk, long ibatch, cudaStream_t stream, bool is_flush)
 {
     long K = max_events_per_beam;
+    Array<uint> &out_events = ws.out_events;
+    Array<uint> &out_nevents = ws.out_nevents;
+    Array<ulong> &scratch = ws.scratch;
 
     xassert(is_allocated);
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
@@ -1663,13 +1677,6 @@ void GpuBowtieGrouper::_launch(Array<uint> &out_events, Array<uint> &out_nevents
         for (long itree = 0; itree < ntrees; itree++) {
             const Array<void> &m = out_max[itree];
             const Array<uint> &a = out_argmax[itree];
-            long ndm = geometry->trees[itree].ndm;
-            long nt = geometry->trees[itree].nt;
-
-            xassert(m.dtype == dtype);
-            xassert_shape_eq(m, ({beams_per_batch, ndm, nt}));
-            xassert_shape_eq(a, ({beams_per_batch, ndm, nt}));
-            xassert(m.on_gpu() && a.on_gpu());
 
             // Each beam's (ndm, nt) block must be contiguous.
             xassert(m.slice(0,0).is_fully_contiguous());
@@ -1740,18 +1747,16 @@ void GpuBowtieGrouper::_launch(Array<uint> &out_events, Array<uint> &out_nevents
 }
 
 
-void GpuBowtieGrouper::launch(Array<uint> &out_events, Array<uint> &out_nevents,
-                              const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
-                              Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream)
+void GpuBowtieGrouper::launch(const GpuDedisperser::Outputs &batch, Workspace &ws, cudaStream_t stream)
 {
-    _launch(out_events, out_nevents, out_max, out_argmax, scratch, ichunk, ibatch, stream, false);
+    long seq_id = _check_batch(batch);
+    _launch(ws, batch.out_max, batch.out_argmax, seq_id / nbatches, seq_id % nbatches, stream, false);
 }
 
 
-void GpuBowtieGrouper::flush(Array<uint> &out_events, Array<uint> &out_nevents, Array<ulong> &scratch,
-                             long ichunk, long ibatch, cudaStream_t stream)
+void GpuBowtieGrouper::flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream)
 {
-    _launch(out_events, out_nevents, {}, {}, scratch, ichunk, ibatch, stream, true);
+    _launch(ws, {}, {}, ichunk, ibatch, stream, true);
 }
 
 
@@ -2167,10 +2172,34 @@ static string event_str(const BowtieEvent &e)
 }
 
 
-// Checks one call's GPU output against the reference: for each beam, the GPU's events must be
-// the first K of the reference's events, and its count must be the reference's count.
-static void compare_call(const vector<BowtieEvent> &gpu_events, const Array<uint> &gpu_nevents,
-                         const vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K)
+// Wraps one chunk of one batch as a GpuDedisperser::Outputs, for GpuGrouperBase::launch().
+// 'out_max' and 'out_argmax' have length ntrees, with shapes (beams_per_batch, ndm_out, nt_out).
+static GpuDedisperser::Outputs make_test_batch(const DedispersionPlan &plan, const vector<Array<void>> &out_max,
+                                               const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
+{
+    GpuDedisperser::Outputs ret;
+    ret.dtype = plan.dtype;
+    ret.nbeams = plan.beams_per_batch;
+    ret.ichunk_zero_based = ichunk;
+    ret.ichunk_fpga_based = ichunk;
+    ret.ibeam = ibatch * plan.beams_per_batch;
+
+    for (const DedispersionTree &t: plan.trees) {
+        ret.ndm_out.push_back(t.ndm_out);
+        ret.nt_out.push_back(t.nt_out);
+    }
+
+    ret.out_max = out_max;
+    ret.out_argmax = out_argmax;
+    return ret;
+}
+
+}  // anonymous namespace
+
+
+// Static member function. See GpuBowtieGrouper.hpp.
+void GpuBowtieGrouper::_compare_events(const vector<BowtieEvent> &gpu_events, const Array<uint> &gpu_nevents,
+                                       const vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K)
 {
     for (long b = 0; b < bpb; b++) {
         long ibeam = ibatch * bpb + b;
@@ -2196,7 +2225,7 @@ static void compare_call(const vector<BowtieEvent> &gpu_events, const Array<uint
             continue;
 
         stringstream ss;
-        ss << "GpuBowtieGrouper::test_random(): GPU and reference disagree in call (ichunk,ibatch)=("
+        ss << "GpuBowtieGrouper: GPU and reference disagree in call (ichunk,ibatch)=("
            << ichunk << "," << ibatch << "), beam " << ibeam << ": counts gpu=" << gpu_nevents.at({b})
            << ", ref=" << nref << "\n";
         for (long i = 0; i < std::max(long(gv.size()), ncmp); i++) {
@@ -2206,8 +2235,6 @@ static void compare_call(const vector<BowtieEvent> &gpu_events, const Array<uint
         throw runtime_error(ss.str());
     }
 }
-
-}  // anonymous namespace
 
 
 void GpuBowtieGrouper::test_random()
@@ -2316,10 +2343,12 @@ void GpuBowtieGrouper::test_random()
     BumpAllocator gpu_allocator(af_gpu | af_zero, -1);  // dummy allocator
     gpu.allocate(gpu_allocator);
 
+    // One workspace per stream. Its scratch is used as is, but each call gets its own output
+    // arrays (below), so that all calls can be checked after one synchronization.
     vector<CudaStreamWrapper> streams = CudaStreamWrapper::create_vector(ti.nstreams);
-    vector<Array<ulong>> scratch(ti.nstreams);
+    vector<GpuGrouperWorkspace> stream_ws(ti.nstreams);
     for (long i = 0; i < ti.nstreams; i++)
-        scratch[i] = gpu.allocate_scratch(gpu_allocator);
+        stream_ws[i] = gpu.allocate_workspace(gpu_allocator);
 
     bool max_chunk_major = rand_bool();
     bool argmax_chunk_major = rand_bool();
@@ -2339,9 +2368,12 @@ void GpuBowtieGrouper::test_random()
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
             long icall = ichunk * nbatches + ibatch;
             cudaStream_t stream = streams.at(ibatch % ti.nstreams);
-            Array<ulong> &scr = scratch.at(ibatch % ti.nstreams);
             out_events[icall] = Array<uint> ({bpb, K, 4}, af_gpu | af_zero);
             out_nevents[icall] = Array<uint> ({bpb}, af_gpu | af_zero);
+
+            GpuGrouperWorkspace ws = stream_ws.at(ibatch % ti.nstreams);
+            ws.out_events = out_events[icall];
+            ws.out_nevents = out_nevents[icall];
 
             if (ichunk < ti.nchunks) {
                 vector<Array<void>> in_max(g.ntrees);
@@ -2350,10 +2382,10 @@ void GpuBowtieGrouper::test_random()
                     in_max[itree] = gpu_chunk(gpu_max[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, max_chunk_major);
                     in_argmax[itree] = gpu_chunk(gpu_argmax[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, argmax_chunk_major);
                 }
-                gpu.launch(out_events[icall], out_nevents[icall], in_max, in_argmax, scr, ichunk, ibatch, stream);
+                gpu.launch(make_test_batch(plan, in_max, in_argmax, ichunk, ibatch), ws, stream);
             }
             else
-                gpu.flush(out_events[icall], out_nevents[icall], scr, ichunk, ibatch, stream);
+                gpu.flush(ws, ichunk, ibatch, stream);
         }
     }
 
@@ -2365,13 +2397,13 @@ void GpuBowtieGrouper::test_random()
             Array<uint> ev = out_events[icall].to_host();
             Array<uint> nev = out_nevents[icall].to_host();
             vector<BowtieEvent> gpu_events = gpu.unpack_events(ev, ichunk, ibatch);
-            compare_call(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
+            _compare_events(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
         }
     }
 
     // Each call leaves the scratch counters at zero.
     for (long i = 0; i < ti.nstreams; i++) {
-        Array<ulong> h = scratch[i].to_host();
+        Array<ulong> h = stream_ws[i].scratch.to_host();
         for (long j = 0; j < 3*bpb; j++)
             xassert_eq(h.data[j], 0UL);
     }
@@ -2379,7 +2411,7 @@ void GpuBowtieGrouper::test_random()
     // After the last flush() call, launch() and flush() throw.
     threw = false;
     try {
-        gpu.flush(out_events[0], out_nevents[0], scratch[0], ti.nchunks + g.nflush, 0, streams[0]);
+        gpu.flush(stream_ws[0], ti.nchunks + g.nflush, 0, streams[0]);
     } catch (const std::exception &) {
         threw = true;
     }
@@ -2543,15 +2575,15 @@ void GpuBowtieGrouper::time_selected()
                 GpuBowtieGrouper gpu(plan);
                 BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
                 gpu.allocate(allocator);
-                Array<ulong> scratch = gpu.allocate_scratch(allocator);
                 xassert_ge(nwarmup, gpu.layout->Hc + 1);
 
+                // All calls are on one stream, so they share one scratch array. Each batch gets its
+                // own output arrays, so that the last chunk's outputs survive for every batch.
                 long nbatches = gpu.nbatches;
-                vector<Array<uint>> out_events(nbatches);
-                vector<Array<uint>> out_nevents(nbatches);
+                vector<GpuGrouperWorkspace> ws(nbatches, gpu.allocate_workspace(allocator));
                 for (long ib = 0; ib < nbatches; ib++) {
-                    out_events[ib] = Array<uint> ({bpb, gpu.max_events_per_beam, 4}, af_gpu | af_zero);
-                    out_nevents[ib] = Array<uint> ({bpb}, af_gpu | af_zero);
+                    ws[ib].out_events = Array<uint> ({bpb, gpu.max_events_per_beam, 4}, af_gpu | af_zero);
+                    ws[ib].out_nevents = Array<uint> ({bpb}, af_gpu | af_zero);
                 }
 
                 CudaStreamWrapper stream = CudaStreamWrapper::create();
@@ -2569,7 +2601,7 @@ void GpuBowtieGrouper::time_selected()
                             in_max[itree] = gpu_max[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
                             in_argmax[itree] = gpu_argmax[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
                         }
-                        gpu.launch(out_events[ib], out_nevents[ib], in_max, in_argmax, scratch, ichunk, ib, stream);
+                        gpu.launch(make_test_batch(*plan, in_max, in_argmax, ichunk, ib), ws[ib], stream);
                     }
                 }
 
@@ -2584,7 +2616,7 @@ void GpuBowtieGrouper::time_selected()
                 // Events per beam, in the last chunk's calls.
                 double nev = 0;
                 for (long ib = 0; ib < nbatches; ib++) {
-                    Array<uint> h = out_nevents[ib].to_host();
+                    Array<uint> h = ws[ib].out_nevents.to_host();
                     for (long b = 0; b < bpb; b++)
                         nev += h.data[b];
                 }

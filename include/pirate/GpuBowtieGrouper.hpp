@@ -8,7 +8,7 @@
 #include <ksgpu/Array.hpp>
 
 #include "BumpAllocator.hpp"
-#include "ResourceTracker.hpp"
+#include "GpuGrouperBase.hpp"
 
 
 namespace pirate {
@@ -71,6 +71,9 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //
 // OUTPUT. For each beam, each call returns the best events it decided (at most
 // max_events_per_beam, sorted best first), plus the number decided before truncation.
+//
+// API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each launch() takes
+// one batch of GpuDedisperser::Outputs, and writes its events to the caller's Workspace.
 
 
 // One event, unpacked on the host.
@@ -103,7 +106,7 @@ struct BowtieCallOrder
 };
 
 
-struct GpuBowtieGrouper
+struct GpuBowtieGrouper : public GpuGrouperBase
 {
     // The plan supplies the grouper params (plan->config.grouper_*), the tree geometry
     // (plan->trees), the dtype of out_max (plan->dtype) and the beam layout (beams_per_gpu,
@@ -117,25 +120,11 @@ struct GpuBowtieGrouper
 
     // Allocates the history ring (one per beam, holding the recent columns that the next calls
     // will need) and some small static tables. The allocator must have flags af_gpu | af_zero.
-    void allocate(BumpAllocator &gpu_allocator);
+    void allocate(BumpAllocator &gpu_allocator) override;
 
-    // Scratch space for one CUDA stream (uint64 words, sized for one batch). The caller
-    // allocates one scratch array for each stream that calls launch() or flush(). The array
-    // must be zeroed before first use (allocate_scratch() requires af_zero), and each call
-    // leaves it ready for the next one. Two calls must not use the same scratch concurrently,
-    // which is automatic if each stream has its own.
-    long scratch_nelts = 0;
-    ksgpu::Array<ulong> allocate_scratch(BumpAllocator &gpu_allocator) const;
-
-    // Processes one chunk of one batch of beams. Inputs, for each tree 'itree' (length ntrees):
+    // Allocates one Workspace (see GpuGrouperWorkspace in GpuGrouperBase.hpp):
     //
-    //   out_max[itree]: shape (beams_per_batch, ndm_out, nt_out), dtype plan->dtype, on GPU
-    //   out_argmax[itree]: shape (beams_per_batch, ndm_out, nt_out), uint32, on GPU
-    //
-    // These are the per-tree arrays of one batch of GpuDedisperser::Outputs. Each beam's
-    // (ndm_out, nt_out) block must be contiguous; the stride between beams may be anything.
-    //
-    // Outputs, on GPU:
+    //   scratch: shape (scratch_nelts,), sized for one batch.
     //
     //   out_events: shape (beams_per_batch, max_events_per_beam, 4), uint32. Each beam's best
     //     events, best first; unused slots are all-zero. An event is 4 words:
@@ -148,39 +137,34 @@ struct GpuBowtieGrouper
     //
     //   out_nevents: shape (beams_per_batch,), uint32. The number of events decided in this
     //     call, before truncation to max_events_per_beam.
+    long scratch_nelts = 0;
+    Workspace allocate_workspace(BumpAllocator &gpu_allocator) const override;
+
+    // Processes one chunk of one batch of beams (see GpuGrouperBase::launch()). The batch's
+    // per-tree arrays have shape (beams_per_batch, ndm_out, nt_out), with out_max in dtype
+    // plan->dtype. Each beam's (ndm_out, nt_out) block must be contiguous; the stride between
+    // beams may be anything.
     //
-    // Ordering. Calls must come in the order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ...,
-    // which is checked on the host. On the GPU, a batch's call for chunk i+1 must run after
-    // its call for chunk i (same stream, or a CUDA event). Calls for different batches may run
-    // concurrently, on different streams with different scratch arrays.
-    //
-    // Lifetimes. The inputs must stay valid until the work queued on 'stream' has finished
-    // (launch() queues two kernels, and the second one reads the inputs too). The outputs are
-    // overwritten by the next call that uses the same arrays.
+    // Lifetimes. The batch must stay valid until the work queued on 'stream' has finished
+    // (launch() queues two kernels, and the second one reads the batch too).
     //
     // The NULL stream is allowed, but is not the default.
-    void launch(ksgpu::Array<uint> &out_events,
-                ksgpu::Array<uint> &out_nevents,
-                const std::vector<ksgpu::Array<void>> &out_max,
-                const std::vector<ksgpu::Array<uint>> &out_argmax,
-                ksgpu::Array<ulong> &scratch,
-                long ichunk, long ibatch,
-                cudaStream_t stream);
+    void launch(const GpuDedisperser::Outputs &batch, Workspace &ws, cudaStream_t stream) override;
 
-    // End of stream. After the last launch() (for chunk nchunks-1), call flush() for
-    // ichunk = nchunks, ..., nchunks + nflush - 1, with every ibatch in the usual order.
-    // Outputs are as for launch(). After the last flush() call, launch() and flush() throw.
-    // (If nflush == 0, every cell has already been decided and flush() must not be called.)
-    long nflush = 0;
-    void flush(ksgpu::Array<uint> &out_events,
-               ksgpu::Array<uint> &out_nevents,
-               ksgpu::Array<ulong> &scratch,
-               long ichunk, long ibatch,
-               cudaStream_t stream);
+    // End of stream (see GpuGrouperBase::flush()). After the last flush() call, launch() and
+    // flush() throw.
+    void flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream) override;
 
     // Unpacks one call's 'out_events', after the caller has copied it to the host. Returns at
     // most max_events_per_beam events per beam, beam by beam, best first.
     std::vector<BowtieEvent> unpack_events(const ksgpu::Array<uint> &out_events, long ichunk, long ibatch) const;
+
+    // Checks one call's GPU output (after unpack_events()) against ReferenceBowtieGrouper's events
+    // for the same call: for each beam, the GPU's events must be the first K of the reference's
+    // events, and its count must be the reference's count. Throws on any difference. Used by
+    // test_random() and GpuDedisperser::test_one().
+    static void _compare_events(const std::vector<BowtieEvent> &gpu_events, const ksgpu::Array<uint> &gpu_nevents,
+                                const std::vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K);
 
     // Static member function: runs one randomized test iteration.
     static void test_random();
@@ -190,14 +174,12 @@ struct GpuBowtieGrouper
 
     // ------------------------  Members  ------------------------
 
-    std::shared_ptr<DedispersionPlan> plan;
-    long max_events_per_beam = 0;   // = plan->config.grouper_max_events_per_beam
+    // Members inherited from GpuGrouperBase: plan, total_beams, beams_per_batch, nbatches, ntrees,
+    // max_events_per_beam (= plan->config.grouper_max_events_per_beam), nflush, and the two
+    // resource trackers (all rates "per call to launch()").
+
     double snr_threshold = 0;       // = plan->config.grouper_snr_threshold
     ksgpu::Dtype dtype;             // = plan->dtype (float16 or float32)
-    long ntrees = 0;
-    long total_beams = 0;        // = plan->beams_per_gpu
-    long beams_per_batch = 0;    // = plan->beams_per_batch
-    long nbatches = 0;
 
     std::shared_ptr<BowtieGrouperGeometry> geometry;   // tree geometry, seams and lags
     std::shared_ptr<BowtieGpuLayout> layout;           // ring layout, tiles and sort key
@@ -212,13 +194,9 @@ struct GpuBowtieGrouper
 
     BowtieCallOrder call_order;
 
-    // All rates are "per call to launch()".
-    ResourceTracker resource_tracker;
-
     // Helper for launch() and flush(). The input vectors are empty in flush().
-    void _launch(ksgpu::Array<uint> &out_events, ksgpu::Array<uint> &out_nevents,
-                 const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
-                 ksgpu::Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
+    void _launch(Workspace &ws, const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
+                 long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
 };
 
 
