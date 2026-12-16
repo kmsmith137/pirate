@@ -2423,6 +2423,10 @@ namespace {
 // CHORD config, with the same fields as configs/dedispersion/chord_sb2_et.yml (except dtype
 // and beams_per_batch, which are arguments). The grouper uses only the tree geometry and the
 // beam layout.
+//
+// FIXME: find a way to remove this?
+// (Eg 'pirate_frb time_grouper <dedispersion_config.yml> <grouper_config.yml>')
+
 static DedispersionConfig make_chord_sb2_et(Dtype dtype, long beams_per_batch)
 {
     DedispersionConfig ret;
