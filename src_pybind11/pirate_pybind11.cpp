@@ -65,8 +65,8 @@ static py::tuple _plan_decode_argmax(const DedispersionPlan &plan, uint token, l
 
 // Argument checker for the vectorized ("batch") decode_argmax*() bindings, whose bodies are
 // inlined at the binding site below. Batch inputs are 1-d contiguous nonempty host arrays, one
-// event per element. (Python callers should short-circuit the zero-event case: the
-// Array -> numpy caster rejects zero-size arrays.)
+// event per element. (The batch bindings reject empty inputs, so Python callers should
+// short-circuit the zero-event case.)
 
 template<typename T>
 static void _check_batch_arg(const char *fname, const char *arg_name, const ksgpu::Array<T> &a, long n)
@@ -209,7 +209,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_static("make_random",
                [](int max_toplevel_rank, int max_early_triggers, int min_primary_trees,
                   bool single_beam, long tspc_multiple, long max_beams_per_gpu,
-                  bool force_grouper, bool gpu_valid, bool verbose,
+                  bool force_grouper, bool grouper_low_threshold, bool gpu_valid, bool verbose,
                   bool force_float32, bool no_host_mega_ringbuf) {
                    DedispersionConfig::RandomArgs args;
                    args.max_toplevel_rank = max_toplevel_rank;
@@ -219,6 +219,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                    args.tspc_multiple = tspc_multiple;
                    args.max_beams_per_gpu = max_beams_per_gpu;
                    args.force_grouper = force_grouper;
+                   args.grouper_low_threshold = grouper_low_threshold;
                    args.gpu_valid = gpu_valid;
                    args.verbose = verbose;
                    args.force_float32 = force_float32;
@@ -232,6 +233,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("tspc_multiple") = 1,
                py::arg("max_beams_per_gpu") = 0,
                py::arg("force_grouper") = false,
+               py::arg("grouper_low_threshold") = false,
                py::arg("gpu_valid") = true,
                py::arg("verbose") = false,
                py::arg("force_float32") = false,
@@ -258,6 +260,10 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    force_grouper: Always give the config grouper params (default=False, in\n"
                "        which case it has them half the time). They are accepted by the bowtie\n"
                "        grouper for the config as drawn.\n"
+               "    grouper_low_threshold: Draw grouper_snr_threshold from a low range, which\n"
+               "        a dedisperser's output crosses often on noise input (default=False:\n"
+               "        a realistic range, mostly 7.5 to 10). Only matters if grouper params\n"
+               "        are drawn.\n"
                "    gpu_valid: Generate GPU-valid configuration (default=True)\n"
                "    verbose: Print debug info (default=False)\n"
                "    force_float32: Draw only float32 configs (default=False)\n"

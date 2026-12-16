@@ -1918,7 +1918,12 @@ static double grouper_test_cost(const DedispersionConfig &config, long nchunks)
 // Static member function.
 void GpuDedisperser::test_random()
 {
-    auto config = DedispersionConfig::make_random();
+    // On half the draws, a grouper (if one is drawn) gets a threshold that this test's noise
+    // input crosses often. A realistic threshold (mostly 7.5 to 10) almost never fires here,
+    // so the grouper check below would compare zero events against zero.
+    DedispersionConfig::RandomArgs args;
+    args.grouper_low_threshold = ksgpu::rand_bool();
+    auto config = DedispersionConfig::make_random(args);
     config.validate();
     
     long ntree = pow2(config.toplevel_tree_rank);

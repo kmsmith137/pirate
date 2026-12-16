@@ -239,6 +239,12 @@ struct DedispersionConfig
         // again.)
         bool force_grouper = false;
 
+        // If true (and grouper params are drawn), grouper_snr_threshold is drawn from a low
+        // range, which a dedisperser's output crosses often when its input is noise, as in
+        // GpuDedisperser::test_random(). Otherwise it is drawn from a realistic range (mostly
+        // 7.5 to 10), which noise input rarely crosses.
+        bool grouper_low_threshold = false;
+
         bool gpu_valid = true;
         bool verbose = false;
         bool force_float32 = false;

@@ -1361,13 +1361,20 @@ static bool _multi_pri_possible(const vector<CoalescedDdKernel2::RegistryKey> &a
 
 // static member function
 // Helper for DedispersionConfig::make_random(): draws the grouper_* params, given the rest of
-// the config (which must be valid).
-static void _randomize_grouper_params(DedispersionConfig &c)
+// the config (which must be valid). See RandomArgs::grouper_low_threshold.
+static void _randomize_grouper_params(DedispersionConfig &c, bool low_threshold)
 {
-    // A threshold on a float16-representable value makes exact ties at the threshold possible
-    // (GpuBowtieGrouper::test_random() draws S/N values on discrete levels, starting at the
-    // threshold).
-    c.grouper_snr_threshold = rand_element({ 8.0, 8.0, 7.5, 8.0078125, 10.0, 0.25, rand_uniform(0.5, 20.0) });
+    // Realistic range: a threshold on a float16-representable value makes exact ties at the
+    // threshold possible (GpuBowtieGrouper::test_random() draws S/N values on discrete levels,
+    // starting at the threshold).
+    //
+    // Low range: on the noise input of GpuDedisperser::test_one(), about half of the
+    // dedisperser's output cells reach 0.75, and about 0.1% reach 2 (the largest value in a
+    // run is typically 2.5 to 3).
+    if (low_threshold)
+        c.grouper_snr_threshold = rand_uniform(0.75, 2.0);
+    else
+        c.grouper_snr_threshold = rand_element({ 8.0, 8.0, 7.5, 8.0078125, 10.0, 0.25, rand_uniform(0.5, 20.0) });
     c.grouper_max_events_per_beam = rand_int(1, constants::bowtie_max_events + 1);
 
     // waist_bins: usually small (the cost of GpuBowtieGrouper::test_random() grows with it), and
@@ -1865,7 +1872,7 @@ DedispersionConfig DedispersionConfig::make_random(const RandomArgs &args)
 
     // Bowtie grouper params. They are drawn last, since their limits depend on the tree geometry.
     if (args.force_grouper || rand_bool(0.5))
-        _randomize_grouper_params(ret);
+        _randomize_grouper_params(ret, args.grouper_low_threshold);
 
     ret.validate();
     return ret;
