@@ -320,6 +320,7 @@ LIB_SRCFILES = \
   src_lib/Hwtest.cpp \
   src_lib/FakeXEngine.cpp \
   src_lib/FileWriter.cpp \
+  src_lib/FrbEventList.cpp \
   src_lib/FrbServer.cpp \
   src_lib/FrbGrouper.cpp \
   src_lib/FrequencySubbands.cpp \
@@ -573,6 +574,7 @@ HFILES = \
   include/pirate/FakeXEngine.hpp \
   include/pirate/file_utils.hpp \
   include/pirate/FileWriter.hpp \
+  include/pirate/FrbEventList.hpp \
   include/pirate/FrbServer.hpp \
   include/pirate/FrbGrouper.hpp \
   include/pirate/FrequencySubbands.hpp \

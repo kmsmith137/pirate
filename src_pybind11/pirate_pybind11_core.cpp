@@ -27,6 +27,7 @@
 #include "../include/pirate/Receiver.hpp"
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"
+#include "../include/pirate/FrbEventList.hpp"
 #include "../include/pirate/FileWriter.hpp"
 #include "../include/pirate/Hwtest.hpp"
 
@@ -1669,6 +1670,89 @@ void register_core_bindings(pybind11::module &m)
                "not reachable within timeout_ms.")
           .def_readonly("grouper_ip_addr", &FrbGrouperClient::grouper_ip_addr,
                "The grouper's 'ip:port' (loopback).")
+    ;
+
+    // FrbEventList: a value class (structure of arrays). Each array member is bound with
+    // def_readwrite: ksgpu's converter maps it to a numpy view of the C++ memory, and
+    // assigning a numpy array replaces the member (FrbEventList::check() verifies lengths).
+    py::class_<FrbEventList>(m, "FrbEventList",
+        "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
+        "(all of length ``size``).\n\n"
+        "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
+        "``FrbGrouper.create_events()``) and by ``SimulatedFrameFactory.pop_events()``, and\n"
+        "passed to ``FrbSifterClient.send_events()``. ``FrbEventList(size)`` makes ``size``\n"
+        "zero-filled events, to be filled in place (e.g. ``ev.dms[:] = values``).\n\n"
+        "Attributes (each a numpy view of the C++ memory; assigning a whole member, e.g.\n"
+        "``ev.dms = arr``, replaces it, and ``check()`` verifies the lengths):\n\n"
+        "- ``size`` (int, read-only) -- number of events.\n"
+        "- ``beam_ids`` (int64) -- X-engine beam id.\n"
+        "- ``fpga_timestamps`` (int64) -- pulse arrival time at the bottom of the full band,\n"
+        "  in FPGA counts. It can lie outside the chunk that reports the event (see\n"
+        "  frb_sifter.proto).\n"
+        "- ``dms`` (float64) -- dispersion measure, in pc cm^-3.\n"
+        "- ``snrs`` (float64) -- signal-to-noise ratio.\n"
+        "- ``rfi_probs`` (float64) -- RFI probability. Always 0 for now: nothing measures it.\n"
+        "- ``widths_ms`` (float64) -- pulse width, in ms.\n"
+        "- ``subband_freqs_lo_MHz``, ``subband_freqs_hi_MHz`` (float64) -- frequency subband\n"
+        "  of the detection.\n"
+        "- ``tree_indices`` (int64) -- dedispersion tree; 0 for simulated events.\n\n"
+        "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
+        "(``a = ev.snrs; ev.append(other)``) still shows the old events.")
+          .def(py::init<long>(), py::arg("size") = 0)
+          .def_readonly("size", &FrbEventList::size)
+          .def_readwrite("beam_ids", &FrbEventList::beam_ids)
+          .def_readwrite("fpga_timestamps", &FrbEventList::fpga_timestamps)
+          .def_readwrite("dms", &FrbEventList::dms)
+          .def_readwrite("snrs", &FrbEventList::snrs)
+          .def_readwrite("rfi_probs", &FrbEventList::rfi_probs)
+          .def_readwrite("widths_ms", &FrbEventList::widths_ms)
+          .def_readwrite("subband_freqs_lo_MHz", &FrbEventList::subband_freqs_lo_MHz)
+          .def_readwrite("subband_freqs_hi_MHz", &FrbEventList::subband_freqs_hi_MHz)
+          .def_readwrite("tree_indices", &FrbEventList::tree_indices)
+          .def("check", &FrbEventList::check,
+               "Raise unless every member is a 1-d contiguous host array of length ``size``.")
+          .def("append", &FrbEventList::append, py::arg("other"),
+               "Append the events of ``other`` (reallocates every member).")
+          .def_static("concatenate", &FrbEventList::concatenate, py::arg("lists"),
+               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.")
+          .def_static("from_dedisperser_output", &FrbEventList::from_dedisperser_output,
+               py::arg("plan"), py::arg("xmd"), py::arg("initial_chunk"),
+               py::arg("itree"), py::arg("ibeam"), py::arg("idm"), py::arg("it"),
+               py::arg("argmax_token"), py::arg("snr"),
+               "Convert elements of the dedisperser output to events in physical units.\n\n"
+               "One event per element of the 1-d input arrays (all the same length, possibly\n"
+               "0). Each element's ``out_argmax`` token is decoded with the plan's\n"
+               "``decode_argmax()`` and ``decode_argmax2()``. Arrival times are extrapolated to\n"
+               "the bottom of the full band, and converted to absolute FPGA counts; negative\n"
+               "timestamps (warmup artifacts in the first chunks) are clamped to 0. This is the\n"
+               "conversion behind ``FrbGrouper.create_events()``.\n\n"
+               "The inputs must be host (numpy) arrays of the dtypes below. They are not cast,\n"
+               "so convert first if needed, e.g. with ``.astype(np.int64)``.\n\n"
+               "Parameters\n"
+               "----------\n"
+               "plan : DedispersionPlan\n"
+               "    The dedisperser's plan. A minimal plan suffices, e.g.\n"
+               "    ``FrbGrouper.dedispersion_plan``.\n"
+               "xmd : XEngineMetadata\n"
+               "    Its beam count must equal ``plan.beams_per_gpu``, and its sample time must\n"
+               "    agree with ``plan.config.time_sample_ms``.\n"
+               "initial_chunk : int\n"
+               "    The absolute (FPGA-based) chunk index of the dedisperser's first chunk.\n"
+               "itree, ibeam, idm, it : numpy.ndarray (int64)\n"
+               "    Tree, beam index, DM row, and global time column\n"
+               "    ``it = ichunk * nt_out + column``, where ``ichunk`` is zero-based and\n"
+               "    ``nt_out = plan.trees[itree].nt_out``.\n"
+               "argmax_token : numpy.ndarray (uint32)\n"
+               "    The element's ``out_argmax`` value.\n"
+               "snr : numpy.ndarray (float64)\n"
+               "    The element's ``out_max`` value.\n\n"
+               "Returns\n"
+               "-------\n"
+               "FrbEventList")
+          .def("__len__", [](const FrbEventList &self) { return self.size; })
+          .def("__repr__", [](const FrbEventList &self) {
+                   return "FrbEventList(size=" + std::to_string(self.size) + ")";
+               })
     ;
 
     // FrbServer: gRPC server that queries Receivers and responds to RPCs.

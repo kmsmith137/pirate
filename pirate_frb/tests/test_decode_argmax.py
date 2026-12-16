@@ -2,9 +2,11 @@
 Black-box tests of decode_argmax() (run via 'test --amax').
 
 Note decode_argmax(), decode_argmax2() and compute_steady_state_it0() are DedispersionPlan
-methods; DedispersionTree has none of them. The plan's vectorized (batch) decoders, which
-the production event path uses, are checked against the scalar ones by check_batch_decode()
-below, which 'test --serv' also calls on the grouper's handshake-rebuilt plan.
+methods; DedispersionTree has none of them. The plan's vectorized (batch) decoders are
+checked against the scalar ones by check_batch_decode() below. The production event path,
+FrbEventList.from_dedisperser_output(), is checked against a reference built from the batch
+decoders by check_frb_event_list(). 'test --serv' also calls both, on the grouper's
+handshake-rebuilt plan.
 
 Strategy: for a FIXED token, eval_tokens() is a
 LINEAR functional of the input array -- the actual dedispersion + peak-finding
@@ -37,7 +39,8 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import (DedispersionConfig, DedispersionPlan, DedispersionTree,
-                               ReferenceDedisperser, ReferencePeakFindingKernel)
+                               FrbEventList, ReferenceDedisperser, ReferencePeakFindingKernel,
+                               XEngineMetadata)
 from ..utils import atomic_print
 
 
@@ -215,6 +218,85 @@ def check_batch_decode(plan, events):
         pass
     else:
         raise AssertionError("decode_argmax_batch() should have thrown on empty input")
+
+
+def check_frb_event_list(plan, xmd, initial_chunk, events):
+    """Check FrbEventList.from_dedisperser_output() against a python reference built from the
+    batch decoders: the same float values, and integer timestamps.
+
+    'events' is a nonempty list of (itree, token, idm, itime), as in check_batch_decode(). Each
+    event gets a random beam and S/N, and is moved to a random later chunk (zero-based chunk
+    0-3) through its global time column it = ichunk * nt_out + itime. 'xmd' must match the
+    plan (beam count and sample time). Also checks zero events. Called by 'test --amax'
+    (below), and by 'test --serv' on the grouper's handshake plan and metadata.
+    """
+    assert len(events) > 0
+    n = len(events)
+
+    itree = np.array([e[0] for e in events], dtype=np.int64)
+    tokens = np.array([e[1] for e in events], dtype=np.uint32)
+    idm = np.array([e[2] for e in events], dtype=np.int64)
+    itime = np.array([e[3] for e in events], dtype=np.int64)
+    nt_out = np.array([plan.trees[t].nt_out for t in itree], dtype=np.int64)
+    ichunk = np.random.randint(0, 4, size=n)
+    it = ichunk * nt_out + itime
+    ibeam = np.random.randint(0, xmd.get_nbeams(), size=n)
+    snr = np.random.uniform(0.0, 50.0, size=n)
+
+    ev = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, itree, ibeam, idm, it, tokens, snr)
+    ev.check()
+
+    # The reference: decode each event against its own chunk, then convert to physical units
+    # with numpy. Timestamps use np.rint() (round half to even), and are clamped at 0.
+    outs = plan.decode_argmax_batch(tokens, itree, idm, itime)
+    freqs_lo, freqs_hi, dms, ts_samp, widths_samp = plan.decode_argmax2_batch(itree, *outs)
+    seq = xmd.seq_per_frb_time_sample
+    chunk_fpga_start = (ichunk + initial_chunk) * (plan.nt_in * seq)
+    timestamps = np.maximum(chunk_fpga_start + np.rint(ts_samp * seq).astype(np.int64), 0)
+
+    assert ev.size == n
+    assert np.array_equal(ev.beam_ids, np.array(xmd.beam_ids, dtype=np.int64)[ibeam])
+    assert np.array_equal(ev.fpga_timestamps, timestamps)
+    assert np.array_equal(ev.dms, dms)
+    assert np.array_equal(ev.snrs, snr)
+    assert np.array_equal(ev.rfi_probs, np.zeros(n))
+    assert np.array_equal(ev.widths_ms, widths_samp * plan.config.time_sample_ms)
+    assert np.array_equal(ev.subband_freqs_lo_MHz, freqs_lo)
+    assert np.array_equal(ev.subband_freqs_hi_MHz, freqs_hi)
+    assert np.array_equal(ev.tree_indices, itree)
+
+    empty = np.zeros(0, dtype=np.int64)
+    ev0 = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, empty, empty, empty, empty,
+                                               np.zeros(0, dtype=np.uint32), np.zeros(0))
+    ev0.check()
+    assert ev0.size == 0
+
+
+def _check_frb_event_list_random(config, tuples):
+    """check_frb_event_list() on the tuples sampled by test_decode_argmax(), with a random
+    X-engine metadata and initial_chunk.
+
+    XEngineMetadata expresses the sample time as an integer number of FPGA counts, which can't
+    match config.time_sample_ms exactly, so the metadata's timekeeping is drawn first and a copy
+    of the config gets the matching time_sample_ms. (A plan's tree geometry doesn't depend on
+    time_sample_ms, so 'tuples' stay valid for the copy's plan.) seq_per_frb_time_sample is odd
+    about half the time: then a half-sample arrival time is a half-integer FPGA count, which
+    exercises the rounding rule.
+    """
+    nbeams = config.beams_per_gpu
+    beam_ids = random.sample(range(1000), nbeams)
+    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges),
+                                        beam_ids, 1.0)
+    xmd.dt_ns_per_seq = random.randint(1000, 10000)
+    xmd.seq_per_frb_time_sample = random.randint(1, 512)
+
+    cfg2 = DedispersionConfig.from_yaml_string(config.to_yaml_string())
+    cfg2.time_sample_ms = xmd.dt_ns_per_seq * xmd.seq_per_frb_time_sample / 1.0e6
+    plan2 = DedispersionPlan(cfg2, mega_ringbuf=False, gpu_kernels=False)
+
+    # initial_chunk = 0 is where the clamp at timestamp 0 is reached.
+    initial_chunk = random.choice([0, random.randint(1, 10), random.randint(1, 10**9)])
+    check_frb_event_list(plan2, xmd, initial_chunk, tuples)
 
 
 ####################################################################################################
@@ -689,6 +771,7 @@ def test_decode_argmax():
                             ntuples=random.randint(1, 4) * max(B // 3, 1))
     _probe_tuples(plan, dcores, r_top, C, tuples)
     check_batch_decode(plan, tuples)
+    _check_frb_event_list_random(config, tuples)
 
     # Rebuild the plan from its yaml, as FrbGrouper does (reuses the sampled tuples).
     _test_grouper_plan_rebuild(config, plan, tuples)
