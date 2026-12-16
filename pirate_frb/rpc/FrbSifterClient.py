@@ -50,7 +50,8 @@ class FrbSifterClientInjections:
       error. If True, the message is dropped, counted by ``get_num_dropped()``, and reported
       on stdout.
     - ``max_queued_messages`` (int): a queue of unsent messages this long means that the
-      sifter can't keep up, and ``send_events()`` raises.
+      sifter is unreachable, or can't keep up, and ``send_events()`` raises. (A producer that
+      runs faster than real time can fill the queue before the first RPC's deadline expires.)
 
     A message that the sifter rejects (reply ``ok=False``) is reported on stderr, and doesn't
     stop the client.

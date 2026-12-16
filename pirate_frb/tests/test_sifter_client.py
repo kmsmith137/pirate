@@ -1,0 +1,479 @@
+"""
+Tests of FrbEventList and FrbSifterClient (run via 'test --sifter').
+
+Each FrbSifterClient test runs an in-process python gRPC server (_RecordingSifter, a stand-in
+for the sifter) on a free loopback port, and checks the messages it receives. Each case uses a
+fresh client. This relies on FrbSifterClient's blocking methods releasing the GIL: the server's
+handlers need it to reply while the test thread waits.
+"""
+
+import os
+import random
+import socket
+import tempfile
+import threading
+import time
+from concurrent import futures
+
+import grpc
+import numpy as np
+
+from ..pirate_pybind11 import FrbEventList, XEngineMetadata
+from ..rpc import FrbSifterClient
+from ..rpc.grpc import frb_sifter_pb2, frb_sifter_pb2_grpc
+from ..utils import atomic_print
+
+
+# (FrbEventList member, proto FrbEvent field)
+_FIELDS = (
+    ("beam_ids",             "beam_id"),
+    ("fpga_timestamps",      "fpga_timestamp"),
+    ("dms",                  "dm"),
+    ("snrs",                 "snr"),
+    ("rfi_probs",            "rfi_prob"),
+    ("widths_ms",            "width_ms"),
+    ("subband_freqs_lo_MHz", "subband_freq_lo_MHz"),
+    ("subband_freqs_hi_MHz", "subband_freq_hi_MHz"),
+    ("tree_indices",         "tree_index"),
+)
+
+
+class _RecordingSifter(frb_sifter_pb2_grpc.FrbSifterServicer):
+    """Records each request. Knobs, set before the client sends:
+
+    - reject_config: CheckConfiguration replies ok=False.
+    - reject: set of chunk_fpga_start values whose FrbEvents reply is ok=False.
+    - stall: dict chunk_fpga_start -> seconds to sleep before replying.
+    """
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.configs = []
+        self.messages = []
+        self.reject_config = False
+        self.reject = set()
+        self.stall = {}
+
+    def CheckConfiguration(self, request, context):
+        with self.lock:
+            self.configs.append(request)
+        return frb_sifter_pb2.ConfigReply(ok=not self.reject_config)
+
+    def FrbEvents(self, request, context):
+        time.sleep(self.stall.get(request.chunk_fpga_start, 0.0))
+        with self.lock:
+            self.messages.append(request)
+        ok = request.chunk_fpga_start not in self.reject
+        return frb_sifter_pb2.FrbEventsReply(ok=ok, message=("" if ok else "rejected by the test"))
+
+    def get_messages(self):
+        with self.lock:
+            return list(self.messages)
+
+
+class _SifterServer:
+    """Context manager: a _RecordingSifter on a free loopback port ('addr').
+
+    Tests delete their FrbSifterClients before the server stops, and the server stops
+    gracefully. Otherwise the client's gRPC connection (which can briefly outlive the client)
+    logs a "Got goaway" line when the server stops."""
+
+    def __enter__(self):
+        self.servicer = _RecordingSifter()
+        # so_reuseport=0 and the bind check: see notes/grpc.md.
+        self.server = grpc.server(futures.ThreadPoolExecutor(max_workers=4),
+                                  options=[('grpc.so_reuseport', 0)])
+        frb_sifter_pb2_grpc.add_FrbSifterServicer_to_server(self.servicer, self.server)
+        port = self.server.add_insecure_port('127.0.0.1:0')
+        assert port != 0
+        self.addr = f'127.0.0.1:{port}'
+        self.server.start()
+        return self
+
+    def __exit__(self, *args):
+        self.server.stop(grace=1.0).wait()
+
+
+class _CaptureFd:
+    """Context manager: captures everything written to file descriptor 'fd' (1 or 2),
+    including by C++ threads."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def __enter__(self):
+        self.tmp = tempfile.TemporaryFile()
+        self.saved_fd = os.dup(self.fd)
+        os.dup2(self.tmp.fileno(), self.fd)
+        return self
+
+    def __exit__(self, *args):
+        os.dup2(self.saved_fd, self.fd)
+        os.close(self.saved_fd)
+        self.tmp.seek(0)
+        self.text = self.tmp.read().decode(errors='replace')
+        self.tmp.close()
+
+
+def _random_xmd(nbeams):
+    """Random X-engine metadata: distinct beam ids, beam set id, and FPGA counts per sample."""
+    beam_ids = random.sample(range(10**6), nbeams)
+    xmd = XEngineMetadata.make_fiducial([16], [400.0, 800.0], beam_ids, 1.0)
+    xmd.beamset = random.randint(0, 1000)
+    xmd.seq_per_frb_time_sample = random.randint(1, 400)
+    return xmd
+
+
+def _random_events(beam_ids, n):
+    """An FrbEventList of 'n' random events, with beam ids drawn from 'beam_ids'.
+
+    Each member is filled in place or replaced by a numpy array (at random), so that
+    FrbSifterClient sees both C++-owned and numpy-owned arrays."""
+    values = {
+        'beam_ids': np.random.choice(np.array(beam_ids, dtype=np.int64), size=n),
+        'fpga_timestamps': np.random.randint(0, 2**40, size=n),
+        'dms': np.random.uniform(0, 3000, size=n),
+        'snrs': np.random.uniform(5, 100, size=n),
+        'rfi_probs': np.random.uniform(0, 1, size=n),
+        'widths_ms': np.random.uniform(0.1, 100, size=n),
+        'subband_freqs_lo_MHz': np.random.uniform(400, 600, size=n),
+        'subband_freqs_hi_MHz': np.random.uniform(600, 800, size=n),
+        'tree_indices': np.random.randint(0, 20, size=n),
+    }
+    ev = FrbEventList(n)
+    for name, arr in values.items():
+        if random.random() < 0.5:
+            getattr(ev, name)[:] = arr
+        else:
+            setattr(ev, name, arr.copy())
+    ev.check()
+    return ev
+
+
+def _copy(ev):
+    """A deep copy of an FrbEventList."""
+    return FrbEventList.concatenate([ev])
+
+
+def _check_message_events(msg, expected):
+    assert len(msg.events) == expected.size, (len(msg.events), expected.size)
+    for attr, field in _FIELDS:
+        got = np.array([getattr(e, field) for e in msg.events])
+        assert np.array_equal(got.reshape(-1), getattr(expected, attr)), attr
+
+
+def _expect_raise(f, what):
+    """Calls f(), which must raise an exception whose text contains 'what'."""
+    try:
+        f()
+    except Exception as e:
+        assert what in str(e), (what, str(e))
+        return
+    raise AssertionError(f"expected an exception containing {what!r}")
+
+
+def _random_partition(nbeams):
+    """A random partition of [0, nbeams) into ranges [start, end), in random order."""
+    ncuts = random.randint(0, nbeams - 1)
+    cuts = sorted(random.sample(range(1, nbeams), ncuts))
+    edges = [0] + cuts + [nbeams]
+    ranges = list(zip(edges[:-1], edges[1:]))
+    random.shuffle(ranges)
+    return ranges
+
+
+####################################################################################################
+
+
+def _test_event_list_basics():
+    """FrbEventList: fill in place, check(), append(), concatenate(), and empty lists."""
+
+    sizes = [random.choice([0, random.randint(1, 10)]) for _ in range(random.randint(1, 4))]
+    lists = [_random_events([7, 8, 9], n) for n in sizes]
+    for ev, n in zip(lists, sizes):
+        assert ev.size == len(ev) == n
+
+    cat = FrbEventList.concatenate(lists)
+    cat.check()
+    assert cat.size == sum(sizes)
+    for attr, _ in _FIELDS:
+        expected = np.concatenate([getattr(ev, attr) for ev in lists])
+        assert np.array_equal(getattr(cat, attr), expected), attr
+
+    # append() gives the same result, and (the documented footgun) a view taken before append()
+    # still shows the old events.
+    acc = FrbEventList()
+    for ev in lists:
+        view = acc.snrs
+        acc.append(ev)
+        assert view.size == acc.size - ev.size
+    for attr, _ in _FIELDS:
+        assert np.array_equal(getattr(acc, attr), getattr(cat, attr)), attr
+
+    empty = FrbEventList.concatenate([])
+    empty.check()
+    assert empty.size == 0
+
+    # check() fails after a member is replaced with the wrong length.
+    ev = _random_events([7], random.randint(0, 5))
+    attr = random.choice(_FIELDS)[0]
+    dtype = getattr(ev, attr).dtype
+    wrong_size = (ev.size + random.choice([-1, 1])) if (ev.size > 0) else 1
+    setattr(ev, attr, np.zeros(wrong_size, dtype=dtype))
+    _expect_raise(ev.check, "assertion")
+
+
+def _test_merging():
+    """The main random test: chunks handed off as random partitions of the beams, in random
+    order, and merged into one message per chunk."""
+
+    nbeams = random.randint(1, 12)
+    nchunks = random.randint(1, 5)
+    tspc = 256 * random.randint(1, 8)
+    xmd = _random_xmd(nbeams)
+    fpc = tspc * xmd.seq_per_frb_time_sample
+    from_simulator = random.random() < 0.5
+    beam_ids = list(xmd.beam_ids)
+
+    ichunks = list(np.cumsum(np.random.randint(1, 4, size=nchunks)) + random.randint(0, 10**6))
+    expected = []   # per chunk: (ichunk, FrbEventList, coarsegrain_snr or None)
+
+    with _SifterServer() as server:
+        with FrbSifterClient(server.addr, from_simulator=from_simulator) as client:
+            client.send_configuration(xmd, tspc, pirate_yaml={'a': 1}, grouper_yaml='g: 2',
+                                      search_ip_addr='1.2.3.4:5')
+
+            for ichunk in ichunks:
+                has_cg = random.random() < 0.5
+                chunk_events = []
+                cg_all = np.random.uniform(0, 50, size=nbeams) if has_cg else None
+
+                for (b0, b1) in _random_partition(nbeams):
+                    ev = _random_events(beam_ids[b0:b1], random.randint(0, 3))
+                    chunk_events.append(_copy(ev))
+                    cg = None
+                    if has_cg:
+                        cg = cg_all[b0:b1].copy()
+                        if random.random() < 0.3:
+                            import cupy as cp
+                            cg = cp.asarray(cg)
+                    client.send_events(int(ichunk), b0, b1, ev, cg)
+
+                    # send_events() copies its arguments: scribbling over them now must not
+                    # change the message.
+                    ev.snrs[:] = -1.0
+                    ev.beam_ids[:] = -1
+                    if cg is not None:
+                        cg[:] = -1.0
+
+                expected.append((ichunk, FrbEventList.concatenate(chunk_events), cg_all))
+
+            client.wait_until_sent()
+            assert client.get_num_dropped() == 0
+
+        del client
+        configs = server.servicer.configs
+        assert len(configs) == 1
+        c = configs[0]
+        assert c.protocol_version == frb_sifter_pb2.PROTOCOL_VERSION_CURRENT
+        assert c.xengine_yaml == xmd.to_yaml_string()
+        assert c.pirate_yaml == 'a: 1\n'
+        assert (c.dedispersion_plan_yaml, c.grouper_yaml, c.search_ip_addr) == ('', 'g: 2', '1.2.3.4:5')
+
+        msgs = server.servicer.get_messages()
+        assert len(msgs) == nchunks, (len(msgs), nchunks)
+
+        for msg, (ichunk, events, cg_all) in zip(msgs, expected):
+            assert msg.chunk_fpga_start == ichunk * fpc
+            assert msg.chunk_fpga_end == (ichunk + 1) * fpc
+            assert msg.beam_set_id == xmd.beamset
+            assert msg.from_simulator == from_simulator
+            _check_message_events(msg, events)
+            if cg_all is None:
+                assert len(msg.coarsegrain_snr) == 0
+            else:
+                assert np.array_equal(np.array(msg.coarsegrain_snr), cg_all)
+
+    atomic_print(f'test_sifter_client: merging: nbeams={nbeams}, nchunks={nchunks}, '
+                 f'events={sum(e[1].size for e in expected)}')
+
+
+def _test_merge_errors():
+    """Each violation of the merging rules raises, and stops the client."""
+
+    nbeams = random.randint(2, 8)
+    xmd = _random_xmd(nbeams)
+    beam_ids = list(xmd.beam_ids)
+    empty = FrbEventList()
+    ichunk = random.randint(1, 1000)
+    b = random.randint(1, nbeams - 1)   # a beam index splitting the beams into two ranges
+
+    def overlap(c):
+        c.send_events(ichunk, 0, b, empty)
+        c.send_events(ichunk, b - 1, nbeams, empty)
+
+    def incomplete(c):
+        c.send_events(ichunk, 0, b, empty)
+        c.send_events(ichunk + 1, b, nbeams, empty)
+
+    def non_increasing(c):
+        c.send_events(ichunk, 0, nbeams, empty)
+        c.send_events(ichunk - random.randint(0, 1), 0, nbeams, empty)
+
+    def mixed_cg(c):
+        cg_first = random.random() < 0.5
+        c.send_events(ichunk, 0, b, empty, np.zeros(b) if cg_first else None)
+        c.send_events(ichunk, b, nbeams, empty, None if cg_first else np.zeros(nbeams - b))
+
+    def bad_beam_id(c):
+        # An event whose beam id belongs to the other range, or to no beam at all.
+        ev = _random_events([random.choice(beam_ids[b:] + [10**7])], 1)
+        c.send_events(ichunk, 0, b, ev)
+
+    def bad_cg_length(c):
+        wrong_length = (b + random.choice([-1, 1])) if (b > 1) else 2
+        c.send_events(ichunk, 0, b, empty, np.zeros(wrong_length))
+
+    def bad_range(c):
+        c.send_events(ichunk, *random.choice([(-1, b), (b, b), (0, nbeams + 1)]), empty)
+
+    cases = [
+        (overlap, "overlaps"),
+        (incomplete, "is incomplete"),
+        (non_increasing, "chunks must increase"),
+        (mixed_cg, "for all of a chunk's beam ranges, or for none"),
+        (bad_beam_id, "is not one of the beam ids"),
+        (bad_cg_length, "assertion"),
+        (bad_range, "invalid beam range"),
+    ]
+
+    with _SifterServer() as server:
+        for f, what in cases:
+            with FrbSifterClient(server.addr) as c:
+                c.send_configuration(xmd, 256)
+                _expect_raise(lambda: f(c), what)
+                # The client is now stopped: the next entry point raises the same error.
+                _expect_raise(c.wait_until_sent, what)
+            del c
+
+        # send_events() before send_configuration().
+        with FrbSifterClient(server.addr) as c:
+            _expect_raise(lambda: c.send_events(ichunk, 0, nbeams, empty), "before send_configuration")
+        del c
+
+
+def _free_port():
+    """A loopback port with nothing listening (as of this call)."""
+    with socket.socket() as s:
+        s.bind(('127.0.0.1', 0))
+        return s.getsockname()[1]
+
+
+def _test_configuration():
+    """A rejected configuration raises, and so does an unreachable sifter (without waiting)."""
+
+    xmd = _random_xmd(random.randint(1, 4))
+
+    with _SifterServer() as server:
+        server.servicer.reject_config = True
+        with FrbSifterClient(server.addr) as c:
+            _expect_raise(lambda: c.send_configuration(xmd, 256), "rejected the configuration")
+        del c
+
+    with FrbSifterClient(f'127.0.0.1:{_free_port()}') as c:
+        t0 = time.monotonic()
+        _expect_raise(lambda: c.send_configuration(xmd, 256), "CheckConfiguration RPC")
+        assert time.monotonic() - t0 < 10.0
+
+
+def _test_failures():
+    """An expired FrbEvents RPC, with and without drop_on_failure, and an ok=false reply."""
+
+    nbeams = random.randint(1, 4)
+    xmd = _random_xmd(nbeams)
+    tspc = 256
+    fpc = tspc * xmd.seq_per_frb_time_sample
+    nchunks = random.randint(2, 4)
+    ibad = random.randrange(nchunks)   # the chunk whose RPC stalls, or is rejected
+
+    # The deadline is far longer than a loopback RPC, so that only the stalled one expires.
+    timeout = 0.25
+
+    def send_all(c):
+        c.send_configuration(xmd, tspc)
+        for ichunk in range(nchunks):
+            c.send_events(ichunk, 0, nbeams, FrbEventList())
+
+    # A stall longer than the deadline, with drop_on_failure=False: wait_until_sent() raises.
+    with _SifterServer() as server:
+        server.servicer.stall[ibad * fpc] = 3 * timeout
+        with FrbSifterClient(server.addr, timeout=timeout) as c:
+            send_all(c)
+            _expect_raise(c.wait_until_sent, "was not delivered")
+        del c
+
+    # With drop_on_failure=True, the message is dropped and counted, and later messages arrive.
+    with _SifterServer() as server:
+        server.servicer.stall[ibad * fpc] = 3 * timeout
+        with FrbSifterClient(server.addr, timeout=timeout, drop_on_failure=True) as c:
+            with _CaptureFd(1) as cap:
+                send_all(c)
+                c.wait_until_sent()
+            assert c.get_num_dropped() == 1
+        del c
+        assert 'Message dropped' in cap.text, cap.text
+        # (The stalled message reaches the servicer late, if at all, so order isn't checked.)
+        starts = {m.chunk_fpga_start for m in server.servicer.get_messages()}
+        assert {i * fpc for i in range(nchunks) if i != ibad} <= starts, starts
+
+    # An ok=False reply is logged (to stderr), and doesn't stop the client.
+    with _SifterServer() as server:
+        server.servicer.reject.add(ibad * fpc)
+        with FrbSifterClient(server.addr) as c:
+            with _CaptureFd(2) as cap:
+                send_all(c)
+                c.wait_until_sent()
+            assert c.get_num_dropped() == 0
+        del c
+        assert 'rejected the message' in cap.text, cap.text
+        assert len(server.servicer.get_messages()) == nchunks
+
+
+def _test_shutdown():
+    """close() delivers queued messages before stopping, and warns about an incomplete chunk."""
+
+    nbeams = random.randint(2, 4)
+    xmd = _random_xmd(nbeams)
+    tspc = 256
+    fpc = tspc * xmd.seq_per_frb_time_sample
+    nchunks = random.randint(1, 4)
+
+    with _SifterServer() as server:
+        # Stalling the first message makes the others queue up behind it.
+        server.servicer.stall[0] = 0.2
+        c = FrbSifterClient(server.addr)
+        c.send_configuration(xmd, tspc)
+        for ichunk in range(nchunks):
+            c.send_events(ichunk, 0, nbeams, _random_events(list(xmd.beam_ids), 1))
+        c.send_events(nchunks, 0, 1, FrbEventList())   # a partial chunk
+
+        with _CaptureFd(2) as cap:
+            c.close(drain_timeout=10.0)
+        assert 'abandoning chunk' in cap.text, cap.text
+        assert [m.chunk_fpga_start for m in server.servicer.get_messages()] == [i * fpc for i in range(nchunks)]
+
+        # After close(), entry points raise, and close() is idempotent.
+        _expect_raise(c.wait_until_sent, "called on stopped instance")
+        c.close()
+        del c
+
+
+def test_sifter_client():
+    """One iteration of the FrbEventList and FrbSifterClient tests (see module docstring)."""
+
+    _test_event_list_basics()
+    _test_merging()
+    _test_merge_errors()
+    _test_configuration()
+    _test_failures()
+    _test_shutdown()

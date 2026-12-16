@@ -59,7 +59,8 @@ struct FrbSifterClient
         bool drop_on_failure = false;    // false: a failed or expired FrbEvents RPC stops the
                                          //   client (the next entry point rethrows). true: the
                                          //   message is dropped, counted and logged.
-        long max_queued_messages = 16;   // a full queue means the sifter can't keep up: throw
+        long max_queued_messages = 16;   // a full queue means the sifter is unreachable, or
+                                         //   can't keep up: send_events() throws
     };
 
     static std::shared_ptr<FrbSifterClient> create(const Params &params);

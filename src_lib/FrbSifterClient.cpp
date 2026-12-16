@@ -380,7 +380,8 @@ void FrbSifterClient::_send_events(long ichunk, long ibeam_start, long ibeam_end
             if (long(queue.size()) >= params.max_queued_messages) {
                 stringstream ss;
                 ss << "FrbSifterClient::send_events(): the queue of messages to the sifter at " << params.sifter_ip_addr
-                   << " is full (" << params.max_queued_messages << " messages): the sifter can't keep up";
+                   << " is full (" << params.max_queued_messages << " messages): the sifter is unreachable,"
+                   << " or can't keep up";
                 throw runtime_error(ss.str());
             }
 
