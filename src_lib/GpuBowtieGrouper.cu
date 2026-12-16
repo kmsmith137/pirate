@@ -1816,9 +1816,99 @@ static float round_to_dtype(float x, bool fp16)
 }
 
 
+// Places isolated pairs of candidates (A, B), where B is at an extreme offset in A's footprint:
+// on the edge of the bowtie or just outside it, sometimes across a DM seam. A is often in the
+// first column that some call decides, so that B is as deep in the history as any read goes.
+// B's S/N is A's, or one discrete level above or below, so whether A and B suppress each other
+// depends only on whether they are neighbours (and on the order). Random blobs rarely isolate a
+// single footprint edge like this, so these pairs are what test the exact edges of the
+// footprint and of the history ring. 'levels' must be sorted, with levels[2:] all >= tau.
+static void add_random_pairs(BowtieTestInstance &ti, const BowtieGrouperGeometry &g, long total_beams,
+                             const vector<float> &levels, long npairs)
+{
+    long R = g.R, W = g.W;
+    long nlevels = levels.size();
+
+    for (long ipair = 0; ipair < npairs; ipair++) {
+        long ibeam = rand_int(0, total_beams);
+        long ta = rand_int(0, g.ntrees);
+        const BowtieGrouperGeometry::Tree &A = g.trees[ta];
+
+        // Which tree B is in: 0 = the same tree, 1 = the finer tree, 2 = the coarser tree.
+        int kind = rand_int(0,3);
+        if (((kind == 1) && ((A.finer < 0) || (R == 0))) || ((kind == 2) && (A.coarser < 0)))
+            kind = 0;
+
+        // A's row. If B is in the finer tree, A is in its tree's bottom R rows; if B is in the
+        // coarser tree, A is in the top fac_up*R rows.
+        long ja = rand_int(0, A.ndm);
+        if (kind == 1)
+            ja = rand_bool() ? 0 : rand_int(0, std::min(R, A.ndm));
+        else if (kind == 2)
+            ja = A.ndm - 1 - rand_int(0, std::max(A.nseam, 1L));
+
+        long ncols_a = ti.nchunks * A.nt;
+        long ita = rand_int(0, ncols_a);
+        if (rand_bool())
+            ita = rand_int(1, ti.nchunks + 1) * A.nt - g.lag(ta, ja);   // first column decided by some call
+
+        // The bowtie offset (dy,dt): from A to B (kind 0), from A to P(B) (kind 1), or from P(A)
+        // to B (kind 2). It is on an edge of the bowtie, and sometimes one step outside.
+        long dy = rand_element({ -R, R, rand_int(-R, R+1) });
+        if ((kind == 0) && (std::abs(dy) == R) && rand_bool(0.1))
+            dy += (dy < 0) ? -1 : 1;
+        if (kind == 1)
+            dy = rand_bool() ? -R : (-1 - ja - rand_int(0, R - ja));   // P(B) has row ja+dy in [-R,-1]
+        if (kind == 2)
+            dy = std::max(dy, -floor_div(ja - A.ndm, A.fac_up));       // B's row >= 0
+
+        long lo = std::min(0L,dy) - W;
+        long hi = std::max(0L,dy) + W;
+        long dt = rand_bool() ? lo : hi;
+        if (rand_bool(0.25))
+            dt += (dt == lo) ? -1 : 1;
+
+        long tb, jb, itb;
+
+        if (kind == 0) {
+            tb = ta;
+            jb = ja + dy;
+            itb = ita + dt;
+        }
+        else if (kind == 1) {
+            long f = A.fac_dn;
+            tb = A.finer;
+            jb = g.trees[tb].ndm + f * (ja + dy) + rand_int(0,f);
+            itb = f * (ita + dt) + (rand_bool() ? 0 : rand_int(0,f));
+        }
+        else {
+            tb = A.coarser;
+            jb = floor_div(ja - A.ndm, A.fac_up) + dy;
+            itb = floor_div(ita, A.fac_up) + dt;
+        }
+
+        const BowtieGrouperGeometry::Tree &B = g.trees[tb];
+        if ((ita < 0) || (ita >= ncols_a) || (jb < 0) || (jb >= B.ndm) || (itb < 0) || (itb >= ti.nchunks * B.nt))
+            continue;
+
+        long ia = rand_int(2, nlevels);
+        long ib = std::clamp(ia + rand_int(-1,2), 2L, nlevels - 1);
+        ti.snr[ta].at({ibeam, ja, ita}) = levels[ia];
+        ti.snr[tb].at({ibeam, jb, itb}) = levels[ib];
+
+        // Valid tokens (nonzero Dcore field).
+        uint &tok_a = ti.token[ta].at({ibeam, ja, ita});
+        uint &tok_b = ti.token[tb].at({ibeam, jb, itb});
+        tok_a = (tok_a & ~(7u << 13)) | (uint(rand_int(1,8)) << 13);
+        tok_b = (tok_b & ~(7u << 13)) | (uint(rand_int(1,8)) << 13);
+    }
+}
+
+
 // Fills the whole-stream maps. A mixture of the cases that matter for the grouper: exact ties
 // (discrete S/N levels, plateaus, all-equal maps), blobs placed on seam rows and chunk edges,
-// invalid tokens, and non-finite or negative S/N.
+// isolated pairs on the edges of each other's footprint, invalid tokens, and non-finite or
+// negative S/N.
 static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry &g, long total_beams, bool fp16)
 {
     std::mt19937 &rng = default_rng();
@@ -1827,7 +1917,9 @@ static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry
     double u = rand_uniform();
     ti.mode = (u < 0.7) ? "mixed" : (u < 0.8) ? "allequal" : (u < 0.9) ? "twolevel" : "storm";
 
-    // Discrete levels (some exactly at the threshold), for exact ties.
+    // Discrete levels, for exact ties. They are sorted: levels[0] = levels[1] is tau rounded to
+    // the dtype (exactly at the threshold when tau is representable), and levels[2:] are all
+    // >= tau (since 1/128 is more than float16's rounding error).
     vector<float> levels;
     for (double c: { 1.0, 1.0, 1.0 + 1.0/128, 1.0625, 1.25, 1.5, 2.0, 3.0 })
         levels.push_back(round_to_dtype(c * tau, fp16));
@@ -1914,6 +2006,9 @@ static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry
             snr.data[i] = round_to_dtype(snr.data[i], fp16);
         }
     }
+
+    if (ti.mode == "mixed")
+        add_random_pairs(ti, g, total_beams, levels, total_beams * rand_int(0, 61));
 }
 
 
