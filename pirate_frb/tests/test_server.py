@@ -63,14 +63,14 @@ from ..pirate_pybind11 import (
 )
 from ..Hardware import Hardware
 from ..utils import ThreadAffinity
-from .test_decode_argmax import check_batch_decode
+from .test_decode_argmax import check_batch_decode, check_frb_event_list
 from .utils import make_random_subscale_config, pick_receiver_worker_counts
 from ..utils import atomic_print
 
 
 def _corner_events(plan):
     """A few well-formed (itree, token, idm, itime) events per tree of 'plan', for
-    test_decode_argmax.check_batch_decode().
+    test_decode_argmax.check_batch_decode() and check_frb_event_list().
 
     The token m=0/mu=0/p=0/t=0 with Dcore field c = 1 (Dcore = 1, which is legal in any tree;
     see PeakFindingKernel.hpp) is always valid, and the (idm, itime) corners exercise the index
@@ -124,8 +124,9 @@ def _check_create_events(g, ichunk, peaks):
     itrees = peaks[0]
     ev = g.create_events(ichunk, *peaks)
 
-    assert ev.shape == itrees.shape, (ev.shape, itrees.shape)
-    assert (ev.tree_index == itrees.get()).all()
+    ev.check()
+    assert ev.size == itrees.size, (ev.size, itrees.size)
+    assert (ev.tree_indices == itrees.get()).all()
     for name in ('dms', 'snrs', 'widths_ms', 'subband_freqs_lo_MHz', 'subband_freqs_hi_MHz'):
         assert np.isfinite(getattr(ev, name)).all(), name
     assert (ev.subband_freqs_lo_MHz < ev.subband_freqs_hi_MHz).all()
@@ -156,13 +157,17 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
         # restore_cuda_device=False: this child process is a dedicated grouper
         # (same situation as run_toy_grouper; see FrbGrouper docstring).
         with FrbGrouper(grouper_addr, restore_cuda_device=False) as g:
-            # The batch decoders of the plan the grouper rebuilt from the handshake yamls,
-            # which is what create_events() (the production event path) decodes with.
+            # The plan the grouper rebuilt from the handshake yamls, which create_events()
+            # (the production event path) decodes with. Checked through its batch decoders,
+            # and through FrbEventList.from_dedisperser_output() with the handshake metadata.
             # Checked before the first message: a failure here then reaches the parent as
             # ('error', traceback) on its very first queue read, rather than racing the
             # server's "grouper Session stream closed unexpectedly".
             assert g.dedispersion_plan.ntrees == g.ntrees
-            check_batch_decode(g.dedispersion_plan, _corner_events(g.dedispersion_plan))
+            corner_events = _corner_events(g.dedispersion_plan)
+            check_batch_decode(g.dedispersion_plan, corner_events)
+            check_frb_event_list(g.dedispersion_plan, g.xengine_metadata, g.initial_chunk,
+                                 corner_events)
             out_queue.put(('handshake', g.nbatches, g.initial_chunk, g.ntrees))
             for ichunk in range(nchunks):
                 for ibatch in range(g.nbatches):

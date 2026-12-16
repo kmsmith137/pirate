@@ -447,7 +447,7 @@ class RunFakeXEngineHelper:
                         atomic_print(f"[{rpc_addr}] sent ConfigMessage to sifter at "
                                      f"{sifter.server_address}")
 
-                    events = factory.pop_events(fpga_start, fpga_end)
+                    events = factory.pop_events()
                     self._print_events(events)
 
                     if sifter is not None:
@@ -458,7 +458,8 @@ class RunFakeXEngineHelper:
                         base = int(fset.metadata.beam_ids[0])
                         cg_snr = np.zeros(fset.nbeams, dtype=np.float32)
                         np.maximum.at(cg_snr, events.beam_ids - base, events.snrs)
-                        sifter.send_events(beam_set_id, events, cg_snr, from_simulator=True)
+                        sifter.send_events(beam_set_id, events, cg_snr, fpga_start, fpga_end,
+                                           from_simulator=True)
 
             # Stay <= 2 minichunks ahead of every worker. For n < 2 the target
             # is negative, so wait_until_processed returns True immediately
@@ -485,7 +486,7 @@ class RunFakeXEngineHelper:
     def _print_events(events):
         """Print one indented line per injected FRB, below the per-chunk summary line.
 
-        (This printing was moved from C++ to Python.) 'events' is the FrbSifterEvents
+        (This printing was moved from C++ to Python.) 'events' is the FrbEventList
         returned by SimulatedFrameFactory.pop_events(); the summary line above it is
         printed by the controller (whether or not FRBs are simulated).
         """

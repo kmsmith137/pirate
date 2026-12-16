@@ -6,7 +6,7 @@ import numpy as np
 
 import ksgpu
 from ..pirate_pybind11 import FrbGrouper
-from .FrbSifterClient import FrbSifterEvents
+from ..pirate_pybind11 import FrbEventList
 from ..utils import atomic_print
 
 
@@ -72,7 +72,7 @@ class FrbGrouperInjections:
     - ``dedispersion_plan`` (DedispersionPlan) -- producer's dedispersion plan, rebuilt from
       the two handshake yamls by ``DedispersionPlan.from_yaml_string()``. A
       "minimal" (GPU-less) plan. It decodes the producer's out_argmax tokens on its own
-      (each token records its kernel's Dcore): ``create_events()`` calls its batch decoders.
+      (each token records its kernel's Dcore): ``create_events()`` decodes with it.
     - ``xengine_metadata`` (XEngineMetadata) -- X-engine metadata (from the handshake).
     - ``xengine_metadata_yaml_string`` (str) -- X-engine metadata as a YAML string.
     - ``dedispersion_config_yaml_string`` (str) -- dedispersion config as a YAML string.
@@ -160,7 +160,7 @@ class FrbGrouperInjections:
                 cp.cuda.Device(self.cuda_device_id).use()
 
             # Precompute (once) the lookup tables derived from the handshake metadata,
-            # used by create_events() and steady_state_mask().
+            # used by steady_state_mask().
             self._precompute_derived_tables()
         except BaseException:
             # Mirror __exit__: ensure close() runs even if the ExitStack unwind raises.
@@ -254,36 +254,14 @@ class FrbGrouperInjections:
             self._release_output(seq_id)
 
     def _precompute_derived_tables(self):
-        """Precompute the small lookup tables derived from the handshake metadata.
+        """Precompute the lookup tables used by steady_state_mask(): the per-tree
+        steady-state boundary steady_state_it0 and the chunk-level threshold
+        full_steady_ichunk, both documented in the class docstring.
 
-        The tables are used by create_events() and steady_state_mask().
-
-        Called once from __enter__ (after the handshake). All quantities come from the
-        pybind-wrapped handshake objects (dedispersion_config, xengine_metadata) or are
-        computed in C++ (_compute_steady_state_it0) -- nothing is re-derived in python.
-        Sets the members used by create_events():
-
-          - _seq_per_sample: fpga counts per input time sample.
-          - _time_sample_ms: input time sample length (converts decoded widths to ms).
-          - _beam_id_lut: global beam index -> X-engine beam id (numpy array).
-
-        and the members used by steady_state_mask() (the per-tree steady-state
-        boundary steady_state_it0 and the chunk-level threshold full_steady_ichunk,
-        both documented in the class docstring).
-
-        The tables are small numpy (host) arrays / scalars -- create_events() indexes
-        them on the CPU, since for the tiny event arrays a GPU kernel launch would
-        cost more than the CPU compute -- EXCEPT steady_state_it0, which is
-        deliberately GPU-resident (see below).
+        Called once from __enter__ (after the handshake). steady_state_it0 is computed in
+        C++ (_compute_steady_state_it0), not re-derived in python.
         """
         import cupy as cp
-
-        cfg = self.dedispersion_config
-        xmd = self.xengine_metadata
-
-        self._time_sample_ms   = float(cfg.time_sample_ms)
-        self._beam_id_lut      = np.asarray(xmd.beam_ids, dtype=np.int64)
-        self._seq_per_sample   = int(xmd.seq_per_frb_time_sample)
 
         # Per-tree steady-state boundary (see class docstring), computed in C++
         # (_compute_steady_state_it0() forwards DedispersionPlan.compute_steady_state_it0()
@@ -323,23 +301,22 @@ class FrbGrouperInjections:
         return cp.arange(self.nt_out[itree])[None, :] >= min_it[:, None]
 
     def create_events(self, ichunk, itrees, ibeams, idm, itime, snr, argmax):
-        """Build a FrbSifterEvents from GPU arrays of (tree, beam, dm, time, token) data.
+        """Build an FrbEventList from GPU arrays of (tree, beam, dm, time, token) data.
 
         The grouper finds peaks at index quadruples (itree, ibeam, idm, itime), and
         needs to translate these indices into physical quantities (DM, time, etc)
         before sending events to the sifter.
 
         The create_events() method performs this translation by decoding the
-        out_argmax tokens (via the batch decoders decode_argmax_batch() and
-        decode_argmax2_batch() of ``dedispersion_plan``): the per-event dm, arrival time,
-        intrinsic width, and frequency subband are the fine-grained "winning" trial
-        parameters, not coarse-pixel centers. This includes subtleties like early
-        triggers: arrival times are extrapolated to the lowest frequency of the full
-        band, so they can lie outside the chunk's time window -- in the future (early
-        triggers), or slightly before the chunk start (finite peak-finder kernel widths
-        shift the estimated pulse-center time earlier than the detection sample).
-        For more info, see the grouper-specific parts of the sphinx docs, and/or the
-        dedispersion tex notes.
+        out_argmax tokens, with ``FrbEventList.from_dedisperser_output()`` (which calls
+        the ``dedispersion_plan`` decoders): the per-event dm, arrival time, intrinsic
+        width, and frequency subband are the fine-grained "winning" trial parameters,
+        not coarse-pixel centers. This includes subtleties like early triggers: arrival
+        times are extrapolated to the lowest frequency of the full band, so they can lie
+        outside the chunk's time window -- in the future (early triggers), or slightly
+        before the chunk start (finite peak-finder kernel widths shift the estimated
+        pulse-center time earlier than the detection sample). For more info, see the
+        grouper-specific parts of the sphinx docs, and/or the dedispersion tex notes.
 
         The per-event arrays (itrees, ibeams, idm, itime, snr, argmax) must all be
         1-d cupy arrays of the same length -- one event per element. The 'argmax'
@@ -371,15 +348,14 @@ class FrbGrouperInjections:
 
         Returns
         -------
-        FrbSifterEvents
+        FrbEventList
             The events translated into physical units (beam id, absolute FPGA
             timestamp, DM, SNR, width, frequency subband), ready to pass to
-            FrbSifterClient.send_events(). Also carries the chunk's absolute FPGA
-            window (``chunk_fpga_start``, ``chunk_fpga_end``). Per-event timestamps
-            may lie before or after that window (see above), but negative absolute
-            timestamps (possible in the earliest chunks, where events are warmup
-            artifacts anyway) are clamped to zero. rfi_prob is a placeholder (= 0,
-            not measured by the grouper).
+            FrbSifterClient.send_events(). Per-event timestamps may lie before or after
+            the chunk's FPGA window (see above), but negative absolute timestamps
+            (possible in the earliest chunks, where events are warmup artifacts anyway)
+            are clamped to zero. rfi_prob is a placeholder (= 0, not measured by the
+            grouper).
         """
         import cupy as cp
 
@@ -402,69 +378,17 @@ class FrbGrouperInjections:
             raise ValueError(f"FrbGrouper.create_events: itrees/ibeams/idm/itime/snr/argmax "
                              f"must all have the same shape, got {shapes}")
 
-        # Absolute (FPGA-seq-0-based) timing of this chunk. 'ichunk' is zero-based (relative
-        # to the producer's first output chunk); adding initial_chunk offsets it to FPGA
-        # seq 0 (cf. GpuDedisperserOutputs.ichunk_fpga_based = ichunk_zero_based + initial_chunk).
-        # fpga_per_chunk = nt_in input samples * fpga-counts-per-sample.
-        fpga_per_chunk = self.nt_in * self._seq_per_sample
-        chunk_fpga_start = (int(ichunk) + self.initial_chunk) * fpga_per_chunk
-        chunk_fpga_end = chunk_fpga_start + fpga_per_chunk
+        # Copy the (tiny) per-event arrays to the host in one stacked device->host copy, plus
+        # snr. The conversion runs on the CPU: for these tiny arrays, a GPU kernel launch
+        # would cost more than the CPU compute.
+        itree_h, ibeam_h, idm_h, itime_h, tok_h = \
+            cp.stack([itrees, ibeams, idm, itime, argmax.astype(cp.int64)]).get().astype(np.int64)
+        snr_h = snr.get().astype(np.float64)
 
-        snr_h = snr.get()
-        n = int(itrees.size)
+        # Global time column of each event (from_dedisperser_output() splits it back into
+        # chunk and column).
+        it = int(ichunk) * np.asarray(self.nt_out, dtype=np.int64)[itree_h] + itime_h
 
-        if n > 0:
-            # Copy the (tiny) per-event arrays to the host in one stacked device->host
-            # copy, plus snr. All subsequent math is done on the CPU: these arrays are
-            # tiny, so a GPU kernel launch would cost more than the CPU compute.
-            itree_h, ibeam_h, idm_h, itime_h, tok_h = \
-                cp.stack([itrees, ibeams, idm, itime, argmax.astype(cp.int64)]).get().astype(np.int64)
-
-            # Decode the out_argmax tokens into the fine-grained "winning" trial params:
-            # frequency subband, DM (from the winning fine-grained delay slope), arrival
-            # timestamp (chunk-relative toplevel samples, extrapolated to the lowest
-            # full-band frequency), and peak-finder width (toplevel samples).
-            plan = self.dedispersion_plan
-            fmins, fmaxs, tlos, this_, ps = plan.decode_argmax_batch(
-                tok_h.astype(np.uint32), itree_h, idm_h, itime_h)
-            freqs_lo, freqs_hi, dms, ts_samp, widths_samp = plan.decode_argmax2_batch(
-                itree_h, fmins, fmaxs, tlos, this_, ps)
-
-            beam_ids = self._beam_id_lut[ibeam_h]
-            widths_ms = widths_samp * self._time_sample_ms
-            tree_index = itree_h
-
-            # Per-event absolute timestamp = chunk start + chunk-relative offset (decoded
-            # arrival time in input samples * fpga-counts-per-sample), rounded to the
-            # nearest integer fpga count. Timestamps may fall before or after the chunk
-            # window (high-DM events reach into earlier chunks, and finite peak-finder
-            # kernel widths shift near-chunk-start events slightly earlier; early
-            # triggers extrapolate into the future); negative ABSOLUTE timestamps are
-            # clamped.
-            offset = np.rint(ts_samp * self._seq_per_sample).astype(np.int64)
-            fpga_timestamps = np.maximum(chunk_fpga_start + offset, 0)
-        else:
-            # Zero events: the batch decoders require nonempty arrays, so build the
-            # (empty) per-event arrays directly. (FrbSifterEvents casts dtypes.)
-            beam_ids = np.zeros(0, dtype=np.int64)
-            fpga_timestamps = np.zeros(0, dtype=np.int64)
-            dms = freqs_lo = freqs_hi = widths_ms = np.zeros(0, dtype=np.float64)
-            tree_index = np.zeros(0, dtype=np.int32)
-
-        # FrbSifterEvents casts dtypes and validates shapes. rfi_prob is the one remaining
-        # placeholder (the grouper doesn't measure it).
-        return FrbSifterEvents(
-            beam_ids = beam_ids,
-            fpga_timestamps = fpga_timestamps,
-            dms = dms,
-            snrs = snr_h,
-            rfi_probs = np.zeros(snr_h.shape, dtype=np.float64),
-            widths_ms = widths_ms,
-            subband_freqs_lo_MHz = freqs_lo,
-            subband_freqs_hi_MHz = freqs_hi,
-            chunk_fpga_start = chunk_fpga_start,
-            chunk_fpga_end = chunk_fpga_end,
-            tree_index = tree_index,
-        )
-
-
+        return FrbEventList.from_dedisperser_output(
+            self.dedispersion_plan, self.xengine_metadata, self.initial_chunk,
+            itree_h, ibeam_h, idm_h, it, tok_h.astype(np.uint32), snr_h)

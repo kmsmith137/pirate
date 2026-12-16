@@ -10,6 +10,7 @@ from ..pirate_pybind11 import (
     PrimaryTree,
     Receiver,
     ResourceTracker,
+    SimulatedFrameFactory,
     XEngineMetadata,
     get_thread_affinity,
     set_thread_affinity,
@@ -20,5 +21,4 @@ from ..pirate_pybind11 import (
 from .BumpAllocator import BumpAllocator
 from .CudaStreamPool import CudaStreamPool
 from .GpuDedisperserOutputs import GpuDedisperserOutputs
-from .SimulatedFrameFactory import SimulatedFrameFactory
 from .SlabAllocator import SlabAllocator

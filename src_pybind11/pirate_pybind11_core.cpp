@@ -532,28 +532,89 @@ void register_core_bindings(pybind11::module &m)
             "Throws unless nfreq > 0 and time_samples_per_chunk is a positive multiple of 256.")
     ;
 
-    // SimulatedFrameFactory::Event: one recorded FRB-injection event. Bound as a top-level
-    // python class "SimulatedFrameFactoryEvent". NOTE: this name is deliberately NOT re-exported
-    // into pirate_frb.core -- it is only reachable as pirate_frb.pirate_pybind11.SimulatedFrameFactoryEvent
-    // (see SimulatedFrameFactory._pop_events / the pop_events() injection).
-    //
-    // No page in docs/source/python_class_reference.md, on purpose: a python caller gets
-    // these from SimulatedFrameFactory and never names the type.
-    py::class_<SimulatedFrameFactory::Event>(m, "SimulatedFrameFactoryEvent",
-        "One simulated-FRB injection event recorded by SimulatedFrameFactory.\n\n"
-        "Not constructible from python: a list of these is returned by the C++\n"
-        "SimulatedFrameFactory._pop_events(), which SimulatedFrameFactory.pop_events()\n"
-        "wraps (repackaging them as an FrbSifterEvents).\n\n"
-        "fpga_timestamp is the arrival at the LOWEST frequency of the FULL band (not the\n"
-        "pulse's subband), as an FPGA sequence number.")
-        .def_readonly("beam_id", &SimulatedFrameFactory::Event::beam_id)
-        .def_readonly("fpga_timestamp", &SimulatedFrameFactory::Event::fpga_timestamp)
-        .def_readonly("dm", &SimulatedFrameFactory::Event::dm)
-        .def_readonly("snr", &SimulatedFrameFactory::Event::snr)
-        .def_readonly("width_ms", &SimulatedFrameFactory::Event::width_ms)
-        .def_readonly("subband_freq_lo_MHz", &SimulatedFrameFactory::Event::subband_freq_lo_MHz)
-        .def_readonly("subband_freq_hi_MHz", &SimulatedFrameFactory::Event::subband_freq_hi_MHz)
-        .def_readonly("tree_index", &SimulatedFrameFactory::Event::tree_index)
+    // FrbEventList: a value class (structure of arrays). Each array member is bound with
+    // def_readwrite: ksgpu's converter maps it to a numpy view of the C++ memory, and
+    // assigning a numpy array replaces the member (FrbEventList::check() verifies lengths).
+    // Registered before SimulatedFrameFactory, so that the signatures of the methods that
+    // take or return an FrbEventList name the python type.
+    py::class_<FrbEventList>(m, "FrbEventList",
+        "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
+        "(all of length ``size``).\n\n"
+        "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
+        "``FrbGrouper.create_events()``) and by ``SimulatedFrameFactory.pop_events()``, and\n"
+        "passed to ``FrbSifterClient.send_events()``. ``FrbEventList(size)`` makes ``size``\n"
+        "zero-filled events, to be filled in place (e.g. ``ev.dms[:] = values``).\n\n"
+        "Attributes (each a numpy view of the C++ memory; assigning a whole member, e.g.\n"
+        "``ev.dms = arr``, replaces it, and ``check()`` verifies the lengths):\n\n"
+        "- ``size`` (int, read-only) -- number of events.\n"
+        "- ``beam_ids`` (int64) -- X-engine beam id.\n"
+        "- ``fpga_timestamps`` (int64) -- pulse arrival time at the bottom of the full band,\n"
+        "  in FPGA counts. It can lie outside the chunk that reports the event (see\n"
+        "  frb_sifter.proto).\n"
+        "- ``dms`` (float64) -- dispersion measure, in pc cm^-3.\n"
+        "- ``snrs`` (float64) -- signal-to-noise ratio.\n"
+        "- ``rfi_probs`` (float64) -- RFI probability. Always 0 for now: nothing measures it.\n"
+        "- ``widths_ms`` (float64) -- pulse width, in ms.\n"
+        "- ``subband_freqs_lo_MHz``, ``subband_freqs_hi_MHz`` (float64) -- frequency subband\n"
+        "  of the detection.\n"
+        "- ``tree_indices`` (int64) -- dedispersion tree; 0 for simulated events.\n\n"
+        "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
+        "(``a = ev.snrs; ev.append(other)``) still shows the old events.")
+          .def(py::init<long>(), py::arg("size") = 0)
+          .def_readonly("size", &FrbEventList::size)
+          .def_readwrite("beam_ids", &FrbEventList::beam_ids)
+          .def_readwrite("fpga_timestamps", &FrbEventList::fpga_timestamps)
+          .def_readwrite("dms", &FrbEventList::dms)
+          .def_readwrite("snrs", &FrbEventList::snrs)
+          .def_readwrite("rfi_probs", &FrbEventList::rfi_probs)
+          .def_readwrite("widths_ms", &FrbEventList::widths_ms)
+          .def_readwrite("subband_freqs_lo_MHz", &FrbEventList::subband_freqs_lo_MHz)
+          .def_readwrite("subband_freqs_hi_MHz", &FrbEventList::subband_freqs_hi_MHz)
+          .def_readwrite("tree_indices", &FrbEventList::tree_indices)
+          .def("check", &FrbEventList::check,
+               "Raise unless every member is a 1-d contiguous host array of length ``size``.")
+          .def("append", &FrbEventList::append, py::arg("other"),
+               "Append the events of ``other`` (reallocates every member).")
+          .def_static("concatenate", &FrbEventList::concatenate, py::arg("lists"),
+               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.")
+          .def_static("from_dedisperser_output", &FrbEventList::from_dedisperser_output,
+               py::arg("plan"), py::arg("xmd"), py::arg("initial_chunk"),
+               py::arg("itree"), py::arg("ibeam"), py::arg("idm"), py::arg("it"),
+               py::arg("argmax_token"), py::arg("snr"),
+               "Convert elements of the dedisperser output to events in physical units.\n\n"
+               "One event per element of the 1-d input arrays (all the same length, possibly\n"
+               "0). Each element's ``out_argmax`` token is decoded with the plan's\n"
+               "``decode_argmax()`` and ``decode_argmax2()``. Arrival times are extrapolated to\n"
+               "the bottom of the full band, and converted to absolute FPGA counts; negative\n"
+               "timestamps (warmup artifacts in the first chunks) are clamped to 0. This is the\n"
+               "conversion behind ``FrbGrouper.create_events()``.\n\n"
+               "The inputs must be host (numpy) arrays of the dtypes below. They are not cast,\n"
+               "so convert first if needed, e.g. with ``.astype(np.int64)``.\n\n"
+               "Parameters\n"
+               "----------\n"
+               "plan : DedispersionPlan\n"
+               "    The dedisperser's plan. A minimal plan suffices, e.g.\n"
+               "    ``FrbGrouper.dedispersion_plan``.\n"
+               "xmd : XEngineMetadata\n"
+               "    Its beam count must equal ``plan.beams_per_gpu``, and its sample time must\n"
+               "    agree with ``plan.config.time_sample_ms``.\n"
+               "initial_chunk : int\n"
+               "    The absolute (FPGA-based) chunk index of the dedisperser's first chunk.\n"
+               "itree, ibeam, idm, it : numpy.ndarray (int64)\n"
+               "    Tree, beam index, DM row, and global time column\n"
+               "    ``it = ichunk * nt_out + column``, where ``ichunk`` is zero-based and\n"
+               "    ``nt_out = plan.trees[itree].nt_out``.\n"
+               "argmax_token : numpy.ndarray (uint32)\n"
+               "    The element's ``out_argmax`` value.\n"
+               "snr : numpy.ndarray (float64)\n"
+               "    The element's ``out_max`` value.\n\n"
+               "Returns\n"
+               "-------\n"
+               "FrbEventList")
+          .def("__len__", [](const FrbEventList &self) { return self.size; })
+          .def("__repr__", [](const FrbEventList &self) {
+                   return "FrbEventList(size=" + std::to_string(self.size) + ")";
+               })
     ;
 
     // SimulatedFrameFactory: hands a consumer a stream of pre-randomized
@@ -708,20 +769,13 @@ void register_core_bindings(pybind11::module &m)
             "This is a clean stop (normal termination): a blocked or later\n"
             "get_frame_set() call returns None rather than raising.")
 
-        // One awkward aspect of the current code: we have two very similar ways to represent an event
-        // list, either a python FrbSifterEvents object, or a C++ vector<SimulatedFrameFactory::Event>.
-        // The _pop_events() method returns the "C++ representation", where it will be converted to
-        // the "python representation" by the pop_events() method injection.
-        //
-        // This design is awkward but I think it's the least bad option. (The only real alternative seems
-        // to be rewriting the FrbSifterClient in C++, and I prefer the current python implementation.)
-
-        .def("_pop_events", &SimulatedFrameFactory::pop_events,
+        .def("pop_events", &SimulatedFrameFactory::pop_events,
             py::call_guard<py::gil_scoped_release>(),
-            "Return the recorded FRB-injection events (a list of SimulatedFrameFactoryEvent) and\n"
-            "clear the internal list, so each event is returned exactly once. This method is\n"
-            "wrapped by the pop_events() method injection, which returns an 'FrbSifterEvents'\n"
-            "(whereas _pop_events() returns vector<SimulatedFrameFactoryEvent>).")
+            "Return the FRB-injection events recorded since the last call, as an FrbEventList\n"
+            "(one event per injected FRB, empty if there were none), and clear the internal list.\n\n"
+            "Each event's ``fpga_timestamp`` is the arrival time at the lowest frequency of the\n"
+            "FULL band (not of the pulse's subband). Its ``tree_indices`` and ``rfi_probs``\n"
+            "entries are 0.")
     ;
 
     // CudaStreamPool: always accessed via shared_ptr.
@@ -1670,89 +1724,6 @@ void register_core_bindings(pybind11::module &m)
                "not reachable within timeout_ms.")
           .def_readonly("grouper_ip_addr", &FrbGrouperClient::grouper_ip_addr,
                "The grouper's 'ip:port' (loopback).")
-    ;
-
-    // FrbEventList: a value class (structure of arrays). Each array member is bound with
-    // def_readwrite: ksgpu's converter maps it to a numpy view of the C++ memory, and
-    // assigning a numpy array replaces the member (FrbEventList::check() verifies lengths).
-    py::class_<FrbEventList>(m, "FrbEventList",
-        "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
-        "(all of length ``size``).\n\n"
-        "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
-        "``FrbGrouper.create_events()``) and by ``SimulatedFrameFactory.pop_events()``, and\n"
-        "passed to ``FrbSifterClient.send_events()``. ``FrbEventList(size)`` makes ``size``\n"
-        "zero-filled events, to be filled in place (e.g. ``ev.dms[:] = values``).\n\n"
-        "Attributes (each a numpy view of the C++ memory; assigning a whole member, e.g.\n"
-        "``ev.dms = arr``, replaces it, and ``check()`` verifies the lengths):\n\n"
-        "- ``size`` (int, read-only) -- number of events.\n"
-        "- ``beam_ids`` (int64) -- X-engine beam id.\n"
-        "- ``fpga_timestamps`` (int64) -- pulse arrival time at the bottom of the full band,\n"
-        "  in FPGA counts. It can lie outside the chunk that reports the event (see\n"
-        "  frb_sifter.proto).\n"
-        "- ``dms`` (float64) -- dispersion measure, in pc cm^-3.\n"
-        "- ``snrs`` (float64) -- signal-to-noise ratio.\n"
-        "- ``rfi_probs`` (float64) -- RFI probability. Always 0 for now: nothing measures it.\n"
-        "- ``widths_ms`` (float64) -- pulse width, in ms.\n"
-        "- ``subband_freqs_lo_MHz``, ``subband_freqs_hi_MHz`` (float64) -- frequency subband\n"
-        "  of the detection.\n"
-        "- ``tree_indices`` (int64) -- dedispersion tree; 0 for simulated events.\n\n"
-        "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
-        "(``a = ev.snrs; ev.append(other)``) still shows the old events.")
-          .def(py::init<long>(), py::arg("size") = 0)
-          .def_readonly("size", &FrbEventList::size)
-          .def_readwrite("beam_ids", &FrbEventList::beam_ids)
-          .def_readwrite("fpga_timestamps", &FrbEventList::fpga_timestamps)
-          .def_readwrite("dms", &FrbEventList::dms)
-          .def_readwrite("snrs", &FrbEventList::snrs)
-          .def_readwrite("rfi_probs", &FrbEventList::rfi_probs)
-          .def_readwrite("widths_ms", &FrbEventList::widths_ms)
-          .def_readwrite("subband_freqs_lo_MHz", &FrbEventList::subband_freqs_lo_MHz)
-          .def_readwrite("subband_freqs_hi_MHz", &FrbEventList::subband_freqs_hi_MHz)
-          .def_readwrite("tree_indices", &FrbEventList::tree_indices)
-          .def("check", &FrbEventList::check,
-               "Raise unless every member is a 1-d contiguous host array of length ``size``.")
-          .def("append", &FrbEventList::append, py::arg("other"),
-               "Append the events of ``other`` (reallocates every member).")
-          .def_static("concatenate", &FrbEventList::concatenate, py::arg("lists"),
-               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.")
-          .def_static("from_dedisperser_output", &FrbEventList::from_dedisperser_output,
-               py::arg("plan"), py::arg("xmd"), py::arg("initial_chunk"),
-               py::arg("itree"), py::arg("ibeam"), py::arg("idm"), py::arg("it"),
-               py::arg("argmax_token"), py::arg("snr"),
-               "Convert elements of the dedisperser output to events in physical units.\n\n"
-               "One event per element of the 1-d input arrays (all the same length, possibly\n"
-               "0). Each element's ``out_argmax`` token is decoded with the plan's\n"
-               "``decode_argmax()`` and ``decode_argmax2()``. Arrival times are extrapolated to\n"
-               "the bottom of the full band, and converted to absolute FPGA counts; negative\n"
-               "timestamps (warmup artifacts in the first chunks) are clamped to 0. This is the\n"
-               "conversion behind ``FrbGrouper.create_events()``.\n\n"
-               "The inputs must be host (numpy) arrays of the dtypes below. They are not cast,\n"
-               "so convert first if needed, e.g. with ``.astype(np.int64)``.\n\n"
-               "Parameters\n"
-               "----------\n"
-               "plan : DedispersionPlan\n"
-               "    The dedisperser's plan. A minimal plan suffices, e.g.\n"
-               "    ``FrbGrouper.dedispersion_plan``.\n"
-               "xmd : XEngineMetadata\n"
-               "    Its beam count must equal ``plan.beams_per_gpu``, and its sample time must\n"
-               "    agree with ``plan.config.time_sample_ms``.\n"
-               "initial_chunk : int\n"
-               "    The absolute (FPGA-based) chunk index of the dedisperser's first chunk.\n"
-               "itree, ibeam, idm, it : numpy.ndarray (int64)\n"
-               "    Tree, beam index, DM row, and global time column\n"
-               "    ``it = ichunk * nt_out + column``, where ``ichunk`` is zero-based and\n"
-               "    ``nt_out = plan.trees[itree].nt_out``.\n"
-               "argmax_token : numpy.ndarray (uint32)\n"
-               "    The element's ``out_argmax`` value.\n"
-               "snr : numpy.ndarray (float64)\n"
-               "    The element's ``out_max`` value.\n\n"
-               "Returns\n"
-               "-------\n"
-               "FrbEventList")
-          .def("__len__", [](const FrbEventList &self) { return self.size; })
-          .def("__repr__", [](const FrbEventList &self) {
-                   return "FrbEventList(size=" + std::to_string(self.size) + ")";
-               })
     ;
 
     // FrbServer: gRPC server that queries Receivers and responds to RPCs.

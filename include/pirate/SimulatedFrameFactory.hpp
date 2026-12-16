@@ -10,6 +10,7 @@
 #include <condition_variable>
 
 #include "AssembledFrame.hpp"   // AssembledFrameSet, AssembledFrameAllocator
+#include "FrbEventList.hpp"     // by-value member 'events'
 
 
 namespace pirate {
@@ -209,22 +210,13 @@ struct SimulatedFrameFactory
     // error).
     void stop(std::exception_ptr e = nullptr) const;
 
-    struct Event
-    {
-        long beam_id;
-        long fpga_timestamp;  // arrival time at lowest frequency in band, not lowest frequency of frb subband
-        double dm;
-        double snr;
-        double width_ms;
-        double subband_freq_lo_MHz;
-        double subband_freq_hi_MHz;
-        long tree_index;
-    };
-
     // Returns the recorded FRB-injection events (one per injected FRB) and clears the internal
-    // list, so each Event is returned exactly once. Thread-safe (locks); safe to call after stop()
+    // list, so each event is returned exactly once. Thread-safe (locks); safe to call after stop()
     // to drain any final events. Empty unless Params::simulate_frbs.
-    std::vector<Event> pop_events();
+    //
+    // Each event's fpga_timestamp is the arrival time at the lowest frequency of the FULL band
+    // (not of the pulse's subband). Its tree_indices and rfi_probs entries are 0.
+    FrbEventList pop_events();
 
     // ----- Constants (immutable after construction; NOT lock-protected) -----
 
@@ -282,9 +274,9 @@ struct SimulatedFrameFactory
     // popped pulse into absolute frame coordinates (shift_samples) before injecting it.
     std::deque<std::shared_ptr<simpulse::SinglePulse>> pulse_queue;
 
-    // FRB-injection events: the producer push_back()s one per injected FRB.
+    // FRB-injection events: the producer appends one per injected FRB.
     // Drained by pop_events(). Unused unless simulate_frbs.
-    std::vector<Event> events;
+    FrbEventList events;
 
     // ----- Randomizer-pool job state (single in-flight job) -----
     //
@@ -352,10 +344,10 @@ private:
     // Non-const pulse: the producer shift_samples() it before injecting.
     std::shared_ptr<simpulse::SinglePulse> _pop_pulse();
 
-    // Build the Event describing an injected FRB. Called AFTER the pulse has been shifted into
-    // absolute frame-sample coordinates (see _producer_main), so its arrival maps directly to an
-    // FPGA sequence number. Reads the (immutable) metadata; no lock needed.
-    Event _make_event(long beam_index, const simpulse::SinglePulse &sp) const;
+    // Build a one-event FrbEventList describing an injected FRB. Called AFTER the pulse has been
+    // shifted into absolute frame-sample coordinates (see _producer_main), so its arrival maps
+    // directly to an FPGA sequence number. Reads the (immutable) metadata; no lock needed.
+    FrbEventList _make_event(long beam_index, const simpulse::SinglePulse &sp) const;
 
     // Randomize one set: dispatch its per-beam work across the randomizer pool and block until
     // complete. sp_vec[b] is the beam's active pulse (already shifted into absolute frame

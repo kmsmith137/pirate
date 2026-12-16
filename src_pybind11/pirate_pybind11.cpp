@@ -592,11 +592,10 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    early-trigger tree extrapolates to the band bottom, so the time can lie past\n"
                "    the chunk end, and the finite peak-finder kernel width can push an event\n"
                "    detected near the chunk start slightly before it.")
-          // Vectorized ("batch") forms of decode_argmax() and decode_argmax2(). These are what
-          // the production event path calls (pirate_frb.rpc.FrbGrouper.create_events(), through
-          // the grouper's handshake-rebuilt plan). Checked against the scalar methods by
-          // check_batch_decode() in pirate_frb/tests/test_decode_argmax.py, under both
-          // 'test --amax' and 'test --serv'.
+          // Vectorized ("batch") forms of decode_argmax() and decode_argmax2(). Checked against
+          // the scalar methods by check_batch_decode() in pirate_frb/tests/test_decode_argmax.py,
+          // under both 'test --amax' and 'test --serv', where they also serve as the reference
+          // for FrbEventList::from_dedisperser_output() (check_frb_event_list()).
           .def("decode_argmax_batch",
                [](const DedispersionPlan &plan, const Array<uint> &tokens, const Array<long> &itrees,
                   const Array<long> &idms, const Array<long> &itimes) {

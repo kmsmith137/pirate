@@ -234,11 +234,11 @@ shared_ptr<AssembledFrameSet> SimulatedFrameFactory::get_frame_set()
 }
 
 
-std::vector<SimulatedFrameFactory::Event> SimulatedFrameFactory::pop_events()
+FrbEventList SimulatedFrameFactory::pop_events()
 {
     lock_guard<mutex> lk(lock);
-    std::vector<Event> ret;
-    ret.swap(events);   // hand out the recorded events and leave 'events' empty (each popped once)
+    FrbEventList ret = events;
+    events = FrbEventList();   // leave 'events' empty, so each event is popped once
     return ret;
 }
 
@@ -314,10 +314,10 @@ void SimulatedFrameFactory::_producer_main()
 
                 // Record the injection event (drained by pop_events()). Brief lock; the producer
                 // holds no other lock here.
-                Event ev = _make_event(b, *active_frb[b]);
+                FrbEventList ev = _make_event(b, *active_frb[b]);
                 {
                     lock_guard<mutex> lk(lock);
-                    events.push_back(ev);
+                    events.append(ev);
                 }
             }
         }
@@ -555,8 +555,7 @@ shared_ptr<simpulse::SinglePulse> SimulatedFrameFactory::_make_random_pulse()
 }
 
 
-SimulatedFrameFactory::Event
-SimulatedFrameFactory::_make_event(long beam_index, const simpulse::SinglePulse &sp) const
+FrbEventList SimulatedFrameFactory::_make_event(long beam_index, const simpulse::SinglePulse &sp) const
 {
     // fpga_timestamp: the pulse's arrival time at the LOWEST frequency of the FULL band
     // (metadata->zone_freq_edges.front(), NOT the pulse's subband), as an FPGA sequence number.
@@ -572,15 +571,15 @@ SimulatedFrameFactory::_make_event(long beam_index, const simpulse::SinglePulse 
     double dt_sec = 1.0e-3 * time_sample_ms;
     double t_arrival = sp.params.undispersed_arrival_time_sec + simpulse::dispersion_delay(dm, freq_lo);
 
-    Event ev;
-    ev.beam_id             = metadata->beam_ids.at(beam_index);
-    ev.fpga_timestamp      = std::llround((t_arrival / dt_sec) * (double) seq);
-    ev.dm                  = dm;
-    ev.snr                 = sp.params.snr;
-    ev.width_ms            = sp.params.intrinsic_width * 1.0e3;
-    ev.subband_freq_lo_MHz = sp.params.subband_freq_lo_MHz;
-    ev.subband_freq_hi_MHz = sp.params.subband_freq_hi_MHz;
-    ev.tree_index          = 0;
+    // One zero-filled event (so tree_indices and rfi_probs are 0).
+    FrbEventList ev(1);
+    ev.beam_ids.data[0]             = metadata->beam_ids.at(beam_index);
+    ev.fpga_timestamps.data[0]      = std::llround((t_arrival / dt_sec) * (double) seq);
+    ev.dms.data[0]                  = dm;
+    ev.snrs.data[0]                 = sp.params.snr;
+    ev.widths_ms.data[0]            = sp.params.intrinsic_width * 1.0e3;
+    ev.subband_freqs_lo_MHz.data[0] = sp.params.subband_freq_lo_MHz;
+    ev.subband_freqs_hi_MHz.data[0] = sp.params.subband_freq_hi_MHz;
     return ev;
 }
 

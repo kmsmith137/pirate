@@ -464,7 +464,6 @@ PYFILES = \
   pirate_frb/core/BumpAllocator.py \
   pirate_frb/core/CudaStreamPool.py \
   pirate_frb/core/GpuDedisperserOutputs.py \
-  pirate_frb/core/SimulatedFrameFactory.py \
   pirate_frb/core/SlabAllocator.py \
   pirate_frb/detrending/__init__.py \
   pirate_frb/detrending/testutils.py \

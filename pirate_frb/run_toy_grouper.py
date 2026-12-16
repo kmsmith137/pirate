@@ -40,6 +40,7 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
     nbeams_tot = grouper.total_beams
     nbatches = grouper.nbatches
     beams_per_batch = nbeams_tot // nbatches
+    fpga_per_chunk = grouper.nt_in * grouper.xengine_metadata.seq_per_frb_time_sample
 
     if sifter is not None:
         # Send the ConfigMessage to the sifter (this is only done once).
@@ -121,16 +122,21 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
         # data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
         # width, frequency subband) by decoding the out_argmax tokens. The math is explained in
         # notes/dedispersion.tex, and is implemented in a helper method
-        # grouper.create_events(), which returns an FrbSifterEvents.
+        # grouper.create_events(), which returns an FrbEventList.
 
         ibeam = cp.nonzero(per_beam_max > snr_threshold)[0]   # global indices of above-threshold beams
         events = grouper.create_events(ichunk, per_beam_tree[ibeam], ibeam,
                                        per_beam_idm[ibeam], per_beam_itime[ibeam],
                                        per_beam_max[ibeam], per_beam_token[ibeam])
 
+        # The chunk's FPGA window. (ichunk is zero-based, and initial_chunk is the absolute
+        # index of the producer's first chunk.)
+        fpga_start = (ichunk + grouper.initial_chunk) * fpga_per_chunk
+        fpga_end = fpga_start + fpga_per_chunk
+
         coarse_snr_max = float(per_beam_max.max())
         atomic_print(f'toy_grouper: beamset={grouper.xengine_metadata.beamset}, ichunk={ichunk}, '
-                     f'fpga=[{events.chunk_fpga_start}:{events.chunk_fpga_end}], '
+                     f'fpga=[{fpga_start}:{fpga_end}], '
                      f'coarse_snr_max={coarse_snr_max:.4g}, nevents={len(events)}')
 
         if sifter is not None:
@@ -138,7 +144,9 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
             sifter.send_events(
                 beam_set_id = beam_set_id,
                 events = events,
-                coarsegrain_snr = per_beam_max)
+                coarsegrain_snr = per_beam_max,
+                chunk_fpga_start = fpga_start,
+                chunk_fpga_end = fpga_end)
 
         if delay > 0:
             time.sleep(delay)
