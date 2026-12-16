@@ -231,7 +231,7 @@ class RunFakeXEngineHelper:
         # Per-receiver sifter client (one gRPC channel per beamset). The channel is created
         # here but not connected; the first send (in the controller) is what actually reaches
         # the sifter. None when -s was not given.
-        sifter = FrbSifterClient(self.sifter_addr) if (self.sifter_addr is not None) else None
+        sifter = FrbSifterClient(self.sifter_addr, from_simulator=True) if (self.sifter_addr is not None) else None
 
         self.fake_xengines.append(fxe)
         self.allocators.append(allocator)
@@ -409,7 +409,7 @@ class RunFakeXEngineHelper:
         send_junk = self.send_junk
 
         fset = None
-        beam_set_id = None      # set (with the sifter ConfigMessage) on the first chunk
+        sifter_configured = False   # set (with the sifter ConfigMessage) on the first chunk
         n = 0
         while True:
             chunk = n // mpc
@@ -435,17 +435,15 @@ class RunFakeXEngineHelper:
                 # C++ producer records them; the printing lives here in Python), and with -s
                 # forward them to the sifter. The factory runs ahead of this send loop, so
                 # pop_events() may return events injected into a slightly later chunk than
-                # 'fset'; the window passed is fset's own chunk.
+                # 'fset'; they are sent with fset's own chunk index.
                 if self.simulate_frbs:
                     # On the first chunk, send the one-time sifter ConfigMessage (only xengine_yaml
                     # is meaningful; pirate/plan/grouper/search are empty for simulator events).
-                    if sifter is not None and beam_set_id is None:
-                        sifter.send_configuration(
-                            pirate_yaml="", xengine_yaml=fset.metadata.to_yaml_string(),
-                            dedispersion_plan_yaml="", grouper_yaml="", search_ip_addr="")
-                        beam_set_id = fset.metadata.beamset
+                    if sifter is not None and not sifter_configured:
+                        sifter.send_configuration(fset.metadata, fset.ntime)
+                        sifter_configured = True
                         atomic_print(f"[{rpc_addr}] sent ConfigMessage to sifter at "
-                                     f"{sifter.server_address}")
+                                     f"{sifter.sifter_ip_addr}")
 
                     events = factory.pop_events()
                     self._print_events(events)
@@ -458,8 +456,7 @@ class RunFakeXEngineHelper:
                         base = int(fset.metadata.beam_ids[0])
                         cg_snr = np.zeros(fset.nbeams, dtype=np.float32)
                         np.maximum.at(cg_snr, events.beam_ids - base, events.snrs)
-                        sifter.send_events(beam_set_id, events, cg_snr, fpga_start, fpga_end,
-                                           from_simulator=True)
+                        sifter.send_events(tci, 0, fset.nbeams, events, cg_snr)
 
             # Stay <= 2 minichunks ahead of every worker. For n < 2 the target
             # is negative, so wait_until_processed returns True immediately

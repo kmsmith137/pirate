@@ -28,6 +28,7 @@
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"
 #include "../include/pirate/FrbEventList.hpp"
+#include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/FileWriter.hpp"
 #include "../include/pirate/Hwtest.hpp"
 
@@ -535,8 +536,8 @@ void register_core_bindings(pybind11::module &m)
     // FrbEventList: a value class (structure of arrays). Each array member is bound with
     // def_readwrite: ksgpu's converter maps it to a numpy view of the C++ memory, and
     // assigning a numpy array replaces the member (FrbEventList::check() verifies lengths).
-    // Registered before SimulatedFrameFactory, so that the signatures of the methods that
-    // take or return an FrbEventList name the python type.
+    // Registered before SimulatedFrameFactory and FrbSifterClient, so that the signatures of
+    // the methods that take or return an FrbEventList name the python type.
     py::class_<FrbEventList>(m, "FrbEventList",
         "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
         "(all of length ``size``).\n\n"
@@ -1724,6 +1725,59 @@ void register_core_bindings(pybind11::module &m)
                "not reachable within timeout_ms.")
           .def_readonly("grouper_ip_addr", &FrbGrouperClient::grouper_ip_addr,
                "The grouper's 'ip:port' (loopback).")
+    ;
+
+    // FrbSifterClient: thread-backed client of the sifter (grpc/frb_sifter.proto).
+    // The class docstring lives in the Python injector pirate_frb/rpc/FrbSifterClient.py
+    // (option 2 in notes/docstrings.md), since its python interface is the injections: a
+    // context manager, an __init__ that takes 'timeout' in seconds, and send_configuration()
+    // and send_events(), which convert their arguments and call the underscored methods below.
+    // The blocking methods release the GIL: 'test --sifter' runs a python sifter in the same
+    // process, whose handlers need the GIL to reply while a caller waits.
+    py::class_<FrbSifterClient, std::shared_ptr<FrbSifterClient>>(m, "FrbSifterClient")
+          .def(py::init([](const std::string &sifter_ip_addr, bool from_simulator, long rpc_timeout_ms,
+                           bool drop_on_failure, long max_queued_messages) {
+                   FrbSifterClient::Params params;
+                   params.sifter_ip_addr = sifter_ip_addr;
+                   params.from_simulator = from_simulator;
+                   params.rpc_timeout_ms = rpc_timeout_ms;
+                   params.drop_on_failure = drop_on_failure;
+                   params.max_queued_messages = max_queued_messages;
+                   return FrbSifterClient::create(params);
+               }),
+               py::arg("sifter_ip_addr"), py::arg("from_simulator"), py::arg("rpc_timeout_ms"),
+               py::arg("drop_on_failure"), py::arg("max_queued_messages"))
+          .def("_send_configuration", &FrbSifterClient::send_configuration,
+               py::arg("xengine_metadata"), py::arg("time_samples_per_chunk"), py::arg("pirate_yaml"),
+               py::arg("dedispersion_plan_yaml"), py::arg("grouper_yaml"), py::arg("search_ip_addr"),
+               py::call_guard<py::gil_scoped_release>(),
+               "Wrapped by the send_configuration() injection, which converts the yaml arguments.")
+          .def("_send_events", &FrbSifterClient::send_events,
+               py::arg("ichunk"), py::arg("ibeam_start"), py::arg("ibeam_end"), py::arg("events"),
+               py::arg("coarsegrain_snr"),
+               "Wrapped by the send_events() injection, which converts coarsegrain_snr (an empty\n"
+               "array means none).")
+          .def("wait_until_sent", &FrbSifterClient::wait_until_sent,
+               py::call_guard<py::gil_scoped_release>(),
+               "Block until every queued message has been sent and answered (or dropped, with\n"
+               "drop_on_failure=True). A partly handed-off chunk isn't waited for. Raises the\n"
+               "saved error if the client has stopped.")
+          .def("close", &FrbSifterClient::close, py::arg("drain_timeout") = 2.0,
+               py::call_guard<py::gil_scoped_release>(),
+               "Wait up to ``drain_timeout`` seconds for queued messages to be sent, then stop the\n"
+               "client. Never raises the saved error: prints it instead, unless a method has already\n"
+               "raised it. If the client wasn't stopped by an error, also prints a warning if a partly\n"
+               "handed-off chunk or undelivered messages are abandoned. Idempotent; called by\n"
+               "``__exit__``.")
+          .def("stop", [](const FrbSifterClient &self) { self.stop(); },
+               py::call_guard<py::gil_scoped_release>(),
+               "Stop the client at once (abandoning queued messages), and cancel the RPC in flight.\n"
+               "Idempotent.")
+          .def("get_num_dropped", &FrbSifterClient::get_num_dropped,
+               "Number of messages dropped (with drop_on_failure=True) because their RPC failed or\n"
+               "expired. Callable on a stopped client.")
+          .def_property_readonly("sifter_ip_addr",
+               [](const FrbSifterClient &self) { return self.params.sifter_ip_addr; })
     ;
 
     // FrbServer: gRPC server that queries Receivers and responds to RPCs.

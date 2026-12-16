@@ -44,16 +44,15 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
 
     if sifter is not None:
         # Send the ConfigMessage to the sifter (this is only done once).
-        beam_set_id = grouper.xengine_metadata.beamset
-
         sifter.send_configuration(
+            grouper.xengine_metadata,
+            grouper.nt_in,
             pirate_yaml = grouper.dedispersion_config_yaml_string,
-            xengine_yaml = grouper.xengine_metadata_yaml_string,
             dedispersion_plan_yaml = grouper.dedispersion_plan_yaml_string,
             grouper_yaml = {'toy_grouper': True},  # placeholder for future expansion
             search_ip_addr = grouper.search_ip_addr)
-        
-        atomic_print(f'{grouper.grouper_ip_addr}: connected to sifter at {sifter.server_address}, '
+
+        atomic_print(f'{grouper.grouper_ip_addr}: connected to sifter at {sifter.sifter_ip_addr}, '
                      f'sent ConfigMessage')
 
     # The grouper receives dedispersion outputs as an outer loop over time chunks,
@@ -140,13 +139,10 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
                      f'coarse_snr_max={coarse_snr_max:.4g}, nevents={len(events)}')
 
         if sifter is not None:
-            # Send the FrbEventsMessage (even if nevents==0).
-            sifter.send_events(
-                beam_set_id = beam_set_id,
-                events = events,
-                coarsegrain_snr = per_beam_max,
-                chunk_fpga_start = fpga_start,
-                chunk_fpga_end = fpga_end)
+            # Hand off the chunk's events for all beams at once (even if nevents==0), with
+            # the absolute chunk index. The client sends the FrbEventsMessage from a worker
+            # thread, so this call doesn't block.
+            sifter.send_events(ichunk + grouper.initial_chunk, 0, nbeams_tot, events, per_beam_max)
 
         if delay > 0:
             time.sleep(delay)

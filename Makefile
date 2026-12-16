@@ -240,6 +240,7 @@ GRPC_PYFILES += pirate_frb/rpc/grpc/__init__.py
 # before these objects are compiled (matters under 'make -j' on a fresh build).
 src_lib/FrbServer.o: $(GRPC_HFILES)
 src_lib/FrbGrouper.o: $(GRPC_HFILES)
+src_lib/FrbSifterClient.o: $(GRPC_HFILES)
 src_lib/GpuExternalGrouper.o: $(GRPC_HFILES)
 src_lib/FakeXEngine.o: $(GRPC_HFILES)
 
@@ -322,6 +323,7 @@ LIB_SRCFILES = \
   src_lib/FileWriter.cpp \
   src_lib/FrbEventList.cpp \
   src_lib/FrbServer.cpp \
+  src_lib/FrbSifterClient.cpp \
   src_lib/FrbGrouper.cpp \
   src_lib/FrequencySubbands.cpp \
   src_lib/GpuBowtieGrouper.cu \
@@ -575,6 +577,7 @@ HFILES = \
   include/pirate/FileWriter.hpp \
   include/pirate/FrbEventList.hpp \
   include/pirate/FrbServer.hpp \
+  include/pirate/FrbSifterClient.hpp \
   include/pirate/FrbGrouper.hpp \
   include/pirate/FrequencySubbands.hpp \
   include/pirate/GpuBowtieGrouper.hpp \

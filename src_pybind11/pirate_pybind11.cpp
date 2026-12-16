@@ -156,6 +156,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         .def_readonly_static("grouper_connect_timeout_ms", &constants::grouper_connect_timeout_ms,
             "Timeout (ms) for the real FrbGrouperClient reconnect (done in GpuExternalGrouper's "
             "send thread, just before the Handshake).")
+        .def_readonly_static("sifter_config_timeout_ms", &constants::sifter_config_timeout_ms,
+            "Deadline (ms) of the CheckConfiguration RPC in FrbSifterClient.send_configuration(), "
+            "which bounds a sifter that accepts the connection but never replies.")
         .def_readonly_static("default_poll_cadence_ms", &constants::default_poll_cadence_ms,
             "Default cadence (ms) for stop/cancel poll loops, e.g. the timeout passed to "
             "FrbServer.poll_from_python() in run_server.py to keep Ctrl-C responsive. See "

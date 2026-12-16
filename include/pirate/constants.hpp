@@ -88,6 +88,7 @@ struct constants
     //   - grpc_forced_shutdown_deadline: server-side shutdown time (recommend short)
     //   - grouper_ping_timeout: initial connection during server startup, "fail fast"
     //   - grouper_connect_timeout: the real reconnect done later (by GpuExternalGrouper's send thread)
+    //   - sifter_config_timeout: deadline of FrbSifterClient::send_configuration()'s RPC
 
     static constexpr int default_poll_cadence_ms = 250;
     static constexpr double default_print_cadence_sec = 1.0;
@@ -96,6 +97,7 @@ struct constants
     static constexpr int grpc_forced_shutdown_deadline_ms = 100;
     static constexpr int grouper_ping_timeout_ms = 5000;
     static constexpr int grouper_connect_timeout_ms = 2000;
+    static constexpr int sifter_config_timeout_ms = 30000;
 
     // Number of inactive (expired/cancelled) streams retained for ShowStreams history.
     static constexpr int inactive_file_stream_capacity = 5;
