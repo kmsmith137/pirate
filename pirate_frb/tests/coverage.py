@@ -394,6 +394,54 @@ def _sec_make_random(rep, ndraw):
         atomic_print('')
 
 
+def _dm_seams(config):
+    """The DM seams of a config's trees, as a list of (early_trigger_level, factor).
+
+    A seam joins trees (p, e) and (p+1, e) of the same early-trigger group; its factor is the
+    ratio of their cell sides 2^p * time_downsampling, which is 1 or 2.
+    """
+
+    trees = {(int(t.primary_tree_index), int(t.early_trigger_level)): t for t in _plan(config).trees}
+    ret = []
+    for (p, e), t in trees.items():
+        u = trees.get((p+1, e))
+        if u is not None:
+            ret.append((e, (2 * int(u.time_downsampling)) // int(t.time_downsampling)))
+    return ret
+
+
+def _sec_bowtie_config(rep, ndraw):
+    """The config draw of GpuBowtieGrouper::test_random() (test --gbg).
+
+    MIRRORS THE C++, which draws make_random(max_toplevel_rank=9, min_primary_trees=2) 80% of
+    the time and min_primary_trees=1 otherwise (BowtieTestInstance::make_random() in
+    GpuBowtieGrouper.cu). The grouper's trickiest code is at DM seams: the ghost cells and the
+    fine-side scan of rule A, the deeper ring band, and the seam rows' longer lag. A factor-1
+    seam (an odd toplevel_tree_rank) and a seam between early-trigger trees each exercise a
+    different case of that code.
+    """
+
+    import random
+
+    from ..pirate_pybind11 import DedispersionConfig
+
+    tag = 'test --gbg'
+    rep.section('DedispersionConfig::make_random(max_toplevel_rank=9, min_primary_trees=2 or 1)',
+                subtitle=f'{ndraw} draws', consumer='test --gbg (GpuBowtieGrouper::test_random)')
+
+    seams = []
+    for _ in range(ndraw):
+        mpt = 2 if (random.random() < 0.8) else 1
+        c = DedispersionConfig.make_random(max_toplevel_rank=9, min_primary_trees=mpt)
+        seams.append(_dm_seams(c))
+
+    rep.rate('at least one DM seam', sum(1 for s in seams if s), ndraw, (60, 100), tag)
+    rep.rate('a factor-1 DM seam', sum(1 for s in seams if any(f == 1 for (e, f) in s)), ndraw, (8, 60), tag)
+    rep.rate('a DM seam in an early-trigger group', sum(1 for s in seams if any(e > 0 for (e, f) in s)), ndraw, (8, 70), tag)
+    rep.note(f'seams per config {_hist([len(s) for s in seams])}')
+    atomic_print('')
+
+
 ####################################################################################################
 #
 # Section B: the kernel registries. A property of what this build compiled, not of any draw.
@@ -1341,6 +1389,7 @@ def report_coverage(select=(), scale=1.0):
     # subsample and the sweep case count are much smaller because each costs a plan build.
     if 'config' in sel:
         _sec_make_random(rep, n(600))
+        _sec_bowtie_config(rep, n(600))
     if 'reg' in sel:
         _sec_registries(rep)
     if 'varmap' in sel:
