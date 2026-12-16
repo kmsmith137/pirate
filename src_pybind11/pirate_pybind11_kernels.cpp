@@ -14,6 +14,7 @@
 #include "../include/pirate/DedispersionBuffer.hpp"
 #include "../include/pirate/DedispersionKernel.hpp"
 #include "../include/pirate/Detrender.hpp"
+#include "../include/pirate/GpuBowtieGrouper.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
 #include "../include/pirate/LaggedDownsamplingKernel.hpp"
 #include "../include/pirate/MegaRingbuf.hpp"
@@ -1076,6 +1077,12 @@ void register_kernel_bindings(pybind11::module &m)
 
     py::class_<GpuRingbufCopyKernel>(m, "GpuRingbufCopyKernel")
           .def_static("test_random", &GpuRingbufCopyKernel::test_random, py::call_guard<py::gil_scoped_release>())
+    ;
+
+    // The bowtie grouper classes have no python interface yet, only the test and timing entry points.
+    py::class_<GpuBowtieGrouper>(m, "GpuBowtieGrouper")
+          .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
+               "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
     ;
 
     py::class_<GpuTreeGriddingKernel>(m, "GpuTreeGriddingKernel",

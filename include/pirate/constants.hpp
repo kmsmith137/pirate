@@ -49,6 +49,12 @@ struct constants
     static constexpr float pf_xi3 = 1.0f / 3.0f;      // following CHIME, may change later
     static constexpr float pf_xi4 = 0.5f;             // following CHIME, may change later
 
+    // Bowtie grouper (GpuBowtieGrouper.hpp). The GPU kernel keeps each beam's best events one
+    // per warp lane, so bowtie_max_events is at most 32. bowtie_max_trees sizes a kernel argument
+    // (per-tree input pointers), and must be at most 256 (the event format has 8 bits for itree).
+    static constexpr int bowtie_max_events = 32;      // hard to change
+    static constexpr int bowtie_max_trees = 64;       // straightforward to change
+
     // FRB params.
     // Dispersion delay (ms) = k_dm * DM * (f_lo^{-2} - f_hi^{-2}), with freqs in MHz.
     // Scattering time tau ~ (radio frequency)^{-frb_scattering_index}.
@@ -111,6 +117,9 @@ struct constants
     // "Monotonicity of the variance map in the DM bits (no detrender)", Lemma 6).
     static_assert((pf_xi3 >= 0.0f) && (pf_xi3 <= 1.0f));
     static_assert((pf_xi4 >= 0.0f) && (pf_xi4 <= 1.0f));
+
+    static_assert((bowtie_max_events >= 1) && (bowtie_max_events <= 32));
+    static_assert((bowtie_max_trees >= 1) && (bowtie_max_trees <= 256));
     
     // The constant is power-of-two so the splitter can use bit-arithmetic.
     static_assert((cuda_host_register_chunk_size

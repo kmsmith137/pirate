@@ -165,6 +165,7 @@ def parse_test(subparsers):
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (ReferenceBowtieGrouper, streamed, against an offline brute-force search)')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
     parser.add_argument('--cdd2', action='store_true', help='Runs CoalescedDdKernel2.test_random()')
@@ -206,7 +207,7 @@ def rrange(registry_class):
 
 
 def test(args):
-    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sim', 'amax', 'sb', 'aout', 'util', 'dtl1', 'dtk1', 'dtl2' ]
+    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sim', 'amax', 'sb', 'aout', 'util', 'dtl1', 'dtk1', 'dtl2' ]
     run_all_tests = not any(getattr(args,x) for x in test_flags)
 
     seed = draw_random_seed() if args.randomize_seed else args.seed
@@ -301,6 +302,9 @@ def test(args):
         
         if run_all_tests or args.grck:
             kernels.GpuRingbufCopyKernel.test_random()
+
+        if run_all_tests or args.gbg:
+            kernels.GpuBowtieGrouper.test_random()
         
         if run_all_tests or args.gtgk:
             kernels.GpuTreeGriddingKernel.test_random()

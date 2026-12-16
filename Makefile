@@ -322,6 +322,7 @@ LIB_SRCFILES = \
   src_lib/FrbServer.cpp \
   src_lib/FrbGrouper.cpp \
   src_lib/FrequencySubbands.cpp \
+  src_lib/GpuBowtieGrouper.cu \
   src_lib/GpuDedisperser.cpp \
   src_lib/GpuDequantizationKernel.cu \
   src_lib/GpuLaggedDownsamplingKernel.cu \
@@ -572,6 +573,7 @@ HFILES = \
   include/pirate/FrbServer.hpp \
   include/pirate/FrbGrouper.hpp \
   include/pirate/FrequencySubbands.hpp \
+  include/pirate/GpuBowtieGrouper.hpp \
   include/pirate/GpuDequantizationKernel.hpp \
   include/pirate/inlines.hpp \
   include/pirate/KernelRegistry.hpp \

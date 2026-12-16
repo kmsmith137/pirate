@@ -5,6 +5,7 @@ from ..pirate_pybind11 import (
     DedispersionBufferParams,
     DedispersionKernelParams,
     DetrenderLps2dParams,
+    GpuBowtieGrouper,
     GpuDedispersionKernel,
     GpuLaggedDownsamplingKernel,
     LaggedDownsamplingKernelParams,
