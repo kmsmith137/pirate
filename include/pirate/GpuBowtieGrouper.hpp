@@ -221,6 +221,11 @@ struct GpuBowtieGrouper
 
     // All rates are "per call to launch()".
     ResourceTracker resource_tracker;
+
+    // Helper for launch() and flush(). The input vectors are empty in flush().
+    void _launch(ksgpu::Array<uint> &out_events, ksgpu::Array<uint> &out_nevents,
+                 const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
+                 ksgpu::Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
 };
 
 

@@ -255,6 +255,14 @@ struct BowtieGpuLayout
     vector<Update> updates;
     long nupd_blk = 0;
 
+    // Static tables for the kernels, as one int array (built by build_gpu_tables(), not by the
+    // constructor), and the offsets of its parts.
+    vector<int> tables;
+    long tab_trees = 0;
+    long tab_segments = 0;
+    long tab_blkseg = 0;
+    long tab_updates = 0;
+
     explicit BowtieGpuLayout(const BowtieGrouperGeometry &g);
 
     void _enumerate_ring_depths(const BowtieGrouperGeometry &g);
@@ -849,6 +857,922 @@ vector<BowtieEvent> ReferenceBowtieGrouper::flush(long ichunk, long ibatch)
 
 // -------------------------------------------------------------------------------------------------
 //
+// GPU kernels.
+//
+// Each launch() queues two kernels on the caller's stream:
+//
+//   bowtie_grouper_step: decides this call's cells and writes the outputs. One threadblock per
+//     tile (see BowtieGpuLayout), and one grid row per beam of the batch.
+//
+//   bowtie_grouper_ring_update: copies the newest columns of each tree from the inputs into
+//     the history ring. It is a separate kernel because the step kernel reads the history that
+//     it overwrites. (A single kernel would need a ring that holds D + nt columns instead of D,
+//     so that no slot written in a call is read in the same call.)
+//
+// flush() launches only the step kernel, with no inputs.
+
+
+// Per-tree entry of the static tables (all ints, so that the tables are one int array).
+struct BgTreeEntry
+{
+    int ndm, nt;
+    int mt;           // s / smin: cell side in units of the key
+    int y2;           // 2*y_lo / smin
+    int e;            // early_trigger_level
+    int finer, fac_dn, coarser, fac_up, nseam;
+    int B, D0, D1;    // ring bands: rows [0,B) keep D0 columns, rows [B,ndm) keep D1
+    int ring_off;     // offset of the tree's ring within one beam's ring
+    int hcn;          // Hc * nt: relative column -hcn has key time coordinate t' = mt
+    int pad;
+};
+
+struct BgSegmentEntry
+{
+    int itree, row_lo, row_hi, lag, TC, RPP, NTC, blk0;
+};
+
+struct BgUpdateEntry
+{
+    int itree, row_lo, row_hi, w, blk0, nitems, pad0, pad1;
+};
+
+// Pointers into GpuBowtieGrouper::gpu_tables.
+struct BgTables
+{
+    const BgTreeEntry *trees;
+    const BgSegmentEntry *segments;
+    const int *blkseg;              // tile threadblock -> index in 'segments'
+    const BgUpdateEntry *updates;
+    int nupdates;
+};
+
+// Per-call inputs, passed by value. In flush(), all pointers are NULL. The kernels declare this
+// argument __grid_constant__, so that indexing it by tree reads the kernel's parameter space in
+// place, rather than making a per-thread copy.
+struct BgInputs
+{
+    const void *max[constants::bowtie_max_trees];      // first beam of the batch, shape (ndm, nt) contiguous
+    const uint *argmax[constants::bowtie_max_trees];
+    long max_bstride[constants::bowtie_max_trees];     // beam strides, in elements
+    long argmax_bstride[constants::bowtie_max_trees];
+};
+
+// Per-call scalars, passed by value.
+struct BgCallArgs
+{
+    long ichunk;
+    long beam0;                // global index of the batch's first beam
+    long ring_nelts_per_beam;
+    int end_chunk_rel;         // first chunk with no data, relative to ichunk: 1 in launch(), <= 0 in flush()
+    int R, W, K;
+    float tau;
+    int tsh, ysh;
+    uint tmask, ymask, emask;
+};
+
+
+__device__ __forceinline__ float bg_load(const float *p) { return __ldg(p); }
+
+__device__ __forceinline__ float bg_load(const __half *p)
+{
+    return __half2float(__ushort_as_half(__ldg(reinterpret_cast<const unsigned short *> (p))));
+}
+
+__device__ __forceinline__ ulong bg_max(ulong a, ulong b) { return (a > b) ? a : b; }
+
+
+// One beam's view of one tree: where its cells are, and the constants for its keys.
+template<typename T>
+struct BgView
+{
+    const T *in_max;          // this beam's input, shape (ndm, nt) contiguous (NULL in flush())
+    const uint *in_argmax;
+    const T *ring_max;        // this beam's ring for this tree (layout: see bg_offset())
+    const uint *ring_argmax;
+    int ndm, nt, mt, y2, e, B, D0, D1, hcn;
+    int s0, s1;               // ring slot of relative column 0, in band 0 and band 1
+    int rc_lo, rc_hi;         // relative columns [rc_lo, rc_hi) hold data
+};
+
+
+template<typename T>
+__device__ __forceinline__ BgView<T> bg_make_view(const BgTables &tab, const BgInputs &inp, const BgCallArgs &ca,
+                                                  int itree, int bs, const T *ring_max, const uint *ring_argmax)
+{
+    const BgTreeEntry &P = tab.trees[itree];
+
+    BgView<T> v;
+    v.ndm = P.ndm;
+    v.nt = P.nt;
+    v.mt = P.mt;
+    v.y2 = P.y2;
+    v.e = P.e;
+    v.B = P.B;
+    v.D0 = P.D0;
+    v.D1 = P.D1;
+    v.hcn = P.hcn;
+
+    const T *im = reinterpret_cast<const T *> (inp.max[itree]);
+    const uint *ia = inp.argmax[itree];
+    v.in_max = im ? (im + bs * inp.max_bstride[itree]) : nullptr;
+    v.in_argmax = ia ? (ia + bs * inp.argmax_bstride[itree]) : nullptr;
+
+    long roff = (ca.beam0 + bs) * ca.ring_nelts_per_beam + P.ring_off;
+    v.ring_max = ring_max + roff;
+    v.ring_argmax = ring_argmax + roff;
+
+    long sn = ca.ichunk * P.nt;   // global column of relative column 0
+    v.s0 = int(sn % P.D0);
+    v.s1 = int(sn % P.D1);
+    v.rc_lo = -int(min(sn, 1L << 30));
+    v.rc_hi = min(P.nt, ca.end_chunk_rel * P.nt);
+    return v;
+}
+
+
+// Offset of cell (row r, relative column rc) in the input (rc >= 0) or in the ring (rc < 0), or
+// -1 if the cell reads as S/N 0. That is the case outside the data (before chunk 0, or after the
+// last chunk in flush()), and deeper in the past than the ring keeps. (The ring keeps every
+// column that a bowtie reads; deeper cells are only read to fill the rectangular tile halo.)
+//
+// Ring layout, for one beam and tree: rows [0,B) with D0 slots each, then rows [B,ndm) with D1
+// slots each. Global column c is in slot (c mod D).
+
+template<typename T>
+__device__ __forceinline__ int bg_offset(const BgView<T> &v, int r, int rc, bool &in_ring)
+{
+    in_ring = (rc < 0);
+
+    if ((rc < v.rc_lo) || (rc >= v.rc_hi))
+        return -1;
+    if (rc >= 0)
+        return r * v.nt + rc;
+
+    if (r < v.B) {
+        if (rc < -v.D0)
+            return -1;
+        int slot = v.s0 + rc;
+        slot += (slot < 0) ? v.D0 : 0;
+        return r * v.D0 + slot;
+    }
+
+    if (rc < -v.D1)
+        return -1;
+    int slot = v.s1 + rc;
+    slot += (slot < 0) ? v.D1 : 0;
+    return v.B * v.D0 + (r - v.B) * v.D1 + slot;
+}
+
+
+// The key Q of cell (r, rc), or 0 if it is not a candidate (see BowtieGpuLayout).
+template<typename T>
+__device__ __forceinline__ ulong bg_key(const BgView<T> &v, int r, int rc, const BgCallArgs &ca)
+{
+    bool in_ring;
+    int i = bg_offset(v, r, rc, in_ring);
+    if (i < 0)
+        return 0;
+
+    float s = in_ring ? bg_load(v.ring_max + i) : bg_load(v.in_max + i);
+    if (!((s >= ca.tau) && (s <= 3.402823466e38f)))   // excludes NaN and +inf
+        return 0;
+
+    uint token = in_ring ? __ldg(v.ring_argmax + i) : __ldg(v.in_argmax + i);
+    if (((token >> 13) & 7u) == 0)   // Dcore field
+        return 0;
+
+    uint t2 = (2u * uint(rc + v.hcn) + 1u) * uint(v.mt);
+    uint y2 = uint(v.y2) + (2u * uint(r) + 1u) * uint(v.mt);
+    ulong low = (ulong(ca.tmask - t2) << ca.tsh) | (ulong(ca.ymask - y2) << ca.ysh) | ulong(ca.emask - uint(v.e));
+    return (ulong(__float_as_uint(s)) << 33) | low;
+}
+
+
+// The token of a cell that bg_key() reported as a candidate.
+template<typename T>
+__device__ __forceinline__ uint bg_token(const BgView<T> &v, int r, int rc)
+{
+    bool in_ring;
+    int i = bg_offset(v, r, rc, in_ring);
+    return in_ring ? __ldg(v.ring_argmax + i) : __ldg(v.in_argmax + i);
+}
+
+
+// Ghost cell (I, J) of a coarse tree, with I < 0 (below the seam): the largest key among the
+// f x f cells of the finer tree 'fv' that it covers. By rule A, a coarse cell beats all of its
+// finer-tree neighbours iff it beats every ghost cell in its bowtie.
+template<typename T>
+__device__ __forceinline__ ulong bg_ghost(const BgView<T> &fv, int f, int I, int J, const BgCallArgs &ca)
+{
+    int r0 = fv.ndm + f*I;
+    int c0 = f*J;
+    ulong q = bg_key(fv, r0, c0, ca);
+
+    if (f == 2) {
+        q = bg_max(q, bg_key(fv, r0, c0+1, ca));
+        q = bg_max(q, bg_key(fv, r0+1, c0, ca));
+        q = bg_max(q, bg_key(fv, r0+1, c0+1, ca));
+    }
+
+    return q;
+}
+
+
+// For a cell A = (j, rc) in the top f*R rows of a finer tree with 'ndm' rows: the largest key
+// over the coarser tree's cells B with B - P(A) in the bowtie. Here P(A) = (IA, JA) =
+// (floor((j-ndm)/f), floor(rc/f)), and only coarse rows I >= 0 exist (the rows below are A's
+// own tree, which the caller has already scanned).
+template<typename T>
+__device__ __forceinline__ ulong bg_seam_scan(const BgView<T> &cv, int f, int j, int ndm, int rc, int R, int W, const BgCallArgs &ca)
+{
+    // Arithmetic right shift is floor division by 2, also for negative values.
+    int IA = (f == 2) ? ((j - ndm) >> 1) : (j - ndm);
+    int JA = (f == 2) ? (rc >> 1) : rc;
+    ulong q = 0;
+
+    for (int I = 0; I <= IA + R; I++)
+        for (int J = JA - W; J <= JA + (I - IA) + W; J++)
+            q = bg_max(q, bg_key(cv, I, J, ca));
+
+    return q;
+}
+
+
+// Top-k lists. A warp holds a list of up to K <= 32 keys sorted in decreasing order, one per
+// lane (lane i holds the i-th largest, or 0 if the list has fewer entries), with a 64-bit
+// payload per key. bg_topk_insert() inserts key x (warp-uniform, and distinct from the keys
+// already held) into the list.
+
+__device__ __forceinline__ void bg_topk_insert(ulong &mk, ulong &mp, ulong x, ulong xp, int lane, int K)
+{
+    ulong pk = __shfl_up_sync(~0u, mk, 1);
+    ulong pp = __shfl_up_sync(~0u, mp, 1);
+    if (lane == 0)
+        pk = ~0UL;
+
+    bool keep = (mk > x);
+    bool take_x = !keep && (pk > x);
+    ulong nk = keep ? mk : (take_x ? x : pk);
+    ulong np = keep ? mp : (take_x ? xp : pp);
+
+    if (lane < K) {
+        mk = nk;
+        mp = np;
+    }
+}
+
+
+// Adds this warp's events (at most one per lane) to the warp's list, and counts them.
+__device__ __forceinline__ void bg_warp_collect(bool ev, ulong q, ulong pay, ulong &mk, ulong &mp, uint &wcount, int lane, int K)
+{
+    uint bal = __ballot_sync(~0u, ev);
+    wcount += __popc(bal);
+
+    while (bal) {
+        int l = __ffs(bal) - 1;
+        bal &= bal - 1;
+        ulong x = __shfl_sync(~0u, q, l);
+        ulong xp = __shfl_sync(~0u, pay, l);
+        ulong kth = __shfl_sync(~0u, mk, K-1);
+        if (x > kth)
+            bg_topk_insert(mk, mp, x, xp, lane, K);
+    }
+}
+
+
+// Merges the per-warp lists s_k[w][*], s_p[w][*] (in shared memory) into one list, held in the
+// calling warp's registers.
+__device__ __forceinline__ void bg_merge_warp_lists(const ulong *s_k, const ulong *s_p, ulong &bk, ulong &bp, int lane, int K)
+{
+    for (int w = 0; w < bg_nwarps; w++) {
+        for (int k = 0; k < K; k++) {
+            ulong x = s_k[w * constants::bowtie_max_events + k];
+            if (x == 0)
+                break;
+            ulong kth = __shfl_sync(~0u, bk, K-1);
+            if (x > kth)
+                bg_topk_insert(bk, bp, x, s_p[w * constants::bowtie_max_events + k], lane, K);
+        }
+    }
+}
+
+
+// Step kernel epilogue, called by all threads of the block. (mk, mp) is the warp's list and
+// 'wcount' its number of events.
+//
+// The block merges its warps' lists. If the block has events, it appends its list to its beam's
+// region of the scratch array, and adds its event count to the beam's counter. The last block
+// to finish for each beam (detected with __threadfence() and an atomic counter) then merges all
+// of the beam's lists, writes the beam's outputs, and resets the beam's counters to zero for the
+// next call.
+//
+// Scratch layout, in uint64 words, with nb = beams_per_batch and nl = number of tile blocks:
+//   [0, 3*nb)                     per beam: number of lists, number of events, number of blocks done
+//   [3*nb, 3*nb + nb*nl*K)        list keys, shape (nb, nl, K)
+//   [3*nb + nb*nl*K, ...)         list payloads, shape (nb, nl, K)
+
+__device__ void bg_block_epilogue(ulong mk, ulong mp, uint wcount, const BgTables &tab, const BgCallArgs &ca,
+                                  uint *out_events, uint *out_nevents, ulong *scratch)
+{
+    constexpr int kmax = constants::bowtie_max_events;
+    __shared__ ulong s_k[bg_nwarps * kmax];
+    __shared__ ulong s_p[bg_nwarps * kmax];
+    __shared__ uint s_wcount[bg_nwarps];
+    __shared__ int s_last;
+
+    const int K = ca.K;
+    const int lane = threadIdx.x & 31;
+    const int warp = threadIdx.x >> 5;
+    const int bs = blockIdx.y;
+    const long nl = gridDim.x;
+    const long nb = gridDim.y;
+
+    // Apply per-beam offsets to the scratch array.
+    unsigned long long *counters = reinterpret_cast<unsigned long long *> (scratch) + 3*bs;
+    ulong *list_key = scratch + 3*nb + bs * nl * K;               // shape (nl, K)
+    ulong *list_pay = scratch + 3*nb + (nb + bs) * nl * K;        // shape (nl, K)
+
+    s_k[warp * kmax + lane] = (lane < K) ? mk : 0;
+    s_p[warp * kmax + lane] = mp;
+    if (lane == 0)
+        s_wcount[warp] = wcount;
+    __syncthreads();
+
+    if (warp == 0) {
+        uint bcount = 0;
+        for (int w = 0; w < bg_nwarps; w++)
+            bcount += s_wcount[w];
+
+        if (bcount > 0) {
+            ulong bk = 0, bp = 0;
+            bg_merge_warp_lists(s_k, s_p, bk, bp, lane, K);
+
+            ulong slot = 0;
+            if (lane == 0)
+                slot = atomicAdd(counters, 1ULL);
+            slot = __shfl_sync(~0u, slot, 0);
+
+            if (lane < K) {
+                list_key[slot*K + lane] = bk;
+                list_pay[slot*K + lane] = bp;
+            }
+            if (lane == 0)
+                atomicAdd(counters + 1, (unsigned long long) bcount);
+        }
+
+        __threadfence();
+        if (lane == 0)
+            s_last = (atomicAdd(counters + 2, 1ULL) == ulong(nl - 1));
+    }
+
+    __syncthreads();
+    if (!s_last)
+        return;
+
+    // Last block for this beam: merge all lists. Each warp takes a share of the entries, and
+    // a ballot against the warp's current k-th key skips most of them cheaply.
+    __threadfence();
+    const long n = long(atomicAdd(counters, 0ULL)) * K;
+    mk = 0;
+    mp = 0;
+    ulong kth = 0;
+
+    for (long i0 = warp * 32; i0 < n; i0 += bg_nthreads) {
+        ulong x = (i0 + lane < n) ? __ldcg(list_key + i0 + lane) : 0;
+        uint mask = __ballot_sync(~0u, x > kth);
+
+        while (mask) {
+            int l = __ffs(mask) - 1;
+            mask &= mask - 1;
+            ulong xl = __shfl_sync(~0u, x, l);
+            if (xl > kth) {
+                ulong xpl = __ldcg(list_pay + i0 + l);
+                bg_topk_insert(mk, mp, xl, xpl, lane, K);
+                kth = __shfl_sync(~0u, mk, K-1);
+            }
+        }
+    }
+
+    __syncthreads();
+    s_k[warp * kmax + lane] = (lane < K) ? mk : 0;
+    s_p[warp * kmax + lane] = mp;
+    __syncthreads();
+
+    if (warp != 0)
+        return;
+
+    ulong bk = 0, bp = 0;
+    bg_merge_warp_lists(s_k, s_p, bk, bp, lane, K);
+
+    // Write the beam's events. The payload is (token << 32) | (itree << 24) | idm, and the event's
+    // relative column is recovered from the key's time field t' = (2*(rc + hcn) + 1) * mt.
+    if (lane < K) {
+        uint w[4] = { 0, 0, 0, 0 };
+
+        if (bk != 0) {
+            const BgTreeEntry &P = tab.trees[(bp >> 24) & 0xff];
+            uint t2 = ca.tmask - uint((bk >> ca.tsh) & ca.tmask);
+            int rc = int((t2 / uint(P.mt) - 1) / 2) - P.hcn;
+            w[0] = uint(bk >> 33);
+            w[1] = uint(bp >> 32);
+            w[2] = uint(bp);
+            w[3] = uint(rc);
+        }
+
+        uint *e = out_events + (long(bs) * K + lane) * 4;
+        e[0] = w[0];
+        e[1] = w[1];
+        e[2] = w[2];
+        e[3] = w[3];
+    }
+
+    if (lane == 0) {
+        out_nevents[bs] = uint(atomicExch(counters + 1, 0ULL));
+        atomicExch(counters, 0ULL);
+        atomicExch(counters + 2, 0ULL);
+    }
+}
+
+
+// The step kernel. Grid (nblk_tiles, beams_per_batch), bg_nthreads threads per block, and
+// BowtieGpuLayout::smem_nbytes of dynamic shared memory. The minimum of 3 blocks per SM caps the
+// kernel at 80 registers per thread, which was about twice as fast as the uncapped kernel on
+// typical data.
+
+template<typename T>
+__global__ void __launch_bounds__(bg_nthreads, 3)
+bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallArgs ca, const T *ring_max, const uint *ring_argmax,
+                    uint *out_events, uint *out_nevents, ulong *scratch)
+{
+    extern __shared__ ulong sQ[];
+
+    const int lane = threadIdx.x & 31;
+    const int bs = blockIdx.y;
+    const int R = ca.R;
+    const int W = ca.W;
+    const int L = R + W;
+
+    const BgSegmentEntry seg = tab.segments[tab.blkseg[blockIdx.x]];
+    const BgTreeEntry &P = tab.trees[seg.itree];
+    const BgView<T> V = bg_make_view(tab, inp, ca, seg.itree, bs, ring_max, ring_argmax);
+    const int TR = bg_cells_per_thread * seg.RPP;
+
+    // This block's tile: rows [row0, row0+nr), relative columns [rc0, rc0 + TC).
+    const int tile = blockIdx.x - seg.blk0;
+    const int row0 = seg.row_lo + (tile / seg.NTC) * TR;
+    const int cc0 = (tile % seg.NTC) * seg.TC;
+    const int nr = min(TR, seg.row_hi - row0);
+    const int rc0 = cc0 - seg.lag;
+
+    // Thread (tx,ty) decides cells (row0 + ty + k*RPP, rc0 + tx), for k < bg_cells_per_thread.
+    // Columns past nt (in a partial tile) and columns before chunk 0 are not decided.
+    const int tx = threadIdx.x % seg.TC;
+    const int ty = threadIdx.x / seg.TC;
+    const int rc = rc0 + tx;
+    const bool colok = (ty < seg.RPP) && (cc0 + tx < V.nt) && (rc >= V.rc_lo);
+
+    ulong qA[bg_cells_per_thread];
+    bool ev[bg_cells_per_thread];
+    bool any = false;
+
+    #pragma unroll
+    for (int k = 0; k < bg_cells_per_thread; k++) {
+        int j = row0 + ty + k * seg.RPP;
+        bool live = colok && (ty + k * seg.RPP < nr);
+        qA[k] = live ? bg_key(V, j, rc, ca) : 0;
+        ev[k] = false;
+        any = any || (qA[k] != 0);
+    }
+
+    // Blocks with no candidates skip the rest.
+    if (__syncthreads_or(any)) {
+        // Fill shared memory with the keys of the tile plus a halo of R rows and L columns on
+        // each side: shape (nr + 2R, TC + 2L). Rows above the tree read as zero (the coarser
+        // tree is handled by bg_seam_scan() below); rows below it are ghost cells, if the tree
+        // has a finer neighbour.
+        const int SR = nr + 2*R;
+        const int SW = seg.TC + 2*L;
+
+        BgView<T> Vf;
+        if (P.finer >= 0)
+            Vf = bg_make_view(tab, inp, ca, P.finer, bs, ring_max, ring_argmax);
+
+        for (int i = threadIdx.x; i < SR * SW; i += bg_nthreads) {
+            int sr = i / SW;
+            int sc = i - sr * SW;
+            int r = row0 - R + sr;
+            int c = rc0 - L + sc;
+            ulong q = 0;
+            if ((r >= 0) && (r < V.ndm))
+                q = bg_key(V, r, c, ca);
+            else if ((r < 0) && (P.finer >= 0))
+                q = bg_ghost(Vf, P.fac_dn, r, c, ca);
+            sQ[i] = q;
+        }
+
+        __syncthreads();
+
+        // A candidate is an event iff its key is the largest in its bowtie (which contains the
+        // cell itself), including the coarser tree's cells for the top fac_up*R rows.
+        #pragma unroll
+        for (int k = 0; k < bg_cells_per_thread; k++) {
+            if (qA[k] == 0)
+                continue;
+
+            const int j = row0 + ty + k * seg.RPP;
+            const ulong *base = sQ + (ty + k * seg.RPP + R) * SW + (tx + L);
+            ulong q = 0;
+
+            for (int dy = -R; dy <= R; dy++) {
+                const ulong *row = base + dy * SW;
+                int lo = min(dy,0) - W;
+                int hi = max(dy,0) + W;
+                for (int dt = lo; dt <= hi; dt++)
+                    q = bg_max(q, row[dt]);
+            }
+
+            if ((P.coarser >= 0) && (j >= V.ndm - P.nseam)) {
+                BgView<T> Vc = bg_make_view(tab, inp, ca, P.coarser, bs, ring_max, ring_argmax);
+                q = bg_max(q, bg_seam_scan(Vc, P.fac_up, j, V.ndm, rc, R, W, ca));
+            }
+
+            ev[k] = (q == qA[k]);
+        }
+    }
+
+    ulong mk = 0, mp = 0;
+    uint wcount = 0;
+
+    #pragma unroll
+    for (int k = 0; k < bg_cells_per_thread; k++) {
+        int j = row0 + ty + k * seg.RPP;
+        ulong pay = 0;
+        if (ev[k])
+            pay = (ulong(bg_token(V, j, rc)) << 32) | (ulong(seg.itree) << 24) | ulong(j);
+        bg_warp_collect(ev[k], qA[k], pay, mk, mp, wcount, lane, ca.K);
+    }
+
+    bg_block_epilogue(mk, mp, wcount, tab, ca, out_events, out_nevents, scratch);
+}
+
+
+// The ring update kernel. Grid (nupd_blk, beams_per_batch), bg_nthreads threads per block. Each
+// block copies up to bg_nthreads * bg_update_items_per_thread cells of one entry of the update
+// table: the newest w = min(nt, D) columns of a band of rows, into slot (global column) mod D.
+
+template<typename T>
+__global__ void __launch_bounds__(bg_nthreads)
+bowtie_grouper_ring_update(BgTables tab, const __grid_constant__ BgInputs inp, BgCallArgs ca, T *ring_max, uint *ring_argmax)
+{
+    constexpr int items_per_block = bg_nthreads * bg_update_items_per_thread;
+    const int bs = blockIdx.y;
+
+    int iu = 0;
+    while ((iu + 1 < tab.nupdates) && (tab.updates[iu+1].blk0 <= int(blockIdx.x)))
+        iu++;
+
+    const BgUpdateEntry U = tab.updates[iu];
+    const BgTreeEntry &P = tab.trees[U.itree];
+
+    // Apply per-beam offsets.
+    const T *in_max = reinterpret_cast<const T *> (inp.max[U.itree]) + bs * inp.max_bstride[U.itree];
+    const uint *in_argmax = inp.argmax[U.itree] + bs * inp.argmax_bstride[U.itree];
+    long roff = (ca.beam0 + bs) * ca.ring_nelts_per_beam + P.ring_off;
+    ring_max += roff;
+    ring_argmax += roff;
+
+    const bool band1 = (U.row_lo >= P.B);
+    const int D = band1 ? P.D1 : P.D0;
+    const int band_off = band1 ? (P.B * P.D0 - P.B * P.D1) : 0;   // row r starts at band_off + r*D
+    const int slot0 = int((ca.ichunk * P.nt) % D);                // slot of relative column 0
+
+    const int i0 = (blockIdx.x - U.blk0) * items_per_block;
+    const int i1 = min(i0 + items_per_block, U.nitems);
+
+    for (int i = i0 + threadIdx.x; i < i1; i += bg_nthreads) {
+        int r = U.row_lo + i / U.w;
+        int rc = P.nt - U.w + i % U.w;
+        int dst = band_off + r * D + (slot0 + rc) % D;
+        ring_max[dst] = in_max[r * P.nt + rc];
+        ring_argmax[dst] = in_argmax[r * P.nt + rc];
+    }
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// GpuBowtieGrouper host code.
+
+
+// Builds the static tables (BowtieGpuLayout::tables), in the formats the kernels expect.
+static void build_gpu_tables(const BowtieGrouperGeometry &g, BowtieGpuLayout &lay)
+{
+    vector<int> &tab = lay.tables;
+    tab.clear();
+
+    // Appends a struct of ints.
+    auto append = [&tab](const void *p, long nbytes) {
+        xassert_divisible(nbytes, long(sizeof(int)));
+        const int *q = reinterpret_cast<const int *> (p);
+        tab.insert(tab.end(), q, q + nbytes / sizeof(int));
+    };
+
+    lay.tab_trees = tab.size();
+    for (long itree = 0; itree < g.ntrees; itree++) {
+        const BowtieGrouperGeometry::Tree &t = g.trees[itree];
+        BgTreeEntry e;
+        memset(&e, 0, sizeof(e));
+        e.ndm = t.ndm;
+        e.nt = t.nt;
+        e.mt = xdiv(t.s, g.smin);
+        e.y2 = xdiv(t.y2lo, g.smin);
+        e.e = t.e;
+        e.finer = t.finer;
+        e.fac_dn = t.fac_dn;
+        e.coarser = t.coarser;
+        e.fac_up = t.fac_up;
+        e.nseam = t.nseam;
+        e.B = lay.band_B[itree];
+        e.D0 = lay.band_D0[itree];
+        e.D1 = lay.band_D1[itree];
+        e.ring_off = lay.ring_off[itree];
+        e.hcn = lay.Hc * t.nt;
+        append(&e, sizeof(e));
+    }
+
+    lay.tab_segments = tab.size();
+    for (const BowtieGpuLayout::Segment &s: lay.segments) {
+        BgSegmentEntry e = { int(s.itree), int(s.row_lo), int(s.row_hi), int(s.lag), int(s.TC), int(s.RPP), int(s.NTC), int(s.blk0) };
+        append(&e, sizeof(e));
+    }
+
+    lay.tab_blkseg = tab.size();
+    for (long iseg = 0; iseg < long(lay.segments.size()); iseg++)
+        for (long i = 0; i < lay.segments[iseg].nblk; i++)
+            tab.push_back(iseg);
+
+    lay.tab_updates = tab.size();
+    for (const BowtieGpuLayout::Update &u: lay.updates) {
+        BgUpdateEntry e = { int(u.itree), int(u.row_lo), int(u.row_hi), int(u.w), int(u.blk0), int(u.nitems), 0, 0 };
+        append(&e, sizeof(e));
+    }
+
+    // Struct entries are read as 4-byte aligned structs of ints.
+    static_assert(sizeof(BgTreeEntry) == 16 * sizeof(int));
+    static_assert(sizeof(BgSegmentEntry) == 8 * sizeof(int));
+    static_assert(sizeof(BgUpdateEntry) == 8 * sizeof(int));
+}
+
+
+GpuBowtieGrouper::GpuBowtieGrouper(const BowtieGrouperParams &params_) :
+    params(params_)
+{
+    params.validate();
+
+    const DedispersionPlan &plan = *params.plan;
+    this->dtype = plan.dtype;
+    this->ntrees = plan.ntrees;
+    this->total_beams = plan.beams_per_gpu;
+    this->beams_per_batch = plan.beams_per_batch;
+    this->nbatches = xdiv(total_beams, beams_per_batch);
+    this->geometry = make_shared<BowtieGrouperGeometry> (params);
+    this->layout = make_shared<BowtieGpuLayout> (*geometry);
+    build_gpu_tables(*geometry, *layout);
+    this->nflush = geometry->nflush;
+    this->ring_nelts_per_beam = layout->ring_nelts_per_beam;
+
+    long K = params.max_events_per_beam;
+    this->scratch_nelts = 3 * beams_per_batch + 2 * beams_per_batch * layout->nblk_tiles * K;
+
+    call_order.nbatches = nbatches;
+    call_order.nflush = nflush;
+
+    // Shared memory. The attribute is per-kernel (shared by all GpuBowtieGrouper instances), so
+    // we set it to the largest value that BowtieGrouperParams::validate() allows, not to this
+    // instance's requirement.
+    bool fp32 = (dtype == Dtype::native<float>());
+    const void *kernel = fp32 ? (const void *) bowtie_grouper_step<float> : (const void *) bowtie_grouper_step<__half>;
+
+    cudaFuncAttributes attr;
+    CUDA_CALL(cudaFuncGetAttributes(&attr, kernel));
+    xassert_le(long(attr.sharedSizeBytes), bg_static_shmem_bound);
+    long smem_max = constants::cuda_max_dynamic_shmem_bytes - attr.sharedSizeBytes;
+    xassert_le(layout->smem_nbytes, smem_max);
+    CUDA_CALL(cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, smem_max));
+
+    // Resource tracking. The step kernel's input and history reads are estimated as one read of
+    // each tile's halo-padded rectangle, which is an overestimate on sparse data (blocks with no
+    // candidates read only their tile).
+    long ST = xdiv(dtype.nbits, 8);
+    long step_bytes = 0;
+    for (const BowtieGpuLayout::Segment &s: layout->segments) {
+        long TR = bg_cells_per_thread * s.RPP;
+        long nr = std::min(TR, s.row_hi - s.row_lo);
+        step_bytes += s.nblk * (nr + 2*geometry->R) * (s.TC + 2*geometry->L) * (ST + 4);
+    }
+    step_bytes += K * 16 + 4;   // outputs
+
+    long update_bytes = 0;
+    for (const BowtieGpuLayout::Update &u: layout->updates)
+        update_bytes += 2 * u.nitems * (ST + 4);   // read inputs, write ring
+
+    resource_tracker.add_kernel("bowtie_grouper_step", beams_per_batch * step_bytes);
+    resource_tracker.add_kernel("bowtie_grouper_ring_update", beams_per_batch * update_bytes);
+    resource_tracker.add_gmem_footprint("bowtie_ring_max", total_beams * ring_nelts_per_beam * ST, true);
+    resource_tracker.add_gmem_footprint("bowtie_ring_argmax", total_beams * ring_nelts_per_beam * 4, true);
+    resource_tracker.add_gmem_footprint("bowtie_tables", long(layout->tables.size()) * 4, true);
+}
+
+
+void GpuBowtieGrouper::allocate(BumpAllocator &gpu_allocator)
+{
+    if (is_allocated)
+        throw runtime_error("GpuBowtieGrouper: double call to allocate()");
+    if (!(gpu_allocator.aflags & af_gpu))
+        throw runtime_error("GpuBowtieGrouper::allocate(): allocator.aflags must contain af_gpu");
+    if (!(gpu_allocator.aflags & af_zero))
+        throw runtime_error("GpuBowtieGrouper::allocate(): allocator.aflags must contain af_zero");
+
+    long nbytes_before = gpu_allocator.get_nbytes_allocated();
+
+    this->ring_max = gpu_allocator.allocate_array<void> (dtype, {total_beams, ring_nelts_per_beam});
+    this->ring_argmax = gpu_allocator.allocate_array<uint> ({total_beams, ring_nelts_per_beam});
+
+    long ntab = layout->tables.size();
+    Array<int> host_tables({ntab}, af_uhost);
+    memcpy(host_tables.data, layout->tables.data(), ntab * sizeof(int));
+    this->gpu_tables = gpu_allocator.allocate_array<int> ({ntab});
+    this->gpu_tables.fill(host_tables);
+
+    long nbytes_allocated = gpu_allocator.get_nbytes_allocated() - nbytes_before;
+    xassert_eq(nbytes_allocated, resource_tracker.get_gmem_footprint());
+
+    this->is_allocated = true;
+}
+
+
+Array<ulong> GpuBowtieGrouper::allocate_scratch(BumpAllocator &gpu_allocator) const
+{
+    if (!(gpu_allocator.aflags & af_gpu))
+        throw runtime_error("GpuBowtieGrouper::allocate_scratch(): allocator.aflags must contain af_gpu");
+    if (!(gpu_allocator.aflags & af_zero))
+        throw runtime_error("GpuBowtieGrouper::allocate_scratch(): allocator.aflags must contain af_zero");
+
+    return gpu_allocator.allocate_array<ulong> ({scratch_nelts});
+}
+
+
+// Helper for launch() and flush(). The input vectors are empty in flush().
+void GpuBowtieGrouper::_launch(Array<uint> &out_events, Array<uint> &out_nevents,
+                               const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
+                               Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream, bool is_flush)
+{
+    long K = params.max_events_per_beam;
+
+    xassert(is_allocated);
+    xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
+    xassert_shape_eq(out_nevents, ({beams_per_batch}));
+    xassert_shape_eq(scratch, ({scratch_nelts}));
+    xassert(out_events.on_gpu() && out_events.is_fully_contiguous());
+    xassert(out_nevents.on_gpu() && out_nevents.is_fully_contiguous());
+    xassert(scratch.on_gpu() && scratch.is_fully_contiguous());
+
+    BgInputs inp;
+    memset(&inp, 0, sizeof(inp));
+
+    if (!is_flush) {
+        xassert_eq(long(out_max.size()), ntrees);
+        xassert_eq(long(out_argmax.size()), ntrees);
+
+        for (long itree = 0; itree < ntrees; itree++) {
+            const Array<void> &m = out_max[itree];
+            const Array<uint> &a = out_argmax[itree];
+            long ndm = geometry->trees[itree].ndm;
+            long nt = geometry->trees[itree].nt;
+
+            xassert(m.dtype == dtype);
+            xassert_shape_eq(m, ({beams_per_batch, ndm, nt}));
+            xassert_shape_eq(a, ({beams_per_batch, ndm, nt}));
+            xassert(m.on_gpu() && a.on_gpu());
+
+            // Each beam's (ndm, nt) block must be contiguous.
+            xassert(m.slice(0,0).is_fully_contiguous());
+            xassert(a.slice(0,0).is_fully_contiguous());
+
+            inp.max[itree] = m.data;
+            inp.argmax[itree] = a.data;
+            inp.max_bstride[itree] = m.strides[0];
+            inp.argmax_bstride[itree] = a.strides[0];
+        }
+    }
+
+    call_order.check(ichunk, ibatch, is_flush);
+
+    const BowtieGpuLayout &lay = *layout;
+    const int *tp = gpu_tables.data;
+
+    BgTables tab;
+    tab.trees = reinterpret_cast<const BgTreeEntry *> (tp + lay.tab_trees);
+    tab.segments = reinterpret_cast<const BgSegmentEntry *> (tp + lay.tab_segments);
+    tab.blkseg = tp + lay.tab_blkseg;
+    tab.updates = reinterpret_cast<const BgUpdateEntry *> (tp + lay.tab_updates);
+    tab.nupdates = lay.updates.size();
+
+    BgCallArgs ca;
+    ca.ichunk = ichunk;
+    ca.beam0 = ibatch * beams_per_batch;
+    ca.ring_nelts_per_beam = ring_nelts_per_beam;
+    // First chunk with no data, relative to ichunk. In flush(), the number of chunks of data is
+    // known from the first flush() call (call_order.nchunks is set after the first call returns).
+    long nchunks = (call_order.nchunks >= 0) ? call_order.nchunks : ichunk;
+    ca.end_chunk_rel = is_flush ? (nchunks - ichunk) : 1;
+    ca.R = geometry->R;
+    ca.W = geometry->W;
+    ca.K = K;
+    ca.tau = float(params.snr_threshold);
+    ca.tsh = lay.tsh;
+    ca.ysh = lay.ysh;
+    ca.tmask = lay.tmask;
+    ca.ymask = lay.ymask;
+    ca.emask = lay.emask;
+
+    dim3 step_grid = { uint(lay.nblk_tiles), uint(beams_per_batch), 1 };
+    dim3 update_grid = { uint(lay.nupd_blk), uint(beams_per_batch), 1 };
+
+    if (dtype == Dtype::native<float>()) {
+        bowtie_grouper_step<float> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
+            (tab, inp, ca, (const float *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, scratch.data);
+        CUDA_PEEK("bowtie_grouper_step<float>");
+        if (!is_flush) {
+            bowtie_grouper_ring_update<float> <<< update_grid, bg_nthreads, 0, stream >>>
+                (tab, inp, ca, (float *) ring_max.data, ring_argmax.data);
+            CUDA_PEEK("bowtie_grouper_ring_update<float>");
+        }
+    }
+    else {
+        bowtie_grouper_step<__half> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
+            (tab, inp, ca, (const __half *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, scratch.data);
+        CUDA_PEEK("bowtie_grouper_step<__half>");
+        if (!is_flush) {
+            bowtie_grouper_ring_update<__half> <<< update_grid, bg_nthreads, 0, stream >>>
+                (tab, inp, ca, (__half *) ring_max.data, ring_argmax.data);
+            CUDA_PEEK("bowtie_grouper_ring_update<__half>");
+        }
+    }
+
+    call_order.advance(is_flush);
+}
+
+
+void GpuBowtieGrouper::launch(Array<uint> &out_events, Array<uint> &out_nevents,
+                              const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
+                              Array<ulong> &scratch, long ichunk, long ibatch, cudaStream_t stream)
+{
+    _launch(out_events, out_nevents, out_max, out_argmax, scratch, ichunk, ibatch, stream, false);
+}
+
+
+void GpuBowtieGrouper::flush(Array<uint> &out_events, Array<uint> &out_nevents, Array<ulong> &scratch,
+                             long ichunk, long ibatch, cudaStream_t stream)
+{
+    _launch(out_events, out_nevents, {}, {}, scratch, ichunk, ibatch, stream, true);
+}
+
+
+vector<BowtieEvent> GpuBowtieGrouper::unpack_events(const Array<uint> &out_events, long ichunk, long ibatch) const
+{
+    long K = params.max_events_per_beam;
+    xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
+    xassert(out_events.on_host());
+    xassert((ibatch >= 0) && (ibatch < nbatches));
+
+    vector<BowtieEvent> ret;
+
+    for (long b = 0; b < beams_per_batch; b++) {
+        for (long i = 0; i < K; i++) {
+            uint w0 = out_events.at({b,i,0});
+            uint w2 = out_events.at({b,i,2});
+            if (w0 == 0)
+                break;   // unused slot (an event's S/N is positive)
+
+            BowtieEvent e;
+            e.ibeam = ibatch * beams_per_batch + b;
+            memcpy(&e.snr, &w0, sizeof(float));
+            e.token = out_events.at({b,i,1});
+            e.itree = w2 >> 24;
+            e.idm = w2 & 0xffffff;
+            xassert(e.itree < ntrees);
+            e.it = long(int(out_events.at({b,i,3}))) + ichunk * geometry->trees[e.itree].nt;
+            ret.push_back(e);
+        }
+    }
+
+    return ret;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // GpuBowtieGrouper::test_random()
 
 
@@ -1123,6 +2047,91 @@ static bool check_ring_depths(const BowtieGrouperGeometry &g, const BowtieGpuLay
     return true;
 }
 
+
+// Rearranges a whole-stream map of shape (total_beams, ndm, nchunks*nt) into a host array of
+// shape (nchunks, total_beams, ndm, nt) if 'chunk_major', or (total_beams, nchunks, ndm, nt)
+// otherwise. One chunk of one batch is then a slice with beam stride (ndm*nt) or
+// (nchunks*ndm*nt) respectively.
+template<typename T>
+static Array<T> chunked_layout(const Array<T> &whole, long nchunks, long nt, bool chunk_major)
+{
+    long nbeams = whole.shape[0];
+    long ndm = whole.shape[1];
+    xassert_eq(whole.shape[2], nchunks * nt);
+
+    Array<T> h;
+    if (chunk_major)
+        h = Array<T> ({nchunks, nbeams, ndm, nt}, af_uhost);
+    else
+        h = Array<T> ({nbeams, nchunks, ndm, nt}, af_uhost);
+
+    for (long b = 0; b < nbeams; b++)
+        for (long c = 0; c < nchunks; c++)
+            for (long i = 0; i < ndm; i++)
+                for (long j = 0; j < nt; j++)
+                    (chunk_major ? h.at({c,b,i,j}) : h.at({b,c,i,j})) = whole.at({b, i, c*nt + j});
+
+    return h;
+}
+
+
+// One chunk of one batch, from an array made by chunked_layout(): shape (bpb, ndm, nt).
+template<typename T>
+static Array<T> gpu_chunk(const Array<T> &arr, long ichunk, long b0, long b1, bool chunk_major)
+{
+    return chunk_major ? arr.slice(0, ichunk).slice(0, b0, b1) : arr.slice(0, b0, b1).slice(1, ichunk);
+}
+
+
+static string event_str(const BowtieEvent &e)
+{
+    stringstream ss;
+    ss << "(ibeam=" << e.ibeam << ", snr=" << e.snr << ", token=" << e.token << ", itree=" << e.itree
+       << ", idm=" << e.idm << ", it=" << e.it << ")";
+    return ss.str();
+}
+
+
+// Checks one call's GPU output against the reference: for each beam, the GPU's events must be
+// the first K of the reference's events, and its count must be the reference's count.
+static void compare_call(const vector<BowtieEvent> &gpu_events, const Array<uint> &gpu_nevents,
+                         const vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K)
+{
+    for (long b = 0; b < bpb; b++) {
+        long ibeam = ibatch * bpb + b;
+        vector<BowtieEvent> gv, rv;
+        for (const BowtieEvent &e: gpu_events)
+            if (e.ibeam == ibeam)
+                gv.push_back(e);
+        for (const BowtieEvent &e: ref_events)
+            if (e.ibeam == ibeam)
+                rv.push_back(e);
+
+        long nref = rv.size();
+        long ncmp = std::min(nref, K);
+        bool ok = (long(gpu_nevents.at({b})) == nref) && (long(gv.size()) == ncmp);
+
+        for (long i = 0; ok && (i < ncmp); i++) {
+            const BowtieEvent &x = gv[i];
+            const BowtieEvent &y = rv[i];
+            ok = (x.snr == y.snr) && (x.token == y.token) && (x.itree == y.itree) && (x.idm == y.idm) && (x.it == y.it);
+        }
+
+        if (ok)
+            continue;
+
+        stringstream ss;
+        ss << "GpuBowtieGrouper::test_random(): GPU and reference disagree in call (ichunk,ibatch)=("
+           << ichunk << "," << ibatch << "), beam " << ibeam << ": counts gpu=" << gpu_nevents.at({b})
+           << ", ref=" << nref << "\n";
+        for (long i = 0; i < std::max(long(gv.size()), ncmp); i++) {
+            ss << "    [" << i << "] gpu " << ((i < long(gv.size())) ? event_str(gv[i]) : "(none)")
+               << "  ref " << ((i < ncmp) ? event_str(rv[i]) : "(none)") << "\n";
+        }
+        throw runtime_error(ss.str());
+    }
+}
+
 }  // anonymous namespace
 
 
@@ -1151,9 +2160,12 @@ void GpuBowtieGrouper::test_random()
     std::map<Cell, long> decided_by;
     long nevents = 0;
 
+    long ncalls = (ti.nchunks + g.nflush) * nbatches;
+    vector<vector<BowtieEvent>> ref_calls(ncalls);   // indexed by (ichunk * nbatches + ibatch)
+
     for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-            vector<BowtieEvent> ref_events;
+            vector<BowtieEvent> &ref_events = ref_calls.at(ichunk * nbatches + ibatch);
 
             if (ichunk < ti.nchunks) {
                 vector<Array<float>> in_max(g.ntrees);
@@ -1219,7 +2231,87 @@ void GpuBowtieGrouper::test_random()
     }
 
     xassert_eq(noffline, nevents);
-    cout << "    " << nevents << " events, reference streaming == offline"
+
+    // GPU: the same stream, with batch 'ibatch' on CUDA stream (ibatch % nstreams), each stream
+    // with its own scratch, and no host synchronization between calls. The input layout is drawn
+    // so that the beam stride varies (see chunked_layout()).
+    long K = params.max_events_per_beam;
+    GpuBowtieGrouper gpu(params);
+    xassert_eq(gpu.nflush, g.nflush);
+
+    BumpAllocator gpu_allocator(af_gpu | af_zero, -1);  // dummy allocator
+    gpu.allocate(gpu_allocator);
+
+    vector<CudaStreamWrapper> streams = CudaStreamWrapper::create_vector(ti.nstreams);
+    vector<Array<ulong>> scratch(ti.nstreams);
+    for (long i = 0; i < ti.nstreams; i++)
+        scratch[i] = gpu.allocate_scratch(gpu_allocator);
+
+    bool max_chunk_major = rand_bool();
+    bool argmax_chunk_major = rand_bool();
+    vector<Array<void>> gpu_max(g.ntrees);
+    vector<Array<uint>> gpu_argmax(g.ntrees);
+
+    for (long itree = 0; itree < g.ntrees; itree++) {
+        long nt = g.trees[itree].nt;
+        gpu_max[itree] = chunked_layout(ti.snr[itree], ti.nchunks, nt, max_chunk_major).to_gpu(plan.dtype);
+        gpu_argmax[itree] = chunked_layout(ti.token[itree], ti.nchunks, nt, argmax_chunk_major).to_gpu();
+    }
+
+    vector<Array<uint>> out_events(ncalls);
+    vector<Array<uint>> out_nevents(ncalls);
+
+    for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
+        for (long ibatch = 0; ibatch < nbatches; ibatch++) {
+            long icall = ichunk * nbatches + ibatch;
+            cudaStream_t stream = streams.at(ibatch % ti.nstreams);
+            Array<ulong> &scr = scratch.at(ibatch % ti.nstreams);
+            out_events[icall] = Array<uint> ({bpb, K, 4}, af_gpu | af_zero);
+            out_nevents[icall] = Array<uint> ({bpb}, af_gpu | af_zero);
+
+            if (ichunk < ti.nchunks) {
+                vector<Array<void>> in_max(g.ntrees);
+                vector<Array<uint>> in_argmax(g.ntrees);
+                for (long itree = 0; itree < g.ntrees; itree++) {
+                    in_max[itree] = gpu_chunk(gpu_max[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, max_chunk_major);
+                    in_argmax[itree] = gpu_chunk(gpu_argmax[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, argmax_chunk_major);
+                }
+                gpu.launch(out_events[icall], out_nevents[icall], in_max, in_argmax, scr, ichunk, ibatch, stream);
+            }
+            else
+                gpu.flush(out_events[icall], out_nevents[icall], scr, ichunk, ibatch, stream);
+        }
+    }
+
+    CUDA_CALL(cudaDeviceSynchronize());
+
+    for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
+        for (long ibatch = 0; ibatch < nbatches; ibatch++) {
+            long icall = ichunk * nbatches + ibatch;
+            Array<uint> ev = out_events[icall].to_host();
+            Array<uint> nev = out_nevents[icall].to_host();
+            vector<BowtieEvent> gpu_events = gpu.unpack_events(ev, ichunk, ibatch);
+            compare_call(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
+        }
+    }
+
+    // Each call leaves the scratch counters at zero.
+    for (long i = 0; i < ti.nstreams; i++) {
+        Array<ulong> h = scratch[i].to_host();
+        for (long j = 0; j < 3*bpb; j++)
+            xassert_eq(h.data[j], 0UL);
+    }
+
+    // After the last flush() call, launch() and flush() throw.
+    threw = false;
+    try {
+        gpu.flush(out_events[0], out_nevents[0], scratch[0], ti.nchunks + g.nflush, 0, streams[0]);
+    } catch (const std::exception &) {
+        threw = true;
+    }
+    xassert(threw);
+
+    cout << "    " << nevents << " events, reference streaming == offline, GPU == reference"
          << (ring_checked ? ", ring depths == closed form" : "") << endl;
 }
 
