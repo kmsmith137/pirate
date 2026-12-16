@@ -36,6 +36,8 @@ struct CudaEventRingbuf;              // defined in CudaEventRingbuf.hpp
 struct CudaStreamPool;                // defined in CudaStreamPool.hpp
 struct BumpAllocator;                 // defined in BumpAllocator.hpp
 struct MegaRingbuf;                   // defined in MegaRingbuf.hpp
+struct GpuGrouperBase;                // defined in GpuGrouperBase.hpp
+struct GpuGrouperWorkspace;           // defined in GpuGrouperBase.hpp
 
 
 // -------------------------------------------------------------------------------------------------
@@ -59,12 +61,20 @@ struct GpuDedisperser
         long nbatches_wt = 0;    // infrequently used (only in a unit test)
 
         // Number of independent downstream consumers of the dedispersion
-        // output. Each consumer drives its own acquire_output / release_output
-        // progress cursor and back-pressure. num_consumers == 0 is allowed
-        // (the dedisperser drops outputs as soon as cdd2 produces them).
-        // Constructor throws if num_consumers < 0; the default of -1 is a
-        // "you forgot to set it" sentinel.
+        // output, other than Params::grouper. Each consumer drives its own
+        // acquire_output / release_output progress cursor and back-pressure.
+        // num_consumers == 0 is allowed (with no grouper, the dedisperser then
+        // drops outputs as soon as cdd2 produces them). Constructor throws if
+        // num_consumers < 0; the default of -1 is a "you forgot to set it" sentinel.
         long num_consumers = -1;
+
+        // Optional grouper, which the dedisperser drives in lock-step: each batch's
+        // GpuGrouperBase::launch() is queued right after its cdd2 kernel, on the same
+        // compute stream, and its output slot is not reused until the grouper is done
+        // with it. The grouper's events go to grouper_workspaces (see below). Its plan
+        // must be the same object as Params::plan. allocate() allocates the grouper
+        // from the same gpu_allocator, after output_ringbuf and the other buffers.
+        std::shared_ptr<GpuGrouperBase> grouper;
 
         // CUDA device id. The GpuDedisperser's worker thread will call
         // cudaSetDevice(cuda_device_id) on entry, so all kernel launches
@@ -104,8 +114,8 @@ struct GpuDedisperser
     //  - GpuDedisperser::output_ringbuf is a ring buffer (shared between
     //    dedisperser and grouper), containing outputs for many beams.
     //
-    //  - GpuDedisperser::acquire_output() returns outputs for one
-    //    batch of beams.
+    //  - One batch of beams: returned by GpuDedisperser::acquire_output(),
+    //    and passed to GpuGrouperBase::launch().
 
     struct Outputs {
         // Note that this is the dtype of the 'out_max' array only (out_argmax is always uint).
@@ -239,9 +249,12 @@ struct GpuDedisperser
 
     // Static member function: do one test run with specified configuration.
     // nbatches_out=0 defaults to nstreams; nbatches_wt=0 defaults to nbatches_out.
+    // If use_grouper is true, the config must have a grouper (DedispersionConfig::has_grouper()),
+    // and host_only must be false: the test attaches a GpuBowtieGrouper, and checks its events
+    // against ReferenceBowtieGrouper.
     static void test_one(const DedispersionConfig &config, long nchunks,
                          long nbatches_out=0, long nbatches_wt=0, long num_consumers=1,
-                         bool host_only=false);
+                         bool host_only=false, bool use_grouper=false);
 
     // Run timing benchmark (C++ version). Entry point: throws on a stopped
     // (or never-allocated) instance; any throw stops the GpuDedisperser.
@@ -294,6 +307,15 @@ public:
     // occupies beam range [iout*beams_per_batch, (iout+1)*beams_per_batch),
     // extracted via output_ringbuf.slice().
     Outputs output_ringbuf;
+
+    // Only if Params::grouper is set: one grouper workspace per output_ringbuf
+    // slot (length nbatches_out), allocated by allocate(). Slot iout = seq_id %
+    // nbatches_out holds batch seq_id's grouper outputs (GpuGrouperWorkspace::
+    // out_events and out_nevents) until the slot is reused, i.e. exactly as long
+    // as its S/N maps in output_ringbuf. To read them, wait for the batch's
+    // compute stream (stream_pool->compute_streams[seq_id % nstreams]), which
+    // runs the grouper right after the batch's cdd2 kernel.
+    std::vector<std::shared_ptr<GpuGrouperWorkspace>> grouper_workspaces;
 
     // allocate() bookkeeping, both protected by 'mutex'. allocate_called is
     // set at the START of allocate() (double-call guard -- correct even for
@@ -388,6 +410,12 @@ public:
     // Length params.num_consumers. Each consumer's release_output() events
     // go into its own ring; the cdd2 kernel waits on all N rings.
     std::vector<std::shared_ptr<CudaEventRingbuf>> evrb_release_output;
+
+    // Only if params.grouper is set: one event per GpuGrouperBase::launch(),
+    // recorded on the compute stream after the grouper's GPU work. Waited on by
+    // the next chunk's grouper launch for the same batch (chunk-to-chunk order),
+    // and by the cdd2 kernel that reuses the batch's output slot and workspace.
+    std::shared_ptr<CudaEventRingbuf> evrb_grouper;
 
     // These members help keep track of lags between kernels.
     long host_seq_lag = 0;     // has_host_ringbuf ? (mega_ringbuf->min_host_clag * nbatches) : (2*nstreams)
