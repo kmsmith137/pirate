@@ -128,7 +128,7 @@ def _parse_config(filename):
     required_keys = [
         'num_servers', 'server_cpus',
         'host_memory_per_server', 'gpu_memory_per_server',
-        'use_hugepages', 'data_ip_addrs', 'rpc_ip_addrs', 'grouper_ip_addrs',
+        'use_hugepages', 'data_ip_addrs', 'rpc_ip_addrs',
         'check_mountpoints', 'ssd_dirs', 'ssd_threads_per_server',
         'nfs_dir', 'nfs_threads_per_server',
         'min_data_mtu', 'min_rpc_mtu', 'ringbuf_nchunks',
@@ -186,15 +186,23 @@ def _parse_config(filename):
         if not isinstance(addr, str):
             raise RuntimeError(f"{filename}: rpc_ip_addrs[{i}] must be a string, got {type(addr).__name__}")
 
-    # grouper_ip_addrs: same shape as rpc_ip_addrs (one loopback 'ip:port' per
-    # server). The FrbServer is the gRPC *client* of the FrbGrouper; the grouper
-    # (downstream consumer) is the server. '--no-grouper' overrides these to ''.
-    gia = config['grouper_ip_addrs']
-    if not isinstance(gia, list) or len(gia) != n:
-        raise RuntimeError(f"{filename}: 'grouper_ip_addrs' must be a list of length {n}")
-    for i, addr in enumerate(gia):
-        if not isinstance(addr, str):
-            raise RuntimeError(f"{filename}: grouper_ip_addrs[{i}] must be a string, got {type(addr).__name__}")
+    # --- Optional keys, whose presence RunServerHelper checks against the grouper mode ---
+
+    # grouper_ip_addrs (used only by 'run server -e'): same shape as rpc_ip_addrs (one
+    # loopback 'ip:port' per server). The FrbServer is the gRPC *client* of the
+    # FrbGrouper; the grouper (downstream consumer) is the server.
+    if 'grouper_ip_addrs' in config:
+        gia = config['grouper_ip_addrs']
+        if not isinstance(gia, list) or len(gia) != n:
+            raise RuntimeError(f"{filename}: 'grouper_ip_addrs' must be a list of length {n}")
+        for i, addr in enumerate(gia):
+            if not isinstance(addr, str):
+                raise RuntimeError(f"{filename}: grouper_ip_addrs[{i}] must be a string, got {type(addr).__name__}")
+
+    # sifter_ip_addr (used by the default mode, the in-process bowtie grouper): one 'ip:port'
+    # string, shared by all servers.
+    if ('sifter_ip_addr' in config) and not isinstance(config['sifter_ip_addr'], str):
+        raise RuntimeError(f"{filename}: 'sifter_ip_addr' must be a string, got {type(config['sifter_ip_addr']).__name__}")
 
     # check_mountpoints: list of directories (any length) that must be actual
     # mountpoints -- validated at runtime by _check_mountpoints(), which catches
@@ -226,13 +234,17 @@ def _parse_config(filename):
 
 
 def _resolve_ip_addrs(config, hw, filename):
-    """Resolve 'ip' specs in data_ip_addrs and rpc_ip_addrs, in place.
+    """Resolve 'ip' specs in data_ip_addrs, rpc_ip_addrs and sifter_ip_addr, in place.
 
     Glob / device-name specs are resolved to this machine's concrete IPv4
     addresses; literal-IPv4 specs pass
     through unchanged. This is what lets a single config file be shared across a
     cluster of machines with different IP addresses -- each machine resolves its
     own local addresses. See resolve_addr() / resolve_ip_spec() in utils.py.
+
+    sifter_ip_addr (if present) is resolved the same way. The sifter is usually on
+    another node, given by a literal address, but a glob lets one config file put the
+    sifter on whichever node runs the server (e.g. '10.222.3.*:7500').
 
     grouper_ip_addrs are intentionally NOT resolved: they must stay loopback
     (CUDA IPC requires the grouper on the same node), so a literal '127.0.0.1' is
@@ -245,6 +257,9 @@ def _resolve_ip_addrs(config, hw, filename):
     rpc = config['rpc_ip_addrs']
     for i in range(len(rpc)):
         rpc[i] = resolve_addr(hw, rpc[i], context=f"{filename}: rpc_ip_addrs[{i}]: ")
+
+    if 'sifter_ip_addr' in config:
+        config['sifter_ip_addr'] = resolve_addr(hw, config['sifter_ip_addr'], context=f"{filename}: sifter_ip_addr: ")
 
 
 def _check_mountpoints(config, config_yml_filename):
@@ -323,12 +338,17 @@ class RunServerHelper:
     """
 
     def __init__(self, server_config_filename, dedispersion_config_filename,
-                 processing_delay_sec=0.0, write_delay_sec=0.0, no_grouper=False,
+                 processing_delay_sec=0.0, write_delay_sec=0.0, grouper='bowtie',
                  no_dedispersion=False, quiet=False):
         self.server_config_filename = server_config_filename
         self.config = _parse_config(server_config_filename)
         self.dedisp_config = DedispersionConfig.from_yaml(dedispersion_config_filename)
         self.n = self.config['num_servers']
+        self.no_dedispersion = no_dedispersion
+        # The grouper mode: 'bowtie', 'external' or 'none' (see run_server()). Checked
+        # here, before any slow init, against the flags and the config keys.
+        self.grouper = self._check_grouper_mode(grouper, server_config_filename,
+                                                dedispersion_config_filename)
         self.hw = Hardware()
         # Resolve any glob / device-name 'ip' specs in data_ip_addrs / rpc_ip_addrs
         # to this machine's concrete IPv4 addresses, so the same config file works
@@ -341,19 +361,40 @@ class RunServerHelper:
         # quiet: suppress the per-chunk "FrbServer: beamset=..." line (passed to
         # every FrbServer built below).
         self.quiet = quiet
-        self.no_dedispersion = no_dedispersion
-        # --no-dedispersion implies --no-grouper (no GPU work => no dedispersion
-        # output for a grouper to consume), so fold it into self.no_grouper.
-        # Everything downstream that keys off self.no_grouper (the empty
-        # grouper_ip_addr, the help lines) then respects the implication.
-        self.no_grouper = no_grouper or no_dedispersion
         # Populated later by run() -> _prepare_directories / _setup_memory.
         self.nfs_dir = None
         self.capacity = None
         self.aflags = None
         self.servers = []
-        self._grouper_clients = []   # one per server (None when no_grouper); pinged in phase 1.5
+        self._grouper_clients = []   # external mode: one per server, pinged in phase 1.5
+        self._sifter_clients = []    # bowtie mode: one per server, closed by _stop_all_servers()
         self._print_config_summary(server_config_filename, dedispersion_config_filename)
+
+    def _check_grouper_mode(self, grouper, server_yml, dd_yml):
+        """Returns the grouper mode, after checking it against the flags and the config keys."""
+
+        if grouper not in ('bowtie', 'external', 'none'):
+            raise RuntimeError(f"run_server: grouper must be 'bowtie', 'external' or 'none', got {grouper!r}")
+
+        # --no-dedispersion implies no grouper (no GPU work => no dedispersion output for a
+        # grouper to consume).
+        if self.no_dedispersion:
+            if grouper == 'external':
+                raise RuntimeError("-D (--no-dedispersion) implies no grouper, and can't be combined with -e")
+            return 'none'
+
+        if (grouper == 'external') and ('grouper_ip_addrs' not in self.config):
+            raise RuntimeError(f"{server_yml}: -e (--external-grouper) needs 'grouper_ip_addrs'")
+
+        if grouper == 'bowtie':
+            if 'sifter_ip_addr' not in self.config:
+                raise RuntimeError(f"{server_yml}: the in-process bowtie grouper (the default) needs "
+                                   f"'sifter_ip_addr'. Use -e for an external grouper, or -G for no grouper.")
+            if not self.dedisp_config.has_grouper():
+                raise RuntimeError(f"{dd_yml}: the bowtie grouper (the default) needs the grouper_* "
+                                   f"params. Use -e or -G.")
+
+        return grouper
 
     def run(self):
         """Top-level lifecycle for the whole set of servers.
@@ -385,7 +426,15 @@ class RunServerHelper:
         if self.write_delay_sec > 0.0:
             atomic_print(f"  write_delay_sec = {self.write_delay_sec}  (artificial per-file ssd->nfs delay)")
         if self.no_dedispersion:
-            atomic_print(f"  no_dedispersion = True  (skip all GPU work; implies --no-grouper)")
+            atomic_print(f"  no_dedispersion = True  (skip all GPU work; implies no grouper)")
+        if self.grouper == 'bowtie':
+            atomic_print(f"  grouper = bowtie (in-process), sifter_ip_addr = {self.config['sifter_ip_addr']}")
+        elif self.grouper == 'external':
+            atomic_print(f"  grouper = external (-e)")
+        elif self.no_dedispersion:
+            atomic_print(f"  grouper = none (implied by -D)")
+        else:
+            atomic_print(f"  grouper = none (-G)")
 
     def _prepare_directories(self):
         # Check configured mountpoints are actually mounted BEFORE creating any
@@ -430,24 +479,35 @@ class RunServerHelper:
         for i in range(self.n):
             self._build_server(i)
 
-        # Phase 1.5: ping every grouper (a channel-level connect + drop, no
-        # Session/Handshake) BEFORE the slow bump-alloc wait, so a missing grouper
-        # fails fast here rather than after a long init. The real connection +
-        # Handshake happen later, once X-engine data has arrived: each FrbServer's
-        # processing thread wraps its grouper client in a GpuExternalGrouper, whose
-        # send thread connects.
+        # Phase 1.5: ping every grouper (external mode), or the sifter (bowtie mode),
+        # BEFORE the slow bump-alloc wait, so that a missing one fails fast here rather
+        # than after a long init. These are channel-level checks, which send no RPC.
+        # The real connections are made later, once X-engine data has arrived: each
+        # FrbServer's processing thread wraps its grouper client in a
+        # GpuExternalGrouper, whose send thread connects, or sends the sifter its
+        # configuration.
+        #
+        # If the ping fails, we print how to start the missing process, then re-raise.
+        # (This is why _print_help_lines omits these lines: once the servers are
+        # running, the grouper or sifter is necessarily already up.)
         for i, grouper_client in enumerate(self._grouper_clients):
-            if grouper_client is None:
-                continue
             atomic_print(f"Pinging grouper at {grouper_client.grouper_ip_addr} (server {i})...")
             try:
                 grouper_client.ping()
             except Exception:
-                # The grouper isn't up. Print how to start it (this is why
-                # _print_help_lines omits the grouper line -- once the servers are
-                # running, the grouper is necessarily already up), then re-raise.
                 grouper_addrs = ' '.join(self.config['grouper_ip_addrs'])
-                atomic_print(f"\nTo start toy grouper(s):  pirate_frb run toy_grouper (-s SIFTER_ADDR | -S) {grouper_addrs}\n\n")
+                sifter = f"-s {self.config['sifter_ip_addr']}" if ('sifter_ip_addr' in self.config) else "(-s SIFTER_ADDR | -S)"
+                atomic_print(f"\nTo start toy grouper(s):  pirate_frb run toy_grouper {sifter} {grouper_addrs}\n\n")
+                raise
+
+        # One ping suffices, since all servers share the sifter address.
+        if self._sifter_clients:
+            sifter_ip_addr = self.config['sifter_ip_addr']
+            atomic_print(f"Pinging sifter at {sifter_ip_addr}...")
+            try:
+                self._sifter_clients[0].ping()
+            except Exception:
+                atomic_print(f"\nTo start a toy sifter:  pirate_frb run toy_sifter {sifter_ip_addr}\n\n")
                 raise
 
         # Phase 2: wait for all 2 * num_servers async BumpAllocators to
@@ -576,12 +636,28 @@ class RunServerHelper:
             # FrbServer: ties together receivers, file writer, and RPC.
             # (Imported here to avoid circular import with __init__.py.)
             from . import FrbServer, FrbGrouperClient
-            # The grouper connection is owned C++-side by FrbGrouperClient. We
-            # only construct it here (no connect yet); it is pinged in phase 1.5
-            # (before the slow bump-alloc wait), and the FrbServer opens the real
-            # connection + Handshake later, from its GpuExternalGrouper.
-            grouper_client = (None if self.no_grouper
-                              else FrbGrouperClient(self.config['grouper_ip_addrs'][i]))
+            from .rpc import FrbSifterClient
+            # The grouper's client, which selects the FrbServer's grouper:
+            #
+            #   - external mode: an FrbGrouperClient. It owns the grouper connection
+            #     C++-side. We only construct it here (no connect yet); it is pinged
+            #     in phase 1.5 (before the slow bump-alloc wait), and the FrbServer
+            #     opens the real connection + Handshake later, from its
+            #     GpuExternalGrouper.
+            #
+            #   - bowtie mode: an FrbSifterClient, for the FrbServer's bowtie grouper.
+            #     One per server, all for the same sifter. Its defaults include
+            #     drop_on_failure=False: losing the sifter error-stops the server. We
+            #     own it, and close() it after stopping the server (_stop_all_servers()).
+            #     Saved before the FrbServer is built, so that a failed build still
+            #     closes it.
+            grouper_client = sifter_client = None
+            if self.grouper == 'external':
+                grouper_client = FrbGrouperClient(self.config['grouper_ip_addrs'][i])
+                self._grouper_clients.append(grouper_client)
+            elif self.grouper == 'bowtie':
+                sifter_client = FrbSifterClient(self.config['sifter_ip_addr'])
+                self._sifter_clients.append(sifter_client)
             server = FrbServer(self.dedisp_config, receivers, file_writer,
                                self.config['rpc_ip_addrs'][i],
                                self.config['ringbuf_nchunks'],
@@ -591,6 +667,7 @@ class RunServerHelper:
                                cuda_device_id=cuda_device_id,
                                processing_delay_sec=self.processing_delay_sec,
                                grouper_client=grouper_client,
+                               sifter_client=sifter_client,
                                no_dedispersion=self.no_dedispersion,
                                quiet=self.quiet,
                                # The host pool is SHARED with the frame ring buffer's
@@ -606,9 +683,6 @@ class RunServerHelper:
             # (rather than getting blocked on the first server's startup).
 
         self.servers.append(server)
-        # Stash the grouper client (None when no_grouper) for the phase-1.5 ping.
-        # (FrbServer holds it but does not expose it back to Python.)
-        self._grouper_clients.append(grouper_client)
         atomic_print(f"  Server {i} built (async init in progress).")
 
     def _print_server_details(self, i, vcpu_list, cuda_device_id):
@@ -617,14 +691,8 @@ class RunServerHelper:
         atomic_print(f"  cuda_device_id = {cuda_device_id}")
         atomic_print(f"  data_ip_addrs = {self.config['data_ip_addrs'][i]}")
         atomic_print(f"  rpc_ip_addr = {self.config['rpc_ip_addrs'][i]}")
-        grouper = '' if self.no_grouper else self.config['grouper_ip_addrs'][i]
-        if self.no_dedispersion:
-            grouper_note = "  (disabled via --no-dedispersion)"
-        elif self.no_grouper:
-            grouper_note = "  (disabled via --no-grouper)"
-        else:
-            grouper_note = ""
-        atomic_print(f"  grouper_ip_addr = {grouper!r}{grouper_note}")
+        if self.grouper == 'external':
+            atomic_print(f"  grouper_ip_addr = {self.config['grouper_ip_addrs'][i]}")
         atomic_print(f"  ssd_dir = {self.config['ssd_dirs'][i]}")
 
     def _check_mtus_for_server(self, i):
@@ -664,13 +732,18 @@ class RunServerHelper:
                     return
 
     def _stop_all_servers(self):
+        # Every server first, then every sifter client: a clean FrbServer.stop() doesn't
+        # reach the client, and close() then delivers the messages still queued (waiting
+        # up to 2 seconds) before stopping it.
         for server in self.servers:
             server.stop()
+        for sifter_client in self._sifter_clients:
+            sifter_client.close()
         atomic_print("All servers stopped.")
 
 
 def run_server(server_config_filename, dedispersion_config_filename,
-               processing_delay_sec=0.0, write_delay_sec=0.0, no_grouper=False,
+               processing_delay_sec=0.0, write_delay_sec=0.0, grouper='bowtie',
                no_dedispersion=False, quiet=False):
     """Main entry point for 'pirate_frb run server'.
 
@@ -682,14 +755,20 @@ def run_server(server_config_filename, dedispersion_config_filename,
     FileWriter to every SSD->NFS copy. Used to simulate a slow NFS mount,
     for testing the file-writing backlog seen by WriteFiles / StartStream.
 
-    no_grouper (default False): if True, disable the FrbGrouper RPC even when
-    'grouper_ip_addrs' is set in the config (the GpuDedisperser then runs
-    without a grouper).
+    grouper (default 'bowtie'): the grouper mode, one of
+
+      - 'bowtie': each server runs the bowtie grouper in-process, and sends its
+        events to the sifter at the server config's 'sifter_ip_addr'. Needs the
+        grouper_* params in the dedispersion config.
+      - 'external': each server feeds an external grouper process (e.g.
+        'pirate_frb run toy_grouper') at the server config's 'grouper_ip_addrs'.
+      - 'none': no grouper.
 
     no_dedispersion (default False): if True, the processing thread skips ALL
     GPU work (data is not even copied host->device, and no dequantization /
     dedispersion kernels run); the receive/assemble/ringbuf/reaper pipeline
-    still runs in full. Infrequently used corner case. Implies no_grouper.
+    still runs in full. Infrequently used corner case. Implies grouper='none'
+    (and can't be combined with grouper='external').
 
     quiet (default False): if True, suppress the per-chunk "FrbServer:
     beamset=..." stdout line (one per fully-processed chunk) on every server.
@@ -697,7 +776,7 @@ def run_server(server_config_filename, dedispersion_config_filename,
     helper = RunServerHelper(server_config_filename, dedispersion_config_filename,
                              processing_delay_sec=processing_delay_sec,
                              write_delay_sec=write_delay_sec,
-                             no_grouper=no_grouper,
+                             grouper=grouper,
                              no_dedispersion=no_dedispersion,
                              quiet=quiet)
     helper.run()

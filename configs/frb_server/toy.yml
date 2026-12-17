@@ -1,6 +1,9 @@
 # Toy config for testing on a single machine with loopback.
 # See cf05_production.yml for more info on file format.
 #
+# To start the sifter (first, in a separate terminal):
+#   pirate_frb run toy_sifter 127.0.0.1:7500
+#
 # To start the server (SSD/NFS dirs are created automatically):
 #   pirate_frb run server configs/frb_server/toy.yml configs/dedispersion/toy.yml
 #
@@ -30,9 +33,16 @@ data_ip_addrs:
 rpc_ip_addrs:
   - '127.0.0.1:6000'
 
-# FrbGrouper address (one per server). The FrbServer is the gRPC *client*; the
-# grouper (downstream consumer) is the server. Must be loopback (CUDA IPC
-# requires same node/GPU). Run with 'pirate_frb run server -G' to disable.
+# Sifter address, shared by all servers. Used by the default mode of 'run server',
+# in which each server runs the bowtie grouper in-process, and sends its events to
+# the sifter. The 'ip' may be a literal address, a glob or a device name, as for
+# rpc_ip_addrs (see cf05_production.yml).
+sifter_ip_addr: '127.0.0.1:7500'
+
+# FrbGrouper address (one per server). Used only with 'pirate_frb run server -e'
+# (an external grouper process). The FrbServer is the gRPC *client*; the grouper
+# (downstream consumer) is the server. Must be loopback (CUDA IPC requires same
+# node/GPU).
 grouper_ip_addrs:
   - '127.0.0.1:7000'
 

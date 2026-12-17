@@ -58,6 +58,7 @@ documentation snapshots (do not edit them by hand; regenerate by running
   host+GPU memory pools, ring buffer length, file-writing threads, SSD/NFS paths). Used by:
 
   ```
+  pirate_frb run toy_sifter 127.0.0.1:7500     # start a sifter (see notes/quick_start.md)
   pirate_frb run server configs/frb_server/toy.yml configs/dedispersion/toy.yml   # start server
   pirate_frb run fake_xengine 127.0.0.1:6000   # send fake X-engine data
   ```

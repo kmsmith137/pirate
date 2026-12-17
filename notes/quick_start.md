@@ -12,49 +12,56 @@ pirate_frb test -n 5
 
 The "toy" search is a subscale example which starts quickly, runs over the loopback network on
 a single node, and uses a small fraction of a single GPU.
-To run the full sequence (fake X-engine) -> (FRB search) -> (grouper) -> (sifter),
+To run the full sequence (fake X-engine) -> (FRB search, including the grouper) -> (sifter),
 run the following commands in separate terminal windows.
 ```
-# Window 1: start the sifter (waits for grouper to connect)
+# Window 1: start the sifter (waits for search to connect)
 pirate_frb run toy_sifter 127.0.0.1:7500
 
-# Window 2: start the grouper (waits for search to connect)
-pirate_frb run toy_grouper -s 127.0.0.1:7500 127.0.0.1:7000
-
-# Window 3: start the search (waits for fake X-engine to connect)
+# Window 2: start the search (waits for fake X-engine to connect)
 pirate_frb run server configs/frb_server/toy.yml configs/dedispersion/toy.yml
 
-# Window 4: start the fake X-engine.
-# Data will start streaming through all 4 processes.
+# Window 3: start the fake X-engine.
+# Data will start streaming through all 3 processes.
 # The -f flag randomly simulates FRBs.
 # The -g GAP_SEC flag puts a time gap between simulated FRBs.
 # The -s SIFTER_ADDR flag sends an event to the sifter for each simulated FRB.
 pirate_frb run fake_xengine -f -g 30 -s 127.0.0.1:7500 127.0.0.1:6000
 
-# Optional: in window 5, send RPC "status" requests to the server.
+# Optional: in window 4, send RPC "status" requests to the server.
 # This will monitor connections, files written, and ring buffer state.
 pirate_frb rpc status 127.0.0.1:6000
 
-# Optional: in window 6, send RPC "start_stream" requests to the server.
+# Optional: in window 5, send RPC "start_stream" requests to the server.
 # Here, we dump beam_id=10 for 1000 seconds. (The wallclock time will be smaller,
 # since the toy server runs faster than real time.) Filenames will be printed in
-# the 'rpc status' process (window 5) as they are written, and will look like:
+# the 'rpc status' process (window 4) as they are written, and will look like:
 #   ~/pirate_toy/toy_stream_{date}_{time}/frame_b{beam}_t{chunk}.asdf
 pirate_frb rpc start_stream -b 10 -d 1000 -s toy_stream 127.0.0.1:6000
 
-# Optional: in window 7, send RPC "show_streams" requests to the server.
+# Optional: in window 6, send RPC "show_streams" requests to the server.
 # This will show the status of current streams, and the last 5 inactive streams.
 # Note: there is also a command 'pirate_frb rpc cancel_stream'.
 pirate_frb rpc show_streams 127.0.0.1:6000
 
-# Optional: in window 8, send RPC "write_files" requests to the server, for randomly
-# chosen beams/times. Filenames will be printed in the 'rpc status' process (window 5)
+# Optional: in window 7, send RPC "write_files" requests to the server, for randomly
+# chosen beams/times. Filenames will be printed in the 'rpc status' process (window 4)
 # as they are written, and will look like:
 #   ~/pirate_toy/rand_write_{date}_{time}/frame_b{beam}_t{chunk}.asdf
 pirate_frb rpc rand_write 127.0.0.1:6000
 ```
+By default, the search runs its grouper (the "bowtie" grouper) in-process, and sends the
+grouper's events to the sifter at `sifter_ip_addr` in the server config.
+To run the grouper as a separate process (e.g. the toy grouper), start it before the server
+and add `-e` to `run server`. With `-G` there is no grouper. For example, the two commands
+below replace window 2 above:
+```
+pirate_frb run toy_grouper -s 127.0.0.1:7500 127.0.0.1:7000
+pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
+```
+
 In this example, we simulated FRBs and sent two event streams to the sifter.
-One event stream is sent by the search code (via the grouper) and represents the outcome of the search.
+One event stream is sent by the search code (via its grouper) and represents the outcome of the search.
 The other event stream is sent by the fake x-engine and represents the "truth": the list of simulated
 FRBs with parameters (DMs, arrival times, etc.)
 These event streams are distinguished by the `from_simulator` flag
@@ -66,58 +73,57 @@ The programs above have command-line args to "short-circuit" the downstream prog
 
 To end a run, Ctrl-C the last process (in this case, the toy sifter).
 Errors will cascade backwards, and all processes will stop (with error messages).
+If you Ctrl-C the server instead, it stops cleanly. Its sifter client usually prints one
+"abandoning chunk N" warning, which is expected: the stop usually lands in the middle of a chunk.
 
 ## Running a production search (cf00/cf05)
 
 The "production" search uses an entire node (cf05), with full CHORD parameters,
 and many beams. We use a different node (cf00) as the fake X-engine, and send data
 over the real network (not the loopback network). In this example, we run the
-sifter on cf05, but it could be run on cf00 (or a third node). Note that there
-are two grouper processes (one per GPU), each of which independently connects
-to the sifter.
+sifter on cf05, but it could be run on cf00 (or a third node), by changing
+`sifter_ip_addr` in the server config. Note that there are two servers (one per
+GPU), each of which runs its own grouper, and independently connects to the sifter.
 ```
-# Window 1 (cf05): start the sifter (waits for grouper to connect)
+# Window 1 (cf05): start the sifter (waits for search to connect)
 pirate_frb run toy_sifter 10.222.3.5:7500
 
-# Window 2 (cf05): start the grouper (waits for search to connect)
-pirate_frb run toy_grouper -s 10.222.3.5:7500 127.0.0.1:7000 127.0.0.1:7001
-
-# Window 3 (cf05): start the search (waits for fake X-engine to connect)
+# Window 2 (cf05): start the search (waits for fake X-engine to connect)
 pirate_frb run server configs/frb_server/cf05_production.yml configs/dedispersion/chord_sb2_et.yml
 
 # NOTE: you'll need to wait ~60 seconds before starting the fake x-engine,
 # while the production-scale server initializes. When it's ready, you'll see:
 # "All 2 server(s) started. Press Ctrl-C to stop.".
 
-# Window 4 (MUST BE ON CF00): start the fake X-engine.
-# Data will start streaming through all 4 processes.
+# Window 3 (MUST BE ON CF00): start the fake X-engine.
+# Data will start streaming through all 3 processes.
 # The -f flag randomly simulates FRBs.
 # The -s SIFTER_ADDR flag sends an event to the sifter for each simulated FRB.
 pirate_frb run fake_xengine -f -s 10.222.3.5:7500 10.222.3.5:6000 10.222.3.5:6001
 
-# Optional: window 5 (either cf00 or cf05): send RPC "status" requests to the server.
+# Optional: window 4 (either cf00 or cf05): send RPC "status" requests to the server.
 # This will monitor connections, files written, and ring buffer state.
 pirate_frb rpc status 10.222.3.5:6000 10.222.3.5:6001
 
-# Optional: in window 6, send RPC "start_stream" requests to the server.
+# Optional: in window 5, send RPC "start_stream" requests to the server.
 # Here, we dump beam_id=100 for 1000 seconds. Filenames will be printed in
-# the 'rpc status' process (window 5) as they are written, and will look like:
+# the 'rpc status' process (window 4) as they are written, and will look like:
 #   /mnt/cs00/data/{user}/prod_stream_{date}_{time}/frame_b{beam}_t{chunk}.asdf
 pirate_frb rpc start_stream -b 100 -d 1000 -s prod_stream 10.222.3.5:6000 10.222.3.5:6001
 
-# Optional: in window 7, send RPC "show_streams" requests to the server.
+# Optional: in window 6, send RPC "show_streams" requests to the server.
 # This will show the status of current streams, and the last 5 inactive streams.
 # Note: there is also a command 'pirate_frb rpc cancel_stream'.
 pirate_frb rpc show_streams 10.222.3.5:6000 10.222.3.5:6001
 
-# Optional: in window 8, send RPC "write_files" requests to the server, for randomly
-# chosen beams/times. Filenames will be printed in the 'rpc status' process (window 5)
+# Optional: in window 7, send RPC "write_files" requests to the server, for randomly
+# chosen beams/times. Filenames will be printed in the 'rpc status' process (window 4)
 # as they are written, and will look like:
 #   /mnt/cs00/data/{user}/rand_write_{date}_{time}/frame_b{beam}_t{chunk}.asdf
 pirate_frb rpc rand_write 10.222.3.5:6000 10.222.3.5:6001
 ```
-See above for more info on the simulated FRB event streams, or on "short-circuting" the
-sequence of programs.
+See above for more info on the simulated FRB event streams, on running the grouper as a
+separate process (`-e`), or on "short-circuting" the sequence of programs.
 
 ## Running an offline dedisperser
 

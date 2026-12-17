@@ -2834,7 +2834,9 @@ def random_kernels(args):
 
 def parse_run_server(subparsers):
     help_text = "Start FRB server(s) from an frb_server .yml file and a dedispersion .yml file"
-    parser = subparsers.add_parser("server", help=help_text, description=help_text)
+    description = (help_text + ". By default, each server runs the bowtie grouper in-process, "
+                   "and sends its events to the sifter at the server yaml's sifter_ip_addr.")
+    parser = subparsers.add_parser("server", help=help_text, description=description)
     parser.set_defaults(func=run_server_command)
     parser.add_argument('server_config', help='Path to FrbServer YAML config file')
     parser.add_argument('dedispersion_config', help='Path to DedispersionConfig YAML file')
@@ -2847,17 +2849,21 @@ def parse_run_server(subparsers):
                              'FileWriter to every SSD->NFS copy. Used to simulate a '
                              'slow NFS mount, for testing the file-writing backlog '
                              'seen by write_files / start_stream.')
-    parser.add_argument('-G', '--no-grouper', action='store_true',
-                        help='Disable FrbGrouper RPC even if grouper_ip_addrs '
-                             'is set in the config (the GpuDedisperser then runs '
-                             'without a grouper).')
+    grouper_group = parser.add_mutually_exclusive_group()
+    grouper_group.add_argument('-G', '--no-grouper', action='store_true',
+                               help='Run without a grouper.')
+    grouper_group.add_argument('-e', '--external-grouper', action='store_true',
+                               help="Use an external grouper process (e.g. 'pirate_frb run "
+                                    "toy_grouper') at the server yaml's grouper_ip_addrs, "
+                                    "instead of the in-process bowtie grouper.")
     parser.add_argument('-D', '--no-dedispersion', action='store_true',
                         help='Skip ALL GPU work in the processing thread: data '
                              'is not even copied host->GPU, and no dequantization '
                              'or dedispersion kernels run. The '
                              'receive/assemble/ringbuf path still runs in full '
                              '(the dedisperser is still built, just never fed). '
-                             'Implies --no-grouper. Infrequently used corner case.')
+                             "Implies -G; can't be combined with -e. Infrequently "
+                             'used corner case.')
     parser.add_argument('-q', '--quiet', action='store_true',
                         help='Suppress the per-chunk "FrbServer: beamset=..." line '
                              '(printed once per fully-processed time chunk).')
@@ -2865,10 +2871,16 @@ def parse_run_server(subparsers):
 
 def run_server_command(args):
     from .run_server import run_server
+    if args.no_grouper:
+        grouper = 'none'
+    elif args.external_grouper:
+        grouper = 'external'
+    else:
+        grouper = 'bowtie'
     run_server(args.server_config, args.dedispersion_config,
                processing_delay_sec=args.processing_delay,
                write_delay_sec=args.write_delay,
-               no_grouper=args.no_grouper,
+               grouper=grouper,
                no_dedispersion=args.no_dedispersion,
                quiet=args.quiet)
 

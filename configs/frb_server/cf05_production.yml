@@ -1,6 +1,9 @@
 # This file starts a full-node (i.e. both CPUs) production server with full CHORD parameters.
 # Files are written through local SSD cache to a real NFS server (/mnt/cs00/data).
 #
+# To start the sifter on cf05 (first, in a separate terminal):
+#   pirate_frb run toy_sifter 10.222.3.5:7500
+#
 # To start server on cf05:
 #   pirate_frb run server configs/frb_server/cf05_production.yml configs/dedispersion/chord_sb2_et.yml
 #
@@ -65,9 +68,16 @@ rpc_ip_addrs:
   - '10.222.3.*:6000'
   - '10.222.3.*:6001'
 
-# FrbGrouper addresses (one per server). The FrbServer is the gRPC *client*;
-# the grouper (downstream consumer) is the server. Must be loopback (CUDA IPC
-# requires same node/GPU). Run with 'pirate_frb run server -G' to disable.
+# 'sifter_ip_addr' is the sifter's 'ip:port', shared by all servers. Used by the default mode
+# of 'run server', in which each server runs the bowtie grouper in-process, and sends its events
+# to the sifter. The 'ip' accepts the same literal / glob / device-name forms as rpc_ip_addrs
+# above. Here, the glob puts the sifter on the node that runs the server.
+
+sifter_ip_addr: '10.222.3.*:7500'
+
+# FrbGrouper addresses (one per server). Used only with 'pirate_frb run server -e' (an
+# external grouper process). The FrbServer is the gRPC *client*; the grouper (downstream
+# consumer) is the server. Must be loopback (CUDA IPC requires same node/GPU).
 grouper_ip_addrs:
   - '127.0.0.1:7000'
   - '127.0.0.1:7001'
