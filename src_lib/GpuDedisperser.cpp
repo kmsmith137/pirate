@@ -1967,7 +1967,8 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
                     ref_argmax[itree] = gdd_out.out_argmax.at(itree).to_host();
                 }
 
-                vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_max, ref_argmax, ichunk, ibatch);
+                Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_max, ref_argmax, ichunk, ibatch, ref_cg);
                 check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }
@@ -2041,7 +2042,8 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
 
         for (long ichunk = nchunks; ichunk < nchunks + grouper->flush_nchunks; ichunk++) {
             for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-                vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_max, zero_argmax, ichunk, ibatch);
+                Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_max, zero_argmax, ichunk, ibatch, ref_cg);
                 check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }

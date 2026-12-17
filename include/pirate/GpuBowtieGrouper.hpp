@@ -77,9 +77,18 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // threshold, and its token has Dcore 0), so these calls decide the remaining cells as if the
 // stream continued with S/N 0, and report no events of their own.
 //
+// COARSE-GRAINED S/N. For each beam, each call also reports 'coarsegrain_snr': the largest S/N
+// among the cells that the call decides, over all trees. Those are the cells that the call's
+// events come from, so the value is at least the S/N of each of the call's events. Only
+// finite, positive S/N values count (the out_argmax token is ignored), so the value is >= 0,
+// and 0 if no decided cell has a positive S/N. Like the events, it covers the global columns
+// [ichunk*nt_out - lag, (ichunk+1)*nt_out - lag) of each row, i.e. it lags the chunk by L
+// columns (more near DM seams). The first flush calls report the tail of the real data, and
+// later ones report 0.
+//
 // OUTPUT. For each beam, each call returns the best events it decided (at most K =
-// max_events_per_beam, sorted best first), plus the number decided before truncation. The
-// kernel writes them, for the beams of one batch, in a packed format:
+// max_events_per_beam, sorted best first), the number decided before truncation, and the
+// coarse-grained S/N. The kernel writes them, for the beams of one batch, in a packed format:
 //
 //   out_events: shape (beams_per_batch, K, 4), uint32. Each beam's best events, best first;
 //     unused slots are all-zero. An event is 4 words:
@@ -92,6 +101,9 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //
 //   out_nevents: shape (beams_per_batch,), uint32. The number of events decided in this
 //     call, before truncation to K.
+//
+//   out_coarsegrain_snr: shape (beams_per_batch,), float32. The coarse-grained S/N (see
+//     "COARSE-GRAINED S/N" above).
 //
 // API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each process_batch()
 // takes one batch of GpuDedisperser::Outputs. Its kernels write the packed output straight into
@@ -166,16 +178,17 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // The NULL stream is allowed, but is not the default.
 
     // Entry point. Low-level call: processes one batch like process_batch(), but writes its
-    // events to the caller's arrays: out_events (bpb, K, 4) and out_nevents (bpb), on the GPU or
-    // in pinned host memory (af_rhost), contiguous, 16-byte aligned (see "OUTPUT" above). Same
-    // call-order rules as process_batch(), but the CALLER orders a batch's consecutive chunks on
-    // the GPU (same stream, or an event), and reads the outputs once the stream has finished.
-    // There is no end of stream: a caller who wants every event processes flush_nchunks chunks
-    // of zeros itself. Can't be mixed with process_batch() and flush() on one object (throws).
-    // Used by test_random() and time_selected().
+    // outputs to the caller's arrays: out_events (bpb, K, 4), out_nevents (bpb) and
+    // out_coarsegrain_snr (bpb), on the GPU or in pinned host memory (af_rhost), contiguous, with
+    // out_events 16-byte aligned (see "OUTPUT" above). Same call-order rules as process_batch(),
+    // but the CALLER orders a batch's consecutive chunks on the GPU (same stream, or an event),
+    // and reads the outputs once the stream has finished. There is no end of stream: a caller
+    // who wants every event processes flush_nchunks chunks of zeros itself. Can't be mixed with
+    // process_batch() and flush() on one object (throws). Used by test_random() and
+    // time_selected().
     void process_batch_raw(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch,
                            const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
-                           cudaStream_t stream);
+                           const ksgpu::Array<float> &out_coarsegrain_snr, cudaStream_t stream);
 
     // Unpacks one call's 'out_events' (shape (bpb, K, 4), on the host). Returns at most
     // max_events_per_beam events per beam, beam by beam, best first.
@@ -221,8 +234,9 @@ struct GpuBowtieGrouper : public GpuGrouperBase
 
     // Host event ring, in pinned host memory: slot (seq_id % nevent_slots) holds the outputs of
     // process_batch() call seq_id, until the event thread has converted them.
-    ksgpu::Array<uint> host_events;     // shape (nevent_slots, beams_per_batch, K, 4)
-    ksgpu::Array<uint> host_nevents;    // shape (nevent_slots, beams_per_batch)
+    ksgpu::Array<uint> host_events;            // shape (nevent_slots, beams_per_batch, K, 4)
+    ksgpu::Array<uint> host_nevents;           // shape (nevent_slots, beams_per_batch)
+    ksgpu::Array<float> host_coarsegrain_snr;  // shape (nevent_slots, beams_per_batch)
 
 protected:
     GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nevent_slots);
@@ -281,7 +295,8 @@ protected:
     // (GpuGrouperBase::_check_batch()) and the call order (GpuGrouperBase::_advance_seq_id()).
     void _launch_kernels(const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
                          const ksgpu::Array<ulong> &zeroed_scratch, const ksgpu::Array<uint> &out_events,
-                         const ksgpu::Array<uint> &out_nevents, long ichunk, long ibatch, cudaStream_t stream);
+                         const ksgpu::Array<uint> &out_nevents, const ksgpu::Array<float> &out_coarsegrain_snr,
+                         long ichunk, long ibatch, cudaStream_t stream);
 
     void worker_main();
     void _worker_main();
@@ -300,13 +315,16 @@ struct ReferenceBowtieGrouper
 
     // Inputs (host, length ntrees): out_max[itree], out_argmax[itree] with shape
     // (beams_per_batch, ndm_out, nt_out). Returns EVERY event decided in this call (not
-    // truncated to max_events_per_beam), sorted by beam and then best first. Calls must come in
-    // the order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ... (throws otherwise). To end the
+    // truncated to max_events_per_beam), sorted by beam and then best first, and writes each
+    // beam's coarse-grained S/N (see "COARSE-GRAINED S/N" in the GpuBowtieGrouper comment) to
+    // 'out_coarsegrain_snr', a host array of shape (beams_per_batch,). Calls must come in the
+    // order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ... (throws otherwise). To end the
     // stream, the caller processes flush_nchunks more chunks of zeros, as
     // GpuGrouperBase::flush() does.
     std::vector<BowtieEvent> process_batch(const std::vector<ksgpu::Array<float>> &out_max,
                                            const std::vector<ksgpu::Array<uint>> &out_argmax,
-                                           long ichunk, long ibatch);
+                                           long ichunk, long ibatch,
+                                           const ksgpu::Array<float> &out_coarsegrain_snr);
 
     // ------------------------  Members  ------------------------
 
@@ -334,8 +352,9 @@ struct ReferenceBowtieGrouper
                         const std::vector<ksgpu::Array<uint>> &out_argmax,
                         long ibatch);
 
-    // Helper for process_batch(): returns the events decided in call (ichunk, ibatch).
-    std::vector<BowtieEvent> _decide(long ichunk, long ibatch) const;
+    // Helper for process_batch(): returns the events decided in call (ichunk, ibatch), and
+    // writes the coarse-grained S/N.
+    std::vector<BowtieEvent> _decide(long ichunk, long ibatch, const ksgpu::Array<float> &out_coarsegrain_snr) const;
 };
 
 
