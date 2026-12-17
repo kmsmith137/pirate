@@ -69,7 +69,7 @@ class ChimeRunWriter:
             mm('vhat', itree, np.float64, shape + (2,))
 
     def write_chunk(self, ichunk, cd, weights, rw):
-        """Copy chunk 'ichunk' of 'cd' to the files: its ``out_max`` and ``out_argmax``, the
+        """Copy chunk 'ichunk' of 'cd' to the files: its ``coarse_snr`` and ``argmax_token``, the
         weights it used, :meth:`ChimeDedisperser.normalized_mean_square`, and the trigger mask
         and the estimator's state from 'rw'. The copies are queued on the current stream, which
         must be the one the chunk ran on, and wait for it.
@@ -88,8 +88,8 @@ class ChimeRunWriter:
         """
         a = self._arrays
         for itree in range(self.ntrees):
-            cd.out_max[itree][0].get(out=a['coarse_snr'][itree][ichunk])
-            cd.out_argmax[itree][0].get(out=a['argmax_token'][itree][ichunk])
+            cd.coarse_snr[itree][0].get(out=a['coarse_snr'][itree][ichunk])
+            cd.argmax_token[itree][0].get(out=a['argmax_token'][itree][ichunk])
             a['nmsq'][itree][ichunk] = cd.normalized_mean_square(itree).get()
             a['weights'][itree][ichunk] = np.asarray(weights[itree])[0, :, 0, :, :]
             est = rw.estimators[itree]

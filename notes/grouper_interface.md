@@ -4,7 +4,7 @@ The next step after the FRB search (`pirate`) is the "grouper".
 The grouper is a python program which receives dedispersion
 outputs from `pirate`.
 (The "dedispersion outputs" consist of a pair of 2-d arrays
-`out_max`, `out_argmax` in the dm/time plane, for each dedispersion
+`coarse_snr`, `argmax_token` in the dm/time plane, for each dedispersion
 "tree" and for each beam. See below.)
 
 The purpose of the grouper is to identify peaks in the dm/time plane,
@@ -23,7 +23,7 @@ if possible, and process them with `cupy`.
  - `FrbGrouper`: for managing communication with pirate.
  - `FrbSifterClient`: for managing communication with the sifter.
  - `FrbEventList`: a list of events in physical units, sent to the sifter.
- - `GpuDedisperserOutputs`: helper class for storing dedispersion output arrays.
+ - `FrbSnrMap`: helper class for storing dedispersion output arrays.
  - Protocol for pirate-grouper communication: [`grpc/frb_grouper.proto`](../grpc/frb_grouper.proto).
  - Protocol for grouper-sifter communication: [`grpc/frb_sifter.proto`](../grpc/frb_sifter.proto).
 
@@ -67,40 +67,40 @@ with sifter_cm as sifter, grouper_cm as grouper:
 
     for ichunk in itertools.count():  # outer loop over time chunks
         # Per-beam accumulators over (tree, dm, time): the peak SNR, its argmax, and the
-        # winning out_argmax token. All GPU-resident, updated entirely on the GPU below.
+        # winning argmax token. All GPU-resident, updated entirely on the GPU below.
         per_beam_max   = cp.full((nbeams_tot,), -cp.inf, dtype=cp.float32)  # peak snr
         per_beam_tree  = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(tree index)
         per_beam_idm   = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(dm index)
         per_beam_itime = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(time index)
-        per_beam_token = cp.zeros((nbeams_tot,), dtype=cp.uint32)           # out_argmax token at the argmax
+        per_beam_argmax_token = cp.zeros((nbeams_tot,), dtype=cp.uint32)    # argmax token at the argmax
 
         for ibatch in range(nbatches):          # inner loop over beam batches
             beam0 = ibatch * beams_per_batch    # global index of this batch's first beam
 
-            # Inside the inner context manager, you can use the 'output' object
-            # (of type GpuDedisperserOutputs) to get the (out_max, out_argmax) arrays.
+            # Inside the inner context manager, you can use the 'snrmap' object
+            # (of type FrbSnrMap) to get the (coarse_snr, argmax_token) arrays.
             #
             # WARNING: these arrays are only valid inside the context manager!
             # (They are "raw" pointers to GPU memory, which will be reused
             # when the context manager exits, even if you keep references.)
 
-            with grouper.get_output(ichunk, ibatch) as outputs:
+            with grouper.get_output(ichunk, ibatch) as snrmap:
                 # Loop over dedispersion trees.
-                # 'tree_out' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
-                for itree, tree_out in enumerate(outputs.out_max):
+                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
+                for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
                     # Per-beam max SNR + its (dm, time) argmax for this batch's beams.
                     # Done entirely on GPU; no gpu<->host copies in sight!
-                    bpb, ndm, nt = tree_out.shape
-                    flat = tree_out.reshape(bpb, ndm * nt)
+                    bpb, ndm, nt = tree_coarse_snr.shape
+                    flat = tree_coarse_snr.reshape(bpb, ndm * nt)
                     beam_max = flat.max(axis=1)
                     beam_arg = flat.argmax(axis=1)
                     beam_idm, beam_itime = beam_arg // nt, beam_arg % nt
 
-                    # Winning out_argmax token, gathered at the same argmax position.
-                    # (Must happen here, inside the context manager, while out_argmax
+                    # Winning argmax token, gathered at the same argmax position.
+                    # (Must happen here, inside the context manager, while argmax_token
                     # is valid -- create_events() decodes the tokens later.)
-                    flat_arg = outputs.out_argmax[itree].reshape(bpb, ndm * nt)
-                    beam_tok = flat_arg[cp.arange(bpb), beam_arg]
+                    flat_argmax_token = snrmap.argmax_token[itree].reshape(bpb, ndm * nt)
+                    beam_argmax_token = flat_argmax_token[cp.arange(bpb), beam_arg]
 
                     sl = slice(beam0, beam0 + bpb)
                     upd = beam_max > per_beam_max[sl]
@@ -108,19 +108,19 @@ with sifter_cm as sifter, grouper_cm as grouper:
                     per_beam_tree[sl]  = cp.where(upd, itree,      per_beam_tree[sl])
                     per_beam_idm[sl]   = cp.where(upd, beam_idm,   per_beam_idm[sl])
                     per_beam_itime[sl] = cp.where(upd, beam_itime, per_beam_itime[sl])
-                    per_beam_token[sl] = cp.where(upd, beam_tok,   per_beam_token[sl])
+                    per_beam_argmax_token[sl] = cp.where(upd, beam_argmax_token, per_beam_argmax_token[sl])
 
         # Now we have one event per beam whose peak SNR exceeds threshold (0 <= nevents <= nbeams).
-        # Events are identified by (snr, itree, ibeam, idm, itime, token) on the GPU. We copy this
-        # data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
-        # width, frequency subband) by decoding the out_argmax tokens. The math is explained in
+        # Events are identified by (snr, itree, ibeam, idm, itime, argmax token) on the GPU. We copy
+        # this data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
+        # width, frequency subband) by decoding the argmax tokens. The math is explained in
         # notes/dedispersion.tex, and is implemented in a helper method
         # grouper.create_events(), which returns an FrbEventList.
 
         ibeam = cp.nonzero(per_beam_max > snr_threshold)[0]   # global indices of above-threshold beams
         events = grouper.create_events(ichunk, per_beam_tree[ibeam], ibeam,
                                        per_beam_idm[ibeam], per_beam_itime[ibeam],
-                                       per_beam_max[ibeam], per_beam_token[ibeam])
+                                       per_beam_max[ibeam], per_beam_argmax_token[ibeam])
 
         # The chunk's FPGA window. (ichunk is zero-based, and initial_chunk is the absolute
         # index of the producer's first chunk.)
@@ -216,7 +216,7 @@ when `pirate` is started, and passed through to the grouper mostly unmodified
 values in the X-engine are different from the "static" values in the config file:
 `zone_nfreq`, `zone_freq_edges`, `time_sample_ms`, `beams_per_gpu`.
 
-## Data arrays and GpuDedisperserOutputs context manager
+## Data arrays and FrbSnrMap context manager
 
 Dedispersion outputs are processed in the following loop structure
 (see example code above):
@@ -224,7 +224,7 @@ Dedispersion outputs are processed in the following loop structure
  - Outer loop over time "chunks"
  
  - Middle loop over beam "batches". Call `FrbGrouper.get_output()` once per
-   iteration of the middle loop, to get a `GpuDedisperserOutputs`
+   iteration of the middle loop, to get an `FrbSnrMap`
    object.
    
  - Inner loop over dedispersion trees. For each tree, the dedispersion outputs are
@@ -235,7 +235,7 @@ Here are some details that are not obvious from the example code:
 
  - Each batch must be fully processed by the grouper, before moving on to the
    next batch. This is because the dedispersion output array is only valid inside
-   its `GpuDedisperserOutputs` context manager.
+   its `FrbSnrMap` context manager.
 
    If you must process multiple batches in parallel, or save a previous batch,
    then you'll need to copy data. (Don't save a reference to the original array,
@@ -275,10 +275,11 @@ Here are some details that are not obvious from the example code:
 
    For a lot more info on these details, see the dedispersion tex notes.
 
- - The dedisperser passes `out_argmax` arrays to the grouper, to indicate which
+ - The dedisperser passes `argmax_token` arrays to the grouper, to indicate which
    fine-grained (dm, time, frequency subband, peak-finding width) is responsible
-   for each coarse-grained maximum SNR. Each `out_argmax` element is a uint32
-   "token" in an encoding that's convenient for the GPU kernel.
+   for each element of the coarse SNR array (`coarse_snr`). Each `argmax_token`
+   element is a uint32 "argmax token" in an encoding that's convenient for the GPU
+   kernel.
 
    `FrbGrouper.create_events()` decodes these tokens (with
    `FrbEventList.from_dedisperser_output()`, which calls the `decode_argmax()` and
@@ -288,7 +289,7 @@ Here are some details that are not obvious from the example code:
    coarse-pixel centers. The grouper's job is to gather each
    selected peak's token on the GPU (inside the `get_output()` context
    manager, while the arrays are valid -- see the example code above) and pass
-   it to `create_events()` via the `argmax` argument.
+   it to `create_events()` via the `argmax_token` argument.
 
    Decoding goes through a `DedispersionPlan` that the grouper rebuilds at
    handshake time from the two yamls, via

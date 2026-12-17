@@ -9,7 +9,7 @@ of the FrbServer's two grouper modes, with equal odds:
     GpuExternalGrouper). Like 'test --dd', this compares GPU dedispersion outputs
     against a CPU reference, but end-to-end: the same frames are fed through a
     ReferenceDequantizationKernel + ReferenceDedisperser in the test process. The
-    per-(chunk, batch, tree) outputs (out_max, out_argmax) are compared the same way
+    per-(chunk, batch, tree) outputs (coarse_snr, argmax_token) are compared the same way
     GpuDedisperser::test_one() compares its GPU/CPU outputs.
 
   - 'bowtie': the FrbServer runs a GpuBowtieGrouper in-process, whose events go
@@ -38,7 +38,7 @@ junk chunks to flush the last 2 real chunks. In external mode, peak-finding
 weights are randomized ONCE, in the window after the FrbServer publishes its
 dedisperser (which happens once chunk 0's data has arrived) but before anything
 is assembled (which requires chunk 2's data) -- so the fill cannot race the
-dedispersion kernels. In bowtie mode, the analytic weights stay, so that out_max
+dedispersion kernels. In bowtie mode, the analytic weights stay, so that coarse_snr
 is an S/N.
 
 Run via: python -m pirate_frb test --serv
@@ -103,30 +103,30 @@ def _corner_events(plan):
             for ito in (0, trees[it].nt_out - 1)]
 
 
-def _gather_peaks(g, ibatch, out):
-    """For each tree and each beam of one batch: the (dm, time) argmax of out_max, and the
-    out_argmax token there, gathered on the GPU as pirate_frb/run_toy_grouper.py does.
+def _gather_peaks(g, ibatch, snrmap):
+    """For each tree and each beam of one batch: the (dm, time) argmax of coarse_snr, and the
+    argmax token there, gathered on the GPU as pirate_frb/run_toy_grouper.py does.
 
-    Must be called inside g.get_output(), while 'out' is valid. Returns cupy arrays
-    (itrees, ibeams, idm, itime, snr, tokens) in the form FrbGrouper.create_events() takes,
-    one event per (tree, beam), with global beam indices.
+    Must be called inside g.get_output(), while 'snrmap' is valid. Returns cupy arrays
+    (itrees, ibeams, idm, itime, snr, argmax_token) in the form FrbGrouper.create_events()
+    takes, one event per (tree, beam), with global beam indices.
     """
     import cupy as cp
 
     beam0 = ibatch * g.beams_per_batch
     cols = ([], [], [], [], [], [])
 
-    for itree, (omax, oarg) in enumerate(zip(out.out_max, out.out_argmax)):
-        bpb, ndm, nt = omax.shape
-        flat_max = omax.reshape(bpb, ndm * nt)
-        iflat = flat_max.argmax(axis=1)
+    for itree, (coarse_snr, argmax_token) in enumerate(zip(snrmap.coarse_snr, snrmap.argmax_token)):
+        bpb, ndm, nt = coarse_snr.shape
+        flat_coarse_snr = coarse_snr.reshape(bpb, ndm * nt)
+        iflat = flat_coarse_snr.argmax(axis=1)
         ib = cp.arange(bpb)
         vals = (cp.full(bpb, itree, dtype=cp.int64),
                 beam0 + cp.arange(bpb, dtype=cp.int64),
                 iflat // nt,
                 iflat % nt,
-                flat_max[ib, iflat].astype(cp.float32),
-                oarg.reshape(bpb, ndm * nt)[ib, iflat])
+                flat_coarse_snr[ib, iflat].astype(cp.float32),
+                argmax_token.reshape(bpb, ndm * nt)[ib, iflat])
         for c, v in zip(cols, vals):
             c.append(v)
 
@@ -134,7 +134,7 @@ def _gather_peaks(g, ibatch, out):
 
 
 def _check_create_events(g, ichunk, peaks):
-    """Decode real producer tokens through FrbGrouper.create_events(), the production event
+    """Decode real producer argmax tokens through FrbGrouper.create_events(), the production event
     path (pirate_frb.rpc.FrbGrouper), and check that it returns one event per input, with
     finite values. 'peaks' is the output of _gather_peaks()."""
 
@@ -192,17 +192,17 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
                 for ibatch in range(g.nbatches):
                     # One batch goes through create_events(), the production event path.
                     check_events = (ichunk == nchunks - 1) and (ibatch == 0)
-                    with g.get_output(ichunk, ibatch) as out:
-                        assert out.ichunk_zero_based == ichunk
+                    with g.get_output(ichunk, ibatch) as snrmap:
+                        assert snrmap.ichunk_zero_based == ichunk
                         # Host-copy INSIDE the context manager -- the arrays are
                         # raw views of the IPC-mapped ring buffer, only valid here.
-                        gpu_max = [cp.asnumpy(a) for a in out.out_max]
-                        gpu_tok = [cp.asnumpy(a) for a in out.out_argmax]
+                        gpu_coarse_snr = [cp.asnumpy(a) for a in snrmap.coarse_snr]
+                        gpu_argmax_token = [cp.asnumpy(a) for a in snrmap.argmax_token]
                         if check_events:
-                            peaks = _gather_peaks(g, ibatch, out)
+                            peaks = _gather_peaks(g, ibatch, snrmap)
                     if check_events:
                         _check_create_events(g, ichunk, peaks)
-                    out_queue.put(('out', ichunk, ibatch, gpu_max, gpu_tok))
+                    out_queue.put(('out', ichunk, ibatch, gpu_coarse_snr, gpu_argmax_token))
             out_queue.put(('done',))
             # Hold the grouper Session open until the parent has stopped the
             # server. Then the server's receive thread is unblocked by its own
@@ -676,7 +676,7 @@ class ServerTester:
             self.wt.append(w)
 
         # Reference chain. Dcores are the GPU cdd2 kernels' own, so the reference
-        # peak-finder emits exactly the same out_argmax tokens.
+        # peak-finder emits exactly the same argmax tokens.
         self.rdd = ReferenceDedisperser(plan, sophistication=2, Dcores=dd.Dcores)
         self.rdqk = ReferenceDequantizationKernel(self.B, p['total_nfreq'],
                                                   p['time_samples_per_chunk'])
@@ -801,9 +801,9 @@ class ServerTester:
 
         Runs the reference (dequantize + dedisperse) for each batch of the
         chunk, pops the child's corresponding output message, and compares
-        out_max directly and out_argmax via eval_tokens -- exactly the
+        coarse_snr directly and argmax_token via eval_tokens -- exactly the
         GPU-vs-reference comparison in GpuDedisperser::test_one().
-        Returns the max |gpu - ref| out_max deviation over the chunk.
+        Returns the max |gpu - ref| coarse_snr deviation over the chunk.
         """
         fs = self.framesets.pop(self.c0 + z)
         maxdiff = 0.0
@@ -827,25 +827,26 @@ class ServerTester:
             # GPU outputs from the child (strictly ordered).
             msg = self._queue_get()
             assert msg[0] == 'out', f"expected output message, got {msg[0]!r}"
-            _, zi, bi, gpu_max, gpu_tok = msg
+            _, zi, bi, gpu_coarse_snr, gpu_argmax_token = msg
             assert (zi, bi) == (z, ibatch), \
                 f"out-of-order grouper output: got {(zi, bi)}, expected {(z, ibatch)}"
 
             for t in range(self.ntrees):
                 wt_ref = np.asarray(self.rdd.wt_arrays[t])
-                ref = np.asarray(self.rdd.out_max[t])
+                ref = np.asarray(self.rdd.coarse_snr[t])
                 epsabs, epsrel = peak_finding_test_tolerance(
                     self.tol_dtype, self.tol_n[t], float(np.max(np.abs(ref))))
                 d = ksgpu.assert_arrays_equal(
-                    self.rdd.out_max[t], gpu_max[t], "ref_max", "gpu_max",
+                    self.rdd.coarse_snr[t], gpu_coarse_snr[t], "ref_coarse_snr", "gpu_coarse_snr",
                     ["beam", "pfdm", "pft"], epsabs=epsabs, epsrel=epsrel)
                 maxdiff = max(maxdiff, d)
 
-                # out_argmax: evaluate the GPU tokens with the reference kernel +
-                # weights; must reproduce the reference max (within eps).
-                self.pf_kernels[t].eval_tokens(self.pf_tmp[t], gpu_tok[t], wt_ref)
+                # argmax_token: evaluate the GPU argmax tokens with the reference kernel +
+                # weights; must reproduce the reference coarse_snr (within eps).
+                self.pf_kernels[t].eval_tokens(self.pf_tmp[t], gpu_argmax_token[t], wt_ref)
                 d = ksgpu.assert_arrays_equal(
-                    self.rdd.out_max[t], self.pf_tmp[t], "ref_max", "gpu_tokens",
+                    self.rdd.coarse_snr[t], self.pf_tmp[t], "ref_coarse_snr",
+                    "eval_tokens(gpu_argmax_token)",
                     ["beam", "pfdm", "pft"], epsabs=epsabs, epsrel=epsrel)
                 maxdiff = max(maxdiff, d)
 

@@ -94,7 +94,7 @@ class ChimeOfflineDedisperser:
     the first data block, as the dedisperser does. With ``prelude=True`` (the default) the
     filler is settled by then; with ``prelude=False``, the whole search starts from zero at the
     first data block, as bonsai did, the filler's ramp lengthens the startup, and there is no
-    minimum length. The run directory keeps ``out_max`` unmasked, and saves the trigger mask
+    minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger mask
     beside it (:meth:`ChimeRunReader.trigger_mask`).
 
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is

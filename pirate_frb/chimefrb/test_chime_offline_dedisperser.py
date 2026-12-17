@@ -16,7 +16,7 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
     second ChimeRunningWeights, updated after every block from the record entry and acc, its
-    weights set for the next block: out_max, out_argmax, nmsq (normalized_mean_square()), the
+    weights set for the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
     does not save it, and the reader gives None). The chunks have stationary statistics, and
@@ -28,7 +28,7 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks, and data shorter than tau raise before anything is written; without the prelude, data
 shorter than tau run. And ChimeRunReader reads the directory back, the trigger mask applied to
-out_max and global_max() by default, and refuses it once a weights file has the wrong shape.
+coarse_snr and global_max() by default, and refuses it once a weights file has the wrong shape.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
 this test alone) that fail. Of the 20 draws, 12 have a prelude; 18 have nonzero weights in
@@ -217,7 +217,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     for (itree, wt) in enumerate(weights):
         cd.set_weights(itree, wt)
 
-    keys = ('out_max', 'out_argmax', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
+    keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
     ret.update({key: [[] for _ in weights] for key in keys})
     ret.update(filler=[], record=[], masks=[], rfimask=[])
     for k in range(nblocks):
@@ -227,8 +227,8 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
         vbar = variance_record_from_state(state_h, nfreq_bins)
         rw.update(vbar, cd.acc)
         for itree in range(cd.ntrees):
-            ret['out_max'][itree].append(cp.asnumpy(cd.out_max[itree][0]))
-            ret['out_argmax'][itree].append(cp.asnumpy(cd.out_argmax[itree][0]))
+            ret['coarse_snr'][itree].append(cp.asnumpy(cd.coarse_snr[itree][0]))
+            ret['argmax_token'][itree].append(cp.asnumpy(cd.argmax_token[itree][0]))
             ret['nmsq'][itree].append(cp.asnumpy(cd.normalized_mean_square(itree)).astype(np.float32))
             ret['weights'][itree].append(np.array(weights[itree][0, :, 0]))       # in force for block k
             ret['mask'][itree].append(rw.mask_rows[itree])
@@ -281,14 +281,14 @@ def _check_common_accessors(rng, run, want, tag):
             assert np.array_equal(got[:, j], w[:, cells[0]] if cells else np.zeros_like(w[:, 0])), (t, dm)
         assert np.allclose(run.weight_dms(itree), g.dm_min + (np.arange(ndm_wt) + 0.5) * (g.dm_max - g.dm_min) / ndm_wt), t
 
-        # The live triggers: out_max with the trigger mask's rows and the unsteady times zeroed.
+        # The live triggers: coarse_snr with the trigger mask's rows and the unsteady times zeroed.
         it0 = np.asarray(run.plan.compute_steady_state_it0(itree))
         ttot = np.arange(run.nchunks)[:, None] * nt_out + np.arange(nt_out)[None, :]
-        om = np.stack(want['out_max'][itree])
+        coarse_snr = np.stack(want['coarse_snr'][itree])
         keep = ~mask[:, :, None] & (ttot[:, None, :] >= it0[None, :, None])
         (v, s) = run.live_triggers(itree)
         assert s is None, t
-        _bitwise_equal(v, np.where(keep, om, np.float32(0)), f'{t}: live_triggers')
+        _bitwise_equal(v, np.where(keep, coarse_snr, np.float32(0)), f'{t}: live_triggers')
 
         # The winner of the largest live trigger: its trial's width and band are the
         # TreeGeometry's for the decoded profile and subband.
@@ -379,22 +379,22 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         nonzero = 0
         for itree in range(run.ntrees):
             t = f'{tag}: tree {itree}'
-            _bitwise_equal(run.out_max(itree, masked=False), np.stack(want['out_max'][itree]), f'{t}: out_max')
-            _bitwise_equal(run.out_argmax(itree), np.stack(want['out_argmax'][itree]), f'{t}: out_argmax')
+            _bitwise_equal(run.coarse_snr(itree, masked=False), np.stack(want['coarse_snr'][itree]), f'{t}: coarse_snr')
+            _bitwise_equal(run.argmax_token(itree), np.stack(want['argmax_token'][itree]), f'{t}: argmax_token')
             _bitwise_equal(run.nmsq(itree), np.stack(want['nmsq'][itree]), f'{t}: nmsq')
             _bitwise_equal(run.weights(itree), np.stack(want['weights'][itree]), f'{t}: weights')
             for key in ('omega', 'm', 'vhat'):
                 _bitwise_equal(getattr(run, key)(itree), np.stack(want[key][itree]), f'{t}: {key}')
             mask = np.stack(want['mask'][itree])
             _bitwise_equal(run.trigger_mask(itree), mask, f'{t}: trigger mask')
-            masked = np.where(mask[:, :, None], np.float32(0), np.stack(want['out_max'][itree]))
-            _bitwise_equal(run.out_max(itree), masked, f'{t}: masked out_max')
+            masked = np.where(mask[:, :, None], np.float32(0), np.stack(want['coarse_snr'][itree]))
+            _bitwise_equal(run.coarse_snr(itree), masked, f'{t}: masked coarse_snr')
             nonzero += int(np.count_nonzero(run.weights(itree)))
 
         # global_max() masks by default, and is None if no trigger is above zero (a fully
         # masked run, which the short draws without the prelude often are).
         for (g, kw) in ((run.global_max(steady=False), {}), (run.global_max(steady=False, masked=False), {'masked': False})):
-            top = max(float(np.max(run.out_max(i, **kw))) for i in range(run.ntrees))
+            top = max(float(np.max(run.coarse_snr(i, **kw))) for i in range(run.ntrees))
             assert (g is None) if (top <= 0) else (g['snr'] == top), (tag, kw, top, g)
 
         # The live rows, by hand: unmasked, and every weight in force in the row's weight cell

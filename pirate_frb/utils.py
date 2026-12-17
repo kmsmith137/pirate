@@ -258,9 +258,9 @@ class GrouperHistogram:
 
     Two histograms, sharing the same bins:
 
-      - 'histogram': every steady-state out_max value.
+      - 'histogram': every steady-state coarse_snr value.
       - 'max_histogram': one sample per (beam, time-chunk) -- the max, over all
-        trees/DMs/times, of the out_max values for that beam and chunk, accumulated
+        trees/DMs/times, of the coarse_snr values for that beam and chunk, accumulated
         only over entirely steady-state chunks (see GpuGrouperHistogram.add_tree()).
         Can legitimately be empty (e.g. a short run with no fully-steady chunk).
 
@@ -384,7 +384,7 @@ class GrouperHistogram:
     def plot(self, filename):
         """Write a PDF to 'filename', with one panel per non-empty histogram.
 
-        The panels are 'histogram' (all steady-state out_max values) and
+        The panels are 'histogram' (all steady-state coarse_snr values) and
         'max_histogram' (per-(beam, chunk) maxes over fully-steady chunks). An empty max_histogram
         (no fully-steady chunk) is omitted, so the plot may have one or two panels.
         Counts are on a log scale; x-limits are taken from the populated
@@ -405,11 +405,11 @@ class GrouperHistogram:
         # One panel per histogram that has any counts (an empty max_histogram -- no
         # fully-steady chunk -- is omitted; see GpuGrouperHistogram.add_tree()).
         panels = [(name, title) for name, title in
-                  (('histogram',     'All out_max values (steady-state)'),
+                  (('histogram',     'All coarse_snr values (steady-state)'),
                    ('max_histogram', 'Per-(beam, chunk) max (fully-steady chunks)'))
                   if getattr(self, name).sum() > 0]
         if not panels:   # nothing accumulated at all: show the (empty) top panel
-            panels = [('histogram', 'All out_max values (steady-state)')]
+            panels = [('histogram', 'All coarse_snr values (steady-state)')]
 
         fig, axes = plt.subplots(len(panels), 1, figsize=(8, 4 * len(panels)), squeeze=False)
         for ax, (name, title) in zip(axes[:, 0], panels):
@@ -456,15 +456,15 @@ class GpuGrouperHistogram:
 
     Used in run_toy_grouper.py.
 
-    It computes two histograms of the dedisperser's peak-finding output (out_max),
+    It computes two histograms of the dedisperser's peak-finding output (coarse_snr),
     both accumulated on the GPU as the grouper's main loop consumes each chunk.
-    The first bins EVERY steady-state out_max value; the second bins one value per
+    The first bins EVERY steady-state coarse_snr value; the second bins one value per
     (beam, time chunk) -- the max over all trees, DMs and times for that beam and
     chunk. Warmup values are excluded from both, since they are partial sums and
     would be artificially low.
 
     Intended usage (see run_toy_grouper.py): call add_tree() on each per-tree
-    out_max array as it is processed, then finalize() on termination to obtain a
+    coarse_snr array as it is processed, then finalize() on termination to obtain a
     host-side GrouperHistogram, which handles saving/fitting/plotting. All
     accumulation state is cupy (a few small GPU calls per add_tree); nothing is
     copied to the host until finalize().
@@ -478,7 +478,7 @@ class GpuGrouperHistogram:
         # partially-steady chunk passes a mask instead.
         full_steady = ichunk >= grouper.full_steady_ichunk
         mask = None if full_steady else grouper.steady_state_mask(itree, ichunk)
-        histogram.add_tree(tree_out, itree, full_steady, mask=mask)
+        histogram.add_tree(tree_coarse_snr, itree, full_steady, mask=mask)
         ...
         # On termination: hand off to the host-side class.
         h = histogram.finalize()
@@ -526,10 +526,10 @@ class GpuGrouperHistogram:
         self._last_itree = -1
         self._group_max = None
 
-    def add_tree(self, tree_out, itree, full_steady, mask=None):
-        """Accumulate the values of 'tree_out' into the histograms.
+    def add_tree(self, tree_coarse_snr, itree, full_steady, mask=None):
+        """Accumulate the values of 'tree_coarse_snr' into the histograms.
 
-        'tree_out' is a cupy array, e.g. one tree's out_max array of shape
+        'tree_coarse_snr' is a cupy array, e.g. one tree's coarse_snr array of shape
         (beams, ndm_out, nt_out).
 
         'itree' is the dedispersion-tree index, used to build the per-(beam, chunk)
@@ -549,7 +549,7 @@ class GpuGrouperHistogram:
         plain 'histogram' is unaffected -- it accumulates every masked value.)
 
         If 'mask' is not None, it must be a boolean cupy array matching the TRAILING
-        axes of 'tree_out' (e.g. shape (ndm_out, nt_out), applied to every beam), and
+        axes of 'tree_coarse_snr' (e.g. shape (ndm_out, nt_out), applied to every beam), and
         only values where the mask is True are accumulated -- e.g. pass
         FrbGrouper.steady_state_mask(itree, ichunk) to exclude warmup values. When
         full_steady is True the mask is all-True, so pass mask=None to skip it.
@@ -561,7 +561,7 @@ class GpuGrouperHistogram:
             self._max_histogram = cp.zeros(self.nbins, int)
             self._bins = cp.asarray(self._bins_np)
 
-        vals = tree_out[..., mask] if (mask is not None) else tree_out
+        vals = tree_coarse_snr[..., mask] if (mask is not None) else tree_coarse_snr
         h, _ = cp.histogram(vals.ravel(), bins=self._bins)
         self._histogram += h
 
@@ -1026,9 +1026,9 @@ def time_cupy_dedisperser(dedisperser, gpu_allocator, cpu_allocator, niterations
 
         # We're throwing away the output for timing purposes, but we still call get_output()
         # since it performs important synchronization. (get_output() yields a
-        # GpuDedisperserOutputs object with .out_max / .out_argmax attributes; we don't use
+        # FrbSnrMap object with .coarse_snr / .argmax_token attributes; we don't use
         # them here.)
-        with dedisperser.get_output(iteration, stream=compute_stream) as outputs:
+        with dedisperser.get_output(iteration, stream=compute_stream) as snrmap:
             pass
 
         # Calculate and print timing after warmup

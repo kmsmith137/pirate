@@ -8,7 +8,7 @@ FrbEventList.from_dedisperser_output(), is checked against a reference built fro
 decoders by check_frb_event_list(). 'test --serv' also calls both, on the grouper's
 handshake-rebuilt plan.
 
-Strategy: for a FIXED token, eval_tokens() is a
+Strategy: for a FIXED argmax token, eval_tokens() is a
 LINEAR functional of the input array -- the actual dedispersion + peak-finding
 computation for that one trial, with the max-reduce removed -- and all its
 coefficients are nonnegative (profile coefficients in {1/2, 1}; dedispersion and
@@ -186,11 +186,11 @@ def check_batch_decode(plan, events):
     assert len(events) > 0
 
     itrees = np.array([e[0] for e in events], dtype=np.int64)
-    tokens = np.array([e[1] for e in events], dtype=np.uint32)
+    argmax_tokens = np.array([e[1] for e in events], dtype=np.uint32)
     idms = np.array([e[2] for e in events], dtype=np.int64)
     itimes = np.array([e[3] for e in events], dtype=np.int64)
 
-    outs = plan.decode_argmax_batch(tokens, itrees, idms, itimes)
+    outs = plan.decode_argmax_batch(argmax_tokens, itrees, idms, itimes)
     outs2 = plan.decode_argmax2_batch(itrees, *outs)
 
     for i, (it, tok, idm, ito) in enumerate(events):
@@ -206,7 +206,7 @@ def check_batch_decode(plan, events):
     for bad in (np.full(len(events), -1, dtype=np.int64),
                 np.full(len(events), plan.ntrees, dtype=np.int64)):
         try:
-            plan.decode_argmax_batch(tokens, bad, idms, itimes)
+            plan.decode_argmax_batch(argmax_tokens, bad, idms, itimes)
         except RuntimeError:
             continue
         raise AssertionError("decode_argmax_batch() should have thrown (itree out of range)")
@@ -234,7 +234,7 @@ def check_frb_event_list(plan, xmd, initial_chunk, events):
     n = len(events)
 
     itree = np.array([e[0] for e in events], dtype=np.int64)
-    tokens = np.array([e[1] for e in events], dtype=np.uint32)
+    argmax_token = np.array([e[1] for e in events], dtype=np.uint32)
     idm = np.array([e[2] for e in events], dtype=np.int64)
     itime = np.array([e[3] for e in events], dtype=np.int64)
     nt_out = np.array([plan.trees[t].nt_out for t in itree], dtype=np.int64)
@@ -243,13 +243,14 @@ def check_frb_event_list(plan, xmd, initial_chunk, events):
     ibeam = np.random.randint(0, xmd.get_nbeams(), size=n)
     snr = np.random.uniform(0.0, 50.0, size=n)
 
-    ev = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, itree, ibeam, idm, it, tokens, snr)
+    ev = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, itree, ibeam, idm, it,
+                                              argmax_token, snr)
     ev.check()
     assert not ev.has_coverage()
 
     # The reference: decode each event against its own chunk, then convert to physical units
     # with numpy. Timestamps use np.rint() (round half to even), and are clamped at 0.
-    outs = plan.decode_argmax_batch(tokens, itree, idm, itime)
+    outs = plan.decode_argmax_batch(argmax_token, itree, idm, itime)
     freqs_lo, freqs_hi, dms, ts_samp, widths_samp = plan.decode_argmax2_batch(itree, *outs)
     seq = xmd.seq_per_frb_time_sample
     chunk_fpga_start = (ichunk + initial_chunk) * (plan.nt_in * seq)
@@ -362,31 +363,31 @@ def _draw_dcores(plan):
 def _fresh_rdd(plan, dcores):
     """ReferenceDedisperser in tree-domain-input mode, with all pf weights = 1.
 
-    'dcores' must be the same vector the scout was built with: the tokens under test carry
-    the scout's Dcores, and eval_tokens() accepts only tokens that carry its own kernel's
-    Dcore. (The Dcore also changes which trials a kernel evaluates, hence its out_max.)"""
+    'dcores' must be the same vector the scout was built with: the argmax tokens under test
+    carry the scout's Dcores, and eval_tokens() accepts only tokens that carry its own kernel's
+    Dcore. (The Dcore also changes which trials a kernel evaluates, hence its coarse_snr.)"""
     rdd = ReferenceDedisperser(plan, sophistication=0, tree_domain_input=True, Dcores=dcores)
     for w in rdd.wt_arrays:
         w[...] = 1.0
     return rdd
 
 
-def _eval_tokens(rdd, plan, itree, tokens_by_beam):
-    """Run eval_tokens for one tree, with per-beam tokens filled over all cells.
+def _eval_tokens(rdd, plan, itree, argmax_token_by_beam):
+    """Run eval_tokens for one tree, with per-beam argmax tokens filled over all cells.
 
-    tokens_by_beam: dict beam -> token. Other beams get the token m = mu = p = t = 0 with the
-    kernel's Dcore field, which is always valid (eval_tokens() rejects a zero token, which has
-    no Dcore field).
+    argmax_token_by_beam: dict beam -> argmax token. Other beams get the token
+    m = mu = p = t = 0 with the kernel's Dcore field, which is always valid (eval_tokens()
+    rejects a zero token, which has no Dcore field).
     Returns the (B, ndm_out, nt_out) output array.
     """
     tree = plan.trees[itree]
     B = plan.beams_per_batch
     default = _token(0, 0, rdd.pf_kernels[itree].Dcore)
-    toks = np.full((B, tree.ndm_out, tree.nt_out), default, dtype=np.uint32)
-    for b, token in tokens_by_beam.items():
-        toks[b, :, :] = token
+    argmax_token = np.full((B, tree.ndm_out, tree.nt_out), default, dtype=np.uint32)
+    for b, token in argmax_token_by_beam.items():
+        argmax_token[b, :, :] = token
     out = np.zeros((B, tree.ndm_out, tree.nt_out), dtype=np.float32)
-    rdd.pf_kernels[itree].eval_tokens(out, toks, rdd.wt_arrays[itree])
+    rdd.pf_kernels[itree].eval_tokens(out, argmax_token, rdd.wt_arrays[itree])
     return out
 
 
@@ -525,11 +526,11 @@ def _probe_tuples(plan, dcores, r_top, C, tuples):
             by_tree.setdefault(it, []).append((k, tok, idm, ito))
 
         for it, items in by_tree.items():
-            tokens_by_beam = {}
+            argmax_token_by_beam = {}
             for k, tok, idm, ito in items:
                 for b in range(3*k, 3*k + 3):
-                    tokens_by_beam[b] = tok
-            out = _eval_tokens(rdd, plan, it, tokens_by_beam)
+                    argmax_token_by_beam[b] = tok
+            out = _eval_tokens(rdd, plan, it, argmax_token_by_beam)
 
             for k, tok, idm, ito in items:
                 msg = f"itree={it}, token={tok:#x}, idm={idm}, itout={ito}, decode={dec[k]}"
@@ -542,7 +543,7 @@ def _probe_tuples(plan, dcores, r_top, C, tuples):
 
 
 def _check_bad_tokens(plan, kinfo):
-    """decode_argmax() must throw on malformed tokens and out-of-range indices."""
+    """decode_argmax() must throw on malformed argmax tokens and out-of-range indices."""
 
     itree = random.randrange(plan.ntrees)
     M, P, Dout, Dcore, K = kinfo[itree]

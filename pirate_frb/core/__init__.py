@@ -20,5 +20,5 @@ from ..pirate_pybind11 import (
 # injections (as an import side effect) and re-export the class.
 from .BumpAllocator import BumpAllocator
 from .CudaStreamPool import CudaStreamPool
-from .GpuDedisperserOutputs import GpuDedisperserOutputs
+from .FrbSnrMap import FrbSnrMap
 from .SlabAllocator import SlabAllocator

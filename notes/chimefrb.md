@@ -219,7 +219,7 @@ before the first chunk.
 chunks already queued. (`GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the
 test's reference.) The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
 weights, changing mid-stream, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
-which also checks `sb_out`, and `acc` through `ReferencePfSquare`. The `out_max` of
+which also checks `sb_out`, and `acc` through `ReferencePfSquare`. The `coarse_snr` of
 `GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with half-bands,
 where the two kernels round the full band's rows differently.
 
@@ -228,7 +228,7 @@ What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 conventions, and the adapter maps each of pirate's trees onto them. From a `DedispersionConfig`
 it gives each tree's estimator arguments, the record's band, chunk and `max_delay`, and the
 per-tree `nclip` for `ChimeTransferMatrix`; and it maps an estimator's results back onto its
-tree, as weights in `set_weights()`'s layout and as the rows of this chunk's `out_max` to zero.
+tree, as weights in `set_weights()`'s layout and as the rows of this chunk's `coarse_snr` to zero.
 It builds nothing itself, and rejects configs with early triggers or several frequency zones.
 The conventions:
 
@@ -237,7 +237,7 @@ The conventions:
     with no latency (bonsai's lags by `nt_ftree_pad`). Its profiles are causal, reaching back
     up to 2 Wmax - 1 samples, so `t_pad` = 4 Wmax, the padding that
     `DedispersionPlan::compute_steady_state_it0()` uses: a DM bin then gets its first prediction
-    in the chunk in which its `out_max` rows become steady. At CHIME's size that is after 2 to
+    in the chunk in which its `coarse_snr` rows become steady. At CHIME's size that is after 2 to
     9 chunks (8 to 36 s) in tree 0, and 37 to 65 chunks (149 to 262 s) in tree 3; the first
     weights come at least 4 chunks later.
   - A downsampled tree searches the upper half of a tree one rank larger, so its DM index d is
@@ -250,8 +250,8 @@ The conventions:
     weights >= 0. Converged on constant noise at CHIME's size, these weights are within 0.5%
     of the exact analytic ones (`fill_host_weights()`'s, from each cell's largest variance) in
     98% of the cells, and at most 2.3% low; with half-bands, within 0.7%, and at most 4.4% low.
-  - An `out_max` row is masked if any (subband, profile) of any DM bin its DM indices
-    interpolate from has weight 0: `out_max` is a max over subbands and profiles. As in bonsai,
+  - A `coarse_snr` row is masked if any (subband, profile) of any DM bin its DM indices
+    interpolate from has weight 0: `coarse_snr` is a max over subbands and profiles. As in bonsai,
     the mask from a chunk's update applies to that chunk's own triggers.
 
 The test in `test --cfrb` pushes a one-hot through `ReferenceDedisperser` in the tree domain,
@@ -268,7 +268,7 @@ The per-chunk loop over these pieces is `ChimeRunningWeights`
 adapter, the transfer matrix, the record and one estimator per tree, with bonsai's tuning, and
 `update(vbar, acc)` once per chunk pushes the record entry, reduces each tree's `acc` to m,
 updates the estimators, and leaves `weights[itree]` for the next chunk's `set_weights()` and
-`mask_rows[itree]`, the rows of this chunk's `out_max` to zero. The weights start at zero, and
+`mask_rows[itree]`, the rows of this chunk's `coarse_snr` to zero. The weights start at zero, and
 must still be set before the first chunk. The estimators' `vhat` is their last prediction.
 Since the weights depend on m, `binned_mean_square()` reduces a cupy `acc` deterministically (a
 padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
@@ -328,11 +328,11 @@ work the same in either direction, so the data start with the filler in its stea
 the data are dedispersed. The weights come from `ChimeRunningWeights`, updated after every data
 block from the block's record entry and `acc`: block k is dedispersed with block k-1's weights
 (zeros for block 0), and block k's trigger mask is saved beside its unmasked triggers
-(`ChimeRunReader.out_max()` and `global_max()` apply it by default), with Omega, m and vhat.
+(`ChimeRunReader.coarse_snr()` and `global_max()` apply it by default), with Omega, m and vhat.
 The record and the estimators start at the first data block, with the dedisperser.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
 bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
-and tokens, the weights, and `nmsq`, the variance of the SNR per weight element
+and argmax tokens, the weights, and `nmsq`, the variance of the SNR per weight element
 (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
 variance record, per block the number of mask samples that differ from the saved masks (in the
 prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless

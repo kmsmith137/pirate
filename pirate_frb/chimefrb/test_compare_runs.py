@@ -21,7 +21,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
   - test_end_to_end(): small pirate runs (test_chime_offline_dedisperser's case drawing) through
     compare_runs: a run against itself and against a rerun with the same seed is reported
     identical; against a run with another seed, the report is produced, and compare_beam()'s
-    events agree with a brute-force count on grids built by hand from out_max. Then the first run
+    events agree with a brute-force count on grids built by hand from coarse_snr. Then the first run
     is rewritten in the old format (to_bonsai_format(): each pirate tree as a tree from DM 0, zero
     below its range, with extra spectral-index trials that never win), and compared with the
     original: the two grids, built through the two readers, must be equal, the old format's

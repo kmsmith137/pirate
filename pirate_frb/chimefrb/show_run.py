@@ -136,12 +136,12 @@ def _estimator(run):
 
 def _norm_start(run, itree):
     """Per weight cell of one tree: the first chunk whose nmsq is counted in the normalization
-    section: the cell's first live chunk (the first in which one of its rows of out_max is live,
+    section: the cell's first live chunk (the first in which one of its rows of coarse_snr is live,
     ChimeRunReader.live()), and steady from the chunk's first sample on (every row of the cell:
     ChimeRunReader.steady_it0())."""
     g = run.tree_geometry(itree)
     ndm_wt = int(run.weights(itree).shape[1])
-    # A weight cell holds ndm_out // ndm_wt consecutive rows of out_max (pirate's weight cells
+    # A weight cell holds ndm_out // ndm_wt consecutive rows of coarse_snr (pirate's weight cells
     # divide its coarse cells evenly).
     k = g.ndm // ndm_wt
     first_live = first_true(run.live(itree)).reshape(ndm_wt, k).min(axis=1)

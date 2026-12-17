@@ -42,9 +42,9 @@ classes/FrbGrouperClient
 classes/FrbSearchClient
 classes/FrbServer
 classes/FrbSifterClient
+classes/FrbSnrMap
 classes/FrequencySubbands
 classes/GpuDedisperser
-classes/GpuDedisperserOutputs
 classes/GpuGrouperHistogram
 classes/GrouperHistogram
 classes/Hardware

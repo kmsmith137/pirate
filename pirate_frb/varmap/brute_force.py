@@ -264,7 +264,7 @@ class _CpuChain:
     so they are constructed and driven together, through dedisperse().
 
     Peak-finding weights are set to 1. That does not affect anything here -- the subband
-    arrays are upstream of the weights -- but it keeps out_max meaningful for a caller that
+    arrays are upstream of the weights -- but it keeps coarse_snr meaningful for a caller that
     also wants to look at it.
     """
 

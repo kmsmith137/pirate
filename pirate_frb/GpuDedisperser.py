@@ -23,7 +23,7 @@ class GpuDedisperserInjections:
 
         self._acquire_input(seq_id, stream_ptr) -> (cupy array)
         self._release_input_and_launch_dd_kernels(seq_id, stream_ptr) -> None
-        self._acquire_output(consumer_id, seq_id, stream_ptr) -> GpuDedisperserOutputs
+        self._acquire_output(consumer_id, seq_id, stream_ptr) -> FrbSnrMap
         self._release_output(consumer_id, seq_id, stream_ptr) -> None
 
     Processing is one seq_id at a time (seq_id = ichunk*nbatches + ibatch).
@@ -40,7 +40,7 @@ class GpuDedisperserInjections:
 
         dd = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
         dd.allocate(gpu_allocator, host_allocator)
-        dd.fill_analytic_weights(freq_variances)   # so out_max comes out as an SNR
+        dd.fill_analytic_weights(freq_variances)   # so coarse_snr comes out as an SNR
 
         for seq_id in range(nchunks * dd.nbatches):
             # Write this beam-batch's input; leaving the block launches the
@@ -49,10 +49,10 @@ class GpuDedisperserInjections:
                 in_arr[:] = chunk_data             # e.g. a cupy array
 
             # Read this seq_id's outputs (only valid inside the block).
-            with dd.get_output(seq_id) as outputs:
+            with dd.get_output(seq_id) as snrmap:
                 for itree in range(dd.ntrees):
-                    out_max = outputs.out_max[itree]        # (beams_per_batch, ndm, nt)
-                    out_argmax = outputs.out_argmax[itree]
+                    coarse_snr = snrmap.coarse_snr[itree]        # (beams_per_batch, ndm, nt)
+                    argmax_token = snrmap.argmax_token[itree]
                     ...
 
     Stream semantics. All synchronization is via CUDA events on the stream you pass
@@ -159,7 +159,7 @@ class GpuDedisperserInjections:
     def get_output(self, seq_id, stream=None, consumer_id=0):
         """Context manager for acquiring and releasing output buffer.
 
-        Acquires the output buffer on entry and yields a GpuDedisperserOutputs
+        Acquires the output buffer on entry and yields an FrbSnrMap
         object; releases the buffer on exit. Entry makes 'stream' wait until the
         outputs are ready (the host does not wait for the producing kernel to
         finish, so at entry the outputs are visible only to work enqueued on
@@ -182,22 +182,22 @@ class GpuDedisperserInjections:
 
         Yields
         ------
-        GpuDedisperserOutputs
-            Object with out_max and out_argmax attributes (see docstring)
+        FrbSnrMap
+            Object with coarse_snr and argmax_token attributes (see docstring)
 
         Examples
         --------
         >>> g = GpuDedisperser(plan, stream_pool, cuda_device_id=0, num_consumers=1)
         >>> g.allocate(gpu_alloc, host_alloc)
-        >>> with g.get_output(seq_id=0) as outputs:
+        >>> with g.get_output(seq_id=0) as snrmap:
         ...     for itree in range(g.ntrees):
-        ...         process_tree(outputs.out_max[itree], outputs.out_argmax[itree])
+        ...         process_tree(snrmap.coarse_snr[itree], snrmap.argmax_token[itree])
         """
         import cupy as cp
         if stream is None:
             stream = cp.cuda.get_current_stream()
-        outputs = self._acquire_output(consumer_id, seq_id, stream.ptr)
+        snrmap = self._acquire_output(consumer_id, seq_id, stream.ptr)
         try:
-            yield outputs
+            yield snrmap
         finally:
             self._release_output(consumer_id, seq_id, stream.ptr)

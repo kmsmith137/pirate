@@ -28,13 +28,13 @@ class OfflineDedisperser:
 
         # loop over time chunks in single beam
         for frame in frames:
-            # 'outputs' has type GpuDedisperserOutputs.
+            # 'snrmap' has type FrbSnrMap.
             # WARNING: don't use output arrays outside their context manager, or
             # you'll get a silent race condition!! (The output arrays are views
             # into a shared GPU memory ring buffer, which is reused soon after
             # context manager exit.)
-            with od.dedisperse(frame) as outputs:
-                snr = max(float(cp.asarray(outputs.out_max[t]).max())
+            with od.dedisperse(frame) as snrmap:
+                snr = max(float(cp.asarray(snrmap.coarse_snr[t]).max())
                           for t in range(od.ntrees))
                 print(f'max snr in chunk = {snr}')
     
@@ -119,7 +119,7 @@ class OfflineDedisperser:
         self.dqk = GpuDequantizationKernel(self.dtype, 1, self.nfreq, self.nt_in)
 
         # Analytic peak-finding weights from the per-channel noise variances, so
-        # out_max comes out as an SNR.
+        # coarse_snr comes out as an SNR.
         fv = np.ascontiguousarray(md.get_channel_variances(), dtype=np.float64)
         assert fv.shape == (self.nfreq,), (fv.shape, self.nfreq)
         self.dd.fill_analytic_weights(fv)
@@ -155,7 +155,7 @@ class OfflineDedisperser:
 
     @contextmanager
     def dedisperse(self, frame):
-        """Dedisperse one time chunk; yield its GpuDedisperserOutputs as a context manager.
+        """Dedisperse one time chunk; yield its FrbSnrMap as a context manager.
         
         WARNING: don't use output arrays outside their context manager, or
         you'll get a silent race condition!! (The output arrays are views
@@ -239,9 +239,9 @@ class OfflineDedisperser:
 
             # get_output() acquires this chunk's output on entry and releases it on
             # exit. release_output is stream-ordered, so no explicit host sync is
-            # needed: the caller consumes 'outputs' on the same stream inside the block.
-            with self.dd.get_output(seq, stream=stream) as outputs:
-                yield outputs
+            # needed: the caller consumes 'snrmap' on the same stream inside the block.
+            with self.dd.get_output(seq, stream=stream) as snrmap:
+                yield snrmap
         except BaseException as e:
             # Anything that raises in here can leave internal state out of
             # lockstep: an exception inside the get_input block advances the C++

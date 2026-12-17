@@ -77,8 +77,8 @@ class ChimeDedisperser:
     set by the caller.
 
     This is the dedisperser of the chimefrb port, which emulates the old CHIME pipeline with
-    pirate's kernels. Per tree, it produces the peak-finder's output (``out_max``,
-    ``out_argmax``), and the sum of squares that bonsai's running variance estimator needs
+    pirate's kernels. Per tree, it produces the peak-finder's output (``coarse_snr``,
+    ``argmax_token``), and the sum of squares that bonsai's running variance estimator needs
     (``acc``, the input of :meth:`ChimeTransferMatrix.binned_mean_square`). Usage::
 
         cd = ChimeDedisperser(config)       # e.g. configs/chimefrb/dedisperser_nosb.yml
@@ -87,20 +87,20 @@ class ChimeDedisperser:
             cd.set_weights(itree, wt)       # wt: float32, shape cd.wt_shapes[itree]
         for x in chunks:                    # x: (1, nfreq, nt_in) float32 cupy, highest frequency first
             cd.process_chunk(x)
-            ... read cd.out_max[itree], cd.out_argmax[itree], cd.acc[itree], cd.sb_out[itree]
+            ... read cd.coarse_snr[itree], cd.argmax_token[itree], cd.acc[itree], cd.sb_out[itree]
 
     The chain is varmap's ``_GpuPipeline`` (``pirate_frb/varmap/brute_force.py``) with
     peak-finding added::
 
         x -> GpuTreeGriddingKernel -> stage-1 GpuDedispersionKernel, per primary tree
              [+ GpuLaggedDownsamplingKernel] -> ring buffer
-          -> GpuSbDedispersionKernel, per tree -> sb_out -> GpuPeakFindingKernel -> out_max, out_argmax
+          -> GpuSbDedispersionKernel, per tree -> sb_out -> GpuPeakFindingKernel -> coarse_snr, argmax_token
                                                         -> GpuPfSquare -> acc
 
     The production dedisperser, ``GpuDedisperser``, does the second half in one kernel,
     ``CoalescedDdKernel2``, which never writes ``sb_out``. This chain is slower, but its
     ``sb_out`` is what ``acc`` is computed from. ``GpuDedisperser`` on the same config computes
-    the same ``out_max``, up to float32 rounding, which is one way this class is tested.
+    the same ``coarse_snr``, up to float32 rounding, which is one way this class is tested.
 
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large
@@ -141,8 +141,9 @@ class ChimeDedisperser:
       peak-finding profiles.
     - ``sb_out`` -- ``(1, Dpf, M, nt_ds)`` float32, the dedispersed subband array. M is the
       number of (subband, DM) pairs, and ``nt_ds = nt_in / 2^primary_tree_index``.
-    - ``out_max`` -- ``(1, ndm_out, nt_out)`` float32, the weighted peak-finder output.
-    - ``out_argmax`` -- ``(1, ndm_out, nt_out)`` uint32, tokens; see ``plan.decode_argmax()``.
+    - ``coarse_snr`` -- ``(1, ndm_out, nt_out)`` float32, the weighted peak-finder output.
+    - ``argmax_token`` -- ``(1, ndm_out, nt_out)`` uint32, argmax tokens; see
+      ``plan.decode_argmax()``.
     - ``acc`` -- ``(1, Dpf*M, P)`` float64, the sum over the last chunk's ``nt_ds`` samples of
       ``(h_p * y)^2``, for each row ``y`` of ``sb_out`` (row ``c*M + m`` is ``sb_out[0, c,
       m]``) and each profile ``h_p``.
@@ -325,19 +326,19 @@ class ChimeDedisperser:
         rb_nelts = int(self.plan.mega_ringbuf.gpu_global_nseg) * int(self.plan.nelts_per_segment)
         self._ringbuf = cp.zeros(rb_nelts, dtype=np.float32)
 
-        self.sb_out, self.out_max, self.out_argmax, self.acc, self._wt = [], [], [], [], []
+        self.sb_out, self.coarse_snr, self.argmax_token, self.acc, self._wt = [], [], [], [], []
         for (itree, tree) in enumerate(self.trees):
             (Dpf, M, nt_ds) = self._sb_shapes[itree]
             P = int(tree.nprofiles)
             out_shape = (1, int(tree.ndm_out), int(tree.nt_out))
             self.sb_out.append(cp.zeros((1, Dpf, M, nt_ds), dtype=np.float32))
-            self.out_max.append(cp.zeros(out_shape, dtype=np.float32))
-            self.out_argmax.append(cp.zeros(out_shape, dtype=np.uint32))
+            self.coarse_snr.append(cp.zeros(out_shape, dtype=np.float32))
+            self.argmax_token.append(cp.zeros(out_shape, dtype=np.uint32))
             self.acc.append(cp.zeros((1, Dpf * M, P), dtype=np.float64))
             self._wt.append(expand_pf_weights(self.pf_kernels[itree].pf_weight_layout,
                                               cp.zeros(self.wt_shapes[itree], dtype=np.float32)))
 
-        # Zero weights would give out_max = 0 silently, so process_chunk() refuses to run
+        # Zero weights would give coarse_snr = 0 silently, so process_chunk() refuses to run
         # until every tree has had weights set.
         self._wt_is_set = [False] * self.ntrees
 
@@ -405,7 +406,7 @@ class ChimeDedisperser:
     def process_chunk(self, x):
         """Dedisperse the next chunk, on the current cupy stream. Does not synchronize.
 
-        Fills ``sb_out``, ``out_max``, ``out_argmax`` and ``acc``. Chunks must be passed in
+        Fills ``sb_out``, ``coarse_snr``, ``argmax_token`` and ``acc``. Chunks must be passed in
         order, with none skipped: every kernel carries state from one chunk to the next.
 
         Parameters
@@ -448,7 +449,7 @@ class ChimeDedisperser:
             (Dpf, M, nt_ds) = self._sb_shapes[itree]
             sb_out = self.sb_out[itree]
             self.sb_kernels[itree].launch(sb_out, self._ringbuf, ichunk, 0, sptr)
-            self.pf_kernels[itree].launch(self.out_max[itree], self.out_argmax[itree], sb_out,
+            self.pf_kernels[itree].launch(self.coarse_snr[itree], self.argmax_token[itree], sb_out,
                                           self._wt[itree], 0, sptr)
             self.pfsq_kernels[itree].launch(self.acc[itree], sb_out.reshape(1, Dpf * M, nt_ds),
                                             0, sptr, accumulate=False)

@@ -36,7 +36,7 @@ only, the half that pirate's tree 1 searches), and the coarse time cells that ov
 of +-32 tree samples around the true arrival time. A pulse w tree samples wide fits trials about
 w DM steps apart almost equally well, so the DM and time tolerances grow with w.
 
-  1. DM. Pirate's DM (decode_argmax() and decode_argmax2() at the out_max argmax) is within
+  1. DM. Pirate's DM (decode_argmax() and decode_argmax2() at the coarse_snr argmax) is within
      1 + w fine DM steps (the tree's own step) of the truth, and in bonsai's argmax DM cell
      give or take the same.
   2. Arrival time. Pirate's timestamp_samp is within 1 + w/2 tree samples of the truth, and the
@@ -224,7 +224,7 @@ def simulate(pulses, ntime):
 
 
 def run_pirate(config, x, weights, descending=True):
-    """ReferenceDedisperser over the stream: (plan, out_max, out_argmax), the last two lists
+    """ReferenceDedisperser over the stream: (plan, coarse_snr, argmax_token), the last two lists
     over trees of (ndm_out, nchunks * nt_out) arrays."""
     plan = DedispersionPlan(config, input_freq_descending=descending)
     rdd = ReferenceDedisperser(plan, SOPHISTICATION)
@@ -232,34 +232,34 @@ def run_pirate(config, x, weights, descending=True):
         np.asarray(rdd.wt_arrays[i])[...] = w
 
     ntrees = int(plan.ntrees)
-    (out_max, out_argmax) = ([[] for _ in range(ntrees)], [[] for _ in range(ntrees)])
+    (coarse_snr, argmax_token) = ([[] for _ in range(ntrees)], [[] for _ in range(ntrees)])
     inp = np.asarray(rdd.input_array)
 
     for c in range(x.shape[1] // NT_CHUNK):
         inp[0] = x[:, c*NT_CHUNK : (c+1)*NT_CHUNK]
         rdd.dedisperse(c, 0)
         for i in range(ntrees):
-            out_max[i].append(np.array(rdd.out_max[i][0]))
-            out_argmax[i].append(np.array(rdd.out_argmax[i][0]))
+            coarse_snr[i].append(np.array(rdd.coarse_snr[i][0]))
+            argmax_token[i].append(np.array(rdd.argmax_token[i][0]))
 
     cat = lambda v: [np.concatenate(a, axis=1) for a in v]
-    return (plan, cat(out_max), cat(out_argmax))
+    return (plan, cat(coarse_snr), cat(argmax_token))
 
 
-def pirate_peak(plan, out_max, out_argmax, p):
-    """The argmax of pirate's out_max in the pulse's window, decoded."""
+def pirate_peak(plan, coarse_snr, argmax_token, p):
+    """The argmax of pirate's coarse_snr in the pulse's window, decoded."""
     g = p['tree']
     tree = plan.trees[g]
     (dsfac, Tds, nt_out) = (1 << g, int(tree.time_downsampling), int(tree.nt_out))
     t = p['arrival'] / dsfac
     (j0, j1) = (int(np.floor((t - WINDOW) / Tds)), int(np.floor((t + WINDOW) / Tds)) + 1)
 
-    a = out_max[g][:, j0:j1]
+    a = coarse_snr[g][:, j0:j1]
     (idm, jj) = np.unravel_index(np.argmax(a), a.shape)
     j = j0 + int(jj)
     (c, it) = divmod(j, nt_out)
 
-    token = int(out_argmax[g][idm, j])
+    token = int(argmax_token[g][idm, j])
     (fmin, fmax, tlo, thi, prof) = plan.decode_argmax(token, g, int(idm), it)
     (_, _, dm, ts, _) = plan.decode_argmax2(g, fmin, fmax, tlo, thi, prof)
 
@@ -340,7 +340,7 @@ def main():
     tm = [tm0, tm1]
 
     t0 = time.time()
-    (plan, out_max, out_argmax) = run_pirate(config, x, weights)
+    (plan, coarse_snr, argmax_token) = run_pirate(config, x, weights)
     t_pirate = time.time() - t0
 
     t.note("runtimes: estimator convergence %.2f s (%d chunks), simulation %.2f s, bonsai %.2f s (incl."
@@ -359,7 +359,7 @@ def main():
     # --------------------------------------------------------------------------------------
     # The comparisons.
 
-    pp = [pirate_peak(plan, out_max, out_argmax, p) for p in pulses]
+    pp = [pirate_peak(plan, coarse_snr, argmax_token, p) for p in pulses]
     bp = [bonsai_peak(tm[p['tree']], par[p['tree']], p) for p in pulses]
     report_pulses(t, pulses, pp, bp, step)
 

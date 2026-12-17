@@ -15,7 +15,7 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 class ChimeTreeAdapter:
     """Maps each tree of a pirate DedispersionConfig onto the conventions of
     :class:`ChimeVarianceEstimator`, which are bonsai's, and maps the estimator's results back
-    onto the tree: weights for ``ChimeDedisperser.set_weights()``, and the rows of ``out_max``
+    onto the tree: weights for ``ChimeDedisperser.set_weights()``, and the rows of ``coarse_snr``
     to zero.
 
     It builds nothing itself: :class:`ChimeRunningWeights` builds the transfer matrix, the
@@ -47,7 +47,7 @@ class ChimeTreeAdapter:
       extrapolation below the first bin's centre goes negative when the first bin's weight is
       less than a third of the second's (bonsai then applies the negative weight), and the
       peak finder needs weights ``>= 0``.
-    - Trigger mask (:meth:`mask_rows`): ``out_max`` is a max over subbands and profiles, so a
+    - Trigger mask (:meth:`mask_rows`): ``coarse_snr`` is a max over subbands and profiles, so a
       row is masked if any (subband, profile) of any DM bin that its DM indices interpolate
       from has weight 0. As in bonsai, the mask from a chunk's update applies to that chunk's
       own triggers.
@@ -175,7 +175,7 @@ class ChimeTreeAdapter:
         return np.broadcast_to(w[None, :, None], self.wt_shapes[itree])
 
     def mask_rows(self, itree, est):
-        """The rows of tree 'itree''s ``out_max`` to zero in this chunk, from the estimator's
+        """The rows of tree 'itree''s ``coarse_snr`` to zero in this chunk, from the estimator's
         last update: True where any (subband, profile) of a DM bin that the row's DM indices
         interpolate from has weight 0.
 

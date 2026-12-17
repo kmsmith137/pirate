@@ -189,7 +189,7 @@ struct GpuDedisperser
     // for callers who don't need it).
     //
     // MUST return FrbSnrMap BY VALUE. The Python binding wraps coarse_snr/argmax_token
-    // in a per-instance @cached_property (pirate_frb/core/GpuDedisperserOutputs.py),
+    // in a per-instance @cached_property (pirate_frb/core/FrbSnrMap.py),
     // which is correct only because each call yields a fresh Python object.
     // Returning a reference/pointer into a persistent FrbSnrMap (e.g. snrmap_ringbuf)
     // would make that cache serve stale, recycled ring-buffer arrays.

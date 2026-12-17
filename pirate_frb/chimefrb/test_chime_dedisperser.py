@@ -108,7 +108,7 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
       the same chunk, which checks that a weight change takes effect at exactly the next chunk.
     - ``acc`` holds one chunk's sum, so it is compared with ReferencePfSquare applied with
       ``accumulate=False``. A ChimeDedisperser that accumulated would differ from chunk 1 on.
-    - Compares ``out_max`` with both, at ``peak_finding_test_tolerance()``; ``out_argmax``
+    - Compares ``coarse_snr`` with both, at ``peak_finding_test_tolerance()``; ``argmax_token``
       through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
       strict); ``sb_out`` with the reference's ``out_sb``; and ``acc`` with ReferencePfSquare on
       ``out_sb``.
@@ -133,11 +133,11 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
     Returns
     -------
     dict
-        The largest ``max|a-b| / max|b|`` over trees and chunks, for ``out_max``, ``sb_out``
-        and ``acc`` against the reference (keys ``'out_max_ref'``, ``'sb_out_ref'``,
-        ``'acc_ref'``) and ``out_max`` against GpuDedisperser (``'out_max_gdd'``); and whether
-        ``out_max`` and ``out_argmax`` agree with GpuDedisperser's bit for bit
-        (``'out_max_gdd_exact'``, ``'out_argmax_gdd_exact'``).
+        The largest ``max|a-b| / max|b|`` over trees and chunks, for ``coarse_snr``, ``sb_out``
+        and ``acc`` against the reference (keys ``'coarse_snr_ref'``, ``'sb_out_ref'``,
+        ``'acc_ref'``) and ``coarse_snr`` against GpuDedisperser (``'coarse_snr_gdd'``); and
+        whether ``coarse_snr`` and ``argmax_token`` agree with GpuDedisperser's bit for bit
+        (``'coarse_snr_gdd_exact'``, ``'argmax_token_gdd_exact'``).
     """
 
     import cupy as cp
@@ -171,7 +171,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
 
     # The standalone peak-finders and the cdd2 kernels come from the same makefile rows, so
     # their Dcores should agree. With the reference given the same Dcores, all three emit the
-    # same tokens up to ties.
+    # same argmax tokens up to ties.
     cd_dcores = [int(pf.Dcore) for pf in cd.pf_kernels]
     assert list(gdd.Dcores) == cd_dcores, (list(gdd.Dcores), cd_dcores)
     rdd = ReferenceDedisperser(plan, sophistication, Dcores=cd_dcores)
@@ -189,8 +189,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     p_change = rng.uniform(0.3, 0.8)
     nchanges = 0
 
-    stats = {k: _MaxRel() for k in ('out_max_ref', 'sb_out_ref', 'acc_ref', 'out_max_gdd')}
-    max_exact, tok_exact = True, True
+    stats = {k: _MaxRel() for k in ('coarse_snr_ref', 'sb_out_ref', 'acc_ref', 'coarse_snr_gdd')}
+    coarse_snr_exact, argmax_token_exact = True, True
 
     for ichunk in range(nchunks):
         if ichunk == 0:
@@ -216,9 +216,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
 
         with gdd.get_input(ichunk, stream) as arr:
             arr[...] = x_gpu
-        with gdd.get_output(ichunk, stream) as outputs:
-            gdd_max = [cp.asnumpy(a) for a in outputs.out_max]
-            gdd_tok = [cp.asnumpy(a) for a in outputs.out_argmax]
+        with gdd.get_output(ichunk, stream) as snrmap:
+            gdd_coarse_snr = [cp.asnumpy(a) for a in snrmap.coarse_snr]
+            gdd_argmax_token = [cp.asnumpy(a) for a in snrmap.argmax_token]
 
         np.asarray(rdd.input_array)[...] = x
         rdd.dedisperse(ichunk, 0)
@@ -228,18 +228,18 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             where = f'chunk {ichunk}, tree {itree}'
             names = ['beam', 'dm', 't']
 
-            cd_max = cp.asnumpy(cd.out_max[itree])
-            cd_tok = cp.asnumpy(cd.out_argmax[itree])
+            cd_coarse_snr = cp.asnumpy(cd.coarse_snr[itree])
+            cd_argmax_token = cp.asnumpy(cd.argmax_token[itree])
             cd_sb = cp.asnumpy(cd.sb_out[itree])
             cd_acc = cp.asnumpy(cd.acc[itree])
 
-            ref_max = np.asarray(rdd.out_max[itree])
+            ref_coarse_snr = np.asarray(rdd.coarse_snr[itree])
             ref_sb = np.ascontiguousarray(rdd.out_sb[itree])
             wt_ref = np.asarray(rdd.wt_arrays[itree])
             ref_pfsq[itree].apply(acc_ref[itree], ref_sb.reshape(1, Dpf * M, nt_ds), 0,
                                   accumulate=False)
 
-            # out_max: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at
+            # coarse_snr: the tolerance of GpuDedisperser::test_one(), whose reasons are stated at
             # peak_finding_test_tolerance() in src_lib/GpuDedisperser.cpp. The comparison with
             # GpuDedisperser uses it too: the two are float32 GPU kernels doing the same sums, so
             # they should agree at least as well as either does with the reference. MEASURED:
@@ -247,31 +247,35 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             # half-bands, 1-10 ulp in a few percent of elements, all of them won by the full
             # band (any profile), so the two kernels round the full band's rows differently.
             n = int(tree.primary_tree_index) + int(tree.tree_rank)
-            (epsabs, epsrel) = peak_finding_test_tolerance(np.float32, n, float(np.max(np.abs(ref_max))))
-            _assert_equal(ref_max, cd_max, f'ref out_max ({where})', 'cd out_max', names, epsabs, epsrel)
-            _assert_equal(gdd_max[itree], cd_max, f'gdd out_max ({where})', 'cd out_max', names,
-                          epsabs, epsrel)
-
-            tmp = np.zeros_like(ref_max)
-            rdd.pf_kernels[itree].eval_tokens(tmp, cd_tok, wt_ref)
-            _assert_equal(ref_max, tmp, f'ref out_max ({where})', 'eval_tokens(cd out_argmax)',
+            (epsabs, epsrel) = peak_finding_test_tolerance(np.float32, n,
+                                                           float(np.max(np.abs(ref_coarse_snr))))
+            _assert_equal(ref_coarse_snr, cd_coarse_snr, f'ref coarse_snr ({where})', 'cd coarse_snr',
                           names, epsabs, epsrel)
+            _assert_equal(gdd_coarse_snr[itree], cd_coarse_snr, f'gdd coarse_snr ({where})',
+                          'cd coarse_snr', names, epsabs, epsrel)
+
+            tmp = np.zeros_like(ref_coarse_snr)
+            rdd.pf_kernels[itree].eval_tokens(tmp, cd_argmax_token, wt_ref)
+            _assert_equal(ref_coarse_snr, tmp, f'ref coarse_snr ({where})',
+                          'eval_tokens(cd argmax_token)', names, epsabs, epsrel)
 
             _assert_equal(ref_sb, cd_sb, f'ref out_sb ({where})', 'cd sb_out',
                           ['beam', 'dpf', 'm', 't'], SB_EPS, SB_EPS)
             _assert_equal(acc_ref[itree], cd_acc, f'ReferencePfSquare acc ({where})', 'cd acc',
                           ['beam', 'row', 'p'], ACC_EPS, ACC_EPS)
 
-            stats['out_max_ref'].add(cd_max, ref_max)
-            stats['out_max_gdd'].add(cd_max, gdd_max[itree])
+            stats['coarse_snr_ref'].add(cd_coarse_snr, ref_coarse_snr)
+            stats['coarse_snr_gdd'].add(cd_coarse_snr, gdd_coarse_snr[itree])
             stats['sb_out_ref'].add(cd_sb, ref_sb)
             stats['acc_ref'].add(cd_acc, acc_ref[itree])
-            max_exact = max_exact and np.array_equal(cd_max, gdd_max[itree])
-            tok_exact = tok_exact and np.array_equal(cd_tok, gdd_tok[itree])
+            coarse_snr_exact = (coarse_snr_exact
+                                and np.array_equal(cd_coarse_snr, gdd_coarse_snr[itree]))
+            argmax_token_exact = (argmax_token_exact
+                                  and np.array_equal(cd_argmax_token, gdd_argmax_token[itree]))
 
     ret = {k: v.value for (k, v) in stats.items()}
-    ret['out_max_gdd_exact'] = bool(max_exact)
-    ret['out_argmax_gdd_exact'] = bool(tok_exact)
+    ret['coarse_snr_gdd_exact'] = bool(coarse_snr_exact)
+    ret['argmax_token_gdd_exact'] = bool(argmax_token_exact)
 
     if verbose:
         K = [int(pf.K) for pf in cd.pf_kernels]
@@ -280,9 +284,9 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
                      f' subbands={list(config.frequency_subband_counts)},'
                      f' nfreq={cd.nfreq}, nt_in={cd.nt_in}, nchunks={nchunks},'
                      f' sophistication={sophistication}, weight changes={nchanges}:'
-                     f' max rel diff out_max'
-                     f' {ret["out_max_ref"]:.2g} (ref), {ret["out_max_gdd"]:.2g} (gdd,'
-                     f' {"bit for bit" if max_exact else "not bit for bit"}),'
+                     f' max rel diff coarse_snr'
+                     f' {ret["coarse_snr_ref"]:.2g} (ref), {ret["coarse_snr_gdd"]:.2g} (gdd,'
+                     f' {"bit for bit" if coarse_snr_exact else "not bit for bit"}),'
                      f' sb_out {ret["sb_out_ref"]:.2g}, acc {ret["acc_ref"]:.2g}')
 
     return ret

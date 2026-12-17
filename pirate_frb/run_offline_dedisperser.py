@@ -30,7 +30,7 @@ def _process_beam(beam_id, files, config):
     Builds a fresh OfflineDedisperser for this beam (which lazily initializes its
     GpuDedisperser + analytic weights from the first frame's metadata), then
     processes the frames in time order (one line per beam+chunk). Rudimentary peak
-    finding: the printed SNR is the max out_max over the DM-vs-time plane of every
+    finding: the printed SNR is the max coarse_snr over the DM-vs-time plane of every
     tree, done on the GPU.
     """
     import cupy as cp
@@ -48,9 +48,9 @@ def _process_beam(beam_id, files, config):
 
         # The first dedisperse() lazily builds the pipeline from the frame's
         # metadata; the outputs are valid only inside the 'with' block, so the peak
-        # is host-copied there. out_max[t] has shape (beams_per_batch=1, ndm, nt).
-        with od.dedisperse(frame) as outputs:
-            snr = max(float(cp.asarray(outputs.out_max[t]).max()) for t in range(od.ntrees))
+        # is host-copied there. coarse_snr[t] has shape (beams_per_batch=1, ndm, nt).
+        with od.dedisperse(frame) as snrmap:
+            snr = max(float(cp.asarray(snrmap.coarse_snr[t]).max()) for t in range(od.ntrees))
 
         if ichunk == 0:
             atomic_print(f"  nfreq={od.nfreq}, nt_in={od.nt_in}, ntrees={od.ntrees}, dtype={od.dtype}, "

@@ -18,7 +18,7 @@ class ChimeRunningWeights:
     """Bonsai's running normalization for one beam of :class:`ChimeDedisperser`
     (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
     dedisperser's ``acc``, the peak-finding weights for the NEXT chunk, and the rows of THIS
-    chunk's ``out_max`` to zero (the trigger mask). Usage::
+    chunk's ``coarse_snr`` to zero (the trigger mask). Usage::
 
         rw = ChimeRunningWeights(config)
         for itree in range(rw.ntrees):
@@ -28,7 +28,7 @@ class ChimeRunningWeights:
             cd.process_chunk(x)
             vbar = variance_record_from_state(state, rw.nfreq_bins)   # the mask filler's, after the chunk
             rw.update(vbar, cd.acc)
-            ... this chunk's triggers: cd.out_max[itree], with rows rw.mask_rows[itree] zeroed
+            ... this chunk's triggers: cd.coarse_snr[itree], with rows rw.mask_rows[itree] zeroed
             for itree in range(rw.ntrees):
                 cd.set_weights(itree, rw.weights[itree])   # from the next chunk on
 
@@ -58,7 +58,7 @@ class ChimeRunningWeights:
     - ``weights`` -- per tree, ``(1, ndm_wt, nt_wt, N, P)`` float32, read-only: the argument of
       ``ChimeDedisperser.set_weights()`` for the next chunk. All zero before the first update.
     - ``mask_rows`` -- per tree, ``(ndm_out,)`` bool: the rows of the last updated chunk's
-      ``out_max`` to zero. All True before the first update.
+      ``coarse_snr`` to zero. All True before the first update.
     - ``m`` -- per tree, ``(nbins, N, P)`` float64: the last update's binned mean square of the
       unweighted output (:meth:`ChimeTransferMatrix.binned_mean_square`). Zero before the
       first update.

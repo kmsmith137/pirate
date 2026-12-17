@@ -55,11 +55,11 @@ namespace pirate {
 
 // The two decode methods return their results through reference arguments, which python
 // wants as a tuple.
-static py::tuple _plan_decode_argmax(const DedispersionPlan &plan, uint token, long itree,
+static py::tuple _plan_decode_argmax(const DedispersionPlan &plan, uint argmax_token, long itree,
                                      long idm_coarse, long itime_coarse)
 {
     long fmin, fmax, tlo, thi, p;
-    plan.decode_argmax(token, itree, idm_coarse, itime_coarse, fmin, fmax, tlo, thi, p);
+    plan.decode_argmax(argmax_token, itree, idm_coarse, itime_coarse, fmin, fmax, tlo, thi, p);
     return py::make_tuple(fmin, fmax, tlo, thi, p);
 }
 
@@ -555,23 +555,23 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "    config: the producer's DedispersionConfig (from the same handshake).\n"
                "    plan_yaml: the producer's ``to_yaml_string()`` output.")
           .def("decode_argmax", &_plan_decode_argmax,
-               py::arg("token"), py::arg("itree"),
+               py::arg("argmax_token"), py::arg("itree"),
                py::arg("idm_coarse"), py::arg("itime_coarse"),
-               "Decode an ``out_argmax`` token into the winning trial parameters, i.e. the\n"
+               "Decode an argmax token into the winning trial parameters, i.e. the\n"
                "(subband, peak-finding profile, fine-grained dm, fine-grained arrival time)\n"
-               "responsible for the coarse-grained maximum in tree ``itree``'s ``out_max``\n"
+               "responsible for the coarse-grained maximum in tree ``itree``'s ``coarse_snr``\n"
                "array.\n\n"
                "The token records the Dcore (time granularity) of the peak-finding kernel\n"
                "that wrote it, so the plan alone decodes it.\n\n"
                "Raises on out-of-range indices or a malformed token, including a token with\n"
-               "no Dcore field (e.g. an ``out_argmax`` element that no kernel wrote). See\n"
+               "no Dcore field (e.g. an ``argmax_token`` element that no kernel wrote). See\n"
                "DedispersionPlan.hpp for the full spec.\n\n"
                "Args:\n"
-               "    token: uint32 token from tree ``itree``'s ``out_argmax`` array.\n"
+               "    argmax_token: uint32 element of tree ``itree``'s ``argmax_token`` array.\n"
                "    itree: tree index, in ``[0, ntrees)``.\n"
-               "    idm_coarse: dm index into ``out_max`` / ``out_argmax``, in\n"
+               "    idm_coarse: dm index into ``coarse_snr`` / ``argmax_token``, in\n"
                "        ``[0, trees[itree].ndm_out)``.\n"
-               "    itime_coarse: time index into ``out_max`` / ``out_argmax``, in\n"
+               "    itime_coarse: time index into ``coarse_snr`` / ``argmax_token``, in\n"
                "        ``[0, trees[itree].nt_out)``.\n\n"
                "Returns:\n"
                "    The tuple ``(fmin, fmax, tlo, thi, p)``, all TOPLEVEL-relative. ``fmin``\n"
@@ -604,16 +604,16 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           // under both 'test --amax' and 'test --serv', where they also serve as the reference
           // for FrbEventList::from_dedisperser_output() (check_frb_event_list()).
           .def("decode_argmax_batch",
-               [](const DedispersionPlan &plan, const Array<uint> &tokens, const Array<long> &itrees,
-                  const Array<long> &idms, const Array<long> &itimes) {
+               [](const DedispersionPlan &plan, const Array<uint> &argmax_tokens,
+                  const Array<long> &itrees, const Array<long> &idms, const Array<long> &itimes) {
                    const char *fname = "decode_argmax_batch";
-                   long n = tokens.size;
+                   long n = argmax_tokens.size;
 
                    if (n <= 0)
                        throw runtime_error("decode_argmax_batch: empty input arrays (callers"
                                            " should short-circuit the zero-event case)");
 
-                   _check_batch_arg(fname, "tokens", tokens, n);
+                   _check_batch_arg(fname, "argmax_tokens", argmax_tokens, n);
                    _check_batch_arg(fname, "itrees", itrees, n);
                    _check_batch_arg(fname, "idms", idms, n);
                    _check_batch_arg(fname, "itimes", itimes, n);
@@ -624,10 +624,10 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                    Array<long> this_({n}, af_uhost);
                    Array<long> ps({n}, af_uhost);
 
-                   // Per-element validation (out-of-range itree, malformed tokens,
+                   // Per-element validation (out-of-range itree, malformed argmax tokens,
                    // out-of-range dm/time indices) all comes from decode_argmax() itself.
                    for (long i = 0; i < n; i++) {
-                       plan.decode_argmax(tokens.data[i], itrees.data[i],
+                       plan.decode_argmax(argmax_tokens.data[i], itrees.data[i],
                                           idms.data[i], itimes.data[i],
                                           fmins.data[i], fmaxs.data[i], tlos.data[i],
                                           this_.data[i], ps.data[i]);
@@ -635,14 +635,14 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
 
                    return py::make_tuple(fmins, fmaxs, tlos, this_, ps);
                },
-               py::arg("tokens"), py::arg("itrees"), py::arg("idms"), py::arg("itimes"),
-               "Vectorized ``decode_argmax()``: decodes many out_argmax tokens at once.\n\n"
+               py::arg("argmax_tokens"), py::arg("itrees"), py::arg("idms"), py::arg("itimes"),
+               "Vectorized ``decode_argmax()``: decodes many argmax tokens at once.\n\n"
                "Inputs are 1-d nonempty host arrays of equal length, one event per element\n"
-               "(tokens: uint32; itrees/idms/itimes: int64). Returns TOPLEVEL-relative\n"
+               "(argmax_tokens: uint32; itrees/idms/itimes: int64). Returns TOPLEVEL-relative\n"
                "``(fmins, fmaxs, tlos, this, ps)``, each an int64 array; element ``i`` is\n"
-               "``decode_argmax(tokens[i], itrees[i], idms[i], itimes[i])``, and any element\n"
-               "that the scalar method would reject raises. Empty arrays are rejected, so\n"
-               "callers should short-circuit the zero-event case.")
+               "``decode_argmax(argmax_tokens[i], itrees[i], idms[i], itimes[i])``, and any\n"
+               "element that the scalar method would reject raises. Empty arrays are rejected,\n"
+               "so callers should short-circuit the zero-event case.")
           .def("decode_argmax2_batch",
                [](const DedispersionPlan &plan, const Array<long> &itrees, const Array<long> &fmins,
                   const Array<long> &fmaxs, const Array<long> &tlos, const Array<long> &this_,
@@ -694,7 +694,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "steady-state, i.e. unaffected by the zero-padding before the start of the\n"
                "acquisition, iff ``ichunk*nt_out + it >= result[idm]``. Earlier elements are\n"
                "computed from sums whose footprint extends past the start of the acquisition,\n"
-               "so their ``out_max`` values are artificially low -- warmup artifacts, not real\n"
+               "so their ``coarse_snr`` values are artificially low -- warmup artifacts, not real\n"
                "triggers.\n\n"
                "Returns:\n"
                "    A 1-d int64 array of shape ``(trees[itree].ndm_out,)``, in host memory.\n"
@@ -772,8 +772,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Per-tree internal time-downsampling factors of the GPU peak-finding kernels\n"
                "(length ntrees). Compiled into the cdd2 kernels, so they cannot be predicted\n"
                "from the plan. Pass them to ``ReferenceDedisperser(Dcores=)`` to reproduce\n"
-               "this dedisperser's outputs (out_max and out_argmax). Decoding a token does\n"
-               "not need them: every token records its own Dcore.")
+               "this dedisperser's outputs (coarse_snr and argmax_token). Decoding an argmax\n"
+               "token does not need them: every token records its own Dcore.")
           .def("allocate", &GpuDedisperser::allocate,
                py::arg("gpu_allocator"), py::arg("host_allocator"),
                py::call_guard<py::gil_scoped_release>(),   // GPU/host buffer allocation + worker spawn
@@ -818,8 +818,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("consumer_id"), py::arg("seq_id"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>(),
                "Acquire the output buffer for (consumer_id, seq_id) and return a\n"
-               "GpuDedisperserOutputs object holding lists of cupy array views of\n"
-               "out_max and out_argmax.\n"
+               "FrbSnrMap object holding lists of cupy array views of\n"
+               "coarse_snr and argmax_token.\n"
                "After this call 'stream' sees a full output buffer ready for reading;\n"
                "the returned views are valid until the matching _release_output() call.\n"
                "consumer_id must be in [0, num_consumers).")
@@ -866,7 +866,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Fill the peak-finding weight arrays with NON-random analytic weights,\n"
                "derived from the per-channel noise variances. All weight slots and beams\n"
                "get identical weights (unlike fill_all_weights). This is the weighting a\n"
-               "real search uses, so peak-finding out_max values come out as SNRs. Must\n"
+               "real search uses, so peak-finding coarse_snr values come out as SNRs. Must\n"
                "call allocate() first; blocks (cudaDeviceSynchronize) before returning.\n\n"
                "Args:\n"
                "    freq_variances: host numpy array, float64, length nfreq (all positive).\n"
@@ -897,14 +897,14 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         "All three produce the same peak-finding output, modulo float roundoff.\n"
         "\n"
         "Dcores (list of int, length ntrees) sets the peak-finders' internal time\n"
-        "downsampling, which is the time granularity of their out_argmax tokens (every\n"
+        "downsampling, which is the time granularity of their argmax tokens (every\n"
         "token records it). The default is one profile evaluation per output bin at the\n"
         "coarsest level (trees[i].time_downsampling). To reproduce a GpuDedisperser's\n"
-        "outputs (out_max and out_argmax), pass its ``Dcores``: the GPU values are compiled\n"
-        "into the cdd2 kernels and cannot be predicted from the plan.\n"
+        "outputs (coarse_snr and argmax_token), pass its ``Dcores``: the GPU values are\n"
+        "compiled into the cdd2 kernels and cannot be predicted from the plan.\n"
         "\n"
-        "FOOTGUN: in a tree with K = ``pf_kernels[itree].xdm_rank`` > 0, the fourth byte of an\n"
-        "``out_argmax[itree]`` token is an extra-DM index mu, and the winning input DM row is\n"
+        "FOOTGUN: in a tree with K = ``pf_kernels[itree].xdm_rank`` > 0, the fourth byte of each\n"
+        "token in ``argmax_token[itree]`` is an extra-DM index mu, and the winning input DM row is\n"
         "(d << K) | mu rather than the output row d. That is how the tokens are made identical\n"
         "to a GpuDedisperser's. K is zero except in early-trigger trees, so code which\n"
         "predates early triggers can look correct and not be. Use ``plan.decode_argmax()``\n"
@@ -958,12 +958,12 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         // Per-tree ReferencePeakFindingKernels (e.g. for eval_tokens() in unit tests):
         .def_readonly("pf_kernels",      &ReferenceDedisperserBase::pf_kernels)
         // Outputs (read after dedisperse()):
-        .def_readonly("out_max",         &ReferenceDedisperserBase::coarse_snr)
-        .def_readonly("out_argmax",      &ReferenceDedisperserBase::argmax_token)
+        .def_readonly("coarse_snr",      &ReferenceDedisperserBase::coarse_snr)
+        .def_readonly("argmax_token",    &ReferenceDedisperserBase::argmax_token)
         .def_readonly("out_sb",          &ReferenceDedisperserBase::out_sb)
         .def("dedisperse",               &ReferenceDedisperserBase::dedisperse,
              py::arg("ichunk"), py::arg("ibatch"),
              py::call_guard<py::gil_scoped_release>(),   // heavy CPU dedispersion + peak-finding
-             "Dedisperse one (ichunk, ibatch). Fills out_max/out_argmax and out_sb.")
+             "Dedisperse one (ichunk, ibatch). Fills coarse_snr/argmax_token and out_sb.")
     ;
 }

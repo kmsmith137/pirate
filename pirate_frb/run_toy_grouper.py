@@ -32,8 +32,8 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
     artificial slowdown for testing how the producer behaves when the consumer
     lags.
 
-    If 'histogram' is a pirate_frb.utils.GpuGrouperHistogram (not None), the out_max
-    SNR values are accumulated into it (the caller writes it out on termination).
+    If 'histogram' is a pirate_frb.utils.GpuGrouperHistogram (not None), the coarse_snr
+    values are accumulated into it (the caller writes it out on termination).
     Only "steady-state" values are included: warmup elements -- whose dedispersion
     sums extend past the start of the acquisition -- are masked out via
     grouper.steady_state_mask().
@@ -64,40 +64,40 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
 
     for ichunk in itertools.count():  # outer loop over time chunks
         # Per-beam accumulators over (tree, dm, time): the peak SNR, its argmax, and the
-        # winning out_argmax token. All GPU-resident, updated entirely on the GPU below.
+        # winning argmax token. All GPU-resident, updated entirely on the GPU below.
         per_beam_max   = cp.full((nbeams_tot,), -cp.inf, dtype=cp.float32)  # peak snr
         per_beam_tree  = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(tree index)
         per_beam_idm   = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(dm index)
         per_beam_itime = cp.full((nbeams_tot,), -1, dtype=cp.int64)         # argmax(time index)
-        per_beam_token = cp.zeros((nbeams_tot,), dtype=cp.uint32)           # out_argmax token at the argmax
+        per_beam_argmax_token = cp.zeros((nbeams_tot,), dtype=cp.uint32)    # argmax token at the argmax
 
         for ibatch in range(nbatches):          # inner loop over beam batches
             beam0 = ibatch * beams_per_batch    # global index of this batch's first beam
 
-            # Inside the inner context manager, you can use the 'output' object
-            # (of type GpuDedisperserOutputs) to get the (out_max, out_argmax) arrays.
+            # Inside the inner context manager, you can use the 'snrmap' object
+            # (of type FrbSnrMap) to get the (coarse_snr, argmax_token) arrays.
             #
             # WARNING: these arrays are only valid inside the context manager!
             # (They are "raw" pointers to GPU memory, which will be reused
             # when the context manager exits, even if you keep references.)
 
-            with grouper.get_output(ichunk, ibatch) as outputs:
+            with grouper.get_output(ichunk, ibatch) as snrmap:
                 # Loop over dedispersion trees.
-                # 'tree_out' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
-                for itree, tree_out in enumerate(outputs.out_max):
+                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
+                for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
                     # Per-beam max SNR + its (dm, time) argmax for this batch's beams.
                     # Done entirely on GPU; no gpu<->host copies in sight!
-                    bpb, ndm, nt = tree_out.shape
-                    flat = tree_out.reshape(bpb, ndm * nt)
+                    bpb, ndm, nt = tree_coarse_snr.shape
+                    flat = tree_coarse_snr.reshape(bpb, ndm * nt)
                     beam_max = flat.max(axis=1)
                     beam_arg = flat.argmax(axis=1)
                     beam_idm, beam_itime = beam_arg // nt, beam_arg % nt
 
-                    # Winning out_argmax token, gathered at the same argmax position.
-                    # (Must happen here, inside the context manager, while out_argmax
+                    # Winning argmax token, gathered at the same argmax position.
+                    # (Must happen here, inside the context manager, while argmax_token
                     # is valid -- create_events() decodes the tokens later.)
-                    flat_arg = outputs.out_argmax[itree].reshape(bpb, ndm * nt)
-                    beam_tok = flat_arg[cp.arange(bpb), beam_arg]
+                    flat_argmax_token = snrmap.argmax_token[itree].reshape(bpb, ndm * nt)
+                    beam_argmax_token = flat_argmax_token[cp.arange(bpb), beam_arg]
 
                     if histogram is not None:
                         # SNR histograms, steady-state values only: warmup elements are
@@ -109,7 +109,7 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
                         # no mask (all True), so pass mask=None.
                         full_steady = ichunk >= grouper.full_steady_ichunk
                         mask = None if full_steady else grouper.steady_state_mask(itree, ichunk)
-                        histogram.add_tree(tree_out, itree, full_steady, mask=mask)
+                        histogram.add_tree(tree_coarse_snr, itree, full_steady, mask=mask)
 
                     sl = slice(beam0, beam0 + bpb)
                     upd = beam_max > per_beam_max[sl]
@@ -117,19 +117,19 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
                     per_beam_tree[sl]  = cp.where(upd, itree,      per_beam_tree[sl])
                     per_beam_idm[sl]   = cp.where(upd, beam_idm,   per_beam_idm[sl])
                     per_beam_itime[sl] = cp.where(upd, beam_itime, per_beam_itime[sl])
-                    per_beam_token[sl] = cp.where(upd, beam_tok,   per_beam_token[sl])
+                    per_beam_argmax_token[sl] = cp.where(upd, beam_argmax_token, per_beam_argmax_token[sl])
 
         # Now we have one event per beam whose peak SNR exceeds threshold (0 <= nevents <= nbeams).
-        # Events are identified by (snr, itree, ibeam, idm, itime, token) on the GPU. We copy this
-        # data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
-        # width, frequency subband) by decoding the out_argmax tokens. The math is explained in
+        # Events are identified by (snr, itree, ibeam, idm, itime, argmax token) on the GPU. We copy
+        # this data from the GPU to the CPU, and convert to "physical" quantities (DM, fpga_timestamp,
+        # width, frequency subband) by decoding the argmax tokens. The math is explained in
         # notes/dedispersion.tex, and is implemented in a helper method
         # grouper.create_events(), which returns an FrbEventList.
 
         ibeam = cp.nonzero(per_beam_max > snr_threshold)[0]   # global indices of above-threshold beams
         events = grouper.create_events(ichunk, per_beam_tree[ibeam], ibeam,
                                        per_beam_idm[ibeam], per_beam_itime[ibeam],
-                                       per_beam_max[ibeam], per_beam_token[ibeam])
+                                       per_beam_max[ibeam], per_beam_argmax_token[ibeam])
 
         # The chunk's FPGA window. (ichunk is zero-based, and initial_chunk is the absolute
         # index of the producer's first chunk.)
@@ -167,7 +167,7 @@ def run_toy_grouper(grouper_addr, sifter_addr=None, delay=0.0, snr_threshold=10.
     'snr_threshold' (default 10) is the per-beam event threshold; see
     _run_toy_grouper.
     'histogram_stem' is a filename stem (or None): on termination, pickle histograms
-    of the steady-state out_max SNR values (all values, plus one-sample-per-(beam,
+    of the steady-state coarse_snr values (all values, plus one-sample-per-(beam,
     chunk) maxes; warmup values are masked out -- see
     pirate_frb.utils.GpuGrouperHistogram) to '<histogram_stem>.pkl', then analyze them
     and write a plot to '<histogram_stem>.pdf'. Must not contain

@@ -327,7 +327,7 @@ def _startup_chunks(rng, ad, itree, nbins, nextra=3):
 def _check_startup(rng, ad, plan, nbins=None, max_nbins=8):
     """Test 3, for every tree of one adapter. For every DM bin b:
 
-    - every out_max row whose DM indices all lie below bin_edges[b+1] is steady from the start
+    - every coarse_snr row whose DM indices all lie below bin_edges[b+1] is steady from the start
       of chunk c_est(b);
     - the row holding DM index bin_edges[b+1] - 1 is not steady before chunk c_est(b);
 

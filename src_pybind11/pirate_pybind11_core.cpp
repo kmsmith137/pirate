@@ -631,7 +631,7 @@ void register_core_bindings(pybind11::module &m)
                py::arg("argmax_token"), py::arg("snr"),
                "Convert elements of the dedisperser output to events in physical units.\n\n"
                "One event per element of the 1-d input arrays (all the same length, possibly\n"
-               "0). Each element's ``out_argmax`` token is decoded with the plan's\n"
+               "0). Each element's argmax token is decoded with the plan's\n"
                "``decode_argmax()`` and ``decode_argmax2()``. Arrival times are extrapolated to\n"
                "the bottom of the full band, and converted to absolute FPGA counts; negative\n"
                "timestamps (warmup artifacts in the first chunks) are clamped to 0. This is the\n"
@@ -659,9 +659,9 @@ void register_core_bindings(pybind11::module &m)
                "    ``ichunk`` is zero-based and ``nt_out = plan.trees[itree].nt_out``. (An event\n"
                "    may come from an earlier chunk than the caller's current one.)\n"
                "argmax_token : numpy.ndarray (uint32)\n"
-               "    The element's ``out_argmax`` value.\n"
+               "    The element's ``argmax_token`` value.\n"
                "snr : numpy.ndarray (float64)\n"
-               "    The element's ``out_max`` value.\n\n"
+               "    The element's ``coarse_snr`` value.\n\n"
                "Returns\n"
                "-------\n"
                "FrbEventList")
@@ -1067,7 +1067,7 @@ void register_core_bindings(pybind11::module &m)
         "\n"
         "This is what a downstream consumer needs in order to interpret dedispersion\n"
         "outputs: the output array shapes and the frequency subbands searched. The methods\n"
-        "which INTERPRET a tree -- decoding ``out_argmax`` tokens, the subband index\n"
+        "which INTERPRET a tree -- decoding argmax tokens, the subband index\n"
         "mappings -- are DedispersionPlan methods taking an ``itree``.\n"
         "\n"
         "A tree is not constructible on its own: trees come from ``plan.trees``, and the\n"
@@ -1107,7 +1107,7 @@ void register_core_bindings(pybind11::module &m)
         "  ``time_downsampling`` below).\n"
         "- ``nprofiles`` (int) -- number of peak-finder time profiles, equal to\n"
         "  ``1 + 3*log2(primary_tree.max_width)``.\n"
-        "- ``ndm_out``, ``nt_out`` (int) -- this tree's ``out_max`` and ``out_argmax`` arrays\n"
+        "- ``ndm_out``, ``nt_out`` (int) -- this tree's ``coarse_snr`` and ``argmax_token`` arrays\n"
         "  have shape ``(beams_per_batch, ndm_out, nt_out)``.\n"
         "- ``ndm_wt``, ``nt_wt`` (int) -- this tree's weights array has shape\n"
         "  ``(beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles)``.\n"
@@ -1152,7 +1152,7 @@ void register_core_bindings(pybind11::module &m)
                "per-primary-tree value could be right for all of its trees.\n\n"
                "The peak-finder's extra-DM bit count is ``K = log2(dm_downsampling) -\n"
                "frequency_subbands.pf_rank`` (``ReferencePeakFindingKernel.xdm_rank``): the\n"
-               "width of the ``mu`` byte of an ``out_argmax`` token. It is zero unless the\n"
+               "width of the ``mu`` byte of an argmax token. It is zero unless the\n"
                "tree has an early trigger.")
           .def_readonly("time_downsampling", &DedispersionTree::time_downsampling,
                "Time downsampling factor of the coarse-grained array, relative to this tree.\n"
@@ -1173,7 +1173,7 @@ void register_core_bindings(pybind11::module &m)
 
     m.def("peak_finding_test_tolerance", &peak_finding_test_tolerance,
           py::arg("dtype"), py::arg("n"), py::arg("ref_max"),
-          "Tolerance for comparing a peak-finding 'out_max' array against a reference,\n"
+          "Tolerance for comparing a peak-finding 'coarse_snr' array against a reference,\n"
           "as the (epsabs, epsrel) pair that ksgpu.assert_arrays_equal() expects.\n\n"
           "Exposed so that the end-to-end server test (pirate_frb/tests/test_server.py)\n"
           "and GpuDedisperser::test_one() share ONE definition of the tolerance, rather\n"
@@ -2088,34 +2088,33 @@ void register_core_bindings(pybind11::module &m)
              "is from a host BumpAllocator; may be async.")
     ;
 
-    // FrbSnrMap (FrbSnrMap.hpp), python name GpuDedisperserOutputs. Returned by
-    // FrbGrouper.acquire_output() (below) and GpuDedisperser.acquire_output() (in
-    // pirate_pybind11.cpp). Registered before both, so that their signatures name the
-    // python type. No class docstring here: GpuDedisperserOutputs's docstring lives in the
-    // Python injector (pirate_frb/core/GpuDedisperserOutputs.py), which is also where
-    // out_max/out_argmax get their cached_property accessors (option 2 in
+    // FrbSnrMap (FrbSnrMap.hpp). Returned by FrbGrouper.acquire_output() (below) and
+    // GpuDedisperser.acquire_output() (in pirate_pybind11.cpp). Registered before both, so
+    // that their signatures name the python type. No class docstring here: FrbSnrMap's
+    // docstring lives in the Python injector (pirate_frb/core/FrbSnrMap.py), which is also
+    // where coarse_snr/argmax_token get their cached_property accessors (option 2 in
     // notes/docstrings.md).
-    py::class_<FrbSnrMap>(m, "GpuDedisperserOutputs", py::dynamic_attr())
+    py::class_<FrbSnrMap>(m, "FrbSnrMap", py::dynamic_attr())
         // Member docstrings omitted on purpose -- documented in the class docstring
         // (which lives in the injector; see notes/docstrings.md).
         .def_readonly("ichunk_zero_based", &FrbSnrMap::ichunk_zero_based)
         .def_readonly("ichunk_fpga_based", &FrbSnrMap::ichunk_fpga_based)
         .def_readonly("ibeam", &FrbSnrMap::ibeam)
         // The members coarse_snr/argmax_token are exposed here under the underscore
-        // names _out_max/_out_argmax; the Python injector
-        // (pirate_frb/core/GpuDedisperserOutputs.py) wraps them in
-        // @cached_property accessors named out_max/out_argmax, so the
-        // vector<Array> -> list conversion runs once per FrbSnrMap instead of on
-        // every attribute read. py::dynamic_attr() (above) gives each instance the
-        // __dict__ that cached_property caches into.
+        // names _coarse_snr/_argmax_token; the Python injector
+        // (pirate_frb/core/FrbSnrMap.py) wraps them in @cached_property accessors
+        // named coarse_snr/argmax_token, so the vector<Array> -> list conversion
+        // runs once per FrbSnrMap instead of on every attribute read.
+        // py::dynamic_attr() (above) gives each instance the __dict__ that
+        // cached_property caches into.
         //
         // CACHING CONTRACT: correct only because acquire_output() returns a fresh
         // FrbSnrMap BY VALUE, so pybind mints a new Python object (empty __dict__)
         // per batch. Returning a reference to a persistent FrbSnrMap would make the
         // cache serve a prior batch's recycled arrays -- see acquire_output() in
         // Dedisperser.hpp / FrbGrouper.hpp.
-        .def_readonly("_out_max", &FrbSnrMap::coarse_snr)
-        .def_readonly("_out_argmax", &FrbSnrMap::argmax_token);
+        .def_readonly("_coarse_snr", &FrbSnrMap::coarse_snr)
+        .def_readonly("_argmax_token", &FrbSnrMap::argmax_token);
 
     // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
     // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.

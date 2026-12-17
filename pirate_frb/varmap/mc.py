@@ -224,7 +224,7 @@ class _CpuRunner:
             self.acc.append(np.zeros((1, D * M, P)))
 
         # Peak-finding weights are irrelevant here (out_sb is upstream of them), but setting
-        # them keeps out_max meaningful if anyone looks at it.
+        # them keeps coarse_snr meaningful if anyone looks at it.
         for w in self.rdd.wt_arrays:
             w[...] = 1.0
 

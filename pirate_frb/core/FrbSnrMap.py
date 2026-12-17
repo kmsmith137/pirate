@@ -1,13 +1,13 @@
-"""GpuDedisperserOutputs method injections (+ re-export of the pybind11 class)."""
+"""FrbSnrMap method injections (+ re-export of the pybind11 class)."""
 
 import functools
 
 import ksgpu
-from ..pirate_pybind11 import GpuDedisperserOutputs
+from ..pirate_pybind11 import FrbSnrMap
 
 
-@ksgpu.inject_methods(GpuDedisperserOutputs)
-class GpuDedisperserOutputsInjections:
+@ksgpu.inject_methods(FrbSnrMap)
+class FrbSnrMapInjections:
     """Helper class, representing dedispersion outputs for one beam batch.
 
     Obtained from FrbGrouper.get_output(), GpuDedisperser.get_output(), or
@@ -15,30 +15,30 @@ class GpuDedisperserOutputsInjections:
 
     Example usage::
 
-        with grouper.get_output(ichunk, ibatch) as outputs:
-            # 'outputs' has type GpuDedisperserOutputs
+        with grouper.get_output(ichunk, ibatch) as snrmap:
+            # 'snrmap' has type FrbSnrMap
             # Loop over dedispersion trees.
-            for itree, tree_out in enumerate(outputs.out_max):
-                # 'tree_out' has shape (beams_per_batch, coarse_ndm, coarse_ntime)
+            for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
+                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime)
 
     Attributes (all read-only):
 
     - ``ichunk_zero_based`` (int) -- chunk index of this output, relative to the first dedisperser output.
     - ``ichunk_fpga_based`` (int) -- chunk index relative to FPGA seq 0 (= ichunk_zero_based + the producer's initial_chunk).
     - ``ibeam`` (int) -- beam index (NOT beam_id) of the first beam in this output.
-    - ``out_max`` (list) -- length-ntrees list of peak-finding maximum-value arrays.
-    - ``out_argmax`` (list) -- length-ntrees list of peak-finding argmax-token arrays.
+    - ``coarse_snr`` (list) -- length-ntrees list of coarse SNR arrays.
+    - ``argmax_token`` (list) -- length-ntrees list of argmax token arrays.
     """
-    # This class docstring (above) is the GpuDedisperserOutputs docstring: the
-    # pybind11 binding deliberately sets none, and inject_methods copies this one
-    # onto the class (option 2 in notes/docstrings.md).
+    # This class docstring (above) is the FrbSnrMap docstring: the pybind11
+    # binding deliberately sets none, and inject_methods copies this one onto the
+    # class (option 2 in notes/docstrings.md).
     #
     # Implementation note (deliberately NOT in the docstring -- it's a low-level
     # detail): this injector wraps the C++ coarse_snr/argmax_token members (exposed
-    # by the binding under the underscore names _out_max/_out_argmax) in
+    # by the binding under the underscore names _coarse_snr/_argmax_token) in
     # cached_property accessors, so the vector<Array> -> list-of-arrays conversion
     # runs ONCE per object instead of on every attribute read. Repeated
-    # access -- e.g. 'outputs.out_max[itree]' in a for-loop -- was previously
+    # access -- e.g. 'snrmap.coarse_snr[itree]' in a for-loop -- was previously
     # O(ntrees) full conversions per access (O(ntrees^2) over the loop); it is now
     # a cheap list index after the first access.
     #
@@ -58,17 +58,17 @@ class GpuDedisperserOutputsInjections:
     # not switch them to return by reference without removing this cache.
 
     @functools.cached_property
-    def out_max(self):
-        """Length-ntrees list of peak-finding maximum-value arrays.
+    def coarse_snr(self):
+        """Length-ntrees list of coarse SNR arrays.
 
         Valid only inside the get_output() context manager (see the class
         docstring)."""
-        return self._out_max
+        return self._coarse_snr
 
     @functools.cached_property
-    def out_argmax(self):
-        """Length-ntrees list of peak-finding argmax-token arrays.
+    def argmax_token(self):
+        """Length-ntrees list of argmax token arrays.
 
         Valid only inside the get_output() context manager (see the class
         docstring)."""
-        return self._out_argmax
+        return self._argmax_token

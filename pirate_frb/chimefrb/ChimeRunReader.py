@@ -16,7 +16,7 @@ from .ChimeRunWriter import ChimeRunWriter
 
 
 def _live_rows(mask, weights, ndm_out):
-    """The rows of one tree's ``out_max`` that are live in each chunk, ``(nchunks, ndm_out)``
+    """The rows of one tree's ``coarse_snr`` that are live in each chunk, ``(nchunks, ndm_out)``
     bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
     bool with True = zeroed; 'weights' are the weights in force, ``(nchunks, ndm_wt, N, P)``."""
     w = np.asarray(weights)
@@ -68,8 +68,9 @@ class ChimeRunReader:
       ``tmin=0``).
     - ``files.txt`` -- the data files, in order.
     - ``coarse_snr_tree<i>.npy``, ``argmax_token_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
-      float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
-      Saved before the trigger mask (see :meth:`out_max`).
+      float32 and uint32: the triggers of each chunk, and the argmax tokens that say which trial
+      won.
+      Saved before the trigger mask (see :meth:`coarse_snr`).
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
       each chunk (the same at every time of the weight grid): chunk c's are those from the
       running estimator's update after chunk c-1.
@@ -88,7 +89,7 @@ class ChimeRunReader:
     it, where the estimator has ``nbins`` DM bins:
 
     - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
-      the chunk's ``out_max`` is zeroed.
+      the chunk's ``coarse_snr`` is zeroed.
     - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64: the bin
       weights Omega (which give the next chunk's weights), and the measured mean square of the
       unweighted output.
@@ -244,20 +245,20 @@ class ChimeRunReader:
         return (float(edges[0]), float(edges[-1]))
 
     def tree_geometry(self, itree):
-        """A :class:`TreeGeometry`: the tree's coarse trigger cells (``out_max``'s rows and
+        """A :class:`TreeGeometry`: the tree's coarse trigger cells (``coarse_snr``'s rows and
         time cells; pirate reports a cell at its centre, so ``lag`` is 0), its profiles'
         widths, and its subbands as the spectral trials."""
         return self._geometry[itree]
 
     def live_triggers(self, itree, rows=None):
         """The triggers that the run produces, ``(nchunks, ndm, nt_per_chunk)`` float32: the
-        trigger mask applied (:meth:`out_max`), and zero where a trigger is not steady
+        trigger mask applied (:meth:`coarse_snr`), and zero where a trigger is not steady
         (:meth:`steady`). 'rows', a slice of coarse DM rows, reads only those. Returns
         ``(triggers, None)``: the second element, which is bonsai's winning spectral trial in
-        :meth:`BonsaiRunReader.live_triggers`, is None, since pirate's tokens
-        (:meth:`out_argmax`) say which trial won."""
+        :meth:`BonsaiRunReader.live_triggers`, is None, since pirate's argmax tokens
+        (:meth:`argmax_token`) say which trial won."""
         rows = slice(None) if (rows is None) else rows
-        a = np.asarray(self.out_max(itree, masked=False)[:, rows])
+        a = np.asarray(self.coarse_snr(itree, masked=False)[:, rows])
         nt_out = a.shape[2]
         t = np.arange(self.nchunks)[:, None, None] * nt_out + np.arange(nt_out)[None, None, :]
         ok = t >= self.steady_it0(itree)[rows][None, :, None]
@@ -285,7 +286,7 @@ class ChimeRunReader:
 
     def trial_live(self, itree):
         """``(nchunks, ndm_out, N, P)`` bool: True where a trial (subband, profile) produces
-        triggers in a row of ``out_max`` in the chunk: the trigger mask does not zero the row,
+        triggers in a row of ``coarse_snr`` in the chunk: the trigger mask does not zero the row,
         and the trial's weight in force in the row's weight cell is nonzero. :meth:`live` is
         the same for every trial at once."""
         w = np.asarray(self.weights(itree)) > 0                       # (nchunks, ndm_wt, N, P)
@@ -294,7 +295,7 @@ class ChimeRunReader:
         return w[:, cell] & ~np.asarray(self.trigger_mask(itree), dtype=bool)[:, :, None, None]
 
     def live(self, itree):
-        """``(nchunks, ndm_out)`` bool: True where a DM row of ``out_max`` is searching in the
+        """``(nchunks, ndm_out)`` bool: True where a DM row of ``coarse_snr`` is searching in the
         chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
         weight cell (all subbands and profiles) is nonzero.
 
@@ -339,7 +340,7 @@ class ChimeRunReader:
 
     def trigger_mask_percentage(self, tmin=0.0):
         """The percentage of coarse trigger cells that the trigger mask zeroes after the
-        burn-in: each DM row of ``out_max`` is counted from its first live chunk on
+        burn-in: each DM row of ``coarse_snr`` is counted from its first live chunk on
         (:meth:`live`; its startup is left out), and only from the first chunk that starts at
         least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
         ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
@@ -369,7 +370,7 @@ class ChimeRunReader:
     #
     # Pirate's own.
 
-    def out_max(self, itree, masked=True):
+    def coarse_snr(self, itree, masked=True):
         """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With ``masked=True`` (the
         default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
         one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
@@ -378,7 +379,7 @@ class ChimeRunReader:
         return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
-        """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``out_max`` is zeroed
+        """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``coarse_snr`` is zeroed
         by the trigger mask."""
         return self._load(f'mask_tree{itree}.npy')
 
@@ -397,7 +398,7 @@ class ChimeRunReader:
         predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction."""
         return self._load(f'vhat_tree{itree}.npy')
 
-    def out_argmax(self, itree):
+    def argmax_token(self, itree):
         """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped."""
         return self._load(f'argmax_token_tree{itree}.npy')
 
@@ -410,8 +411,8 @@ class ChimeRunReader:
         return self._load(f'nmsq_tree{itree}.npy')
 
     def steady_it0(self, itree):
-        """For each DM row of ``out_max``, the first steady output time, counted from the start
-        of the run in ``out_max`` time samples (``ichunk * nt_out + it``): before it, the row's
+        """For each DM row of ``coarse_snr``, the first steady output time, counted from the start
+        of the run in ``coarse_snr`` time samples (``ichunk * nt_out + it``): before it, the row's
         sweeps reach back before the run, and its triggers are low artifacts.
         ``DedispersionPlan.compute_steady_state_it0()``."""
         return np.asarray(self.plan.compute_steady_state_it0(itree))
@@ -438,10 +439,10 @@ class ChimeRunReader:
         return float(tree.dm_min) + (np.asarray(idm) + 0.5) * (float(tree.dm_max) - float(tree.dm_min)) / int(tree.ndm_out)
 
     def decode(self, itree, ichunk, idm, it):
-        """The winning trial of one trigger, from its token: a dict with ``dm``, ``time`` (the
-        pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
+        """The winning trial of one trigger, from its argmax token: a dict with ``dm``, ``time``
+        (the pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
         ``width`` (seconds), ``profile`` and the subband's ``freq_lo``, ``freq_hi`` (MHz)."""
-        token = int(self.out_argmax(itree)[ichunk, idm, it])
+        token = int(self.argmax_token(itree)[ichunk, idm, it])
         (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, int(idm), int(it))
         (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
         return {'dm': dm, 'time': self.t0 + (int(ichunk) * self.nt_chunk + tsamp) * self.dt_sample,
@@ -456,7 +457,7 @@ class ChimeRunReader:
         the prelude that is shorter than the running estimator's startup."""
         best = None
         for itree in range(self.ntrees):
-            a = np.asarray(self.out_max(itree, masked=masked))
+            a = np.asarray(self.coarse_snr(itree, masked=masked))
             if steady:
                 a = np.where(self.steady(itree), a, -np.inf)
             j = int(np.argmax(a))

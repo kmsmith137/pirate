@@ -50,6 +50,7 @@ from .run_offline_dedisperser import run_offline_dedisperser
 # module (which applies the injections and re-exports the class); the rest are
 # plain re-exports of the pybind11 classes.
 from .GpuDedisperser import GpuDedisperser
+from .core import FrbSnrMap
 from .rpc import FrbEventList, FrbSifterClient
 from .pirate_pybind11 import (
     DedispersionConfig,

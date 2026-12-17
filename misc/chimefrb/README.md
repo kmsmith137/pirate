@@ -345,8 +345,8 @@ production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's produ
 filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
 min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
 data start; `--no-prelude` starts the whole search from zero at the first data block, as
-bonsai did.  The run directory keeps `out_max` unmasked and adds the trigger mask and the
-estimator's state per block (`ChimeRunReader.out_max()` applies the mask), and the manifest the
+bonsai did.  The run directory keeps `coarse_snr` unmasked and adds the trigger mask and the
+estimator's state per block (`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the
 percentage of trigger cells the mask zeroes after the burn-in
 (`ChimeRunReader.trigger_mask_percentage()`, also printed in the summary line).  Every run also
 saves the RFI chain's mask of each data file, `rfimask.npy`, bit-packed as in the files and as
