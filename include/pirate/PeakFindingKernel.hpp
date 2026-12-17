@@ -18,11 +18,12 @@ namespace pirate {
 #endif
 
 // The peak-finding kernel is the last step in the dedispersion transform.
-// Its output is a pair of 2-d arrays (out_max, out_argmax), and it has an auxiliary
+// Its output is a pair of 2-d arrays (coarse_snr, argmax_token), and it has an auxiliary
 // input 'weights' array. These inputs and outputs are nontrivial to explain, hence
 // this long comment.
 //
-// The 'out_max' array is a 2-d "SNR map" indexed by (coarse-grained dm, coarse-grained time).
+// The 'coarse_snr' array is a 2-d "coarse SNR array", indexed by (coarse-grained dm,
+// coarse-grained time).
 // The array shape is (ndm_out, nt_out), where ndm_out and nt_out are members of 
 // struct PeakFindingKernelParams.
 //
@@ -39,16 +40,16 @@ namespace pirate {
 //      -> (nbeams, ndm_out * 2^K, fs.M, nt_out * Tds)       subband array = peak-finding input
 //      -> (nbeams, ndm_out, nt_out)                         peak-finding output
 //
-// Each element of the 'out_max' array is a detection significance in "sigmas". Conceptually,
+// Each element of the 'coarse_snr' array is a detection significance in "sigmas". Conceptually,
 // it is obtained by taking a maximum over a 4-D "trial array" indexed by (frequency subband, 
 // fine-grained DM, fine-grained arrival time, peak-finding profile). The purpose of
 // searching over trial frequency subbands is to increase SNR for FRBs that do not span
 // the full frequency range.
 // 
-// The 'out_argmax' array has the same shape (ndm_out, nt_out). Each element of the
-// out_argmax array is an uint32 "token" which indicates which element of the 4-d trial
-// array (from the previous paragraph) is responsible for the maximum SNR. The tokens
-// are defined as follows:
+// The 'argmax_token' array has the same shape (ndm_out, nt_out). Each element of the
+// argmax_token array is an uint32 "argmax token" which indicates which element of the
+// 4-d trial array (from the previous paragraph) is responsible for the maximum SNR. The
+// tokens are defined as follows:
 //
 //   token = (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24);
 //
@@ -92,7 +93,7 @@ namespace pirate {
 // where max_kernel_width is specified in DedispersionConfig, and is also a member
 // of 'struct PeakFindingKernelParams'.
 //
-// Now we have fully described the 'out_max' and 'out_argmax' arrays.
+// Now we have fully described the 'coarse_snr' and 'argmax_token' arrays.
 // Next, we describe the weights array 'wt', which is an argument to the peak-finder.
 //
 // For each set of trial parameters, we compute an "unnormalized" peak-finding output
@@ -112,14 +113,14 @@ namespace pirate {
 // details of the GPU memory layout, by providing helper functions to convert from (*).
 
 
-// Unpacks the five fields of an out_argmax token (see the token format above). Dcore is
+// Unpacks the five fields of an argmax token (see the token format above). Dcore is
 // 1 << (c-1), or 0 if the token's field c is 0.
 //
 // Does no range checks and never throws: each caller checks the fields against its own
 // kernel or tree (ReferencePeakFindingKernel::eval_tokens(), DedispersionPlan::decode_argmax()),
 // and must reject Dcore == 0.
 struct ArgmaxTokenFields { long t, p, Dcore, m, mu; };
-extern ArgmaxTokenFields parse_argmax_token(uint token);
+extern ArgmaxTokenFields parse_argmax_token(uint argmax_token);
 
 
 struct PeakFindingKernelParams
@@ -139,7 +140,7 @@ struct PeakFindingKernelParams
 
     // Peak-finding input array has shape (beams_per_batch, ndm_out << K, fs.M, nt_in),
     // where nt_in = nt_out * time_downsampling.
-    // Output arrays have shape (beams_per_batch, ndm_out, nt_out).
+    // Output arrays (coarse_snr, argmax_token) have shape (beams_per_batch, ndm_out, nt_out).
     // Weight array has shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles).
 
     long ndm_out = 0;
@@ -171,9 +172,9 @@ struct PeakFindingKernelParams
 
 // Throws unless 'Dcore' is a legal peak-finder core factor for output downsampling
 // 'Dout' = nt_in / nt_out: a power of two dividing Dout, and at most 64 (the largest value
-// the token's 3-bit Dcore field can record, see the token format above).
+// the argmax token's 3-bit Dcore field can record, see the token format above).
 //
-// Dcore sets the time granularity of the out_argmax tokens -- at peak-finding level l the
+// Dcore sets the time granularity of the argmax tokens -- at peak-finding level l the
 // token's fine-time field is a multiple of min(Dcore, 2^l) -- and it is a property of the
 // peak-finding KERNEL, not of the params. A GPU kernel's Dcore is compiled in and read back
 // from GpuPeakFindingKernel::RegistryValue::Dcore; a ReferencePeakFindingKernel takes it as
@@ -214,38 +215,38 @@ struct ReferencePeakFindingKernel
     // bottom of this file) rather than the peak-finder. It computes sum_t (h_p * y)[t]^2 at
     // every time sample, which is the quantity a variance map is defined in terms of, and its
     // row order is the caller's rather than the peak-finder's multiplet convention.
-    void apply(ksgpu::Array<float> &out_max,     // shape (beams_per_batch, ndm_out, nt_out)
-               ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-               const ksgpu::Array<float> &in,    // shape (beams_per_batch, ndm_out << K, fs.M, nt_in)
-               const ksgpu::Array<float> &wt,    // shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
-               long ibatch,                      // 0 <= ibatch < nbatches
-               bool debug = false);              // enables verbose debugging output
+    void apply(ksgpu::Array<float> &coarse_snr,    // shape (beams_per_batch, ndm_out, nt_out)
+               ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
+               const ksgpu::Array<float> &in,      // shape (beams_per_batch, ndm_out << K, fs.M, nt_in)
+               const ksgpu::Array<float> &wt,      // shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
+               long ibatch,                        // 0 <= ibatch < nbatches
+               bool debug = false);                // enables verbose debugging output
 
     // eval_tokens() is used in testing, and takes some time to explain!
     // 
     // Inputs:
     //   - 'wt' array (same meaning as apply())
-    //   - 'in_tokens' array (integer-valued, same format as 'out_argmax' in apply())
+    //   - 'argmax_token' array (argmax tokens, same format as 'argmax_token' in apply())
     //
     // Output:
-    //   - 'out' array (same shape as 'out' in apply())
+    //   - 'out' array (same shape as 'coarse_snr' in apply())
     //
     // The output array is computed by rerunning the peak-finding computation, but
     // instead of taking the "max" over the 4-d trials array, we take a single
-    // trial (per output array element) specified by the 'in_tokens'.
+    // trial (per output array element) specified by the 'argmax_token' array.
     //
     // This is useful in a testing context as follows.
     // Suppose that we want to compute the reference/gpu peak-finding kernels.
     // We run both kernels, obtaining four arrays:
-    //  (cpu_max, cpu_argmax, gpu_max, gpu_argmax)
+    //  (cpu_coarse_snr, cpu_argmax_token, gpu_coarse_snr, gpu_argmax_token)
     //
-    // The 'cpu_max' and 'gpu_max' arrays should agree, and can be compared directly.
-    // However, because of near-ties and roundoff error, the argmax arrays won't
-    // necessarily be equal, and can't be compared exactly. However, the following
-    // procedure is a complete test of 'gpu_argmax'.
+    // The 'cpu_coarse_snr' and 'gpu_coarse_snr' arrays should agree, and can be compared
+    // directly. However, because of near-ties and roundoff error, the argmax token arrays
+    // won't necessarily be equal, and can't be compared exactly. However, the following
+    // procedure is a complete test of 'gpu_argmax_token'.
     //
-    //    eval_tokens(gpu_argmax) -> tmp
-    //    assert_arrays_equal(tmp, cpu_max)
+    //    eval_tokens(gpu_argmax_token) -> tmp
+    //    assert_arrays_equal(tmp, cpu_coarse_snr)
     //
     // For an example, see GpuPeakFindingKernel::test() in PeakFindingKernel.cu.
     //
@@ -253,12 +254,12 @@ struct ReferencePeakFindingKernel
     // in the ReferencePeakFinder. You'll notice that eval_tokens() doesn't take an 'in'
     // array -- the input data comes from the most recent call to apply().
     //
-    // Every element of 'in_tokens' must be a valid token whose Dcore field matches this
+    // Every element of 'argmax_token' must be a valid token whose Dcore field matches this
     // kernel's Dcore (otherwise eval_tokens() throws). In particular, a zero-filled array
     // is rejected: fill unused elements with a valid token.
 
     void eval_tokens(ksgpu::Array<float> &out,  // output array, shape (beams_per_batch, ndm_out, nt_out)
-        const ksgpu::Array<uint> &in_tokens,    // input array, shape (beams_per_batch, ndm_out, nt_out)
+        const ksgpu::Array<uint> &argmax_token, // input array, shape (beams_per_batch, ndm_out, nt_out)
         const ksgpu::Array<float> &wt);         // input array, shape (beams_per_batch, ndm_wt, nt_wt, fs.N, nprofiles)
 
     // Make a mean-zero input array for testing.
@@ -320,7 +321,7 @@ struct ReferencePeakFindingKernel
     ksgpu::Array<float> pstate;  // shape (total_beams, ndm_out, pow2_K, M, tpad)
 
     // Helper for eval_tokens()
-    static std::runtime_error _bad_token(uint token, const char *why);
+    static std::runtime_error _bad_token(uint argmax_token, const char *why);
 };
 
 
@@ -418,12 +419,12 @@ struct GpuPeakFindingKernel
     // but is passed to the gpu kernel in a complicated, non-contiguous layout. To put
     // an array into the proper layout, call GpuPfWeightLayout::to_gpu().
 
-    void launch(ksgpu::Array<void> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
-                ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-                const ksgpu::Array<void> &in,     // shape (beams_per_batch, ndm_out << K, M, nt_in)
-                const ksgpu::Array<void> &wt,     // see comment above
-                long ibatch,                      // 0 <= ibatch < nbatches
-                cudaStream_t stream);             // NULL stream is allowed, but is not the default);
+    void launch(ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
+                ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
+                const ksgpu::Array<void> &in,       // shape (beams_per_batch, ndm_out << K, M, nt_in)
+                const ksgpu::Array<void> &wt,       // see comment above
+                long ibatch,                        // 0 <= ibatch < nbatches
+                cudaStream_t stream);               // NULL stream is allowed, but is not the default);
 
     // If short_circuit=true, then we run some ReferencePeakFindingKernel tests, 
     // but don't test the GPU peak-finder.
@@ -470,11 +471,11 @@ struct GpuPeakFindingKernel
 
     struct RegistryValue
     {
-        // cuda_kernel(const void *in, void *out_max, uint *out_argmax, const void *wt, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
+        // cuda_kernel(const void *in, void *coarse_snr, uint *argmax_token, const void *wt, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
         //
         // in: shape (B*W, 2^K, M, nt_in), i.e. one (mu, m) block of (2^K * M) rows per warp
-        // out_max: shape (B*W, nt_in/Dout)
-        // out_argmax: shape (B*W, nt_in/Dout)
+        // coarse_snr: shape (B*W, nt_in/Dout)
+        // argmax_token: shape (B*W, nt_in/Dout)
         // wt: complicated format (from class PfWeightLayout, see below)
         // pstate: (B*W, PW32) where PW32 = pstate 32-bit registers per warp
         // nt_in: number of input time samples

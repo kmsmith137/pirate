@@ -762,10 +762,10 @@ void register_kernel_bindings(pybind11::module &m)
         "Construction parameters for a (Reference|Gpu)PeakFindingKernel, for one tree.\n\n"
         "Not constructible from python: obtain one from DedispersionPlan.stage2_pf_params.\n"
         "Array shapes (per batch of beams), with K = log2(dm_downsampling) - pf_rank::\n\n"
-        "    input:       (beams_per_batch, ndm_out << K, M, nt_out * time_downsampling)\n"
-        "    out_max:     (beams_per_batch, ndm_out, nt_out)\n"
-        "    out_argmax:  (beams_per_batch, ndm_out, nt_out)\n"
-        "    weights:     (beams_per_batch, ndm_wt, nt_wt, N, P)   (logical shape)\n\n"
+        "    input:         (beams_per_batch, ndm_out << K, M, nt_out * time_downsampling)\n"
+        "    coarse_snr:    (beams_per_batch, ndm_out, nt_out)\n"
+        "    argmax_token:  (beams_per_batch, ndm_out, nt_out)\n"
+        "    weights:       (beams_per_batch, ndm_wt, nt_wt, N, P)   (logical shape)\n\n"
         "where (M, N) come from FrequencySubbands(subband_counts), and\n"
         "P = 1 + 3*log2(max_kernel_width).\n\n"
         "Attributes (read-only):\n\n"
@@ -865,14 +865,14 @@ void register_kernel_bindings(pybind11::module &m)
     // not for use by a typical python caller.
     py::class_<GpuPeakFindingKernel>(m, "GpuPeakFindingKernel",
         "Standalone GPU peak-finder: reads a subband-dedispersed array ('sb_out', the output\n"
-        "of GpuSbDedispersionKernel) and writes the coarse-grained (out_max, out_argmax) pair.\n\n"
+        "of GpuSbDedispersionKernel) and writes the coarse-grained (coarse_snr, argmax_token) pair.\n\n"
         "The production dedisperser does not use this class: it uses CoalescedDdKernel2,\n"
         "which fuses stage-2 dedispersion with peak-finding. This one is that kernel's\n"
         "peak-finding half, compiled on its own::\n\n"
         "    k = GpuPeakFindingKernel(plan.stage2_pf_params[itree])\n"
         "    k.allocate(bump_allocator)\n"
         "    wt = k.pf_weight_layout.to_gpu(host_wt)    # host_wt: (B, ndm_wt, nt_wt, N, P)\n"
-        "    k.launch(out_max, out_argmax, sb_out, wt, ibatch, stream_ptr)\n\n"
+        "    k.launch(coarse_snr, argmax_token, sb_out, wt, ibatch, stream_ptr)\n\n"
         "The weights are NOT a plain array: the kernel wants the strided layout described by\n"
         "GpuPfWeightLayout, and launch() rejects anything else. to_gpu() makes one.\n\n"
         "The constructor raises RuntimeError if no kernel is compiled for the params' registry\n"
@@ -886,7 +886,7 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``expected_wt_shape``, ``expected_wt_strides`` (list of int) -- what launch()\n"
         "  checks ``wt`` against; strides in elements, not bytes.\n"
         "- ``Dcore`` (int) -- internal time downsampling, which sets the time granularity of\n"
-        "  the out_argmax tokens and is recorded in every token (a property of the compiled\n"
+        "  the argmax tokens and is recorded in every token (a property of the compiled\n"
         "  kernel, not of the params).\n"
         "- ``Dout`` (int) -- ``params.time_downsampling``.\n"
         "- ``K`` (int) -- extra-DM bits, ``log2(params.dm_downsampling) - fs.pf_rank``.\n"
@@ -901,22 +901,22 @@ void register_kernel_bindings(pybind11::module &m)
                "Allocate (and zero) persistent state from a BumpAllocator, whose aflags must\n"
                "contain af_gpu and af_zero. Must be called before launch().")
           .def("launch",
-               [](GpuPeakFindingKernel &self, Array<void> &out_max, Array<uint> &out_argmax,
+               [](GpuPeakFindingKernel &self, Array<void> &coarse_snr, Array<uint> &argmax_token,
                   const Array<void> &in_, const Array<void> &wt, long ibatch, uintptr_t stream_ptr) {
-                   self.launch(out_max, out_argmax, in_, wt, ibatch,
+                   self.launch(coarse_snr, argmax_token, in_, wt, ibatch,
                                reinterpret_cast<cudaStream_t> (stream_ptr));
                },
-               py::arg("out_max"), py::arg("out_argmax"), py::arg("in_"), py::arg("wt"),
+               py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("in_"), py::arg("wt"),
                py::arg("ibatch"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
                "GPU kernel launch (async, does not sync stream).\n\n"
                "All arrays are on the GPU. With B = params.beams_per_batch:\n\n"
                "Parameters\n"
                "----------\n"
-               "out_max : cupy.ndarray\n"
+               "coarse_snr : cupy.ndarray\n"
                "    Shape (B, ndm_out, nt_out), the kernel's dtype, fully contiguous.\n"
-               "out_argmax : cupy.ndarray\n"
-               "    Shape (B, ndm_out, nt_out), uint32, fully contiguous. Tokens, see\n"
+               "argmax_token : cupy.ndarray\n"
+               "    Shape (B, ndm_out, nt_out), uint32, fully contiguous. Argmax tokens, see\n"
                "    DedispersionPlan.decode_argmax().\n"
                "in_ : cupy.ndarray\n"
                "    Shape (B, ndm_out << K, M, nt_out * Dout), the kernel's dtype, fully\n"
@@ -966,7 +966,7 @@ void register_kernel_bindings(pybind11::module &m)
         "Convolves the peak-finding profiles with an input array, and sums the squares over\n"
         "time into a float64 accumulator: added to it, or overwriting it (launch()'s\n"
         "'accumulate').\n\n"
-        "This is what a peak-finding kernel does NOT give you: out_max is a max over trials\n"
+        "This is what a peak-finding kernel does NOT give you: coarse_snr is a max over trials\n"
         "and a coarse-grained one at that, whereas the variance map is a sum over every\n"
         "output time. Every axis except time is a spectator, so 'ndm' is just a row count::\n\n"
         "    k = GpuPfSquare(max_kernel_width, total_beams, beams_per_batch, ndm, nt_in)\n"
@@ -1315,19 +1315,19 @@ void register_kernel_bindings(pybind11::module &m)
                "Number of extra-DM bits this kernel max-reduces over,\n"
                "``K = log2(dm_downsampling) - pf_rank``.")
           .def("apply",
-               [](ReferencePeakFindingKernel &self, Array<float> &out_max, Array<uint> &out_argmax,
+               [](ReferencePeakFindingKernel &self, Array<float> &coarse_snr, Array<uint> &argmax_token,
                   const Array<float> &in_, const Array<float> &wt, long ibatch) {
-                   self.apply(out_max, out_argmax, in_, wt, ibatch);
+                   self.apply(coarse_snr, argmax_token, in_, wt, ibatch);
                },
-               py::arg("out_max"), py::arg("out_argmax"), py::arg("in_"),
+               py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("in_"),
                py::arg("wt"), py::arg("ibatch"),
                py::call_guard<py::gil_scoped_release>())
           .def("eval_tokens",
                [](ReferencePeakFindingKernel &self, Array<float> &out,
-                  const Array<uint> &in_tokens, const Array<float> &wt) {
-                   self.eval_tokens(out, in_tokens, wt);
+                  const Array<uint> &argmax_token, const Array<float> &wt) {
+                   self.eval_tokens(out, argmax_token, wt);
                },
-               py::arg("out"), py::arg("in_tokens"), py::arg("wt"),
+               py::arg("out"), py::arg("argmax_token"), py::arg("wt"),
                py::call_guard<py::gil_scoped_release>())
     ;
 }

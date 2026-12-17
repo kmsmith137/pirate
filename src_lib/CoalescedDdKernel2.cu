@@ -122,7 +122,7 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
     // The DM coarse-graining is fixed by the kernel's own ranks (one output DM per warp of the
     // second stage), so pf_params.dm_downsampling is redundant here -- but a caller who fills
     // it wrongly should be caught, not silently overridden, since the same params also
-    // configure a ReferencePeakFindingKernel whose tokens must match this kernel's.
+    // configure a ReferencePeakFindingKernel whose argmax tokens must match this kernel's.
     xassert_eq(pf_params.dm_downsampling, pow2(dd_rank1));
 
     // The initialization logic below is mostly cut-and-paste from either the
@@ -140,7 +140,7 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
     this->expected_wt_shape = pf_weight_layout.get_shape(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
     this->expected_wt_strides = pf_weight_layout.get_strides(pf_params.beams_per_batch, pf_params.ndm_wt, pf_params.nt_wt);
     this->Dcore = registry_value.Dcore;
-    validate_dcore(Dcore, pf_params.time_downsampling);   // compiled-in, but it ends up in every token
+    validate_dcore(Dcore, pf_params.time_downsampling);   // compiled-in; every argmax token records it
 
     // The coarse-graining factors the kernel was COMPILED with must match the caller's
     // pf_params. They are not RegistryKey fields, so the key cannot pin them; the kernel
@@ -156,12 +156,12 @@ CoalescedDdKernel2::CoalescedDdKernel2(const DedispersionKernelParams &dd_params
     long D = pow2(dd_params.dd_rank);
     long S = xdiv(dtype.nbits, 8);
     long bw_in = B * A * D * dd_params.ntime * S;
-    long bw_out_max = B * pf_params.ndm_out * pf_params.nt_out * S;
-    long bw_out_argmax = B * pf_params.ndm_out * pf_params.nt_out * 4;
+    long bw_coarse_snr = B * pf_params.ndm_out * pf_params.nt_out * S;
+    long bw_argmax_token = B * pf_params.ndm_out * pf_params.nt_out * 4;
     long quads_nbytes = nsegments_per_beam * 4 * 4;
     long pstate_nbytes_per_beam = A * registry_value.pstate32_per_small_tree * 4;
 
-    resource_tracker.add_kernel("cdd2", bw_in + bw_out_max + bw_out_argmax);
+    resource_tracker.add_kernel("cdd2", bw_in + bw_coarse_snr + bw_argmax_token);
     resource_tracker.add_gmem_bw("cdd2_quads", B * quads_nbytes);
     resource_tracker.add_gmem_bw("cdd2_pstate", 2 * B * pstate_nbytes_per_beam);
     resource_tracker.add_gmem_bw("cdd2_weights", expected_wt_shape[0] * expected_wt_strides[0] * S);
@@ -207,19 +207,19 @@ void CoalescedDdKernel2::allocate(BumpAllocator &allocator)
 
 
 void CoalescedDdKernel2::launch(
-    ksgpu::Array<void> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
-    ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-    const ksgpu::Array<void> &in,     // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
-    const ksgpu::Array<void> &wt,     // from GpuPfWeightLayout::to_gpu()
-    long ichunk,                      // time-chunk index 0, 1, ...
-    long ibatch,                      // 0 <= ibatch < nbatches
-    cudaStream_t stream)              // NULL stream is allowed, but is not the default);
+    ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
+    ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
+    const ksgpu::Array<void> &in,       // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
+    const ksgpu::Array<void> &wt,       // from GpuPfWeightLayout::to_gpu()
+    long ichunk,                        // time-chunk index 0, 1, ...
+    long ibatch,                        // 0 <= ibatch < nbatches
+    cudaStream_t stream)                // NULL stream is allowed, but is not the default);
 {
     xassert(this->is_allocated);
     xassert((ibatch >= 0) && (ibatch < nbatches));
     xassert(ichunk >= 0);
 
-    xassert(out_max.dtype == dtype);
+    xassert(coarse_snr.dtype == dtype);
     xassert(in.dtype == dtype);
     xassert(wt.dtype == dtype);
 
@@ -227,9 +227,9 @@ void CoalescedDdKernel2::launch(
     long global_nseg = dd_params.mega_ringbuf->gpu_global_nseg;
     xassert_shape_eq(in, ({ global_nseg * dd_params.nt_per_segment * dd_params.nspec }));
 
-    // Validate 'out' and 'out_argmax' arrays: shape (beams_per_batch, ndm_out, nt_out)
-    xassert_shape_eq(out_max, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
-    xassert_shape_eq(out_argmax, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
+    // Validate 'coarse_snr' and 'argmax_token' arrays: shape (beams_per_batch, ndm_out, nt_out)
+    xassert_shape_eq(coarse_snr, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
+    xassert_shape_eq(argmax_token, ({ pf_params.beams_per_batch, pf_params.ndm_out, pf_params.nt_out }));
 
     // Validate 'wt' array. These checks will pass if 'wt' is the output of GpuPfWeightLayout::to_gpu().
 
@@ -248,13 +248,13 @@ void CoalescedDdKernel2::launch(
     }
 
 
-    xassert(out_max.is_fully_contiguous());
-    xassert(out_argmax.is_fully_contiguous());
+    xassert(coarse_snr.is_fully_contiguous());
+    xassert(argmax_token.is_fully_contiguous());
     xassert(in.is_fully_contiguous());
     // Weights array is not fully contiguous -- see above.
 
-    xassert(out_max.on_gpu());
-    xassert(out_argmax.on_gpu());
+    xassert(coarse_snr.on_gpu());
+    xassert(argmax_token.on_gpu());
     xassert(in.on_gpu());
     xassert(wt.on_gpu());
 
@@ -274,20 +274,20 @@ void CoalescedDdKernel2::launch(
     // from Array::strides, as if the output arrays could be non-contiguous, even though the
     // is_fully_contiguous() asserts above currently require contiguity. ksgpu Array strides are in
     // multiples of dtype size, so we convert to 32-bit units per-array:
-    //   - out_max has dtype 'this->dtype' (fp16 or fp32). For fp16, 32-bit alignment guarantees the
-    //     beam stride is even, so the division below is exact.
-    //   - out_argmax is Array<uint> (32-bit elements), so its stride is already in 32-bit units.
-    xassert((out_max.strides[0] * dtype.nbits) % 32 == 0);
-    uint out_max_bstride32 = uint(out_max.strides[0] * dtype.nbits / 32);
-    uint out_argmax_bstride32 = uint(out_argmax.strides[0]);
+    //   - coarse_snr has dtype 'this->dtype' (fp16 or fp32). For fp16, 32-bit alignment guarantees
+    //     the beam stride is even, so the division below is exact.
+    //   - argmax_token is Array<uint> (32-bit elements), so its stride is already in 32-bit units.
+    xassert((coarse_snr.strides[0] * dtype.nbits) % 32 == 0);
+    uint coarse_snr_bstride32 = uint(coarse_snr.strides[0] * dtype.nbits / 32);
+    uint argmax_token_bstride32 = uint(argmax_token.strides[0]);
 
     dim3 grid_dims = { uint(pow2(dd_params.amb_rank)), uint(dd_params.beams_per_batch), 1 };
     dim3 block_dims = { 32, uint(registry_value.warps_per_threadblock), 1 };
 
     registry_value.cuda_kernel<<< grid_dims, block_dims, registry_value.shmem_nbytes, stream >>>
         (in.data, gpu_ringbuf_quadruples.data, rb_frame0,     // void *grb_base_, uint *grb_quads_, long grb_frame0,
-         out_max.data, out_argmax.data, wt.data,              // void *out_max_, uint *out_argmax, const void *wt_,
-         out_max_bstride32, out_argmax_bstride32,             // uint out_max_bstride32, uint out_argmax_bstride32,
+         coarse_snr.data, argmax_token.data, wt.data,         // void *coarse_snr_, uint *argmax_token, const void *wt_,
+         coarse_snr_bstride32, argmax_token_bstride32,        // uint coarse_snr_bstride32, uint argmax_token_bstride32,
          pstate.data, dd_params.ntime,                        // void *pstate_, int ntime,
          nt_cumul, dd_params.input_is_downsampled_tree,       // ulong nt_cumul, bool input_is_downsampled_tree,
          ndm_out_per_wt, nt_in_per_wt);                       // uint ndm_out_per_wt, uint nt_in_per_wt
@@ -456,7 +456,7 @@ void CoalescedDdKernel2::test_random()
     long T = nt_in_per_chunk;
     long D = pow2(dd_params.dd_rank);
     long M = fs.M;
-    long ndm_out = pow2(lg_ndm_out);      // DM axis of out_max/out_argmax (one DM per warp)
+    long ndm_out = pow2(lg_ndm_out);      // DM axis of coarse_snr/argmax_token (one DM per warp)
     long Dpf = ndm_out << K;              // DM axis of the reference dedisperser's 'sb_out'
     long Tout = pf_params.nt_out;
 
@@ -464,39 +464,39 @@ void CoalescedDdKernel2::test_random()
     Array<float> sb_cpu({B,Dpf,M,T}, af_uhost);   // 'sb_out' from ref_dd_kernel, and ref_pf_kernel's input
     xassert(Dpf == ref_dd_kernel.Dpf);
 
-    Array<float> max_cpu({B,ndm_out,Tout}, af_uhost | af_zero);
-    Array<uint> argmax_cpu({B,ndm_out,Tout}, af_uhost | af_zero);
+    Array<float> coarse_snr_cpu({B,ndm_out,Tout}, af_uhost | af_zero);
+    Array<uint> argmax_token_cpu({B,ndm_out,Tout}, af_uhost | af_zero);
 
-    Array<void> max_gpu(dtype, {B,ndm_out,Tout}, af_gpu | af_zero);
-    Array<uint> argmax_gpu({B,ndm_out,Tout}, af_gpu | af_zero);
+    Array<void> coarse_snr_gpu(dtype, {B,ndm_out,Tout}, af_gpu | af_zero);
+    Array<uint> argmax_token_gpu({B,ndm_out,Tout}, af_gpu | af_zero);
 
     Array<float> wt_cpu({B, pf_params.ndm_wt, pf_params.nt_wt, fs.N, ref_pf_kernel.nprofiles}, af_rhost | af_zero);
     
-    // Tmp buffer for comparing "argmax" arrays, see below.
-    Array<float> max_x({B,ndm_out,Tout}, af_uhost | af_zero);
+    // Tmp buffer for comparing argmax token arrays, see below.
+    Array<float> coarse_snr_x({B,ndm_out,Tout}, af_uhost | af_zero);
 
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < num_batches; ibatch++) {                
             ref_dd_kernel.apply(in_cpu, dd_cpu, sb_cpu, ichunk, ibatch);
             pf_params.fill_host_weights(wt_cpu, Array<double>(), /*randomize=*/true);
 
-            ref_pf_kernel.apply(max_cpu, argmax_cpu, sb_cpu, wt_cpu, ibatch);
+            ref_pf_kernel.apply(coarse_snr_cpu, argmax_token_cpu, sb_cpu, wt_cpu, ibatch);
 
             // CPU kernel done! Now run the GPU kernel.
             Array<void> wt_gpu = wl.to_gpu(wt_cpu);
-            cdd2_kernel.launch(max_gpu, argmax_gpu, in_gpu, wt_gpu, ichunk, ibatch, NULL);
+            cdd2_kernel.launch(coarse_snr_gpu, argmax_token_gpu, in_gpu, wt_gpu, ichunk, ibatch, NULL);
 
-            // The "max" arrays can be compared straightforwardly.
-            assert_arrays_equal(max_cpu, max_gpu, "max_cpu", "max_gpu", {"b","d","tout"});
+            // The coarse SNR arrays can be compared straightforwardly.
+            assert_arrays_equal(coarse_snr_cpu, coarse_snr_gpu, "coarse_snr_cpu", "coarse_snr_gpu", {"b","d","tout"});
 
-            // For the "argmax" arrays, we have to do something weird.
-            // On the CPU, evaluate triggers at the "argmax_gpu" values.
-            Array<uint> argmax_x = argmax_gpu.to_host();
-            ref_pf_kernel.eval_tokens(max_x, argmax_x, wt_cpu);
+            // For the argmax token arrays, we have to do something weird.
+            // On the CPU, evaluate triggers at the "argmax_token_gpu" values.
+            Array<uint> argmax_token_x = argmax_token_gpu.to_host();
+            ref_pf_kernel.eval_tokens(coarse_snr_x, argmax_token_x, wt_cpu);
 
-            // Then compare to "max_cpu", possibly at reduced precision.
+            // Then compare to "coarse_snr_cpu", possibly at reduced precision.
             double eps = 4.0 * dtype.precision() * sqrt(dd_params.dd_rank + 1);
-            assert_arrays_equal(max_cpu, max_x, "max_cpu", "max_x", {"b","d","tout"}, eps);
+            assert_arrays_equal(coarse_snr_cpu, coarse_snr_x, "coarse_snr_cpu", "coarse_snr_x", {"b","d","tout"}, eps);
         }
     }
 }
@@ -558,22 +558,22 @@ void CoalescedDdKernel2::time_one(const vector<long> &subband_counts, const stri
         // concurrent launches write to them.
         Array<void> in_gpu(dtype, {rb_nelts}, af_gpu | af_zero);
         Array<void> wt_gpu(dtype, wt_shape, wt_strides, af_gpu | af_zero);
-        Array<void> max_gpu(dtype, {S,B,ndm_out,nt_out}, af_gpu | af_zero);
-        Array<uint> argmax_gpu({S,B,ndm_out,nt_out}, af_gpu | af_zero);
+        Array<void> coarse_snr_gpu(dtype, {S,B,ndm_out,nt_out}, af_gpu | af_zero);
+        Array<uint> argmax_token_gpu({S,B,ndm_out,nt_out}, af_gpu | af_zero);
 
         cout << "\nCoalescedDdKernel2::time(): " << name << ", " << dtype.str() << endl;
         KernelTimer kt(niterations, nstreams);
 
         while (kt.next()) {
-            Array<void> max_gpu_slice = max_gpu.slice(0, kt.istream);
-            Array<uint> argmax_gpu_slice = argmax_gpu.slice(0, kt.istream);
+            Array<void> coarse_snr_gpu_slice = coarse_snr_gpu.slice(0, kt.istream);
+            Array<uint> argmax_token_gpu_slice = argmax_token_gpu.slice(0, kt.istream);
             Array<void> wt_gpu_slice = wt_gpu.slice(0, kt.istream);
             long ichunk = kt.curr_iteration / nbatches;
             long ibatch = kt.curr_iteration % nbatches;
 
             cdd2_kernel->launch(
-                max_gpu_slice,
-                argmax_gpu_slice,
+                coarse_snr_gpu_slice,
+                argmax_token_gpu_slice,
                 in_gpu,
                 wt_gpu_slice,
                 ichunk,

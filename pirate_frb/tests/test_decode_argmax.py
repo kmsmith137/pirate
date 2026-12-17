@@ -671,13 +671,13 @@ def _test_pf_kernel_quantization(ntrials=None):
             else:
                 inp[..., T_exp] = 1.0        # one-hot at the claimed trailing sample
 
-            out_max = np.zeros((1, 1, nt_out), dtype=np.float32)
-            out_argmax = np.zeros((1, 1, nt_out), dtype=np.uint32)
-            kern.apply(out_max, out_argmax, inp, wt, 0)
+            coarse_snr = np.zeros((1, 1, nt_out), dtype=np.float32)
+            argmax_token = np.zeros((1, 1, nt_out), dtype=np.uint32)
+            kern.apply(coarse_snr, argmax_token, inp, wt, 0)
 
-            toks = np.full((1, 1, nt_out), token, dtype=np.uint32)
+            in_argmax_token = np.full((1, 1, nt_out), token, dtype=np.uint32)
             out = np.zeros((1, 1, nt_out), dtype=np.float32)
-            kern.eval_tokens(out, toks, wt)
+            kern.eval_tokens(out, in_argmax_token, wt)
 
             msg = f"Wmax={wmax}, Dout={dout}, Dcore={dcore}, p={p}, t={t}, tout={tout}, T_exp={T_exp}"
             if tail_probe:

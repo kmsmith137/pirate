@@ -118,20 +118,22 @@ def test_gpu_pf_kernel_bindings():
 
             with stream:
                 x_gpu = cp.asarray(x)
-                max_gpu = cp.zeros(out_shape, dtype=dtype)
-                argmax_gpu = cp.zeros(out_shape, dtype=np.uint32)
-                kernel.launch(max_gpu, argmax_gpu, x_gpu, wt_gpu, ibatch, stream.ptr)
-                max_gpu, argmax_gpu = max_gpu.get(), argmax_gpu.get()
+                coarse_snr_gpu = cp.zeros(out_shape, dtype=dtype)
+                argmax_token_gpu = cp.zeros(out_shape, dtype=np.uint32)
+                kernel.launch(coarse_snr_gpu, argmax_token_gpu, x_gpu, wt_gpu, ibatch, stream.ptr)
+                coarse_snr_gpu, argmax_token_gpu = coarse_snr_gpu.get(), argmax_token_gpu.get()
 
-            max_ref = np.zeros(out_shape, dtype=np.float32)
-            argmax_ref = np.zeros(out_shape, dtype=np.uint32)
-            ref.apply(max_ref, argmax_ref, x.astype(np.float32), wt, ibatch)
-            ksgpu.assert_arrays_equal(max_ref, max_gpu, 'max_ref', 'max_gpu', ['b','d','t'])
+            coarse_snr_ref = np.zeros(out_shape, dtype=np.float32)
+            argmax_token_ref = np.zeros(out_shape, dtype=np.uint32)
+            ref.apply(coarse_snr_ref, argmax_token_ref, x.astype(np.float32), wt, ibatch)
+            ksgpu.assert_arrays_equal(coarse_snr_ref, coarse_snr_gpu, 'coarse_snr_ref',
+                                      'coarse_snr_gpu', ['b','d','t'])
 
             # Argmax tokens can differ at near-ties, so evaluate the GPU's tokens on the
             # reference kernel instead of comparing them (see PeakFindingKernel.hpp).
-            max_x = np.zeros(out_shape, dtype=np.float32)
-            ref.eval_tokens(max_x, argmax_gpu, wt)
+            coarse_snr_x = np.zeros(out_shape, dtype=np.float32)
+            ref.eval_tokens(coarse_snr_x, argmax_token_gpu, wt)
             eps = 5 * np.finfo(dtype).eps
-            ksgpu.assert_arrays_equal(max_ref, max_x, 'max_ref', 'eval_tokens(argmax_gpu)',
-                                      ['b','d','t'], epsabs=eps, epsrel=eps)
+            ksgpu.assert_arrays_equal(coarse_snr_ref, coarse_snr_x, 'coarse_snr_ref',
+                                      'eval_tokens(argmax_token_gpu)', ['b','d','t'],
+                                      epsabs=eps, epsrel=eps)

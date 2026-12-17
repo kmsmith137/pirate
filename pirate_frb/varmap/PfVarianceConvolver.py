@@ -247,9 +247,9 @@ class PfVarianceConvolver:
             in_ = np.zeros((1, J, 1, nt_in), dtype=np.float32)
             in_[0, np.arange(J), 0, np.arange(J)] = 1.0
             wt = np.ones((1, 1, 1, 1, P), dtype=np.float32)          # weights = 1 -> read raw y
-            out_max = np.zeros((1, J, nt_out), dtype=np.float32)
-            out_arg = np.zeros((1, J, nt_out), dtype=np.uint32)
-            ker.apply(out_max, out_arg, in_, wt, 0)                  # one apply builds all temp arrays
+            coarse_snr = np.zeros((1, J, nt_out), dtype=np.float32)
+            argmax_token = np.zeros((1, J, nt_out), dtype=np.uint32)
+            ker.apply(coarse_snr, argmax_token, in_, wt, 0)          # one apply builds all temp arrays
 
             kernels = PfVarianceConvolver.peak_finding_kernels(Wmax)
             assert len(kernels) == P, (Wmax, len(kernels), P)
@@ -259,10 +259,10 @@ class PfVarianceConvolver:
             # element, so the unused columns get a valid token too (profile 0).
             cfield = (Dcore.bit_length()) << 13             # Dcore.bit_length() = log2(Dcore) + 1
             for p in range(P):
-                in_tok = np.full((1, J, nt_out), cfield, dtype=np.uint32)
-                in_tok[0, :, tout] = (p << 8) | cfield
+                in_argmax_token = np.full((1, J, nt_out), cfield, dtype=np.uint32)
+                in_argmax_token[0, :, tout] = (p << 8) | cfield
                 out = np.zeros((1, J, nt_out), dtype=np.float32)
-                ker.eval_tokens(out, in_tok, wt)
+                ker.eval_tokens(out, in_argmax_token, wt)
                 c = out[0, :, tout]                                 # c[j] = h_p[t_ref - j]
 
                 nz = np.nonzero(c)[0]

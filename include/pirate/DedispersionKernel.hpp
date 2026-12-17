@@ -357,8 +357,8 @@ extern std::ostream &operator<<(std::ostream &os, const GpuDedispersionKernel::R
 //
 // This is the GPU counterpart of ReferenceDedispersionKernel::apply(), restricted to its
 // 'sb_out' output. Its intended use is variance calculations, which need the subband array
-// itself rather than the peak-finder's max/argmax; the reference kernel computes the same
-// thing on the CPU, but too slowly to use at CHIME/CHORD scale.
+// itself rather than the peak-finder's coarse SNR and argmax tokens; the reference kernel
+// computes the same thing on the CPU, but too slowly to use at CHIME/CHORD scale.
 //
 // Relation to CoalescedDdKernel2: that kernel exists precisely so that the shape
 // (ndm_out, M, ntime) subband array is never materialized in GPU memory -- it fuses

@@ -86,22 +86,23 @@ void validate_dcore(long Dcore, long Dout)
     xassert(is_power_of_two(Dcore));
     xassert_divisible(Dout, Dcore);
 
-    // The token's 3-bit field records c = log2(Dcore) + 1 <= 7 (see PeakFindingKernel.hpp).
+    // The argmax token's 3-bit field records c = log2(Dcore) + 1 <= 7 (see PeakFindingKernel.hpp).
     xassert_le(Dcore, 64L);
 }
 
 
-ArgmaxTokenFields parse_argmax_token(uint token)
+ArgmaxTokenFields parse_argmax_token(uint argmax_token)
 {
-    // Token format: (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24), see PeakFindingKernel.hpp.
-    long c = (token >> 13) & 0x7u;
+    // Argmax token format: (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24), see
+    // PeakFindingKernel.hpp.
+    long c = (argmax_token >> 13) & 0x7u;
 
     ArgmaxTokenFields ret;
-    ret.t = token & 0xffu;
-    ret.p = (token >> 8) & 0x1fu;
+    ret.t = argmax_token & 0xffu;
+    ret.p = (argmax_token >> 8) & 0x1fu;
     ret.Dcore = c ? (1L << (c-1)) : 0;
-    ret.m = (token >> 16) & 0xffu;
-    ret.mu = (token >> 24) & 0xffu;
+    ret.m = (argmax_token >> 16) & 0xffu;
+    ret.mu = (argmax_token >> 24) & 0xffu;
     return ret;
 }
 
@@ -288,20 +289,20 @@ static inline void _update_pf(float &maxval, uint &argmax, float val, uint token
 
 
 void ReferencePeakFindingKernel::apply(
-    ksgpu::Array<float> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
-    ksgpu::Array<uint> &out_argmax,    // shape (beams_per_batch, ndm_out, nt_out)
-    const ksgpu::Array<float> &in,     // shape (beams_per_batch, ndm_out << K, M, nt_in)
-    const ksgpu::Array<float> &wt,     // shape (beams_per_batch, ndm_wt, nt_wt, N, nprofiles)
+    ksgpu::Array<float> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
+    ksgpu::Array<uint> &argmax_token,    // shape (beams_per_batch, ndm_out, nt_out)
+    const ksgpu::Array<float> &in,       // shape (beams_per_batch, ndm_out << K, M, nt_in)
+    const ksgpu::Array<float> &wt,       // shape (beams_per_batch, ndm_wt, nt_wt, N, nprofiles)
     long ibatch, bool debug)
 {
     const PeakFindingKernelParams &p = params;
-    xassert_shape_eq(out_max, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
-    xassert_shape_eq(out_argmax, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
+    xassert_shape_eq(coarse_snr, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
+    xassert_shape_eq(argmax_token, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
     xassert_shape_eq(in, ({p.beams_per_batch, p.ndm_out << K, fs.M, nt_in}));
     xassert_shape_eq(wt, ({p.beams_per_batch, p.ndm_wt, p.nt_wt, fs.N, nprofiles}));
 
-    xassert(out_max.on_host());
-    xassert(out_argmax.on_host());
+    xassert(coarse_snr.on_host());
+    xassert(argmax_token.on_host());
     xassert(in.on_host());
     xassert(wt.on_host());
     xassert(in.get_ncontig() >= 1);
@@ -380,11 +381,11 @@ void ReferencePeakFindingKernel::apply(
     long Tds = xdiv(params.nt_out, params.nt_wt);    // downsampling factor nt_out -> nt_wt
     long nt_out = params.nt_out;
 
-    // Every token records this kernel's Dcore, in the field c = log2(Dcore) + 1 at bit 13.
+    // Every argmax token records this kernel's Dcore, in the field c = log2(Dcore) + 1 at bit 13.
     uint cfield = uint(integer_log2(Dcore) + 1) << 13;
 
-    xassert_shape_eq(out_max, ({B,D,nt_out}));
-    xassert_shape_eq(out_argmax, ({B,D,nt_out}));
+    xassert_shape_eq(coarse_snr, ({B,D,nt_out}));
+    xassert_shape_eq(argmax_token, ({B,D,nt_out}));
     xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, fs.N, nprofiles}));
     xassert(wt.get_ncontig() >= 2);  // (n,p) must be contiguous
 
@@ -397,7 +398,7 @@ void ReferencePeakFindingKernel::apply(
                 // peak-finding kernels, with loop ordering (p,m,isamp).
 
                 float maxval = -1.0e30f;
-                uint argmax = ~0u;  // token
+                uint argmax = ~0u;  // argmax token
 
                 for (long l = 0; l < num_levels; l++) {
                     int dt = tmp_dt[l];     // used below when computing tokens
@@ -423,7 +424,8 @@ void ReferencePeakFindingKernel::apply(
                             float x2 = row[I + tout*nsamp + isamp - S];
                             float x3 = row[I + tout*nsamp + isamp];
 
-                            // Token format is (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)
+                            // Argmax token format is
+                            //   (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)
                             uint token0 = (isamp*dt) | cfield | (m << 16) | (mu << 24);  // p=0
                             uint token1 = token0 | ((3*l+1) << 8);              // include p=3*l+1
                             uint token2 = token0 | ((3*l+2) << 8);              // include p=3*l+2
@@ -461,8 +463,8 @@ void ReferencePeakFindingKernel::apply(
                     }
                 }
 
-                out_max.at({b,d,tout}) = maxval;
-                out_argmax.at({b,d,tout}) = argmax;
+                coarse_snr.at({b,d,tout}) = maxval;
+                argmax_token.at({b,d,tout}) = argmax;
             }
         }
     }
@@ -470,7 +472,7 @@ void ReferencePeakFindingKernel::apply(
 
 
 // Note that an 'in' array is not an argument -- this function uses the contents of 'tmp_arr'.
-void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<uint> &in_tokens, const Array<float> &wt)
+void ReferencePeakFindingKernel::eval_tokens(Array<float> &out, const Array<uint> &argmax_token, const Array<float> &wt)
 {
     long B = params.beams_per_batch;
     long D = params.ndm_out;
@@ -481,22 +483,22 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
     long Tds = xdiv(params.nt_out, params.nt_wt);    // downsampling factor nt_out -> nt_wt
     long nt_out = params.nt_out;
 
-    xassert_shape_eq(out_max, ({B,D,nt_out}));
-    xassert_shape_eq(in_tokens, ({B,D,nt_out}));
+    xassert_shape_eq(out, ({B,D,nt_out}));
+    xassert_shape_eq(argmax_token, ({B,D,nt_out}));
     xassert_shape_eq(wt, ({B, params.ndm_wt, params.nt_wt, N, P}));
     xassert(wt.get_ncontig() >= 2);  // (n,p) must be contiguous
 
-    xassert(out_max.on_host());
-    xassert(in_tokens.on_host());
+    xassert(out.on_host());
+    xassert(argmax_token.on_host());
     xassert(wt.on_host());
 
-    // Loop are over elements of (b,d,tout) of the 'out_max' and 'in_tokens' arrays.
+    // Loop are over elements of (b,d,tout) of the 'out' and 'argmax_token' arrays.
     for (long b = 0; b < B; b++) {
         for (long d = 0; d < D; d++) {
             for (long tout = 0; tout < nt_out; tout++) {
-                uint token = in_tokens.at({b,d,tout});
+                uint token = argmax_token.at({b,d,tout});
 
-                // Token parsing starts here (token format: see PeakFindingKernel.hpp).
+                // Argmax token parsing starts here (token format: see PeakFindingKernel.hpp).
                 ArgmaxTokenFields f = parse_argmax_token(token);
                 long m = f.m;
                 long mu = f.mu;
@@ -532,7 +534,7 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
                 if (t != isamp*dt)
                     throw _bad_token(token, "t is not divisible by dt");
 
-                // Token parsing (token -> (m,mu,isamp,p)) ends here!
+                // Argmax token parsing (token -> (m,mu,isamp,p)) ends here!
 
                 long n = fs.m_to_n.at(m);
                 float w = wt.at({b, d/Wds, tout/Tds, n, p});
@@ -547,13 +549,13 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
                 float x3 = tmp_arr.at(l).at({b, d, mu, m, I + tout*nsamp + isamp});
 
                 if (q == 0)
-                    out_max.at({b,d,tout}) = w * x3;
+                    out.at({b,d,tout}) = w * x3;
                 else if (q == 1)
-                    out_max.at({b,d,tout}) = w * (x2 + x3);
+                    out.at({b,d,tout}) = w * (x2 + x3);
                 else if (q == 2)
-                    out_max.at({b,d,tout}) = w * (constants::pf_xi3*x1 + x2 + constants::pf_xi3*x3);
+                    out.at({b,d,tout}) = w * (constants::pf_xi3*x1 + x2 + constants::pf_xi3*x3);
                 else if (q == 3)
-                    out_max.at({b,d,tout}) = w * (constants::pf_xi4*x0 + x1 + x2 + constants::pf_xi4*x3);
+                    out.at({b,d,tout}) = w * (constants::pf_xi4*x0 + x1 + x2 + constants::pf_xi4*x3);
                 else
                     throw _bad_token(token, "bad value of q, this should never happen");
 
@@ -563,7 +565,7 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
                          << " -> " << hex_str(token)
                          << " -> (m=" << m << ", mu=" << mu << ", p=" << p << ", t=" << t << ", l=" << l << ", q=" << q << ")"
                          << " -> (w=" << w << ", x0=" << x0 << ", x1=" << x1 << ", x2=" << x2 << ", x3=" << x3 << ")"
-                         << " -> " << out_max.at({b,d,tout}) << endl;
+                         << " -> " << out.at({b,d,tout}) << endl;
 
                     cout << "  wt.at(" << b << "," << (d/Wds) << "," << (tout/Tds) << "," << n << "," << p << ")"
                          << " = " << wt.at({b,d/Wds,tout/Tds,n,p}) << endl;
@@ -581,10 +583,10 @@ void ReferencePeakFindingKernel::eval_tokens(Array<float> &out_max, const Array<
 }
 
 
-std::runtime_error ReferencePeakFindingKernel::_bad_token(uint token, const char *why)
+std::runtime_error ReferencePeakFindingKernel::_bad_token(uint argmax_token, const char *why)
 {
     stringstream ss;
-    ss << "ReferencePeakFindingKernel::eval_tokens(): bad token " << hex_str(token) << " (" << why << ")";
+    ss << "ReferencePeakFindingKernel::eval_tokens(): bad argmax token " << hex_str(argmax_token) << " (" << why << ")";
     return runtime_error(ss.str());
 }
 
@@ -748,7 +750,7 @@ GpuPeakFindingKernel::GpuPeakFindingKernel(const PeakFindingKernelParams &params
     expected_wt_shape = pf_weight_layout.get_shape(params.beams_per_batch, params.ndm_wt, params.nt_wt);
     expected_wt_strides = pf_weight_layout.get_strides(params.beams_per_batch, params.ndm_wt, params.nt_wt);
     Dcore = registry_value.Dcore;
-    validate_dcore(Dcore, params.time_downsampling);   // compiled-in, but it ends up in every token
+    validate_dcore(Dcore, params.time_downsampling);   // compiled-in; every argmax token records it
     dtype = params.dtype;
     Dout = params.time_downsampling;
     nbatches = xdiv(params.total_beams, params.beams_per_batch);
@@ -789,23 +791,23 @@ void GpuPeakFindingKernel::allocate(BumpAllocator &allocator)
 
 
 void GpuPeakFindingKernel::launch(
-    ksgpu::Array<void> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
-    ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-    const ksgpu::Array<void> &in,     // shape (beams_per_batch, ndm_out << K, M, nt_in)
-    const ksgpu::Array<void> &wt,     // from GpuPfWeightLayout::to_gpu()
-    long ibatch,                      // 0 <= ibatch < nbatches
-    cudaStream_t stream)              // NULL stream is allowed, but is not the default);
+    ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
+    ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
+    const ksgpu::Array<void> &in,       // shape (beams_per_batch, ndm_out << K, M, nt_in)
+    const ksgpu::Array<void> &wt,       // from GpuPfWeightLayout::to_gpu()
+    long ibatch,                        // 0 <= ibatch < nbatches
+    cudaStream_t stream)                // NULL stream is allowed, but is not the default);
 {
     const PeakFindingKernelParams &p = params;
 
     xassert(this->is_allocated);
-    xassert(out_max.dtype == dtype);
+    xassert(coarse_snr.dtype == dtype);
     xassert(in.dtype == dtype);
     xassert(wt.dtype == dtype);
 
     long nt_in = p.nt_out * p.time_downsampling;
-    xassert_shape_eq(out_max, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
-    xassert_shape_eq(out_argmax, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
+    xassert_shape_eq(coarse_snr, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
+    xassert_shape_eq(argmax_token, ({p.beams_per_batch, p.ndm_out, p.nt_out}));
     xassert_shape_eq(in, ({p.beams_per_batch, p.ndm_out << K, fs.M, nt_in}));
 
     // Validate 'wt' array. These checks will pass if 'wt' is the output of GpuPfWeightLayout::to_gpu().
@@ -824,13 +826,13 @@ void GpuPeakFindingKernel::launch(
         throw runtime_error(ss.str());
     }
 
-    xassert(out_max.is_fully_contiguous());
-    xassert(out_argmax.is_fully_contiguous());
+    xassert(coarse_snr.is_fully_contiguous());
+    xassert(argmax_token.is_fully_contiguous());
     xassert(in.is_fully_contiguous());
     // Weights array is not fully contiguous -- see above.
 
-    xassert(out_max.on_gpu());
-    xassert(out_argmax.on_gpu());
+    xassert(coarse_snr.on_gpu());
+    xassert(argmax_token.on_gpu());
     xassert(in.on_gpu());
     xassert(wt.on_gpu());
 
@@ -848,9 +850,9 @@ void GpuPeakFindingKernel::launch(
     long ndm_out_per_wt = xdiv(p.ndm_out, p.ndm_wt);
     long nt_in_per_wt = xdiv(nt_in, p.nt_wt);
 
-    // cuda_kernel(const void *in, void *out_max, uint *out_argmax, const void *wt, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
+    // cuda_kernel(const void *in, void *coarse_snr, uint *argmax_token, const void *wt, void *pstate, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)
     registry_value.cuda_kernel <<< nblocks, nthreads, 0, stream >>>
-       (in.data, out_max.data, out_argmax.data, wt.data, pstate, nt_in, ndm_out_per_wt, nt_in_per_wt);
+       (in.data, coarse_snr.data, argmax_token.data, wt.data, pstate, nt_in, ndm_out_per_wt, nt_in_per_wt);
 
     CUDA_PEEK("pf kernel launch");
 }
@@ -925,8 +927,9 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
     GpuPeakFindingKernel gpu_kernel(params_small);
     xassert_eq(gpu_kernel.K, K);
 
-    // The reference kernels must emit the same tokens as the GPU kernel, so they take its
-    // compiled-in Dcore. (params_large has the same registry key: nchunks scales nt_* together.)
+    // The reference kernels must emit the same argmax tokens as the GPU kernel, so they take
+    // its compiled-in Dcore. (params_large has the same registry key: nchunks scales nt_*
+    // together.)
     ReferencePeakFindingKernel ref_kernel_small(params_small, gpu_kernel.Dcore);
     ReferencePeakFindingKernel ref_kernel_large(params_large, gpu_kernel.Dcore);
 
@@ -960,13 +963,13 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
     params_large.fill_host_weights(cpu_wt_large, Array<double>(), /*randomize=*/true);
 
     Array<float> cpu_out_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
-    Array<uint> cpu_argmax_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
-    ref_kernel_large.apply(cpu_out_large, cpu_argmax_large, cpu_in_large, cpu_wt_large, 0);
+    Array<uint> cpu_argmax_token_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
+    ref_kernel_large.apply(cpu_out_large, cpu_argmax_token_large, cpu_in_large, cpu_wt_large, 0);
 
     // Use eval_tokens() to get a nontrivial test of the reference peak-finder.
     // (We haven't compared the reference and GPU peak-finders yet.)
     Array<float> cpu_out2_large({total_beams, ndm_out, nchunks * nt_out_per_chunk}, af_uhost | af_zero);
-    ref_kernel_large.eval_tokens(cpu_out2_large, cpu_argmax_large, cpu_wt_large);
+    ref_kernel_large.eval_tokens(cpu_out2_large, cpu_argmax_token_large, cpu_wt_large);
     assert_arrays_equal(cpu_out_large, cpu_out2_large, "cpu_out_large", "cpu_out2_large", {"b","d","tout"});
 
     BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
@@ -993,13 +996,13 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
             cpu_wt_small = cpu_wt_small.clone();  // contiguous deep copy
 
             Array<float> cpu_out_small({beams_per_batch, ndm_out, nt_out_per_chunk}, af_uhost | af_zero);
-            Array<uint> cpu_argmax_small({beams_per_batch, ndm_out, nt_out_per_chunk}, af_uhost | af_zero);
-            ref_kernel_small.apply(cpu_out_small, cpu_argmax_small, cpu_in_small, cpu_wt_small, ibatch);
+            Array<uint> cpu_argmax_token_small({beams_per_batch, ndm_out, nt_out_per_chunk}, af_uhost | af_zero);
+            ref_kernel_small.apply(cpu_out_small, cpu_argmax_token_small, cpu_in_small, cpu_wt_small, ibatch);
 
             // Use eval_tokens() to get a nontrivial test of the reference peak-finder.
             // (We haven't compared the reference and GPU peak-finders yet.)
             Array<float> cpu_out2_small({beams_per_batch, ndm_out, nt_out_per_chunk}, af_uhost | af_zero);
-            ref_kernel_small.eval_tokens(cpu_out2_small, cpu_argmax_small, cpu_wt_small);
+            ref_kernel_small.eval_tokens(cpu_out2_small, cpu_argmax_token_small, cpu_wt_small);
             assert_arrays_equal(cpu_out_small, cpu_out2_small, "cpu_out_small", "cpu_out2_small", {"b","d","tout"});
 
             Array<float> cpu_out3_small = cpu_out_large.slice(0, b0, b1);
@@ -1017,23 +1020,23 @@ void GpuPeakFindingKernel::test_random(bool short_circuit)
             Array<void> gpu_wt = gpu_kernel.pf_weight_layout.to_gpu(cpu_wt_small);
 
             Array<void> gpu_out(key.dtype, {beams_per_batch, ndm_out, nt_out_per_chunk}, af_gpu | af_zero);
-            Array<uint> gpu_argmax({beams_per_batch, ndm_out, nt_out_per_chunk}, af_gpu | af_zero);
-            gpu_kernel.launch(gpu_out, gpu_argmax, gpu_in, gpu_wt, ibatch, NULL);
+            Array<uint> gpu_argmax_token({beams_per_batch, ndm_out, nt_out_per_chunk}, af_gpu | af_zero);
+            gpu_kernel.launch(gpu_out, gpu_argmax_token, gpu_in, gpu_wt, ibatch, NULL);
 
             // Now we can test the GPU peak-finder, by comparing to the reference peak-finder.
-            // The 'out_max' arrays can be compared directly.
+            // The coarse SNR arrays can be compared directly.
             assert_arrays_equal(cpu_out_small, gpu_out, "cpu_out_small", "gpu_out", {"b","d","tout"});
 
-            // We can't compare argmax arrays directly -- they can disagree due to near-ties and
-            // roundoff error. Instead, we use the following two-step procedure (see more discussion
-            // in PeakFindingKernel.hpp):
+            // We can't compare argmax token arrays directly -- they can disagree due to near-ties
+            // and roundoff error. Instead, we use the following two-step procedure (see more
+            // discussion in PeakFindingKernel.hpp):
             //
-            //    eval_tokens(gpu_argmax) -> gpu_out2  (temp array)
+            //    eval_tokens(gpu_argmax_token) -> gpu_out2  (temp array)
             //    assert_arrays_equal(cpu_out, gpu_out2)
 
-            gpu_argmax = gpu_argmax.to_host();
+            gpu_argmax_token = gpu_argmax_token.to_host();
             Array<float> gpu_out2({beams_per_batch, ndm_out, nt_out_per_chunk}, af_uhost | af_zero);
-            ref_kernel_small.eval_tokens(gpu_out2, gpu_argmax, cpu_wt_small);
+            ref_kernel_small.eval_tokens(gpu_out2, gpu_argmax_token, cpu_wt_small);
 
             double eps = 5.0 * key.dtype.precision();
             assert_arrays_equal(cpu_out_small, gpu_out2, "cpu_out_small", "gpu_out2", {"b","d","tout"}, eps, eps);
@@ -1589,9 +1592,9 @@ void ReferencePfSquare::apply(Array<double> &acc, const Array<float> &in, long i
 
 // Static member function: the cross-family test.
 //
-// With weights = 1, Dcore = 1 and Dout = 1, the peak-finder's eval_tokens() at the token
-// (m, p, t=0) returns the LINEAR response y_{m,p}(tout) = (h_p * x_m)(tout), while a PfSquare
-// returns sum_t y_{m,p}(t)^2 over the same time grid. So the two agree iff
+// With weights = 1, Dcore = 1 and Dout = 1, the peak-finder's eval_tokens() at the argmax
+// token (m, p, t=0) returns the LINEAR response y_{m,p}(tout) = (h_p * x_m)(tout), while a
+// PfSquare returns sum_t y_{m,p}(t)^2 over the same time grid. So the two agree iff
 //
 //   sum_tout eval_tokens(m,p)[b,d,tout]^2  ==  acc[b, d*M+m, p]
 //
@@ -1701,9 +1704,9 @@ void ReferencePfSquare::test_vs_peak_finder()
     Array<double> acc_sq({total_beams, Dpf*M, P}, af_uhost | af_zero);
     Array<double> acc_pf({total_beams, Dpf*M, P}, af_uhost | af_zero);
 
-    Array<float> out_max({beams_per_batch, D, nt_in}, af_uhost | af_zero);
-    Array<uint> out_argmax({beams_per_batch, D, nt_in}, af_uhost | af_zero);
-    Array<uint> tokens({beams_per_batch, D, nt_in}, af_uhost | af_zero);
+    Array<float> coarse_snr({beams_per_batch, D, nt_in}, af_uhost | af_zero);
+    Array<uint> argmax_token({beams_per_batch, D, nt_in}, af_uhost | af_zero);
+    Array<uint> in_argmax_token({beams_per_batch, D, nt_in}, af_uhost | af_zero);
     Array<float> out_tok({beams_per_batch, D, nt_in}, af_uhost | af_zero);
 
     for (long ichunk = 0; ichunk < nchunks; ichunk++) {
@@ -1713,21 +1716,22 @@ void ReferencePfSquare::test_vs_peak_finder()
 
             // apply() both advances the peak-finder's persistent state and populates the
             // 'tmp_arr' that eval_tokens() reads.
-            pf.apply(out_max, out_argmax, in, wt, ibatch);
+            pf.apply(coarse_snr, argmax_token, in, wt, ibatch);
 
             for (long mu = 0; mu < pow2_K; mu++) {
                 for (long m = 0; m < M; m++) {
                     for (long p = 0; p < P; p++) {
-                        // Token format is (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24),
+                        // Argmax token format is
+                        //   (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24),
                         // and with Dcore == 1 the Dcore field is c = 1 and the only legal fine
                         // time is t = 0. This test draws K > 0 most of the time, so it is the one
                         // place a (m, mu) field mix-up shows up with no dedispersion machinery in
                         // the way.
                         uint token = (uint(p) << 8) | (1u << 13) | (m << 16) | (mu << 24);
-                        for (long i = 0; i < tokens.size; i++)
-                            tokens.data[i] = token;
+                        for (long i = 0; i < in_argmax_token.size; i++)
+                            in_argmax_token.data[i] = token;
 
-                        pf.eval_tokens(out_tok, tokens, wt);
+                        pf.eval_tokens(out_tok, in_argmax_token, wt);
 
                         for (long b = 0; b < beams_per_batch; b++) {
                             for (long d = 0; d < D; d++) {
@@ -1736,8 +1740,8 @@ void ReferencePfSquare::test_vs_peak_finder()
                                     float y = out_tok.at({b,d,tout});
                                     s += double(y) * y;
                                 }
-                                // Peak-finder output DM 'd' and token fields (m, mu) read input
-                                // DM row ((d << K) | mu), multiplet m.
+                                // Peak-finder output DM 'd' and argmax token fields (m, mu) read
+                                // input DM row ((d << K) | mu), multiplet m.
                                 acc_pf.at({b0+b, ((d << K) | mu)*M + m, p}) += s;
                             }
                         }

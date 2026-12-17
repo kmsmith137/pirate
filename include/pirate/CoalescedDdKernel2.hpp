@@ -43,7 +43,7 @@ namespace pirate {
 // where:  pf_rank = pf_params.subband_counts.size()-1
 //         dd_rank1 = (dd_params.dd_rank + 1) // 2
 //
-// If pf_rank < dd_rank1, then the argmax "tokens" contain an extra index 0 <= mu < 2^K,
+// If pf_rank < dd_rank1, then the argmax tokens contain an extra index 0 <= mu < 2^K,
 // where K = (dd_rank1 - pf_rank) = log2(pf_params.dm_downsampling) - pf_rank. See
 // notes/dedispersion.tex for discussion. The token format (fields t, p, Dcore, m, mu) is
 // described at the top of PeakFindingKernel.hpp.
@@ -68,13 +68,13 @@ struct CoalescedDdKernel2
     // Reminder: a "chunk" is a range of time indices, and a "batch" is a range of beam indices.
 
     void launch(
-        ksgpu::Array<void> &out_max,      // shape (beams_per_batch, ndm_out, nt_out)
-        ksgpu::Array<uint> &out_argmax,   // shape (beams_per_batch, ndm_out, nt_out)
-        const ksgpu::Array<void> &in,     // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
-        const ksgpu::Array<void> &wt,     // see comment above
-        long ichunk,                      // time-chunk index 0, 1, ...
-        long ibatch,                      // 0 <= ibatch < nbatches
-        cudaStream_t stream               // NULL stream is allowed, but is not the default);
+        ksgpu::Array<void> &coarse_snr,     // shape (beams_per_batch, ndm_out, nt_out)
+        ksgpu::Array<uint> &argmax_token,   // shape (beams_per_batch, ndm_out, nt_out)
+        const ksgpu::Array<void> &in,       // shape (mega_ringbuf->gpu_global_nseg * nt_per_segment * nspec,)
+        const ksgpu::Array<void> &wt,       // see comment above
+        long ichunk,                        // time-chunk index 0, 1, ...
+        long ibatch,                        // 0 <= ibatch < nbatches
+        cudaStream_t stream                 // NULL stream is allowed, but is not the default);
     );
 
     // Static member functions to query registry.
@@ -137,12 +137,12 @@ struct CoalescedDdKernel2
     struct RegistryValue
     {
         // cuda_kernel(
-        //     void *grb_base_, uint *grb_quads_, long grb_frame0,  // dedisperser input (ring buffer)
-        //     void *out_max_, uint *out_argmax, const void *wt_,   // peak-finder output
-        //     uint out_max_bstride32, uint out_argmax_bstride32,   // output beam-strides (multiples of 32 bits)
-        //     void *pstate_, int ntime,                            // shared between dedisperser and peak-finder
-        //     ulong nt_cumul, bool is_downsampled_tree,            // dedisperser
-        //     uint ndm_out_per_wt, uint nt_in_per_wt               // peak-finder
+        //     void *grb_base_, uint *grb_quads_, long grb_frame0,      // dedisperser input (ring buffer)
+        //     void *coarse_snr_, uint *argmax_token, const void *wt_,  // peak-finder output
+        //     uint coarse_snr_bstride32, uint argmax_token_bstride32,  // output beam-strides (multiples of 32 bits)
+        //     void *pstate_, int ntime,                                // shared between dedisperser and peak-finder
+        //     ulong nt_cumul, bool is_downsampled_tree,                // dedisperser
+        //     uint ndm_out_per_wt, uint nt_in_per_wt                   // peak-finder
         // );
         //
         // The 'grb_base', 'grb_quads', 'grb_frame0' args parameterize the input ring buffer.
@@ -153,7 +153,7 @@ struct CoalescedDdKernel2
         void (*cuda_kernel)(
             void *, uint *, long,
             void *, uint *, const void *,
-            uint, uint,                      // out_max_bstride32, out_argmax_bstride32
+            uint, uint,                      // coarse_snr_bstride32, argmax_token_bstride32
             void *, int,
             ulong, bool,
             uint, uint

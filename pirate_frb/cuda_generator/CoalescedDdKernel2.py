@@ -273,12 +273,12 @@ class CoalescedDdKernel2:
 
         k.emit(f'__global__ void __launch_bounds__({32 * lb_warps}, {lb_blocks})')
         k.emit(f'{self.kernel_name}(')
-        k.emit(f'    void *grb_base_, uint *grb_quads_, long grb_frame0,    // dedisperser input (ring buffer)')
-        k.emit(f'    void *out_max_, uint *out_argmax, const void *wt_,     // peak-finder output')
-        k.emit(f'    uint out_max_bstride32, uint out_argmax_bstride32,     // output beam-strides (multiples of 32 bits)')
-        k.emit(f'    void *pstate_, int ntime,                              // shared between dedisperser and peak-finder')
-        k.emit(f'    ulong nt_cumul, bool is_downsampled_tree,              // dedisperser')
-        k.emit(f'    uint ndm_out_per_wt, uint nt_in_per_wt)                // peak-finder')
+        k.emit(f'    void *grb_base_, uint *grb_quads_, long grb_frame0,       // dedisperser input (ring buffer)')
+        k.emit(f'    void *coarse_snr_, uint *argmax_token, const void *wt_,   // peak-finder output')
+        k.emit(f'    uint coarse_snr_bstride32, uint argmax_token_bstride32,   // output beam-strides (multiples of 32 bits)')
+        k.emit(f'    void *pstate_, int ntime,                                 // shared between dedisperser and peak-finder')
+        k.emit(f'    ulong nt_cumul, bool is_downsampled_tree,                 // dedisperser')
+        k.emit(f'    uint ndm_out_per_wt, uint nt_in_per_wt)                   // peak-finder')
         k.emit('{')
         k.emit(f'constexpr int M_ext = {self.M_ext};')
         k.emit(f'constexpr int Dout = {self.Dout};')
@@ -295,7 +295,7 @@ class CoalescedDdKernel2:
         self.dd._apply_inbuf_offsets(k)    # operates on grb* pointers, since self.dd.input_is_ringbuf == True
 
         # No call to self.dd._apply_outbuf_offsets() in coalesced kernel,
-        # Instead, call self._apply_pfout_offsets(), which operates on out_max, out_argmax, wt pointers.
+        # Instead, call self._apply_pfout_offsets(), which operates on coarse_snr, argmax_token, wt pointers.
         self._apply_pfout_offsets(k)
 
         # No-ops if self.two_stage == False.
@@ -333,7 +333,7 @@ class CoalescedDdKernel2:
 
         # No call to self.dd._save_output_data() in coalesced kernel.
         # Instead, run the peak-finder's output stage.
-        self.pf.output.apply_outer(k, 'out_max', 'out_argmax', 'itime', 'ntime')
+        self.pf.output.apply_outer(k, 'coarse_snr', 'argmax_token', 'itime', 'ntime')
         self.pf.weight_reader.bottom(k, 'itime', 'nt_in_per_wt')
 
         self.dd._advance_rrb(k)
@@ -426,13 +426,13 @@ class CoalescedDdKernel2:
         dt32, SW, Dout = self.dt32, self.dtype.simd_width, self.Dout
 
         k.emit(f'// CoalescedDdKernel2._apply_outbuf_offsets() starts here.')
-        k.emit(f"// Add per-warp pointer offsets (but not per-lane offsets) to 'out_max, 'out_argmax', and 'wt'.")
+        k.emit(f"// Add per-warp pointer offsets (but not per-lane offsets) to 'coarse_snr', 'argmax_token', and 'wt'.")
         k.emit(f'// This is tricky because the block/warp indices correspond to bit-reversed DMs, but the output')
         k.emit(f'// arrays are not bit-reversed.')
         k.emit()
 
         k.emit(f'const {dt32} *wt = (const {dt32} *) wt_;')
-        k.emit(f'{dt32} *out_max = ({dt32} *) out_max_;')
+        k.emit(f'{dt32} *coarse_snr = ({dt32} *) coarse_snr_;')
 
         nt_out = self._idiv('ntime', Dout)
         nt_out32 = self._idiv('ntime', Dout*SW)
@@ -443,14 +443,14 @@ class CoalescedDdKernel2:
         k.emit(f'uint pf_beam = blockIdx.y;  // beam index is not bit-reversed')
         k.emit(f'uint dm_out_brev = threadIdx.y * gridDim.x + blockIdx.x;  // dm is bit-reversed')
         k.emit(f'uint dm_out = __brev(dm_out_brev) >> (32 - lg2_ndm_out);')
-        k.emit(f'uint bd_out = pf_beam * ndm_out + dm_out;       // combined (beam,dm) index in out_max + out_argmax arrays')
+        k.emit(f'uint bd_out = pf_beam * ndm_out + dm_out;       // combined (beam,dm) index in coarse_snr + argmax_token arrays')
         k.emit(f'uint bd_wt = bd_out / ndm_out_per_wt;           // combined (beam,dm) index in weight array')
         k.emit(f'uint Touter = ntime / (Tinner * nt_in_per_wt);  // see PfWeightLayout')
         k.emit()
         
-        k.emit(f"// Add per-warp pointer offsets (but not per-lane offsets) to 'out_max, 'out_argmax', and 'wt'.")
-        k.emit(f'out_max += bd_out * {nt_out32};                  // shape (beams, dm_out, ntime/Dout)')
-        k.emit(f'out_argmax += bd_out * {nt_out};                 // shape (beams, dm_out, ntime/Dout)')
+        k.emit(f"// Add per-warp pointer offsets (but not per-lane offsets) to 'coarse_snr', 'argmax_token', and 'wt'.")
+        k.emit(f'coarse_snr += bd_out * {nt_out32};               // shape (beams, dm_out, ntime/Dout)')
+        k.emit(f'argmax_token += bd_out * {nt_out};               // shape (beams, dm_out, ntime/Dout)')
         k.emit(f'wt += bd_wt * Touter * wt_touter_stride32;     // shape (beams, ndm_wt, Touter,...)') 
         k.emit(f'// CoalescedDdKernel2._apply_outbuf_offsets() ends here.')
         k.emit()

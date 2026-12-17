@@ -196,8 +196,8 @@ class PeakFinder:
         k.emit('// Launch with B blocks, {32,W,1} threads.')
         k.emit('//')
         k.emit('// in: shape (B*W, 2^K, M, nt_in), i.e. one (mu, m) block of M_ext rows per warp')
-        k.emit('// out_max: shape (B*W, nt_in/Dout)')
-        k.emit('// out_argmax: shape (B*W, nt_in/Dout)')
+        k.emit('// coarse_snr: shape (B*W, nt_in/Dout)')
+        k.emit('// argmax_token: shape (B*W, nt_in/Dout)')
         k.emit('// wt: complicated format (from class PfWeightLayout, see below)')
         k.emit('// pstate: (B*W, PW32) where PW32 = pstate 32-bit registers per warp')
         k.emit('// nt_in: number of input time samples')
@@ -222,7 +222,7 @@ class PeakFinder:
         k.emit()
 
         k.emit('__global__ void __launch_bounds__(32,16)')
-        k.emit(f'{self.kernel_name}(const void *in_, void *out_max_, uint *out_argmax, const void *wt_, void *pstate_, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)')
+        k.emit(f'{self.kernel_name}(const void *in_, void *coarse_snr_, uint *argmax_token, const void *wt_, void *pstate_, uint nt_in, uint ndm_out_per_wt, uint nt_in_per_wt)')
         k.emit('{')
         k.emit(f'constexpr int M_ext = {self.M_ext};')
         k.emit(f'constexpr int Dout = {self.Dout};')
@@ -237,7 +237,7 @@ class PeakFinder:
         k.emit()
         k.emit(f'const {dt32} *in = (const {dt32} *) in_;')
         k.emit(f'const {dt32} *wt = (const {dt32} *) wt_;')
-        k.emit(f'{dt32} *out_max = ({dt32} *) out_max_;')
+        k.emit(f'{dt32} *coarse_snr = ({dt32} *) coarse_snr_;')
         k.emit(f'{dt32} *pstate = ({dt32} *) pstate_;')
         k.emit()
 
@@ -253,8 +253,8 @@ class PeakFinder:
         
         k.emit(f'// Add per-warp pointer offsets, but not per-lane offsets')
         k.emit(f'in += warp * M_ext * {nt_in32};                // shape (B*W, M_ext, nt_in)')
-        k.emit(f'out_max += warp * {nt_out32};                  // shape (B*W, nt_in/Dout)')
-        k.emit(f'out_argmax += warp * {nt_out};                 // shape (B*W, nt_in/Dout)')
+        k.emit(f'coarse_snr += warp * {nt_out32};               // shape (B*W, nt_in/Dout)')
+        k.emit(f'argmax_token += warp * {nt_out};               // shape (B*W, nt_in/Dout)')
         k.emit(f'wt += dm_w * Touter * wt_touter_stride32;  // shape (ndm_wt,Touter,...)')
         k.emit(f'pstate += warp * PW32;                       // shape (B*W, PW32)')    
         k.emit()
@@ -289,7 +289,7 @@ class PeakFinder:
                 self.process_pf_input(k, t, m, mu)
 
         # Bottom of tin-loop 1: process output.
-        self.output.apply_outer(k, 'out_max', 'out_argmax', 'tin', 'nt_in')
+        self.output.apply_outer(k, 'coarse_snr', 'argmax_token', 'tin', 'nt_in')
 
         # bottom of tin-loop 2: advance weight_reader.
         self.weight_reader.bottom(k, 'tin', 'nt_in_per_wt')
@@ -670,7 +670,7 @@ class PeakFinder:
 
     
     def _m_field_expr(self, v):
-        """C++ expression unpacking a pair index m_ext into the token's m and mu fields.
+        """C++ expression unpacking a pair index m_ext into the argmax token's m and mu fields.
 
         'v' is the C++ expression holding m_ext; the fields are m = (v >> K), one byte at bit 16,
         and mu = (v & (2^K - 1)), one byte at bit 24. The inverse of process_pf_input()'s
@@ -686,8 +686,8 @@ class PeakFinder:
 
 
     def _dcore_field_expr(self):
-        """C++ expression for the token's Dcore field: the compile-time constant c << 13, where
-        c = log2(Dcore) + 1 (see PeakFindingKernel.hpp for the token format)."""
+        """C++ expression for the argmax token's Dcore field: the compile-time constant c << 13,
+        where c = log2(Dcore) + 1 (see PeakFindingKernel.hpp for the token format)."""
 
         c = utils.integer_log2(self.Dcore) + 1
         assert 1 <= c <= 7
@@ -713,8 +713,9 @@ class PeakFinder:
         Thus, each call to pfz_register_ready() processes (32*SW) times, (Dcore) m_ext-values,
         and 1 p-value.
 
-        Recall that tokens are formatted as (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24),
-        where c = log2(Dcore) + 1. To convert a minitoken to a token, we do something like this:
+        Recall that argmax tokens are formatted as (t) | (p << 8) | (c << 13) | (m << 16) |
+        (mu << 24), where c = log2(Dcore) + 1. To convert a minitoken to a token, we do something
+        like this:
 
             tfull = minitoken | ((threadIdx.x * simd_width) & (Dout-Dcore));
             me = m_ext | (threadIdx.x & (Minner-1));   // this lane's pair index
@@ -735,8 +736,8 @@ class PeakFinder:
         # "Base" registers (p == 0).
 
         # Note the min() clamps the pair index, before _m_field_expr() splits it into the
-        # token's two bytes: the clamp exists because the last lane group can overhang M_ext,
-        # which is a property of the lane layout rather than of the token format.
+        # argmax token's two bytes: the clamp exists because the last lane group can overhang
+        # M_ext, which is a property of the lane layout rather than of the token format.
 
         cf = self._dcore_field_expr()
 
