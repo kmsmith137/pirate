@@ -267,11 +267,10 @@ void FrbSifterClient::_send_configuration(const XEngineMetadata &xmd, long time_
 // send_events() and wait_until_sent()
 
 
-void FrbSifterClient::send_events(long ichunk, long ibeam_start, long ibeam_end,
-                                  const FrbEventList &events, const Array<double> &coarsegrain_snr)
+void FrbSifterClient::send_events(const FrbEventList &events)
 {
     try {
-        _send_events(ichunk, ibeam_start, ibeam_end, events, coarsegrain_snr);
+        _send_events(events);
     } catch (...) {
         _stop(std::current_exception(), /*reported=*/ true);
         throw;
@@ -279,16 +278,23 @@ void FrbSifterClient::send_events(long ichunk, long ibeam_start, long ibeam_end,
 }
 
 
-void FrbSifterClient::_send_events(long ichunk, long ibeam_start, long ibeam_end,
-                                   const FrbEventList &events, const Array<double> &coarsegrain_snr)
+void FrbSifterClient::_send_events(const FrbEventList &events)
 {
+    // Also checks the coverage members (but not the beam range against nbeams, see below).
     events.check();
+
+    if (!events.has_coverage())
+        throw runtime_error("FrbSifterClient::send_events(): the event list has no coverage (see FrbEventList::set_coverage())");
 
     for (long i = 0; i < events.size; i++) {
         xassert_ge(events.tree_indices.data[i], 0L);
         _to_int32(events.tree_indices.data[i], "tree_index");
     }
 
+    long ichunk = events.ichunk;
+    long ibeam_start = events.ibeam_start;
+    long ibeam_end = events.ibeam_end;
+    const Array<double> &coarsegrain_snr = events.coarsegrain_snr;   // empty, or length (ibeam_end - ibeam_start)
     bool has_cg = (coarsegrain_snr.size > 0);
     bool queued = false;
 
@@ -304,11 +310,6 @@ void FrbSifterClient::_send_events(long ichunk, long ibeam_start, long ibeam_end
             ss << "FrbSifterClient::send_events(): invalid beam range [" << ibeam_start << ", " << ibeam_end
                << ") (expected a nonempty subrange of [0, " << nbeams << "))";
             throw runtime_error(ss.str());
-        }
-
-        if (has_cg) {
-            xassert_shape_eq(coarsegrain_snr, ({ ibeam_end - ibeam_start }));
-            xassert(coarsegrain_snr.on_host());
         }
 
         // Checks against the open chunk. (All checks come before any state changes, although a
@@ -366,7 +367,7 @@ void FrbSifterClient::_send_events(long ichunk, long ibeam_start, long ibeam_end
             chunk_open = true;
         }
 
-        open_chunk.events.append(events);
+        open_chunk.events.append(events.without_coverage());
 
         for (long b = ibeam_start; b < ibeam_end; b++) {
             if (has_cg)

@@ -11,6 +11,9 @@ need to be reflected in the sphinx docs.
 import contextlib
 import itertools
 import time
+
+import numpy as np
+
 from .utils import atomic_print
 
 
@@ -142,7 +145,9 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
             # Hand off the chunk's events for all beams at once (even if nevents==0), with
             # the absolute chunk index. The client sends the FrbEventsMessage from a worker
             # thread, so this call doesn't block.
-            sifter.send_events(ichunk + grouper.initial_chunk, 0, nbeams_tot, events, per_beam_max)
+            cg_snr = cp.asnumpy(per_beam_max).astype(np.float64)
+            events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, cg_snr)
+            sifter.send_events(events)
 
         if delay > 0:
             time.sleep(delay)

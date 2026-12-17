@@ -350,7 +350,8 @@ class FrbGrouperInjections:
         -------
         FrbEventList
             The events translated into physical units (beam id, absolute FPGA
-            timestamp, DM, SNR, width, frequency subband), ready to pass to
+            timestamp, DM, SNR, width, frequency subband), with no coverage. Set its
+            coverage (FrbEventList.set_coverage()) before passing it to
             FrbSifterClient.send_events(). Per-event timestamps may lie before or after
             the chunk's FPGA window (see above), but negative absolute timestamps
             (possible in the earliest chunks, where events are warmup artifacts anyway)

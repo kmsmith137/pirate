@@ -20,6 +20,9 @@ struct XEngineMetadata;    // defined in XEngineMetadata.hpp
 // Producers: FrbEventList::from_dedisperser_output() (groupers), and SimulatedFrameFactory
 // (injected FRBs). Python sees each member as a numpy array (a view of the C++ memory).
 //
+// A list may also carry "coverage" (see below): the chunk and beam range that it is the
+// complete set of events for. FrbSifterClient::send_events() requires it.
+//
 // Copying an FrbEventList is shallow: the copy shares its arrays with the original.
 
 struct FrbEventList
@@ -38,14 +41,42 @@ struct FrbEventList
     ksgpu::Array<double> subband_freqs_hi_MHz;
     ksgpu::Array<long> tree_indices;            // dedispersion tree; 0 for simulated events
 
-    // Allocates zero-filled host arrays of length 'size' (size 0 is allowed).
+    // Coverage (optional). A list with coverage is the complete list of events found in one
+    // chunk, for a range of beams, so an empty list means "no events". Groupers set it on every
+    // list they produce, and FrbSifterClient::send_events() requires it. A list without coverage
+    // (e.g. from from_dedisperser_output() or SimulatedFrameFactory::pop_events()) has
+    // ichunk = ibeam_start = ibeam_end = -1, and an empty coarsegrain_snr.
+    long ichunk = -1;                      // absolute (FPGA-based) chunk index
+    long ibeam_start = -1;                 // beam indices [ibeam_start, ibeam_end), i.e. positions
+    long ibeam_end = -1;                   //   in XEngineMetadata::beam_ids (not beam ids)
+    ksgpu::Array<double> coarsegrain_snr;  // empty, or one value per beam of the range
+
+    // Allocates zero-filled host arrays of length 'size' (size 0 is allowed), with no coverage.
     FrbEventList(long size = 0);
 
+    bool has_coverage() const { return ichunk >= 0; }
+
+    // Sets the four coverage members. Validates first (ichunk >= 0, and the coverage rules of
+    // check()), so a throw leaves the list unchanged. 'coarsegrain_snr' is stored as given
+    // (shallow), like the other members.
+    void set_coverage(long ichunk, long ibeam_start, long ibeam_end,
+                      const ksgpu::Array<double> &coarsegrain_snr = ksgpu::Array<double>());
+
+    // A shallow copy with the coverage unset. Merging lists that have coverage throws (see
+    // append()), so a caller who really wants to merge them calls this first.
+    FrbEventList without_coverage() const;
+
     // Throws unless every array is 1-d, contiguous, on the host, with length 'size'. (Python
-    // can replace a whole member, e.g. 'ev.dms = arr', so consumers check their input.)
+    // can replace a whole member, e.g. 'ev.dms = arr', so consumers check their input.) Also
+    // checks the coverage members: all unset, or ichunk >= 0, 0 <= ibeam_start < ibeam_end, and
+    // coarsegrain_snr empty or a 1-d contiguous host array of length (ibeam_end - ibeam_start).
+    // (Without metadata, check() can't verify that the range lies within the beams, or that the
+    // events' beam ids lie in the range: FrbSifterClient::send_events() checks both.)
     void check() const;
 
-    // Appends 'other' (reallocates; event lists are short).
+    // Appends 'other' (reallocates; event lists are short). Both lists must have no coverage:
+    // the merged list wouldn't be the complete list for one chunk and beam range. Throws
+    // otherwise (see without_coverage()). The same applies to every input of concatenate().
     void append(const FrbEventList &other);
     static FrbEventList concatenate(const std::vector<FrbEventList> &lists);
 
@@ -59,6 +90,10 @@ struct FrbEventList
         const ksgpu::Array<long> &itree, const ksgpu::Array<long> &ibeam,
         const ksgpu::Array<long> &idm, const ksgpu::Array<long> &it,
         const ksgpu::Array<uint> &argmax_token, const ksgpu::Array<double> &snr);
+
+    // Throws unless the plan and metadata agree (beam count, and sample time to a relative
+    // 1e-9), as from_dedisperser_output() requires.
+    static void check_metadata(const DedispersionPlan &plan, const XEngineMetadata &xmd);
 };
 
 

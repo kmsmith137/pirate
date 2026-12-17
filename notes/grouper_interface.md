@@ -134,7 +134,9 @@ with sifter_cm as sifter, grouper_cm as grouper:
         # Hand off the chunk's events for all beams at once (even if nevents==0), with
         # the absolute chunk index. The client sends the FrbEventsMessage from a worker
         # thread, so this call doesn't block.
-        sifter.send_events(ichunk + grouper.initial_chunk, 0, nbeams_tot, events, per_beam_max)
+        cg_snr = cp.asnumpy(per_beam_max).astype(np.float64)
+        events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, cg_snr)
+        sifter.send_events(events)
 ```
 
 ## FrbSifterClient
@@ -142,14 +144,17 @@ with sifter_cm as sifter, grouper_cm as grouper:
  - `send_configuration()` is called once, and blocks until the sifter replies. It raises
    if the sifter is unreachable, or rejects the configuration.
 
- - `send_events(ichunk, ibeam_start, ibeam_end, events, coarsegrain_snr)` hands off the
-   events of one time chunk for a range of beams `[ibeam_start, ibeam_end)`, and doesn't
-   block. Here `ichunk` is the absolute chunk index (`ichunk + grouper.initial_chunk` in
-   the example above). The example hands off all beams at once, but a grouper that finds
-   events batch by batch can hand off each batch's events when the batch is done. The client
-   merges a chunk's beam ranges, and when they cover all beams, a worker thread sends the
-   chunk's message to the sifter. (Chunks must be handed off in increasing order, one at a
-   time.)
+ - `send_events(events)` hands off the events of one time chunk for a range of beams, and
+   doesn't block. The chunk and beam range are the list's "coverage", which the caller sets
+   first with `events.set_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr)`: the
+   list is then the complete list of events of chunk `ichunk` for the beam indices
+   `[ibeam_start, ibeam_end)`, so an empty list means "no events". Here `ichunk` is the
+   absolute chunk index (`ichunk + grouper.initial_chunk` in the example above), and
+   `coarsegrain_snr` is None, or a float64 numpy array with one value per beam of the range.
+   The example hands off all beams at once, but a grouper that finds events batch by batch
+   can hand off each batch's events when the batch is done. The client merges a chunk's beam
+   ranges, and when they cover all beams, a worker thread sends the chunk's message to the
+   sifter. (Chunks must be handed off in increasing order, one at a time.)
 
  - The client copies the events it is given, so the caller may reuse its arrays at once.
 

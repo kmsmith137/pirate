@@ -543,8 +543,13 @@ void register_core_bindings(pybind11::module &m)
         "(all of length ``size``).\n\n"
         "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
         "``FrbGrouper.create_events()``) and by ``SimulatedFrameFactory.pop_events()``, and\n"
-        "passed to ``FrbSifterClient.send_events()``. ``FrbEventList(size)`` makes ``size``\n"
-        "zero-filled events, to be filled in place (e.g. ``ev.dms[:] = values``).\n\n"
+        "passed to ``FrbSifterClient.send_events()`` once its coverage is set (see below).\n"
+        "``FrbEventList(size)`` makes ``size`` zero-filled events, to be filled in place (e.g.\n"
+        "``ev.dms[:] = values``).\n\n"
+        "Coverage (optional): a list with coverage is the complete list of events found in one\n"
+        "chunk, for a range of beams, so an empty list means \"no events\". Set it with\n"
+        "``set_coverage()``. Merging lists that have coverage (``append()``, ``concatenate()``)\n"
+        "raises; call ``without_coverage()`` first.\n\n"
         "Attributes (each a numpy view of the C++ memory; assigning a whole member, e.g.\n"
         "``ev.dms = arr``, replaces it, and ``check()`` verifies the lengths):\n\n"
         "- ``size`` (int, read-only) -- number of events.\n"
@@ -558,7 +563,11 @@ void register_core_bindings(pybind11::module &m)
         "- ``widths_ms`` (float64) -- pulse width, in ms.\n"
         "- ``subband_freqs_lo_MHz``, ``subband_freqs_hi_MHz`` (float64) -- frequency subband\n"
         "  of the detection.\n"
-        "- ``tree_indices`` (int64) -- dedispersion tree; 0 for simulated events.\n\n"
+        "- ``tree_indices`` (int64) -- dedispersion tree; 0 for simulated events.\n"
+        "- ``ichunk`` (int) -- coverage: absolute (FPGA-based) chunk index, or -1 (no coverage).\n"
+        "- ``ibeam_start``, ``ibeam_end`` (int) -- coverage: the beam indices\n"
+        "  ``[ibeam_start, ibeam_end)``, i.e. positions in ``XEngineMetadata.beam_ids``, or -1.\n"
+        "- ``coarsegrain_snr`` (float64) -- coverage: empty, or one value per beam of the range.\n\n"
         "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
         "(``a = ev.snrs; ev.append(other)``) still shows the old events.")
           .def(py::init<long>(), py::arg("size") = 0)
@@ -572,12 +581,47 @@ void register_core_bindings(pybind11::module &m)
           .def_readwrite("subband_freqs_lo_MHz", &FrbEventList::subband_freqs_lo_MHz)
           .def_readwrite("subband_freqs_hi_MHz", &FrbEventList::subband_freqs_hi_MHz)
           .def_readwrite("tree_indices", &FrbEventList::tree_indices)
+          .def_readwrite("ichunk", &FrbEventList::ichunk)
+          .def_readwrite("ibeam_start", &FrbEventList::ibeam_start)
+          .def_readwrite("ibeam_end", &FrbEventList::ibeam_end)
+          .def_property("coarsegrain_snr",
+               [](const FrbEventList &self) {
+                   // An empty coarsegrain_snr is often a default-constructed (zero-dimensional)
+                   // Array, which the ksgpu converter rejects, so it is returned as length 0.
+                   return (self.coarsegrain_snr.size > 0) ? self.coarsegrain_snr : Array<double> ({0}, af_uhost);
+               },
+               [](FrbEventList &self, const Array<double> &x) { self.coarsegrain_snr = x; })
           .def("check", &FrbEventList::check,
-               "Raise unless every member is a 1-d contiguous host array of length ``size``.")
+               "Raise unless every member is a 1-d contiguous host array of length ``size``, and\n"
+               "the coverage members are valid: all unset (-1, and an empty ``coarsegrain_snr``),\n"
+               "or ``ichunk >= 0``, ``0 <= ibeam_start < ibeam_end``, and ``coarsegrain_snr``\n"
+               "empty or of length ``ibeam_end - ibeam_start``. (Whether the range lies within\n"
+               "the beams isn't checked here: ``FrbSifterClient.send_events()`` checks it.)")
+          .def("has_coverage", &FrbEventList::has_coverage,
+               "Return True if the coverage is set (``ichunk >= 0``).")
+          .def("set_coverage",
+               [](FrbEventList &self, long ichunk, long ibeam_start, long ibeam_end, py::object coarsegrain_snr) {
+                   // None (or an empty array) means no coarsegrain_snr.
+                   Array<double> cg;
+                   if (!coarsegrain_snr.is_none())
+                       cg = coarsegrain_snr.cast<Array<double>> ();
+                   self.set_coverage(ichunk, ibeam_start, ibeam_end, cg);
+               },
+               py::arg("ichunk"), py::arg("ibeam_start"), py::arg("ibeam_end"), py::arg("coarsegrain_snr") = py::none(),
+               "Set the coverage: the list is the complete list of events of absolute (FPGA-based)\n"
+               "chunk ``ichunk``, for the beam indices ``[ibeam_start, ibeam_end)``.\n\n"
+               "``coarsegrain_snr`` is None, an empty array (both mean none), or a 1-d float64\n"
+               "host array of length ``ibeam_end - ibeam_start``, stored as given (not copied or\n"
+               "cast: convert a cupy array first, e.g. with ``cp.asnumpy(x).astype(np.float64)``).\n"
+               "Raises if the coverage is invalid (see ``check()``), leaving the list unchanged.")
+          .def("without_coverage", &FrbEventList::without_coverage,
+               "Return a shallow copy (sharing the event arrays) with the coverage unset.")
           .def("append", &FrbEventList::append, py::arg("other"),
-               "Append the events of ``other`` (reallocates every member).")
+               "Append the events of ``other`` (reallocates every member). Raises if either list\n"
+               "has coverage.")
           .def_static("concatenate", &FrbEventList::concatenate, py::arg("lists"),
-               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.")
+               "Return a new FrbEventList holding the events of a list of FrbEventLists, in order.\n"
+               "Raises if any input has coverage.")
           .def_static("from_dedisperser_output", &FrbEventList::from_dedisperser_output,
                py::arg("plan"), py::arg("xmd"), py::arg("initial_chunk"),
                py::arg("itree"), py::arg("ibeam"), py::arg("idm"), py::arg("it"),
@@ -620,7 +664,14 @@ void register_core_bindings(pybind11::module &m)
                "FrbEventList")
           .def("__len__", [](const FrbEventList &self) { return self.size; })
           .def("__repr__", [](const FrbEventList &self) {
-                   return "FrbEventList(size=" + std::to_string(self.size) + ")";
+                   std::string ret = "FrbEventList(size=" + std::to_string(self.size);
+                   if (self.has_coverage()) {
+                       ret += ", ichunk=" + std::to_string(self.ichunk)
+                           + ", beams=[" + std::to_string(self.ibeam_start) + ", " + std::to_string(self.ibeam_end) + ")";
+                       if (self.coarsegrain_snr.size > 0)
+                           ret += ", coarsegrain_snr";
+                   }
+                   return ret + ")";
                })
     ;
 
@@ -1735,11 +1786,11 @@ void register_core_bindings(pybind11::module &m)
 
     // FrbSifterClient: thread-backed client of the sifter (grpc/frb_sifter.proto).
     // The class docstring lives in the Python injector pirate_frb/rpc/FrbSifterClient.py
-    // (option 2 in notes/docstrings.md), since its python interface is the injections: a
-    // context manager, an __init__ that takes 'timeout' in seconds, and send_configuration()
-    // and send_events(), which convert their arguments and call the underscored methods below.
-    // The blocking methods release the GIL: 'test --sifter' runs a python sifter in the same
-    // process, whose handlers need the GIL to reply while a caller waits.
+    // (option 2 in notes/docstrings.md), since much of its python interface is the injections:
+    // a context manager, an __init__ that takes 'timeout' in seconds, and send_configuration(),
+    // which converts its arguments and calls _send_configuration() below. send_events() is
+    // bound directly. The blocking methods release the GIL: 'test --sifter' runs a python sifter
+    // in the same process, whose handlers need the GIL to reply while a caller waits.
     py::class_<FrbSifterClient, std::shared_ptr<FrbSifterClient>>(m, "FrbSifterClient")
           .def(py::init([](const std::string &sifter_ip_addr, bool from_simulator, long rpc_timeout_ms,
                            bool drop_on_failure, long max_queued_messages) {
@@ -1758,11 +1809,23 @@ void register_core_bindings(pybind11::module &m)
                py::arg("dedispersion_plan_yaml"), py::arg("grouper_yaml"), py::arg("search_ip_addr"),
                py::call_guard<py::gil_scoped_release>(),
                "Wrapped by the send_configuration() injection, which converts the yaml arguments.")
-          .def("_send_events", &FrbSifterClient::send_events,
-               py::arg("ichunk"), py::arg("ibeam_start"), py::arg("ibeam_end"), py::arg("events"),
-               py::arg("coarsegrain_snr"),
-               "Wrapped by the send_events() injection, which converts coarsegrain_snr (an empty\n"
-               "array means none).")
+          .def("send_events", &FrbSifterClient::send_events, py::arg("events"),
+               "Hand off the events of one time chunk, for a range of beams. Doesn't block.\n\n"
+               "``events`` (an FrbEventList) must have coverage (``FrbEventList.set_coverage()``):\n"
+               "the events of absolute (FPGA-based) chunk ``events.ichunk``, for the beam indices\n"
+               "``[events.ibeam_start, events.ibeam_end)`` (positions in\n"
+               "``xengine_metadata.beam_ids``), with that range's ``coarsegrain_snr`` if it isn't\n"
+               "empty. When a chunk's ranges cover all beams, the chunk's message is queued, and a\n"
+               "worker thread sends it (see ``wait_until_sent()``). ``events`` is copied, so the\n"
+               "caller may reuse its arrays at once.\n\n"
+               "Rules, whose violation raises (and stops the client):\n\n"
+               "- ``events`` has coverage, and its beam range lies within the configured beams.\n"
+               "- Only one chunk may be partly handed off at a time, and chunks must increase.\n"
+               "- Within a chunk, beam ranges may come in any order, but must not overlap.\n"
+               "- ``coarsegrain_snr`` is given for all of a chunk's ranges, or for none.\n"
+               "- Every event's beam id must be one of the range's beam ids.\n\n"
+               "A chunk's message carries the events of its ranges in hand-off order, and the\n"
+               "``coarsegrain_snr`` of all beams, in beam order.")
           .def("wait_until_sent", &FrbSifterClient::wait_until_sent,
                py::call_guard<py::gil_scoped_release>(),
                "Block until every queued message has been sent and answered (or dropped, with\n"

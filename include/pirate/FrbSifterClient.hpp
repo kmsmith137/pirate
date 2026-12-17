@@ -79,23 +79,23 @@ struct FrbSifterClient
                             const std::string &pirate_yaml, const std::string &dedispersion_plan_yaml,
                             const std::string &grouper_yaml, const std::string &search_ip_addr);
 
-    // Entry point, non-blocking. Hands off the events of absolute (FPGA-based) chunk 'ichunk'
-    // for the beam indices [ibeam_start, ibeam_end), and optionally those beams'
-    // coarse-grained S/N (empty, or length ibeam_end - ibeam_start). Copies 'events' and
-    // 'coarsegrain_snr' before returning, so the caller may reuse or overwrite them (in
-    // Python, their arrays can be views of the caller's numpy memory).
+    // Entry point, non-blocking. Hands off 'events', which must have coverage
+    // (FrbEventList::set_coverage()): the events of chunk events.ichunk (absolute, i.e.
+    // FPGA-based) for the beam indices [events.ibeam_start, events.ibeam_end), with that
+    // range's coarsegrain_snr if it isn't empty. Copies 'events' (including coarsegrain_snr)
+    // before returning, so the caller may reuse or overwrite its arrays (in Python, they can be
+    // views of the caller's numpy memory).
     //
     // Merging. At most one chunk is open (partly handed off) at a time:
     //   - A call for a different chunk while one is open throws (the open chunk is missing a
     //     beam range). Chunks must increase.
-    //   - Within a chunk, beam ranges may arrive in any order, but must not overlap.
+    //   - Within a chunk, beam ranges may arrive in any order, but must not overlap, and must
+    //     lie within the configured beams.
     //   - coarsegrain_snr is given for all of a chunk's ranges, or for none.
     //   - Every event's beam id must be one of the range's beam ids.
     // A chunk's message carries its events in hand-off order. When the ranges cover all beams,
     // the message is queued; a full queue (Params::max_queued_messages) throws.
-    void send_events(long ichunk, long ibeam_start, long ibeam_end,
-                     const FrbEventList &events,
-                     const ksgpu::Array<double> &coarsegrain_snr = ksgpu::Array<double>());
+    void send_events(const FrbEventList &events);
 
     // Entry point. Blocks until every queued message has been sent and answered (or dropped,
     // with drop_on_failure=true). A partly handed-off chunk isn't waited for. Rethrows the
@@ -203,8 +203,7 @@ protected:
     void _send_configuration(const XEngineMetadata &xmd, long time_samples_per_chunk,
                              const std::string &pirate_yaml, const std::string &dedispersion_plan_yaml,
                              const std::string &grouper_yaml, const std::string &search_ip_addr);
-    void _send_events(long ichunk, long ibeam_start, long ibeam_end,
-                      const FrbEventList &events, const ksgpu::Array<double> &coarsegrain_snr);
+    void _send_events(const FrbEventList &events);
 
     void worker_main();
     void _worker_main();

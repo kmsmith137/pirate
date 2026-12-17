@@ -21,8 +21,10 @@ namespace pirate {
 #endif
 
 
-// The array members, as pointer-to-member lists, so that the loops over members in check()
-// and concatenate() can't miss one. Keep in sync with the member list in FrbEventList.hpp.
+// The per-event array members, as pointer-to-member lists, so that the loops over members in
+// check() and concatenate() can't miss one. Keep in sync with the member list in
+// FrbEventList.hpp. (The coverage members are handled separately: coarsegrain_snr has one
+// value per beam, not per event.)
 
 static constexpr Array<long> FrbEventList::*long_members[] = {
     &FrbEventList::beam_ids,
@@ -60,6 +62,45 @@ static void _check_member(const Array<T> &arr, long size)
 }
 
 
+// The coverage rules of check() and set_coverage(): all four members unset, or a valid chunk
+// and nonempty beam range, with an optional coarsegrain_snr of one value per beam of the range.
+static void _check_coverage(long ichunk, long ibeam_start, long ibeam_end, const Array<double> &coarsegrain_snr)
+{
+    if (ichunk < 0) {
+        if ((ichunk != -1) || (ibeam_start != -1) || (ibeam_end != -1) || (coarsegrain_snr.size != 0)) {
+            stringstream ss;
+            ss << "FrbEventList: invalid coverage (ichunk=" << ichunk << ", ibeam_start=" << ibeam_start
+               << ", ibeam_end=" << ibeam_end << ", coarsegrain_snr shape " << coarsegrain_snr.shape_str()
+               << "): a list without coverage must have ichunk = ibeam_start = ibeam_end = -1,"
+               << " and an empty coarsegrain_snr";
+            throw runtime_error(ss.str());
+        }
+        return;
+    }
+
+    if ((ibeam_start < 0) || (ibeam_start >= ibeam_end)) {
+        stringstream ss;
+        ss << "FrbEventList: invalid coverage (ichunk=" << ichunk << ", ibeam_start=" << ibeam_start
+           << ", ibeam_end=" << ibeam_end << "): expected 0 <= ibeam_start < ibeam_end";
+        throw runtime_error(ss.str());
+    }
+
+    if (coarsegrain_snr.size == 0)
+        return;
+
+    if ((coarsegrain_snr.ndim != 1) || (coarsegrain_snr.shape[0] != (ibeam_end - ibeam_start))
+        || !coarsegrain_snr.on_host() || !coarsegrain_snr.is_fully_contiguous()) {
+        stringstream ss;
+        ss << "FrbEventList: invalid coverage: expected coarsegrain_snr to be empty, or a 1-d contiguous"
+           << " host array of length ibeam_end - ibeam_start = " << (ibeam_end - ibeam_start)
+           << ", got shape " << coarsegrain_snr.shape_str()
+           << (coarsegrain_snr.on_host() ? "" : " on the GPU")
+           << (coarsegrain_snr.is_fully_contiguous() ? "" : " (not contiguous)");
+        throw runtime_error(ss.str());
+    }
+}
+
+
 void FrbEventList::check() const
 {
     xassert_ge(size, 0L);
@@ -68,6 +109,51 @@ void FrbEventList::check() const
         _check_member(this->*m, size);
     for (auto m: double_members)
         _check_member(this->*m, size);
+
+    _check_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr);
+}
+
+
+void FrbEventList::set_coverage(long ichunk_, long ibeam_start_, long ibeam_end_, const Array<double> &coarsegrain_snr_)
+{
+    // A list without coverage is made with without_coverage(), not by passing -1 here.
+    if (ichunk_ < 0) {
+        stringstream ss;
+        ss << "FrbEventList::set_coverage(): expected ichunk >= 0, got ichunk=" << ichunk_;
+        throw runtime_error(ss.str());
+    }
+
+    _check_coverage(ichunk_, ibeam_start_, ibeam_end_, coarsegrain_snr_);
+
+    this->ichunk = ichunk_;
+    this->ibeam_start = ibeam_start_;
+    this->ibeam_end = ibeam_end_;
+    this->coarsegrain_snr = coarsegrain_snr_;
+}
+
+
+FrbEventList FrbEventList::without_coverage() const
+{
+    FrbEventList ret = *this;
+    ret.ichunk = -1;
+    ret.ibeam_start = -1;
+    ret.ibeam_end = -1;
+    ret.coarsegrain_snr = Array<double> ();
+    return ret;
+}
+
+
+// Helper for append() and concatenate(): merging lists that have coverage throws.
+static void _check_no_coverage(const FrbEventList &l, const char *method_name, const string &which)
+{
+    if (!l.has_coverage())
+        return;
+
+    stringstream ss;
+    ss << "FrbEventList::" << method_name << "(): " << which << " has coverage (chunk " << l.ichunk
+       << ", beams [" << l.ibeam_start << ", " << l.ibeam_end << ")), and the merged list would not be"
+       << " the complete list for one chunk and beam range. To merge anyway, call without_coverage() first.";
+    throw runtime_error(ss.str());
 }
 
 
@@ -83,8 +169,10 @@ static void _copy_member(Array<T> FrbEventList::*m, FrbEventList &dst, long pos,
 FrbEventList FrbEventList::concatenate(const vector<FrbEventList> &lists)
 {
     long total = 0;
-    for (const FrbEventList &l: lists) {
+    for (long i = 0; i < long(lists.size()); i++) {
+        const FrbEventList &l = lists[i];
         l.check();
+        _check_no_coverage(l, "concatenate", "input " + to_string(i));
         total += l.size;
     }
 
@@ -105,6 +193,8 @@ FrbEventList FrbEventList::concatenate(const vector<FrbEventList> &lists)
 
 void FrbEventList::append(const FrbEventList &other)
 {
+    _check_no_coverage(*this, "append", "this list");
+    _check_no_coverage(other, "append", "the argument");
     *this = concatenate({ *this, other });
 }
 
@@ -146,26 +236,13 @@ FrbEventList FrbEventList::from_dedisperser_output(
     _check_input(argmax_token, "argmax_token", n);
     _check_input(snr, "snr", n);
 
+    check_metadata(plan, xmd);
+    xassert_ge(initial_chunk, 0L);
+
     long nbeams = xmd.get_nbeams();
     long seq_per_sample = xmd.seq_per_frb_time_sample;
     long fpga_per_chunk = plan.nt_in * seq_per_sample;
-
-    xassert_eq(nbeams, plan.beams_per_gpu);
-    xassert_gt(seq_per_sample, 0L);
-    xassert_ge(initial_chunk, 0L);
-
-    // The plan's sample time has been through a yaml round trip (e.g. in the grouper
-    // handshake), so it is compared to the metadata's with a tolerance, not exactly.
     double time_sample_ms = plan.config.time_sample_ms;
-    double xmd_time_sample_ms = double(xmd.dt_ns_per_seq) * double(seq_per_sample) / 1.0e6;
-
-    if (!(fabs(time_sample_ms - xmd_time_sample_ms) <= 1.0e-9 * xmd_time_sample_ms)) {
-        stringstream ss;
-        ss << "FrbEventList::from_dedisperser_output(): the plan's time_sample_ms ("
-           << time_sample_ms << ") disagrees with the X-engine metadata's sample time"
-           << " (dt_ns_per_seq * seq_per_frb_time_sample / 1e6 = " << xmd_time_sample_ms << ")";
-        throw runtime_error(ss.str());
-    }
 
     FrbEventList ret(n);
 
@@ -213,6 +290,28 @@ FrbEventList FrbEventList::from_dedisperser_output(
     }
 
     return ret;
+}
+
+
+void FrbEventList::check_metadata(const DedispersionPlan &plan, const XEngineMetadata &xmd)
+{
+    long seq_per_sample = xmd.seq_per_frb_time_sample;
+
+    xassert_eq(xmd.get_nbeams(), plan.beams_per_gpu);
+    xassert_gt(seq_per_sample, 0L);
+
+    // The plan's sample time has been through a yaml round trip (e.g. in the grouper
+    // handshake), so it is compared to the metadata's with a tolerance, not exactly.
+    double time_sample_ms = plan.config.time_sample_ms;
+    double xmd_time_sample_ms = double(xmd.dt_ns_per_seq) * double(seq_per_sample) / 1.0e6;
+
+    if (!(fabs(time_sample_ms - xmd_time_sample_ms) <= 1.0e-9 * xmd_time_sample_ms)) {
+        stringstream ss;
+        ss << "FrbEventList::check_metadata(): the plan's time_sample_ms ("
+           << time_sample_ms << ") disagrees with the X-engine metadata's sample time"
+           << " (dt_ns_per_seq * seq_per_frb_time_sample / 1e6 = " << xmd_time_sample_ms << ")";
+        throw runtime_error(ss.str());
+    }
 }
 
 

@@ -151,8 +151,15 @@ def _random_events(beam_ids, n):
 
 
 def _copy(ev):
-    """A deep copy of an FrbEventList."""
-    return FrbEventList.concatenate([ev])
+    """A deep copy of an FrbEventList (without its coverage)."""
+    return FrbEventList.concatenate([ev.without_coverage()])
+
+
+def _with_coverage(ev, ichunk, ibeam_start, ibeam_end, coarsegrain_snr=None):
+    """A shallow copy of 'ev', with the given coverage."""
+    ret = ev.without_coverage()
+    ret.set_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr)
+    return ret
 
 
 def _check_message_events(msg, expected):
@@ -223,6 +230,116 @@ def _test_event_list_basics():
     _expect_raise(ev.check, "assertion")
 
 
+def _draw_coverage():
+    """Random values of the four coverage members, as (ichunk, ibeam_start, ibeam_end,
+    coarsegrain_snr or None, valid), where 'valid' says whether FrbEventList.check() accepts
+    them. About half the draws are valid. The invalid ones are partial coverage (some of the
+    three integers -1), ibeam_start < 0, ibeam_start >= ibeam_end, a coarsegrain_snr of the
+    wrong length, and a coarsegrain_snr without coverage."""
+
+    ichunk = random.randint(0, 10**9)
+    b0 = random.randint(0, 10)
+    b1 = b0 + random.randint(1, 10)
+    # None and a zero-length array both mean "no coarsegrain_snr".
+    cg = random.choice([None, np.zeros(0), np.random.uniform(0, 50, size=b1-b0)])
+
+    kind = random.choice(['valid', 'valid', 'valid', 'none', 'partial', 'negative_start',
+                          'start_ge_end', 'cg_length', 'cg_without_coverage'])
+
+    if kind == 'none':
+        ichunk = b0 = b1 = -1
+        cg = random.choice([None, np.zeros(0)])
+    elif kind == 'partial':
+        unset = random.sample([0, 1, 2], random.randint(1, 2))   # some but not all of the three
+        vals = [ichunk, b0, b1]
+        for i in unset:
+            vals[i] = -1
+        ichunk, b0, b1 = vals
+        cg = None
+    elif kind == 'negative_start':
+        b0 = -random.randint(1, 3)
+        cg = None
+    elif kind == 'start_ge_end':
+        b1 = b0 - random.randint(0, b0)
+        cg = None
+    elif kind == 'cg_length':
+        n = b1 - b0
+        cg = np.zeros(n + (random.choice([-1, 1]) if (n > 1) else 1))
+    elif kind == 'cg_without_coverage':
+        ichunk = b0 = b1 = -1
+        cg = np.zeros(random.randint(1, 5))
+
+    return ichunk, b0, b1, cg, kind in ('valid', 'none')
+
+
+def _test_coverage():
+    """FrbEventList coverage: set_coverage() and attribute assignment, check(), merging lists
+    with coverage, and without_coverage()."""
+
+    ev = _random_events([7, 8, 9], random.randint(0, 5))
+    assert not ev.has_coverage()
+    assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.size) == (-1, -1, -1, 0)
+
+    for _ in range(random.randint(5, 15)):
+        ichunk, b0, b1, cg, valid = _draw_coverage()
+        cg_size = 0 if (cg is None) else cg.size
+
+        # Through set_coverage(), which also requires ichunk >= 0. A throw leaves the list unchanged.
+        ev = _random_events([7], random.randint(0, 3))
+        if valid and (ichunk >= 0):
+            ev.set_coverage(ichunk, b0, b1, cg)
+            ev.check()
+            assert ev.has_coverage()
+            assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end) == (ichunk, b0, b1)
+            assert np.array_equal(ev.coarsegrain_snr, cg if (cg_size > 0) else np.zeros(0))
+            repr(ev)
+        else:
+            _expect_raise(lambda: ev.set_coverage(ichunk, b0, b1, cg), "set_coverage" if (ichunk < 0) else "invalid coverage")
+            assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.size) == (-1, -1, -1, 0)
+            ev.check()
+
+        # By assigning the members one at a time, in random order, which bypasses
+        # set_coverage(), so that only check() can catch invalid coverage.
+        ev = _random_events([7], random.randint(0, 3))
+        assignments = [('ichunk', ichunk), ('ibeam_start', b0), ('ibeam_end', b1)]
+        if cg is not None:
+            assignments.append(('coarsegrain_snr', cg))
+        random.shuffle(assignments)
+        for name, value in assignments:
+            setattr(ev, name, value)
+        if valid:
+            ev.check()
+            assert ev.has_coverage() == (ichunk >= 0)
+        else:
+            _expect_raise(ev.check, "invalid coverage")
+
+    # append() and concatenate() raise when any input has coverage.
+    lists = [_random_events([7, 8], random.randint(0, 3)) for _ in range(random.randint(1, 4))]
+    lists[random.randrange(len(lists))].set_coverage(random.randint(0, 100), 0, 2)
+    _expect_raise(lambda: FrbEventList.concatenate(lists), "has coverage")
+
+    x = _random_events([7], random.randint(0, 3))
+    y = _random_events([7], random.randint(0, 3))
+    random.choice([x, y]).set_coverage(random.randint(0, 100), 0, 1)
+    _expect_raise(lambda: x.append(y), "has coverage")
+
+    # without_coverage(): a list with no coverage, which shares its arrays with the original.
+    n = random.randint(1, 4)
+    ev = _random_events([7, 8], n)
+    ev.set_coverage(random.randint(0, 100), 0, 2, np.random.uniform(0, 50, size=2))
+    w = ev.without_coverage()
+    w.check()
+    assert not w.has_coverage()
+    assert (w.ichunk, w.ibeam_start, w.ibeam_end, w.coarsegrain_snr.size) == (-1, -1, -1, 0)
+    assert ev.has_coverage()
+    i = random.randrange(n)
+    w.snrs[i] = 1234.5
+    assert ev.snrs[i] == 1234.5
+    ev.dms[i] = 678.5
+    assert w.dms[i] == 678.5
+    assert FrbEventList.concatenate([w]).size == n
+
+
 def _test_merging():
     """The main random test: chunks handed off as random partitions of the beams, in random
     order, and merged into one message per chunk."""
@@ -251,15 +368,11 @@ def _test_merging():
                 for (b0, b1) in _random_partition(nbeams):
                     ev = _random_events(beam_ids[b0:b1], random.randint(0, 3))
                     chunk_events.append(_copy(ev))
-                    cg = None
-                    if has_cg:
-                        cg = cg_all[b0:b1].copy()
-                        if random.random() < 0.3:
-                            import cupy as cp
-                            cg = cp.asarray(cg)
-                    client.send_events(int(ichunk), b0, b1, ev, cg)
+                    cg = cg_all[b0:b1].copy() if has_cg else None
+                    ev.set_coverage(int(ichunk), b0, b1, cg)
+                    client.send_events(ev)
 
-                    # send_events() copies its arguments: scribbling over them now must not
+                    # send_events() copies its argument: scribbling over it now must not
                     # change the message.
                     ev.snrs[:] = -1.0
                     ev.beam_ids[:] = -1
@@ -308,34 +421,50 @@ def _test_merge_errors():
     ichunk = random.randint(1, 1000)
     b = random.randint(1, nbeams - 1)   # a beam index splitting the beams into two ranges
 
+    def send(c, ichunk, b0, b1, ev=empty, cg=None):
+        c.send_events(_with_coverage(ev, ichunk, b0, b1, cg))
+
     def overlap(c):
-        c.send_events(ichunk, 0, b, empty)
-        c.send_events(ichunk, b - 1, nbeams, empty)
+        send(c, ichunk, 0, b)
+        send(c, ichunk, b - 1, nbeams)
 
     def incomplete(c):
-        c.send_events(ichunk, 0, b, empty)
-        c.send_events(ichunk + 1, b, nbeams, empty)
+        send(c, ichunk, 0, b)
+        send(c, ichunk + 1, b, nbeams)
 
     def non_increasing(c):
-        c.send_events(ichunk, 0, nbeams, empty)
-        c.send_events(ichunk - random.randint(0, 1), 0, nbeams, empty)
+        send(c, ichunk, 0, nbeams)
+        send(c, ichunk - random.randint(0, 1), 0, nbeams)
 
     def mixed_cg(c):
         cg_first = random.random() < 0.5
-        c.send_events(ichunk, 0, b, empty, np.zeros(b) if cg_first else None)
-        c.send_events(ichunk, b, nbeams, empty, None if cg_first else np.zeros(nbeams - b))
+        send(c, ichunk, 0, b, cg=(np.zeros(b) if cg_first else None))
+        send(c, ichunk, b, nbeams, cg=(None if cg_first else np.zeros(nbeams - b)))
 
     def bad_beam_id(c):
         # An event whose beam id belongs to the other range, or to no beam at all.
         ev = _random_events([random.choice(beam_ids[b:] + [10**7])], 1)
-        c.send_events(ichunk, 0, b, ev)
-
-    def bad_cg_length(c):
-        wrong_length = (b + random.choice([-1, 1])) if (b > 1) else 2
-        c.send_events(ichunk, 0, b, empty, np.zeros(wrong_length))
+        send(c, ichunk, 0, b, ev)
 
     def bad_range(c):
-        c.send_events(ichunk, *random.choice([(-1, b), (b, b), (0, nbeams + 1)]), empty)
+        # A range past the last beam. FrbEventList.check() can't catch this (it doesn't know
+        # nbeams), so set_coverage() accepts it, and only the client rejects it.
+        send(c, ichunk, 0, nbeams + 1)
+
+    def no_coverage(c):
+        c.send_events(FrbEventList())
+
+    def invalid_coverage(c):
+        # Coverage that set_coverage() would reject, set by attribute assignment instead.
+        # FrbSifterClient.send_events() calls FrbEventList.check(), which rejects it.
+        ev = FrbEventList()
+        ev.ichunk = ichunk
+        if random.random() < 0.5:
+            ev.ibeam_start, ev.ibeam_end = random.choice([(-1, b), (b, b)])
+        else:
+            ev.ibeam_start, ev.ibeam_end = 0, b
+            ev.coarsegrain_snr = np.zeros((b + random.choice([-1, 1])) if (b > 1) else 2)
+        c.send_events(ev)
 
     cases = [
         (overlap, "overlaps"),
@@ -343,8 +472,9 @@ def _test_merge_errors():
         (non_increasing, "chunks must increase"),
         (mixed_cg, "for all of a chunk's beam ranges, or for none"),
         (bad_beam_id, "is not one of the beam ids"),
-        (bad_cg_length, "assertion"),
         (bad_range, "invalid beam range"),
+        (no_coverage, "has no coverage"),
+        (invalid_coverage, "invalid coverage"),
     ]
 
     with _SifterServer() as server:
@@ -358,7 +488,7 @@ def _test_merge_errors():
 
         # send_events() before send_configuration().
         with FrbSifterClient(server.addr) as c:
-            _expect_raise(lambda: c.send_events(ichunk, 0, nbeams, empty), "before send_configuration")
+            _expect_raise(lambda: send(c, ichunk, 0, nbeams), "before send_configuration")
         del c
 
 
@@ -402,7 +532,7 @@ def _test_failures():
     def send_all(c):
         c.send_configuration(xmd, tspc)
         for ichunk in range(nchunks):
-            c.send_events(ichunk, 0, nbeams, FrbEventList())
+            c.send_events(_with_coverage(FrbEventList(), ichunk, 0, nbeams))
 
     # A stall longer than the deadline, with drop_on_failure=False: wait_until_sent() raises.
     with _SifterServer() as server:
@@ -454,8 +584,8 @@ def _test_shutdown():
         c = FrbSifterClient(server.addr)
         c.send_configuration(xmd, tspc)
         for ichunk in range(nchunks):
-            c.send_events(ichunk, 0, nbeams, _random_events(list(xmd.beam_ids), 1))
-        c.send_events(nchunks, 0, 1, FrbEventList())   # a partial chunk
+            c.send_events(_with_coverage(_random_events(list(xmd.beam_ids), 1), ichunk, 0, nbeams))
+        c.send_events(_with_coverage(FrbEventList(), nchunks, 0, 1))   # a partial chunk
 
         with _CaptureFd(2) as cap:
             c.close(drain_timeout=10.0)
@@ -472,6 +602,7 @@ def test_sifter_client():
     """One iteration of the FrbEventList and FrbSifterClient tests (see module docstring)."""
 
     _test_event_list_basics()
+    _test_coverage()
     _test_merging()
     _test_merge_errors()
     _test_configuration()

@@ -454,9 +454,10 @@ class RunFakeXEngineHelper:
                         # beam_ids are a contiguous globally-unique block, so the local index is
                         # beam_id - base (base = this receiver's first beam_id).
                         base = int(fset.metadata.beam_ids[0])
-                        cg_snr = np.zeros(fset.nbeams, dtype=np.float32)
+                        cg_snr = np.zeros(fset.nbeams, dtype=np.float64)
                         np.maximum.at(cg_snr, events.beam_ids - base, events.snrs)
-                        sifter.send_events(tci, 0, fset.nbeams, events, cg_snr)
+                        events.set_coverage(tci, 0, fset.nbeams, cg_snr)
+                        sifter.send_events(events)
 
             # Stay <= 2 minichunks ahead of every worker. For n < 2 the target
             # is negative, so wait_until_processed returns True immediately

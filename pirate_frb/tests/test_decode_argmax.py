@@ -245,6 +245,7 @@ def check_frb_event_list(plan, xmd, initial_chunk, events):
 
     ev = FrbEventList.from_dedisperser_output(plan, xmd, initial_chunk, itree, ibeam, idm, it, tokens, snr)
     ev.check()
+    assert not ev.has_coverage()
 
     # The reference: decode each event against its own chunk, then convert to physical units
     # with numpy. Timestamps use np.rint() (round half to even), and are clamped at 0.
@@ -270,6 +271,7 @@ def check_frb_event_list(plan, xmd, initial_chunk, events):
                                                np.zeros(0, dtype=np.uint32), np.zeros(0))
     ev0.check()
     assert ev0.size == 0
+    assert not ev0.has_coverage()
 
 
 def _check_frb_event_list_random(config, tuples):

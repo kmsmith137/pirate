@@ -2,7 +2,6 @@
 
 import math
 
-import numpy as np
 import yaml
 
 import ksgpu
@@ -61,10 +60,13 @@ class FrbSifterClientInjections:
         with FrbSifterClient('127.0.0.1:7100') as sifter:
             sifter.send_configuration(xengine_metadata, time_samples_per_chunk, ...)
             for ichunk in ...:
-                sifter.send_events(ichunk, 0, nbeams, events, coarsegrain_snr)
+                events = ...   # an FrbEventList
+                events.set_coverage(ichunk, 0, nbeams, coarsegrain_snr)
+                sifter.send_events(events)
 
-    where ``ichunk`` is an absolute (FPGA-based) chunk index, and ``events`` is an
-    FrbEventList. The context manager calls ``close()`` on exit.
+    where ``ichunk`` is an absolute (FPGA-based) chunk index, and ``coarsegrain_snr`` is None,
+    or a 1-d float64 numpy array of length ``nbeams``. The context manager calls ``close()``
+    on exit.
 
     Attributes (read-only):
 
@@ -134,50 +136,3 @@ class FrbSifterClientInjections:
             _to_yaml("dedispersion_plan_yaml", dedispersion_plan_yaml),
             _to_yaml("grouper_yaml", grouper_yaml),
             search_ip_addr)
-
-    def send_events(self, ichunk, ibeam_start, ibeam_end, events, coarsegrain_snr=None):
-        """Hand off the events of one time chunk, for a range of beams. Doesn't block.
-
-        Hands off the events of absolute (FPGA-based) chunk ``ichunk``, for the beam indices
-        ``[ibeam_start, ibeam_end)`` (positions in ``xengine_metadata.beam_ids``). When a
-        chunk's ranges cover all beams, the chunk's message is queued, and a worker thread
-        sends it (see ``wait_until_sent()``). The arguments are copied, so the caller may reuse
-        its arrays at once.
-
-        Rules, whose violation raises (and stops the client):
-
-        - Only one chunk may be partly handed off at a time, and chunks must increase.
-        - Within a chunk, beam ranges may come in any order, but must not overlap.
-        - ``coarsegrain_snr`` is given for all of a chunk's ranges, or for none.
-        - Every event's beam id must be one of the range's beam ids.
-
-        A chunk's message carries the events of its ranges in hand-off order, and the
-        ``coarsegrain_snr`` of all beams, in beam order.
-
-        Parameters
-        ----------
-        ichunk : int
-            Absolute (FPGA-based) chunk index.
-        ibeam_start : int
-            The first beam index of the range.
-        ibeam_end : int
-            One past the last beam index of the range.
-        events : FrbEventList
-            The range's events.
-        coarsegrain_snr : array_like or None
-            The range's per-beam coarse-grained S/N over the chunk (length
-            ``ibeam_end - ibeam_start``), as a 1-d numpy or cupy array, or any 1-d iterable. A
-            cupy array is copied to the host with ``.get()``. Cast to float64.
-        """
-        if coarsegrain_snr is None:
-            cg = np.zeros(0)   # the C++ method reads an empty array as "none"
-        else:
-            cg = coarsegrain_snr
-            if type(cg).__module__.split('.', 1)[0] == 'cupy':
-                cg = cg.get()   # cupy raises on implicit conversion to numpy
-            cg = np.ascontiguousarray(cg, dtype=np.float64)
-            if cg.size == 0:
-                raise ValueError(f"FrbSifterClient.send_events: coarsegrain_snr has length 0 "
-                                 f"(expected ibeam_end - ibeam_start = {ibeam_end - ibeam_start})")
-
-        self._send_events(int(ichunk), int(ibeam_start), int(ibeam_end), events, cg)
