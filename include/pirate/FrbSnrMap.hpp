@@ -1,0 +1,61 @@
+#ifndef _PIRATE_FRB_SNR_MAP_HPP
+#define _PIRATE_FRB_SNR_MAP_HPP
+
+#include <vector>
+#include <ksgpu/Array.hpp>
+
+namespace pirate {
+#if 0
+}  // editor auto-indent
+#endif
+
+struct BumpAllocator;   // defined in BumpAllocator.hpp
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// FrbSnrMap (defined in src_lib/FrbSnrMap.cpp)
+//
+// Dedispersion output buffers, for one time chunk and multiple beams. Used in two contexts:
+//
+//  - GpuDedisperser::snrmap_ringbuf is a ring buffer (shared between dedisperser and
+//    grouper), containing outputs for many beams. (A grouper in another process sees the
+//    same memory as FrbGrouper::snrmap_ringbuf.)
+//
+//  - One batch of beams: returned by GpuDedisperser::acquire_output() and
+//    FrbGrouper::acquire_output(), and passed to GpuGrouperBase::process_batch().
+
+struct FrbSnrMap
+{
+    // Note that this is the dtype of the 'out_max' array only (out_argmax is always uint).
+    ksgpu::Dtype dtype;
+
+    // Beam count, whose value is context-dependent:
+    //   - GpuDedisperser::snrmap_ringbuf: nbeams = nbatches_out * beams_per_batch.
+    //   - Slice returned by GpuDedisperser::acquire_output(): nbeams = beams_per_batch.
+    long nbeams = 0;
+
+    long ichunk_zero_based = 0;    // chunk index, relative to first dedisperser output
+    long ichunk_fpga_based = 0;    // chunk index, relative to fpga seq 0
+    long ibeam = 0;                // beam index (not beam_id!!) of first beam in FrbSnrMap
+
+    std::vector<long> ndm_out;     // length ntrees
+    std::vector<long> nt_out;      // length ntrees
+
+    // "Outer" length ntrees.
+    // "Inner" shape (nbeams, ndm_out[i], nt_out[i]).
+
+    std::vector<ksgpu::Array<void>> out_max;     // config.dtype
+    std::vector<ksgpu::Array<uint>> out_argmax;  // uint dtype
+
+    // Caller must initialize {dtype, nbeams, ndm_out, nt_out} before calling.
+    void allocate(BumpAllocator &gpu_allocator);
+
+    // Slice along beam axis and return a "view".
+    FrbSnrMap slice(long start_beam_index, long end_beam_index) const;
+};
+
+
+}  // namespace pirate
+
+#endif // _PIRATE_FRB_SNR_MAP_HPP

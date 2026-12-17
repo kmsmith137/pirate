@@ -456,7 +456,7 @@ class ServerTester:
         # Host allocator: dummy mode (as in test --net); in bowtie mode, it also
         # backs the bowtie's pinned host event ring. GPU allocator: real, exactly
         # sized (in external mode, the grouper handshake needs a real IPC-able
-        # base, and the dedisperser's output_ringbuf must be its first
+        # base, and the dedisperser's snrmap_ringbuf must be its first
         # allocation -- hence a fresh, dedicated allocator).
         host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
         gpu_alloc  = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero,

@@ -1,7 +1,7 @@
 #ifndef _PIRATE_FRB_GROUPER_HPP
 #define _PIRATE_FRB_GROUPER_HPP
 
-#include "Dedisperser.hpp"          // GpuDedisperser::Outputs (+ ksgpu Array/Dtype)
+#include "FrbSnrMap.hpp"            // FrbSnrMap (+ ksgpu Array/Dtype)
 #include "XEngineMetadata.hpp"
 #include "DedispersionConfig.hpp"
 #include "constants.hpp"            // FrbGrouperClient default timeouts
@@ -96,7 +96,7 @@ private:
 // FrbGrouper: gRPC *server* side of the FrbGrouper service (frb_grouper.proto).
 //
 // A downstream Python consumer uses FrbGrouper to receive an FrbServer's
-// GpuDedisperser::output_ringbuf over CUDA IPC. The producer (FrbServer, the
+// GpuDedisperser::snrmap_ringbuf over CUDA IPC. The producer (FrbServer, the
 // gRPC *client*) connects, sends a Handshake (CUDA IPC mem handle + array
 // descriptors + run-context YAML), then streams produced_seq_id as each output
 // batch is written; the consumer streams back consumed_seq_id as it finishes
@@ -158,19 +158,19 @@ struct FrbGrouper
     long nt_in = 0;               // = dedispersion_config.time_samples_per_chunk
     long total_beams = 0;         // = dedispersion_config.beams_per_gpu. The TOTAL beams
                                   //   per chunk; used to map a seq_id to a physical beam
-                                  //   range. NOT the output-ringbuf leading axis (see below).
+                                  //   range. NOT the snrmap_ringbuf leading axis (see below).
     long beams_per_batch = 0;     // = dedispersion_config.beams_per_batch
     long nbatches = 0;            // = total_beams / beams_per_batch (beam-batches per time
                                   //   chunk, covering all beams). NOT num_batch_slots (the
                                   //   ring depth); producer seq_id = ichunk*nbatches + ibatch.
     long num_batch_slots = 0;     // = handshake num_batch_slots (== producer nbatches_out).
-                                  //   The output_ringbuf leading (beam) axis has length
+                                  //   The snrmap_ringbuf leading (beam) axis has length
                                   //   num_batch_slots * beams_per_batch, which may be
                                   //   smaller or larger than total_beams.
     long initial_chunk = 0;       // = handshake initial_chunk (producer's
                                   //   GpuDedisperser::Params::initial_chunk). Time-chunk
                                   //   index of the first dedispersion output relative to
-                                  //   FPGA seq 0; used to set Outputs::ichunk_fpga_based.
+                                  //   FPGA seq 0; used to set FrbSnrMap::ichunk_fpga_based.
 
     long ntrees = 0;              // = dedispersion_plan->ntrees
     std::vector<long> ndm_out;    // length ntrees, from dedispersion_plan->trees[:].ndm_out
@@ -197,12 +197,12 @@ struct FrbGrouper
     bool wait_for_handshake(int timeout_ms);  // true once handshake done; else waits timeout_ms
 
     // Blocks until produced_seq_id has been received for 'seq_id'; returns a
-    // per-batch slice (nbeams == beams_per_batch) of output_ringbuf.
+    // per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf.
     //
-    // MUST return Outputs BY VALUE (see the matching note at
+    // MUST return FrbSnrMap BY VALUE (see the matching note at
     // GpuDedisperser::acquire_output): the Python binding caches out_max/out_argmax
-    // per Outputs instance, which relies on each call yielding a fresh object.
-    GpuDedisperser::Outputs acquire_output(long seq_id);
+    // per FrbSnrMap instance, which relies on each call yielding a fresh object.
+    FrbSnrMap acquire_output(long seq_id);
 
     // Non-blocking: records that the caller is done with 'seq_id'; the send
     // thread will emit CONSUMED(seq_id).
@@ -275,7 +275,7 @@ private:
 
     // Session coordination flags (all under mutex).
     bool session_active  = false;   // single-client guard
-    bool handshake_done  = false;   // handshake processed; output_ringbuf valid
+    bool handshake_done  = false;   // handshake processed; snrmap_ringbuf valid
     bool send_io_done    = false;   // send thread has stopped touching the stream
     bool opened          = false;   // start_listening() called-once guard (single session)
     bool closed          = false;   // close() idempotency guard
@@ -307,11 +307,11 @@ private:
 
     // Shared GPU ring buffer: views into the IPC-mapped producer memory. NOT
     // initialized until the handshake is processed (see _process_handshake); it
-    // is an empty Outputs before a client connects. Full ring buffer:
+    // is an empty FrbSnrMap before a client connects. Full ring buffer:
     // nbeams == num_batch_slots * beams_per_batch (== producer nbatches_out *
     // beams_per_batch), independent of total_beams (beams_per_gpu).
     // Private: consumers reach per-batch slices only via acquire_output().
-    GpuDedisperser::Outputs output_ringbuf;
+    FrbSnrMap snrmap_ringbuf;
 
     // IPC mapping base; deleter calls cudaIpcCloseMemHandle. Every output
     // array's Array::base aliases this, so the mapping outlives all views.

@@ -1,7 +1,7 @@
 #ifndef _PIRATE_GPU_GROUPER_BASE_HPP
 #define _PIRATE_GPU_GROUPER_BASE_HPP
 
-#include "Dedisperser.hpp"        // GpuDedisperser::Outputs
+#include "FrbSnrMap.hpp"
 #include "FrbEventList.hpp"       // by-value members (the event queue), and get_events()
 #include "ResourceTracker.hpp"
 
@@ -26,7 +26,7 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 
 
 // GpuGrouperBase: a GPU grouper. It consumes the dedisperser's output, one batch of beams
-// (a GpuDedisperser::Outputs) per process_batch() call, and produces FrbEventLists. Subclasses:
+// (an FrbSnrMap) per process_batch() call, and produces FrbEventLists. Subclasses:
 //
 //   - GpuBowtieGrouper (GpuBowtieGrouper.hpp) runs in this process, on the caller's stream.
 //   - GpuExternalGrouper (GpuExternalGrouper.hpp) forwards each batch to a grouper process,
@@ -151,7 +151,7 @@ struct GpuGrouperBase
     // beams_per_batch), and every batch later passed to process_batch() must be one of its
     // slots. Default: does nothing. GpuExternalGrouper requires it, since it exports the ring to
     // the grouper process.
-    virtual void init_ring(const GpuDedisperser::Outputs &ring) { }
+    virtual void init_ring(const FrbSnrMap &ring) { }
 
     // Entry point. Processes one batch: nbeams == beams_per_batch, and seq_id is
     // (ichunk_zero_based * nbatches + ibeam / beams_per_batch). Checks the batch against the
@@ -160,7 +160,7 @@ struct GpuGrouperBase
     // (zeroed_scratch_nelts,), on the GPU, and isn't used by any other call that may run at the
     // same time. Never writes the batch. See "Calls" and "Overwriting a batch" above. Throws
     // after flush().
-    void process_batch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch,
+    void process_batch(const FrbSnrMap &batch, const ksgpu::Array<ulong> &zeroed_scratch,
                        cudaStream_t stream);
 
     // Blocks until the grouper no longer reads batch 'seq_id', apart from the GPU work that
@@ -178,12 +178,12 @@ struct GpuGrouperBase
     // dtype, on the GPU, each per-tree array contiguous, and not in use by any GPU work that
     // 'stream' doesn't already wait for. Its metadata (ichunk, ibeam) is ignored. The caller may
     // reuse it under the "Overwriting a batch" rules, for the last flush call. If
-    // flush_nchunks == 0, 'scratch_batch' is unused, and may be an empty Outputs.
+    // flush_nchunks == 0, 'scratch_batch' is unused, and may be an empty FrbSnrMap.
     //
     // After flush(), process_batch() and flush() throw. GpuExternalGrouper doesn't support
     // flush(), and throws.
     long flush_nchunks = 0;   // set by the subclass constructor
-    void flush(const GpuDedisperser::Outputs &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
+    void flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
                cudaStream_t stream);
 
     // Blocking. Returns the next event list, or std::nullopt at the end of the stream (after the
@@ -198,7 +198,7 @@ struct GpuGrouperBase
 
 protected:
     // Does the work of process_batch(), whose checks have passed. 'seq_id' is the batch's.
-    virtual void _process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+    virtual void _process_batch(const FrbSnrMap &batch, long seq_id,
                                 const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) = 0;
 
     // Called by flush(), after its process_batch() calls (if any). Arranges for get_events() to
@@ -225,11 +225,11 @@ protected:
     // Checks a batch against the plan (_check_batch_shapes(), then ibeam, and
     // ichunk_fpga_based - ichunk_zero_based == initial_chunk), and returns its seq_id. The call
     // order is checked by _advance_seq_id().
-    long _check_batch(const GpuDedisperser::Outputs &batch) const;
+    long _check_batch(const FrbSnrMap &batch) const;
 
     // The part of _check_batch() that ignores the metadata: dtype, nbeams == beams_per_batch,
     // ntrees, per-tree shapes, and on the GPU.
-    void _check_batch_shapes(const GpuDedisperser::Outputs &batch) const;
+    void _check_batch_shapes(const FrbSnrMap &batch) const;
 
     // Shared by process_batch() and GpuBowtieGrouper::process_batch_raw(): under 'mutex',
     // _throw_if_stopped(), throws if flushed, checks seq_id == next_seq_id, and advances it.
@@ -252,7 +252,7 @@ protected:
     bool flushed = false;    // set by flush(); protected by 'mutex'
 
     // Entry-point body. The public method stops the object if the body throws.
-    void _flush(const GpuDedisperser::Outputs &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
+    void _flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
                 cudaStream_t stream);
 };
 

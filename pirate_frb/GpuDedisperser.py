@@ -159,16 +159,16 @@ class GpuDedisperserInjections:
     def get_output(self, seq_id, stream=None, consumer_id=0):
         """Context manager for acquiring and releasing output buffer.
 
-        Acquires the output buffer on entry and yields the Outputs object;
-        releases the buffer on exit. Entry makes 'stream' wait until the outputs
-        are ready (the host does not wait for the producing kernel to finish, so
-        at entry the outputs are visible only to work enqueued on 'stream'). Exit
-        records an event on 'stream'; the ring slot is reused only after that
-        event, so reads need only be enqueued (not completed) by exit. A GPU->host
-        copy enqueued on 'stream' is therefore race-free, but its host buffer is
-        only valid once the copy finishes (cupy's arr.get() blocks by default;
-        after a non-blocking copy, synchronize the stream before reading it). See
-        the class docstring ("Stream semantics") for gotchas.
+        Acquires the output buffer on entry and yields a GpuDedisperserOutputs
+        object; releases the buffer on exit. Entry makes 'stream' wait until the
+        outputs are ready (the host does not wait for the producing kernel to
+        finish, so at entry the outputs are visible only to work enqueued on
+        'stream'). Exit records an event on 'stream'; the ring slot is reused only
+        after that event, so reads need only be enqueued (not completed) by exit.
+        A GPU->host copy enqueued on 'stream' is therefore race-free, but its host
+        buffer is only valid once the copy finishes (cupy's arr.get() blocks by
+        default; after a non-blocking copy, synchronize the stream before reading
+        it). See the class docstring ("Stream semantics") for gotchas.
 
         Parameters
         ----------

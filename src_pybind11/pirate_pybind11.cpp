@@ -721,34 +721,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "over (dm, multiplet, profile) must check them itself.")
     ;
 
-    // Returned by GpuDedisperser.acquire_output(). Must be registered
-    // before the GpuDedisperser class_ block, so pybind11 knows how to
-    // convert the return value when acquire_output's lambda is bound below.
-    // No class docstring here: GpuDedisperserOutputs's docstring lives in the
-    // Python injector (pirate_frb/core/GpuDedisperserOutputs.py), which is also
-    // where out_max/out_argmax get their cached_property accessors (option 2 in
-    // notes/docstrings.md).
-    py::class_<GpuDedisperser::Outputs>(m, "GpuDedisperserOutputs", py::dynamic_attr())
-        // Member docstrings omitted on purpose -- documented in the class docstring
-        // (which lives in the injector; see notes/docstrings.md).
-        .def_readonly("ichunk_zero_based", &GpuDedisperser::Outputs::ichunk_zero_based)
-        .def_readonly("ichunk_fpga_based", &GpuDedisperser::Outputs::ichunk_fpga_based)
-        .def_readonly("ibeam", &GpuDedisperser::Outputs::ibeam)
-        // out_max/out_argmax are exposed here under underscore names; the Python
-        // injector (pirate_frb/core/GpuDedisperserOutputs.py) wraps them in
-        // @cached_property accessors named out_max/out_argmax, so the
-        // vector<Array> -> list conversion runs once per Outputs instead of on
-        // every attribute read. py::dynamic_attr() (above) gives each instance the
-        // __dict__ that cached_property caches into.
-        //
-        // CACHING CONTRACT: correct only because acquire_output() returns a fresh
-        // Outputs BY VALUE, so pybind mints a new Python object (empty __dict__)
-        // per batch. Returning a reference to a persistent Outputs would make the
-        // cache serve a prior batch's recycled arrays -- see acquire_output() in
-        // Dedisperser.hpp / FrbGrouper.hpp.
-        .def_readonly("_out_max", &GpuDedisperser::Outputs::out_max)
-        .def_readonly("_out_argmax", &GpuDedisperser::Outputs::out_argmax);
-
     // GpuDedisperser. No class docstring here: it lives in the Python injector, since the
     // primary Python interface is the injected get_input()/get_output() context managers
     // (option 2 in notes/docstrings.md). Those context managers wrap the low-level
@@ -818,7 +790,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           // release_input_and_launch_dd_kernels for the same seq_id, and vice versa
           // for back-pressure), so holding the GIL here would deadlock a multithreaded
           // producer/consumer driver. The lambda bodies are pure C++ (safe to run
-          // GIL-free); the returned Array/Outputs views are converted to python after
+          // GIL-free); the returned Array/FrbSnrMap views are converted to python after
           // the GIL is reacquired.
           .def("_acquire_input",
                [](GpuDedisperser &self, long seq_id, uintptr_t stream_ptr) {
@@ -845,8 +817,9 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                },
                py::arg("consumer_id"), py::arg("seq_id"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>(),
-               "Acquire the output buffer for (consumer_id, seq_id) and return\n"
-               "an Outputs object holding lists of cupy array views of out_max and out_argmax.\n"
+               "Acquire the output buffer for (consumer_id, seq_id) and return a\n"
+               "GpuDedisperserOutputs object holding lists of cupy array views of\n"
+               "out_max and out_argmax.\n"
                "After this call 'stream' sees a full output buffer ready for reading;\n"
                "the returned views are valid until the matching _release_output() call.\n"
                "consumer_id must be in [0, num_consumers).")

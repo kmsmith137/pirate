@@ -106,7 +106,7 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //     "COARSE-GRAINED S/N" above).
 //
 // API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each process_batch()
-// takes one batch of GpuDedisperser::Outputs. Its kernels write the packed output straight into
+// takes one batch (an FrbSnrMap). Its kernels write the packed output straight into
 // one slot of a small ring of pinned host memory (no cudaMemcpy). An event thread waits for
 // each call's kernels, converts the slot to an FrbEventList (unpack_events(), then
 // to_event_list()), and hands it off (GpuGrouperBase::_put_events()): to the sifter client,
@@ -186,7 +186,7 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // who wants every event processes flush_nchunks chunks of zeros itself. Can't be mixed with
     // process_batch() and flush() on one object (throws). Used by test_random() and
     // time_selected().
-    void process_batch_raw(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch,
+    void process_batch_raw(const FrbSnrMap &batch, const ksgpu::Array<ulong> &zeroed_scratch,
                            const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
                            const ksgpu::Array<float> &out_coarsegrain_snr, cudaStream_t stream);
 
@@ -280,7 +280,7 @@ protected:
     std::thread worker;
 
     // Called by GpuGrouperBase::process_batch() (see the comment in the public section above).
-    void _process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+    void _process_batch(const FrbSnrMap &batch, long seq_id,
                         const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Called by GpuGrouperBase::flush() after its last call. Sets nseq_end, so that the event

@@ -28,6 +28,7 @@
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"
 #include "../include/pirate/FrbEventList.hpp"
+#include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/FileWriter.hpp"
 #include "../include/pirate/Hwtest.hpp"
@@ -2087,8 +2088,36 @@ void register_core_bindings(pybind11::module &m)
              "is from a host BumpAllocator; may be async.")
     ;
 
+    // FrbSnrMap (FrbSnrMap.hpp), python name GpuDedisperserOutputs. Returned by
+    // FrbGrouper.acquire_output() (below) and GpuDedisperser.acquire_output() (in
+    // pirate_pybind11.cpp). Registered before both, so that their signatures name the
+    // python type. No class docstring here: GpuDedisperserOutputs's docstring lives in the
+    // Python injector (pirate_frb/core/GpuDedisperserOutputs.py), which is also where
+    // out_max/out_argmax get their cached_property accessors (option 2 in
+    // notes/docstrings.md).
+    py::class_<FrbSnrMap>(m, "GpuDedisperserOutputs", py::dynamic_attr())
+        // Member docstrings omitted on purpose -- documented in the class docstring
+        // (which lives in the injector; see notes/docstrings.md).
+        .def_readonly("ichunk_zero_based", &FrbSnrMap::ichunk_zero_based)
+        .def_readonly("ichunk_fpga_based", &FrbSnrMap::ichunk_fpga_based)
+        .def_readonly("ibeam", &FrbSnrMap::ibeam)
+        // out_max/out_argmax are exposed here under underscore names; the Python
+        // injector (pirate_frb/core/GpuDedisperserOutputs.py) wraps them in
+        // @cached_property accessors named out_max/out_argmax, so the
+        // vector<Array> -> list conversion runs once per FrbSnrMap instead of on
+        // every attribute read. py::dynamic_attr() (above) gives each instance the
+        // __dict__ that cached_property caches into.
+        //
+        // CACHING CONTRACT: correct only because acquire_output() returns a fresh
+        // FrbSnrMap BY VALUE, so pybind mints a new Python object (empty __dict__)
+        // per batch. Returning a reference to a persistent FrbSnrMap would make the
+        // cache serve a prior batch's recycled arrays -- see acquire_output() in
+        // Dedisperser.hpp / FrbGrouper.hpp.
+        .def_readonly("_out_max", &FrbSnrMap::out_max)
+        .def_readonly("_out_argmax", &FrbSnrMap::out_argmax);
+
     // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
-    // consumer of an FrbServer's GpuDedisperser::output_ringbuf over CUDA IPC.
+    // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.
     // py::dynamic_attr() lets the Python injection attach derived attributes (the
     // parsed-yaml dicts, steady_state_it0, full_steady_ichunk, etc.).
     // Injections (pirate_frb/rpc/FrbGrouper.py) override __init__ -- python
@@ -2129,7 +2158,7 @@ void register_core_bindings(pybind11::module &m)
           .def("_acquire_output", &FrbGrouper::acquire_output,
                py::arg("seq_id"), py::call_guard<py::gil_scoped_release>(),
                "Block until produced_seq_id has been received for 'seq_id'; return\n"
-               "a per-batch slice (nbeams == beams_per_batch) of output_ringbuf.")
+               "a per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf.")
           .def("_release_output", &FrbGrouper::release_output, py::arg("seq_id"),
                "Record that the caller is done with 'seq_id' (emits CONSUMED).")
           .def("_compute_steady_state_it0", &FrbGrouper::_compute_steady_state_it0,
@@ -2172,7 +2201,7 @@ void register_core_bindings(pybind11::module &m)
           .def_readonly("search_ip_addr", &FrbGrouper::search_ip_addr)
           // NOTE: FrbGrouper::dedispersion_plan_yaml (YAML::Node) is intentionally
           // NOT wrapped; the injection adds a Python dedispersion_plan_yaml attribute
-          // parsed from dedispersion_plan_yaml_string. output_ringbuf is private
+          // parsed from dedispersion_plan_yaml_string. snrmap_ringbuf is private
           // (reached only via _acquire_output).
     ;
 

@@ -37,7 +37,7 @@ class GpuDedisperserOutputsInjections:
     # detail): this injector wraps the C++ out_max/out_argmax members (exposed by
     # the binding under the underscore names _out_max/_out_argmax) in
     # cached_property accessors, so the vector<Array> -> list-of-arrays conversion
-    # runs ONCE per Outputs object instead of on every attribute read. Repeated
+    # runs ONCE per object instead of on every attribute read. Repeated
     # access -- e.g. 'outputs.out_max[itree]' in a for-loop -- was previously
     # O(ntrees) full conversions per access (O(ntrees^2) over the loop); it is now
     # a cheap list index after the first access.
@@ -45,13 +45,13 @@ class GpuDedisperserOutputsInjections:
     # WHY THIS CACHE IS SAFE -- and the invariant it depends on:
     #
     # GpuDedisperser.acquire_output() and FrbGrouper.acquire_output() return a
-    # fresh Outputs BY VALUE, so pybind creates a NEW Python object (with a fresh,
+    # fresh FrbSnrMap BY VALUE, so pybind creates a NEW Python object (with a fresh,
     # empty __dict__) for every get_output() call. The cache therefore lives and
     # dies with a single batch and can never serve a later batch's arrays.
     #
     # DANGER: this correctness rests ENTIRELY on the by-value return. If
-    # acquire_output ever returns a reference/pointer into a persistent Outputs
-    # (e.g. GpuDedisperser::output_ringbuf), pybind would hand back the SAME
+    # acquire_output ever returns a reference/pointer into a persistent FrbSnrMap
+    # (e.g. GpuDedisperser::snrmap_ringbuf), pybind would hand back the SAME
     # Python object across batches, and this cache would then return stale views
     # into recycled GPU ring-buffer memory -- a silent wrong-answer bug. The C++
     # declarations (Dedisperser.hpp, FrbGrouper.hpp) carry a matching warning; do

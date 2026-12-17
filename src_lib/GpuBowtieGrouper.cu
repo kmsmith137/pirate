@@ -1860,7 +1860,7 @@ void GpuBowtieGrouper::_start_call(Mode m, const char *method_name)
 // The call's kernels write host slot (seq_id % nevent_slots), and the event thread converts the
 // slot once the kernels have finished (_worker_main()). The order of the steps below matters,
 // see comments.
-void GpuBowtieGrouper::_process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+void GpuBowtieGrouper::_process_batch(const FrbSnrMap &batch, long seq_id,
                                       const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     const char *method_name = "GpuBowtieGrouper::process_batch";
@@ -1929,7 +1929,7 @@ void GpuBowtieGrouper::_end_of_stream()
 }
 
 
-void GpuBowtieGrouper::process_batch_raw(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch,
+void GpuBowtieGrouper::process_batch_raw(const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch,
                                          const Array<uint> &out_events, const Array<uint> &out_nevents,
                                          const Array<float> &out_coarsegrain_snr, cudaStream_t stream)
 {
@@ -2485,12 +2485,12 @@ static string event_str(const BowtieEvent &e)
 }
 
 
-// Wraps one chunk of one batch as a GpuDedisperser::Outputs, for GpuGrouperBase::process_batch().
+// Wraps one chunk of one batch as an FrbSnrMap, for GpuGrouperBase::process_batch().
 // 'out_max' and 'out_argmax' have length ntrees, with shapes (beams_per_batch, ndm_out, nt_out).
-static GpuDedisperser::Outputs make_test_batch(const DedispersionPlan &plan, const vector<Array<void>> &out_max,
-                                               const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
+static FrbSnrMap make_test_batch(const DedispersionPlan &plan, const vector<Array<void>> &out_max,
+                                 const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
 {
-    GpuDedisperser::Outputs ret;
+    FrbSnrMap ret;
     ret.dtype = plan.dtype;
     ret.nbeams = plan.beams_per_batch;
     ret.ichunk_zero_based = ichunk;

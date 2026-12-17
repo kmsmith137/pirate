@@ -248,7 +248,7 @@ FrbServer::FrbServer(const Params &p) : params(p)
         // (capacity == 0) gpu_allocator early, so the error is at construction rather
         // than on the processing thread. Dummy mode makes get_base() throw; empty mode
         // makes it return a null shared_ptr (cudaIpcGetMemHandle(nullptr) would then
-        // fail). Neither can back output_ringbuf, so require capacity > 0.
+        // fail). Neither can back snrmap_ringbuf, so require capacity > 0.
         if (params.gpu_allocator->capacity <= 0) {
             throw runtime_error("FrbServer: an external grouper requires a non-empty, "
                                 "non-dummy gpu_allocator (CUDA IPC needs a real GPU "
@@ -938,7 +938,7 @@ void FrbServer::_processing_thread_main()
     
     // initial_chunk: the canonical initial_time_chunk (time-chunk index of the
     // very first frame, relative to FPGA seq 0). Lets the dedisperser stamp each
-    // output with its FPGA-based chunk index (Outputs::ichunk_fpga_based). Blocks
+    // output with its FPGA-based chunk index (FrbSnrMap::ichunk_fpga_based). Blocks
     // until the first Receiver-reader has parsed a per-minichunk header; harmless
     // here since this thread already blocked on get_metadata() above.
     dd_params.initial_chunk = frame_allocator->wait_for_initial_chunk();
@@ -1034,9 +1034,9 @@ void FrbServer::_processing_thread_main()
     const Dtype dt_int4  = Dtype::from_str("int4");
 
     // Note that we allocate these arrays after calling GpuDedisperser::allocate().
-    // This is so that GpuDedisperser::output_ringbuf will be located as close as
+    // This is so that GpuDedisperser::snrmap_ringbuf will be located as close as
     // possible to the gpu_allocator 'base' pointer. This seems preferable, since
-    // we plan to share the output_ringbuf over cuda IPC (but I'm not sure if it's
+    // we plan to share the snrmap_ringbuf over cuda IPC (but I'm not sure if it's
     // really necessary.)
     Array<void>   int4_data_gpu      = params.gpu_allocator->allocate_array<void>  (dt_int4, {S, B, F, T});
     Array<__half> scales_offsets_gpu = params.gpu_allocator->allocate_array<__half>({S, B, F, T / 256, 2});
@@ -1189,7 +1189,7 @@ void FrbServer::_processing_thread_main()
             // a beam index derived SOLELY from seq_id:
             //     ichunk_fpga_based = initial_time_chunk + seq_id / nbatches
             //     ibeam             = (seq_id % nbatches) * B + b
-            // (see GpuDedisperser::acquire_output / Outputs). This asserts the
+            // (see GpuDedisperser::acquire_output / FrbSnrMap). This asserts the
             // INPUT frame carries the matching time_chunk_index / beam_id, so
             // any drift between the absolute frame ring (rb_curr) and the
             // zero-based seq_id world -- which would silently mislabel every

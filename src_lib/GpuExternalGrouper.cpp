@@ -151,10 +151,10 @@ void GpuExternalGrouper::_allocate(BumpAllocator &gpu_allocator)
 }
 
 
-void GpuExternalGrouper::init_ring(const GpuDedisperser::Outputs &ring_)
+void GpuExternalGrouper::init_ring(const FrbSnrMap &ring)
 {
     try {
-        _init_ring(ring_);
+        _init_ring(ring);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -162,7 +162,7 @@ void GpuExternalGrouper::init_ring(const GpuDedisperser::Outputs &ring_)
 }
 
 
-void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
+void GpuExternalGrouper::_init_ring(const FrbSnrMap &r)
 {
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -190,7 +190,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 
     // The ring must be the first thing in the exported allocation. I don't know if this is
     // really necessary, but it's true in our current implementation (GpuDedisperser allocates
-    // output_ringbuf first). This assert flags any change, so that we can revisit (most likely,
+    // snrmap_ringbuf first). This assert flags any change, so that we can revisit (most likely,
     // the change is unintentional, and reordering a few lines of code will fix it).
     xassert(r.out_max.at(0).data == alloc_base.get());
 
@@ -211,7 +211,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
     {
         std::lock_guard<std::mutex> lock(mutex);
         _throw_if_stopped("GpuExternalGrouper::init_ring");
-        this->ring = r;
+        this->snrmap_ringbuf = r;
         this->nslots = ns;
         this->evrb_produced = evrb;
         this->send_thread = std::thread(&GpuExternalGrouper::send_thread_main, this);
@@ -220,7 +220,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 }
 
 
-void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+void GpuExternalGrouper::_process_batch(const FrbSnrMap &batch, long seq_id,
                                         const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     shared_ptr<CudaEventRingbuf> evrb;
@@ -235,7 +235,7 @@ void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, lo
         // The grouper process reads the batch from slot (seq_id % nslots) of the exported ring,
         // so the batch must be that slot.
         long islot = seq_id % nslots;
-        GpuDedisperser::Outputs slot = ring.slice(islot * beams_per_batch, (islot+1) * beams_per_batch);
+        FrbSnrMap slot = snrmap_ringbuf.slice(islot * beams_per_batch, (islot+1) * beams_per_batch);
 
         for (long itree = 0; itree < ntrees; itree++) {
             if ((batch.out_max[itree].data != slot.out_max[itree].data) || (batch.out_argmax[itree].data != slot.out_argmax[itree].data)) {
@@ -331,15 +331,15 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
         for (int i = 0; i < arr.ndim; i++) ad->add_strides(arr.strides[i]);
     };
     for (long t = 0; t < ntrees; t++) {
-        add_array("out_max",    t, ring.out_max[t]);
-        add_array("out_argmax", t, ring.out_argmax[t]);   // Array<uint> -> const Array<void>&
+        add_array("out_max",    t, snrmap_ringbuf.out_max[t]);
+        add_array("out_argmax", t, snrmap_ringbuf.out_argmax[t]);   // Array<uint> -> const Array<void>&
     }
 
     // Geometry. (The ring's leading axis is num_batch_slots * beams_per_batch.)
     hs->set_num_trees(ntrees);
     hs->set_num_batch_slots(nslots);
     hs->set_beams_per_batch(beams_per_batch);
-    hs->set_initial_chunk(initial_chunk);   // -> Outputs::ichunk_fpga_based
+    hs->set_initial_chunk(initial_chunk);   // -> FrbSnrMap::ichunk_fpga_based
 
     // Run context. (See the xengine_metadata_yaml comment in frb_grouper.proto: FrbServer
     // sends its canonical metadata, which is frequency-scrubbed.)

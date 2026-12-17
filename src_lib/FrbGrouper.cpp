@@ -19,6 +19,8 @@
 #pragma pop_macro("NDEBUG")
 
 #include <cuda_runtime.h>
+#include <ksgpu/cuda_utils.hpp>   // CUDA_CALL()
+#include <ksgpu/xassert.hpp>
 
 #include <chrono>     // Server::Shutdown() deadline
 #include <cstring>    // memcpy
@@ -454,7 +456,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
         if (!stream->Read(&first) || first.body_case() != fg::ProducerMessage::kHandshake)
             throw runtime_error("FrbGrouper: first message was not a Handshake");
 
-        // 2. Open IPC + build output_ringbuf + parse metadata (sets members).
+        // 2. Open IPC + build snrmap_ringbuf + parse metadata (sets members).
         _process_handshake(first.handshake());
 
         // 3. Publish "ready": wakes open() and the send thread (which writes the
@@ -468,7 +470,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
         handshake_cv.notify_all();
         produced_cv.notify_all();
 
-        // Announce handshake completion (output_ringbuf is now valid). The
+        // Announce handshake completion (snrmap_ringbuf is now valid). The
         // connection itself was already announced at TCP-open (above).
         AtomicPrint() << "FrbGrouper: handshake processed (cuda_device_id=" << cuda_device_id
                     << ", ntrees=" << ntrees
@@ -559,7 +561,7 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     xassert_gt(num_batch_slots, 0);
     xassert_eq(hs.num_trees(), ntrees);
     xassert_eq(hs.beams_per_batch(), beams_per_batch);
-    // The output ring buffer's leading (beam) axis is num_batch_slots *
+    // The snrmap_ringbuf leading (beam) axis is num_batch_slots *
     // beams_per_batch (== producer nbatches_out * beams_per_batch), NOT
     // total_beams. It may be smaller or larger than total_beams: if larger, the
     // ring holds batches from more than one time chunk. Either way works, since
@@ -591,17 +593,17 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
             cudaSetDevice(saved);
     });
 
-    // Reconstruct output_ringbuf from the ArrayDescriptors. Each array is a
+    // Reconstruct snrmap_ringbuf from the ArrayDescriptors. Each array is a
     // strided view: data = base + byte_offset, shape/strides as sent, base
-    // shared_ptr = ipc_base. We do NOT call Outputs::allocate() (memory is
+    // shared_ptr = ipc_base. We do NOT call FrbSnrMap::allocate() (memory is
     // IPC-mapped, not allocated here).
-    output_ringbuf = GpuDedisperser::Outputs();
-    output_ringbuf.dtype   = dtype;
-    output_ringbuf.nbeams  = ring_nbeams;   // num_batch_slots * beams_per_batch (NOT total_beams)
-    output_ringbuf.ndm_out = ndm_out;
-    output_ringbuf.nt_out  = nt_out;
-    output_ringbuf.out_max.assign(ntrees, Array<void>());
-    output_ringbuf.out_argmax.assign(ntrees, Array<uint>());
+    snrmap_ringbuf = FrbSnrMap();
+    snrmap_ringbuf.dtype   = dtype;
+    snrmap_ringbuf.nbeams  = ring_nbeams;   // num_batch_slots * beams_per_batch (NOT total_beams)
+    snrmap_ringbuf.ndm_out = ndm_out;
+    snrmap_ringbuf.nt_out  = nt_out;
+    snrmap_ringbuf.out_max.assign(ntrees, Array<void>());
+    snrmap_ringbuf.out_argmax.assign(ntrees, Array<uint>());
 
     for (const fg::ArrayDescriptor &ad : hs.arrays()) {
         Array<void> arr = _array_from_descriptor(ad, base, ipc_base);
@@ -616,8 +618,8 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
         xassert_eq(arr.shape[1], ndm_out.at(t));
         xassert_eq(arr.shape[2], nt_out.at(t));
 
-        if (ad.name() == "out_max")         output_ringbuf.out_max[t] = arr;
-        else if (ad.name() == "out_argmax") output_ringbuf.out_argmax[t] = arr.cast<uint>("FrbGrouper");
+        if (ad.name() == "out_max")         snrmap_ringbuf.out_max[t] = arr;
+        else if (ad.name() == "out_argmax") snrmap_ringbuf.out_argmax[t] = arr.cast<uint>("FrbGrouper");
         else throw runtime_error("FrbGrouper: unknown array name '" + ad.name() + "'");
     }
 }
@@ -737,7 +739,7 @@ void FrbGrouper::send_thread_main()
 // acquire_output() / release_output()
 
 
-GpuDedisperser::Outputs FrbGrouper::acquire_output(long seq_id)
+FrbSnrMap FrbGrouper::acquire_output(long seq_id)
 {
     // Per the strict stoppable-class policy, ANY throw (including the
     // defensive cursor xasserts) stops the grouper.
@@ -772,18 +774,18 @@ GpuDedisperser::Outputs FrbGrouper::acquire_output(long seq_id)
 
         rb_acquired = seq_id + 1;
         long iout = seq_id % num_batch_slots;
-        GpuDedisperser::Outputs out =
-            output_ringbuf.slice(iout * beams_per_batch, (iout + 1) * beams_per_batch);
+        FrbSnrMap snrmap =
+            snrmap_ringbuf.slice(iout * beams_per_batch, (iout + 1) * beams_per_batch);
 
         // Set the chunk/beam identity fields on the returned slice. These override
-        // the values slice() copied from output_ringbuf: the ring slot 'iout'
+        // the values slice() copied from snrmap_ringbuf: the ring slot 'iout'
         // (= seq_id % num_batch_slots) is NOT the true chunk/beam index. Reconstruct
         // them from seq_id = ichunk*nbatches + ibatch (the producer-side mapping in
         // GpuDedisperser::acquire_output()), using initial_chunk from the handshake.
-        out.ichunk_zero_based = seq_id / nbatches;
-        out.ichunk_fpga_based = out.ichunk_zero_based + initial_chunk;
-        out.ibeam = (seq_id % nbatches) * beams_per_batch;
-        return out;
+        snrmap.ichunk_zero_based = seq_id / nbatches;
+        snrmap.ichunk_fpga_based = snrmap.ichunk_zero_based + initial_chunk;
+        snrmap.ibeam = (seq_id % nbatches) * beams_per_batch;
+        return snrmap;
     } catch (...) {
         stop(std::current_exception());
         throw;

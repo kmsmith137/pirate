@@ -210,11 +210,11 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->Dcores.push_back(cdd2_kernel->Dcore);
     }
 
-    // Set up the output ringbuf shape metadata (output_ringbuf.allocate() uses
+    // Set up the snrmap_ringbuf shape metadata (snrmap_ringbuf.allocate() uses
     // it later). Axis 0 has length (nbatches_out * beams_per_batch); see the
-    // doc-comment on struct Outputs.
-    output_ringbuf.dtype = dtype;
-    output_ringbuf.nbeams = params.nbatches_out * beams_per_batch;
+    // doc-comment on struct FrbSnrMap.
+    snrmap_ringbuf.dtype = dtype;
+    snrmap_ringbuf.nbeams = params.nbatches_out * beams_per_batch;
 
     // Peak-finding weight/output arrays.
     for (long itree = 0; itree < ntrees; itree++) {
@@ -229,10 +229,10 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         long wt_nbytes = params.nbatches_wt * wt_shape[0] * wt_strides[0] * bytes_per_elt;
         resource_tracker.add_gmem_footprint("wt_arrays", wt_nbytes, true);
 
-        output_ringbuf.ndm_out.push_back(tree.ndm_out);
-        output_ringbuf.nt_out.push_back(tree.nt_out);
+        snrmap_ringbuf.ndm_out.push_back(tree.ndm_out);
+        snrmap_ringbuf.nt_out.push_back(tree.nt_out);
 
-        long out_nelts = output_ringbuf.nbeams * tree.ndm_out * tree.nt_out;
+        long out_nelts = snrmap_ringbuf.nbeams * tree.ndm_out * tree.nt_out;
         resource_tracker.add_gmem_footprint("out_max", out_nelts * bytes_per_elt, true);
         resource_tracker.add_gmem_footprint("out_argmax", out_nelts * 4, true);  // uint = 4 bytes
     }
@@ -433,13 +433,13 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
     long gpu_nbytes_before = gpu_allocator.get_nbytes_allocated();
     long host_nbytes_before = host_allocator.get_nbytes_allocated();
 
-    // Note: we allocate the output_ringbuf first, so that it will be located as
+    // Note: we allocate the snrmap_ringbuf first, so that it will be located as
     // close as possible to the gpu_allocator 'base' pointer. This seems preferable,
-    // since we plan to share the output_ringbuf over cuda IPC (but I'm not sure if
+    // since we plan to share the snrmap_ringbuf over cuda IPC (but I'm not sure if
     // it's really necessary.)
     //
-    // Note: output_ringbuf shape metadata was initialized in the GpuDedisperser constructor.
-    output_ringbuf.allocate(gpu_allocator);
+    // Note: snrmap_ringbuf shape metadata was initialized in the GpuDedisperser constructor.
+    snrmap_ringbuf.allocate(gpu_allocator);
 
     input_arrays = gpu_allocator.allocate_array<void>(dtype, {nstreams, beams_per_batch, nfreq, nt_in});
 
@@ -469,7 +469,7 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
 
     // The grouper's persistent state, and one zeroed scratch array per compute stream (zeroed
     // since gpu_allocator has af_zero). These go after all of our own allocations, so that
-    // output_ringbuf stays first in the gpu_allocator (which GpuExternalGrouper's CUDA IPC
+    // snrmap_ringbuf stays first in the gpu_allocator (which GpuExternalGrouper's CUDA IPC
     // export requires), and the footprint checks below cover them.
     if (params.grouper) {
         params.grouper->allocate(gpu_allocator, host_allocator);
@@ -501,7 +501,7 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
     // own threads. If anything here throws, allocate()'s wrapper calls stop(), which cascades
     // into the grouper.
     if (params.grouper)
-        params.grouper->init_ring(output_ringbuf);
+        params.grouper->init_ring(snrmap_ringbuf);
 
     // Publish is_allocated and spawn the worker thread (thread-backed class
     // pattern) in one critical section: the thread handle is teardown state,
@@ -770,15 +770,15 @@ void GpuDedisperser::_launch_h2g(long ichunk, long ibatch, cudaStream_t stream)
 }
 
 
-GpuDedisperser::Outputs GpuDedisperser::_output_batch(long seq_id) const
+FrbSnrMap GpuDedisperser::_output_batch(long seq_id) const
 {
     xassert(seq_id >= 0);
 
     // Slot 'iout' is the beam range [iout*beams_per_batch, (iout+1)*beams_per_batch) of
-    // output_ringbuf, whose axis 0 has length nbatches_out*beams_per_batch. slice() is
+    // snrmap_ringbuf, whose axis 0 has length nbatches_out*beams_per_batch. slice() is
     // pointer arithmetic plus a metadata copy, with no allocation.
     long iout = seq_id % params.nbatches_out;
-    Outputs ret = output_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
+    FrbSnrMap ret = snrmap_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
 
     // The chunk/beam identity fields override the values that slice() derived from the ring
     // slot, which is NOT the true chunk/beam index: seq_id = ichunk*nbatches + ibatch, so the
@@ -794,11 +794,11 @@ void GpuDedisperser::_launch_cdd2(long ichunk, long ibatch, cudaStream_t stream)
 {
     long seq_id = ichunk * nbatches + ibatch;
     long iwt = seq_id % params.nbatches_wt;
-    Outputs batch_out = _output_batch(seq_id);
+    FrbSnrMap snrmap = _output_batch(seq_id);
 
     for (long itree = 0; itree < ntrees; itree++) {
-        Array<void> slice_max = batch_out.out_max.at(itree);
-        Array<uint> slice_argmax = batch_out.out_argmax.at(itree);
+        Array<void> slice_max = snrmap.out_max.at(itree);
+        Array<uint> slice_argmax = snrmap.out_argmax.at(itree);
         Array<void> slice_wt = wt_arrays.at(itree).slice(0,iwt);
 
         shared_ptr<CoalescedDdKernel2> cdd2_kernel = cdd2_kernels.at(itree);
@@ -837,8 +837,8 @@ void GpuDedisperser::release_input_and_launch_dd_kernels(long seq_id, cudaStream
     }
 }
 
-GpuDedisperser::Outputs GpuDedisperser::acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
-                                                       bool sync, bool noreturn)
+FrbSnrMap GpuDedisperser::acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
+                                         bool sync, bool noreturn)
 {
     try {
         return _acquire_output(consumer_id, seq_id, stream, sync, noreturn);
@@ -933,12 +933,12 @@ void GpuDedisperser::_release_input_and_launch_dd_kernels(long seq_id, cudaStrea
 }
 
 
-GpuDedisperser::Outputs GpuDedisperser::_acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
-                                                        bool sync, bool noreturn)
+FrbSnrMap GpuDedisperser::_acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
+                                          bool sync, bool noreturn)
 {
     xassert(seq_id >= 0);
 
-    Outputs outputs;
+    FrbSnrMap snrmap;
 
     {
         std::unique_lock<std::mutex> lock(mutex);
@@ -979,7 +979,7 @@ GpuDedisperser::Outputs GpuDedisperser::_acquire_output(long consumer_id, long s
         // Compute the per-batch output views under the lock (unless the caller
         // passed noreturn=true and doesn't need them).
         if (!noreturn)
-            outputs = _output_batch(seq_id);
+            snrmap = _output_batch(seq_id);
     }
 
     // Wait for 'cdd2' to produce the output for seq_id. By default this makes the
@@ -994,7 +994,7 @@ GpuDedisperser::Outputs GpuDedisperser::_acquire_output(long consumer_id, long s
     else
         evrb_cdd2->wait(stream, seq_id, /*blocking=*/true);
 
-    return outputs;
+    return snrmap;
 }
 
 
@@ -1580,7 +1580,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
          << "    host_only = " << host_only << ";\n"
          << "    use_grouper = " << use_grouper << ";" << endl;
 
-    // initial_chunk only reaches Outputs::ichunk_fpga_based, and the grouper's event timestamps.
+    // initial_chunk only reaches FrbSnrMap::ichunk_fpga_based, and the grouper's event timestamps.
     long initial_chunk = ksgpu::rand_element({ 0L, ksgpu::rand_int(1,11), ksgpu::rand_int(1,1000000001) });
     cout << "    initial_chunk = " << initial_chunk << ";" << endl;
 
@@ -1931,9 +1931,9 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
                     continue;
 
                 long iout = seq_id % nbatches_out;                
-                Outputs gdd_out = gdd->output_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
-                Array<void> gdd_max = gdd_out.out_max.at(itree);
-                Array<uint> gpu_tokens = gdd_out.out_argmax.at(itree).to_host();
+                FrbSnrMap snrmap = gdd->snrmap_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
+                Array<void> gdd_max = snrmap.out_max.at(itree);
+                Array<uint> gpu_tokens = snrmap.out_argmax.at(itree).to_host();
 
                 long n = tree.primary_tree_index + tree.tree_rank;
 
@@ -1961,12 +1961,12 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
             if (use_grouper) {
                 CUDA_CALL(cudaStreamSynchronize(gdd->stream_pool->compute_streams.at(seq_id % nstreams)));
 
-                Outputs gdd_out = gdd->_output_batch(seq_id);
+                FrbSnrMap snrmap = gdd->_output_batch(seq_id);
                 vector<Array<float>> ref_max(ntrees);
                 vector<Array<uint>> ref_argmax(ntrees);
                 for (long itree = 0; itree < ntrees; itree++) {
-                    ref_max[itree] = gdd_out.out_max.at(itree).to_host(Dtype::native<float>()).cast<float>();
-                    ref_argmax[itree] = gdd_out.out_argmax.at(itree).to_host();
+                    ref_max[itree] = snrmap.out_max.at(itree).to_host(Dtype::native<float>()).cast<float>();
+                    ref_argmax[itree] = snrmap.out_argmax.at(itree).to_host();
                 }
 
                 Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
@@ -2026,7 +2026,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         // would differ from the reference's. This is safe: the dedisperser has finished all of its GPU
         // work (every compute stream was synchronized after its last batch was queued, in the
         // loop above), and every consumer has released the slot.
-        GpuDedisperser::Outputs scratch_batch = gdd->output_ringbuf.slice(0, beams_per_batch);
+        FrbSnrMap scratch_batch = gdd->snrmap_ringbuf.slice(0, beams_per_batch);
         Array<ulong> test_zeroed_scratch({grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
         CudaStreamWrapper test_stream = CudaStreamWrapper::create();
         StreamSyncGuard sync_guard{test_stream};   // declared last, so it runs first on scope exit
@@ -2058,7 +2058,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
 
         // After flush(), process_batch() throws (and stops the grouper with that error), even
         // for the batch that would come next.
-        Outputs next_batch = scratch_batch;
+        FrbSnrMap next_batch = scratch_batch;
         next_batch.ichunk_zero_based = nchunks + grouper->flush_nchunks;
         next_batch.ichunk_fpga_based = next_batch.ichunk_zero_based + initial_chunk;
         next_batch.ibeam = 0;
@@ -2300,63 +2300,6 @@ void GpuDedisperser::_time(BumpAllocator &gpu_allocator, BumpAllocator &cpu_allo
                  << " GB/s" << endl;
         }
     }
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
-// GpuDedisperser::Outputs helpers
-
-
-void GpuDedisperser::Outputs::allocate(BumpAllocator &gpu_allocator)
-{
-    long nt = ndm_out.size();
-    xassert(nbeams > 0);
-    xassert_eq(ndm_out.size(), nt_out.size());
-    xassert(out_max.empty() && out_argmax.empty());   // not already allocated
-
-    out_max.resize(nt);
-    out_argmax.resize(nt);
-
-    for (long itree = 0; itree < nt; itree++) {
-        std::initializer_list<long> shape = { nbeams, ndm_out[itree], nt_out[itree] };
-        out_max[itree]    = gpu_allocator.allocate_array<void>(dtype, shape);
-        out_argmax[itree] = gpu_allocator.allocate_array<uint>(shape);
-    }
-}
-
-
-GpuDedisperser::Outputs GpuDedisperser::Outputs::slice(long start_beam_index, long end_beam_index) const
-{
-    xassert(start_beam_index >= 0);
-    xassert(start_beam_index <= end_beam_index);
-    xassert(end_beam_index <= nbeams);
-
-    long nt = out_max.size();
-
-    Outputs ret;
-    ret.dtype = dtype;
-    ret.nbeams = end_beam_index - start_beam_index;
-
-    // A beam-axis slice leaves the chunk indices unchanged and shifts the
-    // first-beam index by start_beam_index. (Callers that slice by ring slot
-    // rather than by true beam index -- GpuDedisperser::_output_batch() and
-    // FrbGrouper::acquire_output() -- overwrite these fields afterwards.)
-    ret.ichunk_zero_based = ichunk_zero_based;
-    ret.ichunk_fpga_based = ichunk_fpga_based;
-    ret.ibeam = ibeam + start_beam_index;
-
-    ret.ndm_out = ndm_out;
-    ret.nt_out = nt_out;
-    ret.out_max.resize(nt);
-    ret.out_argmax.resize(nt);
-
-    for (long itree = 0; itree < nt; itree++) {
-        ret.out_max[itree]    = out_max.at(itree).slice(0, start_beam_index, end_beam_index);
-        ret.out_argmax[itree] = out_argmax.at(itree).slice(0, start_beam_index, end_beam_index);
-    }
-
-    return ret;
 }
 
 

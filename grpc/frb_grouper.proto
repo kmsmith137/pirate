@@ -5,7 +5,7 @@ package frb.grouper.v1;
 // ============================================================================
 // frb_grouper.proto
 //
-// Control protocol for sharing GpuDedisperser::output_ringbuf -- a GPU ring
+// Control protocol for sharing GpuDedisperser::snrmap_ringbuf -- a GPU ring
 // buffer of dedispersion / peak-finding outputs -- with a downstream consumer
 // running in a SEPARATE PROCESS. The GPU memory is shared via CUDA IPC; this
 // gRPC service is only the control/transport channel (it carries IPC handles
@@ -14,7 +14,7 @@ package frb.grouper.v1;
 // Roles (note: client/server is "backwards" relative to data flow):
 //
 //   - PRODUCER = the FrbServer process. Its GpuDedisperser owns the GPU
-//     allocation that backs output_ringbuf, and a GpuExternalGrouper attached
+//     allocation that backs snrmap_ringbuf, and a GpuExternalGrouper attached
 //     to the GpuDedisperser speaks this protocol. It is the gRPC *client*: it
 //     opens a persistent TCP connection into a long-lived consumer.
 //
@@ -35,9 +35,9 @@ package frb.grouper.v1;
 //   1. Producer opens the connection and starts Session().
 //   2. Producer's FIRST message is a Handshake. It carries:
 //        - a CUDA IPC handle for the *base* GPU allocation that backs
-//          output_ringbuf (the producer's GPU allocator base), plus the
+//          snrmap_ringbuf (the producer's GPU allocator base), plus the
 //          device id and size, and
-//        - an ArrayDescriptor for every array in output_ringbuf, giving each
+//        - an ArrayDescriptor for every array in snrmap_ringbuf, giving each
 //          array's dtype, shape, strides, and byte offset RELATIVE TO THE
 //          BASE allocation.
 //      This is enough for the consumer to open the IPC handle ONCE on the
@@ -116,12 +116,12 @@ message ConsumerMessage {
 // Handshake.
 // ----------------------------------------------------------------------------
 
-// Describes one logical array of output_ringbuf as a strided view into the
+// Describes one logical array of snrmap_ringbuf as a strided view into the
 // shared base allocation.
 //
 // This is intentionally a FULLY GENERAL strided description (byte offset +
 // shape + per-axis strides + dtype), so the consumer never has to assume any
-// particular packing of the output_ringbuf arrays. In particular it does NOT
+// particular packing of the snrmap_ringbuf arrays. In particular it does NOT
 // assume that out_max and out_argmax are contiguous, or adjacent, or in any
 // fixed order: today they happen to be contiguous, but that may change. Each
 // array stands on its own and is located purely by byte_offset + strides.
@@ -132,7 +132,7 @@ message ArrayDescriptor {
   string name = 1;
 
   // Which output tree this array belongs to: 0 <= tree_index < num_trees.
-  // output_ringbuf has one out_max and one out_argmax per tree.
+  // snrmap_ringbuf has one out_max and one out_argmax per tree.
   int64 tree_index = 2;
 
   // Element type, as the canonical ksgpu dtype string (the output of
@@ -147,7 +147,7 @@ message ArrayDescriptor {
   int64 byte_offset = 4;
 
   // Logical shape, one entry per axis. The number of entries is the array's
-  // ndim. (For output_ringbuf the inner shape is
+  // ndim. (For snrmap_ringbuf the inner shape is
   // (num_batch_slots * beams_per_batch, ndm_out, nt_out).)
   repeated int64 shape = 5;
 
@@ -178,7 +178,7 @@ enum ProtocolVersion {
 }
 
 // First producer -> consumer message. Conveys everything the consumer needs to
-// import the shared GPU region and reconstruct the output_ringbuf arrays.
+// import the shared GPU region and reconstruct the snrmap_ringbuf arrays.
 message Handshake {
   // Wire-protocol version: the producer sets this to PROTOCOL_VERSION_CURRENT
   // (see the ProtocolVersion enum above), and the consumer REJECTS the handshake
@@ -189,7 +189,7 @@ message Handshake {
   uint32 protocol_version = 1;
 
   // CUDA IPC memory handle (cudaIpcMemHandle_t -- 64 opaque bytes) for the
-  // producer's BASE GPU allocation that backs output_ringbuf (the base of the
+  // producer's BASE GPU allocation that backs snrmap_ringbuf (the base of the
   // producer's GPU allocator, i.e. its cudaMalloc base). The consumer passes
   // these bytes to cudaIpcOpenMemHandle() to map the whole region once;
   // individual arrays are then located via ArrayDescriptor byte_offsets into
@@ -206,7 +206,7 @@ message Handshake {
   // ArrayDescriptor (byte_offset + extent <= base_nbytes).
   int64 base_nbytes = 4;
 
-  // One descriptor per array in output_ringbuf (out_max and out_argmax for
+  // One descriptor per array in snrmap_ringbuf (out_max and out_argmax for
   // each tree). Order is not significant; the consumer keys on
   // (name, tree_index).
   repeated ArrayDescriptor arrays = 5;
@@ -233,13 +233,13 @@ message Handshake {
   // FPGA seq 0 (GpuDedisperser::Params::initial_chunk, which the FrbServer sets
   // to the frame_allocator's canonical initial_time_chunk). The consumer adds
   // this to the zero-based chunk index (seq_id / nbatches) to recover the
-  // FPGA-based chunk index of each acquired output (Outputs::ichunk_fpga_based).
+  // FPGA-based chunk index of each acquired output (FrbSnrMap::ichunk_fpga_based).
   // (Here nbatches = total_beams / beams_per_batch is the number of beam-batches
   // per time chunk -- distinct from num_batch_slots, the ring-buffer depth.)
   int64 initial_chunk = 9;
 
   // ---- Run context ----
-  // Information that lets the consumer interpret the output_ringbuf contents
+  // Information that lets the consumer interpret the snrmap_ringbuf contents
   // and reach the producer, beyond the raw shapes/strides above.
 
   // The producer FrbServer's own RPC endpoint (FrbServer::Params::rpc_server_address,
@@ -249,7 +249,7 @@ message Handshake {
 
   // The remaining run-context fields are full YAML serializations -- the same
   // representations used elsewhere in pirate -- so the consumer can interpret
-  // the output_ringbuf contents (frequencies, beams, DM ranges, time sample,
+  // the snrmap_ringbuf contents (frequencies, beams, DM ranges, time sample,
   // etc.) rather than working only from raw shapes/strides.
 
   // XEngineMetadata serialized as YAML (XEngineMetadata::to_yaml_string()).

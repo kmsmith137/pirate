@@ -73,7 +73,7 @@ void GpuGrouperBase::_throw_if_stopped(const char *method_name)
 }
 
 
-long GpuGrouperBase::_check_batch(const GpuDedisperser::Outputs &batch) const
+long GpuGrouperBase::_check_batch(const FrbSnrMap &batch) const
 {
     _check_batch_shapes(batch);
 
@@ -86,7 +86,7 @@ long GpuGrouperBase::_check_batch(const GpuDedisperser::Outputs &batch) const
 }
 
 
-void GpuGrouperBase::_check_batch_shapes(const GpuDedisperser::Outputs &batch) const
+void GpuGrouperBase::_check_batch_shapes(const FrbSnrMap &batch) const
 {
     xassert(batch.dtype == plan->dtype);
     xassert_eq(batch.nbeams, beams_per_batch);
@@ -136,7 +136,7 @@ void GpuGrouperBase::_advance_seq_id(long seq_id, const char *method_name)
 // process_batch() and flush().
 
 
-void GpuGrouperBase::process_batch(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+void GpuGrouperBase::process_batch(const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     try {
         long seq_id = _check_batch(batch);
@@ -149,7 +149,7 @@ void GpuGrouperBase::process_batch(const GpuDedisperser::Outputs &batch, const A
 }
 
 
-void GpuGrouperBase::flush(const GpuDedisperser::Outputs &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+void GpuGrouperBase::flush(const FrbSnrMap &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     try {
         _flush(scratch_batch, zeroed_scratch, stream);
@@ -160,7 +160,7 @@ void GpuGrouperBase::flush(const GpuDedisperser::Outputs &scratch_batch, const A
 }
 
 
-void GpuGrouperBase::_flush(const GpuDedisperser::Outputs &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+void GpuGrouperBase::_flush(const FrbSnrMap &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     // For the memsets below. (A memset queued on a stream of another device fails.)
     ksgpu::CudaSetDevice set_device(cuda_device_id);
@@ -200,7 +200,7 @@ void GpuGrouperBase::_flush(const GpuDedisperser::Outputs &scratch_batch, const 
 
         for (long ichunk = ichunk0; ichunk < ichunk0 + flush_nchunks; ichunk++) {
             for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-                GpuDedisperser::Outputs batch = scratch_batch;   // shallow copy, with this call's metadata
+                FrbSnrMap batch = scratch_batch;   // shallow copy, with this call's metadata
                 batch.ichunk_zero_based = ichunk;
                 batch.ichunk_fpga_based = ichunk + initial_chunk;
                 batch.ibeam = ibatch * beams_per_batch;

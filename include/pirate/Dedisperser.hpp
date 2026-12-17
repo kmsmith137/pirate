@@ -5,6 +5,7 @@
 #include "DedispersionBuffer.hpp"
 #include "DedispersionTree.hpp"
 #include "ResourceTracker.hpp"
+#include "FrbSnrMap.hpp"
 
 #include <mutex>
 #include <thread>
@@ -74,7 +75,7 @@ struct GpuDedisperser
         // grouper's events go to its sifter client, or to GpuGrouperBase::get_events().
         // Its plan must be the same object as Params::plan, and its cuda_device_id and
         // initial_chunk must equal ours (the constructor checks). allocate() allocates the
-        // grouper from the same allocators, after output_ringbuf and the other buffers.
+        // grouper from the same allocators, after snrmap_ringbuf and the other buffers.
         std::shared_ptr<GpuGrouperBase> grouper;
 
         // CUDA device id. The GpuDedisperser's worker thread will call
@@ -93,8 +94,8 @@ struct GpuDedisperser
         // Currently the same for all consumers, but could be made per-consumer.
         bool synchronous = true;
 
-        // This optional member is only used to set Outputs::ichunk_fpga_based
-        // (to Outputs::ichunk_zero-based + initial_chunk).
+        // This optional member is only used to set FrbSnrMap::ichunk_fpga_based
+        // (to FrbSnrMap::ichunk_zero_based + initial_chunk).
         long initial_chunk = 0;
 
         // Set to true if other threads may allocate CONCURRENTLY from the
@@ -108,44 +109,6 @@ struct GpuDedisperser
         bool shared_host_allocator = false;
     };
 
-    
-    // struct Outputs: dedisperserion output buffers, for one time chunk and
-    // multiple beams. Used in two contexts:
-    //
-    //  - GpuDedisperser::output_ringbuf is a ring buffer (shared between
-    //    dedisperser and grouper), containing outputs for many beams.
-    //
-    //  - One batch of beams: returned by GpuDedisperser::acquire_output(),
-    //    and passed to GpuGrouperBase::process_batch().
-
-    struct Outputs {
-        // Note that this is the dtype of the 'out_max' array only (out_argmax is always uint).
-        ksgpu::Dtype dtype;
-        
-        // Beam count, whose value is context-dependent:
-        //   - GpuDedisperser::output_ringbuf: nbeams = nbatches_out * beams_per_batch.
-        //   - Slice returned by acquire_output(): nbeams = beams_per_batch.
-        long nbeams = 0;
-
-        long ichunk_zero_based = 0;    // chunk index, relative to first dedisperser output
-        long ichunk_fpga_based = 0;    // chunk index, relative to fpga seq 0
-        long ibeam = 0;                // beam index (not beam_id!!) of first beam in Outputs
-        
-        std::vector<long> ndm_out;     // length ntrees
-        std::vector<long> nt_out;      // length ntrees
-
-        // "Outer" length ntrees.
-        // "Inner" shape (nbeams, ndm_out[i], nt_out[i]).
-        
-        std::vector<ksgpu::Array<void>> out_max;     // config.dtype
-        std::vector<ksgpu::Array<uint>> out_argmax;  // uint dtype
-
-        // Caller must initialize {dtype, nbeams, ndm_out, nt_out} before calling.
-        void allocate(BumpAllocator &gpu_allocator);
-
-        // Slice along beam axis and return a "view".
-        Outputs slice(long start_beam_index, long end_beam_index) const;
-    };
 
     // Factory function to create GpuDedisperser (preferred over direct construction).
     static std::shared_ptr<GpuDedisperser> create(const Params &params);
@@ -201,10 +164,10 @@ struct GpuDedisperser
     // acquire_output(consumer_id, seq_id, stream, sync, noreturn):
     //                  after call, 'stream' sees full output buffer (if
     //                  sync=true, the host thread blocks instead and 'stream'
-    //                  is ignored). Returns a GpuDedisperser::Outputs struct
+    //                  is ignored). Returns an FrbSnrMap (see FrbSnrMap.hpp)
     //                  holding list-of-Array views of out_max and out_argmax,
     //                  valid until the matching release_output() call (if
-    //                  noreturn=true, returns an empty Outputs). consumer_id
+    //                  noreturn=true, returns an empty FrbSnrMap). consumer_id
     //                  must be in [0, params.num_consumers).
     // release_output(consumer_id, seq_id, stream):
     //                  before call, 'stream' must see empty output buffer.
@@ -222,15 +185,15 @@ struct GpuDedisperser
 
     // If sync=true, then ignore 'stream' and synchronize the host thread
     // (call evrb_cdd2->synchronize() instead of evrb_cdd2->wait()).
-    // If noreturn=true, then return an empty Outputs object (reduces overhead
+    // If noreturn=true, then return an empty FrbSnrMap (reduces overhead
     // for callers who don't need it).
     //
-    // MUST return Outputs BY VALUE. The Python binding wraps out_max/out_argmax
+    // MUST return FrbSnrMap BY VALUE. The Python binding wraps out_max/out_argmax
     // in a per-instance @cached_property (pirate_frb/core/GpuDedisperserOutputs.py),
     // which is correct only because each call yields a fresh Python object.
-    // Returning a reference/pointer into a persistent Outputs (e.g. output_ringbuf)
+    // Returning a reference/pointer into a persistent FrbSnrMap (e.g. snrmap_ringbuf)
     // would make that cache serve stale, recycled ring-buffer arrays.
-    Outputs            acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
+    FrbSnrMap          acquire_output(long consumer_id, long seq_id, cudaStream_t stream,
                                       bool sync=false, bool noreturn=false);
     void               release_output(long consumer_id, long seq_id, cudaStream_t stream);
 
@@ -301,13 +264,13 @@ public:
     // "inner" array shape = this->extended_wt_shapes[itree], see below
     std::vector<ksgpu::Array<void>> wt_arrays;
 
-    // GpuDedisperser-owned output ringbuf (see struct Outputs above). Its
+    // GpuDedisperser-owned ring buffer of batch slots (see FrbSnrMap.hpp). Its
     // out_max/out_argmax have inner shape (nbatches_out * beams_per_batch,
     // t.ndm_out, t.nt_out) with t = plan->trees.at(itree); the leading axis
     // flattens (nbatches_out, beams_per_batch), so per-batch slot 'iout'
     // occupies beam range [iout*beams_per_batch, (iout+1)*beams_per_batch),
-    // extracted via output_ringbuf.slice().
-    Outputs output_ringbuf;
+    // extracted via snrmap_ringbuf.slice().
+    FrbSnrMap snrmap_ringbuf;
 
     // Only if Params::grouper is set and needs zeroed scratch
     // (GpuGrouperBase::zeroed_scratch_nelts > 0): one zeroed scratch array per compute
@@ -369,9 +332,9 @@ public:
     void _launch_h2g(long ichunk, long ibatch, cudaStream_t stream);
     void _launch_cdd2(long ichunk, long ibatch, cudaStream_t stream);
 
-    // Returns batch seq_id's slot of output_ringbuf, with ichunk_zero_based, ichunk_fpga_based
+    // Returns batch seq_id's slot of snrmap_ringbuf, with ichunk_zero_based, ichunk_fpga_based
     // and ibeam set for seq_id (not for the slot).
-    Outputs _output_batch(long seq_id) const;
+    FrbSnrMap _output_batch(long seq_id) const;
 
     // These helpers will run from the et_h2h thread, not the main thread.
     void _do_et_h2h(long ichunk, long ibatch);     // CPU kernel, not GPU kernel
@@ -387,7 +350,7 @@ public:
     void _allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
     ksgpu::Array<void> _acquire_input(long seq_id, cudaStream_t stream);
     void _release_input_and_launch_dd_kernels(long seq_id, cudaStream_t stream);
-    Outputs _acquire_output(long consumer_id, long seq_id, cudaStream_t stream, bool sync, bool noreturn);
+    FrbSnrMap _acquire_output(long consumer_id, long seq_id, cudaStream_t stream, bool sync, bool noreturn);
     void _release_output(long consumer_id, long seq_id, cudaStream_t stream);
     void _time(BumpAllocator &gpu_allocator, BumpAllocator &cpu_allocator, long niterations);
     void _fill_analytic_weights(const ksgpu::Array<double> &freq_variances);

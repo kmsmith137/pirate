@@ -324,6 +324,7 @@ LIB_SRCFILES = \
   src_lib/FrbEventList.cpp \
   src_lib/FrbServer.cpp \
   src_lib/FrbSifterClient.cpp \
+  src_lib/FrbSnrMap.cpp \
   src_lib/FrbGrouper.cpp \
   src_lib/FrequencySubbands.cpp \
   src_lib/GpuBowtieGrouper.cu \
@@ -579,6 +580,7 @@ HFILES = \
   include/pirate/FrbEventList.hpp \
   include/pirate/FrbServer.hpp \
   include/pirate/FrbSifterClient.hpp \
+  include/pirate/FrbSnrMap.hpp \
   include/pirate/FrbGrouper.hpp \
   include/pirate/FrequencySubbands.hpp \
   include/pirate/GpuBowtieGrouper.hpp \
