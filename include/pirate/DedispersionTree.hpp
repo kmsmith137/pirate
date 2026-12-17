@@ -39,7 +39,7 @@ struct DedispersionTree
     long dd_rank = 0;               // Active rank of this DedispersionTree (= stage1_amb_rank - et_level)
     long nt_ds = 0;                 // = config.time_samples_per_chunk / pow2(primary_tree_index)
 
-    // Downsampling factors in coarse-grained dedispersion output.
+    // Downsampling factors of the coarse SNR array, relative to this tree.
     long dm_downsampling = 0;       // = 2^ceil(dd_rank/2), mirroring GPU kernel
     long time_downsampling = 0;     // = 2^ceil(dd_rank/2), mirroring GPU kernel
 

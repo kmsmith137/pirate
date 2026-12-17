@@ -113,7 +113,9 @@ class ChimeRunReader:
     :meth:`tree_geometry`, :meth:`live_triggers`, :meth:`winner`, :meth:`trial_live`,
     :meth:`live`, :meth:`weight_dms`, :meth:`weights_in_force`, :meth:`weights_at`,
     :meth:`filler`, :meth:`rfimask`, :meth:`record` and :meth:`trigger_mask_percentage` (whose
-    definition differs between the codes). The rest is pirate's own.
+    definition differs between the codes). The rest is pirate's own. The shared accessors keep
+    bonsai's word "trigger": bonsai's coarse triggers are pirate's coarse SNR arrays, so here a
+    trigger is an element of ``coarse_snr``.
 
     Attributes (read-only):
 

@@ -5,12 +5,13 @@ Random AssembledFrames are sent over the loopback network to an FrbServer, which
 dequantizes + dedisperses them on the GPU, and feeds its grouper. Each run draws one
 of the FrbServer's two grouper modes, with equal odds:
 
-  - 'external': the FrbServer hands its outputs to an FrbGrouper over CUDA IPC (a
-    GpuExternalGrouper). Like 'test --dd', this compares GPU dedispersion outputs
-    against a CPU reference, but end-to-end: the same frames are fed through a
+  - 'external': the FrbServer hands its SNR maps to an FrbGrouper over CUDA IPC (a
+    GpuExternalGrouper). Like 'test --dd', this compares GPU SNR maps against a CPU
+    reference, but end-to-end: the same frames are fed through a
     ReferenceDequantizationKernel + ReferenceDedisperser in the test process. The
-    per-(chunk, batch, tree) outputs (coarse_snr, argmax_token) are compared the same way
-    GpuDedisperser::test_one() compares its GPU/CPU outputs.
+    per-(chunk, batch, tree) coarse SNR and argmax token arrays (coarse_snr,
+    argmax_token) are compared the same way GpuDedisperser::test_one() compares its
+    GPU/CPU outputs.
 
   - 'bowtie': the FrbServer runs a GpuBowtieGrouper in-process, whose events go
     through an FrbSifterClient to a recording sifter in the test process
@@ -27,7 +28,7 @@ Process layout (external mode): CUDA IPC does not allow opening a memory handle 
 that exported it (cudaIpcOpenMemHandle fails on a same-process handle), so the
 grouper consumer runs in a CHILD process (multiprocessing 'spawn' -- fork is
 unsafe once the parent has touched CUDA). The child just loops
-FrbGrouper.get_output(), host-copies the outputs, and ships them to the parent
+FrbGrouper.get_output(), host-copies the SNR maps, and ships them to the parent
 over a multiprocessing.Queue; the parent does everything else, single-threaded.
 
 Sequencing subtleties (see also the Receiver's 2-chunk assembly window,

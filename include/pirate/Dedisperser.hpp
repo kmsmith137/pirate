@@ -55,7 +55,7 @@ struct GpuDedisperser
         std::shared_ptr<DedispersionPlan> plan;
         std::shared_ptr<CudaStreamPool> stream_pool;
 
-        // Set sizes of dedispersion output and peak-finding weights buffers.
+        // Set sizes (in beam batches) of snrmap_ringbuf and the peak-finding weights buffers.
         // If uninitialized, default is plan->num_active_batches.
         long nbatches_out = 0;
         long nbatches_wt = 0;    // infrequently used (only in a unit test)

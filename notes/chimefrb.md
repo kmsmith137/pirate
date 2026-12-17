@@ -332,10 +332,11 @@ block from the block's record entry and `acc`: block k is dedispersed with block
 The record and the estimators start at the first data block, with the dedisperser.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
 bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
-and argmax tokens, the weights, and `nmsq`, the variance of the SNR per weight element
-(`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
-variance record, per block the number of mask samples that differ from the saved masks (in the
-prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless
+(pirate's coarse SNR arrays, `coarse_snr`) and argmax tokens, the weights, and `nmsq`, the
+variance of the SNR per weight element (`ChimeDedisperser.normalized_mean_square()`, from
+`acc`), with the filler's state, the variance record, per block the number of mask samples
+that differ from the saved masks (in the prelude, both reversed), and the RFI chain's mask of
+every data file (`rfimask.npy`, unless
 `save_rfimask=False`). On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
 variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they

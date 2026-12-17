@@ -902,7 +902,7 @@ void DedispersionConfig::to_yaml(YAML::Emitter &emitter, bool verbose) const
             "  wt_dm_downsampling: DM downsampling factor of weights array (required)\n"
             "  wt_time_downsampling: time downsampling factor of weights array (required)\n"
             "Both wt_* factors must be >= 2^ceil(dd_rank/2) of this primary tree's largest tree, which is\n"
-            "the {dm,time}_downsampling of the coarse-grained OUTPUT array. Those two are NOT settable:\n"
+            "the {dm,time}_downsampling of the coarse SNR array. Those two are NOT settable:\n"
             "they are fixed by the GPU kernel's warp geometry and differ between the trees of one primary\n"
             "tree (early-trigger trees are smaller). The values chosen are reported per tree in the\n"
             "dedispersion plan yaml."
@@ -1082,8 +1082,8 @@ DedispersionConfig DedispersionConfig::from_yaml(const YamlFile &f)
                 continue;
             stringstream ss;
             ss << "DedispersionConfig: primary_trees[" << i << "] has a '" << removed
-               << "' field, which was REMOVED from the config file. The coarse-grained output"
-               << " array's downsampling factors are fixed by the GPU kernel's warp geometry"
+               << "' field, which was REMOVED from the config file. The coarse SNR array's"
+               << " downsampling factors are fixed by the GPU kernel's warp geometry"
                << " (both equal 2^ceil(dd_rank/2)) and differ between the trees of one primary"
                << " tree, so they now live on the tree instead. Delete the field. The values"
                << " the dedisperser chose are still reported per tree in the dedispersion plan"

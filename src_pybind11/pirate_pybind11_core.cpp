@@ -1144,7 +1144,7 @@ void register_core_bindings(pybind11::module &m)
           .def_readonly("frequency_subbands", &DedispersionTree::frequency_subbands)
           .def_readonly("primary_tree", &DedispersionTree::primary_tree)
           .def_readonly("dm_downsampling", &DedispersionTree::dm_downsampling,
-               "DM downsampling factor of the coarse-grained array, relative to this tree:\n"
+               "DM downsampling factor of the coarse SNR array, relative to this tree:\n"
                "``2**ceil(dd_rank/2)``, one output DM per warp of the GPU kernel's second\n"
                "dedispersion stage (whose rank is ``dd_rank1`` in kernel code).\n\n"
                "NOT a config field: it is fixed by the GPU kernel's warp geometry, and\n"
@@ -1155,7 +1155,7 @@ void register_core_bindings(pybind11::module &m)
                "width of the ``mu`` byte of an argmax token. It is zero unless the\n"
                "tree has an early trigger.")
           .def_readonly("time_downsampling", &DedispersionTree::time_downsampling,
-               "Time downsampling factor of the coarse-grained array, relative to this tree.\n"
+               "Time downsampling factor of the coarse SNR array, relative to this tree.\n"
                "Equal to ``dm_downsampling``, and likewise not a config field.\n\n"
                "This value is the cdd2 registry key's ``Dout`` (``nt_out = nt_ds /\n"
                "time_downsampling``), so pinning it to ``2**ceil(dd_rank/2)`` is also a statement\n"

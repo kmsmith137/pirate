@@ -865,7 +865,8 @@ void register_kernel_bindings(pybind11::module &m)
     // not for use by a typical python caller.
     py::class_<GpuPeakFindingKernel>(m, "GpuPeakFindingKernel",
         "Standalone GPU peak-finder: reads a subband-dedispersed array ('sb_out', the output\n"
-        "of GpuSbDedispersionKernel) and writes the coarse-grained (coarse_snr, argmax_token) pair.\n\n"
+        "of GpuSbDedispersionKernel) and writes a coarse SNR array and an argmax token array\n"
+        "('coarse_snr', 'argmax_token').\n\n"
         "The production dedisperser does not use this class: it uses CoalescedDdKernel2,\n"
         "which fuses stage-2 dedispersion with peak-finding. This one is that kernel's\n"
         "peak-finding half, compiled on its own::\n\n"

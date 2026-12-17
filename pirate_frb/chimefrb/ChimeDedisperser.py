@@ -77,9 +77,10 @@ class ChimeDedisperser:
     set by the caller.
 
     This is the dedisperser of the chimefrb port, which emulates the old CHIME pipeline with
-    pirate's kernels. Per tree, it produces the peak-finder's output (``coarse_snr``,
-    ``argmax_token``), and the sum of squares that bonsai's running variance estimator needs
-    (``acc``, the input of :meth:`ChimeTransferMatrix.binned_mean_square`). Usage::
+    pirate's kernels. Per tree, it produces the coarse SNR array and the argmax token array
+    (``coarse_snr``, ``argmax_token``), and the sum of squares that bonsai's running variance
+    estimator needs (``acc``, the input of :meth:`ChimeTransferMatrix.binned_mean_square`).
+    Usage::
 
         cd = ChimeDedisperser(config)       # e.g. configs/chimefrb/dedisperser_nosb.yml
         cd.allocate()
@@ -141,7 +142,8 @@ class ChimeDedisperser:
       peak-finding profiles.
     - ``sb_out`` -- ``(1, Dpf, M, nt_ds)`` float32, the dedispersed subband array. M is the
       number of (subband, DM) pairs, and ``nt_ds = nt_in / 2^primary_tree_index``.
-    - ``coarse_snr`` -- ``(1, ndm_out, nt_out)`` float32, the weighted peak-finder output.
+    - ``coarse_snr`` -- ``(1, ndm_out, nt_out)`` float32, the coarse SNR array (the weighted
+      peak-finder output, maximized over each coarse cell's trials).
     - ``argmax_token`` -- ``(1, ndm_out, nt_out)`` uint32, argmax tokens; see
       ``plan.decode_argmax()``.
     - ``acc`` -- ``(1, Dpf*M, P)`` float64, the sum over the last chunk's ``nt_ds`` samples of

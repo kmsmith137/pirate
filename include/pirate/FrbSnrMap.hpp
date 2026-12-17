@@ -16,11 +16,13 @@ struct BumpAllocator;   // defined in BumpAllocator.hpp
 //
 // FrbSnrMap (defined in src_lib/FrbSnrMap.cpp)
 //
-// Dedispersion output buffers, for one time chunk and multiple beams. Used in two contexts:
+// An SNR map: the dedisperser's output for one time chunk and multiple beams. For each
+// dedispersion tree, it holds a coarse SNR array ('coarse_snr') and an argmax token array
+// ('argmax_token'), see PeakFindingKernel.hpp. Used in two contexts:
 //
 //  - GpuDedisperser::snrmap_ringbuf is a ring buffer (shared between dedisperser and
-//    grouper), containing outputs for many beams. (A grouper in another process sees the
-//    same memory as FrbGrouper::snrmap_ringbuf.)
+//    grouper), containing the SNR maps of many beam batches. (A grouper in another process
+//    sees the same memory as FrbGrouper::snrmap_ringbuf.)
 //
 //  - One batch of beams: returned by GpuDedisperser::acquire_output() and
 //    FrbGrouper::acquire_output(), and passed to GpuGrouperBase::process_batch().

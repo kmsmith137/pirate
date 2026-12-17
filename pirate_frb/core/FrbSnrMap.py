@@ -8,7 +8,8 @@ from ..pirate_pybind11 import FrbSnrMap
 
 @ksgpu.inject_methods(FrbSnrMap)
 class FrbSnrMapInjections:
-    """Helper class, representing dedispersion outputs for one beam batch.
+    """The SNR map of one time chunk, for one batch of beams: for each dedispersion tree, a
+    coarse SNR array and an argmax token array.
 
     Obtained from FrbGrouper.get_output(), GpuDedisperser.get_output(), or
     OfflineDedisperser.dedisperse().
@@ -19,7 +20,7 @@ class FrbSnrMapInjections:
             # 'snrmap' has type FrbSnrMap
             # Loop over dedispersion trees.
             for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
-                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime)
+                # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out)
 
     Attributes (all read-only):
 

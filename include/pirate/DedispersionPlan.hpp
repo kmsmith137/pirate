@@ -221,7 +221,7 @@ struct DedispersionPlan
 
     // Returns 1-d array of shape (trees[itree].ndm_out,) (int64, on the host).
     //
-    // A dedispersion output element (ichunk, ibeam, idm, it) of tree 'itree' is
+    // An element (ichunk, ibeam, idm, it) of the coarse SNR array of tree 'itree' is
     // "steady-state", i.e. unaffected by the zero-padding before the start of the
     // acquisition, iff
     //

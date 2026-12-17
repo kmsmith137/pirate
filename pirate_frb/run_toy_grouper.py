@@ -58,9 +58,9 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
         atomic_print(f'{grouper.grouper_ip_addr}: connected to sifter at {sifter.sifter_ip_addr}, '
                      f'sent ConfigMessage')
 
-    # The grouper receives dedispersion outputs as an outer loop over time chunks,
-    # followed by an inner loop over beam batches. Dedispersion outputs are arrays
-    # (beams_per_batch, coarse_ndm, coarse_ntime). (One array for each dedispersion tree.)
+    # The grouper receives SNR maps as an outer loop over time chunks, followed by an
+    # inner loop over beam batches. For each dedispersion tree, an SNR map holds a coarse
+    # SNR array and an argmax token array, both of shape (beams_per_batch, ndm_out, nt_out).
 
     for ichunk in itertools.count():  # outer loop over time chunks
         # Per-beam accumulators over (tree, dm, time): the peak SNR, its argmax, and the
@@ -83,7 +83,7 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
 
             with grouper.get_output(ichunk, ibatch) as snrmap:
                 # Loop over dedispersion trees.
-                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
+                # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out).
                 for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
                     # Per-beam max SNR + its (dm, time) argmax for this batch's beams.
                     # Done entirely on GPU; no gpu<->host copies in sight!

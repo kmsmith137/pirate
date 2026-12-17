@@ -94,10 +94,10 @@ struct FrbEventList
     static FrbEventList concatenate(const std::vector<FrbEventList> &lists);
 
     // One event per element of the 1-d input arrays (all the same length, possibly 0), for
-    // elements of the dedisperser output: tree 'itree', beam index 'ibeam', DM row 'idm',
-    // global time column 'it' (= ichunk * nt_out + column, with zero-based ichunk), with that
-    // element's coarse_snr value 'snr' and argmax token 'argmax_token'. See the .cpp for the
-    // conversion.
+    // elements of the dedisperser's coarse SNR arrays: tree 'itree', beam index 'ibeam', DM
+    // row 'idm', global time column 'it' (= ichunk * nt_out + column, with zero-based ichunk),
+    // with that element's coarse_snr value 'snr' and argmax token 'argmax_token'. See the .cpp
+    // for the conversion.
     static FrbEventList from_dedisperser_output(
         const DedispersionPlan &plan, const XEngineMetadata &xmd, long initial_chunk,
         const ksgpu::Array<long> &itree, const ksgpu::Array<long> &ibeam,

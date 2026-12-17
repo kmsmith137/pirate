@@ -890,7 +890,9 @@ bonsai needs a more downsampled one, but the two codes search the same widths at
 \item {\bf What a coarse trigger is.} Pirate's coarse triggers $R_{\hat d\hat t}$ are maxima over
 cells of $16 \times 16$ (DM indices by tree samples), and over all profiles and subbands: there is
 no separate trigger per subband, as there is per $\beta$ in bonsai. Each cell also records which
-DM, time, profile and subband won (a token, {\tt out\_argmax}).
+DM, time, profile and subband won (an argmax token, {\tt argmax\_token}). Pirate's own notes and
+code call a tree's coarse triggers its {\em coarse SNR array} ({\tt coarse\_snr},
+\ddnotes{Dedispersion output arrays}); this note keeps bonsai's name.
 \item {\bf Anchoring.} Pirate's profiles are anchored at their trailing edge, $y_p[t] = \sum_i
 h_p[i]\, z[t-i]$, and its output is not delayed, where bonsai anchors at the leading edge and
 delays by {\tt nt\_ftree\_pad}.
@@ -1340,7 +1342,7 @@ $m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.
     variance record $\bar V_{\bar f}$, estimator, trigger mask\\
     (\S\ref{sec:cf_normalization}--\S\ref{sec:cf_trigger_mask})\\[2pt]
     state: history of $\bar V_{\bar f}$;\\ last 11 values of $r_{\bar d sp}$};
-\node (out) at (0,-6.9) {\small coarse triggers $R_{\hat d\hat t}$, and tokens};
+\node (out) at (0,-6.9) {\small coarse triggers $R_{\hat d\hat t}$, and argmax tokens};
 \node (mask) at (8.6,-6.9) {\small trigger mask of block $\ell$};
 \draw[dashed, gray] (4.75,2.5) -- (4.75,-7.3);
 \node[gray, font=\footnotesize] at (4.15,2.5) {GPU};

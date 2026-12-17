@@ -559,8 +559,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("idm_coarse"), py::arg("itime_coarse"),
                "Decode an argmax token into the winning trial parameters, i.e. the\n"
                "(subband, peak-finding profile, fine-grained dm, fine-grained arrival time)\n"
-               "responsible for the coarse-grained maximum in tree ``itree``'s ``coarse_snr``\n"
-               "array.\n\n"
+               "responsible for the corresponding element of tree ``itree``'s coarse SNR array\n"
+               "(``coarse_snr``).\n\n"
                "The token records the Dcore (time granularity) of the peak-finding kernel\n"
                "that wrote it, so the plan alone decodes it.\n\n"
                "Raises on out-of-range indices or a malformed token, including a token with\n"
@@ -690,7 +690,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("itree"),
                "Time index at which each of tree ``itree``'s DM channels becomes\n"
                "\"steady-state\".\n\n"
-               "A dedispersion output element ``(ichunk, ibeam, idm, it)`` of the tree is\n"
+               "An element ``(ichunk, ibeam, idm, it)`` of the tree's coarse SNR array is\n"
                "steady-state, i.e. unaffected by the zero-padding before the start of the\n"
                "acquisition, iff ``ichunk*nt_out + it >= result[idm]``. Earlier elements are\n"
                "computed from sums whose footprint extends past the start of the acquisition,\n"
@@ -957,7 +957,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         .def_readonly("wt_arrays",       &ReferenceDedisperserBase::wt_arrays)
         // Per-tree ReferencePeakFindingKernels (e.g. for eval_tokens() in unit tests):
         .def_readonly("pf_kernels",      &ReferenceDedisperserBase::pf_kernels)
-        // Outputs (read after dedisperse()):
+        // Filled by dedisperse(), and read after it returns:
         .def_readonly("coarse_snr",      &ReferenceDedisperserBase::coarse_snr)
         .def_readonly("argmax_token",    &ReferenceDedisperserBase::argmax_token)
         .def_readonly("out_sb",          &ReferenceDedisperserBase::out_sb)

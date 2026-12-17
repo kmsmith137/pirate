@@ -25,8 +25,8 @@ class FrbGrouperInjections:
 
     - ``ip_addr`` (str) is the grouper's own ``ip:port`` listen address (e.g.
       '127.0.0.1:7000'); the producer (an FrbServer running pirate) connects to it and
-      hands off the GpuDedisperser output ring buffer over CUDA IPC. Use the object as
-      a context manager (see below).
+      hands off the GpuDedisperser's ring buffer of SNR maps over CUDA IPC. Use the
+      object as a context manager (see below).
 
     - ``restore_cuda_device`` (bool): if True, the context manager switches back to the
       caller's cuda device on exit. This is "cleaner" but has a hidden footgun: it can
@@ -85,8 +85,8 @@ class FrbGrouperInjections:
     - ``xengine_yaml`` (dict) -- parsed X-engine metadata (from xengine_metadata_yaml_string).
     - ``dedispersion_config_yaml`` (dict) -- parsed dedispersion config.
     - ``dedispersion_plan_yaml`` (dict) -- parsed dedispersion plan.
-    - ``steady_state_it0`` (list of cupy int arrays, one per tree). A dedispersion
-      output array element (ichunk, beam, itree, idm, it) is "steady-state", i.e.
+    - ``steady_state_it0`` (list of cupy int arrays, one per tree). A coarse SNR
+      array element (ichunk, beam, itree, idm, it) is "steady-state", i.e.
       unaffected by initial zero-padding, if:
       ``ichunk*nt_out + it >= steady_state_it0[itree][idm]``. Deliberately
       GPU-resident: it is consumed on the GPU once per tree per chunk (see
@@ -200,7 +200,7 @@ class FrbGrouperInjections:
             with grouper.get_output(ichunk, ibatch) as snrmap:
                 # Loop over dedispersion trees.
                 for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
-                    # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime)
+                    # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out)
         
         WARNING 1: don't use output arrays outside their context manager -- otherwise
         you'll get a silent race condition!! (The output arrays are views into a GPU

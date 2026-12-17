@@ -1,11 +1,10 @@
 # Writing a grouper
 
 The next step after the FRB search (`pirate`) is the "grouper".
-The grouper is a python program which receives dedispersion
-outputs from `pirate`.
-(The "dedispersion outputs" consist of a pair of 2-d arrays
-`coarse_snr`, `argmax_token` in the dm/time plane, for each dedispersion
-"tree" and for each beam. See below.)
+The grouper is a python program which receives "SNR maps" from `pirate`.
+(For each time chunk, the SNR map consists of a pair of 2-d arrays in the
+dm/time plane, for each dedispersion "tree" and for each beam: a coarse SNR
+array `coarse_snr`, and an argmax token array `argmax_token`. See below.)
 
 The purpose of the grouper is to identify peaks in the dm/time plane,
 run a classifier on each peak, and send a top-k list of peaks ("events")
@@ -23,7 +22,7 @@ if possible, and process them with `cupy`.
  - `FrbGrouper`: for managing communication with pirate.
  - `FrbSifterClient`: for managing communication with the sifter.
  - `FrbEventList`: a list of events in physical units, sent to the sifter.
- - `FrbSnrMap`: helper class for storing dedispersion output arrays.
+ - `FrbSnrMap`: one time chunk's SNR map, for one batch of beams.
  - Protocol for pirate-grouper communication: [`grpc/frb_grouper.proto`](../grpc/frb_grouper.proto).
  - Protocol for grouper-sifter communication: [`grpc/frb_sifter.proto`](../grpc/frb_sifter.proto).
 
@@ -61,9 +60,9 @@ with sifter_cm as sifter, grouper_cm as grouper:
     fpga_per_chunk = grouper.nt_in * grouper.xengine_metadata.seq_per_frb_time_sample
     snr_threshold = 10                          # emit one event per beam above this SNR
 
-    # The grouper receives dedispersion outputs as an outer loop over time chunks,
-    # followed by an inner loop over beam batches. Dedispersion outputs are arrays
-    # (beams_per_batch, coarse_ndm, coarse_ntime). (One array for each dedispersion tree.)
+    # The grouper receives SNR maps as an outer loop over time chunks, followed by an
+    # inner loop over beam batches. For each dedispersion tree, an SNR map holds a coarse
+    # SNR array and an argmax token array, both of shape (beams_per_batch, ndm_out, nt_out).
 
     for ichunk in itertools.count():  # outer loop over time chunks
         # Per-beam accumulators over (tree, dm, time): the peak SNR, its argmax, and the
@@ -86,7 +85,7 @@ with sifter_cm as sifter, grouper_cm as grouper:
 
             with grouper.get_output(ichunk, ibatch) as snrmap:
                 # Loop over dedispersion trees.
-                # 'tree_coarse_snr' has shape (beams_per_batch, coarse_ndm, coarse_ntime).
+                # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out).
                 for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
                     # Per-beam max SNR + its (dm, time) argmax for this batch's beams.
                     # Done entirely on GPU; no gpu<->host copies in sight!
@@ -217,9 +216,9 @@ when `pirate` is started, and passed through to the grouper mostly unmodified
 values in the X-engine are different from the "static" values in the config file:
 `zone_nfreq`, `zone_freq_edges`, `time_sample_ms`, `beams_per_gpu`.
 
-## Data arrays and FrbSnrMap context manager
+## SNR maps and the get_output() context manager
 
-Dedispersion outputs are processed in the following loop structure
+SNR maps are processed in the following loop structure
 (see example code above):
 
  - Outer loop over time "chunks"
@@ -228,15 +227,15 @@ Dedispersion outputs are processed in the following loop structure
    iteration of the middle loop, to get an `FrbSnrMap`
    object.
    
- - Inner loop over dedispersion trees. For each tree, the dedispersion outputs are
-   an array of shape `(beams_per_batch, coarse_ndm, coarse_ntime)`, i.e. a 2-d array
+ - Inner loop over dedispersion trees. For each tree, the coarse SNR array (and its
+   argmax token array) has shape `(beams_per_batch, ndm_out, nt_out)`, i.e. a 2-d array
    in the dm-time plane, with a short beam spectator axis.
 
 Here are some details that are not obvious from the example code:
 
  - Each batch must be fully processed by the grouper, before moving on to the
-   next batch. This is because the dedispersion output array is only valid inside
-   its `FrbSnrMap` context manager.
+   next batch. This is because the SNR map's arrays are only valid inside the
+   `get_output()` context manager.
 
    If you must process multiple batches in parallel, or save a previous batch,
    then you'll need to copy data. (Don't save a reference to the original array,
@@ -259,7 +258,7 @@ Here are some details that are not obvious from the example code:
    frequency, and pulse arrival time at the lower edge of the full band.
    We send the latter arrival time (lower edge of full band)
    to the sifter, even though this arrival time will often be in the future!
-   (This detail is "hidden" in `FrbGrouper.create_events()`, whose token
+   (This detail is "hidden" in `FrbGrouper.create_events()`, whose argmax token
    decoding extrapolates each event's arrival time to the lowest full-band
    frequency. Event timestamps can also precede the chunk window: high-DM
    events reference input samples from earlier chunks, and finite peak-finder

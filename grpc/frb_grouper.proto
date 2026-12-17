@@ -6,10 +6,11 @@ package frb.grouper.v1;
 // frb_grouper.proto
 //
 // Control protocol for sharing GpuDedisperser::snrmap_ringbuf -- a GPU ring
-// buffer of dedispersion / peak-finding outputs -- with a downstream consumer
-// running in a SEPARATE PROCESS. The GPU memory is shared via CUDA IPC; this
-// gRPC service is only the control/transport channel (it carries IPC handles
-// and flow-control messages, never the bulk output data itself).
+// buffer of SNR maps (coarse SNR and argmax token arrays) -- with a
+// downstream consumer running in a SEPARATE PROCESS. The GPU memory is shared
+// via CUDA IPC; this gRPC service is only the control/transport channel (it
+// carries IPC handles and flow-control messages, never the bulk output data
+// itself).
 //
 // Roles (note: client/server is "backwards" relative to data flow):
 //
