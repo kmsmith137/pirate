@@ -568,6 +568,8 @@ void register_core_bindings(pybind11::module &m)
         "- ``ibeam_start``, ``ibeam_end`` (int) -- coverage: the beam indices\n"
         "  ``[ibeam_start, ibeam_end)``, i.e. positions in ``XEngineMetadata.beam_ids``, or -1.\n"
         "- ``coarsegrain_snr`` (float64) -- coverage: empty, or one value per beam of the range.\n\n"
+        "``==`` compares every member exactly, coverage included (a NaN never compares equal),\n"
+        "and ``str()`` prints the coverage and one line per event.\n\n"
         "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
         "(``a = ev.snrs; ev.append(other)``) still shows the old events.")
           .def(py::init<long>(), py::arg("size") = 0)
@@ -663,6 +665,18 @@ void register_core_bindings(pybind11::module &m)
                "-------\n"
                "FrbEventList")
           .def("__len__", [](const FrbEventList &self) { return self.size; })
+          // py::is_operator(): comparing with a non-FrbEventList returns NotImplemented (so
+          // '==' is False) instead of raising. Defining __eq__ makes the class unhashable.
+          .def("__eq__", &FrbEventList::operator==, py::is_operator())
+          .def("__ne__", &FrbEventList::operator!=, py::is_operator())
+          .def("__str__", [](const FrbEventList &self) {
+                   std::stringstream ss;
+                   self.print(ss);
+                   std::string ret = ss.str();
+                   if (!ret.empty() && (ret.back() == '\n'))
+                       ret.pop_back();
+                   return ret;
+               })
           .def("__repr__", [](const FrbEventList &self) {
                    std::string ret = "FrbEventList(size=" + std::to_string(self.size);
                    if (self.has_coverage()) {

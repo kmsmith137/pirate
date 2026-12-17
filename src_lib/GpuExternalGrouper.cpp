@@ -62,8 +62,8 @@ GpuExternalGrouper::GpuExternalGrouper(const GpuGrouperBase::Params &params,
     xassert(!params.xmd);
     xassert(!params.sifter_client);
 
-    // The base class defaults are what we want: no scratch, no GPU or host memory, and
-    // nflush == 0.
+    // The base class defaults are what we want: no zeroed scratch, no GPU or host memory, and
+    // flush_nchunks == 0.
 }
 
 
@@ -94,7 +94,8 @@ void GpuExternalGrouper::_on_stop(std::exception_ptr e) const
     // FrbGrouperClient::cancel()).
     client->cancel();
 
-    // Unblocks the send thread, if it is waiting for a batch to be produced, and launch().
+    // Unblocks the send thread, if it is waiting for a batch to be produced, and
+    // process_batch().
     shared_ptr<CudaEventRingbuf> evrb;
     {
         std::lock_guard<std::mutex> lock(mutex);
@@ -194,11 +195,12 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
     xassert(r.out_max.at(0).data == alloc_base.get());
 
     // max_size of evrb_produced. GpuDedisperser calls wait_until_released(q - nslots) before
-    // launch(q), and that wait returns only after the grouper process has acked batch q - nslots,
-    // which it can't do before the send thread has consumed batch q - nslots from evrb_produced.
-    // So at most nslots seq_ids are in the ring when launch(q) records, and max_size = nslots+1
-    // never blocks in steady state. (launch() records with blocking=true, so that a caller which
-    // doesn't follow this pattern is throttled, instead of throwing.)
+    // process_batch(q), and that wait returns only after the grouper process has acked batch
+    // q - nslots, which it can't do before the send thread has consumed batch q - nslots from
+    // evrb_produced. So at most nslots seq_ids are in the ring when process_batch(q) records,
+    // and max_size = nslots+1 never blocks in steady state. (process_batch() records with
+    // blocking=true, so that a caller which doesn't follow this pattern is throttled, instead of
+    // throwing.)
     long ns = r.nbeams / beams_per_batch;
     auto evrb = make_shared<CudaEventRingbuf> ("grouper_produced", /*nconsumers=*/ 1, /*max_size=*/ ns + 1);
 
@@ -218,10 +220,10 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 }
 
 
-void GpuExternalGrouper::launch(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch, cudaStream_t stream)
+void GpuExternalGrouper::process_batch(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     try {
-        _launch(batch, stream);
+        _process_batch(batch, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -229,21 +231,21 @@ void GpuExternalGrouper::launch(const GpuDedisperser::Outputs &batch, const Arra
 }
 
 
-void GpuExternalGrouper::_launch(const GpuDedisperser::Outputs &batch, cudaStream_t stream)
+void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, cudaStream_t stream)
 {
     long seq_id = _check_batch(batch);
     shared_ptr<CudaEventRingbuf> evrb;
 
     {
         std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("GpuExternalGrouper::launch");
+        _throw_if_stopped("GpuExternalGrouper::process_batch");
 
         if (!evrb_produced)
-            throw runtime_error("GpuExternalGrouper::launch() called before init_ring()");
+            throw runtime_error("GpuExternalGrouper::process_batch() called before init_ring()");
 
         if (seq_id != next_seq_id) {
             stringstream ss;
-            ss << "GpuExternalGrouper::launch(): expected seq_id=" << next_seq_id << ", got seq_id=" << seq_id;
+            ss << "GpuExternalGrouper::process_batch(): expected seq_id=" << next_seq_id << ", got seq_id=" << seq_id;
             throw runtime_error(ss.str());
         }
 
@@ -255,7 +257,7 @@ void GpuExternalGrouper::_launch(const GpuDedisperser::Outputs &batch, cudaStrea
         for (long itree = 0; itree < ntrees; itree++) {
             if ((batch.out_max[itree].data != slot.out_max[itree].data) || (batch.out_argmax[itree].data != slot.out_argmax[itree].data)) {
                 stringstream ss;
-                ss << "GpuExternalGrouper::launch(): batch seq_id=" << seq_id << " is not slot " << islot
+                ss << "GpuExternalGrouper::process_batch(): batch seq_id=" << seq_id << " is not slot " << islot
                    << " of the ring passed to init_ring() (tree " << itree << ")";
                 throw runtime_error(ss.str());
             }
@@ -287,7 +289,7 @@ void GpuExternalGrouper::wait_until_released(long seq_id)
 }
 
 
-void GpuExternalGrouper::flush(long ichunk, long ibatch, const Array<ulong> &scratch, cudaStream_t stream)
+void GpuExternalGrouper::flush(long ichunk, long ibatch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     // Entry point that always throws (and therefore stops the object).
     std::exception_ptr e = std::make_exception_ptr(runtime_error(
@@ -401,8 +403,8 @@ void GpuExternalGrouper::_send_thread_main()
     { std::lock_guard<std::mutex> lock(mutex); handshake_done = true; }
     handshake_cv.notify_all();
 
-    // (5) Steady state: send "produced" for each batch, once launch() has recorded its event
-    //     and the event has fired (i.e. the GPU has finished writing the batch). The
+    // (5) Steady state: send "produced" for each batch, once process_batch() has recorded its
+    //     event and the event has fired (i.e. the GPU has finished writing the batch). The
     //     synchronize() throws once stop() has cascaded into evrb_produced.
     for (long seq_id = 0; ; seq_id++) {
         evrb_produced->synchronize(seq_id, /*blocking=*/ true);
@@ -439,8 +441,8 @@ void GpuExternalGrouper::_receive_thread_main()
 
     // (2) Steady state: read the acks, which must come in order 0, 1, 2, ... The grouper process
     //     acks a batch only after it has finished reading it, so a release is just a host-side
-    //     counter. (GPU-side ordering is unnecessary: launch() queues no GPU work that reads the
-    //     batch.)
+    //     counter. (GPU-side ordering is unnecessary: process_batch() queues no GPU work that
+    //     reads the batch.)
     for (long seq_id = 0; ; seq_id++) {
         fg::ConsumerMessage msg;
         if (!client->read(&msg)) {

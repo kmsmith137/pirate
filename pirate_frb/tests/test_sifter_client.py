@@ -155,6 +155,14 @@ def _copy(ev):
     return FrbEventList.concatenate([ev.without_coverage()])
 
 
+def _deep_copy(ev):
+    """A deep copy of an FrbEventList, including its coverage."""
+    ret = _copy(ev)
+    if ev.has_coverage():
+        ret.set_coverage(ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.copy())
+    return ret
+
+
 def _with_coverage(ev, ichunk, ibeam_start, ibeam_end, coarsegrain_snr=None):
     """A shallow copy of 'ev', with the given coverage."""
     ret = ev.without_coverage()
@@ -214,8 +222,7 @@ def _test_event_list_basics():
         view = acc.snrs
         acc.append(ev)
         assert view.size == acc.size - ev.size
-    for attr, _ in _FIELDS:
-        assert np.array_equal(getattr(acc, attr), getattr(cat, attr)), attr
+    assert acc == cat
 
     empty = FrbEventList.concatenate([])
     empty.check()
@@ -338,6 +345,55 @@ def _test_coverage():
     ev.dms[i] = 678.5
     assert w.dms[i] == 678.5
     assert FrbEventList.concatenate([w]).size == n
+
+
+def _test_equality():
+    """FrbEventList == and !=: a deep copy is equal, and changing one element of a member, or
+    one coverage member, makes it unequal. Also a list with coverage against the same list
+    without it, lists of different sizes, and a non-FrbEventList."""
+
+    n = random.randint(0, 5)
+    ev = _random_events([7, 8, 9], n)
+
+    # With coverage (and a coarsegrain_snr) at random.
+    if random.random() < 0.7:
+        b0 = random.randint(0, 5)
+        b1 = b0 + random.randint(1, 5)
+        cg = np.random.uniform(0, 50, size=b1-b0) if (random.random() < 0.5) else None
+        ev.set_coverage(random.randint(0, 10**6), b0, b1, cg)
+
+    c = _deep_copy(ev)
+    assert (ev == c) and not (ev != c)
+    assert str(ev) == str(c)
+
+    # One element of one member.
+    if n > 0:
+        c = _deep_copy(ev)
+        attr = random.choice(_FIELDS)[0]
+        getattr(c, attr)[random.randrange(n)] += 1
+        assert (ev != c) and not (ev == c), attr
+
+    # One coverage member: each change keeps the coverage valid (== calls check()).
+    if ev.has_coverage():
+        c = _deep_copy(ev)
+        cg_size = c.coarsegrain_snr.size
+        kind = random.choice(['ichunk', 'beams', 'cg'] + (['ibeam_end'] if (cg_size == 0) else []))
+        if kind == 'ichunk':
+            c.ichunk += 1
+        elif kind == 'beams':
+            c.ibeam_start, c.ibeam_end = c.ibeam_start + 1, c.ibeam_end + 1
+        elif kind == 'ibeam_end':
+            c.ibeam_end += 1
+        elif cg_size > 0:
+            c.coarsegrain_snr[random.randrange(cg_size)] += 1
+        else:
+            c.coarsegrain_snr = np.zeros(c.ibeam_end - c.ibeam_start)
+        assert (ev != c) and not (ev == c), kind
+        assert ev.without_coverage() != ev
+
+    assert _random_events([7], n + random.randint(1, 3)) != ev
+    assert not (ev == None) and (ev != None)
+    assert not (ev == n) and (ev != n)
 
 
 def _test_merging():
@@ -603,6 +659,7 @@ def test_sifter_client():
 
     _test_event_list_basics()
     _test_coverage()
+    _test_equality()
     _test_merging()
     _test_merge_errors()
     _test_configuration()

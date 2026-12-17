@@ -68,7 +68,7 @@ struct GpuDedisperser
         long num_consumers = -1;
 
         // Optional grouper, which the dedisperser drives in lock-step: each batch's
-        // GpuGrouperBase::launch() is queued right after its cdd2 kernel, on the same
+        // GpuGrouperBase::process_batch() is queued right after its cdd2 kernel, on the same
         // compute stream (from the thread that calls release_input_and_launch_dd_kernels()),
         // and its output slot is not reused until the grouper is done with it. The
         // grouper's events go to its sifter client, or to GpuGrouperBase::get_events().
@@ -116,7 +116,7 @@ struct GpuDedisperser
     //    dedisperser and grouper), containing outputs for many beams.
     //
     //  - One batch of beams: returned by GpuDedisperser::acquire_output(),
-    //    and passed to GpuGrouperBase::launch().
+    //    and passed to GpuGrouperBase::process_batch().
 
     struct Outputs {
         // Note that this is the dtype of the 'out_max' array only (out_argmax is always uint).
@@ -309,11 +309,11 @@ public:
     // extracted via output_ringbuf.slice().
     Outputs output_ringbuf;
 
-    // Only if Params::grouper is set and needs scratch (GpuGrouperBase::scratch_nelts
-    // > 0): one scratch array per compute stream, allocated by allocate(). Slot
-    // istream is used by the grouper calls on stream_pool->compute_streams[istream].
-    // Otherwise empty.
-    std::vector<ksgpu::Array<ulong>> grouper_scratch;
+    // Only if Params::grouper is set and needs zeroed scratch
+    // (GpuGrouperBase::zeroed_scratch_nelts > 0): one zeroed scratch array per compute
+    // stream, allocated by allocate(). Slot istream is used by the grouper calls on
+    // stream_pool->compute_streams[istream]. Otherwise empty.
+    std::vector<ksgpu::Array<ulong>> grouper_zeroed_scratch;
 
     // allocate() bookkeeping, both protected by 'mutex'. allocate_called is
     // set at the START of allocate() (double-call guard -- correct even for
@@ -409,7 +409,7 @@ public:
     // go into its own ring; the cdd2 kernel waits on all N rings.
     std::vector<std::shared_ptr<CudaEventRingbuf>> evrb_release_output;
 
-    // Only if params.grouper is set: one event per GpuGrouperBase::launch(),
+    // Only if params.grouper is set: one event per GpuGrouperBase::process_batch(),
     // recorded on the compute stream after the grouper's GPU work. Its only job is
     // protecting output-slot reuse: it is waited on by the cdd2 kernel that reuses
     // the batch's output slot. (The grouper orders its own state itself.)

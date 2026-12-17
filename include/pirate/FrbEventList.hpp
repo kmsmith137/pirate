@@ -1,6 +1,8 @@
 #ifndef _PIRATE_FRB_EVENT_LIST_HPP
 #define _PIRATE_FRB_EVENT_LIST_HPP
 
+#include <iostream>
+#include <string>
 #include <vector>
 #include <ksgpu/Array.hpp>
 
@@ -73,6 +75,17 @@ struct FrbEventList
     // (Without metadata, check() can't verify that the range lies within the beams, or that the
     // events' beam ids lie in the range: FrbSifterClient::send_events() checks both.)
     void check() const;
+
+    // Exact comparison of every member, including the coverage. Calls check() on both lists
+    // first. Lists of different sizes are unequal. Doubles compare with ==, so a NaN never
+    // compares equal. (C++17 doesn't generate != from ==, so both are defined.)
+    bool operator==(const FrbEventList &other) const;
+    bool operator!=(const FrbEventList &other) const { return !(*this == other); }
+
+    // Prints the coverage, then one line per event, with 17 significant digits, each line
+    // starting with 'indent'. Calls check() first. Leaves the state of 'os' (e.g. its
+    // precision) unchanged.
+    void print(std::ostream &os = std::cout, const std::string &indent = "") const;
 
     // Appends 'other' (reallocates; event lists are short). Both lists must have no coverage:
     // the merged list wouldn't be the complete list for one chunk and beam range. Throws

@@ -22,7 +22,7 @@ namespace pirate {
 
 
 // The per-event array members, as pointer-to-member lists, so that the loops over members in
-// check() and concatenate() can't miss one. Keep in sync with the member list in
+// check(), operator==() and concatenate() can't miss one. Keep in sync with the member list in
 // FrbEventList.hpp. (The coverage members are handled separately: coarsegrain_snr has one
 // value per beam, not per event.)
 
@@ -111,6 +111,76 @@ void FrbEventList::check() const
         _check_member(this->*m, size);
 
     _check_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr);
+}
+
+
+// Elements [0,n) of two contiguous 1-d arrays are equal.
+template<typename T>
+static bool _same_elements(const Array<T> &a, const Array<T> &b, long n)
+{
+    for (long i = 0; i < n; i++)
+        if (a.data[i] != b.data[i])
+            return false;
+    return true;
+}
+
+
+bool FrbEventList::operator==(const FrbEventList &other) const
+{
+    // check() makes every array contiguous with the expected length, so that the element
+    // loops below are in bounds.
+    this->check();
+    other.check();
+
+    if ((size != other.size) || (ichunk != other.ichunk) || (ibeam_start != other.ibeam_start) || (ibeam_end != other.ibeam_end))
+        return false;
+
+    if ((coarsegrain_snr.size != other.coarsegrain_snr.size) || !_same_elements(coarsegrain_snr, other.coarsegrain_snr, coarsegrain_snr.size))
+        return false;
+
+    for (auto m: long_members)
+        if (!_same_elements(this->*m, other.*m, size))
+            return false;
+
+    for (auto m: double_members)
+        if (!_same_elements(this->*m, other.*m, size))
+            return false;
+
+    return true;
+}
+
+
+void FrbEventList::print(ostream &os, const string &indent) const
+{
+    check();
+
+    // Formatted in a local stream, so that the state of 'os' is left unchanged.
+    stringstream ss;
+    ss.precision(17);
+    ss << indent << size << " events, ";
+
+    if (!has_coverage())
+        ss << "no coverage\n";
+    else {
+        ss << "coverage: ichunk=" << ichunk << ", beams [" << ibeam_start << ", " << ibeam_end << "), ";
+        if (coarsegrain_snr.size == 0)
+            ss << "no coarsegrain_snr\n";
+        else {
+            ss << "coarsegrain_snr=[";
+            for (long i = 0; i < coarsegrain_snr.size; i++)
+                ss << (i ? ", " : "") << coarsegrain_snr.data[i];
+            ss << "]\n";
+        }
+    }
+
+    for (long i = 0; i < size; i++) {
+        ss << indent << "[" << i << "] beam_id=" << beam_ids.data[i] << ", fpga_timestamp=" << fpga_timestamps.data[i]
+           << ", dm=" << dms.data[i] << ", snr=" << snrs.data[i] << ", rfi_prob=" << rfi_probs.data[i]
+           << ", width_ms=" << widths_ms.data[i] << ", subband=[" << subband_freqs_lo_MHz.data[i]
+           << ", " << subband_freqs_hi_MHz.data[i] << "] MHz, tree_index=" << tree_indices.data[i] << "\n";
+    }
+
+    os << ss.str();
 }
 
 

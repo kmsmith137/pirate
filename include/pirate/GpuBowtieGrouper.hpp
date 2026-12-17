@@ -90,18 +90,18 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //   out_nevents: shape (beams_per_batch,), uint32. The number of events decided in this
 //     call, before truncation to K.
 //
-// API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each launch() takes
-// one batch of GpuDedisperser::Outputs. Its kernels write the packed output straight into
+// API. GpuBowtieGrouper implements GpuGrouperBase (GpuGrouperBase.hpp): each process_batch()
+// takes one batch of GpuDedisperser::Outputs. Its kernels write the packed output straight into
 // one slot of a small ring of pinned host memory (no cudaMemcpy). An event thread waits for
 // each call's kernels, converts the slot to an FrbEventList (unpack_events(), then
 // to_event_list()), and hands it off (GpuGrouperBase::_put_events()): to the sifter client,
-// or to get_events(). The low-level calls launch_raw() and flush_raw() instead write the
-// packed output to the caller's arrays, for tests and timing.
+// or to get_events(). The low-level calls process_batch_raw() and flush_raw() instead write
+// the packed output to the caller's arrays, for tests and timing.
 //
-// Thread-backed class (notes/thread_backed_class.md). Entry points: allocate(), launch(),
-// flush(), launch_raw(), flush_raw(), and get_events() (GpuGrouperBase). Stopped-tolerant
-// accessor: get_num_events_dropped(). unpack_events() and to_event_list() are pure
-// conversions, which don't check the stopped state.
+// Thread-backed class (notes/thread_backed_class.md). Entry points: allocate(),
+// process_batch(), flush(), process_batch_raw(), flush_raw(), and get_events()
+// (GpuGrouperBase). Stopped-tolerant accessor: get_num_events_dropped(). unpack_events() and
+// to_event_list() are pure conversions, which don't check the stopped state.
 
 
 // One event, unpacked on the host.
@@ -109,7 +109,7 @@ struct BowtieEvent
 {
     long ibeam = 0;      // global beam index
     float snr = 0;
-    uint token = 0;      // out_argmax token; decode with DedispersionPlan::decode_argmax()
+    uint argmax_token = 0;   // out_argmax token; decode with DedispersionPlan::decode_argmax()
     long itree = 0;
     long idm = 0;        // coarse DM index (row of out_max)
     long it = 0;         // coarse time index, as a global column (see above)
@@ -118,12 +118,12 @@ struct BowtieEvent
 
 // Call-order bookkeeping, shared by GpuBowtieGrouper and ReferenceBowtieGrouper. Calls must
 // come in the order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ..., and flush() calls continue
-// the same sequence after the last launch(). Throws on any other order, and after the last
-// flush() call.
+// the same sequence after the last process_batch(). Throws on any other order, and after the
+// last flush() call.
 struct BowtieCallOrder
 {
     long nbatches = 0;
-    long nflush = 0;              // number of flush() chunks
+    long flush_nchunks = 0;       // number of flush() chunks
     long expected_ichunk = 0;
     long expected_ibatch = 0;
     long nchunks = -1;            // set by the first flush() call: the number of chunks of data
@@ -141,20 +141,21 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // (beams_per_gpu, beams_per_batch). A "minimal" plan is enough
     // (DedispersionPlan::Params::minimal()).
     //
-    // params.xmd may be empty if only the low-level calls (launch_raw() and flush_raw()) are
-    // used. launch() and flush() need it, to convert events to physical units.
+    // params.xmd may be empty if only the low-level calls (process_batch_raw() and flush_raw())
+    // are used. process_batch() and flush() need it, to convert events to physical units.
     //
-    // 'nslots' is the number of slots in the host event ring (one slot per launch() or flush()
-    // call). The default, 0, means 4 * nbatches (four chunks' worth).
+    // 'nevent_slots' is the number of slots in the host event ring (one slot per process_batch()
+    // or flush() call). The default, 0, means 4 * nbatches (four chunks' worth).
     //
     // Throws if the config has no grouper (DedispersionConfig::has_grouper()). The grouper
     // params are checked by DedispersionConfig::validate(), except for one limit of the GPU
     // implementation, checked here: the GPU's sort key must have room for the config's time
     // and DM ranges. (This only fails for configs far larger than CHORD.)
-    static std::shared_ptr<GpuBowtieGrouper> create(const GpuGrouperBase::Params &params, long nslots = 0);
+    static std::shared_ptr<GpuBowtieGrouper> create(const GpuGrouperBase::Params &params, long nevent_slots = 0);
 
     // Calls stop(), then joins the event thread. As for any grouper, the GPU work queued by
-    // launch() must have finished first: its kernels write this object's GPU and host memory.
+    // process_batch() must have finished first: its kernels write this object's GPU and host
+    // memory.
     ~GpuBowtieGrouper() override;
 
     // Entry point. Allocates the history ring (one per beam, holding the recent columns that the
@@ -163,36 +164,37 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // event thread. The host allocator may be shared with other threads.
     void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) override;
 
-    // Entry point. Processes one chunk of one batch of beams (see GpuGrouperBase::launch()), and
-    // produces its events (see "OUTPUT" above), which the event thread converts and hands off
-    // (GpuGrouperBase::_put_events()). The batch's per-tree arrays have shape (beams_per_batch,
-    // ndm_out, nt_out), with out_max in dtype plan->dtype. Each beam's (ndm_out, nt_out) block
-    // must be contiguous; the stride between beams may be anything. 'scratch' has shape
-    // (scratch_nelts,). The stream must belong to cuda_device_id. Requires Params::xmd.
+    // Entry point. Processes one chunk of one batch of beams (see
+    // GpuGrouperBase::process_batch()), and produces its events (see "OUTPUT" above), which the
+    // event thread converts and hands off (GpuGrouperBase::_put_events()). The batch's per-tree
+    // arrays have shape (beams_per_batch, ndm_out, nt_out), with out_max in dtype plan->dtype.
+    // Each beam's (ndm_out, nt_out) block must be contiguous; the stride between beams may be
+    // anything. 'zeroed_scratch' has shape (zeroed_scratch_nelts,). The stream must belong to
+    // cuda_device_id. Requires Params::xmd.
     //
-    // Blocks only if the event thread is 'nslots' calls behind (back-pressure).
+    // Blocks only if the event thread is 'nevent_slots' calls behind (back-pressure).
     //
     // Lifetimes. The batch must stay valid until the work queued on 'stream' has finished
-    // (launch() queues two kernels, and the second one reads the batch too).
+    // (process_batch() queues two kernels, and the second one reads the batch too).
     //
     // The NULL stream is allowed, but is not the default.
-    void launch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
+    void process_batch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Entry point. End of stream (see GpuGrouperBase::flush()). After the last flush() call,
-    // launch() and flush() throw.
-    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
+    // process_batch() and flush() throw.
+    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Entry points. Low-level calls: process one batch (or one flush() call), writing its events
     // to the caller's arrays: out_events (bpb, K, 4) and out_nevents (bpb), on the GPU or in
     // pinned host memory (af_rhost), contiguous, 16-byte aligned (see "OUTPUT" above). Same
-    // call-order rules as launch(), but the CALLER orders a batch's consecutive chunks on the
-    // GPU (same stream, or an event), and reads the outputs once the stream has finished. Can't
-    // be mixed with launch() and flush() on one object (throws). Used by test_random() and
-    // time_selected().
-    void launch_raw(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch,
-                    const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
-                    cudaStream_t stream);
-    void flush_raw(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch,
+    // call-order rules as process_batch(), but the CALLER orders a batch's consecutive chunks on
+    // the GPU (same stream, or an event), and reads the outputs once the stream has finished.
+    // Can't be mixed with process_batch() and flush() on one object (throws). Used by
+    // test_random() and time_selected().
+    void process_batch_raw(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch,
+                           const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
+                           cudaStream_t stream);
+    void flush_raw(long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch,
                    const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
                    cudaStream_t stream);
 
@@ -218,13 +220,13 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // ------------------------  Members  ------------------------
 
     // Members inherited from GpuGrouperBase: plan, cuda_device_id, initial_chunk, xmd,
-    // sifter_client, total_beams, beams_per_batch, nbatches, ntrees, nflush, scratch_nelts, and
-    // resource_tracker (rates "per call to launch()").
+    // sifter_client, total_beams, beams_per_batch, nbatches, ntrees, flush_nchunks,
+    // zeroed_scratch_nelts, and resource_tracker (rates "per call to process_batch()").
 
     long max_events_per_beam = 0;   // K = plan->config.grouper_max_events_per_beam
     double snr_threshold = 0;       // = plan->config.grouper_snr_threshold
     ksgpu::Dtype dtype;             // = plan->dtype (float16 or float32)
-    long nslots = 0;                // slots in the host event ring
+    long nevent_slots = 0;          // slots in the host event ring
 
     std::shared_ptr<BowtieGrouperGeometry> geometry;   // tree geometry, seams and lags
     std::shared_ptr<BowtieGpuLayout> layout;           // ring layout, tiles and sort key
@@ -238,36 +240,37 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     ksgpu::Array<uint> ring_argmax;  // history ring
     ksgpu::Array<int> gpu_tables;    // static tables used by the kernels
 
-    // Host event ring, in pinned host memory: slot (seq_id % nslots) holds the outputs of
-    // launch() or flush() call seq_id, until the event thread has converted them.
-    ksgpu::Array<uint> host_events;     // shape (nslots, beams_per_batch, K, 4)
-    ksgpu::Array<uint> host_nevents;    // shape (nslots, beams_per_batch)
+    // Host event ring, in pinned host memory: slot (seq_id % nevent_slots) holds the outputs of
+    // process_batch() or flush() call seq_id, until the event thread has converted them.
+    ksgpu::Array<uint> host_events;     // shape (nevent_slots, beams_per_batch, K, 4)
+    ksgpu::Array<uint> host_nevents;    // shape (nevent_slots, beams_per_batch)
 
 protected:
-    GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nslots);
+    GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nevent_slots);
 
-    // Which calls the object takes: launch_raw()/flush_raw(), or launch()/flush().
+    // Which calls the object takes: process_batch_raw()/flush_raw(), or process_batch()/flush().
     enum class Mode { unset, raw, pipeline };
 
     // Protected by the base class 'mutex'.
     bool allocate_called = false;   // allocate() called-once guard, set at entry
     bool is_allocated = false;      // set at the end of allocate(), with the event thread
-    Mode mode = Mode::unset;        // set by the first launch/flush call
+    Mode mode = Mode::unset;        // set by the first process_batch/flush call
     long nconsumed = 0;             // calls converted by the event thread
     long nseq_total = -1;           // total calls, once the last flush() call has been made
     long num_events_dropped = 0;    // see get_num_events_dropped()
 
-    // slot_cv -- waiters: launch() and flush() (predicate: seq_id - nconsumed < nslots, or
-    //   stopped). Signaled on: each update of nconsumed by the event thread, and _on_stop().
+    // slot_cv -- waiters: process_batch() and flush() (predicate: seq_id - nconsumed <
+    //   nevent_slots, or stopped). Signaled on: each update of nconsumed by the event thread,
+    //   and _on_stop().
     mutable std::condition_variable slot_cv;
 
     // Used only by the caller's thread(s), which serialize their calls (see GpuGrouperBase).
     BowtieCallOrder call_order;
 
-    // Ordering of launch() and flush() calls on the GPU, created by the constructor. Producer:
-    // each call (record(seq_id)). Consumers: (1) the call for the same batch in the next chunk,
-    // whose stream waits for it, so that chunks reach the history ring in order; (2) the event
-    // thread, which waits for each call's kernels before reading its host slot.
+    // Ordering of process_batch() and flush() calls on the GPU, created by the constructor.
+    // Producer: each call (record(seq_id)). Consumers: (1) the call for the same batch in the
+    // next chunk, whose stream waits for it, so that chunks reach the history ring in order;
+    // (2) the event thread, which waits for each call's kernels before reading its host slot.
     std::shared_ptr<CudaEventRingbuf> evrb;
 
     // The event thread, spawned by allocate() (with the handle published under 'mutex'), and
@@ -280,18 +283,18 @@ protected:
     // Entry-point bodies. The public methods stop the object if the body throws.
     void _allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator);
     void _pipeline_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch,
-                        const ksgpu::Array<ulong> &scratch, cudaStream_t stream);
-    void _raw_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch,
+                        const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream);
+    void _raw_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch,
                    const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents, cudaStream_t stream);
 
-    // Helper for the four launch/flush calls: under 'mutex', checks the stopped state, that
-    // allocate() has been called, and the mode (setting it on the first call).
+    // Helper for the four process_batch/flush calls: under 'mutex', checks the stopped state,
+    // that allocate() has been called, and the mode (setting it on the first call).
     void _start_call(Mode m, const char *method_name);
 
     // Queues the kernels of one call. The input vectors are empty in a flush call. The caller
     // checks and advances call_order.
     void _launch_kernels(const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
-                         const ksgpu::Array<ulong> &scratch, const ksgpu::Array<uint> &out_events,
+                         const ksgpu::Array<ulong> &zeroed_scratch, const ksgpu::Array<uint> &out_events,
                          const ksgpu::Array<uint> &out_nevents, long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
 
     void worker_main();
@@ -312,13 +315,13 @@ struct ReferenceBowtieGrouper
     // Inputs (host, length ntrees): out_max[itree], out_argmax[itree] with shape
     // (beams_per_batch, ndm_out, nt_out). Returns EVERY event decided in this call (not
     // truncated to max_events_per_beam), sorted by beam and then best first. Same call-order
-    // rules as GpuBowtieGrouper::launch().
-    std::vector<BowtieEvent> apply(const std::vector<ksgpu::Array<float>> &out_max,
-                                   const std::vector<ksgpu::Array<uint>> &out_argmax,
-                                   long ichunk, long ibatch);
+    // rules as GpuBowtieGrouper::process_batch().
+    std::vector<BowtieEvent> process_batch(const std::vector<ksgpu::Array<float>> &out_max,
+                                           const std::vector<ksgpu::Array<uint>> &out_argmax,
+                                           long ichunk, long ibatch);
 
     // Same as GpuBowtieGrouper::flush().
-    long nflush = 0;
+    long flush_nchunks = 0;
     std::vector<BowtieEvent> flush(long ichunk, long ibatch);
 
     // ------------------------  Members  ------------------------
@@ -340,13 +343,13 @@ struct ReferenceBowtieGrouper
 
     BowtieCallOrder call_order;
 
-    // Helper for apply() and flush(): shifts the batch's history by one chunk, appending
+    // Helper for process_batch() and flush(): shifts the batch's history by one chunk, appending
     // 'out_max' and 'out_argmax' (or zeros, if the vectors are empty).
     void _shift_history(const std::vector<ksgpu::Array<float>> &out_max,
                         const std::vector<ksgpu::Array<uint>> &out_argmax,
                         long ibatch);
 
-    // Helper for apply() and flush(): returns the events decided in call (ichunk, ibatch).
+    // Helper for process_batch() and flush(): returns the events decided in call (ichunk, ibatch).
     std::vector<BowtieEvent> _decide(long ichunk, long ibatch) const;
 };
 

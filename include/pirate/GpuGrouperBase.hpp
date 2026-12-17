@@ -26,7 +26,7 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 
 
 // GpuGrouperBase: a GPU grouper. It consumes the dedisperser's output, one batch of beams
-// (a GpuDedisperser::Outputs) per launch() call, and produces FrbEventLists. Subclasses:
+// (a GpuDedisperser::Outputs) per process_batch() call, and produces FrbEventLists. Subclasses:
 //
 //   - GpuBowtieGrouper (GpuBowtieGrouper.hpp) runs in this process, on the caller's stream.
 //   - GpuExternalGrouper (GpuExternalGrouper.hpp) forwards each batch to a grouper process,
@@ -36,29 +36,30 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //
 // Calls:
 //
-//   - launch() is called once per batch, in seq_id order (checked). Then, if nflush > 0,
-//     flush() is called for chunks nchunks, ..., nchunks + nflush - 1.
+//   - process_batch() is called once per batch, in seq_id order (checked). Then, if
+//     flush_nchunks > 0, flush() is called for chunks nchunks, ..., nchunks + flush_nchunks - 1.
 //   - Calls made from different threads must be serialized by the caller. (GpuDedisperser
-//     calls launch() from the thread that calls its release_input_and_launch_dd_kernels().)
-//   - launch() may block for back-pressure (GpuBowtieGrouper blocks if its event thread is
-//     'nslots' calls behind), but never for long in steady state.
+//     calls process_batch() from the thread that calls its
+//     release_input_and_launch_dd_kernels().)
+//   - process_batch() may block for back-pressure (GpuBowtieGrouper blocks if its event thread
+//     is 'nevent_slots' calls behind), but never for long in steady state.
 //
 // Ownership:
 //
 //   - The grouper owns its persistent state (e.g. the bowtie's history ring) and its event
 //     output, and orders every access to them. That includes the order between a batch's
 //     consecutive chunks, which may run on different streams.
-//   - The caller owns the CUDA stream, the scratch array (one per stream that may be in use at
-//     once, see 'scratch_nelts'), the batch's memory, and the call order.
+//   - The caller owns the CUDA stream, the zeroed scratch array (one per stream that may be in
+//     use at once, see 'zeroed_scratch_nelts'), the batch's memory, and the call order.
 //
 // Overwriting a batch. A caller may overwrite batch seq_id (or reuse its memory) once both:
 //
-//   (a) GPU side: the work that launch() queued on its stream has finished, or the caller's own
-//       stream waits for it;
+//   (a) GPU side: the work that process_batch() queued on its stream has finished, or the
+//       caller's own stream waits for it;
 //   (b) host side: wait_until_released(seq_id) has returned.
 //
 // For GpuBowtieGrouper, (b) is immediate. For GpuExternalGrouper, (a) is immediate, since
-// launch() queues no GPU work that reads the batch.
+// process_batch() queues no GPU work that reads the batch.
 //
 // Events. A grouper hands off each FrbEventList it produces (GpuGrouperBase::_put_events()):
 //
@@ -67,14 +68,14 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //     requires this order.
 //   - With a sifter client (Params::sifter_client), each list goes to
 //     FrbSifterClient::send_events(), which doesn't block, and copies its input. Its errors
-//     (e.g. a full queue) stop the grouper, and the next launch() rethrows them.
+//     (e.g. a full queue) stop the grouper, and the next process_batch() rethrows them.
 //   - Without one, lists go onto an unbounded queue, which get_events() reads, so someone
 //     must call get_events().
 //
 // End of stream. get_events() reports the end after the lists of the last flush() call. If
-// nflush == 0, there is no flush() call, and only stop() ends the stream.
+// flush_nchunks == 0, there is no flush() call, and only stop() ends the stream.
 //
-// Synchronous groupers. A subclass whose launch() waits for the GPU works, but attached to
+// Synchronous groupers. A subclass whose process_batch() waits for the GPU works, but attached to
 // GpuDedisperser it stalls the thread that queues all of the dedisperser's GPU work (the
 // caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
 //
@@ -86,8 +87,8 @@ struct GpuGrouperBase
 {
     // Subclasses take any further arguments as constructor arguments.
     struct Params {
-        // The plan supplies the beam layout and tree shapes that launch() checks its input
-        // against. (Only GpuBowtieGrouper reads the plan's grouper_* params.)
+        // The plan supplies the beam layout and tree shapes that process_batch() checks its
+        // input against. (Only GpuBowtieGrouper reads the plan's grouper_* params.)
         std::shared_ptr<DedispersionPlan> plan;
 
         int cuda_device_id = -1;                          // required
@@ -127,43 +128,44 @@ struct GpuGrouperBase
     long nbatches = 0;              // = total_beams / beams_per_batch
     long ntrees = 0;                // = plan->ntrees
 
-    // Footprint of allocate() (GPU and host memory), and per-call costs of launch().
+    // Footprint of allocate() (GPU and host memory), and per-call costs of process_batch().
     ResourceTracker resource_tracker;
 
-    // Per-stream scratch: 'scratch_nelts' uint64 words, zeroed at allocation and never written
-    // by the caller afterwards (the grouper keeps whatever invariant it needs, e.g. the bowtie
-    // resets its counters at the end of each call). 0 means the grouper needs no scratch (pass
-    // an empty array).
-    long scratch_nelts = 0;
+    // Per-stream zeroed scratch: 'zeroed_scratch_nelts' uint64 words, zeroed at allocation and
+    // never written by the caller afterwards (the grouper keeps whatever invariant it needs, e.g.
+    // the bowtie resets its counters at the end of each call). 0 means the grouper needs no
+    // scratch (pass an empty array).
+    long zeroed_scratch_nelts = 0;
 
     // Called once. Allocates the grouper's persistent state: exactly resource_tracker's gmem
     // footprint from gpu_allocator, and its hmem footprint from host_allocator.
     virtual void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) = 0;
 
-    // Optional. If called, it is called once, after allocate() and before the first launch().
-    // 'ring' is the caller's buffer of batch slots (nbeams = nslots * beams_per_batch), and
-    // every batch later passed to launch() must be one of its slots. Default: does nothing.
+    // Optional. If called, it is called once, after allocate() and before the first
+    // process_batch(). 'ring' is the caller's buffer of batch slots (nbeams = nslots *
+    // beams_per_batch), and every batch later passed to process_batch() must be one of its slots. Default: does nothing.
     // GpuExternalGrouper requires it, since it exports the ring to the grouper process.
     virtual void init_ring(const GpuDedisperser::Outputs &ring) { }
 
     // Processes one batch: nbeams == beams_per_batch, and seq_id is
     // (ichunk_zero_based * nbatches + ibeam / beams_per_batch). Work starts when 'stream'
-    // reaches this point. 'scratch' has shape (scratch_nelts,), on the GPU, and isn't used by
-    // any other call that may run at the same time. See "Calls" and "Overwriting a batch" above.
-    virtual void launch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch,
-                        cudaStream_t stream) = 0;
+    // reaches this point. 'zeroed_scratch' has shape (zeroed_scratch_nelts,), on the GPU, and
+    // isn't used by any other call that may run at the same time. See "Calls" and "Overwriting
+    // a batch" above.
+    virtual void process_batch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch,
+                               cudaStream_t stream) = 0;
 
     // Blocks until the grouper no longer reads batch 'seq_id', apart from the GPU work that
-    // launch() queued on its stream. (See "Overwriting a batch" above.) Returns at once if
+    // process_batch() queued on its stream. (See "Overwriting a batch" above.) Returns at once if
     // seq_id < 0. Default: returns at once.
     virtual void wait_until_released(long seq_id) { }
 
-    // End of stream. After the last launch() (for chunk nchunks-1), call flush() for ichunk =
-    // nchunks, ..., nchunks + nflush - 1, with every ibatch in the usual order. Same rules as
-    // launch(). (If nflush == 0, flush() must not be called.) GpuExternalGrouper doesn't
-    // support flush(), and throws.
-    long nflush = 0;
-    virtual void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch,
+    // End of stream. After the last process_batch() (for chunk nchunks-1), call flush() for
+    // ichunk = nchunks, ..., nchunks + flush_nchunks - 1, with every ibatch in the usual order.
+    // Same rules as process_batch(). (If flush_nchunks == 0, flush() must not be called.)
+    // GpuExternalGrouper doesn't support flush(), and throws.
+    long flush_nchunks = 0;
+    virtual void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch,
                        cudaStream_t stream) = 0;
 
     // Blocking. Returns the next event list, or std::nullopt at the end of the stream (after the
@@ -189,7 +191,7 @@ protected:
     virtual void _on_stop(std::exception_ptr e) const { }
 
     // Helper for entry points: rethrows the saved error, or throws if stopped. Caller holds
-    // 'mutex', and passes a class-qualified name, e.g. "GpuBowtieGrouper::launch".
+    // 'mutex', and passes a class-qualified name, e.g. "GpuBowtieGrouper::process_batch".
     void _throw_if_stopped(const char *method_name);
 
     // Checks a batch against the plan (dtype, nbeams, ibeam, ntrees, per-tree shapes, on GPU,

@@ -26,20 +26,21 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 // GpuExternalGrouper: a GpuGrouperBase that forwards each batch to a grouper in another
 // process (an FrbGrouper, e.g. 'pirate_frb run toy_grouper'), over the frb_grouper.proto
 // protocol: the ring of batch slots is exported once over CUDA IPC, then each batch passed to
-// launch() is announced with a "produced" message once the GPU has written it, and the grouper
-// process acks each batch when it has finished reading it. The grouper process produces the
-// events (and sends them to the sifter itself), so get_events() throws.
+// process_batch() is announced with a "produced" message once the GPU has written it, and the
+// grouper process acks each batch when it has finished reading it. The grouper process produces
+// the events (and sends them to the sifter itself), so get_events() throws.
 //
 // Usage: FrbServer builds one next to its DedispersionPlan and passes it to its GpuDedisperser
-// (GpuDedisperser::Params::grouper), which calls allocate(), init_ring() and launch() in turn.
+// (GpuDedisperser::Params::grouper), which calls allocate(), init_ring() and process_batch() in
+// turn.
 //
 //   - allocate() records the GPU allocator's base: the IPC export covers the whole allocation,
 //     and the ring passed to init_ring() must be its first allocation.
 //   - init_ring() spawns two threads. The send thread connects to the grouper, sends the
 //     handshake, then sends a "produced" message for each batch once its GPU work has finished.
 //     The receive thread reads the acks, which wait_until_released() waits for.
-//   - launch() queues no GPU work, and never blocks in steady state (see the evrb_produced
-//     sizing comment in the .cpp).
+//   - process_batch() queues no GPU work, and never blocks in steady state (see the
+//     evrb_produced sizing comment in the .cpp).
 //   - flush() throws: the protocol has no end-of-stream message.
 //
 // Thread-backed class (notes/thread_backed_class.md), with its stop-pattern state in
@@ -47,8 +48,8 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 // error on a stopped instance, and any throw stops the object.
 //
 // Errors. If the grouper process goes away, the receive thread stops this object, and the
-// error reaches the caller at its next launch() or wait_until_released(). While no data flows,
-// a dead grouper is therefore not noticed.
+// error reaches the caller at its next process_batch() or wait_until_released(). While no data
+// flows, a dead grouper is therefore not noticed.
 
 struct GpuExternalGrouper : public GpuGrouperBase
 {
@@ -69,16 +70,16 @@ struct GpuExternalGrouper : public GpuGrouperBase
     void init_ring(const GpuDedisperser::Outputs &ring) override;
 
     // Checks that 'batch' is the next seq_id, and is its slot of the ring, then records a CUDA
-    // event on 'stream'. The send thread sends "produced" once the event has fired. 'scratch'
-    // is unused (scratch_nelts == 0).
-    void launch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
+    // event on 'stream'. The send thread sends "produced" once the event has fired.
+    // 'zeroed_scratch' is unused (zeroed_scratch_nelts == 0).
+    void process_batch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Blocks until the grouper process has acked batch seq_id. Returns at once if seq_id < 0,
     // or if the ack has arrived. Throws if stopped, including while blocked.
     void wait_until_released(long seq_id) override;
 
     // Throws: the protocol has no end-of-stream message.
-    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
+    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Throws: the grouper process produces the events.
     std::optional<FrbEventList> get_events() override;
@@ -99,7 +100,7 @@ struct GpuExternalGrouper : public GpuGrouperBase
     GpuDedisperser::Outputs ring;
     long nslots = 0;                    // = ring.nbeams / beams_per_batch
 
-    // Producer: launch() (the caller's thread). Consumer: the send thread, which sends
+    // Producer: process_batch() (the caller's thread). Consumer: the send thread, which sends
     // "produced" once the event has fired. Published under 'mutex' by init_ring().
     std::shared_ptr<CudaEventRingbuf> evrb_produced;
 
@@ -127,7 +128,7 @@ protected:
     bool ring_initialized = false;   // init_ring() called-once guard
     bool handshake_done = false;     // set by the send thread after the HandshakeReply
     long nreleased = 0;              // (last acked seq_id) + 1, set by the receive thread
-    long next_seq_id = 0;            // next seq_id expected by launch()
+    long next_seq_id = 0;            // next seq_id expected by process_batch()
 
     // Spawned by init_ring(), with the handles published under 'mutex'; joined in the destructor.
     std::thread send_thread;
@@ -143,7 +144,7 @@ protected:
     // Entry-point bodies. The public methods stop the object if the body throws.
     void _allocate(BumpAllocator &gpu_allocator);
     void _init_ring(const GpuDedisperser::Outputs &ring);
-    void _launch(const GpuDedisperser::Outputs &batch, cudaStream_t stream);
+    void _process_batch(const GpuDedisperser::Outputs &batch, cudaStream_t stream);
 
     void send_thread_main();
     void _send_thread_main();

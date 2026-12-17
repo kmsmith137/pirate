@@ -103,7 +103,7 @@ struct BowtieGrouperGeometry
     long nt_in = 0;        // native samples per chunk (= config.time_samples_per_chunk)
     long smin = 0;         // smallest cell side over all trees
     long emax = 0;         // largest early_trigger_level
-    long nflush = 0;       // max over rows of ceil(lag / nt): see GpuBowtieGrouper::flush()
+    long flush_nchunks = 0;       // max over rows of ceil(lag / nt): see GpuBowtieGrouper::flush()
     vector<Tree> trees;
 
     // R and W are the plan's grouper_dm_reach and grouper_waist_bins.
@@ -197,12 +197,12 @@ BowtieGrouperGeometry::BowtieGrouperGeometry(const DedispersionPlan &plan)
         xassert_divisible(t.y2lo, smin);
     }
 
-    // nflush = max ceil(lag/nt): the last real column of a row is decided this many chunks
-    // after the last chunk of data.
-    nflush = 0;
+    // flush_nchunks = max ceil(lag/nt): the last real column of a row is decided this many
+    // chunks after the last chunk of data.
+    flush_nchunks = 0;
     for (const Tree &t: trees) {
         long lag_max = (t.nseam > 0) ? t.lag_seam : L;
-        nflush = std::max(nflush, (lag_max + t.nt - 1) / t.nt);
+        flush_nchunks = std::max(flush_nchunks, (lag_max + t.nt - 1) / t.nt);
     }
 }
 
@@ -509,7 +509,7 @@ static void check_grouper_plan(const DedispersionPlan &plan)
 
 void BowtieCallOrder::check(long ichunk, long ibatch, bool is_flush) const
 {
-    const char *name = is_flush ? "flush()" : "launch()";
+    const char *name = is_flush ? "flush()" : "process_batch()";
 
     if (finished) {
         stringstream ss;
@@ -525,10 +525,10 @@ void BowtieCallOrder::check(long ichunk, long ibatch, bool is_flush) const
     }
 
     if (!is_flush && (nchunks >= 0))
-        throw runtime_error("Bowtie grouper: launch() called after flush()");
+        throw runtime_error("Bowtie grouper: process_batch() called after flush()");
 
-    if (is_flush && (nflush == 0))
-        throw runtime_error("Bowtie grouper: flush() called, but nflush == 0 (every cell has already been decided)");
+    if (is_flush && (flush_nchunks == 0))
+        throw runtime_error("Bowtie grouper: flush() called, but flush_nchunks == 0 (every cell has already been decided)");
 
     if (is_flush && (nchunks < 0) && (ibatch != 0))
         throw runtime_error("Bowtie grouper: the first flush() call must have ibatch=0 (i.e. come after every batch of the last chunk)");
@@ -546,7 +546,7 @@ void BowtieCallOrder::advance(bool is_flush)
         expected_ichunk++;
     }
 
-    if ((nchunks >= 0) && (expected_ichunk == nchunks + nflush))
+    if ((nchunks >= 0) && (expected_ichunk == nchunks + flush_nchunks))
         finished = true;
 }
 
@@ -563,7 +563,7 @@ namespace {
 struct BgCell
 {
     float snr = 0.0f;
-    uint token = 0;
+    uint argmax_token = 0;
 };
 
 // A cell's position in the strict order.
@@ -580,7 +580,7 @@ struct BgRank
 
 static bool is_candidate(const BgCell &c, float tau)
 {
-    return std::isfinite(c.snr) && (c.snr >= tau) && (parse_argmax_token(c.token).Dcore != 0);
+    return std::isfinite(c.snr) && (c.snr >= tau) && (parse_argmax_token(c.argmax_token).Dcore != 0);
 }
 
 
@@ -728,10 +728,10 @@ ReferenceBowtieGrouper::ReferenceBowtieGrouper(const shared_ptr<DedispersionPlan
     this->beams_per_batch = plan->beams_per_batch;
     this->nbatches = xdiv(total_beams, beams_per_batch);
     this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
-    this->nflush = geometry->nflush;
+    this->flush_nchunks = geometry->flush_nchunks;
 
     call_order.nbatches = nbatches;
-    call_order.nflush = nflush;
+    call_order.flush_nchunks = flush_nchunks;
 
     // History depth. A call for chunk s decides columns >= s*nt - lag, with lag <= fac_up*L <= 2L.
     // Reading back from there: a bowtie reaches L columns further back; a finer neighbour's parent
@@ -803,7 +803,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch) co
             long i = (ibeam * g.trees[itree].ndm + idm) * nh + c;
             BgCell ret;
             ret.snr = hist_max[itree].data[i];
-            ret.token = hist_argmax[itree].data[i];
+            ret.argmax_token = hist_argmax[itree].data[i];
             return ret;
         };
 
@@ -822,7 +822,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch) co
                     BowtieEvent e;
                     e.ibeam = ibeam;
                     e.snr = c.snr;
-                    e.token = c.token;
+                    e.argmax_token = c.argmax_token;
                     e.itree = itree;
                     e.idm = idm;
                     e.it = it;
@@ -838,7 +838,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch) co
 }
 
 
-vector<BowtieEvent> ReferenceBowtieGrouper::apply(const vector<Array<float>> &out_max, const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
+vector<BowtieEvent> ReferenceBowtieGrouper::process_batch(const vector<Array<float>> &out_max, const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
 {
     xassert_eq(long(out_max.size()), ntrees);
     xassert_eq(long(out_argmax.size()), ntrees);
@@ -874,7 +874,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::flush(long ichunk, long ibatch)
 //
 // GPU kernels.
 //
-// Each launch() queues two kernels on the caller's stream:
+// Each process_batch() queues two kernels on the caller's stream:
 //
 //   bowtie_grouper_step: decides this call's cells and writes the outputs. One threadblock per
 //     tile (see BowtieGpuLayout), and one grid row per beam of the batch.
@@ -938,7 +938,7 @@ struct BgCallArgs
     long ichunk;
     long beam0;                // global index of the batch's first beam
     long ring_nelts_per_beam;
-    int end_chunk_rel;         // first chunk with no data, relative to ichunk: 1 in launch(), <= 0 in flush()
+    int end_chunk_rel;         // first chunk with no data, relative to ichunk: 1 in process_batch(), <= 0 in flush()
     int R, W, K;
     float tau;
     int tsh, ysh;
@@ -1543,22 +1543,22 @@ static void build_gpu_tables(const BowtieGrouperGeometry &g, BowtieGpuLayout &la
 }
 
 
-shared_ptr<GpuBowtieGrouper> GpuBowtieGrouper::create(const GpuGrouperBase::Params &params, long nslots)
+shared_ptr<GpuBowtieGrouper> GpuBowtieGrouper::create(const GpuGrouperBase::Params &params, long nevent_slots)
 {
-    xassert_ge(nslots, 0L);
+    xassert_ge(nevent_slots, 0L);
 
     // Note: can't use make_shared since the constructor is protected.
-    return shared_ptr<GpuBowtieGrouper> (new GpuBowtieGrouper(params, nslots));
+    return shared_ptr<GpuBowtieGrouper> (new GpuBowtieGrouper(params, nevent_slots));
 }
 
 
-GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nslots_) :
+GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nevent_slots_) :
     GpuGrouperBase(params)
 {
     // The base class constructor has checked the plan pointer, cuda_device_id and the metadata
     // (if any), and set ntrees and the beam layout.
     check_grouper_plan(*plan);
-    xassert_ge(nslots_, 0L);
+    xassert_ge(nevent_slots_, 0L);
 
     // cudaFuncSetAttribute() below, and the CUDA events that CudaEventRingbuf creates (at the
     // end of this constructor), apply to the current device.
@@ -1567,18 +1567,18 @@ GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long ns
     this->max_events_per_beam = plan->config.grouper_max_events_per_beam;
     this->snr_threshold = plan->config.grouper_snr_threshold;
     this->dtype = plan->dtype;
-    this->nslots = (nslots_ > 0) ? nslots_ : (4 * nbatches);
+    this->nevent_slots = (nevent_slots_ > 0) ? nevent_slots_ : (4 * nbatches);
     this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
     this->layout = make_shared<BowtieGpuLayout> (*geometry);
     build_gpu_tables(*geometry, *layout);
-    this->nflush = geometry->nflush;
+    this->flush_nchunks = geometry->flush_nchunks;
     this->ring_nelts_per_beam = layout->ring_nelts_per_beam;
 
     long K = max_events_per_beam;
-    this->scratch_nelts = 3 * beams_per_batch + 2 * beams_per_batch * layout->nblk_tiles * K;
+    this->zeroed_scratch_nelts = 3 * beams_per_batch + 2 * beams_per_batch * layout->nblk_tiles * K;
 
     call_order.nbatches = nbatches;
-    call_order.nflush = nflush;
+    call_order.flush_nchunks = flush_nchunks;
 
     // Shared memory. The attribute is per-kernel (shared by all GpuBowtieGrouper instances on
     // the device), so we set it to the largest value that any instance can need, not to this
@@ -1614,13 +1614,13 @@ GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long ns
     resource_tracker.add_gmem_footprint("bowtie_ring_max", total_beams * ring_nelts_per_beam * ST, true);
     resource_tracker.add_gmem_footprint("bowtie_ring_argmax", total_beams * ring_nelts_per_beam * 4, true);
     resource_tracker.add_gmem_footprint("bowtie_tables", long(layout->tables.size()) * 4, true);
-    resource_tracker.add_hmem_footprint("bowtie_host_events", nslots * beams_per_batch * K * 16, true);
-    resource_tracker.add_hmem_footprint("bowtie_host_nevents", nslots * beams_per_batch * 4, true);
+    resource_tracker.add_hmem_footprint("bowtie_host_events", nevent_slots * beams_per_batch * K * 16, true);
+    resource_tracker.add_hmem_footprint("bowtie_host_nevents", nevent_slots * beams_per_batch * 4, true);
 
     // Consumers: see the declaration of 'evrb'. For max_size, see the record() in
     // _pipeline_call(). Created in the constructor body, after 'set_device' (a member
     // initializer would run before it).
-    this->evrb = make_shared<CudaEventRingbuf> ("bowtie", /*nconsumers=*/ 2, /*max_size=*/ std::max(nbatches, nslots));
+    this->evrb = make_shared<CudaEventRingbuf> ("bowtie", /*nconsumers=*/ 2, /*max_size=*/ std::max(nbatches, nevent_slots));
 }
 
 
@@ -1639,7 +1639,7 @@ GpuBowtieGrouper::~GpuBowtieGrouper()
 
 void GpuBowtieGrouper::_on_stop(std::exception_ptr e) const
 {
-    // Wakes a launch() or flush() waiting for a host slot.
+    // Wakes a process_batch() or flush() waiting for a host slot.
     slot_cv.notify_all();
 
     // Wakes the event thread if it is waiting for a call's record() (but not if it is parked in
@@ -1718,8 +1718,8 @@ void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &ho
     long K = max_events_per_beam;
     long host_nbytes_before = host_allocator.get_nbytes_allocated();
 
-    this->host_events = host_allocator.allocate_array<uint> ({nslots, beams_per_batch, K, 4});
-    this->host_nevents = host_allocator.allocate_array<uint> ({nslots, beams_per_batch});
+    this->host_events = host_allocator.allocate_array<uint> ({nevent_slots, beams_per_batch, K, 4});
+    this->host_nevents = host_allocator.allocate_array<uint> ({nevent_slots, beams_per_batch});
 
     long host_nbytes_allocated = host_allocator.get_nbytes_allocated() - host_nbytes_before;
     xassert_ge(host_nbytes_allocated, resource_tracker.get_hmem_footprint());
@@ -1750,7 +1750,7 @@ void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &ho
 // (GpuGrouperBase::_check_batch()). The caller checks the call order (BowtieCallOrder::check())
 // before, and advances it after.
 void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &out_max, const vector<Array<uint>> &out_argmax,
-                                       const Array<ulong> &scratch, const Array<uint> &out_events, const Array<uint> &out_nevents,
+                                       const Array<ulong> &zeroed_scratch, const Array<uint> &out_events, const Array<uint> &out_nevents,
                                        long ichunk, long ibatch, cudaStream_t stream, bool is_flush)
 {
     long K = max_events_per_beam;
@@ -1758,8 +1758,8 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &out_max, const
     xassert(is_allocated);
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
     xassert_shape_eq(out_nevents, ({beams_per_batch}));
-    xassert_shape_eq(scratch, ({scratch_nelts}));
-    xassert(scratch.on_gpu() && scratch.is_fully_contiguous());
+    xassert_shape_eq(zeroed_scratch, ({zeroed_scratch_nelts}));
+    xassert(zeroed_scratch.on_gpu() && zeroed_scratch.is_fully_contiguous());
 
     // The outputs may be on the GPU, or in pinned host memory, which the kernel writes directly.
     xassert(out_events.on_gpu() || (out_events.aflags & af_rhost));
@@ -1824,7 +1824,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &out_max, const
 
     if (dtype == Dtype::native<float>()) {
         bowtie_grouper_step<float> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
-            (tab, inp, ca, (const float *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, scratch.data);
+            (tab, inp, ca, (const float *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, zeroed_scratch.data);
         CUDA_PEEK("bowtie_grouper_step<float>");
         if (!is_flush) {
             bowtie_grouper_ring_update<float> <<< update_grid, bg_nthreads, 0, stream >>>
@@ -1834,7 +1834,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &out_max, const
     }
     else {
         bowtie_grouper_step<__half> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
-            (tab, inp, ca, (const __half *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, scratch.data);
+            (tab, inp, ca, (const __half *) ring_max.data, ring_argmax.data, out_events.data, out_nevents.data, zeroed_scratch.data);
         CUDA_PEEK("bowtie_grouper_step<__half>");
         if (!is_flush) {
             bowtie_grouper_ring_update<__half> <<< update_grid, bg_nthreads, 0, stream >>>
@@ -1856,19 +1856,19 @@ void GpuBowtieGrouper::_start_call(Mode m, const char *method_name)
     if (mode == Mode::unset)
         mode = m;
     else if (mode != m)
-        throw runtime_error(string(method_name) + "(): the low-level calls (launch_raw(), flush_raw()) and"
-                            " the pipeline calls (launch(), flush()) can't be mixed on one GpuBowtieGrouper");
+        throw runtime_error(string(method_name) + "(): the low-level calls (process_batch_raw(), flush_raw()) and"
+                            " the pipeline calls (process_batch(), flush()) can't be mixed on one GpuBowtieGrouper");
 
     if ((m == Mode::pipeline) && !xmd)
         throw runtime_error(string(method_name) + "(): requires GpuGrouperBase::Params::xmd, to convert events"
-                            " to physical units (the low-level calls launch_raw() and flush_raw() don't)");
+                            " to physical units (the low-level calls process_batch_raw() and flush_raw() don't)");
 }
 
 
-void GpuBowtieGrouper::launch(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch, cudaStream_t stream)
+void GpuBowtieGrouper::process_batch(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     try {
-        _pipeline_call(&batch, -1, -1, scratch, stream);
+        _pipeline_call(&batch, -1, -1, zeroed_scratch, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -1876,10 +1876,10 @@ void GpuBowtieGrouper::launch(const GpuDedisperser::Outputs &batch, const Array<
 }
 
 
-void GpuBowtieGrouper::flush(long ichunk, long ibatch, const Array<ulong> &scratch, cudaStream_t stream)
+void GpuBowtieGrouper::flush(long ichunk, long ibatch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     try {
-        _pipeline_call(nullptr, ichunk, ibatch, scratch, stream);
+        _pipeline_call(nullptr, ichunk, ibatch, zeroed_scratch, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -1887,11 +1887,12 @@ void GpuBowtieGrouper::flush(long ichunk, long ibatch, const Array<ulong> &scrat
 }
 
 
-// Body of launch(), and of flush() (batch == nullptr, and (ichunk, ibatch) given). The call's
-// kernels write host slot (seq_id % nslots), and the event thread converts the slot once the
-// kernels have finished (_worker_main()). The order of the steps below matters, see comments.
+// Body of process_batch(), and of flush() (batch == nullptr, and (ichunk, ibatch) given). The
+// call's kernels write host slot (seq_id % nevent_slots), and the event thread converts the slot
+// once the kernels have finished (_worker_main()). The order of the steps below matters, see
+// comments.
 void GpuBowtieGrouper::_pipeline_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch,
-                                      const Array<ulong> &scratch, cudaStream_t stream)
+                                      const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
     bool is_flush = (batch == nullptr);
     const char *method_name = is_flush ? "GpuBowtieGrouper::flush" : "GpuBowtieGrouper::launch";
@@ -1912,16 +1913,16 @@ void GpuBowtieGrouper::_pipeline_call(const GpuDedisperser::Outputs *batch, long
     call_order.check(ichunk, ibatch, is_flush);
 
     long seq_id = ichunk * nbatches + ibatch;
-    long slot = seq_id % nslots;
+    long slot = seq_id % nevent_slots;
 
     // Back-pressure. The kernels below write host slot 'slot', so the event thread must have
-    // converted its previous contents (call seq_id - nslots). This blocks only if the event
-    // thread is nslots calls behind.
+    // converted its previous contents (call seq_id - nevent_slots). This blocks only if the event
+    // thread is nevent_slots calls behind.
     {
         std::unique_lock<std::mutex> lock(mutex);
         for (;;) {
             _throw_if_stopped(method_name);
-            if (seq_id - nconsumed < nslots)
+            if (seq_id - nconsumed < nevent_slots)
                 break;
             slot_cv.wait(lock);
         }
@@ -1936,7 +1937,7 @@ void GpuBowtieGrouper::_pipeline_call(const GpuDedisperser::Outputs *batch, long
     static const vector<Array<void>> no_max;
     static const vector<Array<uint>> no_argmax;
 
-    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, scratch,
+    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, zeroed_scratch,
                     host_events.slice(0, slot), host_nevents.slice(0, slot), ichunk, ibatch, stream, is_flush);
 
     call_order.advance(is_flush);
@@ -1951,18 +1952,18 @@ void GpuBowtieGrouper::_pipeline_call(const GpuDedisperser::Outputs *batch, long
     // The call's last action. blocking=false, although one consumer (the event thread) is on
     // another thread (notes/cuda_event_ringbuf.md recommends blocking=true then), because the
     // ring can't overflow: when call seq_id records, consumer (1) has consumed seq_id - nbatches
-    // (the wait() above), and the event thread has consumed at least seq_id - nslots (the
-    // back-pressure wait above). So at most max(nbatches, nslots) = evrb->max_size events are
-    // in the ring.
+    // (the wait() above), and the event thread has consumed at least seq_id - nevent_slots (the
+    // back-pressure wait above). So at most max(nbatches, nevent_slots) = evrb->max_size events
+    // are in the ring.
     evrb->record(stream, seq_id, /*blocking=*/ false);
 }
 
 
-void GpuBowtieGrouper::launch_raw(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch,
+void GpuBowtieGrouper::process_batch_raw(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch,
                                   const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
     try {
-        _raw_call(&batch, -1, -1, scratch, out_events, out_nevents, stream);
+        _raw_call(&batch, -1, -1, zeroed_scratch, out_events, out_nevents, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -1970,11 +1971,11 @@ void GpuBowtieGrouper::launch_raw(const GpuDedisperser::Outputs &batch, const Ar
 }
 
 
-void GpuBowtieGrouper::flush_raw(long ichunk, long ibatch, const Array<ulong> &scratch,
+void GpuBowtieGrouper::flush_raw(long ichunk, long ibatch, const Array<ulong> &zeroed_scratch,
                                  const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
     try {
-        _raw_call(nullptr, ichunk, ibatch, scratch, out_events, out_nevents, stream);
+        _raw_call(nullptr, ichunk, ibatch, zeroed_scratch, out_events, out_nevents, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -1982,12 +1983,12 @@ void GpuBowtieGrouper::flush_raw(long ichunk, long ibatch, const Array<ulong> &s
 }
 
 
-// Body of launch_raw(), and of flush_raw() (batch == nullptr, and (ichunk, ibatch) given).
-void GpuBowtieGrouper::_raw_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch, const Array<ulong> &scratch,
+// Body of process_batch_raw(), and of flush_raw() (batch == nullptr, and (ichunk, ibatch) given).
+void GpuBowtieGrouper::_raw_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch, const Array<ulong> &zeroed_scratch,
                                  const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
     bool is_flush = (batch == nullptr);
-    const char *method_name = is_flush ? "GpuBowtieGrouper::flush_raw" : "GpuBowtieGrouper::launch_raw";
+    const char *method_name = is_flush ? "GpuBowtieGrouper::flush_raw" : "GpuBowtieGrouper::process_batch_raw";
 
     // See _pipeline_call().
     ksgpu::CudaSetDevice set_device(cuda_device_id);
@@ -2004,7 +2005,7 @@ void GpuBowtieGrouper::_raw_call(const GpuDedisperser::Outputs *batch, long ichu
     static const vector<Array<uint>> no_argmax;
 
     call_order.check(ichunk, ibatch, is_flush);
-    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, scratch,
+    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, zeroed_scratch,
                     out_events, out_nevents, ichunk, ibatch, stream, is_flush);
     call_order.advance(is_flush);
 }
@@ -2033,10 +2034,11 @@ void GpuBowtieGrouper::_worker_main()
     CUDA_CALL(cudaSetDevice(cuda_device_id));
 
     for (long seq_id = 0; ; seq_id++) {
-        // Waits for launch() or flush() call seq_id to record its event, then for its kernels.
+        // Waits for process_batch() or flush() call seq_id to record its event, then for its
+        // kernels.
         evrb->synchronize(seq_id, /*blocking=*/ true);
 
-        long slot = seq_id % nslots;
+        long slot = seq_id % nevent_slots;
         long ichunk = seq_id / nbatches;
         long ibatch = seq_id % nbatches;
 
@@ -2056,7 +2058,7 @@ void GpuBowtieGrouper::_worker_main()
             last = (seq_id + 1 == nseq_total);
         }
 
-        // notify_all, although at most one thread waits (launch() and flush() calls are
+        // notify_all, although at most one thread waits (process_batch() and flush() calls are
         // serialized), so it costs nothing extra.
         slot_cv.notify_all();
 
@@ -2097,7 +2099,7 @@ FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, 
         ibeam.data[i] = e.ibeam;
         idm.data[i] = e.idm;
         it.data[i] = e.it;
-        token.data[i] = e.token;
+        token.data[i] = e.argmax_token;
         snr.data[i] = e.snr;   // float32 -> float64 (exact)
     }
 
@@ -2134,7 +2136,7 @@ vector<BowtieEvent> GpuBowtieGrouper::unpack_events(const Array<uint> &out_event
             BowtieEvent e;
             e.ibeam = ibatch * beams_per_batch + b;
             memcpy(&e.snr, &w0, sizeof(float));
-            e.token = out_events.at({b,i,1});
+            e.argmax_token = out_events.at({b,i,1});
             e.itree = w2 >> 24;
             e.idm = w2 & 0xffffff;
             xassert(e.itree < ntrees);
@@ -2439,7 +2441,7 @@ void BowtieTestInstance::print(ostream &os) const
        << ", max_events_per_beam=" << config.grouper_max_events_per_beam
        << ", snr_threshold=" << config.grouper_snr_threshold
        << ", total_beams=" << plan->beams_per_gpu << ", beams_per_batch=" << plan->beams_per_batch
-       << ", nchunks=" << nchunks << ", nflush=" << g.nflush << ", nstreams=" << nstreams
+       << ", nchunks=" << nchunks << ", flush_nchunks=" << g.flush_nchunks << ", nstreams=" << nstreams
        << ", data=" << mode << "\n";
 
     for (long itree = 0; itree < g.ntrees; itree++) {
@@ -2521,13 +2523,13 @@ static Array<T> gpu_chunk(const Array<T> &arr, long ichunk, long b0, long b1, bo
 static string event_str(const BowtieEvent &e)
 {
     stringstream ss;
-    ss << "(ibeam=" << e.ibeam << ", snr=" << e.snr << ", token=" << e.token << ", itree=" << e.itree
+    ss << "(ibeam=" << e.ibeam << ", snr=" << e.snr << ", argmax_token=" << e.argmax_token << ", itree=" << e.itree
        << ", idm=" << e.idm << ", it=" << e.it << ")";
     return ss.str();
 }
 
 
-// Wraps one chunk of one batch as a GpuDedisperser::Outputs, for GpuGrouperBase::launch().
+// Wraps one chunk of one batch as a GpuDedisperser::Outputs, for GpuGrouperBase::process_batch().
 // 'out_max' and 'out_argmax' have length ntrees, with shapes (beams_per_batch, ndm_out, nt_out).
 static GpuDedisperser::Outputs make_test_batch(const DedispersionPlan &plan, const vector<Array<void>> &out_max,
                                                const vector<Array<uint>> &out_argmax, long ichunk, long ibatch)
@@ -2574,7 +2576,7 @@ static void compare_events(const vector<BowtieEvent> &gpu_events, const Array<ui
         for (long i = 0; ok && (i < ncmp); i++) {
             const BowtieEvent &x = gv[i];
             const BowtieEvent &y = rv[i];
-            ok = (x.snr == y.snr) && (x.token == y.token) && (x.itree == y.itree) && (x.idm == y.idm) && (x.it == y.it);
+            ok = (x.snr == y.snr) && (x.argmax_token == y.argmax_token) && (x.itree == y.itree) && (x.idm == y.idm) && (x.it == y.it);
         }
 
         if (ok)
@@ -2612,17 +2614,17 @@ void GpuBowtieGrouper::test_random()
 
     // Stream the data through the reference, chunk by chunk, then flush.
     ReferenceBowtieGrouper ref(ti.plan);
-    xassert_eq(ref.nflush, g.nflush);
+    xassert_eq(ref.flush_nchunks, g.flush_nchunks);
 
     // Every event of every call, as (ibeam, itree, idm, it), and the call that decided it.
     using Cell = std::tuple<long,long,long,long>;
     std::map<Cell, long> decided_by;
     long nevents = 0;
 
-    long ncalls = (ti.nchunks + g.nflush) * nbatches;
+    long ncalls = (ti.nchunks + g.flush_nchunks) * nbatches;
     vector<vector<BowtieEvent>> ref_calls(ncalls);   // indexed by (ichunk * nbatches + ibatch)
 
-    for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
+    for (long ichunk = 0; ichunk < ti.nchunks + g.flush_nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
             vector<BowtieEvent> &ref_events = ref_calls.at(ichunk * nbatches + ibatch);
 
@@ -2634,7 +2636,7 @@ void GpuBowtieGrouper::test_random()
                     in_max[itree] = ti.snr[itree].slice(0, ibatch*bpb, (ibatch+1)*bpb).slice(2, ichunk*nt, (ichunk+1)*nt);
                     in_argmax[itree] = ti.token[itree].slice(0, ibatch*bpb, (ibatch+1)*bpb).slice(2, ichunk*nt, (ichunk+1)*nt);
                 }
-                ref_events = ref.apply(in_max, in_argmax, ichunk, ibatch);
+                ref_events = ref.process_batch(in_max, in_argmax, ichunk, ibatch);
             }
             else
                 ref_events = ref.flush(ichunk, ibatch);
@@ -2653,11 +2655,11 @@ void GpuBowtieGrouper::test_random()
         }
     }
 
-    // After the last flush() call, launch() and flush() throw.
-    xassert(ref.call_order.finished || (g.nflush == 0));
+    // After the last flush() call, process_batch() and flush() throw.
+    xassert(ref.call_order.finished || (g.flush_nchunks == 0));
     bool threw = false;
     try {
-        ref.flush(ti.nchunks + g.nflush, 0);
+        ref.flush(ti.nchunks + g.flush_nchunks, 0);
     } catch (const std::exception &) {
         threw = true;
     }
@@ -2671,7 +2673,7 @@ void GpuBowtieGrouper::test_random()
             BgCell ret;
             if ((it >= 0) && (it < ti.nchunks * g.trees[itree].nt)) {
                 ret.snr = ti.snr[itree].at({ibeam,idm,it});
-                ret.token = ti.token[itree].at({ibeam,idm,it});
+                ret.argmax_token = ti.token[itree].at({ibeam,idm,it});
             }
             return ret;
         };
@@ -2692,10 +2694,10 @@ void GpuBowtieGrouper::test_random()
     xassert_eq(noffline, nevents);
 
     // GPU: the same stream, with batch 'ibatch' on CUDA stream (ibatch % nstreams), each stream
-    // with its own scratch, and no host synchronization between calls. The input layout is drawn
-    // so that the beam stride varies (see chunked_layout()). The low-level calls (launch_raw()
-    // and flush_raw()) write each call's events to its own output arrays, so that all calls can
-    // be checked after one synchronization. The output arrays are either on the GPU, or in
+    // with its own zeroed scratch, and no host synchronization between calls. The input layout is
+    // drawn so that the beam stride varies (see chunked_layout()). The low-level calls
+    // (process_batch_raw() and flush_raw()) write each call's events to its own output arrays, so
+    // that all calls can be checked after one synchronization. The output arrays are either on the GPU, or in
     // pinned host memory, which the kernel writes directly.
     long K = plan.config.grouper_max_events_per_beam;
 
@@ -2705,7 +2707,7 @@ void GpuBowtieGrouper::test_random()
     params.cuda_device_id = 0;
     shared_ptr<GpuBowtieGrouper> gpu_p = GpuBowtieGrouper::create(params);
     GpuBowtieGrouper &gpu = *gpu_p;
-    xassert_eq(gpu.nflush, g.nflush);
+    xassert_eq(gpu.flush_nchunks, g.flush_nchunks);
 
     BumpAllocator gpu_allocator(af_gpu | af_zero, -1);  // dummy allocator
     BumpAllocator host_allocator(af_rhost, -1);         // dummy allocator (for the unused host event ring)
@@ -2716,9 +2718,9 @@ void GpuBowtieGrouper::test_random()
     cout << "    outputs in " << (host_outputs ? "pinned host memory" : "GPU memory") << endl;
 
     vector<CudaStreamWrapper> streams = CudaStreamWrapper::create_vector(ti.nstreams);
-    vector<Array<ulong>> stream_scratch(ti.nstreams);
+    vector<Array<ulong>> stream_zeroed_scratch(ti.nstreams);
     for (long i = 0; i < ti.nstreams; i++)
-        stream_scratch[i] = Array<ulong> ({gpu.scratch_nelts}, af_gpu | af_zero);
+        stream_zeroed_scratch[i] = Array<ulong> ({gpu.zeroed_scratch_nelts}, af_gpu | af_zero);
 
     bool max_chunk_major = rand_bool();
     bool argmax_chunk_major = rand_bool();
@@ -2734,11 +2736,11 @@ void GpuBowtieGrouper::test_random()
     vector<Array<uint>> out_events(ncalls);
     vector<Array<uint>> out_nevents(ncalls);
 
-    for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
+    for (long ichunk = 0; ichunk < ti.nchunks + g.flush_nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
             long icall = ichunk * nbatches + ibatch;
             cudaStream_t stream = streams.at(ibatch % ti.nstreams);
-            const Array<ulong> &scratch = stream_scratch.at(ibatch % ti.nstreams);
+            const Array<ulong> &zeroed_scratch = stream_zeroed_scratch.at(ibatch % ti.nstreams);
             out_events[icall] = Array<uint> ({bpb, K, 4}, out_aflags);
             out_nevents[icall] = Array<uint> ({bpb}, out_aflags);
 
@@ -2749,16 +2751,16 @@ void GpuBowtieGrouper::test_random()
                     in_max[itree] = gpu_chunk(gpu_max[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, max_chunk_major);
                     in_argmax[itree] = gpu_chunk(gpu_argmax[itree], ichunk, ibatch*bpb, (ibatch+1)*bpb, argmax_chunk_major);
                 }
-                gpu.launch_raw(make_test_batch(plan, in_max, in_argmax, ichunk, ibatch), scratch, out_events[icall], out_nevents[icall], stream);
+                gpu.process_batch_raw(make_test_batch(plan, in_max, in_argmax, ichunk, ibatch), zeroed_scratch, out_events[icall], out_nevents[icall], stream);
             }
             else
-                gpu.flush_raw(ichunk, ibatch, scratch, out_events[icall], out_nevents[icall], stream);
+                gpu.flush_raw(ichunk, ibatch, zeroed_scratch, out_events[icall], out_nevents[icall], stream);
         }
     }
 
     CUDA_CALL(cudaDeviceSynchronize());
 
-    for (long ichunk = 0; ichunk < ti.nchunks + g.nflush; ichunk++) {
+    for (long ichunk = 0; ichunk < ti.nchunks + g.flush_nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
             long icall = ichunk * nbatches + ibatch;
             Array<uint> ev = out_events[icall].to_host();
@@ -2768,17 +2770,17 @@ void GpuBowtieGrouper::test_random()
         }
     }
 
-    // Each call leaves the scratch counters at zero.
+    // Each call leaves the zeroed scratch's counters at zero.
     for (long i = 0; i < ti.nstreams; i++) {
-        Array<ulong> h = stream_scratch[i].to_host();
+        Array<ulong> h = stream_zeroed_scratch[i].to_host();
         for (long j = 0; j < 3*bpb; j++)
             xassert_eq(h.data[j], 0UL);
     }
 
-    // After the last flush() call, launch() and flush() throw.
+    // After the last flush() call, process_batch_raw() and flush_raw() throw.
     threw = false;
     try {
-        gpu.flush_raw(ti.nchunks + g.nflush, 0, stream_scratch[0], out_events[0], out_nevents[0], streams[0]);
+        gpu.flush_raw(ti.nchunks + g.flush_nchunks, 0, stream_zeroed_scratch[0], out_events[0], out_nevents[0], streams[0]);
     } catch (const std::exception &) {
         threw = true;
     }
@@ -2950,10 +2952,11 @@ void GpuBowtieGrouper::time_selected()
                 gpu.allocate(gpu_allocator, host_allocator);
                 xassert_ge(nwarmup, gpu.layout->Hc + 1);
 
-                // All calls are on one stream, so they share one scratch array. Each batch gets its
-                // own output arrays, so that the last chunk's outputs survive for every batch.
+                // All calls are on one stream, so they share one zeroed scratch array. Each batch
+                // gets its own output arrays, so that the last chunk's outputs survive for every
+                // batch.
                 long nbatches = gpu.nbatches;
-                Array<ulong> scratch({gpu.scratch_nelts}, af_gpu | af_zero);
+                Array<ulong> zeroed_scratch({gpu.zeroed_scratch_nelts}, af_gpu | af_zero);
                 vector<Array<uint>> out_events(nbatches);
                 vector<Array<uint>> out_nevents(nbatches);
                 for (long ib = 0; ib < nbatches; ib++) {
@@ -2976,7 +2979,7 @@ void GpuBowtieGrouper::time_selected()
                             in_max[itree] = gpu_max[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
                             in_argmax[itree] = gpu_argmax[ichunk % 3][itree].slice(0, ib*bpb, (ib+1)*bpb);
                         }
-                        gpu.launch_raw(make_test_batch(*plan, in_max, in_argmax, ichunk, ib), scratch, out_events[ib], out_nevents[ib], stream);
+                        gpu.process_batch_raw(make_test_batch(*plan, in_max, in_argmax, ichunk, ib), zeroed_scratch, out_events[ib], out_nevents[ib], stream);
                     }
                 }
 

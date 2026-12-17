@@ -237,9 +237,9 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         resource_tracker.add_gmem_footprint("out_argmax", out_nelts * 4, true);  // uint = 4 bytes
     }
 
-    // Grouper: its persistent state (GPU and host memory), plus one scratch array per compute
-    // stream (see allocate()). Its plan must be ours: the grouper checks every batch against its
-    // own plan's shapes. Its device and initial_chunk must be ours too: it checks each batch's
+    // Grouper: its persistent state (GPU and host memory), plus one zeroed scratch array per
+    // compute stream (see allocate()). Its plan must be ours: the grouper checks every batch
+    // against its own plan's shapes. Its device and initial_chunk must be ours too: it checks each batch's
     // ichunk_fpga_based, and its kernels run on our streams.
     if (params.grouper) {
         xassert(params.grouper->plan == params.plan);
@@ -248,9 +248,9 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->resource_tracker += params.grouper->resource_tracker;
 
         // One footprint entry per array, so that each allocation is aligned separately.
-        if (params.grouper->scratch_nelts > 0)
+        if (params.grouper->zeroed_scratch_nelts > 0)
             for (long i = 0; i < nstreams; i++)
-                resource_tracker.add_gmem_footprint("grouper_scratch", params.grouper->scratch_nelts * 8, true);
+                resource_tracker.add_gmem_footprint("grouper_zeroed_scratch", params.grouper->zeroed_scratch_nelts * 8, true);
     }
 
     // The kernel-launching code makes assumptions about the MegaRingbuf buffer sizes.
@@ -355,8 +355,8 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         this->evrb_release_output[c] = make_shared<CudaEventRingbuf> (name, 1, no + S);
     }
 
-    // grouper (only if params.grouper): producer D (the grouper launch); consumer cdd2-launch
-    // (D, lag no). span = no, on thread D.
+    // grouper (only if params.grouper): producer D (GpuGrouperBase::process_batch()); consumer
+    // cdd2-launch (D, lag no). span = no, on thread D.
     if (params.grouper)
         this->evrb_grouper = make_shared<CudaEventRingbuf> ("grouper", 1, no);
 
@@ -467,15 +467,15 @@ void GpuDedisperser::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host
     this->lds_kernel->allocate(gpu_allocator);
     this->g2g_copy_kernel->allocate(gpu_allocator);
 
-    // The grouper's persistent state, and one scratch array per compute stream (zeroed, since
-    // gpu_allocator has af_zero). These go after all of our own allocations, so that
+    // The grouper's persistent state, and one zeroed scratch array per compute stream (zeroed
+    // since gpu_allocator has af_zero). These go after all of our own allocations, so that
     // output_ringbuf stays first in the gpu_allocator (which GpuExternalGrouper's CUDA IPC
     // export requires), and the footprint checks below cover them.
     if (params.grouper) {
         params.grouper->allocate(gpu_allocator, host_allocator);
-        if (params.grouper->scratch_nelts > 0)
+        if (params.grouper->zeroed_scratch_nelts > 0)
             for (long i = 0; i < nstreams; i++)
-                this->grouper_scratch.push_back(gpu_allocator.allocate_array<ulong> ({params.grouper->scratch_nelts}));
+                this->grouper_zeroed_scratch.push_back(gpu_allocator.allocate_array<ulong> ({params.grouper->zeroed_scratch_nelts}));
     }
 
     long gpu_nbytes_allocated = gpu_allocator.get_nbytes_allocated() - gpu_nbytes_before;
@@ -1140,7 +1140,7 @@ void GpuDedisperser::_launch_dedispersion_kernels(long seq_id, cudaStream_t stre
     //
     // The grouper (if any) is one more consumer of the output slot. Its release
     // has two parts (see "Overwriting a batch" in GpuGrouperBase.hpp): a
-    // host-side wait, and the GPU work that its launch() queued, which
+    // host-side wait, and the GPU work that its process_batch() queued, which
     // evrb_grouper tracks.
 
     evrb_h2g->wait(compute_stream, seq_id);                                          // producer (h2g)
@@ -1158,17 +1158,19 @@ void GpuDedisperser::_launch_dedispersion_kernels(long seq_id, cudaStream_t stre
 
     // Grouper, on the same compute stream as the cdd2 kernel it reads from. It goes after
     // evrb_cdd2->record(), so that the other output consumers and the h2g prefetch below don't
-    // wait for it. It reads only the output slot and its scratch array: the grouper orders its
-    // own state (e.g. the bowtie's history ring, and its host event ring) itself.
+    // wait for it. It reads only the output slot and its zeroed scratch array: the grouper orders
+    // its own state (e.g. the bowtie's history ring, and its host event ring) itself.
     //
-    // grouper kernel: inbufs=[output slot iout], outbufs=[], plus scratch and grouper-owned state
-    //   output slot: producers=[cdd2]   (same stream)
-    //   scratch:     grouper_scratch[istream], used only by the grouper calls on this stream
+    // grouper kernel: inbufs=[output slot iout], outbufs=[], plus zeroed scratch and grouper-owned
+    // state
+    //   output slot:    producers=[cdd2]   (same stream)
+    //   zeroed scratch: grouper_zeroed_scratch[istream], used only by the grouper calls on this
+    //                   stream
 
     if (params.grouper) {
         static const Array<ulong> no_scratch;
-        const Array<ulong> &scratch = grouper_scratch.empty() ? no_scratch : grouper_scratch.at(seq_id % nstreams);
-        params.grouper->launch(_output_batch(seq_id), scratch, compute_stream);
+        const Array<ulong> &zeroed_scratch = grouper_zeroed_scratch.empty() ? no_scratch : grouper_zeroed_scratch.at(seq_id % nstreams);
+        params.grouper->process_batch(_output_batch(seq_id), zeroed_scratch, compute_stream);
         // blocking=false: the only consumer (cdd2-launch) is on this thread (D).
         evrb_grouper->record(compute_stream, seq_id, /*blocking=*/false);
     }
@@ -1508,65 +1510,6 @@ static long count_dropped(const vector<BowtieEvent> &events, long K)
 }
 
 
-static void print_event_list(stringstream &ss, const FrbEventList &l)
-{
-    ss << "    coverage: ichunk=" << l.ichunk << ", beams [" << l.ibeam_start << ", " << l.ibeam_end
-       << "), coarsegrain_snr size " << l.coarsegrain_snr.size << ", " << l.size << " events\n";
-
-    for (long i = 0; i < l.size; i++) {
-        ss << "    [" << i << "] beam_id=" << l.beam_ids.data[i] << ", fpga_timestamp=" << l.fpga_timestamps.data[i]
-           << ", dm=" << l.dms.data[i] << ", snr=" << l.snrs.data[i] << ", rfi_prob=" << l.rfi_probs.data[i]
-           << ", width_ms=" << l.widths_ms.data[i] << ", subband=[" << l.subband_freqs_lo_MHz.data[i]
-           << "," << l.subband_freqs_hi_MHz.data[i] << "] MHz, tree_index=" << l.tree_indices.data[i] << "\n";
-    }
-}
-
-
-template<typename T>
-static bool same_elements(const Array<T> &a, const Array<T> &b, long n)
-{
-    for (long i = 0; i < n; i++)
-        if (a.data[i] != b.data[i])
-            return false;
-    return true;
-}
-
-
-// Throws unless the two lists are exactly equal (every member, and the coverage), printing both.
-static void assert_event_lists_equal(const FrbEventList &gpu, const FrbEventList &ref, long ichunk, long ibatch)
-{
-    gpu.check();
-    ref.check();
-
-    long n = gpu.size;
-    bool ok = (gpu.size == ref.size)
-        && (gpu.ichunk == ref.ichunk) && (gpu.ibeam_start == ref.ibeam_start) && (gpu.ibeam_end == ref.ibeam_end)
-        && (gpu.coarsegrain_snr.size == ref.coarsegrain_snr.size)
-        && same_elements(gpu.coarsegrain_snr, ref.coarsegrain_snr, gpu.coarsegrain_snr.size)
-        && same_elements(gpu.beam_ids, ref.beam_ids, n)
-        && same_elements(gpu.fpga_timestamps, ref.fpga_timestamps, n)
-        && same_elements(gpu.dms, ref.dms, n)
-        && same_elements(gpu.snrs, ref.snrs, n)
-        && same_elements(gpu.rfi_probs, ref.rfi_probs, n)
-        && same_elements(gpu.widths_ms, ref.widths_ms, n)
-        && same_elements(gpu.subband_freqs_lo_MHz, ref.subband_freqs_lo_MHz, n)
-        && same_elements(gpu.subband_freqs_hi_MHz, ref.subband_freqs_hi_MHz, n)
-        && same_elements(gpu.tree_indices, ref.tree_indices, n);
-
-    if (ok)
-        return;
-
-    stringstream ss;
-    ss.precision(17);
-    ss << "GpuDedisperser::test_one(): the grouper's event list for call (ichunk,ibatch)=(" << ichunk << "," << ibatch
-       << ") differs from the reference's\n  GPU grouper (GpuBowtieGrouper::get_events()):\n";
-    print_event_list(ss, gpu);
-    ss << "  reference (ReferenceBowtieGrouper, through GpuBowtieGrouper::to_event_list()):\n";
-    print_event_list(ss, ref);
-    throw runtime_error(ss.str());
-}
-
-
 // Checks the grouper's next event list against the reference's events for call (ichunk, ibatch).
 // Accumulates the reference's dropped events (beyond the first K of a beam) in 'ndropped_ref'.
 static void check_grouper_call(GpuBowtieGrouper &grouper, const vector<BowtieEvent> &ref_events,
@@ -1579,7 +1522,16 @@ static void check_grouper_call(GpuBowtieGrouper &grouper, const vector<BowtieEve
     std::optional<FrbEventList> ev = grouper.get_events();
     xassert_msg(ev.has_value(), "GpuBowtieGrouper::get_events() ended the stream early");
     FrbEventList ref = grouper.to_event_list(truncate_per_beam(ref_events, K), ichunk, ibatch);
-    assert_event_lists_equal(*ev, ref, ichunk, ibatch);
+
+    if (*ev != ref) {
+        stringstream ss;
+        ss << "GpuDedisperser::test_one(): the grouper's event list for call (ichunk,ibatch)=(" << ichunk << "," << ibatch
+           << ") differs from the reference's\n  GPU grouper (GpuBowtieGrouper::get_events()):\n";
+        ev->print(ss, "    ");
+        ss << "  reference (ReferenceBowtieGrouper, through GpuBowtieGrouper::to_event_list()):\n";
+        ref.print(ss, "    ");
+        throw runtime_error(ss.str());
+    }
 
     // An inequality: the event thread usually runs several calls ahead of this test (which
     // queues a whole group of batches, then checks them one by one), so its count may already
@@ -1715,7 +1667,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     // dedisperser's own GPU outputs. (So this checks the plumbing -- the dedisperser's calls, the
     // grouper's synchronization, its host event ring and event thread, and the conversion to
     // FrbEventLists -- rather than the grouping itself, which 'test --gbg' checks on data built
-    // to exercise it.) 'nslots' is drawn so that the grouper's back-pressure wait is reached.
+    // to exercise it.) 'nevent_slots' is drawn so that the grouper's back-pressure wait is reached.
     shared_ptr<GpuBowtieGrouper> grouper;
     shared_ptr<ReferenceBowtieGrouper> ref_grouper;
     long nevents_checked = 0;
@@ -1728,11 +1680,11 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         gp.initial_chunk = initial_chunk;
         gp.xmd = xmd;
 
-        long nslots = ksgpu::rand_element({ 1L, 2L, nbatches, 0L });
-        grouper = GpuBowtieGrouper::create(gp, nslots);
+        long nevent_slots = ksgpu::rand_element({ 1L, 2L, nbatches, 0L });
+        grouper = GpuBowtieGrouper::create(gp, nevent_slots);
         ref_grouper = make_shared<ReferenceBowtieGrouper> (plan);
 
-        cout << "    // grouper: nslots = " << nslots << " (" << grouper->nslots << " slots), nflush = " << grouper->nflush
+        cout << "    // grouper: nevent_slots = " << nevent_slots << " (" << grouper->nevent_slots << " slots), flush_nchunks = " << grouper->flush_nchunks
              << ", max_events_per_beam = " << grouper->max_events_per_beam << endl;
     }
 
@@ -2015,7 +1967,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
                     ref_argmax[itree] = gdd_out.out_argmax.at(itree).to_host();
                 }
 
-                vector<BowtieEvent> ref_events = ref_grouper->apply(ref_max, ref_argmax, ichunk, ibatch);
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_max, ref_argmax, ichunk, ibatch);
                 check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }
@@ -2062,19 +2014,19 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     if (use_grouper) {
         long nflush_calls = 0;
 
-        if (grouper->nflush > 0) {
+        if (grouper->flush_nchunks > 0) {
             // flush() through the pipeline (its only test), called from this thread, which also
-            // made every launch() call (through release_input_and_launch_dd_kernels()), so the
-            // calls are serialized, and the dedisperser makes no more grouper calls. On the GPU,
-            // the grouper orders these calls after the last chunk's launch() calls (which ran on
-            // the compute streams) itself.
-            Array<ulong> test_scratch({grouper->scratch_nelts}, af_gpu | af_zero);
+            // made every process_batch() call (through release_input_and_launch_dd_kernels()), so
+            // the calls are serialized, and the dedisperser makes no more grouper calls. On the
+            // GPU, the grouper orders these calls after the last chunk's process_batch() calls
+            // (which ran on the compute streams) itself.
+            Array<ulong> test_zeroed_scratch({grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
             CudaStreamWrapper test_stream = CudaStreamWrapper::create();
             StreamSyncGuard sync_guard{test_stream};   // declared last, so it runs first on scope exit
 
-            for (long ichunk = nchunks; ichunk < nchunks + grouper->nflush; ichunk++) {
+            for (long ichunk = nchunks; ichunk < nchunks + grouper->flush_nchunks; ichunk++) {
                 for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-                    grouper->flush(ichunk, ibatch, test_scratch, test_stream);
+                    grouper->flush(ichunk, ibatch, test_zeroed_scratch, test_stream);
                     vector<BowtieEvent> ref_events = ref_grouper->flush(ichunk, ibatch);
                     check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
                     nevents_checked += ref_events.size();
