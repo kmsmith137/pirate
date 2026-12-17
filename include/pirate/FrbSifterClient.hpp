@@ -34,9 +34,10 @@ struct XEngineMetadata;   // defined in XEngineMetadata.hpp
 //   - send_configuration(), once: sends the ConfigMessage, and waits for the sifter's reply.
 //
 //   - send_events(), for each time chunk and beam range: the caller hands off the events of one
-//     chunk for a range of beams (e.g. one batch, or all beams). When a chunk's ranges cover all
-//     beams, the client queues one FrbEventsMessage for the chunk. A worker thread sends the
-//     queued messages in order, one RPC at a time.
+//     chunk for a range of beams (e.g. one batch, or all beams), as an FrbEventList whose
+//     coverage (FrbEventList::set_coverage()) names the chunk and range. When a chunk's ranges
+//     cover all beams, the client queues one FrbEventsMessage for the chunk. A worker thread
+//     sends the queued messages in order, one RPC at a time.
 //
 //   - close(), at the end.
 //

@@ -28,7 +28,7 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 
 // The bowtie grouper reduces the dedisperser's S/N maps to a short list of "events" per beam.
 // Its four params are DedispersionConfig::grouper_* (snr_threshold, dm_reach, waist_bins and
-// max_events_per_beam), so a grouper is constructed from a DedispersionPlan alone.
+// max_events_per_beam), so the grouping is determined by the DedispersionPlan alone.
 //
 // INPUT. For each beam and each dedispersion tree 'itree' (DedispersionPlan::trees), the
 // dedisperser produces one time chunk of two arrays with shape (ndm_out, nt_out): out_max
