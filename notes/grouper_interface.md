@@ -134,8 +134,8 @@ with sifter_cm as sifter, grouper_cm as grouper:
         # Hand off the chunk's events for all beams at once (even if nevents==0), with
         # the absolute chunk index. The client sends the FrbEventsMessage from a worker
         # thread, so this call doesn't block.
-        cg_snr = cp.asnumpy(per_beam_max).astype(np.float64)
-        events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, cg_snr)
+        beam_coarse_snr_max = cp.asnumpy(per_beam_max).astype(np.float64)
+        events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, beam_coarse_snr_max)
         sifter.send_events(events)
 ```
 
@@ -146,11 +146,12 @@ with sifter_cm as sifter, grouper_cm as grouper:
 
  - `send_events(events)` hands off the events of one time chunk for a range of beams, and
    doesn't block. The chunk and beam range are the list's "coverage", which the caller sets
-   first with `events.set_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr)`: the
+   first with `events.set_coverage(ichunk, ibeam_start, ibeam_end, coarse_snr_max)`: the
    list is then the complete list of events of chunk `ichunk` for the beam indices
    `[ibeam_start, ibeam_end)`, so an empty list means "no events". Here `ichunk` is the
    absolute chunk index (`ichunk + grouper.initial_chunk` in the example above), and
-   `coarsegrain_snr` is None, or a float64 numpy array with one value per beam of the range.
+   `coarse_snr_max` is None, or a float64 numpy array with one value per beam of the range
+   (the beam's largest coarse SNR in the chunk).
    The example hands off all beams at once, but a grouper that finds events batch by batch
    can hand off each batch's events when the batch is done. The client merges a chunk's beam
    ranges, and when they cover all beams, a worker thread sends the chunk's message to the

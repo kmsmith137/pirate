@@ -16,8 +16,8 @@ of the FrbServer's two grouper modes, with equal odds:
     through an FrbSifterClient to a recording sifter in the test process
     (tests/utils.py: SifterServer). These are plumbing checks: the configuration,
     one message per chunk in chunk order, its coverage, the events' beam ids and
-    S/N threshold, the coarse-grained S/N (one value per beam, at least the S/N
-    of the beam's events), and shutdown. Events aren't compared against a reference: the
+    S/N threshold, coarse_snr_max (one value per beam, at least the S/N of the
+    beam's events), and shutdown. Events aren't compared against a reference: the
     reference dedisperser matches the GPU only within a tolerance, so events near
     threshold could legitimately differ. 'test --gbg' and 'test --dd' cover the
     bowtie itself. The config has a low grouper_snr_threshold, so that the noise
@@ -745,7 +745,7 @@ class ServerTester:
 
     def _check_sifter_message(self, z):
         """Bowtie mode: wait for the sifter's message for zero-based chunk z, and check it
-        (see module docstring). Returns its number of events, and its largest coarsegrain_snr."""
+        (see module docstring). Returns its number of events, and its largest coarse_snr_max."""
         self.framesets.pop(self.c0 + z)
         msg = self._wait_for_sifter_message(z)
         cfg = self.p['config']
@@ -765,9 +765,9 @@ class ServerTester:
         for e in msg.events:
             assert e.snr >= threshold, (e.snr, threshold)
 
-        # coarsegrain_snr: one value per beam, in the order of the metadata's beam ids, finite and
-        # >= 0, and at least the S/N of each of the beam's events (see "COARSE-GRAINED S/N" in
-        # GpuBowtieGrouper.hpp).
+        # coarse_snr_max, in the proto field coarsegrain_snr: one value per beam, in the order of
+        # the metadata's beam ids, finite and >= 0, and at least the S/N of each of the beam's
+        # events (see "COARSE SNR MAX" in GpuBowtieGrouper.hpp).
         cg = np.array(msg.coarsegrain_snr)
         assert cg.shape == (self.p['nbeams'],), cg.shape
         assert np.all(np.isfinite(cg)) and np.all(cg >= 0), cg
@@ -860,7 +860,7 @@ class ServerTester:
         if self.mode == 'bowtie':
             n, cg_max = self._check_sifter_message(z)
             self.nevents += n
-            atomic_print(f"    chunk {z}/{self.nchunks}: OK ({n} events, max coarsegrain_snr = {cg_max:.3g})")
+            atomic_print(f"    chunk {z}/{self.nchunks}: OK ({n} events, max coarse_snr_max = {cg_max:.3g})")
         else:
             maxdiff = self._compare_chunk(z)
             atomic_print(f"    chunk {z}/{self.nchunks}: OK (max |gpu-ref| = {maxdiff:.3g})")

@@ -23,7 +23,7 @@ namespace pirate {
 
 // The per-event array members, as pointer-to-member lists, so that the loops over members in
 // check(), operator==() and concatenate() can't miss one. Keep in sync with the member list in
-// FrbEventList.hpp. (The coverage members are handled separately: coarsegrain_snr has one
+// FrbEventList.hpp. (The coverage members are handled separately: coarse_snr_max has one
 // value per beam, not per event.)
 
 static constexpr Array<long> FrbEventList::*long_members[] = {
@@ -63,16 +63,16 @@ static void _check_member(const Array<T> &arr, long size)
 
 
 // The coverage rules of check() and set_coverage(): all four members unset, or a valid chunk
-// and nonempty beam range, with an optional coarsegrain_snr of one value per beam of the range.
-static void _check_coverage(long ichunk, long ibeam_start, long ibeam_end, const Array<double> &coarsegrain_snr)
+// and nonempty beam range, with an optional coarse_snr_max of one value per beam of the range.
+static void _check_coverage(long ichunk, long ibeam_start, long ibeam_end, const Array<double> &coarse_snr_max)
 {
     if (ichunk < 0) {
-        if ((ichunk != -1) || (ibeam_start != -1) || (ibeam_end != -1) || (coarsegrain_snr.size != 0)) {
+        if ((ichunk != -1) || (ibeam_start != -1) || (ibeam_end != -1) || (coarse_snr_max.size != 0)) {
             stringstream ss;
             ss << "FrbEventList: invalid coverage (ichunk=" << ichunk << ", ibeam_start=" << ibeam_start
-               << ", ibeam_end=" << ibeam_end << ", coarsegrain_snr shape " << coarsegrain_snr.shape_str()
+               << ", ibeam_end=" << ibeam_end << ", coarse_snr_max shape " << coarse_snr_max.shape_str()
                << "): a list without coverage must have ichunk = ibeam_start = ibeam_end = -1,"
-               << " and an empty coarsegrain_snr";
+               << " and an empty coarse_snr_max";
             throw runtime_error(ss.str());
         }
         return;
@@ -85,17 +85,17 @@ static void _check_coverage(long ichunk, long ibeam_start, long ibeam_end, const
         throw runtime_error(ss.str());
     }
 
-    if (coarsegrain_snr.size == 0)
+    if (coarse_snr_max.size == 0)
         return;
 
-    if ((coarsegrain_snr.ndim != 1) || (coarsegrain_snr.shape[0] != (ibeam_end - ibeam_start))
-        || !coarsegrain_snr.on_host() || !coarsegrain_snr.is_fully_contiguous()) {
+    if ((coarse_snr_max.ndim != 1) || (coarse_snr_max.shape[0] != (ibeam_end - ibeam_start))
+        || !coarse_snr_max.on_host() || !coarse_snr_max.is_fully_contiguous()) {
         stringstream ss;
-        ss << "FrbEventList: invalid coverage: expected coarsegrain_snr to be empty, or a 1-d contiguous"
+        ss << "FrbEventList: invalid coverage: expected coarse_snr_max to be empty, or a 1-d contiguous"
            << " host array of length ibeam_end - ibeam_start = " << (ibeam_end - ibeam_start)
-           << ", got shape " << coarsegrain_snr.shape_str()
-           << (coarsegrain_snr.on_host() ? "" : " on the GPU")
-           << (coarsegrain_snr.is_fully_contiguous() ? "" : " (not contiguous)");
+           << ", got shape " << coarse_snr_max.shape_str()
+           << (coarse_snr_max.on_host() ? "" : " on the GPU")
+           << (coarse_snr_max.is_fully_contiguous() ? "" : " (not contiguous)");
         throw runtime_error(ss.str());
     }
 }
@@ -110,7 +110,7 @@ void FrbEventList::check() const
     for (auto m: double_members)
         _check_member(this->*m, size);
 
-    _check_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr);
+    _check_coverage(ichunk, ibeam_start, ibeam_end, coarse_snr_max);
 }
 
 
@@ -135,7 +135,7 @@ bool FrbEventList::operator==(const FrbEventList &other) const
     if ((size != other.size) || (ichunk != other.ichunk) || (ibeam_start != other.ibeam_start) || (ibeam_end != other.ibeam_end))
         return false;
 
-    if ((coarsegrain_snr.size != other.coarsegrain_snr.size) || !_same_elements(coarsegrain_snr, other.coarsegrain_snr, coarsegrain_snr.size))
+    if ((coarse_snr_max.size != other.coarse_snr_max.size) || !_same_elements(coarse_snr_max, other.coarse_snr_max, coarse_snr_max.size))
         return false;
 
     for (auto m: long_members)
@@ -163,12 +163,12 @@ void FrbEventList::print(ostream &os, const string &indent) const
         ss << "no coverage\n";
     else {
         ss << "coverage: ichunk=" << ichunk << ", beams [" << ibeam_start << ", " << ibeam_end << "), ";
-        if (coarsegrain_snr.size == 0)
-            ss << "no coarsegrain_snr\n";
+        if (coarse_snr_max.size == 0)
+            ss << "no coarse_snr_max\n";
         else {
-            ss << "coarsegrain_snr=[";
-            for (long i = 0; i < coarsegrain_snr.size; i++)
-                ss << (i ? ", " : "") << coarsegrain_snr.data[i];
+            ss << "coarse_snr_max=[";
+            for (long i = 0; i < coarse_snr_max.size; i++)
+                ss << (i ? ", " : "") << coarse_snr_max.data[i];
             ss << "]\n";
         }
     }
@@ -184,7 +184,7 @@ void FrbEventList::print(ostream &os, const string &indent) const
 }
 
 
-void FrbEventList::set_coverage(long ichunk_, long ibeam_start_, long ibeam_end_, const Array<double> &coarsegrain_snr_)
+void FrbEventList::set_coverage(long ichunk_, long ibeam_start_, long ibeam_end_, const Array<double> &coarse_snr_max_)
 {
     // A list without coverage is made with without_coverage(), not by passing -1 here.
     if (ichunk_ < 0) {
@@ -193,12 +193,12 @@ void FrbEventList::set_coverage(long ichunk_, long ibeam_start_, long ibeam_end_
         throw runtime_error(ss.str());
     }
 
-    _check_coverage(ichunk_, ibeam_start_, ibeam_end_, coarsegrain_snr_);
+    _check_coverage(ichunk_, ibeam_start_, ibeam_end_, coarse_snr_max_);
 
     this->ichunk = ichunk_;
     this->ibeam_start = ibeam_start_;
     this->ibeam_end = ibeam_end_;
-    this->coarsegrain_snr = coarsegrain_snr_;
+    this->coarse_snr_max = coarse_snr_max_;
 }
 
 
@@ -208,7 +208,7 @@ FrbEventList FrbEventList::without_coverage() const
     ret.ichunk = -1;
     ret.ibeam_start = -1;
     ret.ibeam_end = -1;
-    ret.coarsegrain_snr = Array<double> ();
+    ret.coarse_snr_max = Array<double> ();
     return ret;
 }
 

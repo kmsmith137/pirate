@@ -102,14 +102,14 @@ def _deep_copy(ev):
     """A deep copy of an FrbEventList, including its coverage."""
     ret = _copy(ev)
     if ev.has_coverage():
-        ret.set_coverage(ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.copy())
+        ret.set_coverage(ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarse_snr_max.copy())
     return ret
 
 
-def _with_coverage(ev, ichunk, ibeam_start, ibeam_end, coarsegrain_snr=None):
+def _with_coverage(ev, ichunk, ibeam_start, ibeam_end, coarse_snr_max=None):
     """A shallow copy of 'ev', with the given coverage."""
     ret = ev.without_coverage()
-    ret.set_coverage(ichunk, ibeam_start, ibeam_end, coarsegrain_snr)
+    ret.set_coverage(ichunk, ibeam_start, ibeam_end, coarse_snr_max)
     return ret
 
 
@@ -182,15 +182,15 @@ def _test_event_list_basics():
 
 def _draw_coverage():
     """Random values of the four coverage members, as (ichunk, ibeam_start, ibeam_end,
-    coarsegrain_snr or None, valid), where 'valid' says whether FrbEventList.check() accepts
+    coarse_snr_max or None, valid), where 'valid' says whether FrbEventList.check() accepts
     them. About half the draws are valid. The invalid ones are partial coverage (some of the
-    three integers -1), ibeam_start < 0, ibeam_start >= ibeam_end, a coarsegrain_snr of the
-    wrong length, and a coarsegrain_snr without coverage."""
+    three integers -1), ibeam_start < 0, ibeam_start >= ibeam_end, a coarse_snr_max of the
+    wrong length, and a coarse_snr_max without coverage."""
 
     ichunk = random.randint(0, 10**9)
     b0 = random.randint(0, 10)
     b1 = b0 + random.randint(1, 10)
-    # None and a zero-length array both mean "no coarsegrain_snr".
+    # None and a zero-length array both mean "no coarse_snr_max".
     cg = random.choice([None, np.zeros(0), np.random.uniform(0, 50, size=b1-b0)])
 
     kind = random.choice(['valid', 'valid', 'valid', 'none', 'partial', 'negative_start',
@@ -228,7 +228,7 @@ def _test_coverage():
 
     ev = _random_events([7, 8, 9], random.randint(0, 5))
     assert not ev.has_coverage()
-    assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.size) == (-1, -1, -1, 0)
+    assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarse_snr_max.size) == (-1, -1, -1, 0)
 
     for _ in range(random.randint(5, 15)):
         ichunk, b0, b1, cg, valid = _draw_coverage()
@@ -241,11 +241,11 @@ def _test_coverage():
             ev.check()
             assert ev.has_coverage()
             assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end) == (ichunk, b0, b1)
-            assert np.array_equal(ev.coarsegrain_snr, cg if (cg_size > 0) else np.zeros(0))
+            assert np.array_equal(ev.coarse_snr_max, cg if (cg_size > 0) else np.zeros(0))
             repr(ev)
         else:
             _expect_raise(lambda: ev.set_coverage(ichunk, b0, b1, cg), "set_coverage" if (ichunk < 0) else "invalid coverage")
-            assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarsegrain_snr.size) == (-1, -1, -1, 0)
+            assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarse_snr_max.size) == (-1, -1, -1, 0)
             ev.check()
 
         # By assigning the members one at a time, in random order, which bypasses
@@ -253,7 +253,7 @@ def _test_coverage():
         ev = _random_events([7], random.randint(0, 3))
         assignments = [('ichunk', ichunk), ('ibeam_start', b0), ('ibeam_end', b1)]
         if cg is not None:
-            assignments.append(('coarsegrain_snr', cg))
+            assignments.append(('coarse_snr_max', cg))
         random.shuffle(assignments)
         for name, value in assignments:
             setattr(ev, name, value)
@@ -280,7 +280,7 @@ def _test_coverage():
     w = ev.without_coverage()
     w.check()
     assert not w.has_coverage()
-    assert (w.ichunk, w.ibeam_start, w.ibeam_end, w.coarsegrain_snr.size) == (-1, -1, -1, 0)
+    assert (w.ichunk, w.ibeam_start, w.ibeam_end, w.coarse_snr_max.size) == (-1, -1, -1, 0)
     assert ev.has_coverage()
     i = random.randrange(n)
     w.snrs[i] = 1234.5
@@ -298,7 +298,7 @@ def _test_equality():
     n = random.randint(0, 5)
     ev = _random_events([7, 8, 9], n)
 
-    # With coverage (and a coarsegrain_snr) at random.
+    # With coverage (and a coarse_snr_max) at random.
     if random.random() < 0.7:
         b0 = random.randint(0, 5)
         b1 = b0 + random.randint(1, 5)
@@ -319,7 +319,7 @@ def _test_equality():
     # One coverage member: each change keeps the coverage valid (== calls check()).
     if ev.has_coverage():
         c = _deep_copy(ev)
-        cg_size = c.coarsegrain_snr.size
+        cg_size = c.coarse_snr_max.size
         kind = random.choice(['ichunk', 'beams', 'cg'] + (['ibeam_end'] if (cg_size == 0) else []))
         if kind == 'ichunk':
             c.ichunk += 1
@@ -328,9 +328,9 @@ def _test_equality():
         elif kind == 'ibeam_end':
             c.ibeam_end += 1
         elif cg_size > 0:
-            c.coarsegrain_snr[random.randrange(cg_size)] += 1
+            c.coarse_snr_max[random.randrange(cg_size)] += 1
         else:
-            c.coarsegrain_snr = np.zeros(c.ibeam_end - c.ibeam_start)
+            c.coarse_snr_max = np.zeros(c.ibeam_end - c.ibeam_start)
         assert (ev != c) and not (ev == c), kind
         assert ev.without_coverage() != ev
 
@@ -352,7 +352,7 @@ def _test_merging():
     beam_ids = list(xmd.beam_ids)
 
     ichunks = list(np.cumsum(np.random.randint(1, 4, size=nchunks)) + random.randint(0, 10**6))
-    expected = []   # per chunk: (ichunk, FrbEventList, coarsegrain_snr or None)
+    expected = []   # per chunk: (ichunk, FrbEventList, coarse_snr_max or None)
 
     with SifterServer() as server:
         with FrbSifterClient(server.addr, from_simulator=from_simulator) as client:
@@ -462,7 +462,7 @@ def _test_merge_errors():
             ev.ibeam_start, ev.ibeam_end = random.choice([(-1, b), (b, b)])
         else:
             ev.ibeam_start, ev.ibeam_end = 0, b
-            ev.coarsegrain_snr = np.zeros((b + random.choice([-1, 1])) if (b > 1) else 2)
+            ev.coarse_snr_max = np.zeros((b + random.choice([-1, 1])) if (b > 1) else 2)
         c.send_events(ev)
 
     cases = [

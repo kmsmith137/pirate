@@ -91,7 +91,7 @@ struct FrbSifterClient
     // Entry point, non-blocking. Hands off 'events', which must have coverage
     // (FrbEventList::set_coverage()): the events of chunk events.ichunk (absolute, i.e.
     // FPGA-based) for the beam indices [events.ibeam_start, events.ibeam_end), with that
-    // range's coarsegrain_snr if it isn't empty. Copies 'events' (including coarsegrain_snr)
+    // range's coarse_snr_max if it isn't empty. Copies 'events' (including coarse_snr_max)
     // before returning, so the caller may reuse or overwrite its arrays (in Python, they can be
     // views of the caller's numpy memory).
     //
@@ -100,7 +100,7 @@ struct FrbSifterClient
     //     beam range). Chunks must increase.
     //   - Within a chunk, beam ranges may arrive in any order, but must not overlap, and must
     //     lie within the configured beams.
-    //   - coarsegrain_snr is given for all of a chunk's ranges, or for none.
+    //   - coarse_snr_max is given for all of a chunk's ranges, or for none.
     //   - Every event's beam id must be one of the range's beam ids.
     // A chunk's message carries its events in hand-off order. When the ranges cover all beams,
     // the message is queued; a full queue (Params::max_queued_messages) throws.
@@ -139,7 +139,7 @@ protected:
     struct Chunk {
         long ichunk = -1;
         FrbEventList events;
-        std::vector<double> coarsegrain_snr;   // length nbeams, or empty
+        std::vector<double> coarse_snr_max;    // length nbeams, or empty
     };
 
     // Stop-pattern state ('mutable' since stop() is const -- see notes/stoppable_class.md).
@@ -178,10 +178,10 @@ protected:
     // Protected by 'mutex'. The chunk being merged by send_events().
     bool chunk_open = false;
     Chunk open_chunk;
-    std::vector<bool> open_beams;        // length nbeams: beams handed off so far
-    long open_nbeams = 0;                // number of true entries in 'open_beams'
-    bool open_has_cg = false;            // whether the chunk's ranges carry coarsegrain_snr
-    long last_ichunk = -1;               // the last chunk queued (chunks must increase)
+    std::vector<bool> open_beams;          // length nbeams: beams handed off so far
+    long open_nbeams = 0;                  // number of true entries in 'open_beams'
+    bool open_has_coarse_snr_max = false;  // whether the chunk's ranges carry coarse_snr_max
+    long last_ichunk = -1;                 // the last chunk queued (chunks must increase)
 
     // Protected by 'mutex'. Merged chunks awaiting the worker, and message counters.
     std::deque<Chunk> queue;

@@ -47,11 +47,11 @@ struct FrbEventList
     // chunk, for a range of beams, so an empty list means "no events". Groupers set it on every
     // list they produce, and FrbSifterClient::send_events() requires it. A list without coverage
     // (e.g. from from_dedisperser_output() or SimulatedFrameFactory::pop_events()) has
-    // ichunk = ibeam_start = ibeam_end = -1, and an empty coarsegrain_snr.
+    // ichunk = ibeam_start = ibeam_end = -1, and an empty coarse_snr_max.
     long ichunk = -1;                      // absolute (FPGA-based) chunk index
     long ibeam_start = -1;                 // beam indices [ibeam_start, ibeam_end), i.e. positions
     long ibeam_end = -1;                   //   in XEngineMetadata::beam_ids (not beam ids)
-    ksgpu::Array<double> coarsegrain_snr;  // empty, or one value per beam of the range
+    ksgpu::Array<double> coarse_snr_max;   // empty, or one value per beam of the range
 
     // Allocates zero-filled host arrays of length 'size' (size 0 is allowed), with no coverage.
     FrbEventList(long size = 0);
@@ -59,10 +59,10 @@ struct FrbEventList
     bool has_coverage() const { return ichunk >= 0; }
 
     // Sets the four coverage members. Validates first (ichunk >= 0, and the coverage rules of
-    // check()), so a throw leaves the list unchanged. 'coarsegrain_snr' is stored as given
+    // check()), so a throw leaves the list unchanged. 'coarse_snr_max' is stored as given
     // (shallow), like the other members.
     void set_coverage(long ichunk, long ibeam_start, long ibeam_end,
-                      const ksgpu::Array<double> &coarsegrain_snr = ksgpu::Array<double>());
+                      const ksgpu::Array<double> &coarse_snr_max = ksgpu::Array<double>());
 
     // A shallow copy with the coverage unset. Merging lists that have coverage throws (see
     // append()), so a caller who really wants to merge them calls this first.
@@ -71,7 +71,7 @@ struct FrbEventList
     // Throws unless every array is 1-d, contiguous, on the host, with length 'size'. (Python
     // can replace a whole member, e.g. 'ev.dms = arr', so consumers check their input.) Also
     // checks the coverage members: all unset, or ichunk >= 0, 0 <= ibeam_start < ibeam_end, and
-    // coarsegrain_snr empty or a 1-d contiguous host array of length (ibeam_end - ibeam_start).
+    // coarse_snr_max empty or a 1-d contiguous host array of length (ibeam_end - ibeam_start).
     // (Without metadata, check() can't verify that the range lies within the beams, or that the
     // events' beam ids lie in the range: FrbSifterClient::send_events() checks both.)
     void check() const;

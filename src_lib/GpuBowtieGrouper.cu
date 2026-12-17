@@ -65,7 +65,7 @@ static_assert(std::max(bg_smem_bound(16, constants::bowtie_max_dm_reach, constan
 static constexpr int bg_key_position_bits = 33;
 
 // Number of uint64 words per beam at the start of the zeroed scratch array: number of lists,
-// number of events, number of blocks done, and the coarse-grained S/N (see bg_block_epilogue()).
+// number of events, number of blocks done, and coarse_snr_max (see bg_block_epilogue()).
 static constexpr int bg_nbeam_words = 4;
 
 
@@ -539,9 +539,9 @@ static bool is_candidate(const BgCell &c, float tau)
 }
 
 
-// A decided cell's contribution to the coarse-grained S/N ("COARSE-GRAINED S/N" in
-// GpuBowtieGrouper.hpp): its S/N if finite and positive, else 0. The argmax token is ignored.
-static float coarsegrain_value(const BgCell &c)
+// A decided cell's contribution to coarse_snr_max ("COARSE SNR MAX" in GpuBowtieGrouper.hpp):
+// its S/N if finite and positive, else 0. The argmax token is ignored.
+static float coarse_snr_max_term(const BgCell &c)
 {
     return (std::isfinite(c.snr) && (c.snr > 0.0f)) ? c.snr : 0.0f;
 }
@@ -740,7 +740,7 @@ void ReferenceBowtieGrouper::_shift_history(const vector<Array<float>> &coarse_s
 }
 
 
-vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch, const Array<float> &out_coarsegrain_snr) const
+vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch, const Array<float> &out_coarse_snr_max) const
 {
     const BowtieGrouperGeometry &g = *geometry;
     float tau = float(snr_threshold);
@@ -775,7 +775,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch, co
                 decided_columns(g, itree, idm, ichunk, lo, hi);
 
                 for (long it = lo; it < hi; it++) {
-                    cg = std::max(cg, coarsegrain_value(cell(itree, idm, it)));
+                    cg = std::max(cg, coarse_snr_max_term(cell(itree, idm, it)));
 
                     if (!is_event(g, tau, cell, itree, idm, it))
                         continue;
@@ -794,7 +794,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch, co
         }
 
         append_sorted(g, events, ret);
-        out_coarsegrain_snr.data[b * out_coarsegrain_snr.strides[0]] = cg;
+        out_coarse_snr_max.data[b * out_coarse_snr_max.strides[0]] = cg;
     }
 
     return ret;
@@ -802,12 +802,12 @@ vector<BowtieEvent> ReferenceBowtieGrouper::_decide(long ichunk, long ibatch, co
 
 
 vector<BowtieEvent> ReferenceBowtieGrouper::process_batch(const vector<Array<float>> &coarse_snr, const vector<Array<uint>> &argmax_token,
-                                                          long ichunk, long ibatch, const Array<float> &out_coarsegrain_snr)
+                                                          long ichunk, long ibatch, const Array<float> &out_coarse_snr_max)
 {
     xassert_eq(long(coarse_snr.size()), ntrees);
     xassert_eq(long(argmax_token.size()), ntrees);
-    xassert_shape_eq(out_coarsegrain_snr, ({beams_per_batch}));
-    xassert(out_coarsegrain_snr.on_host());
+    xassert_shape_eq(out_coarse_snr_max, ({beams_per_batch}));
+    xassert(out_coarse_snr_max.on_host());
 
     for (long itree = 0; itree < ntrees; itree++) {
         long ndm = geometry->trees[itree].ndm;
@@ -826,7 +826,7 @@ vector<BowtieEvent> ReferenceBowtieGrouper::process_batch(const vector<Array<flo
     }
 
     _shift_history(coarse_snr, argmax_token, ibatch);
-    vector<BowtieEvent> ret = _decide(ichunk, ibatch, out_coarsegrain_snr);
+    vector<BowtieEvent> ret = _decide(ichunk, ibatch, out_coarse_snr_max);
     next_seq_id++;
     return ret;
 }
@@ -1034,12 +1034,12 @@ __device__ __forceinline__ ulong bg_key(const BgView<T> &v, int r, int rc, const
 }
 
 
-// The bits of S/N 's' if it counts toward the coarse-grained S/N (see "COARSE-GRAINED S/N" in
+// The bits of S/N 's' if it counts toward coarse_snr_max (see "COARSE SNR MAX" in
 // GpuBowtieGrouper.hpp), else 0. Only finite, positive values count. Their bit patterns are
-// 1 .. 0x7f7fffff (the bits of FLT_MAX), which order like the values, so the coarse-grained S/N
+// 1 .. 0x7f7fffff (the bits of FLT_MAX), which order like the values, so coarse_snr_max
 // is a max over uints. The test is on the bits, so that flush-to-zero (--use_fast_math) can't
 // drop a positive denormal.
-__device__ __forceinline__ uint bg_cg_bits(float s)
+__device__ __forceinline__ uint bg_coarse_snr_max_bits(float s)
 {
     uint b = __float_as_uint(s);
     return ((b - 1u) < 0x7f7fffffu) ? b : 0u;
@@ -1156,23 +1156,24 @@ __device__ __forceinline__ void bg_merge_warp_lists(const ulong *s_k, const ulon
 
 
 // Step kernel epilogue, called by all threads of the block. (mk, mp) is the warp's list,
-// 'wcount' its number of events, and 'cg' the thread's coarse-grained S/N bits (see bg_cg_bits()).
+// 'wcount' its number of events, and 'cg' the thread's coarse_snr_max bits (see
+// bg_coarse_snr_max_bits()).
 //
 // The block merges its warps' lists. If the block has events, it appends its list to its beam's
 // region of the scratch array, and adds its event count to the beam's counter. It also merges
-// its coarse-grained S/N into the beam's word (an atomic max). The last block to finish for each
+// its coarse_snr_max into the beam's word (an atomic max). The last block to finish for each
 // beam (detected with __threadfence() and an atomic counter) then merges all of the beam's lists,
 // writes the beam's outputs, and resets the beam's words to zero for the next call.
 //
 // Scratch layout, in uint64 words, with nb = beams_per_batch, nl = number of tile blocks and
 // nw = bg_nbeam_words:
 //   [0, nw*nb)                     per beam: number of lists, number of events, number of blocks
-//                                  done, coarse-grained S/N bits
+//                                  done, coarse_snr_max bits
 //   [nw*nb, nw*nb + nb*nl*K)       list keys, shape (nb, nl, K)
 //   [nw*nb + nb*nl*K, ...)         list payloads, shape (nb, nl, K)
 
 __device__ void bg_block_epilogue(ulong mk, ulong mp, uint wcount, uint cg, const BgTables &tab, const BgCallArgs &ca,
-                                  uint *out_events, uint *out_nevents, float *out_coarsegrain_snr, ulong *scratch)
+                                  uint *out_events, uint *out_nevents, float *out_coarse_snr_max, ulong *scratch)
 {
     constexpr int kmax = constants::bowtie_max_events;
     __shared__ ulong s_k[bg_nwarps * kmax];
@@ -1193,7 +1194,7 @@ __device__ void bg_block_epilogue(ulong mk, ulong mp, uint wcount, uint cg, cons
     ulong *list_key = scratch + bg_nbeam_words*nb + bs * nl * K;               // shape (nl, K)
     ulong *list_pay = scratch + bg_nbeam_words*nb + (nb + bs) * nl * K;        // shape (nl, K)
 
-    // Warp max of the coarse-grained S/N bits.
+    // Warp max of the coarse_snr_max bits.
     cg = __reduce_max_sync(~0u, cg);
 
     s_k[warp * kmax + lane] = (lane < K) ? mk : 0;
@@ -1303,7 +1304,7 @@ __device__ void bg_block_epilogue(ulong mk, ulong mp, uint wcount, uint cg, cons
 
     if (lane == 0) {
         out_nevents[bs] = uint(atomicExch(counters + 1, 0ULL));
-        out_coarsegrain_snr[bs] = __uint_as_float(uint(atomicExch(counters + 3, 0ULL)));
+        out_coarse_snr_max[bs] = __uint_as_float(uint(atomicExch(counters + 3, 0ULL)));
         atomicExch(counters, 0ULL);
         atomicExch(counters + 2, 0ULL);
     }
@@ -1318,7 +1319,7 @@ __device__ void bg_block_epilogue(ulong mk, ulong mp, uint wcount, uint cg, cons
 template<typename T>
 __global__ void __launch_bounds__(bg_nthreads, 3)
 bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallArgs ca, const T *ring_coarse_snr, const uint *ring_argmax_token,
-                    uint *out_events, uint *out_nevents, float *out_coarsegrain_snr, ulong *scratch)
+                    uint *out_events, uint *out_nevents, float *out_coarse_snr_max, ulong *scratch)
 {
     extern __shared__ ulong sQ[];
 
@@ -1350,7 +1351,7 @@ bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallAr
     ulong qA[bg_cells_per_thread];
     bool ev[bg_cells_per_thread];
     bool any = false;
-    uint cg = 0;   // coarse-grained S/N bits (see bg_cg_bits()): max over this thread's decided cells
+    uint cg = 0;   // max over this thread's decided cells of bg_coarse_snr_max_bits()
 
     #pragma unroll
     for (int k = 0; k < bg_cells_per_thread; k++) {
@@ -1358,7 +1359,7 @@ bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallAr
         bool live = colok && (ty + k * seg.RPP < nr);
         float snr = 0.0f;
         qA[k] = live ? bg_key(V, j, rc, ca, snr) : 0;
-        cg = max(cg, bg_cg_bits(snr));
+        cg = max(cg, bg_coarse_snr_max_bits(snr));
         ev[k] = false;
         any = any || (qA[k] != 0);
     }
@@ -1431,7 +1432,7 @@ bowtie_grouper_step(BgTables tab, const __grid_constant__ BgInputs inp, BgCallAr
         bg_warp_collect(ev[k], qA[k], pay, mk, mp, wcount, lane, ca.K);
     }
 
-    bg_block_epilogue(mk, mp, wcount, cg, tab, ca, out_events, out_nevents, out_coarsegrain_snr, scratch);
+    bg_block_epilogue(mk, mp, wcount, cg, tab, ca, out_events, out_nevents, out_coarse_snr_max, scratch);
 }
 
 
@@ -1615,7 +1616,7 @@ GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long ne
     resource_tracker.add_gmem_footprint("bowtie_tables", long(layout->tables.size()) * 4, true);
     resource_tracker.add_hmem_footprint("bowtie_host_events", nevent_slots * beams_per_batch * K * 16, true);
     resource_tracker.add_hmem_footprint("bowtie_host_nevents", nevent_slots * beams_per_batch * 4, true);
-    resource_tracker.add_hmem_footprint("bowtie_host_coarsegrain_snr", nevent_slots * beams_per_batch * 4, true);
+    resource_tracker.add_hmem_footprint("bowtie_host_coarse_snr_max", nevent_slots * beams_per_batch * 4, true);
 
     // Consumers: see the declaration of 'evrb'. For max_size, see the record() in
     // _process_batch(). Created in the constructor body, after 'set_device' (a member
@@ -1721,13 +1722,13 @@ void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &ho
 
     this->host_events = host_allocator.allocate_array<uint> ({nevent_slots, beams_per_batch, K, 4});
     this->host_nevents = host_allocator.allocate_array<uint> ({nevent_slots, beams_per_batch});
-    this->host_coarsegrain_snr = host_allocator.allocate_array<float> ({nevent_slots, beams_per_batch});
+    this->host_coarse_snr_max = host_allocator.allocate_array<float> ({nevent_slots, beams_per_batch});
 
     long host_nbytes_allocated = host_allocator.get_nbytes_allocated() - host_nbytes_before;
     xassert_ge(host_nbytes_allocated, resource_tracker.get_hmem_footprint());
 
     // The kernels write the host event ring directly, through its host pointer.
-    for (const void *p: { (const void *) host_events.data, (const void *) host_nevents.data, (const void *) host_coarsegrain_snr.data }) {
+    for (const void *p: { (const void *) host_events.data, (const void *) host_nevents.data, (const void *) host_coarse_snr_max.data }) {
         if (!is_kernel_writable_host_memory(p))
             throw runtime_error("GpuBowtieGrouper::allocate(): the host_allocator's memory is not pinned memory"
                                 " that the GPU can write through its host pointer (expected memory allocated with"
@@ -1749,22 +1750,22 @@ void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &ho
 
 void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &coarse_snr, const vector<Array<uint>> &argmax_token,
                                        const Array<ulong> &zeroed_scratch, const Array<uint> &out_events, const Array<uint> &out_nevents,
-                                       const Array<float> &out_coarsegrain_snr, long ichunk, long ibatch, cudaStream_t stream)
+                                       const Array<float> &out_coarse_snr_max, long ichunk, long ibatch, cudaStream_t stream)
 {
     long K = max_events_per_beam;
 
     xassert(is_allocated);
     xassert_shape_eq(out_events, ({beams_per_batch, K, 4}));
     xassert_shape_eq(out_nevents, ({beams_per_batch}));
-    xassert_shape_eq(out_coarsegrain_snr, ({beams_per_batch}));
+    xassert_shape_eq(out_coarse_snr_max, ({beams_per_batch}));
     xassert_shape_eq(zeroed_scratch, ({zeroed_scratch_nelts}));
     xassert(zeroed_scratch.on_gpu() && zeroed_scratch.is_fully_contiguous());
 
     // The outputs may be on the GPU, or in pinned host memory, which the kernel writes directly.
     xassert(out_events.on_gpu() || (out_events.aflags & af_rhost));
     xassert(out_nevents.on_gpu() || (out_nevents.aflags & af_rhost));
-    xassert(out_coarsegrain_snr.on_gpu() || (out_coarsegrain_snr.aflags & af_rhost));
-    xassert(out_events.is_fully_contiguous() && out_nevents.is_fully_contiguous() && out_coarsegrain_snr.is_fully_contiguous());
+    xassert(out_coarse_snr_max.on_gpu() || (out_coarse_snr_max.aflags & af_rhost));
+    xassert(out_events.is_fully_contiguous() && out_nevents.is_fully_contiguous() && out_coarse_snr_max.is_fully_contiguous());
 
     // bg_block_epilogue() writes each event with one 16-byte store.
     xassert_eq(reinterpret_cast<uintptr_t> (out_events.data) % 16, uintptr_t(0));
@@ -1819,7 +1820,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &coarse_snr, co
     if (dtype == Dtype::native<float>()) {
         bowtie_grouper_step<float> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
             (tab, inp, ca, (const float *) ring_coarse_snr.data, ring_argmax_token.data, out_events.data, out_nevents.data,
-             out_coarsegrain_snr.data, zeroed_scratch.data);
+             out_coarse_snr_max.data, zeroed_scratch.data);
         CUDA_PEEK("bowtie_grouper_step<float>");
         bowtie_grouper_ring_update<float> <<< update_grid, bg_nthreads, 0, stream >>>
             (tab, inp, ca, (float *) ring_coarse_snr.data, ring_argmax_token.data);
@@ -1828,7 +1829,7 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &coarse_snr, co
     else {
         bowtie_grouper_step<__half> <<< step_grid, bg_nthreads, lay.smem_nbytes, stream >>>
             (tab, inp, ca, (const __half *) ring_coarse_snr.data, ring_argmax_token.data, out_events.data, out_nevents.data,
-             out_coarsegrain_snr.data, zeroed_scratch.data);
+             out_coarse_snr_max.data, zeroed_scratch.data);
         CUDA_PEEK("bowtie_grouper_step<__half>");
         bowtie_grouper_ring_update<__half> <<< update_grid, bg_nthreads, 0, stream >>>
             (tab, inp, ca, (__half *) ring_coarse_snr.data, ring_argmax_token.data);
@@ -1895,7 +1896,7 @@ void GpuBowtieGrouper::_process_batch(const FrbSnrMap &batch, long seq_id,
     evrb->wait(stream, seq_id - nbatches, /*blocking=*/ false);
 
     _launch_kernels(batch.coarse_snr, batch.argmax_token, zeroed_scratch, host_events.slice(0, slot),
-                    host_nevents.slice(0, slot), host_coarsegrain_snr.slice(0, slot), ichunk, ibatch, stream);
+                    host_nevents.slice(0, slot), host_coarse_snr_max.slice(0, slot), ichunk, ibatch, stream);
 
     // blocking=false, although one consumer (the event thread) is on another thread
     // (notes/cuda_event_ringbuf.md recommends blocking=true then), because the ring can't
@@ -1931,7 +1932,7 @@ void GpuBowtieGrouper::_end_of_stream()
 
 void GpuBowtieGrouper::process_batch_raw(const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch,
                                          const Array<uint> &out_events, const Array<uint> &out_nevents,
-                                         const Array<float> &out_coarsegrain_snr, cudaStream_t stream)
+                                         const Array<float> &out_coarse_snr_max, cudaStream_t stream)
 {
     const char *method_name = "GpuBowtieGrouper::process_batch_raw";
 
@@ -1943,7 +1944,7 @@ void GpuBowtieGrouper::process_batch_raw(const FrbSnrMap &batch, const Array<ulo
         _advance_seq_id(seq_id, method_name);
         _start_call(Mode::raw, method_name);
         _launch_kernels(batch.coarse_snr, batch.argmax_token, zeroed_scratch, out_events, out_nevents,
-                        out_coarsegrain_snr, seq_id / nbatches, seq_id % nbatches, stream);
+                        out_coarse_snr_max, seq_id / nbatches, seq_id % nbatches, stream);
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -2000,7 +2001,7 @@ void GpuBowtieGrouper::_worker_main()
 
         // Everything is copied out of the slot here, before the slot is released below.
         vector<BowtieEvent> events = unpack_events(host_events.slice(0, slot), ichunk, ibatch);
-        FrbEventList list = to_event_list(events, host_coarsegrain_snr.slice(0, slot), ichunk, ibatch);
+        FrbEventList list = to_event_list(events, host_coarse_snr_max.slice(0, slot), ichunk, ibatch);
 
         long ndropped = 0;
         for (long b = 0; b < beams_per_batch; b++)
@@ -2022,7 +2023,7 @@ void GpuBowtieGrouper::_worker_main()
 }
 
 
-FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, const Array<float> &coarsegrain_snr,
+FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, const Array<float> &coarse_snr_max,
                                              long ichunk, long ibatch) const
 {
     if (!xmd)
@@ -2030,8 +2031,8 @@ FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, 
 
     xassert_ge(ichunk, 0L);
     xassert((ibatch >= 0) && (ibatch < nbatches));
-    xassert_shape_eq(coarsegrain_snr, ({beams_per_batch}));
-    xassert(coarsegrain_snr.on_host());
+    xassert_shape_eq(coarse_snr_max, ({beams_per_batch}));
+    xassert(coarse_snr_max.on_host());
 
     long n = events.size();
     long b0 = ibatch * beams_per_batch;
@@ -2057,7 +2058,7 @@ FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, 
 
     Array<double> cg({beams_per_batch}, af_uhost);
     for (long b = 0; b < beams_per_batch; b++)
-        cg.data[b] = coarsegrain_snr.at({b});   // float32 -> float64 (exact)
+        cg.data[b] = coarse_snr_max.at({b});   // float32 -> float64 (exact)
 
     FrbEventList ret = FrbEventList::from_dedisperser_output(*plan, *xmd, initial_chunk, itree, ibeam, idm, it, argmax_token, snr);
     ret.set_coverage(ichunk + initial_chunk, b0, b1, cg);
@@ -2551,9 +2552,9 @@ static void compare_events(const vector<BowtieEvent> &gpu_events, const Array<ui
 }
 
 
-// Checks one call's GPU coarse-grained S/N against ReferenceBowtieGrouper's, for equality. Both
+// Checks one call's GPU coarse_snr_max against ReferenceBowtieGrouper's, for equality. Both
 // are maxima of the same float32 values (float16 inputs widen exactly). Throws on any difference.
-static void compare_coarsegrain_snr(const Array<float> &gpu_cg, const Array<float> &ref_cg, long ichunk, long ibatch, long bpb)
+static void compare_coarse_snr_max(const Array<float> &gpu_cg, const Array<float> &ref_cg, long ichunk, long ibatch, long bpb)
 {
     xassert_shape_eq(gpu_cg, ({bpb}));
     xassert_shape_eq(ref_cg, ({bpb}));
@@ -2566,7 +2567,7 @@ static void compare_coarsegrain_snr(const Array<float> &gpu_cg, const Array<floa
         return;
 
     stringstream ss;
-    ss << "GpuBowtieGrouper: GPU and reference coarsegrain_snr disagree in call (ichunk,ibatch)=("
+    ss << "GpuBowtieGrouper: GPU and reference coarse_snr_max disagree in call (ichunk,ibatch)=("
        << ichunk << "," << ibatch << ")\n";
     for (long b = 0; b < bpb; b++) {
         ss << "    beam " << (ibatch * bpb + b) << ": gpu " << gpu_cg.at({b}) << ", ref " << ref_cg.at({b})
@@ -2611,7 +2612,7 @@ void GpuBowtieGrouper::test_random()
 
     long ncalls = (ti.nchunks + g.flush_nchunks) * nbatches;
     vector<vector<BowtieEvent>> ref_calls(ncalls);   // indexed by (ichunk * nbatches + ibatch)
-    vector<Array<float>> ref_cg(ncalls);             // coarsegrain_snr, same indexing, shape (bpb,)
+    vector<Array<float>> ref_cg(ncalls);             // coarse_snr_max, same indexing, shape (bpb,)
 
     for (long ichunk = 0; ichunk < ti.nchunks + g.flush_nchunks; ichunk++) {
         for (long ibatch = 0; ibatch < nbatches; ibatch++) {
@@ -2633,7 +2634,7 @@ void GpuBowtieGrouper::test_random()
             else
                 ref_events = ref.process_batch(ref_zero_coarse_snr, ref_zero_argmax_token, ichunk, ibatch, cg);
 
-            // The coarse-grained S/N is >= 0, and >= the S/N of each of the call's events (before
+            // coarse_snr_max is >= 0, and >= the S/N of each of the call's events (before
             // truncation to K).
             for (long b = 0; b < bpb; b++)
                 xassert(cg.at({b}) >= 0.0f);
@@ -2654,7 +2655,7 @@ void GpuBowtieGrouper::test_random()
     }
 
     // Offline: the events of the whole stream, by brute force, with no history, lag or flush logic.
-    // Also each beam's coarse-grained S/N over the whole stream: every cell is decided by exactly
+    // Also each beam's coarse_snr_max over the whole stream: every cell is decided by exactly
     // one call (flush included), so it is the max over the beam's calls of the reference's.
     long noffline = 0;
 
@@ -2676,7 +2677,7 @@ void GpuBowtieGrouper::test_random()
         for (long itree = 0; itree < g.ntrees; itree++) {
             for (long idm = 0; idm < g.trees[itree].ndm; idm++) {
                 for (long it = 0; it < ti.nchunks * g.trees[itree].nt; it++) {
-                    cg_offline = std::max(cg_offline, coarsegrain_value(cell(itree, idm, it)));
+                    cg_offline = std::max(cg_offline, coarse_snr_max_term(cell(itree, idm, it)));
                     if (!is_event(g, tau, cell, itree, idm, it))
                         continue;
                     Cell c = { ibeam, itree, idm, it };
@@ -2689,7 +2690,7 @@ void GpuBowtieGrouper::test_random()
         if (cg_offline != cg_streaming) {
             stringstream ss;
             ss << "GpuBowtieGrouper::test_random(): beam " << ibeam << ": the max over calls of the reference's"
-               << " coarsegrain_snr (" << cg_streaming << ") differs from the max over the whole stream ("
+               << " coarse_snr_max (" << cg_streaming << ") differs from the max over the whole stream ("
                << cg_offline << ")";
             throw runtime_error(ss.str());
         }
@@ -2781,7 +2782,7 @@ void GpuBowtieGrouper::test_random()
             Array<uint> nev = out_nevents[icall].to_host();
             vector<BowtieEvent> gpu_events = gpu.unpack_events(ev, ichunk, ibatch);
             compare_events(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
-            compare_coarsegrain_snr(out_cg[icall].to_host(), ref_cg[icall], ichunk, ibatch, bpb);
+            compare_coarse_snr_max(out_cg[icall].to_host(), ref_cg[icall], ichunk, ibatch, bpb);
         }
     }
 
@@ -2792,7 +2793,7 @@ void GpuBowtieGrouper::test_random()
             xassert_eq(h.data[j], 0UL);
     }
 
-    cout << "    " << nevents << " events, reference streaming == offline (events and coarsegrain_snr),"
+    cout << "    " << nevents << " events, reference streaming == offline (events and coarse_snr_max),"
          << " GPU == reference" << (ring_checked ? ", ring depths == closed form" : "") << endl;
 }
 

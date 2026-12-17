@@ -1510,20 +1510,20 @@ static long count_dropped(const vector<BowtieEvent> &events, long K)
 }
 
 
-// Checks the grouper's next event list against the reference's events and coarse-grained S/N
+// Checks the grouper's next event list against the reference's events and coarse_snr_max
 // for call (ichunk, ibatch). Accumulates the reference's dropped events (beyond the first K of a
 // beam) in 'ndropped_ref'.
 static void check_grouper_call(GpuBowtieGrouper &grouper, const vector<BowtieEvent> &ref_events,
-                               const Array<float> &ref_coarsegrain_snr, long ichunk, long ibatch, long &ndropped_ref)
+                               const Array<float> &ref_coarse_snr_max, long ichunk, long ibatch, long &ndropped_ref)
 {
     long K = grouper.max_events_per_beam;
     ndropped_ref += count_dropped(ref_events, K);
 
     // Both sides go through the same conversion (GpuBowtieGrouper::to_event_list()), and
-    // FrbEventList's == compares the coarsegrain_snr too.
+    // FrbEventList's == compares the coarse_snr_max too.
     std::optional<FrbEventList> ev = grouper.get_events();
     xassert_msg(ev.has_value(), "GpuBowtieGrouper::get_events() ended the stream early");
-    FrbEventList ref = grouper.to_event_list(truncate_per_beam(ref_events, K), ref_coarsegrain_snr, ichunk, ibatch);
+    FrbEventList ref = grouper.to_event_list(truncate_per_beam(ref_events, K), ref_coarse_snr_max, ichunk, ibatch);
 
     if (*ev != ref) {
         stringstream ss;

@@ -24,9 +24,9 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
     The toy grouper does a minimal thresholding: for each time chunk it emits one
     event per beam whose peak SNR (over the tree/dm/time it searched) exceeds
     snr_threshold -- so a chunk produces between 0 and nbeams events. Even when a
-    chunk has no beam above threshold, the EventMessage is still sent (it carries
-    coarsegrain_snr). coarsegrain_snr is unaffected by the threshold: it is always
-    the per-beam max SNR over the whole chunk.
+    chunk has no beam above threshold, the FrbEventsMessage is still sent (it carries
+    each beam's coarse_snr_max, in the proto field coarsegrain_snr). coarse_snr_max is
+    unaffected by the threshold: it is always the per-beam max SNR over the whole chunk.
 
     If 'delay' > 0, sleep that many seconds at the end of each chunk -- an
     artificial slowdown for testing how the producer behaves when the consumer
@@ -145,8 +145,8 @@ def _run_toy_grouper(grouper, sifter=None, delay=0.0, snr_threshold=10.0, histog
             # Hand off the chunk's events for all beams at once (even if nevents==0), with
             # the absolute chunk index. The client sends the FrbEventsMessage from a worker
             # thread, so this call doesn't block.
-            cg_snr = cp.asnumpy(per_beam_max).astype(np.float64)
-            events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, cg_snr)
+            beam_coarse_snr_max = cp.asnumpy(per_beam_max).astype(np.float64)
+            events.set_coverage(ichunk + grouper.initial_chunk, 0, nbeams_tot, beam_coarse_snr_max)
             sifter.send_events(events)
 
         if delay > 0:

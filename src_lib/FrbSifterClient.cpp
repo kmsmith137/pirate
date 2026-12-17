@@ -339,8 +339,8 @@ void FrbSifterClient::_send_events(const FrbEventList &events)
     long ichunk = events.ichunk;
     long ibeam_start = events.ibeam_start;
     long ibeam_end = events.ibeam_end;
-    const Array<double> &coarsegrain_snr = events.coarsegrain_snr;   // empty, or length (ibeam_end - ibeam_start)
-    bool has_cg = (coarsegrain_snr.size > 0);
+    const Array<double> &coarse_snr_max = events.coarse_snr_max;   // empty, or length (ibeam_end - ibeam_start)
+    bool has_coarse_snr_max = (coarse_snr_max.size > 0);
     bool queued = false;
 
     {
@@ -374,8 +374,8 @@ void FrbSifterClient::_send_events(const FrbEventList &events)
             throw runtime_error(ss.str());
         }
 
-        if (chunk_open && (has_cg != open_has_cg)) {
-            throw runtime_error("FrbSifterClient::send_events(): coarsegrain_snr must be given for all of a chunk's"
+        if (chunk_open && (has_coarse_snr_max != open_has_coarse_snr_max)) {
+            throw runtime_error("FrbSifterClient::send_events(): coarse_snr_max must be given for all of a chunk's"
                                 " beam ranges, or for none");
         }
 
@@ -400,23 +400,23 @@ void FrbSifterClient::_send_events(const FrbEventList &events)
             }
         }
 
-        // Merge. The copies (FrbEventList::append() and the coarsegrain_snr loop) are what let
+        // Merge. The copies (FrbEventList::append() and the coarse_snr_max loop) are what let
         // the caller reuse its arrays as soon as we return.
 
         if (!chunk_open) {
             open_chunk = Chunk();
             open_chunk.ichunk = ichunk;
-            if (has_cg)
-                open_chunk.coarsegrain_snr.assign(nbeams, 0.0);
-            open_has_cg = has_cg;
+            if (has_coarse_snr_max)
+                open_chunk.coarse_snr_max.assign(nbeams, 0.0);
+            open_has_coarse_snr_max = has_coarse_snr_max;
             chunk_open = true;
         }
 
         open_chunk.events.append(events.without_coverage());
 
         for (long b = ibeam_start; b < ibeam_end; b++) {
-            if (has_cg)
-                open_chunk.coarsegrain_snr[b] = coarsegrain_snr.data[(b - ibeam_start) * coarsegrain_snr.strides[0]];
+            if (has_coarse_snr_max)
+                open_chunk.coarse_snr_max[b] = coarse_snr_max.data[(b - ibeam_start) * coarse_snr_max.strides[0]];
             open_beams[b] = true;
         }
 
@@ -585,7 +585,8 @@ void FrbSifterClient::_worker_main()
             e->set_tree_index(_to_int32(ev.tree_indices.data[i], "tree_index"));
         }
 
-        for (double x: chunk.coarsegrain_snr)
+        // The per-beam coarse_snr_max goes into the proto field coarsegrain_snr.
+        for (double x: chunk.coarse_snr_max)
             msg.add_coarsegrain_snr(x);
 
         // wait_for_ready: an unreachable sifter is waited for, up to the deadline.

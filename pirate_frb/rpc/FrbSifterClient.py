@@ -62,12 +62,12 @@ class FrbSifterClientInjections:
             sifter.send_configuration(xengine_metadata, time_samples_per_chunk, ...)
             for ichunk in ...:
                 events = ...   # an FrbEventList
-                events.set_coverage(ichunk, 0, nbeams, coarsegrain_snr)
+                events.set_coverage(ichunk, 0, nbeams, coarse_snr_max)
                 sifter.send_events(events)
 
-    where ``ichunk`` is an absolute (FPGA-based) chunk index, and ``coarsegrain_snr`` is None,
-    or a 1-d float64 numpy array of length ``nbeams``. The context manager calls ``close()``
-    on exit.
+    where ``ichunk`` is an absolute (FPGA-based) chunk index, and ``coarse_snr_max`` is None,
+    or a 1-d float64 numpy array of length ``nbeams`` (sent in the proto field coarsegrain_snr).
+    The context manager calls ``close()`` on exit.
 
     Attributes (read-only):
 

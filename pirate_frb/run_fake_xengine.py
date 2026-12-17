@@ -449,14 +449,14 @@ class RunFakeXEngineHelper:
                     self._print_events(events)
 
                     if sifter is not None:
-                        # coarsegrain_snr: per-beam max event SNR this chunk (0 for beams with no
+                        # coarse_snr_max: per-beam max event SNR this chunk (0 for beams with no
                         # events), indexed by LOCAL beam index in [0, nbeams). This receiver's
                         # beam_ids are a contiguous globally-unique block, so the local index is
                         # beam_id - base (base = this receiver's first beam_id).
                         base = int(fset.metadata.beam_ids[0])
-                        cg_snr = np.zeros(fset.nbeams, dtype=np.float64)
-                        np.maximum.at(cg_snr, events.beam_ids - base, events.snrs)
-                        events.set_coverage(tci, 0, fset.nbeams, cg_snr)
+                        coarse_snr_max = np.zeros(fset.nbeams, dtype=np.float64)
+                        np.maximum.at(coarse_snr_max, events.beam_ids - base, events.snrs)
+                        events.set_coverage(tci, 0, fset.nbeams, coarse_snr_max)
                         sifter.send_events(events)
 
             # Stay <= 2 minichunks ahead of every worker. For n < 2 the target

@@ -568,7 +568,7 @@ void register_core_bindings(pybind11::module &m)
         "- ``ichunk`` (int) -- coverage: absolute (FPGA-based) chunk index, or -1 (no coverage).\n"
         "- ``ibeam_start``, ``ibeam_end`` (int) -- coverage: the beam indices\n"
         "  ``[ibeam_start, ibeam_end)``, i.e. positions in ``XEngineMetadata.beam_ids``, or -1.\n"
-        "- ``coarsegrain_snr`` (float64) -- coverage: empty, or one value per beam of the range.\n\n"
+        "- ``coarse_snr_max`` (float64) -- coverage: empty, or one value per beam of the range.\n\n"
         "``==`` compares every member exactly, coverage included (a NaN never compares equal),\n"
         "and ``str()`` prints the coverage and one line per event.\n\n"
         "Footgun: ``append()`` reallocates, so a numpy view taken before it\n"
@@ -587,33 +587,33 @@ void register_core_bindings(pybind11::module &m)
           .def_readwrite("ichunk", &FrbEventList::ichunk)
           .def_readwrite("ibeam_start", &FrbEventList::ibeam_start)
           .def_readwrite("ibeam_end", &FrbEventList::ibeam_end)
-          .def_property("coarsegrain_snr",
+          .def_property("coarse_snr_max",
                [](const FrbEventList &self) {
-                   // An empty coarsegrain_snr is often a default-constructed (zero-dimensional)
+                   // An empty coarse_snr_max is often a default-constructed (zero-dimensional)
                    // Array, which the ksgpu converter rejects, so it is returned as length 0.
-                   return (self.coarsegrain_snr.size > 0) ? self.coarsegrain_snr : Array<double> ({0}, af_uhost);
+                   return (self.coarse_snr_max.size > 0) ? self.coarse_snr_max : Array<double> ({0}, af_uhost);
                },
-               [](FrbEventList &self, const Array<double> &x) { self.coarsegrain_snr = x; })
+               [](FrbEventList &self, const Array<double> &x) { self.coarse_snr_max = x; })
           .def("check", &FrbEventList::check,
                "Raise unless every member is a 1-d contiguous host array of length ``size``, and\n"
-               "the coverage members are valid: all unset (-1, and an empty ``coarsegrain_snr``),\n"
-               "or ``ichunk >= 0``, ``0 <= ibeam_start < ibeam_end``, and ``coarsegrain_snr``\n"
+               "the coverage members are valid: all unset (-1, and an empty ``coarse_snr_max``),\n"
+               "or ``ichunk >= 0``, ``0 <= ibeam_start < ibeam_end``, and ``coarse_snr_max``\n"
                "empty or of length ``ibeam_end - ibeam_start``. (Whether the range lies within\n"
                "the beams isn't checked here: ``FrbSifterClient.send_events()`` checks it.)")
           .def("has_coverage", &FrbEventList::has_coverage,
                "Return True if the coverage is set (``ichunk >= 0``).")
           .def("set_coverage",
-               [](FrbEventList &self, long ichunk, long ibeam_start, long ibeam_end, py::object coarsegrain_snr) {
-                   // None (or an empty array) means no coarsegrain_snr.
+               [](FrbEventList &self, long ichunk, long ibeam_start, long ibeam_end, py::object coarse_snr_max) {
+                   // None (or an empty array) means no coarse_snr_max.
                    Array<double> cg;
-                   if (!coarsegrain_snr.is_none())
-                       cg = coarsegrain_snr.cast<Array<double>> ();
+                   if (!coarse_snr_max.is_none())
+                       cg = coarse_snr_max.cast<Array<double>> ();
                    self.set_coverage(ichunk, ibeam_start, ibeam_end, cg);
                },
-               py::arg("ichunk"), py::arg("ibeam_start"), py::arg("ibeam_end"), py::arg("coarsegrain_snr") = py::none(),
+               py::arg("ichunk"), py::arg("ibeam_start"), py::arg("ibeam_end"), py::arg("coarse_snr_max") = py::none(),
                "Set the coverage: the list is the complete list of events of absolute (FPGA-based)\n"
                "chunk ``ichunk``, for the beam indices ``[ibeam_start, ibeam_end)``.\n\n"
-               "``coarsegrain_snr`` is None, an empty array (both mean none), or a 1-d float64\n"
+               "``coarse_snr_max`` is None, an empty array (both mean none), or a 1-d float64\n"
                "host array of length ``ibeam_end - ibeam_start``, stored as given (not copied or\n"
                "cast: convert a cupy array first, e.g. with ``cp.asnumpy(x).astype(np.float64)``).\n"
                "Raises if the coverage is invalid (see ``check()``), leaving the list unchanged.")
@@ -683,8 +683,8 @@ void register_core_bindings(pybind11::module &m)
                    if (self.has_coverage()) {
                        ret += ", ichunk=" + std::to_string(self.ichunk)
                            + ", beams=[" + std::to_string(self.ibeam_start) + ", " + std::to_string(self.ibeam_end) + ")";
-                       if (self.coarsegrain_snr.size > 0)
-                           ret += ", coarsegrain_snr";
+                       if (self.coarse_snr_max.size > 0)
+                           ret += ", coarse_snr_max";
                    }
                    return ret + ")";
                })
@@ -1835,7 +1835,7 @@ void register_core_bindings(pybind11::module &m)
                "``events`` (an FrbEventList) must have coverage (``FrbEventList.set_coverage()``):\n"
                "the events of absolute (FPGA-based) chunk ``events.ichunk``, for the beam indices\n"
                "``[events.ibeam_start, events.ibeam_end)`` (positions in\n"
-               "``xengine_metadata.beam_ids``), with that range's ``coarsegrain_snr`` if it isn't\n"
+               "``xengine_metadata.beam_ids``), with that range's ``coarse_snr_max`` if it isn't\n"
                "empty. When a chunk's ranges cover all beams, the chunk's message is queued, and a\n"
                "worker thread sends it (see ``wait_until_sent()``). ``events`` is copied, so the\n"
                "caller may reuse its arrays at once.\n\n"
@@ -1843,10 +1843,10 @@ void register_core_bindings(pybind11::module &m)
                "- ``events`` has coverage, and its beam range lies within the configured beams.\n"
                "- Only one chunk may be partly handed off at a time, and chunks must increase.\n"
                "- Within a chunk, beam ranges may come in any order, but must not overlap.\n"
-               "- ``coarsegrain_snr`` is given for all of a chunk's ranges, or for none.\n"
+               "- ``coarse_snr_max`` is given for all of a chunk's ranges, or for none.\n"
                "- Every event's beam id must be one of the range's beam ids.\n\n"
                "A chunk's message carries the events of its ranges in hand-off order, and the\n"
-               "``coarsegrain_snr`` of all beams, in beam order.")
+               "``coarse_snr_max`` of all beams, in beam order (in the proto field coarsegrain_snr).")
           .def("wait_until_sent", &FrbSifterClient::wait_until_sent,
                py::call_guard<py::gil_scoped_release>(),
                "Block until every queued message has been sent and answered (or dropped, with\n"
