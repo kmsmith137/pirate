@@ -331,8 +331,8 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
         for (int i = 0; i < arr.ndim; i++) ad->add_strides(arr.strides[i]);
     };
     for (long t = 0; t < ntrees; t++) {
-        add_array("out_max",    t, snrmap_ringbuf.out_max[t]);
-        add_array("out_argmax", t, snrmap_ringbuf.out_argmax[t]);   // Array<uint> -> const Array<void>&
+        add_array("coarse_snr",   t, snrmap_ringbuf.out_max[t]);
+        add_array("argmax_token", t, snrmap_ringbuf.out_argmax[t]);   // Array<uint> -> const Array<void>&
     }
 
     // Geometry. (The ring's leading axis is num_batch_slots * beams_per_batch.)

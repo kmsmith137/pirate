@@ -618,8 +618,8 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
         xassert_eq(arr.shape[1], ndm_out.at(t));
         xassert_eq(arr.shape[2], nt_out.at(t));
 
-        if (ad.name() == "out_max")         snrmap_ringbuf.out_max[t] = arr;
-        else if (ad.name() == "out_argmax") snrmap_ringbuf.out_argmax[t] = arr.cast<uint>("FrbGrouper");
+        if (ad.name() == "coarse_snr")        snrmap_ringbuf.out_max[t] = arr;
+        else if (ad.name() == "argmax_token") snrmap_ringbuf.out_argmax[t] = arr.cast<uint>("FrbGrouper");
         else throw runtime_error("FrbGrouper: unknown array name '" + ad.name() + "'");
     }
 }

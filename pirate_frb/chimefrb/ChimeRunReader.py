@@ -67,7 +67,7 @@ class ChimeRunReader:
       GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
       ``tmin=0``).
     - ``files.txt`` -- the data files, in order.
-    - ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
+    - ``coarse_snr_tree<i>.npy``, ``argmax_token_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
       float32 and uint32: the triggers of each chunk, and the tokens that say which trial won.
       Saved before the trigger mask (see :meth:`out_max`).
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
@@ -174,8 +174,8 @@ class ChimeRunReader:
         for (itree, tree) in enumerate(self._trees):
             (ndm_out, nt_out, ndm_wt) = (int(tree.ndm_out), int(tree.nt_out), int(tree.ndm_wt))
             (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
-            want = {'out_max': ((ndm_out, nt_out), np.float32),
-                    'out_argmax': ((ndm_out, nt_out), np.uint32),
+            want = {'coarse_snr': ((ndm_out, nt_out), np.float32),
+                    'argmax_token': ((ndm_out, nt_out), np.uint32),
                     'mask': ((ndm_out,), np.bool_),
                     'weights': ((ndm_wt, N, P), np.float32),
                     'nmsq': ((ndm_wt, N, P), np.float32),
@@ -374,7 +374,7 @@ class ChimeRunReader:
         default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
         one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
         triggers, memory-mapped."""
-        a = self._load(f'out_max_tree{itree}.npy')
+        a = self._load(f'coarse_snr_tree{itree}.npy')
         return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
@@ -399,7 +399,7 @@ class ChimeRunReader:
 
     def out_argmax(self, itree):
         """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped."""
-        return self._load(f'out_argmax_tree{itree}.npy')
+        return self._load(f'argmax_token_tree{itree}.npy')
 
     def weights(self, itree):
         """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""

@@ -11,7 +11,7 @@ import numpy as np
 class ChimeRunWriter:
     """Writes the per-chunk arrays of a run directory (see :class:`ChimeRunReader`), one chunk
     of a :class:`ChimeDedisperser` and its :class:`ChimeRunningWeights` at a time:
-    ``out_max_tree<i>.npy``, ``out_argmax_tree<i>.npy``, ``weights_tree<i>.npy``,
+    ``coarse_snr_tree<i>.npy``, ``argmax_token_tree<i>.npy``, ``weights_tree<i>.npy``,
     ``nmsq_tree<i>.npy``, ``mask_tree<i>.npy``, ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and
     ``vhat_tree<i>.npy``.
 
@@ -24,7 +24,7 @@ class ChimeRunWriter:
     would make ChimeRunReader misread a run directory written before the change.
     """
 
-    FORMAT_VERSION = 1
+    FORMAT_VERSION = 2
 
     def __init__(self, rundir, cd, nchunks, rw):
         """
@@ -44,7 +44,7 @@ class ChimeRunWriter:
         self.rundir = rundir
         self.nchunks = int(nchunks)
         self.ntrees = cd.ntrees
-        self._arrays = {key: [] for key in ('out_max', 'out_argmax', 'weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')}
+        self._arrays = {key: [] for key in ('coarse_snr', 'argmax_token', 'weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')}
 
         def mm(key, itree, dtype, shape):
             a = open_memmap(os.path.join(rundir, f'{key}_tree{itree}.npy'), mode='w+', dtype=dtype,
@@ -58,8 +58,8 @@ class ChimeRunWriter:
         for (itree, tree) in enumerate(cd.trees):
             (_, ndm_wt, _, N, P) = cd.wt_shapes[itree]
             out_shape = (int(tree.ndm_out), int(tree.nt_out))
-            mm('out_max', itree, np.float32, out_shape)
-            mm('out_argmax', itree, np.uint32, out_shape)
+            mm('coarse_snr', itree, np.float32, out_shape)
+            mm('argmax_token', itree, np.uint32, out_shape)
             mm('weights', itree, np.float32, (ndm_wt, N, P))
             mm('nmsq', itree, np.float32, (ndm_wt, N, P))
             shape = rw.estimators[itree].omega.shape            # (nbins, N, P)
@@ -88,8 +88,8 @@ class ChimeRunWriter:
         """
         a = self._arrays
         for itree in range(self.ntrees):
-            cd.out_max[itree][0].get(out=a['out_max'][itree][ichunk])
-            cd.out_argmax[itree][0].get(out=a['out_argmax'][itree][ichunk])
+            cd.out_max[itree][0].get(out=a['coarse_snr'][itree][ichunk])
+            cd.out_argmax[itree][0].get(out=a['argmax_token'][itree][ichunk])
             a['nmsq'][itree][ichunk] = cd.normalized_mean_square(itree).get()
             a['weights'][itree][ichunk] = np.asarray(weights[itree])[0, :, 0, :, :]
             est = rw.estimators[itree]

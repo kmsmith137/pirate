@@ -122,23 +122,24 @@ message ConsumerMessage {
 // This is intentionally a FULLY GENERAL strided description (byte offset +
 // shape + per-axis strides + dtype), so the consumer never has to assume any
 // particular packing of the snrmap_ringbuf arrays. In particular it does NOT
-// assume that out_max and out_argmax are contiguous, or adjacent, or in any
-// fixed order: today they happen to be contiguous, but that may change. Each
-// array stands on its own and is located purely by byte_offset + strides.
+// assume that the coarse_snr and argmax_token arrays are contiguous, or
+// adjacent, or in any fixed order: today they happen to be contiguous, but that
+// may change. Each array stands on its own and is located purely by
+// byte_offset + strides.
 message ArrayDescriptor {
-  // Semantic role of this array, e.g. "out_max" or "out_argmax". This is the
-  // key the consumer matches on; new roles can be introduced later without a
-  // wire-format change.
+  // Semantic role of this array, e.g. "coarse_snr" or "argmax_token". This is
+  // the key the consumer matches on; new roles can be introduced later without
+  // a wire-format change.
   string name = 1;
 
   // Which output tree this array belongs to: 0 <= tree_index < num_trees.
-  // snrmap_ringbuf has one out_max and one out_argmax per tree.
+  // snrmap_ringbuf has one coarse_snr and one argmax_token array per tree.
   int64 tree_index = 2;
 
   // Element type, as the canonical ksgpu dtype string (the output of
   // ksgpu::Dtype::str(); reconstruct with ksgpu::Dtype::from_str()), e.g.
-  // "float32", "uint32". (out_max is float16/float32 and out_argmax is uint32,
-  // but the consumer should read this field rather than assuming.)
+  // "float32", "uint32". (coarse_snr is float16/float32 and argmax_token is
+  // uint32, but the consumer should read this field rather than assuming.)
   string dtype = 3;
 
   // Byte offset of this array's first element (its 'data' pointer) relative to
@@ -172,9 +173,11 @@ enum ProtocolVersion {
   // rpc_ip_addr was added (an incompatible wire-format change vs version 1).
   // Bumped to 3 when Handshake.dcores was added and the per-tree Dcore key was
   // dropped from dedispersion_plan_yaml.
-  // Bumped to 4 when Handshake.dcores was removed: each out_argmax token records
+  // Bumped to 4 when Handshake.dcores was removed: each argmax token records
   // its own Dcore.
-  PROTOCOL_VERSION_CURRENT = 4;
+  // Bumped to 5 when the ArrayDescriptor names "out_max", "out_argmax" became
+  // "coarse_snr", "argmax_token".
+  PROTOCOL_VERSION_CURRENT = 5;
 }
 
 // First producer -> consumer message. Conveys everything the consumer needs to
@@ -206,8 +209,8 @@ message Handshake {
   // ArrayDescriptor (byte_offset + extent <= base_nbytes).
   int64 base_nbytes = 4;
 
-  // One descriptor per array in snrmap_ringbuf (out_max and out_argmax for
-  // each tree). Order is not significant; the consumer keys on
+  // One descriptor per array in snrmap_ringbuf (coarse_snr and argmax_token
+  // for each tree). Order is not significant; the consumer keys on
   // (name, tree_index).
   repeated ArrayDescriptor arrays = 5;
 
@@ -216,7 +219,7 @@ message Handshake {
   // consumed_seq_id onto a ring slot and beam range without re-deriving it
   // from the array shapes.
 
-  // Number of output trees == number of (out_max, out_argmax) pairs.
+  // Number of output trees == number of (coarse_snr, argmax_token) pairs.
   int64 num_trees = 6;
 
   // Number of batch slots in the ring buffer (GpuDedisperser nbatches_out).
