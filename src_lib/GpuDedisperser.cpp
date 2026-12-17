@@ -1510,18 +1510,20 @@ static long count_dropped(const vector<BowtieEvent> &events, long K)
 }
 
 
-// Checks the grouper's next event list against the reference's events for call (ichunk, ibatch).
-// Accumulates the reference's dropped events (beyond the first K of a beam) in 'ndropped_ref'.
+// Checks the grouper's next event list against the reference's events and coarse-grained S/N
+// for call (ichunk, ibatch). Accumulates the reference's dropped events (beyond the first K of a
+// beam) in 'ndropped_ref'.
 static void check_grouper_call(GpuBowtieGrouper &grouper, const vector<BowtieEvent> &ref_events,
-                               long ichunk, long ibatch, long &ndropped_ref)
+                               const Array<float> &ref_coarsegrain_snr, long ichunk, long ibatch, long &ndropped_ref)
 {
     long K = grouper.max_events_per_beam;
     ndropped_ref += count_dropped(ref_events, K);
 
-    // Both sides go through the same conversion (GpuBowtieGrouper::to_event_list()).
+    // Both sides go through the same conversion (GpuBowtieGrouper::to_event_list()), and
+    // FrbEventList's == compares the coarsegrain_snr too.
     std::optional<FrbEventList> ev = grouper.get_events();
     xassert_msg(ev.has_value(), "GpuBowtieGrouper::get_events() ended the stream early");
-    FrbEventList ref = grouper.to_event_list(truncate_per_beam(ref_events, K), ichunk, ibatch);
+    FrbEventList ref = grouper.to_event_list(truncate_per_beam(ref_events, K), ref_coarsegrain_snr, ichunk, ibatch);
 
     if (*ev != ref) {
         stringstream ss;
@@ -1969,7 +1971,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
 
                 Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
                 vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_max, ref_argmax, ichunk, ibatch, ref_cg);
-                check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
+                check_grouper_call(*grouper, ref_events, ref_cg, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }
 
@@ -2044,7 +2046,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
             for (long ibatch = 0; ibatch < nbatches; ibatch++) {
                 Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
                 vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_max, zero_argmax, ichunk, ibatch, ref_cg);
-                check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
+                check_grouper_call(*grouper, ref_events, ref_cg, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }
         }

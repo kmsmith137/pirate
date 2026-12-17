@@ -2000,7 +2000,7 @@ void GpuBowtieGrouper::_worker_main()
 
         // Everything is copied out of the slot here, before the slot is released below.
         vector<BowtieEvent> events = unpack_events(host_events.slice(0, slot), ichunk, ibatch);
-        FrbEventList list = to_event_list(events, ichunk, ibatch);
+        FrbEventList list = to_event_list(events, host_coarsegrain_snr.slice(0, slot), ichunk, ibatch);
 
         long ndropped = 0;
         for (long b = 0; b < beams_per_batch; b++)
@@ -2022,13 +2022,16 @@ void GpuBowtieGrouper::_worker_main()
 }
 
 
-FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, long ichunk, long ibatch) const
+FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, const Array<float> &coarsegrain_snr,
+                                             long ichunk, long ibatch) const
 {
     if (!xmd)
         throw runtime_error("GpuBowtieGrouper::to_event_list(): requires GpuGrouperBase::Params::xmd");
 
     xassert_ge(ichunk, 0L);
     xassert((ibatch >= 0) && (ibatch < nbatches));
+    xassert_shape_eq(coarsegrain_snr, ({beams_per_batch}));
+    xassert(coarsegrain_snr.on_host());
 
     long n = events.size();
     long b0 = ibatch * beams_per_batch;
@@ -2052,8 +2055,12 @@ FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, 
         snr.data[i] = e.snr;   // float32 -> float64 (exact)
     }
 
+    Array<double> cg({beams_per_batch}, af_uhost);
+    for (long b = 0; b < beams_per_batch; b++)
+        cg.data[b] = coarsegrain_snr.at({b});   // float32 -> float64 (exact)
+
     FrbEventList ret = FrbEventList::from_dedisperser_output(*plan, *xmd, initial_chunk, itree, ibeam, idm, it, token, snr);
-    ret.set_coverage(ichunk + initial_chunk, b0, b1);
+    ret.set_coverage(ichunk + initial_chunk, b0, b1, cg);
     return ret;
 }
 

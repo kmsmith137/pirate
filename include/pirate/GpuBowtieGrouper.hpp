@@ -195,9 +195,12 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     std::vector<BowtieEvent> unpack_events(const ksgpu::Array<uint> &out_events, long ichunk, long ibatch) const;
 
     // Converts one call's unpacked events to an FrbEventList (FrbEventList::
-    // from_dedisperser_output()), with coverage: chunk ichunk + initial_chunk, and the beams of
-    // batch ibatch. Order is preserved: beam by beam, best first. Requires Params::xmd.
-    FrbEventList to_event_list(const std::vector<BowtieEvent> &events, long ichunk, long ibatch) const;
+    // from_dedisperser_output()), with coverage: chunk ichunk + initial_chunk, the beams of batch
+    // ibatch, and the call's 'coarsegrain_snr' (a host array of shape (beams_per_batch,), copied
+    // to the list's float64 array). Order is preserved: beam by beam, best first. Requires
+    // Params::xmd.
+    FrbEventList to_event_list(const std::vector<BowtieEvent> &events, const ksgpu::Array<float> &coarsegrain_snr,
+                               long ichunk, long ibatch) const;
 
     // Stopped-tolerant accessor: the number of events lost to the max_events_per_beam cap so
     // far, in the calls that the event thread has converted.
