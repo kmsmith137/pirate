@@ -1584,6 +1584,11 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     long initial_chunk = ksgpu::rand_element({ 0L, ksgpu::rand_int(1,11), ksgpu::rand_int(1,1000000001) });
     cout << "    initial_chunk = " << initial_chunk << ";" << endl;
 
+    // The dedisperser and grouper go on the current device (which 'python -m pirate_frb test -g'
+    // selects), not device 0.
+    int cuda_device_id = -1;
+    CUDA_CALL(cudaGetDevice(&cuda_device_id));
+
     // If use_grouper: X-engine metadata for the grouper's events. XEngineMetadata expresses the
     // sample time as an integer number of FPGA counts, which can't match config.time_sample_ms
     // exactly, so the metadata's timekeeping is drawn first, and the plan is built from a copy
@@ -1678,7 +1683,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     if (use_grouper) {
         GpuGrouperBase::Params gp;
         gp.plan = plan;
-        gp.cuda_device_id = 0;
+        gp.cuda_device_id = cuda_device_id;
         gp.initial_chunk = initial_chunk;
         gp.xmd = xmd;
 
@@ -1719,7 +1724,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         params.nbatches_out = nbatches_out;
         params.nbatches_wt = nbatches_wt;
         params.num_consumers = num_consumers;
-        params.cuda_device_id = 0;
+        params.cuda_device_id = cuda_device_id;
         params.initial_chunk = initial_chunk;
         params.grouper = grouper;   // may be null
 

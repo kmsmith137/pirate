@@ -319,7 +319,7 @@ class NetworkTester:
                                 min_data_mtu=1500,
                                 host_allocator=host_alloc,
                                 gpu_allocator=gpu_alloc,
-                                cuda_device_id=0,
+                                cuda_device_id=ksgpu.get_cuda_device(),   # selected by 'test -g'
                                 no_dedispersion=p['no_dedispersion'],
                                 # Suppress the per-chunk "FrbServer: beamset=..." line;
                                 # this test assembles hundreds of chunks.

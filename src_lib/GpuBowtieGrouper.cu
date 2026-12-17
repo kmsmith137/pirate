@@ -2707,10 +2707,11 @@ void GpuBowtieGrouper::test_random()
     // at the end all read one zeroed GPU batch.
     long K = plan.config.grouper_max_events_per_beam;
 
-    // No metadata: the low-level calls don't convert events.
+    // No metadata: the low-level calls don't convert events. The device is the current one
+    // (which 'python -m pirate_frb test -g' selects), not device 0.
     GpuGrouperBase::Params params;
     params.plan = ti.plan;
-    params.cuda_device_id = 0;
+    CUDA_CALL(cudaGetDevice(&params.cuda_device_id));
     shared_ptr<GpuBowtieGrouper> gpu_p = GpuBowtieGrouper::create(params);
     GpuBowtieGrouper &gpu = *gpu_p;
     xassert_eq(gpu.flush_nchunks, g.flush_nchunks);
@@ -2949,7 +2950,7 @@ void GpuBowtieGrouper::time_selected()
             for (long bpb: { 1L, 2L }) {
                 GpuGrouperBase::Params params;
                 params.plan = make_shared<DedispersionPlan> (make_chord_sb2_et(dtype, bpb), DedispersionPlan::Params::minimal());
-                params.cuda_device_id = 0;
+                CUDA_CALL(cudaGetDevice(&params.cuda_device_id));   // selected by 'python -m pirate_frb time -g'
                 shared_ptr<GpuBowtieGrouper> gpu_p = GpuBowtieGrouper::create(params);
                 GpuBowtieGrouper &gpu = *gpu_p;
                 const shared_ptr<DedispersionPlan> &plan = params.plan;

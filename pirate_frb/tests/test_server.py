@@ -414,10 +414,11 @@ class ServerTester:
         nab = config.num_active_batches
         S, B, F, T = nab, self.B, p['total_nfreq'], p['time_samples_per_chunk']
 
+        dev = ksgpu.get_cuda_device()
         plan_tmp = DedispersionPlan(config)
         sp_tmp = CudaStreamPool(nab)
-        grouper_tmp = GpuBowtieGrouper(plan_tmp, cuda_device_id=0) if (self.mode == 'bowtie') else None
-        dd_tmp = GpuDedisperser(plan_tmp, sp_tmp, cuda_device_id=0, num_consumers=1,
+        grouper_tmp = GpuBowtieGrouper(plan_tmp, cuda_device_id=dev) if (self.mode == 'bowtie') else None
+        dd_tmp = GpuDedisperser(plan_tmp, sp_tmp, cuda_device_id=dev, num_consumers=1,
                                 nbatches_out=2*nab, nbatches_wt=self.nbw, grouper=grouper_tmp)
         gmem = dd_tmp.resource_tracker.get_gmem_footprint()
 
@@ -427,6 +428,10 @@ class ServerTester:
 
     def _build_server(self):
         p = self.p
+
+        # The server runs on the current CUDA device (which 'python -m pirate_frb test -g'
+        # selects), not device 0.
+        dev = ksgpu.get_cuda_device()
 
         # Dummy-mode SlabAllocator: FrbServer skips its reaper thread,
         # frames are allocated lazily on demand.
@@ -461,7 +466,7 @@ class ServerTester:
         # allocation -- hence a fresh, dedicated allocator).
         host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
         gpu_alloc  = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero,
-                                   self._compute_gpu_nbytes(), cuda_device=0)
+                                   self._compute_gpu_nbytes(), cuda_device=dev)
 
         # External mode: the producer-side grouper connection (constructed now,
         # pinged after the grouper child is spawned; see __enter__). FrbServer
@@ -477,7 +482,7 @@ class ServerTester:
                                 min_data_mtu=1500,
                                 host_allocator=host_alloc,
                                 gpu_allocator=gpu_alloc,
-                                cuda_device_id=0,
+                                cuda_device_id=dev,
                                 grouper_client=self.grouper_client,
                                 sifter_client=self.sifter_client,
                                 nbatches_wt=p['nbatches_wt'],
