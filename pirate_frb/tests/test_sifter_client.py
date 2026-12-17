@@ -572,6 +572,22 @@ def _test_configuration():
         assert time.monotonic() - t0 < 10.0
 
 
+def _test_ping():
+    """ping() succeeds against a running sifter, and raises promptly if nothing is listening."""
+
+    with _SifterServer() as server:
+        with FrbSifterClient(server.addr) as c:
+            c.ping()
+        del c
+
+    with FrbSifterClient(f'127.0.0.1:{_free_port()}') as c:
+        t0 = time.monotonic()
+        _expect_raise(lambda: c.ping(timeout_ms=200), "isn't reachable")
+        assert time.monotonic() - t0 < 1.5
+        # ping() is an entry point: its failure stops the client.
+        _expect_raise(c.wait_until_sent, "isn't reachable")
+
+
 def _test_failures():
     """An expired FrbEvents RPC, with and without drop_on_failure, and an ok=false reply."""
 
@@ -663,5 +679,6 @@ def test_sifter_client():
     _test_merging()
     _test_merge_errors()
     _test_configuration()
+    _test_ping()
     _test_failures()
     _test_shutdown()

@@ -2,6 +2,7 @@
 #define _PIRATE_FRB_SIFTER_CLIENT_HPP
 
 #include "FrbEventList.hpp"   // by-value members (the chunk being merged, the queue)
+#include "constants.hpp"      // default timeout of ping()
 
 #include <condition_variable>
 #include <deque>
@@ -31,6 +32,8 @@ struct XEngineMetadata;   // defined in XEngineMetadata.hpp
 // and the fake X-engine, which sends a parallel stream of "ideal" simulated events
 // (from_simulator=true), so that the sifter can compare the two. Usage:
 //
+//   - ping(), optionally: checks at startup that the sifter is reachable.
+//
 //   - send_configuration(), once: sends the ConfigMessage, and waits for the sifter's reply.
 //
 //   - send_events(), for each time chunk and beam range: the caller hands off the events of one
@@ -41,9 +44,9 @@ struct XEngineMetadata;   // defined in XEngineMetadata.hpp
 //
 //   - close(), at the end.
 //
-// Thread-backed class (notes/thread_backed_class.md). Entry points: send_configuration(),
-// send_events() and wait_until_sent(). Teardown: close() and stop(). Stopped-tolerant
-// accessor: get_num_dropped().
+// Thread-backed class (notes/thread_backed_class.md). Entry points: ping(),
+// send_configuration(), send_events() and wait_until_sent(). Teardown: close() and stop().
+// Stopped-tolerant accessor: get_num_dropped().
 //
 // Delivery. Each FrbEvents RPC has a deadline (Params::rpc_timeout_ms), during which it waits
 // for an unreachable sifter to come back. A failed or expired RPC either stops the client, so
@@ -66,6 +69,11 @@ struct FrbSifterClient
 
     static std::shared_ptr<FrbSifterClient> create(const Params &params);
     ~FrbSifterClient();   // stop(), join the worker
+
+    // Entry point. Waits until the client's channel can reach the sifter (no RPC is sent), and
+    // throws if it can't within 'timeout_ms'. For startup checks (run_server calls it before its
+    // slow allocations), since send_configuration() runs only once X-engine data has arrived.
+    void ping(int timeout_ms = constants::sifter_ping_timeout_ms);
 
     // Entry point. Must be called once, before send_events(). Sends the CheckConfiguration
     // RPC and blocks for the reply; throws if the sifter is unreachable or rejects it. The
@@ -201,6 +209,7 @@ protected:
     void _throw_if_stopped(const char *method_name);
 
     // Entry-point bodies. The public methods stop the client if the body throws.
+    void _ping(int timeout_ms);
     void _send_configuration(const XEngineMetadata &xmd, long time_samples_per_chunk,
                              const std::string &pirate_yaml, const std::string &dedispersion_plan_yaml,
                              const std::string &grouper_yaml, const std::string &search_ip_addr);

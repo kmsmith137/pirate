@@ -1,8 +1,9 @@
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
-#include "../include/pirate/constants.hpp"   // grpc_reconnect_backoff_ms, sifter_config_timeout_ms
+#include "../include/pirate/constants.hpp"   // grpc_reconnect_backoff_ms, sifter_config_timeout_ms, default_poll_cadence_ms
 #include "../include/pirate/utils.hpp"       // AtomicPrint
 
+#include <algorithm>   // std::min
 #include <chrono>
 #include <climits>     // INT_MIN, INT_MAX
 #include <sstream>
@@ -167,6 +168,50 @@ long FrbSifterClient::get_num_dropped() const
     // Deliberately no _throw_if_stopped(): a stopped-tolerant accessor (see FrbSifterClient.hpp).
     std::lock_guard<std::mutex> lock(mutex);
     return ndropped;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// ping()
+
+
+void FrbSifterClient::ping(int timeout_ms)
+{
+    try {
+        _ping(timeout_ms);
+    } catch (...) {
+        _stop(std::current_exception(), /*reported=*/ true);
+        throw;
+    }
+}
+
+
+void FrbSifterClient::_ping(int timeout_ms)
+{
+    xassert_ge(timeout_ms, 0);
+
+    auto deadline = chrono::system_clock::now() + chrono::milliseconds(timeout_ms);
+
+    // stop() can't interrupt Channel::WaitForConnected(), so it waits in slices of
+    // constants::default_poll_cadence_ms, rechecking the stopped state between them.
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            _throw_if_stopped("ping");
+        }
+
+        auto slice_end = chrono::system_clock::now() + chrono::milliseconds(constants::default_poll_cadence_ms);
+        slice_end = min(slice_end, deadline);
+
+        if (grpc_state->channel->WaitForConnected(slice_end))
+            return;
+
+        if (slice_end >= deadline) {
+            throw runtime_error("FrbSifterClient: the sifter at " + params.sifter_ip_addr + " isn't reachable (waited "
+                                + to_string(timeout_ms) + " ms)");
+        }
+    }
 }
 
 

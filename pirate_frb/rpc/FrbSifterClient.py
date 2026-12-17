@@ -27,6 +27,7 @@ class FrbSifterClientInjections:
     (``from_simulator=False``), and the fake X-engine, which sends a parallel stream of
     "ideal" simulated events (``from_simulator=True``), so that the sifter can compare the
     two. The client sends a ConfigMessage once, then one FrbEventsMessage per time chunk.
+    Before that, ``ping()`` can check that the sifter is reachable (e.g. at startup).
 
     A chunk's events may be handed off in pieces, one beam range per ``send_events()`` call
     (e.g. one beam batch at a time). The client merges the pieces, and when they cover all

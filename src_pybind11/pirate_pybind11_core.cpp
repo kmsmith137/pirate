@@ -1818,6 +1818,12 @@ void register_core_bindings(pybind11::module &m)
                }),
                py::arg("sifter_ip_addr"), py::arg("from_simulator"), py::arg("rpc_timeout_ms"),
                py::arg("drop_on_failure"), py::arg("max_queued_messages"))
+          .def("ping", &FrbSifterClient::ping,
+               py::arg("timeout_ms") = constants::sifter_ping_timeout_ms,
+               py::call_guard<py::gil_scoped_release>(),   // blocks up to timeout_ms when the sifter is down
+               "Wait until the client's channel can reach the sifter (no RPC is sent). Raises\n"
+               "RuntimeError (and stops the client) if it can't within ``timeout_ms``. For startup\n"
+               "checks, since ``send_configuration()`` runs only once X-engine data has arrived.")
           .def("_send_configuration", &FrbSifterClient::send_configuration,
                py::arg("xengine_metadata"), py::arg("time_samples_per_chunk"), py::arg("pirate_yaml"),
                py::arg("dedispersion_plan_yaml"), py::arg("grouper_yaml"), py::arg("search_ip_addr"),
