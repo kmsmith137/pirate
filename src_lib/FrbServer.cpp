@@ -1,6 +1,8 @@
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"       // FrbGrouperClient
+#include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/GpuExternalGrouper.hpp"
+#include "../include/pirate/GpuBowtieGrouper.hpp"
 #include "../include/pirate/BumpAllocator.hpp"    // gpu_allocator / host_allocator (complete type)
 #include "../include/pirate/SlabAllocator.hpp"    // reaper's block_until_empty() gate (complete type)
 #include "../include/pirate/FileWriter.hpp"
@@ -209,13 +211,22 @@ FrbServer::FrbServer(const Params &p) : params(p)
         throw runtime_error(ss.str());
     }
 
-    // --no-dedispersion implies --no-grouper: the processing thread skips all
+    // --no-dedispersion implies no grouper: the processing thread skips all
     // GPU work (so the dedisperser produces no output), leaving nothing for a
-    // grouper to consume. run_server.py enforces this by passing no
-    // grouper_client; assert it here to catch direct Python callers / future
+    // grouper to consume. run_server.py enforces this by passing neither
+    // client; assert it here to catch direct Python callers / future
     // mis-wiring.
     if (params.no_dedispersion)
-        xassert(!params.grouper_client);
+        xassert(!params.grouper_client && !params.sifter_client);
+
+    // The two clients select the grouper (see the top-of-file comment in FrbServer.hpp).
+    if (params.grouper_client && params.sifter_client)
+        throw runtime_error("FrbServer: at most one of Params::grouper_client and Params::sifter_client may be set");
+
+    if (params.sifter_client && !params.config_prefilled.has_grouper()) {
+        throw runtime_error("FrbServer: Params::sifter_client is set (the in-process bowtie grouper), but the"
+                            " dedispersion config has no grouper (the grouper_* params are missing)");
+    }
 
     if (params.grouper_client) {
         const string &grouper_addr = params.grouper_client->grouper_ip_addr;
@@ -239,7 +250,7 @@ FrbServer::FrbServer(const Params &p) : params(p)
         // makes it return a null shared_ptr (cudaIpcGetMemHandle(nullptr) would then
         // fail). Neither can back output_ringbuf, so require capacity > 0.
         if (params.gpu_allocator->capacity <= 0) {
-            throw runtime_error("FrbServer: a grouper requires a non-empty, "
+            throw runtime_error("FrbServer: an external grouper requires a non-empty, "
                                 "non-dummy gpu_allocator (CUDA IPC needs a real GPU "
                                 "allocation; capacity < 0 is dummy mode, capacity == 0 "
                                 "allocates nothing)");
@@ -361,9 +372,10 @@ void FrbServer::start()
         processing_thread       = std::thread(&FrbServer::processing_thread_main,       this);
         frame_finalizing_thread = std::thread(&FrbServer::frame_finalizing_thread_main, this);
 
-        // Start the receivers. With a grouper, the connection to the grouper is opened
-        // later, once X-engine data has arrived (see GpuExternalGrouper); run_server pings
-        // the grouper before start(), so that a missing grouper fails fast.
+        // Start the receivers. The grouper's connections are opened later, once X-engine data
+        // has arrived: the external grouper's connection (see GpuExternalGrouper), or the
+        // sifter's configuration (bowtie mode). run_server pings the grouper or the sifter
+        // before start(), so that a missing one fails fast.
         for (auto &r : params.receivers)
             r->start();
 
@@ -430,7 +442,7 @@ void FrbServer::stop(std::exception_ptr e) const
     // dedisperser's internal CudaEventRingbufs, which is how the
     // processing_thread is unblocked if it is parked in a blocking evrb_et_h2g
     // wait inside release_input_and_launch_dd_kernels. It also stops the
-    // dedisperser's GpuExternalGrouper (if any), which cancels the grouper
+    // dedisperser's grouper (if any). A GpuExternalGrouper cancels the grouper
     // Session after marking itself stopped, so its threads exit quietly.
     //
     // (FrbServer deliberately does not cancel the grouper client itself: a cancel
@@ -440,6 +452,15 @@ void FrbServer::stop(std::exception_ptr e) const
     // stops it on its way out.)
     if (dd)
         dd->stop(e);
+
+    // The sifter client (bowtie mode). As in GpuGrouperBase::stop(), only an error
+    // stop cascades to it: after a clean stop, the caller's FrbSifterClient::close()
+    // delivers the messages still queued. Usually redundant, since the cascade above
+    // reaches the client through the grouper, but it matters before the dedisperser
+    // is published, e.g. while the processing thread is blocked in
+    // FrbSifterClient::send_configuration().
+    if (e && params.sifter_client)
+        params.sifter_client->stop(e);
 
     // Stop the FileWriter. This wakes its worker threads and any RPC
     // "SubscribeFiles" subscribers. The latter must happen BEFORE the
@@ -872,6 +893,20 @@ void FrbServer::_processing_thread_main()
 
     _check_stopped("FrbServer::processing_thread_main");
 
+    // Bowtie mode: send the sifter its configuration now, before the slow GpuDedisperser
+    // create/allocate below, so that an unreachable or rejecting sifter fails early. The two
+    // yaml strings are the ones the external grouper's handshake sends (see
+    // GpuExternalGrouper.cpp). The grouper yaml is a placeholder, since the bowtie's params are
+    // in the config yaml. search_ip_addr is our RPC address, at which the sifter can call back.
+    if (params.sifter_client) {
+        params.sifter_client->send_configuration(*m, plan_p->config.time_samples_per_chunk,
+                                                 plan_p->config.to_yaml_string(), plan_p->to_yaml_string(),
+                                                 "bowtie_grouper: true\n", params.rpc_server_address);
+        AtomicPrint() << "FrbServer: the sifter at " << params.sifter_client->params.sifter_ip_addr
+                      << " accepted the configuration";
+        _check_stopped("FrbServer::processing_thread_main");
+    }
+
     // Build the CudaStreamPool and GpuDedisperser (also OUTSIDE the mutex;
     // these create CUDA streams and other GPU-side resources, so they should
     // not block lock-only RPC handlers).
@@ -908,16 +943,28 @@ void FrbServer::_processing_thread_main()
     // here since this thread already blocked on get_metadata() above.
     dd_params.initial_chunk = frame_allocator->wait_for_initial_chunk();
 
-    // The grouper, if any: a GpuExternalGrouper, which the dedisperser owns and drives. Its
-    // threads start in GpuDedisperser::allocate() below, and connect to the grouper process
-    // then. Note that the handshake sends the FrbServer's canonical metadata 'm', which is
-    // frequency-scrubbed (see the xengine_metadata_yaml comment in frb_grouper.proto).
-    if (params.grouper_client) {
+    // The grouper, if any (see the top-of-file comment in FrbServer.hpp), which the dedisperser
+    // owns and drives. Its threads start in GpuDedisperser::allocate() below.
+    //
+    //   - GpuExternalGrouper: its threads connect to the grouper process. The handshake sends
+    //     the FrbServer's canonical metadata 'm', which is frequency-scrubbed (see the
+    //     xengine_metadata_yaml comment in frb_grouper.proto).
+    //
+    //   - GpuBowtieGrouper: converts its events to physical units with the same scrubbed
+    //     metadata, which has everything it needs. Params::xmd is non-const, hence the copy.
+    if (params.grouper_client || params.sifter_client) {
         GpuGrouperBase::Params gp;
         gp.plan = plan_p;
         gp.cuda_device_id = params.cuda_device_id;
         gp.initial_chunk = dd_params.initial_chunk;
-        dd_params.grouper = GpuExternalGrouper::create(gp, params.grouper_client, params.rpc_server_address, m->to_yaml_string());
+
+        if (params.grouper_client)
+            dd_params.grouper = GpuExternalGrouper::create(gp, params.grouper_client, params.rpc_server_address, m->to_yaml_string());
+        else {
+            gp.xmd = make_shared<XEngineMetadata> (*m);
+            gp.sifter_client = params.sifter_client;
+            dd_params.grouper = GpuBowtieGrouper::create(gp);
+        }
     }
 
     auto t_dd0 = std::chrono::steady_clock::now();

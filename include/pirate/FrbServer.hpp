@@ -36,6 +36,7 @@ struct CudaStreamPool;    // CudaStreamPool.hpp
 struct CudaEventRingbuf;  // CudaEventRingbuf.hpp
 struct FrbRpcService;     // defined in FrbServer.cpp
 struct FrbGrouperClient;  // FrbGrouper.hpp (producer-side grouper connection)
+struct FrbSifterClient;   // FrbSifterClient.hpp
 
 
 // FrbServer: a thread-backed class that manages Receivers and an RPC service.
@@ -57,10 +58,15 @@ struct FrbGrouperClient;  // FrbGrouper.hpp (producer-side grouper connection)
 // evrb_dq / evrb_h2g and dedisperser_is_initialized) become
 // non-null atomically (published in the same critical section).
 //
-// If params.grouper_client is set, the processing thread also builds a
-// GpuExternalGrouper, and passes it to the GpuDedisperser, which owns it and
-// drives it (see GpuDedisperser::Params::grouper). The GpuExternalGrouper
-// forwards each output batch to the grouper process, on its own threads.
+// The grouper. The processing thread can also build a grouper, and pass it to
+// the GpuDedisperser, which owns it and drives it (see
+// GpuDedisperser::Params::grouper). There are three modes:
+//
+//   - params.sifter_client set: a GpuBowtieGrouper, which runs in this
+//     process, and sends its events to the sifter through the client.
+//   - params.grouper_client set: a GpuExternalGrouper, which forwards each
+//     output batch to a grouper process, on its own threads.
+//   - neither set: no grouper.
 //
 // processing_thread: after publishing, snapshots rb_curr = rb_processed once
 // rb_initialized is true, then loops over (ichunk, ibatch, beam) doing a
@@ -127,12 +133,20 @@ struct FrbServer
 
         // The FrbGrouper this server feeds, already constructed (and typically
         // pinged) by the caller and handed in -- the way receivers / file_writer
-        // are. Null => no grouper. Otherwise the processing thread builds a
-        // GpuExternalGrouper around it (see the top-of-file comment), which
-        // connects to the grouper once X-engine data has arrived. Its address
-        // must be loopback (CUDA IPC requires the grouper on the same physical
-        // GPU); the constructor enforces this.
+        // are. If set, the processing thread builds a GpuExternalGrouper around
+        // it (see the top-of-file comment), which connects to the grouper once
+        // X-engine data has arrived. Its address must be loopback (CUDA IPC
+        // requires the grouper on the same physical GPU); the constructor
+        // enforces this. At most one of grouper_client and sifter_client may be
+        // set.
         std::shared_ptr<FrbGrouperClient> grouper_client;
+
+        // If set, the processing thread builds a GpuBowtieGrouper (in this process), whose events
+        // go to this sifter client. Requires config_prefilled.has_grouper(). At most one of
+        // grouper_client and sifter_client may be set. The caller owns the client, and close()s it
+        // after FrbServer::stop(), which delivers any messages still queued. FrbServer calls
+        // send_configuration() once the plan exists, and stops the client only on an error stop.
+        std::shared_ptr<FrbSifterClient> sifter_client;
 
         // Weight-ring depth (GpuDedisperser::Params::nbatches_wt) of the internal
         // dedisperser. 0 (default) = num_active_batches. Must be >= num_active_batches
@@ -147,8 +161,8 @@ struct FrbServer
         // so rb_processed advances normally). The dedisperser is still fully
         // constructed and allocated -- it is just never fed. This is an
         // infrequently used corner case (e.g. exercising the network/assembly
-        // path with no GPU). --no-dedispersion implies --no-grouper, so
-        // grouper_ip_addr must be empty when this is set (constructor asserts).
+        // path with no GPU). It implies no grouper, so grouper_client and
+        // sifter_client must both be null when this is set (constructor asserts).
         bool no_dedispersion = false;
 
         // If true, suppress the per-chunk "FrbServer: beamset=..." stdout line

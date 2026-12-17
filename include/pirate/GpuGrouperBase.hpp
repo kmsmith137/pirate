@@ -122,7 +122,7 @@ struct GpuGrouperBase
     long initial_chunk = 0;
     std::shared_ptr<XEngineMetadata> xmd;
 
-    // Shared with the caller (e.g. FrbServer, which owns it and close()s it). A deliberate
+    // Shared with the caller (e.g. run_server.py, which close()s it after FrbServer::stop()). A deliberate
     // exception to "stop() cascades to stoppable members" (notes/stoppable_class.md): only an
     // ERROR stop cascades to the sifter client, since a clean stop of the grouper must not
     // abandon messages that the owner's FrbSifterClient::close() would otherwise deliver.

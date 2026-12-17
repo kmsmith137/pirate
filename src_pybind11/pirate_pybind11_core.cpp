@@ -1876,8 +1876,9 @@ void register_core_bindings(pybind11::module &m)
     py::class_<FrbServer, std::shared_ptr<FrbServer>>(m, "FrbServer",
         "The FrbServer is the top-level class representing an FRB search server.\n"
         "Includes network receive code, dedispersion, an RPC server for monitoring and\n"
-        "file-writing callbacks, and the endpoint for communication with the downstream\n"
-        "grouper. The grouper itself is a separate process, not part of the FrbServer.\n\n"
+        "file-writing callbacks, and a grouper: either the bowtie grouper, which runs in\n"
+        "the FrbServer and sends its events to a sifter (sifter_client), or the endpoint\n"
+        "for an external grouper process (grouper_client).\n\n"
         "The command-line utility 'pirate_frb run server' is intended to be the main\n"
         "interface to the FRB search server, and uses this class under the hood (it\n"
         "builds the allocator/Receiver constructor chain, then hands the pieces to\n"
@@ -1895,18 +1896,20 @@ void register_core_bindings(pybind11::module &m)
         "                                        time_samples_per_chunk=nt_chunk)\n"
         "    receivers = [Receiver(address=a, allocator=allocator) for a in addrs]\n"
         "    file_writer = FileWriter(ssd_dir, nfs_dir)\n"
-        "    grouper_client = FrbGrouperClient(grouper_ip_addr)\n\n"
+        "    sifter_client = FrbSifterClient(sifter_ip_addr)\n"
+        "    sifter_client.ping()   # fail fast if the sifter isn't running\n\n"
         "    server = FrbServer(dedisp_config, receivers, file_writer, rpc_addr,\n"
         "                       ringbuf_nchunks,\n"
         "                       min_data_mtu=min_data_mtu,\n"
         "                       host_allocator=host_bump,\n"
         "                       gpu_allocator=gpu_alloc,\n"
         "                       cuda_device_id=cuda_device_id,\n"
-        "                       grouper_client=grouper_client,\n"
+        "                       sifter_client=sifter_client,\n"
         "                       shared_host_allocator=True)\n"
         "    server.start()\n"
         "    # ... run ...\n"
-        "    server.stop()")
+        "    server.stop()\n"
+        "    sifter_client.close()   # after stop(): delivers the messages still queued")
           .def(py::init([](const DedispersionConfig &config_prefilled,
                            std::vector<std::shared_ptr<Receiver>> receivers,
                            std::shared_ptr<FileWriter> file_writer,
@@ -1918,6 +1921,7 @@ void register_core_bindings(pybind11::module &m)
                            int cuda_device_id,
                            double processing_delay_sec,
                            std::shared_ptr<FrbGrouperClient> grouper_client,
+                           std::shared_ptr<FrbSifterClient> sifter_client,
                            bool no_dedispersion,
                            long nbatches_wt,
                            bool quiet,
@@ -1935,6 +1939,7 @@ void register_core_bindings(pybind11::module &m)
                params.cuda_device_id = cuda_device_id;
                params.processing_delay_sec = processing_delay_sec;
                params.grouper_client = std::move(grouper_client);
+               params.sifter_client = std::move(sifter_client);
                params.no_dedispersion = no_dedispersion;
                params.nbatches_wt = nbatches_wt;
                params.quiet = quiet;
@@ -1951,6 +1956,7 @@ void register_core_bindings(pybind11::module &m)
                py::arg("cuda_device_id"),
                py::arg("processing_delay_sec") = 0.0,
                py::arg("grouper_client") = std::shared_ptr<FrbGrouperClient>(),
+               py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
                py::arg("no_dedispersion") = false,
                py::arg("nbatches_wt") = 0,
                py::arg("quiet") = false,
@@ -1982,16 +1988,24 @@ void register_core_bindings(pybind11::module &m)
                "        delay (in seconds) injected by the processing thread,\n"
                "        for simulating slow GPU work in pacing tests.\n"
                "    grouper_client (default None): an FrbGrouperClient (already\n"
-               "        pinged) for the FrbGrouper to feed (the FrbServer is the\n"
-               "        gRPC client). None => no grouper. Otherwise the server feeds\n"
-               "        the grouper from its GpuDedisperser. Its address must be\n"
+               "        pinged) for an external FrbGrouper process to feed (the\n"
+               "        FrbServer is the gRPC client). If set, the server feeds the\n"
+               "        grouper from its GpuDedisperser. Its address must be\n"
                "        loopback (CUDA IPC requires the same node/GPU).\n"
+               "    sifter_client (default None): an FrbSifterClient (already\n"
+               "        pinged). If set, the server runs the bowtie grouper\n"
+               "        in-process, and sends its events to the sifter. Requires the\n"
+               "        config's grouper_* params. The caller owns the client:\n"
+               "        close() it after server.stop(), which delivers the messages\n"
+               "        still queued. (An error stop of the server also stops it.)\n"
+               "        At most one of grouper_client and sifter_client may be set;\n"
+               "        with neither, there is no grouper.\n"
                "    no_dedispersion (default False): if True, the processing thread\n"
                "        skips ALL GPU work -- data is not even copied host->device,\n"
                "        and no dequantization/dedispersion kernels run. The\n"
                "        receive/assemble/ringbuf/reaper pipeline still runs in full.\n"
-               "        Implies no grouper, so grouper_client must be None (the\n"
-               "        constructor asserts this).\n"
+               "        Implies no grouper, so grouper_client and sifter_client must\n"
+               "        be None (the constructor asserts this).\n"
                "    nbatches_wt (default 0): weight-ring depth of the internal\n"
                "        GpuDedisperser. 0 = num_active_batches. If nonzero, must be\n"
                "        >= num_active_batches. Only used by unit tests.\n"
@@ -2018,7 +2032,8 @@ void register_core_bindings(pybind11::module &m)
                "reaper, processing and frame-finalizing threads.\n\n"
                "The Receivers are started here. With a grouper_client, the server\n"
                "connects to the grouper later, once X-engine data has arrived and the\n"
-               "dedisperser has been built.\n\n"
+               "dedisperser has been built. With a sifter_client, the server sends the\n"
+               "sifter its configuration once X-engine data has arrived.\n\n"
                "Raises:\n"
                "    RuntimeError: If called twice or after stop().")
           .def("stop", [](FrbServer &self) { self.stop(); },
