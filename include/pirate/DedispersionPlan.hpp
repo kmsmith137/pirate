@@ -138,16 +138,16 @@ struct DedispersionPlan
     // 'trees' -- so they are available on a Params::minimal() plan, i.e. with no GPU.
 
 
-    // decode_argmax(): converts an out_argmax token (plus its array indices) into the
+    // decode_argmax(): converts an argmax token (plus its array indices) into the
     // winning trial parameters, i.e. the (subband, peak-finding profile, fine-grained dm,
-    // fine-grained arrival time) responsible for the coarse-grained maximum in 'out_max'.
+    // fine-grained arrival time) responsible for the corresponding 'coarse_snr' element.
     //
-    // Inputs (see notes/dedispersion.tex for details of the out_argmax token format):
+    // Inputs (see notes/dedispersion.tex for details of the argmax token format):
     //
-    //   argmax_token = uint32 token from trees[itree]'s out_argmax array.
+    //   argmax_token = uint32 token from trees[itree]'s argmax_token array.
     //   0 <= itree < ntrees
-    //   0 <= idm_coarse < trees[itree].ndm_out     (dm index in out_max/out_argmax)
-    //   0 <= itime_coarse < trees[itree].nt_out    (time index in out_max/out_argmax)
+    //   0 <= idm_coarse < trees[itree].ndm_out     (dm index in coarse_snr/argmax_token)
+    //   0 <= itime_coarse < trees[itree].nt_out    (time index in coarse_snr/argmax_token)
     //
     // The token records the Dcore of the peak-finding kernel that wrote it (see
     // PeakFindingKernel.hpp), which sets the time granularity of its fine-time field. So the
@@ -165,7 +165,7 @@ struct DedispersionPlan
     //
     //   tlo <= thi <= nt_in
     //       Trailing edges (EXCLUSIVE): tlo (resp. thi) is one past the last time sample
-    //       of channel fmin (resp. fmax) which is summed into the winning out_max value,
+    //       of channel fmin (resp. fmax) which is summed into the winning coarse_snr value,
     //       i.e. the exclusive upper endpoint of the summed range. Negative values are
     //       frequent (dedispersion delays usually exceed the chunk length), and refer to
     //       earlier chunks. For downsampled trees (primary_tree_index > 0), tlo/thi lie
@@ -188,7 +188,7 @@ struct DedispersionPlan
     // The range has length 1 (tmax == tmin + 1) iff (p == 0 and primary_tree_index == 0).
     //
     // Throws an exception on out-of-range indices or a malformed token (including a token
-    // with no Dcore field, e.g. an out_argmax element that no kernel wrote).
+    // with no Dcore field, e.g. an argmax_token element that no kernel wrote).
 
     void decode_argmax(uint argmax_token, long itree, long idm_coarse, long itime_coarse,
                        long &fmin, long &fmax, long &tlo, long &thi, long &p) const;
@@ -228,7 +228,7 @@ struct DedispersionPlan
     //     ichunk * trees[itree].nt_out + it >= compute_steady_state_it0(itree)[idm].
     //
     // Earlier elements are computed from sums whose dedispersion + peak-finding
-    // footprint extends past the start of the acquisition, so their out_max values
+    // footprint extends past the start of the acquisition, so their coarse_snr values
     // are artificially low (warmup artifacts, not real triggers).
     //
     

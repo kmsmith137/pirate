@@ -2101,8 +2101,9 @@ void register_core_bindings(pybind11::module &m)
         .def_readonly("ichunk_zero_based", &FrbSnrMap::ichunk_zero_based)
         .def_readonly("ichunk_fpga_based", &FrbSnrMap::ichunk_fpga_based)
         .def_readonly("ibeam", &FrbSnrMap::ibeam)
-        // out_max/out_argmax are exposed here under underscore names; the Python
-        // injector (pirate_frb/core/GpuDedisperserOutputs.py) wraps them in
+        // The members coarse_snr/argmax_token are exposed here under the underscore
+        // names _out_max/_out_argmax; the Python injector
+        // (pirate_frb/core/GpuDedisperserOutputs.py) wraps them in
         // @cached_property accessors named out_max/out_argmax, so the
         // vector<Array> -> list conversion runs once per FrbSnrMap instead of on
         // every attribute read. py::dynamic_attr() (above) gives each instance the
@@ -2113,8 +2114,8 @@ void register_core_bindings(pybind11::module &m)
         // per batch. Returning a reference to a persistent FrbSnrMap would make the
         // cache serve a prior batch's recycled arrays -- see acquire_output() in
         // Dedisperser.hpp / FrbGrouper.hpp.
-        .def_readonly("_out_max", &FrbSnrMap::out_max)
-        .def_readonly("_out_argmax", &FrbSnrMap::out_argmax);
+        .def_readonly("_out_max", &FrbSnrMap::coarse_snr)
+        .def_readonly("_out_argmax", &FrbSnrMap::argmax_token);
 
     // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
     // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.

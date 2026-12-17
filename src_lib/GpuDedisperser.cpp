@@ -233,8 +233,8 @@ GpuDedisperser::GpuDedisperser(const GpuDedisperser::Params &params_) :
         snrmap_ringbuf.nt_out.push_back(tree.nt_out);
 
         long out_nelts = snrmap_ringbuf.nbeams * tree.ndm_out * tree.nt_out;
-        resource_tracker.add_gmem_footprint("out_max", out_nelts * bytes_per_elt, true);
-        resource_tracker.add_gmem_footprint("out_argmax", out_nelts * 4, true);  // uint = 4 bytes
+        resource_tracker.add_gmem_footprint("coarse_snr", out_nelts * bytes_per_elt, true);
+        resource_tracker.add_gmem_footprint("argmax_token", out_nelts * 4, true);  // uint = 4 bytes
     }
 
     // Grouper: its persistent state (GPU and host memory), plus one zeroed scratch array per
@@ -797,12 +797,12 @@ void GpuDedisperser::_launch_cdd2(long ichunk, long ibatch, cudaStream_t stream)
     FrbSnrMap snrmap = _output_batch(seq_id);
 
     for (long itree = 0; itree < ntrees; itree++) {
-        Array<void> slice_max = snrmap.out_max.at(itree);
-        Array<uint> slice_argmax = snrmap.out_argmax.at(itree);
+        Array<void> slice_coarse_snr = snrmap.coarse_snr.at(itree);
+        Array<uint> slice_argmax_token = snrmap.argmax_token.at(itree);
         Array<void> slice_wt = wt_arrays.at(itree).slice(0,iwt);
 
         shared_ptr<CoalescedDdKernel2> cdd2_kernel = cdd2_kernels.at(itree);
-        cdd2_kernel->launch(slice_max, slice_argmax, this->gpu_ringbuf, slice_wt, ichunk, ibatch, stream);
+        cdd2_kernel->launch(slice_coarse_snr, slice_argmax_token, this->gpu_ringbuf, slice_wt, ichunk, ibatch, stream);
     }
 }
 
@@ -1397,8 +1397,8 @@ std::pair<double, double> peak_finding_test_tolerance(Dtype dtype, long n, doubl
     //
     //  - ref_max (max |value| over the REFERENCE array), NOT a bare constant 1.0. The
     //    error being bounded is roundoff in dedispersion sums whose TERMS are of order
-    //    ref_max, whereas the out_max element being compared is usually much smaller
-    //    (median ~8% of ref_max: out_max is a max over candidates, and most candidates
+    //    ref_max, whereas the coarse_snr element being compared is usually much smaller
+    //    (median ~8% of ref_max: coarse_snr is a max over candidates, and most candidates
     //    are quiet). An absolute floor pinned to 1.0 would under-cover precisely the
     //    small elements, where relative error is largest. This is why the tolerance
     //    has to be recomputed per tree rather than hoisted out of the loop.
@@ -1749,7 +1749,7 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     rdd_params.plan = plan;
 
     // Give the reference peak-finders the GPU kernels' compiled-in Dcores, so the two sides
-    // emit identical out_argmax tokens. In host_only mode there is no GpuDedisperser to take
+    // emit identical argmax tokens. In host_only mode there is no GpuDedisperser to take
     // them from, and nothing compares tokens across the two, so the default is fine.
     if (!host_only)
         rdd_params.Dcores = gdd->Dcores;
@@ -1914,47 +1914,47 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
             for (long itree = 0; itree < ntrees; itree++) {
                 const DedispersionTree &tree = plan->trees.at(itree);
 
-                // Compare peak-finding 'out_max'.
-                assert_arrays_equal(rdd0->out_max.at(itree), rdd1->out_max.at(itree), "pfmax_ref0", "pfmax_ref1", {"beam","pfdm","pft"});
-                assert_arrays_equal(rdd0->out_max.at(itree), rdd2->out_max.at(itree), "pfmax_ref0", "pfmax_ref2", {"beam","pfdm","pft"});
+                // Compare peak-finding 'coarse_snr'.
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), rdd1->coarse_snr.at(itree), "coarse_snr_ref0", "coarse_snr_ref1", {"beam","pfdm","pft"});
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), rdd2->coarse_snr.at(itree), "coarse_snr_ref0", "coarse_snr_ref2", {"beam","pfdm","pft"});
                
-                // To check 'out_argmax', we need to jump through some hoops.
+                // To check 'argmax_token', we need to jump through some hoops.
                 shared_ptr<ReferencePeakFindingKernel> pf_kernel = rdd0->pf_kernels.at(itree);
 
-                pf_kernel->eval_tokens(pf_tmp.at(itree), rdd1->out_argmax.at(itree), rdd0->wt_arrays.at(itree));
-                assert_arrays_equal(rdd0->out_max.at(itree), pf_tmp.at(itree), "pfmax_ref0", "pf_tmp_ref1", {"beam","pfdm","pft"});
+                pf_kernel->eval_tokens(pf_tmp.at(itree), rdd1->argmax_token.at(itree), rdd0->wt_arrays.at(itree));
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), pf_tmp.at(itree), "coarse_snr_ref0", "pf_tmp_ref1", {"beam","pfdm","pft"});
 
-                pf_kernel->eval_tokens(pf_tmp.at(itree), rdd2->out_argmax.at(itree), rdd0->wt_arrays.at(itree));
-                assert_arrays_equal(rdd0->out_max.at(itree), pf_tmp.at(itree), "pfmax_ref0", "pf_tmp_ref2", {"beam","pfdm","pft"});
+                pf_kernel->eval_tokens(pf_tmp.at(itree), rdd2->argmax_token.at(itree), rdd0->wt_arrays.at(itree));
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), pf_tmp.at(itree), "coarse_snr_ref0", "pf_tmp_ref2", {"beam","pfdm","pft"});
 
                 if (host_only)
                     continue;
 
                 long iout = seq_id % nbatches_out;                
                 FrbSnrMap snrmap = gdd->snrmap_ringbuf.slice(iout * beams_per_batch, (iout+1) * beams_per_batch);
-                Array<void> gdd_max = snrmap.out_max.at(itree);
-                Array<uint> gpu_tokens = snrmap.out_argmax.at(itree).to_host();
+                Array<void> gdd_coarse_snr = snrmap.coarse_snr.at(itree);
+                Array<uint> gpu_argmax_token = snrmap.argmax_token.at(itree).to_host();
 
                 long n = tree.primary_tree_index + tree.tree_rank;
 
                 // The tolerance scales with the reference array's own magnitude, so it
                 // must be recomputed per tree. Shared with test_server.py -- see
                 // peak_finding_test_tolerance().
-                const Array<float> &ref_max_arr = rdd0->out_max.at(itree);
+                const Array<float> &ref_coarse_snr = rdd0->coarse_snr.at(itree);
                 double ref_max = 0.0;
-                for (auto ix = ref_max_arr.ix_start(); ref_max_arr.ix_valid(ix); ref_max_arr.ix_next(ix))
-                    ref_max = std::max(ref_max, std::abs((double) ref_max_arr.at(ix)));
+                for (auto ix = ref_coarse_snr.ix_start(); ref_coarse_snr.ix_valid(ix); ref_coarse_snr.ix_next(ix))
+                    ref_max = std::max(ref_max, std::abs((double) ref_coarse_snr.at(ix)));
 
                 auto [epsabs, epsrel] = peak_finding_test_tolerance(config.dtype, n, ref_max);
-                assert_arrays_equal(rdd0->out_max.at(itree), gdd_max, "pfmax_ref0", "pfmax_gpu", {"beam","pfdm","pft"}, epsabs, epsrel);
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), gdd_coarse_snr, "coarse_snr_ref0", "coarse_snr_gpu", {"beam","pfdm","pft"}, epsabs, epsrel);
 
-                pf_kernel->eval_tokens(pf_tmp.at(itree), gpu_tokens, rdd0->wt_arrays.at(itree));
-                assert_arrays_equal(rdd0->out_max.at(itree), pf_tmp.at(itree), "pfmax_ref0", "pf_tmp_gpu", {"beam","pfdm","pft"}, epsabs, epsrel);
+                pf_kernel->eval_tokens(pf_tmp.at(itree), gpu_argmax_token, rdd0->wt_arrays.at(itree));
+                assert_arrays_equal(rdd0->coarse_snr.at(itree), pf_tmp.at(itree), "coarse_snr_ref0", "pf_tmp_gpu", {"beam","pfdm","pft"}, epsabs, epsrel);
             }
 
             // The grouper ran on this batch's compute stream, right after its cdd2 kernel, and its
             // event thread hands off the batch's list once the kernels have finished. The reference
-            // runs on the GPU's own out_max (converted to float32, which is exact) and out_argmax,
+            // runs on the GPU's own coarse_snr (converted to float32, which is exact) and argmax_token,
             // which stay in output slot (seq_id % nbatches_out) until batch (seq_id + nbatches_out)
             // reuses it. The launch loop above doesn't get that far ahead until the next group,
             // i.e. after this batch has been checked.
@@ -1962,15 +1962,15 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
                 CUDA_CALL(cudaStreamSynchronize(gdd->stream_pool->compute_streams.at(seq_id % nstreams)));
 
                 FrbSnrMap snrmap = gdd->_output_batch(seq_id);
-                vector<Array<float>> ref_max(ntrees);
-                vector<Array<uint>> ref_argmax(ntrees);
+                vector<Array<float>> ref_coarse_snr(ntrees);
+                vector<Array<uint>> ref_argmax_token(ntrees);
                 for (long itree = 0; itree < ntrees; itree++) {
-                    ref_max[itree] = snrmap.out_max.at(itree).to_host(Dtype::native<float>()).cast<float>();
-                    ref_argmax[itree] = snrmap.out_argmax.at(itree).to_host();
+                    ref_coarse_snr[itree] = snrmap.coarse_snr.at(itree).to_host(Dtype::native<float>()).cast<float>();
+                    ref_argmax_token[itree] = snrmap.argmax_token.at(itree).to_host();
                 }
 
                 Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
-                vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_max, ref_argmax, ichunk, ibatch, ref_cg);
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(ref_coarse_snr, ref_argmax_token, ichunk, ibatch, ref_cg);
                 check_grouper_call(*grouper, ref_events, ref_cg, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }
@@ -2034,18 +2034,18 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         grouper->flush(scratch_batch, test_zeroed_scratch, test_stream);
 
         // The reference processes the same flush_nchunks chunks of zeros.
-        vector<Array<float>> zero_max(ntrees);
-        vector<Array<uint>> zero_argmax(ntrees);
+        vector<Array<float>> zero_coarse_snr(ntrees);
+        vector<Array<uint>> zero_argmax_token(ntrees);
         for (long itree = 0; itree < ntrees; itree++) {
             const DedispersionTree &t = plan->trees.at(itree);
-            zero_max[itree] = Array<float> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
-            zero_argmax[itree] = Array<uint> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
+            zero_coarse_snr[itree] = Array<float> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
+            zero_argmax_token[itree] = Array<uint> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
         }
 
         for (long ichunk = nchunks; ichunk < nchunks + grouper->flush_nchunks; ichunk++) {
             for (long ibatch = 0; ibatch < nbatches; ibatch++) {
                 Array<float> ref_cg({beams_per_batch}, af_uhost | af_zero);
-                vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_max, zero_argmax, ichunk, ibatch, ref_cg);
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_coarse_snr, zero_argmax_token, ichunk, ibatch, ref_cg);
                 check_grouper_call(*grouper, ref_events, ref_cg, ichunk, ibatch, ndropped_ref);
                 nevents_checked += ref_events.size();
             }

@@ -880,7 +880,7 @@ static const DedispersionTree &_get_tree(const DedispersionPlan &plan, long itre
 }
 
 
-// Background for the formulas below: the token encoding and its time quantization are
+// Background for the formulas below: the argmax token encoding and its time quantization are
 // described at the top of PeakFindingKernel.hpp (including the extra-DM field 'mu', in its
 // note on K), the subband time-lag conventions in notes/dedispersion.tex (subband search
 // section) and ReferenceTree.cpp, and the output-array indexing in the "Dedispersion output
@@ -901,8 +901,8 @@ void DedispersionPlan::decode_argmax(
     // Recall that K = log2(dm_downsampling) - pf_rank, the number of "extra" DM bits.
     long pow2_K = tr.dm_downsampling >> tr.frequency_subbands.pf_rank;  // 2^K
 
-    // Parse the token (format: see PeakFindingKernel.hpp). The token records the Dcore of
-    // the kernel that wrote it, which sets the quantization of its fine time 't'.
+    // Parse the argmax token (format: see PeakFindingKernel.hpp). The token records the Dcore
+    // of the kernel that wrote it, which sets the quantization of its fine time 't'.
     ArgmaxTokenFields f = parse_argmax_token(argmax_token);
     long m     = f.m;
     long mu    = f.mu;
@@ -920,7 +920,7 @@ void DedispersionPlan::decode_argmax(
     xassert_lt(p, tr.nprofiles);   // p = peak-finding profile
     xassert_lt(t, Dout);           // t = fine time within coarse output bin
 
-    // The token's fine time is quantized: t = isamp * dt, where dt = min(Dcore, 2^lpf)
+    // The argmax token's fine time is quantized: t = isamp * dt, where dt = min(Dcore, 2^lpf)
     // and lpf is the peak-finding level (boxcar length 2^lpf) of profile p.
     long lpf = p ? ((p-1)/3) : 0;
     long dt = std::min(Dcore, pow2(lpf));

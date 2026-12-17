@@ -131,7 +131,7 @@ struct FrbGrouper
 
     // The producer's plan, rebuilt from the handshake's two yamls by
     // DedispersionPlan::from_yaml_string(). Supports decode_argmax*() and
-    // compute_steady_state_it0(); it decodes the producer's out_argmax tokens on its own,
+    // compute_steady_state_it0(); it decodes the producer's argmax tokens on its own,
     // even if this process runs a different pirate_frb build, since each token records the
     // Dcore of the kernel that wrote it.
     //
@@ -200,7 +200,7 @@ struct FrbGrouper
     // per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf.
     //
     // MUST return FrbSnrMap BY VALUE (see the matching note at
-    // GpuDedisperser::acquire_output): the Python binding caches out_max/out_argmax
+    // GpuDedisperser::acquire_output): the Python binding caches coarse_snr/argmax_token
     // per FrbSnrMap instance, which relies on each call yielding a fresh object.
     FrbSnrMap acquire_output(long seq_id);
 

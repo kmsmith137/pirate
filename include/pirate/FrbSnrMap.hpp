@@ -27,7 +27,7 @@ struct BumpAllocator;   // defined in BumpAllocator.hpp
 
 struct FrbSnrMap
 {
-    // Note that this is the dtype of the 'out_max' array only (out_argmax is always uint).
+    // Note that this is the dtype of the 'coarse_snr' array only (argmax_token is always uint).
     ksgpu::Dtype dtype;
 
     // Beam count, whose value is context-dependent:
@@ -45,8 +45,8 @@ struct FrbSnrMap
     // "Outer" length ntrees.
     // "Inner" shape (nbeams, ndm_out[i], nt_out[i]).
 
-    std::vector<ksgpu::Array<void>> out_max;     // config.dtype
-    std::vector<ksgpu::Array<uint>> out_argmax;  // uint dtype
+    std::vector<ksgpu::Array<void>> coarse_snr;     // config.dtype
+    std::vector<ksgpu::Array<uint>> argmax_token;   // uint dtype
 
     // Caller must initialize {dtype, nbeams, ndm_out, nt_out} before calling.
     void allocate(BumpAllocator &gpu_allocator);

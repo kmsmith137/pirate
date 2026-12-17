@@ -16,7 +16,7 @@ namespace pirate {
 // Trees are created in the DedispersionPlan constructor, which is the only place the geometry
 // is implemented, and get copied out of DedispersionPlan::trees by the dedisperser classes
 // (GpuDedisperser, ReferenceDedisperser). Everything that INTERPRETS a tree -- decoding
-// out_argmax tokens, the subband index mappings, yaml I/O -- is a DedispersionPlan method.
+// argmax tokens, the subband index mappings, yaml I/O -- is a DedispersionPlan method.
 
 struct DedispersionTree
 {
@@ -45,7 +45,7 @@ struct DedispersionTree
 
     // Array shapes for peak-finding and related kernels.
     // 'wt' array shape is (beams_per_batch, ndm_wt, nt_wt, frequency_subbands.N, nprofiles).
-    // 'out_max', 'out_argmax' shapes are (beams_per_batch, ndm_out, nt_out).
+    // 'coarse_snr', 'argmax_token' shapes are (beams_per_batch, ndm_out, nt_out).
     long nprofiles = 0;             // = 1 + 3*log2(primary_tree.max_width)
     long ndm_out = 0;               // = pow2(tree_rank) / dm_downsampling
     long ndm_wt = 0;                // = pow2(tree_rank) / primary_tree.wt_dm_downsampling

@@ -532,7 +532,7 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // strings, so nothing so far has established that the two describe the same instrument;
     // DedispersionPlan::from_yaml_string() is where that gets checked (once, here, rather
     // than per decoded event). Nothing is adopted from the plan yaml. The plan alone decodes
-    // the producer's out_argmax tokens, since each token records its kernel's Dcore.
+    // the producer's argmax tokens, since each token records its kernel's Dcore.
     dedispersion_plan = DedispersionPlan::from_yaml_string(dedispersion_config,
                                                           dedispersion_plan_yaml_string);
 
@@ -568,7 +568,7 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // acquire_output() rebuilds the chunk and beam range from seq_id, not from
     // the ring slot.
     long ring_nbeams = num_batch_slots * beams_per_batch;
-    xassert_eq(hs.arrays_size(), int(2 * ntrees));   // out_max + out_argmax per tree
+    xassert_eq(hs.arrays_size(), int(2 * ntrees));   // coarse_snr + argmax_token per tree
 
     // Open the IPC handle ONCE; wrap as a shared_ptr<void> whose deleter closes
     // it (with the device set), so it outlives all Array views via refcount.
@@ -602,8 +602,8 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     snrmap_ringbuf.nbeams  = ring_nbeams;   // num_batch_slots * beams_per_batch (NOT total_beams)
     snrmap_ringbuf.ndm_out = ndm_out;
     snrmap_ringbuf.nt_out  = nt_out;
-    snrmap_ringbuf.out_max.assign(ntrees, Array<void>());
-    snrmap_ringbuf.out_argmax.assign(ntrees, Array<uint>());
+    snrmap_ringbuf.coarse_snr.assign(ntrees, Array<void>());
+    snrmap_ringbuf.argmax_token.assign(ntrees, Array<uint>());
 
     for (const fg::ArrayDescriptor &ad : hs.arrays()) {
         Array<void> arr = _array_from_descriptor(ad, base, ipc_base);
@@ -618,8 +618,8 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
         xassert_eq(arr.shape[1], ndm_out.at(t));
         xassert_eq(arr.shape[2], nt_out.at(t));
 
-        if (ad.name() == "coarse_snr")        snrmap_ringbuf.out_max[t] = arr;
-        else if (ad.name() == "argmax_token") snrmap_ringbuf.out_argmax[t] = arr.cast<uint>("FrbGrouper");
+        if (ad.name() == "coarse_snr")        snrmap_ringbuf.coarse_snr[t] = arr;
+        else if (ad.name() == "argmax_token") snrmap_ringbuf.argmax_token[t] = arr.cast<uint>("FrbGrouper");
         else throw runtime_error("FrbGrouper: unknown array name '" + ad.name() + "'");
     }
 }

@@ -178,21 +178,21 @@ void GpuExternalGrouper::_init_ring(const FrbSnrMap &r)
     xassert(r.dtype == plan->dtype);
     xassert_gt(r.nbeams, 0L);
     xassert_divisible(r.nbeams, beams_per_batch);
-    xassert_eq(long(r.out_max.size()), ntrees);
-    xassert_eq(long(r.out_argmax.size()), ntrees);
+    xassert_eq(long(r.coarse_snr.size()), ntrees);
+    xassert_eq(long(r.argmax_token.size()), ntrees);
 
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = plan->trees.at(itree);
-        xassert_shape_eq(r.out_max[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
-        xassert_shape_eq(r.out_argmax[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
-        xassert(r.out_max[itree].on_gpu() && r.out_argmax[itree].on_gpu());
+        xassert_shape_eq(r.coarse_snr[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
+        xassert_shape_eq(r.argmax_token[itree], ({r.nbeams, t.ndm_out, t.nt_out}));
+        xassert(r.coarse_snr[itree].on_gpu() && r.argmax_token[itree].on_gpu());
     }
 
     // The ring must be the first thing in the exported allocation. I don't know if this is
     // really necessary, but it's true in our current implementation (GpuDedisperser allocates
     // snrmap_ringbuf first). This assert flags any change, so that we can revisit (most likely,
     // the change is unintentional, and reordering a few lines of code will fix it).
-    xassert(r.out_max.at(0).data == alloc_base.get());
+    xassert(r.coarse_snr.at(0).data == alloc_base.get());
 
     // max_size of evrb_produced. GpuDedisperser calls wait_until_released(q - nslots) before
     // process_batch(q), and that wait returns only after the grouper process has acked batch
@@ -238,7 +238,7 @@ void GpuExternalGrouper::_process_batch(const FrbSnrMap &batch, long seq_id,
         FrbSnrMap slot = snrmap_ringbuf.slice(islot * beams_per_batch, (islot+1) * beams_per_batch);
 
         for (long itree = 0; itree < ntrees; itree++) {
-            if ((batch.out_max[itree].data != slot.out_max[itree].data) || (batch.out_argmax[itree].data != slot.out_argmax[itree].data)) {
+            if ((batch.coarse_snr[itree].data != slot.coarse_snr[itree].data) || (batch.argmax_token[itree].data != slot.argmax_token[itree].data)) {
                 stringstream ss;
                 ss << "GpuExternalGrouper::process_batch(): batch seq_id=" << seq_id << " is not slot " << islot
                    << " of the ring passed to init_ring() (tree " << itree << ")";
@@ -318,7 +318,7 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
     hs->set_cuda_device_id(cuda_device_id);
     hs->set_base_nbytes(alloc_nbytes);
 
-    // Array descriptors: out_max + out_argmax for each tree. Layout-agnostic: each array is
+    // Array descriptors: coarse_snr + argmax_token for each tree. Layout-agnostic: each array is
     // located by byte_offset (relative to base) + shape + strides.
     const char *cbase = static_cast<const char*>(base);
     auto add_array = [&](const std::string &name, long itree, const ksgpu::Array<void> &arr) {
@@ -331,8 +331,8 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
         for (int i = 0; i < arr.ndim; i++) ad->add_strides(arr.strides[i]);
     };
     for (long t = 0; t < ntrees; t++) {
-        add_array("coarse_snr",   t, snrmap_ringbuf.out_max[t]);
-        add_array("argmax_token", t, snrmap_ringbuf.out_argmax[t]);   // Array<uint> -> const Array<void>&
+        add_array("coarse_snr",   t, snrmap_ringbuf.coarse_snr[t]);
+        add_array("argmax_token", t, snrmap_ringbuf.argmax_token[t]);   // Array<uint> -> const Array<void>&
     }
 
     // Geometry. (The ring's leading axis is num_batch_slots * beams_per_batch.)

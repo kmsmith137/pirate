@@ -34,8 +34,8 @@ class GpuDedisperserOutputsInjections:
     # onto the class (option 2 in notes/docstrings.md).
     #
     # Implementation note (deliberately NOT in the docstring -- it's a low-level
-    # detail): this injector wraps the C++ out_max/out_argmax members (exposed by
-    # the binding under the underscore names _out_max/_out_argmax) in
+    # detail): this injector wraps the C++ coarse_snr/argmax_token members (exposed
+    # by the binding under the underscore names _out_max/_out_argmax) in
     # cached_property accessors, so the vector<Array> -> list-of-arrays conversion
     # runs ONCE per object instead of on every attribute read. Repeated
     # access -- e.g. 'outputs.out_max[itree]' in a for-loop -- was previously

@@ -31,14 +31,14 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // max_events_per_beam), so the grouping is determined by the DedispersionPlan alone.
 //
 // INPUT. For each beam and each dedispersion tree 'itree' (DedispersionPlan::trees), the
-// dedisperser produces one time chunk of two arrays with shape (ndm_out, nt_out): out_max
-// (S/N) and out_argmax (a uint32 token, see PeakFindingKernel.hpp). A "cell" is one element
-// (itree, idm, it), where 'it' is a GLOBAL column: column j of chunk 'ichunk' has
+// dedisperser produces one time chunk of two arrays with shape (ndm_out, nt_out): coarse_snr
+// (S/N) and argmax_token (a uint32 argmax token, see PeakFindingKernel.hpp). A "cell" is one
+// element (itree, idm, it), where 'it' is a GLOBAL column: column j of chunk 'ichunk' has
 // it = ichunk * nt_out + j. Columns before chunk 0 count as S/N 0.
 //
 // CANDIDATES. A cell is a candidate if its S/N is finite and >= snr_threshold (compared in
 // float32, after widening float16 exactly), and its token's Dcore field is nonzero (Dcore 0
-// marks an out_argmax element that no peak-finder wrote).
+// marks an argmax_token element that no peak-finder wrote).
 //
 // NEIGHBOURS. Two cells A, B of the same tree are neighbours if the offset B-A = (dy,dt),
 // in (DM rows, time columns) of that tree, lies in the "bowtie"
@@ -80,7 +80,7 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // COARSE-GRAINED S/N. For each beam, each call also reports 'coarsegrain_snr': the largest S/N
 // among the cells that the call decides, over all trees. Those are the cells that the call's
 // events come from, so the value is at least the S/N of each of the call's events. Only
-// finite, positive S/N values count (the out_argmax token is ignored), so the value is >= 0,
+// finite, positive S/N values count (the argmax token is ignored), so the value is >= 0,
 // and 0 if no decided cell has a positive S/N. Like the events, it covers the global columns
 // [ichunk*nt_out - lag, (ichunk+1)*nt_out - lag) of each row, i.e. it lags the chunk by L
 // columns (more near DM seams). The first flush calls report the tail of the real data, and
@@ -93,7 +93,7 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 //   out_events: shape (beams_per_batch, K, 4), uint32. Each beam's best events, best first;
 //     unused slots are all-zero. An event is 4 words:
 //       word 0: S/N as float32 bits
-//       word 1: out_argmax token
+//       word 1: argmax token
 //       word 2: (itree << 24) | idm
 //       word 3: it - ichunk * nt_out[itree], as int32 (the event's column relative to the
 //               first column of this call's chunk; usually negative)
@@ -124,9 +124,9 @@ struct BowtieEvent
 {
     long ibeam = 0;      // global beam index
     float snr = 0;
-    uint argmax_token = 0;   // out_argmax token; decode with DedispersionPlan::decode_argmax()
+    uint argmax_token = 0;   // argmax token; decode with DedispersionPlan::decode_argmax()
     long itree = 0;
-    long idm = 0;        // coarse DM index (row of out_max)
+    long idm = 0;        // coarse DM index (row of coarse_snr)
     long it = 0;         // coarse time index, as a global column (see above)
 };
 
@@ -134,7 +134,7 @@ struct BowtieEvent
 struct GpuBowtieGrouper : public GpuGrouperBase
 {
     // The plan (params.plan) supplies the grouper params (plan->config.grouper_*), the tree
-    // geometry (plan->trees), the dtype of out_max (plan->dtype) and the beam layout
+    // geometry (plan->trees), the dtype of coarse_snr (plan->dtype) and the beam layout
     // (beams_per_gpu, beams_per_batch). A "minimal" plan is enough
     // (DedispersionPlan::Params::minimal()).
     //
@@ -165,7 +165,7 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // GpuGrouperBase::process_batch(), for this grouper: processes one chunk of one batch of
     // beams, and produces its events (see "OUTPUT" above), which the event thread converts and
     // hands off (GpuGrouperBase::_put_events()). The batch's per-tree arrays have shape
-    // (beams_per_batch, ndm_out, nt_out), with out_max in dtype plan->dtype. Each beam's
+    // (beams_per_batch, ndm_out, nt_out), with coarse_snr in dtype plan->dtype. Each beam's
     // (ndm_out, nt_out) block must be contiguous; the stride between beams may be anything.
     // 'zeroed_scratch' has shape (zeroed_scratch_nelts,). The stream must belong to
     // cuda_device_id. Requires Params::xmd.
@@ -231,9 +231,9 @@ struct GpuBowtieGrouper : public GpuGrouperBase
 
     // The arrays below are set by allocate(), before the event thread starts, and immutable
     // afterwards.
-    ksgpu::Array<void> ring_max;     // history ring, dtype
-    ksgpu::Array<uint> ring_argmax;  // history ring
-    ksgpu::Array<int> gpu_tables;    // static tables used by the kernels
+    ksgpu::Array<void> ring_coarse_snr;     // history ring, dtype
+    ksgpu::Array<uint> ring_argmax_token;   // history ring
+    ksgpu::Array<int> gpu_tables;           // static tables used by the kernels
 
     // Host event ring, in pinned host memory: slot (seq_id % nevent_slots) holds the outputs of
     // process_batch() call seq_id, until the event thread has converted them.
@@ -296,7 +296,7 @@ protected:
 
     // Queues the kernels of one call. The caller has checked the inputs' shapes
     // (GpuGrouperBase::_check_batch()) and the call order (GpuGrouperBase::_advance_seq_id()).
-    void _launch_kernels(const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
+    void _launch_kernels(const std::vector<ksgpu::Array<void>> &coarse_snr, const std::vector<ksgpu::Array<uint>> &argmax_token,
                          const ksgpu::Array<ulong> &zeroed_scratch, const ksgpu::Array<uint> &out_events,
                          const ksgpu::Array<uint> &out_nevents, const ksgpu::Array<float> &out_coarsegrain_snr,
                          long ichunk, long ibatch, cudaStream_t stream);
@@ -316,7 +316,7 @@ struct ReferenceBowtieGrouper
     // Same as the GpuBowtieGrouper constructor.
     ReferenceBowtieGrouper(const std::shared_ptr<DedispersionPlan> &plan);
 
-    // Inputs (host, length ntrees): out_max[itree], out_argmax[itree] with shape
+    // Inputs (host, length ntrees): coarse_snr[itree], argmax_token[itree] with shape
     // (beams_per_batch, ndm_out, nt_out). Returns EVERY event decided in this call (not
     // truncated to max_events_per_beam), sorted by beam and then best first, and writes each
     // beam's coarse-grained S/N (see "COARSE-GRAINED S/N" in the GpuBowtieGrouper comment) to
@@ -324,8 +324,8 @@ struct ReferenceBowtieGrouper
     // order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ... (throws otherwise). To end the
     // stream, the caller processes flush_nchunks more chunks of zeros, as
     // GpuGrouperBase::flush() does.
-    std::vector<BowtieEvent> process_batch(const std::vector<ksgpu::Array<float>> &out_max,
-                                           const std::vector<ksgpu::Array<uint>> &out_argmax,
+    std::vector<BowtieEvent> process_batch(const std::vector<ksgpu::Array<float>> &coarse_snr,
+                                           const std::vector<ksgpu::Array<uint>> &argmax_token,
                                            long ichunk, long ibatch,
                                            const ksgpu::Array<float> &out_coarsegrain_snr);
 
@@ -341,18 +341,18 @@ struct ReferenceBowtieGrouper
     long nbatches = 0;
     std::shared_ptr<BowtieGrouperGeometry> geometry;
 
-    // History: for each tree, the last 'nhist[itree]' chunks of out_max and out_argmax,
+    // History: for each tree, the last 'nhist[itree]' chunks of coarse_snr and argmax_token,
     // with shape (total_beams, ndm_out, nhist[itree] * nt_out), oldest column first.
     std::vector<long> nhist;
-    std::vector<ksgpu::Array<float>> hist_max;
-    std::vector<ksgpu::Array<uint>> hist_argmax;
+    std::vector<ksgpu::Array<float>> hist_coarse_snr;
+    std::vector<ksgpu::Array<uint>> hist_argmax_token;
 
     long next_seq_id = 0;   // (ichunk * nbatches + ibatch) of the next process_batch() call
 
-    // Helper for process_batch(): shifts the batch's history by one chunk, appending 'out_max'
-    // and 'out_argmax'.
-    void _shift_history(const std::vector<ksgpu::Array<float>> &out_max,
-                        const std::vector<ksgpu::Array<uint>> &out_argmax,
+    // Helper for process_batch(): shifts the batch's history by one chunk, appending 'coarse_snr'
+    // and 'argmax_token'.
+    void _shift_history(const std::vector<ksgpu::Array<float>> &coarse_snr,
+                        const std::vector<ksgpu::Array<uint>> &argmax_token,
                         long ibatch);
 
     // Helper for process_batch(): returns the events decided in call (ichunk, ibatch), and

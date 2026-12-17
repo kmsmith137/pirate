@@ -73,7 +73,7 @@ ReferenceDedisperserBase::ReferenceDedisperserBase(const Params &params_) :
         this->tree_gridding_kernel = make_shared<ReferenceTreeGriddingKernel> (plan->tree_gridding_kernel_params);
 
     // Resolve Params::Dcores (see its doc-comment in Dedisperser.hpp for the default and
-    // for why a caller who wants GPU-identical tokens has to pass the GpuDedisperser's).
+    // for why a caller who wants GPU-identical argmax tokens has to pass the GpuDedisperser's).
     // Validated here rather than left to the per-tree ReferencePeakFindingKernel
     // constructors, so a bad vector is reported before any of them is built.
     if (params.Dcores.empty()) {
@@ -89,8 +89,8 @@ ReferenceDedisperserBase::ReferenceDedisperserBase(const Params &params_) :
         validate_dcore(Dcores.at(itree), trees.at(itree).time_downsampling);
 
     // Peak-finding kernels. Their pf_params come from the plan verbatim -- including
-    // pf_params.dm_downsampling (hence K), which is part of what makes their out_argmax
-    // tokens identical to a cdd2 kernel's; the other part is Dcores (above).
+    // pf_params.dm_downsampling (hence K), which is part of what makes their argmax tokens
+    // identical to a cdd2 kernel's; the other part is Dcores (above).
     for (long itree = 0; itree < ntrees; itree++)
         this->pf_kernels.push_back(make_shared<ReferencePeakFindingKernel> (plan->stage2_pf_params.at(itree),
                                                                            Dcores.at(itree)));
@@ -112,18 +112,18 @@ ReferenceDedisperserBase::ReferenceDedisperserBase(const Params &params_) :
         this->wt_arrays[itree] = Array<float>({beams_per_batch, ndm_wt, nt_wt, N, P}, af_uhost | af_zero);
     }
 
-    // Alllocate out_max, out_argmax arrays.
+    // Alllocate coarse_snr, argmax_token arrays.
 
-    this->out_max.resize(ntrees);
-    this->out_argmax.resize(ntrees);
+    this->coarse_snr.resize(ntrees);
+    this->argmax_token.resize(ntrees);
 
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &tree = trees.at(itree);
         long ndm_out = tree.ndm_out;
         long nt_out = tree.nt_out;
 
-        this->out_max[itree] = Array<float>({beams_per_batch, ndm_out, nt_out}, af_uhost | af_zero);
-        this->out_argmax[itree] = Array<uint>({beams_per_batch, ndm_out, nt_out}, af_uhost | af_zero);
+        this->coarse_snr[itree] = Array<float>({beams_per_batch, ndm_out, nt_out}, af_uhost | af_zero);
+        this->argmax_token[itree] = Array<uint>({beams_per_batch, ndm_out, nt_out}, af_uhost | af_zero);
     }
 }
 
@@ -290,7 +290,7 @@ void ReferenceDedisperser0::dedisperse(long ichunk, long ibatch)
         // the slice alloc_subband_buffer() published as out_sb[itree].
 
         auto pf_kernel = pf_kernels.at(itree);
-        pf_kernel->apply(out_max.at(itree), out_argmax.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
+        pf_kernel->apply(coarse_snr.at(itree), argmax_token.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
     }
 }
 
@@ -472,7 +472,7 @@ void ReferenceDedisperser1::dedisperse(long ichunk, long ibatch)
         Array<float> sb_buf = stage2_subband_bufs.at(itree);
         dd_kernel->apply(dd_buf, dd_buf, sb_buf, ichunk, ibatch);
 
-        pf_kernel->apply(out_max.at(itree), out_argmax.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
+        pf_kernel->apply(coarse_snr.at(itree), argmax_token.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
     }
 }
 
@@ -662,7 +662,7 @@ void ReferenceDedisperser2::dedisperse(long ichunk, long ibatch)
         Array<float> sb_buf = stage2_subband_bufs.at(itree);
         dd_kernel->apply(this->gpu_ringbuf, dd_buf, sb_buf, ichunk, ibatch);
 
-        pf_kernel->apply(out_max.at(itree), out_argmax.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
+        pf_kernel->apply(coarse_snr.at(itree), argmax_token.at(itree), out_sb.at(itree), wt_arrays.at(itree), ibatch);
     }
 }
 

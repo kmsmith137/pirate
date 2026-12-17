@@ -93,13 +93,13 @@ void GpuGrouperBase::_check_batch_shapes(const FrbSnrMap &batch) const
 
     xassert_eq(long(batch.ndm_out.size()), ntrees);
     xassert_eq(long(batch.nt_out.size()), ntrees);
-    xassert_eq(long(batch.out_max.size()), ntrees);
-    xassert_eq(long(batch.out_argmax.size()), ntrees);
+    xassert_eq(long(batch.coarse_snr.size()), ntrees);
+    xassert_eq(long(batch.argmax_token.size()), ntrees);
 
     for (long itree = 0; itree < ntrees; itree++) {
         const DedispersionTree &t = plan->trees.at(itree);
-        const Array<void> &m = batch.out_max[itree];
-        const Array<uint> &a = batch.out_argmax[itree];
+        const Array<void> &m = batch.coarse_snr[itree];
+        const Array<uint> &a = batch.argmax_token[itree];
 
         xassert_eq(batch.ndm_out[itree], t.ndm_out);
         xassert_eq(batch.nt_out[itree], t.nt_out);
@@ -189,8 +189,8 @@ void GpuGrouperBase::_flush(const FrbSnrMap &scratch_batch, const Array<ulong> &
 
         // Zeroed once, for all of the calls below: process_batch() never writes its input batch.
         for (long itree = 0; itree < ntrees; itree++) {
-            const Array<void> &m = scratch_batch.out_max[itree];
-            const Array<uint> &a = scratch_batch.out_argmax[itree];
+            const Array<void> &m = scratch_batch.coarse_snr[itree];
+            const Array<uint> &a = scratch_batch.argmax_token[itree];
             xassert(m.is_fully_contiguous() && a.is_fully_contiguous());
             CUDA_CALL(cudaMemsetAsync(m.data, 0, m.size * xdiv(m.dtype.nbits, 8), stream));
             CUDA_CALL(cudaMemsetAsync(a.data, 0, a.size * sizeof(uint), stream));

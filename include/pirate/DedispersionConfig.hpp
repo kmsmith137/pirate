@@ -100,7 +100,7 @@ struct DedispersionConfig
 
     // Bowtie grouper params (see GpuBowtieGrouper.hpp). Either all four are zero, meaning
     // "no grouper", or all four are valid. grouper_dm_reach and grouper_waist_bins are in units
-    // of each tree's own output cells (out_max rows and columns). Besides the ranges below,
+    // of each tree's own output cells (coarse_snr rows and columns). Besides the ranges below,
     // validate() checks that the trees on either side of each DM seam have enough rows for
     // grouper_dm_reach (see _max_dm_reach()). One limit is left to the GpuBowtieGrouper
     // constructor: its sort key must have room for the time and DM ranges, which only fails

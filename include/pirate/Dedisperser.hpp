@@ -165,7 +165,7 @@ struct GpuDedisperser
     //                  after call, 'stream' sees full output buffer (if
     //                  sync=true, the host thread blocks instead and 'stream'
     //                  is ignored). Returns an FrbSnrMap (see FrbSnrMap.hpp)
-    //                  holding list-of-Array views of out_max and out_argmax,
+    //                  holding list-of-Array views of coarse_snr and argmax_token,
     //                  valid until the matching release_output() call (if
     //                  noreturn=true, returns an empty FrbSnrMap). consumer_id
     //                  must be in [0, params.num_consumers).
@@ -188,7 +188,7 @@ struct GpuDedisperser
     // If noreturn=true, then return an empty FrbSnrMap (reduces overhead
     // for callers who don't need it).
     //
-    // MUST return FrbSnrMap BY VALUE. The Python binding wraps out_max/out_argmax
+    // MUST return FrbSnrMap BY VALUE. The Python binding wraps coarse_snr/argmax_token
     // in a per-instance @cached_property (pirate_frb/core/GpuDedisperserOutputs.py),
     // which is correct only because each call yields a fresh Python object.
     // Returning a reference/pointer into a persistent FrbSnrMap (e.g. snrmap_ringbuf)
@@ -265,7 +265,7 @@ public:
     std::vector<ksgpu::Array<void>> wt_arrays;
 
     // GpuDedisperser-owned ring buffer of batch slots (see FrbSnrMap.hpp). Its
-    // out_max/out_argmax have inner shape (nbatches_out * beams_per_batch,
+    // coarse_snr/argmax_token have inner shape (nbatches_out * beams_per_batch,
     // t.ndm_out, t.nt_out) with t = plan->trees.at(itree); the leading axis
     // flattens (nbatches_out, beams_per_batch), so per-batch slot 'iout'
     // occupies beam range [iout*beams_per_batch, (iout+1)*beams_per_batch),
@@ -302,9 +302,10 @@ public:
 
     // Per-tree peak-finder core factors, = cdd2_kernels[i]->Dcore (length ntrees). These are
     // compiled into the cdd2 kernels and cannot be predicted from the plan. Pass them to
-    // ReferenceDedisperserBase::Params::Dcores to reproduce this dedisperser's outputs (out_max
-    // and out_argmax). Decoding a token does not need them: every token records its own Dcore
-    // (see PeakFindingKernel.hpp). Filled by the constructor, so readable before allocate().
+    // ReferenceDedisperserBase::Params::Dcores to reproduce this dedisperser's outputs
+    // (coarse_snr and argmax_token). Decoding an argmax token does not need them: every token
+    // records its own Dcore (see PeakFindingKernel.hpp). Filled by the constructor, so readable
+    // before allocate().
     std::vector<long> Dcores;
 
     std::shared_ptr<GpuLaggedDownsamplingKernel> lds_kernel;
@@ -446,8 +447,8 @@ struct ReferenceDedisperserBase
 
         // Per-tree peak-finder core factors (length ntrees), or empty for the default
         // Dcores[i] = trees[i].time_downsampling, i.e. one profile evaluation per output
-        // bin at the coarsest level. To reproduce a GpuDedisperser's outputs (out_max and
-        // out_argmax), pass its Dcores: the GPU value is a property of the compiled cdd2
+        // bin at the coarsest level. To reproduce a GpuDedisperser's outputs (coarse_snr and
+        // argmax_token), pass its Dcores: the GPU value is a property of the compiled cdd2
         // kernel and cannot be predicted from the plan.
         std::vector<long> Dcores;
     };
@@ -495,11 +496,11 @@ struct ReferenceDedisperserBase
     //   where t = plan->trees.at(itree).
     std::vector<ksgpu::Array<float>> wt_arrays;    // length ntrees
 
-    // After dedisperse() completes, peak-finding output is stored in 'out_max', 'out_argmax'.
+    // After dedisperse() completes, peak-finding output is stored in 'coarse_snr', 'argmax_token'.
     // Shape is (beams_per_batch, t.ndm_out, t.nt_out)
     //   where t = plan->trees.at(itree)
-    std::vector<ksgpu::Array<float>> out_max;     // length ntrees
-    std::vector<ksgpu::Array<uint>> out_argmax;   // length ntrees
+    std::vector<ksgpu::Array<float>> coarse_snr;    // length ntrees
+    std::vector<ksgpu::Array<uint>> argmax_token;   // length ntrees
 
     // After dedisperse() completes, the subband array of tree 'itree' -- the dedispersion
     // output that the peak-finder reads. Shape is
@@ -541,7 +542,7 @@ struct ReferenceDedisperserBase
 };
 
 
-// Tolerance for comparing a peak-finding 'out_max' array against a reference, as the
+// Tolerance for comparing a peak-finding 'coarse_snr' array against a reference, as the
 // (epsabs, epsrel) pair that ksgpu::assert_arrays_equal() expects. Arguments are the
 // dedisperser dtype, n = (primary_tree_index + tree_rank) of the tree being compared,
 // and ref_max = max |value| over the REFERENCE array.

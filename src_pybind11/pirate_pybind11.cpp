@@ -958,8 +958,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         // Per-tree ReferencePeakFindingKernels (e.g. for eval_tokens() in unit tests):
         .def_readonly("pf_kernels",      &ReferenceDedisperserBase::pf_kernels)
         // Outputs (read after dedisperse()):
-        .def_readonly("out_max",         &ReferenceDedisperserBase::out_max)
-        .def_readonly("out_argmax",      &ReferenceDedisperserBase::out_argmax)
+        .def_readonly("out_max",         &ReferenceDedisperserBase::coarse_snr)
+        .def_readonly("out_argmax",      &ReferenceDedisperserBase::argmax_token)
         .def_readonly("out_sb",          &ReferenceDedisperserBase::out_sb)
         .def("dedisperse",               &ReferenceDedisperserBase::dedisperse,
              py::arg("ichunk"), py::arg("ibatch"),

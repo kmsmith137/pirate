@@ -332,7 +332,7 @@ FrbEventList FrbEventList::from_dedisperser_output(
         long ichunk = t / nt_out;
         long itime = t % nt_out;
 
-        // decode_argmax() checks idm, itime and the token.
+        // decode_argmax() checks idm, itime and the argmax token.
         long fmin, fmax, tlo, thi, p;
         plan.decode_argmax(_elt(argmax_token, i), tree, _elt(idm, i), itime, fmin, fmax, tlo, thi, p);
 
