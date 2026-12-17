@@ -138,6 +138,14 @@ struct DedispersionPlan
     // 'trees' -- so they are available on a Params::minimal() plan, i.e. with no GPU.
 
 
+    // Version number of the argmax token encoding: the token's bit layout (documented in
+    // PeakFindingKernel.hpp) together with the meaning decode_argmax() gives its fields.
+    // Increment it whenever either changes. Files that store tokens record it, and their
+    // readers refuse another value (pirate_frb.SnrMapFile, notes/snrmap_format.md), so that a
+    // stored token is never decoded under the wrong rules.
+    static constexpr long argmax_token_encoding = 1;
+
+
     // decode_argmax(): converts an argmax token (plus its array indices) into the
     // winning trial parameters, i.e. the (subband, peak-finding profile, fine-grained dm,
     // fine-grained arrival time) responsible for the corresponding 'coarse_snr' element.

@@ -554,6 +554,10 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Args:\n"
                "    config: the producer's DedispersionConfig (from the same handshake).\n"
                "    plan_yaml: the producer's ``to_yaml_string()`` output.")
+          .def_readonly_static("argmax_token_encoding", &DedispersionPlan::argmax_token_encoding,
+               "Version number of the argmax token encoding (the tokens' bit layout and\n"
+               "``decode_argmax()``'s reading of it). Files that store tokens record it, and\n"
+               "SnrMapFile refuses another value.")
           .def("decode_argmax", &_plan_decode_argmax,
                py::arg("argmax_token"), py::arg("itree"),
                py::arg("idm_coarse"), py::arg("itime_coarse"),
