@@ -29,6 +29,7 @@
 #include "../include/pirate/CoalescedDdKernel2.hpp"    // GpuDedisperser::cdd2_kernels
 #include "../include/pirate/CudaStreamPool.hpp"
 #include "../include/pirate/Dedisperser.hpp"
+#include "../include/pirate/GpuBowtieGrouper.hpp"      // GpuDedisperser's grouper= argument
 #include "../include/pirate/DedispersionConfig.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/PeakFindingKernel.hpp"     // ReferenceDedisperser.pf_kernels
@@ -761,7 +762,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                           long num_consumers,
                           long nbatches_out,
                           long nbatches_wt,
-                          long initial_chunk) {
+                          long initial_chunk,
+                          std::shared_ptr<GpuBowtieGrouper> grouper) {
               GpuDedisperser::Params params;
               params.plan = plan;
               params.stream_pool = stream_pool;
@@ -770,6 +772,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
               params.nbatches_out = nbatches_out;
               params.nbatches_wt = nbatches_wt;
               params.initial_chunk = initial_chunk;
+              params.grouper = grouper;
               return GpuDedisperser::create(params);
           }),
           py::arg("plan"),
@@ -778,7 +781,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           py::arg("num_consumers") = -1,
           py::arg("nbatches_out") = 0,
           py::arg("nbatches_wt") = 0,
-          py::arg("initial_chunk") = 0)
+          py::arg("initial_chunk") = 0,
+          py::arg("grouper") = std::shared_ptr<GpuBowtieGrouper>())
           .def_readonly("config", &GpuDedisperser::config)
           .def_readonly("plan", &GpuDedisperser::plan)
           .def_readonly("dtype", &GpuDedisperser::dtype)

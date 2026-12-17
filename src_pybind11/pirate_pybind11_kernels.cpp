@@ -13,6 +13,7 @@
 #include "../include/pirate/CoalescedDdKernel2.hpp"
 #include "../include/pirate/DedispersionBuffer.hpp"
 #include "../include/pirate/DedispersionKernel.hpp"
+#include "../include/pirate/DedispersionPlan.hpp"    // GpuBowtieGrouper constructor argument
 #include "../include/pirate/Detrender.hpp"
 #include "../include/pirate/GpuBowtieGrouper.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
@@ -1079,8 +1080,24 @@ void register_kernel_bindings(pybind11::module &m)
           .def_static("test_random", &GpuRingbufCopyKernel::test_random, py::call_guard<py::gil_scoped_release>())
     ;
 
-    // The bowtie grouper classes have no python interface yet, only the test and timing entry points.
-    py::class_<GpuBowtieGrouper>(m, "GpuBowtieGrouper")
+    // GpuBowtieGrouper. Python can construct one only unallocated (allocate() and the event
+    // interface aren't bound), to pass to GpuDedisperser(grouper=), whose resource_tracker then
+    // includes the grouper's memory ('test --serv' sizes its GPU allocator this way). A
+    // shared_ptr holder, since it is a stoppable class, and GpuDedisperser takes a shared_ptr.
+    // Registered before GpuDedisperser, whose grouper=None default needs this type's holder.
+    py::class_<GpuBowtieGrouper, std::shared_ptr<GpuBowtieGrouper>>(m, "GpuBowtieGrouper",
+        "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), unallocated.\n\n"
+        "Python can only construct one and pass it to ``GpuDedisperser(grouper=)``, whose\n"
+        "``resource_tracker`` then includes the grouper's memory. The grouper params come from\n"
+        "the plan's config (grouper_*), which must have them.")
+          .def(py::init([](std::shared_ptr<DedispersionPlan> plan, int cuda_device_id, long initial_chunk) {
+                   GpuGrouperBase::Params params;
+                   params.plan = plan;
+                   params.cuda_device_id = cuda_device_id;
+                   params.initial_chunk = initial_chunk;
+                   return GpuBowtieGrouper::create(params);
+               }),
+               py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0)
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),

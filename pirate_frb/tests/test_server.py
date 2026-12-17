@@ -1,15 +1,28 @@
 """
-End-to-end server test: FakeXEngine -> FrbServer -> GpuDedisperser -> FrbGrouper.
+End-to-end server test: FakeXEngine -> FrbServer -> GpuDedisperser -> grouper.
 
-Like 'test --dd', this compares GPU dedispersion outputs against a CPU reference,
-but end-to-end: random AssembledFrames are sent over the loopback network to an
-FrbServer (which dequantizes + dedisperses on the GPU and hands its outputs to an
-FrbGrouper over CUDA IPC), while the same frames are fed through a
-ReferenceDequantizationKernel + ReferenceDedisperser in the test process. The
-per-(chunk, batch, tree) outputs (out_max, out_argmax) are compared the same way
-GpuDedisperser::test_one() compares its GPU/CPU outputs.
+Random AssembledFrames are sent over the loopback network to an FrbServer, which
+dequantizes + dedisperses them on the GPU, and feeds its grouper. Each run draws one
+of the FrbServer's two grouper modes, with equal odds:
 
-Process layout: CUDA IPC does not allow opening a memory handle in the process
+  - 'external': the FrbServer hands its outputs to an FrbGrouper over CUDA IPC (a
+    GpuExternalGrouper). Like 'test --dd', this compares GPU dedispersion outputs
+    against a CPU reference, but end-to-end: the same frames are fed through a
+    ReferenceDequantizationKernel + ReferenceDedisperser in the test process. The
+    per-(chunk, batch, tree) outputs (out_max, out_argmax) are compared the same way
+    GpuDedisperser::test_one() compares its GPU/CPU outputs.
+
+  - 'bowtie': the FrbServer runs a GpuBowtieGrouper in-process, whose events go
+    through an FrbSifterClient to a recording sifter in the test process
+    (tests/utils.py: SifterServer). These are plumbing checks: the configuration,
+    one message per chunk in chunk order, its coverage, the events' beam ids and
+    S/N threshold, and shutdown. Events aren't compared against a reference: the
+    reference dedisperser matches the GPU only within a tolerance, so events near
+    threshold could legitimately differ. 'test --gbg' and 'test --dd' cover the
+    bowtie itself. The config has a low grouper_snr_threshold, so that the noise
+    produces events.
+
+Process layout (external mode): CUDA IPC does not allow opening a memory handle in the process
 that exported it (cudaIpcOpenMemHandle fails on a same-process handle), so the
 grouper consumer runs in a CHILD process (multiprocessing 'spawn' -- fork is
 unsafe once the parent has touched CUDA). The child just loops
@@ -20,11 +33,12 @@ Sequencing subtleties (see also the Receiver's 2-chunk assembly window,
 Receiver.hpp): chunk c only becomes fully assembled -- and hence dedispersed --
 once data from chunk c+2 arrives at each Receiver. The parent therefore
 interleaves "send chunk c" with "compare chunk c-2", and finishes by sending 2
-junk chunks to flush the last 2 real chunks. Peak-finding weights are
-randomized ONCE, in the window after the FrbServer publishes its dedisperser
-(which happens once chunk 0's data has arrived) but before anything is
-assembled (which requires chunk 2's data) -- so the fill cannot race the
-dedispersion kernels.
+junk chunks to flush the last 2 real chunks. In external mode, peak-finding
+weights are randomized ONCE, in the window after the FrbServer publishes its
+dedisperser (which happens once chunk 0's data has arrived) but before anything
+is assembled (which requires chunk 2's data) -- so the fill cannot race the
+dedispersion kernels. In bowtie mode, the analytic weights stay, so that out_max
+is an S/N.
 
 Run via: python -m pirate_frb test --serv
 """
@@ -36,6 +50,7 @@ import secrets
 import shutil
 import time
 import multiprocessing
+from collections import Counter
 
 import ksgpu
 import numpy as np
@@ -52,9 +67,11 @@ from ..core import (
     XEngineMetadata,
 )
 from ..pirate_pybind11 import (
+    DedispersionConfig,
     DedispersionPlan,
     FrbServer,
     FrbGrouperClient,
+    GpuBowtieGrouper,
     GpuDedisperser,
     ReferenceDedisperser,
     ReferenceDequantizationKernel,
@@ -62,9 +79,10 @@ from ..pirate_pybind11 import (
     peak_finding_test_tolerance,
 )
 from ..Hardware import Hardware
+from ..rpc import FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
-from .utils import make_random_subscale_config, pick_receiver_worker_counts
+from .utils import make_random_subscale_config, pick_receiver_worker_counts, SifterServer
 from ..utils import atomic_print
 
 
@@ -196,7 +214,7 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
 
 
 class ServerTester:
-    """Drives one end-to-end FakeXEngine -> FrbServer -> FrbGrouper test.
+    """Drives one end-to-end FakeXEngine -> FrbServer -> grouper test (see module docstring).
 
     Use as a context manager: __init__ picks random params (no side effects),
     __enter__ creates /dev/shm subdirs and builds/starts everything, __exit__
@@ -211,19 +229,23 @@ class ServerTester:
 
         Config-first, like
         test --net (see tests/utils.py); no_dedispersion/pacing are never used
-        here, and a grouper is always configured.
+        here, and there is always a grouper: 'mode' is 'external' or 'bowtie'
+        (see module docstring), with equal odds.
 
         FrbServer builds its dedisperser with nbatches_out = 2*num_active_batches,
         so the output ring often holds more batches than one chunk has, and spans
         time chunks (always, for a one-beam config). 'dev coverage --config'
         reports how often the draw reaches both cases.
         """
-        config = make_random_subscale_config()
+        mode = random.choice(['external', 'bowtie'])
+        bowtie = (mode == 'bowtie')
+        config = make_random_subscale_config(force_grouper=bowtie, grouper_low_threshold=bowtie)
         total_nfreq = sum(config.zone_nfreq)
         num_receivers, nworkers = pick_receiver_worker_counts(total_nfreq)
         nab = config.num_active_batches
 
         return dict(
+            mode                   = mode,
             config                 = config,
             num_receivers          = num_receivers,
             nworkers               = nworkers,
@@ -241,6 +263,8 @@ class ServerTester:
             # at minichunk c0*mpc, so FrbServer's initial_chunk == c0).
             c0                     = random.randint(0, 1000),
             # Distinct port ranges from test --net, in case both run in one process.
+            # (grouper_port is used in external mode. In bowtie mode, the sifter
+            # picks a free port.)
             data_base_port         = 5100,
             rpc_port               = 6100,
             grouper_port           = 7100,
@@ -263,15 +287,19 @@ class ServerTester:
         self.c0       = p['c0']
         self.nbw      = p['nbatches_wt']
         self.nchunks  = p['nchunks']
+        self.mode     = p['mode']
 
         # Filled by __enter__ / run(); listed so __exit__ can blindly None-check.
         self.receivers   = None
         self.file_writer = None
         self.server      = None
-        self.grouper_client = None
-        self.child       = None
-        self.queue       = None
-        self.shutdown_event = None
+        self.grouper_client = None   # external mode
+        self.child       = None      # external mode
+        self.queue       = None      # external mode
+        self.shutdown_event = None   # external mode
+        self.sifter_server = None    # bowtie mode
+        self.sifter_client = None    # bowtie mode
+        self.nevents     = 0         # bowtie mode: events received by the sifter
         self.xmd         = None
         self.fxe         = None
         self.factory     = None
@@ -290,14 +318,21 @@ class ServerTester:
         os.makedirs(self.ssd_dir, exist_ok=True)
         os.makedirs(self.nfs_dir, exist_ok=True)
         try:
+            if self.mode == 'bowtie':
+                # The sifter, and the FrbServer's client (which the test owns, and
+                # close()s after stopping the server, as run_server does).
+                self.sifter_server = SifterServer().__enter__()
+                self.sifter_client = FrbSifterClient(self.sifter_server.addr)
+                self.sifter_client.ping()
             self._build_server()
-            self._spawn_grouper_child()
-            # Ping the grouper before start(): this both fails fast if it's not
-            # coming up and (unlike run_server, where the grouper is already
-            # running) WAITS for the freshly-spawned child to import cupy + bind.
-            # A generous timeout, since the server's later reconnect (from its
-            # GpuExternalGrouper, once data has arrived) is only bounded at 2s.
-            self.grouper_client.ping(timeout_ms=60000)
+            if self.mode == 'external':
+                self._spawn_grouper_child()
+                # Ping the grouper before start(): this both fails fast if it's not
+                # coming up and (unlike run_server, where the grouper is already
+                # running) WAITS for the freshly-spawned child to import cupy + bind.
+                # A generous timeout, since the server's later reconnect (from its
+                # GpuExternalGrouper, once data has arrived) is only bounded at 2s.
+                self.grouper_client.ping(timeout_ms=60000)
             self.server.start()
             # The Receivers start listening asynchronously. FakeXEngine's lazy
             # connect throws on ECONNREFUSED, so wait here until every Receiver
@@ -322,6 +357,10 @@ class ServerTester:
                 # disconnect as unexpected. Also wakes a child still blocked in
                 # get_output() on the failure paths.
                 self.server.stop()
+            if self.sifter_client is not None:
+                # After server.stop(), whose clean stop doesn't reach the client:
+                # close() delivers any queued messages, then stops the client.
+                self.sifter_client.close()
             if self.shutdown_event is not None:
                 # Release the child from its post-'done' wait, now that the
                 # server is stopped, so it disconnects cleanly.
@@ -344,6 +383,10 @@ class ServerTester:
                 # skip the grouper-child release sequencing above.
                 self.server.poll_from_python(timeout_ms=0)
         finally:
+            if self.sifter_server is not None:
+                # Drop the server and the client first (see the SifterServer docstring).
+                self.server = self.sifter_client = None
+                self.sifter_server.__exit__(None, None, None)
             shutil.rmtree(self.ssd_dir, ignore_errors=True)
             shutil.rmtree(self.nfs_dir, ignore_errors=True)
 
@@ -352,15 +395,17 @@ class ServerTester:
     def _compute_gpu_nbytes(self):
         """Exact GPU BumpAllocator capacity for the FrbServer.
 
-        The grouper handshake exports the gpu_allocator's base over CUDA IPC, so
-        (unlike test --net) the allocator must be real (capacity > 0). Since the
-        test builds the DedispersionConfig first and derives the XMD from it,
-        config_postfilled == config, and the footprint can be computed exactly:
-        a throwaway unallocated GpuDedisperser with the same plan and ring depths
-        gives the gmem footprint (the server's GpuExternalGrouper and consumer
-        count don't change it), plus the processing thread's per-stream scratch
-        (int4_data_gpu + scales_offsets_gpu; see FrbServer.cpp) and a little
-        alignment slop (BumpAllocator aligns each allocation to 128 bytes).
+        In external mode, the grouper handshake exports the gpu_allocator's base
+        over CUDA IPC, so (unlike test --net) the allocator must be real
+        (capacity > 0). Since the test builds the DedispersionConfig first and
+        derives the XMD from it, config_postfilled == config, and the footprint
+        can be computed exactly: a throwaway unallocated GpuDedisperser with the
+        same plan and ring depths gives the gmem footprint (the server's
+        GpuExternalGrouper and consumer count don't change it; in bowtie mode, a
+        throwaway unallocated GpuBowtieGrouper adds the bowtie's footprint), plus
+        the processing thread's per-stream scratch (int4_data_gpu +
+        scales_offsets_gpu; see FrbServer.cpp) and a little alignment slop
+        (BumpAllocator aligns each allocation to 128 bytes).
         """
         p = self.p
         config = p['config']
@@ -369,8 +414,9 @@ class ServerTester:
 
         plan_tmp = DedispersionPlan(config)
         sp_tmp = CudaStreamPool(nab)
+        grouper_tmp = GpuBowtieGrouper(plan_tmp, cuda_device_id=0) if (self.mode == 'bowtie') else None
         dd_tmp = GpuDedisperser(plan_tmp, sp_tmp, cuda_device_id=0, num_consumers=1,
-                                nbatches_out=2*nab, nbatches_wt=self.nbw)
+                                nbatches_out=2*nab, nbatches_wt=self.nbw, grouper=grouper_tmp)
         gmem = dd_tmp.resource_tracker.get_gmem_footprint()
 
         scratch = S * B * F * (T // 2)                  # int4_data_gpu
@@ -406,18 +452,22 @@ class ServerTester:
             for j in range(p['num_receivers'])
         ]
 
-        # Host allocator: dummy mode (as in test --net). GPU allocator: real,
-        # exactly sized (the grouper handshake needs a real IPC-able base, and
-        # the dedisperser's output_ringbuf must be its first allocation --
-        # hence a fresh, dedicated allocator).
+        # Host allocator: dummy mode (as in test --net); in bowtie mode, it also
+        # backs the bowtie's pinned host event ring. GPU allocator: real, exactly
+        # sized (in external mode, the grouper handshake needs a real IPC-able
+        # base, and the dedisperser's output_ringbuf must be its first
+        # allocation -- hence a fresh, dedicated allocator).
         host_alloc = BumpAllocator(ksgpu.af_rhost | ksgpu.af_zero, -1)
         gpu_alloc  = BumpAllocator(ksgpu.af_gpu | ksgpu.af_zero,
                                    self._compute_gpu_nbytes(), cuda_device=0)
 
-        # Producer-side grouper connection (constructed now, pinged after the
-        # grouper child is spawned; see __enter__). FrbServer opens the real
-        # connection + Handshake later, from its GpuExternalGrouper.
-        self.grouper_client = FrbGrouperClient(f"127.0.0.1:{p['grouper_port']}")
+        # External mode: the producer-side grouper connection (constructed now,
+        # pinged after the grouper child is spawned; see __enter__). FrbServer
+        # opens the real connection + Handshake later, from its
+        # GpuExternalGrouper. (In bowtie mode, __enter__ has made the sifter
+        # client.)
+        if self.mode == 'external':
+            self.grouper_client = FrbGrouperClient(f"127.0.0.1:{p['grouper_port']}")
 
         self.server = FrbServer(p['config'], self.receivers, self.file_writer,
                                 f"127.0.0.1:{p['rpc_port']}",
@@ -427,16 +477,18 @@ class ServerTester:
                                 gpu_allocator=gpu_alloc,
                                 cuda_device_id=0,
                                 grouper_client=self.grouper_client,
+                                sifter_client=self.sifter_client,
                                 nbatches_wt=p['nbatches_wt'],
                                 quiet=True,
                                 # Pinned explicitly (not inherited from the
                                 # default) so this test's safety argument is
                                 # self-contained: the FakeXEngine here runs
                                 # UNPACED, which is safe because run()'s
-                                # send/compare interleave keeps <= ~3 chunks in
-                                # flight (the blocking queue.get inside
-                                # _compare_chunk is the backpressure), below
-                                # this bound.
+                                # send/check interleave keeps <= ~3 chunks in
+                                # flight (the blocking wait inside _check_chunk,
+                                # for the child's output or the sifter's
+                                # message, is the backpressure), below this
+                                # bound.
                                 max_unprocessed_chunks=5)
 
     def _spawn_grouper_child(self):
@@ -592,9 +644,17 @@ class ServerTester:
         arrives (2-chunk Receiver window), so the dedispersion kernels cannot
         yet be running and the weight fill is race-free -- it simply overwrites
         the analytic weights the processing thread installed at startup.
+
+        In bowtie mode, there is no reference: this checks the sifter's
+        configuration instead, and keeps the analytic weights.
         """
         p = self.p
         dd = self._wait_for_dedisperser()
+
+        if self.mode == 'bowtie':
+            self._check_sifter_configuration()
+            return
+
         plan = self.server.plan
         trees = dd.trees
         self.ntrees = len(trees)
@@ -642,6 +702,70 @@ class ServerTester:
         assert g_nbatches == self.nbatches
         assert g_initial_chunk == self.c0
         assert g_ntrees == self.ntrees
+
+    def _check_sifter_configuration(self):
+        """Bowtie mode: check the one CheckConfiguration that the server sent the sifter.
+
+        The server sends it before building its dedisperser, so it has arrived by the
+        time _wait_for_dedisperser() returns."""
+        p = self.p
+        configs = self.sifter_server.servicer.get_configs()
+        assert len(configs) == 1, len(configs)
+        c = configs[0]
+
+        xmd = XEngineMetadata.from_yaml_string(c.xengine_yaml)
+        assert xmd.beamset == self.xmd.beamset, (xmd.beamset, self.xmd.beamset)
+        assert list(xmd.beam_ids) == list(self.xmd.beam_ids)
+        assert c.search_ip_addr == f"127.0.0.1:{p['rpc_port']}", c.search_ip_addr
+        assert len(c.dedispersion_plan_yaml) > 0
+
+        cfg, sent = p['config'], DedispersionConfig.from_yaml_string(c.pirate_yaml)
+        for k in ('grouper_dm_reach', 'grouper_waist_bins', 'grouper_max_events_per_beam'):
+            assert getattr(sent, k) == getattr(cfg, k), k
+        assert np.isclose(sent.grouper_snr_threshold, cfg.grouper_snr_threshold, rtol=1e-12, atol=0)
+
+    def _wait_for_sifter_message(self, z, timeout=180.0):
+        """Bowtie mode: wait for the sifter's message z (zero-based), and return it.
+
+        Polls, so that the parent stays interruptible (Ctrl-C), and raises the server's
+        error if it stops meanwhile."""
+        t0 = time.monotonic()
+        while True:
+            msgs = self.sifter_server.servicer.get_messages()
+            if len(msgs) > z:
+                return msgs[z]
+            if self.server.is_stopped:
+                self.server.poll_from_python(timeout_ms=0)   # raises the server's error, if any
+                raise RuntimeError("test_server: FrbServer stopped while waiting for a sifter message")
+            if time.monotonic() - t0 > timeout:
+                raise RuntimeError(f"test_server: timed out waiting for the sifter's message for "
+                                   f"chunk {z} (pipeline wedged?)")
+            time.sleep(0.01)
+
+    def _check_sifter_message(self, z):
+        """Bowtie mode: wait for the sifter's message for zero-based chunk z, and check it
+        (see module docstring). Returns its number of events."""
+        self.framesets.pop(self.c0 + z)
+        msg = self._wait_for_sifter_message(z)
+        cfg = self.p['config']
+
+        # Chunk order: the client sends one message per chunk, in order.
+        fpga_per_chunk = self.p['time_samples_per_chunk'] * self.xmd.seq_per_frb_time_sample
+        assert msg.chunk_fpga_start == (self.c0 + z) * fpga_per_chunk, (msg.chunk_fpga_start, z)
+        assert msg.chunk_fpga_end == (self.c0 + z + 1) * fpga_per_chunk
+        assert msg.beam_set_id == self.xmd.beamset
+        assert not msg.from_simulator
+        assert len(msg.coarsegrain_snr) == 0   # the bowtie doesn't compute it
+
+        # The bowtie compares S/N in float32.
+        threshold = float(np.float32(cfg.grouper_snr_threshold))
+        per_beam = Counter(e.beam_id for e in msg.events)
+        assert set(per_beam) <= set(self.xmd.beam_ids), set(per_beam)
+        assert max(per_beam.values(), default=0) <= cfg.grouper_max_events_per_beam
+        for e in msg.events:
+            assert e.snr >= threshold, (e.snr, threshold)
+
+        return len(msg.events)
 
     # ---- Compare ----
 
@@ -719,6 +843,17 @@ class ServerTester:
 
     # ---- Top-level driver ----
 
+    def _check_chunk(self, z):
+        """Check zero-based chunk z: compare it against the reference (external mode), or
+        check its sifter message (bowtie mode)."""
+        if self.mode == 'bowtie':
+            n = self._check_sifter_message(z)
+            self.nevents += n
+            atomic_print(f"    chunk {z}/{self.nchunks}: OK ({n} events)")
+        else:
+            maxdiff = self._compare_chunk(z)
+            atomic_print(f"    chunk {z}/{self.nchunks}: OK (max |gpu-ref| = {maxdiff:.3g})")
+
     def run(self):
         p = self.p
 
@@ -728,27 +863,31 @@ class ServerTester:
         self._send_chunk(self.c0)
         self._setup_reference()
 
-        # Steady state: send chunk c, then compare chunk c-2 (just flushed by
-        # c's data). The blocking queue.get inside _compare_chunk provides the
+        # Steady state: send chunk c, then check chunk c-2 (just flushed by
+        # c's data). The blocking wait inside _check_chunk provides the
         # backpressure that keeps only ~3 chunks in flight.
         for c in range(self.c0 + 1, self.c0 + self.nchunks):
             self._send_chunk(c)
             z = c - self.c0 - 2
             if z >= 0:
-                maxdiff = self._compare_chunk(z)
-                atomic_print(f"    chunk {z}/{self.nchunks}: OK (max |gpu-ref| = {maxdiff:.3g})")
+                self._check_chunk(z)
 
         # Tail: two junk chunks flush the last two real chunks (and nothing
         # more -- junk chunk N would itself need chunk N+2 to assemble).
         for j in range(2):
             self._send_junk_chunk(self.c0 + self.nchunks + j)
-            z = self.nchunks - 2 + j
-            maxdiff = self._compare_chunk(z)
-            atomic_print(f"    chunk {z}/{self.nchunks}: OK (max |gpu-ref| = {maxdiff:.3g})")
+            self._check_chunk(self.nchunks - 2 + j)
 
-        # Child exits its with-block after nchunks chunks and reports 'done'.
-        msg = self._queue_get()
-        assert msg[0] == 'done', f"expected done message, got {msg[0]!r}"
+        if self.mode == 'external':
+            # Child exits its with-block after nchunks chunks and reports 'done'.
+            msg = self._queue_get()
+            assert msg[0] == 'done', f"expected done message, got {msg[0]!r}"
+        else:
+            # Every message has been answered, and there is one per chunk (the junk
+            # chunks are never assembled, so they produce none).
+            self.sifter_client.wait_until_sent()
+            nmsgs = len(self.sifter_server.servicer.get_messages())
+            assert nmsgs == self.nchunks, (nmsgs, self.nchunks)
 
         # Belt-and-braces: every real minichunk must have been assembled
         # (a drop would have already shown up as a data mismatch above).
@@ -760,7 +899,7 @@ class ServerTester:
 
 
 def test_server():
-    """One iteration of the end-to-end FakeXEngine -> FrbServer -> FrbGrouper test."""
+    """One iteration of the end-to-end FakeXEngine -> FrbServer -> grouper test."""
     atomic_print("  test_server()...")
     with ServerTester() as t:
         params_no_config = {k: v for k, v in t.p.items() if k != 'config'}
@@ -770,4 +909,7 @@ def test_server():
                      f" beams_per_batch={c.beams_per_batch}, num_active_batches={c.num_active_batches},"
                      f" dtype={c.dtype}")
         t.run()
-    atomic_print("    PASSED")
+    if t.mode == 'bowtie':
+        atomic_print(f"    PASSED (mode=bowtie, {t.nevents} events)")
+    else:
+        atomic_print("    PASSED (mode=external)")

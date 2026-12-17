@@ -1,8 +1,9 @@
 """
 Tests of FrbEventList and FrbSifterClient (run via 'test --sifter').
 
-Each FrbSifterClient test runs an in-process python gRPC server (_RecordingSifter, a stand-in
-for the sifter) on a free loopback port, and checks the messages it receives. Each case uses a
+Each FrbSifterClient test runs an in-process python gRPC server (tests/utils.py: SifterServer,
+whose RecordingSifter is a stand-in for the sifter) on a free loopback port, and checks the
+messages it receives. Each case uses a
 fresh client. This relies on FrbSifterClient's blocking methods releasing the GIL: the server's
 handlers need it to reply while the test thread waits.
 """
@@ -11,17 +12,15 @@ import os
 import random
 import socket
 import tempfile
-import threading
 import time
-from concurrent import futures
 
-import grpc
 import numpy as np
 
 from ..pirate_pybind11 import FrbEventList, XEngineMetadata
 from ..rpc import FrbSifterClient
-from ..rpc.grpc import frb_sifter_pb2, frb_sifter_pb2_grpc
+from ..rpc.grpc import frb_sifter_pb2
 from ..utils import atomic_print
+from .utils import SifterServer
 
 
 # (FrbEventList member, proto FrbEvent field)
@@ -36,62 +35,6 @@ _FIELDS = (
     ("subband_freqs_hi_MHz", "subband_freq_hi_MHz"),
     ("tree_indices",         "tree_index"),
 )
-
-
-class _RecordingSifter(frb_sifter_pb2_grpc.FrbSifterServicer):
-    """Records each request. Knobs, set before the client sends:
-
-    - reject_config: CheckConfiguration replies ok=False.
-    - reject: set of chunk_fpga_start values whose FrbEvents reply is ok=False.
-    - stall: dict chunk_fpga_start -> seconds to sleep before replying.
-    """
-
-    def __init__(self):
-        self.lock = threading.Lock()
-        self.configs = []
-        self.messages = []
-        self.reject_config = False
-        self.reject = set()
-        self.stall = {}
-
-    def CheckConfiguration(self, request, context):
-        with self.lock:
-            self.configs.append(request)
-        return frb_sifter_pb2.ConfigReply(ok=not self.reject_config)
-
-    def FrbEvents(self, request, context):
-        time.sleep(self.stall.get(request.chunk_fpga_start, 0.0))
-        with self.lock:
-            self.messages.append(request)
-        ok = request.chunk_fpga_start not in self.reject
-        return frb_sifter_pb2.FrbEventsReply(ok=ok, message=("" if ok else "rejected by the test"))
-
-    def get_messages(self):
-        with self.lock:
-            return list(self.messages)
-
-
-class _SifterServer:
-    """Context manager: a _RecordingSifter on a free loopback port ('addr').
-
-    Tests delete their FrbSifterClients before the server stops, and the server stops
-    gracefully. Otherwise the client's gRPC connection (which can briefly outlive the client)
-    logs a "Got goaway" line when the server stops."""
-
-    def __enter__(self):
-        self.servicer = _RecordingSifter()
-        # so_reuseport=0 and the bind check: see notes/grpc.md.
-        self.server = grpc.server(futures.ThreadPoolExecutor(max_workers=4),
-                                  options=[('grpc.so_reuseport', 0)])
-        frb_sifter_pb2_grpc.add_FrbSifterServicer_to_server(self.servicer, self.server)
-        port = self.server.add_insecure_port('127.0.0.1:0')
-        assert port != 0
-        self.addr = f'127.0.0.1:{port}'
-        self.server.start()
-        return self
-
-    def __exit__(self, *args):
-        self.server.stop(grace=1.0).wait()
 
 
 class _CaptureFd:
@@ -411,7 +354,7 @@ def _test_merging():
     ichunks = list(np.cumsum(np.random.randint(1, 4, size=nchunks)) + random.randint(0, 10**6))
     expected = []   # per chunk: (ichunk, FrbEventList, coarsegrain_snr or None)
 
-    with _SifterServer() as server:
+    with SifterServer() as server:
         with FrbSifterClient(server.addr, from_simulator=from_simulator) as client:
             client.send_configuration(xmd, tspc, pirate_yaml={'a': 1}, grouper_yaml='g: 2',
                                       search_ip_addr='1.2.3.4:5')
@@ -533,7 +476,7 @@ def _test_merge_errors():
         (invalid_coverage, "invalid coverage"),
     ]
 
-    with _SifterServer() as server:
+    with SifterServer() as server:
         for f, what in cases:
             with FrbSifterClient(server.addr) as c:
                 c.send_configuration(xmd, 256)
@@ -560,7 +503,7 @@ def _test_configuration():
 
     xmd = _random_xmd(random.randint(1, 4))
 
-    with _SifterServer() as server:
+    with SifterServer() as server:
         server.servicer.reject_config = True
         with FrbSifterClient(server.addr) as c:
             _expect_raise(lambda: c.send_configuration(xmd, 256), "rejected the configuration")
@@ -575,7 +518,7 @@ def _test_configuration():
 def _test_ping():
     """ping() succeeds against a running sifter, and raises promptly if nothing is listening."""
 
-    with _SifterServer() as server:
+    with SifterServer() as server:
         with FrbSifterClient(server.addr) as c:
             c.ping()
         del c
@@ -607,7 +550,7 @@ def _test_failures():
             c.send_events(_with_coverage(FrbEventList(), ichunk, 0, nbeams))
 
     # A stall longer than the deadline, with drop_on_failure=False: wait_until_sent() raises.
-    with _SifterServer() as server:
+    with SifterServer() as server:
         server.servicer.stall[ibad * fpc] = 3 * timeout
         with FrbSifterClient(server.addr, timeout=timeout) as c:
             send_all(c)
@@ -615,7 +558,7 @@ def _test_failures():
         del c
 
     # With drop_on_failure=True, the message is dropped and counted, and later messages arrive.
-    with _SifterServer() as server:
+    with SifterServer() as server:
         server.servicer.stall[ibad * fpc] = 3 * timeout
         with FrbSifterClient(server.addr, timeout=timeout, drop_on_failure=True) as c:
             with _CaptureFd(1) as cap:
@@ -629,7 +572,7 @@ def _test_failures():
         assert {i * fpc for i in range(nchunks) if i != ibad} <= starts, starts
 
     # An ok=False reply is logged (to stderr), and doesn't stop the client.
-    with _SifterServer() as server:
+    with SifterServer() as server:
         server.servicer.reject.add(ibad * fpc)
         with FrbSifterClient(server.addr) as c:
             with _CaptureFd(2) as cap:
@@ -650,7 +593,7 @@ def _test_shutdown():
     fpc = tspc * xmd.seq_per_frb_time_sample
     nchunks = random.randint(1, 4)
 
-    with _SifterServer() as server:
+    with SifterServer() as server:
         # Stalling the first message makes the others queue up behind it.
         server.servicer.stall[0] = 0.2
         c = FrbSifterClient(server.addr)

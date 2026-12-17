@@ -28,6 +28,10 @@ class GpuDedisperserInjections:
 
     Processing is one seq_id at a time (seq_id = ichunk*nbatches + ibatch).
 
+    The constructor's optional ``grouper`` argument (an unallocated GpuBowtieGrouper, with the
+    same plan and initial_chunk) is only useful for its footprint: ``resource_tracker`` then
+    includes the grouper's memory. (Python can't read the grouper's events.)
+
     WARNING: don't use input/output arrays outside their context managers -- otherwise
     you'll get a silent race condition!! (The input/output arrays are views into a
     GPU memory ring buffer, and will be overwritten soon after context manager exit.)
