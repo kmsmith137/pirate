@@ -235,7 +235,7 @@ struct Epoll
     void add_fd(int fd, struct epoll_event &ev);
     void delete_fd(int fd);
 
-    // Returns number of events (or zero, if timeout expires).
+    // Returns number of events (or zero, if the timeout expires or a signal interrupts the call).
     // Negative timeout means "blocking". Zero timeout is nonblocking.
     int wait(int timeout_ms=-1);
 

@@ -712,6 +712,11 @@ int Epoll::wait(int timeout_ms)
 
     int ret = epoll_wait(epfd, &events[0], events.size(), timeout_ms);
 
+    // A signal (e.g. Ctrl-Z/fg, or a debugger stop) makes epoll_wait() fail with EINTR.
+    // That isn't an error: report "no events", as if the timeout had expired.
+    if (_unlikely((ret < 0) && (errno == EINTR)))
+        return 0;
+
     if (_unlikely(ret < 0))
         throw runtime_error(errstr(epfd, "Epoll::wait"));
 
