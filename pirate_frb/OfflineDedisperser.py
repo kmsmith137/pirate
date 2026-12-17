@@ -78,8 +78,9 @@ class OfflineDedisperser:
         # dedisperse() calls then fail fast -- see the latch in dedisperse().
         self._failed = None
 
-    def _initialize(self, md):
-        """Build the plan + dedisperser from the first frame's XEngineMetadata 'md'.
+    def _initialize(self, md, initial_chunk):
+        """Build the plan + dedisperser from the first frame's XEngineMetadata 'md' and
+        time_chunk_index 'initial_chunk'.
 
         The metadata is authoritative for the frequency-zone structure and time
         sampling, so those config fields are overwritten before the plan is built.
@@ -107,7 +108,7 @@ class OfflineDedisperser:
             num_consumers=1,
             nbatches_out=self.config.num_active_batches,   # 1: strictly sequential
             nbatches_wt=self.config.num_active_batches,    # 1: one weight slot
-            initial_chunk=0,
+            initial_chunk=initial_chunk,   # so that ichunk_fpga_based == time_chunk_index
         )
         # Dummy-mode allocators (capacity < 0): each internal array gets its own
         # allocation. Simplest correct choice for an offline one-shot run.
@@ -175,6 +176,9 @@ class OfflineDedisperser:
         The first call to dedisperse() does a lot of initialization, including
         initializing attributes config / nfreq / nt_in / ntrees / trees / plan / dd.
 
+        The yielded FrbSnrMap's ichunk_fpga_based is frame.time_chunk_index, and its
+        ichunk_zero_based counts chunks from the first frame.
+
         If a dedisperse() call raises -- from the GPU pipeline, from the caller's
         with-block, or from a frame-sequencing assert -- the OfflineDedisperser
         must be DISCARDED: internal state (including the seq_id cursors shared
@@ -205,7 +209,7 @@ class OfflineDedisperser:
             if self.dd is None:
                 self._beam_id = frame.beam_id
                 self._initial_tci = frame.time_chunk_index
-                self._initialize(md)
+                self._initialize(md, frame.time_chunk_index)
             else:
                 # Consecutive frames must be the same beam and adjacent in time (the
                 # dedisperser is a streaming engine, so a gap or reordering would splice
@@ -241,6 +245,8 @@ class OfflineDedisperser:
             # exit. release_output is stream-ordered, so no explicit host sync is
             # needed: the caller consumes 'snrmap' on the same stream inside the block.
             with self.dd.get_output(seq, stream=stream) as snrmap:
+                assert snrmap.ichunk_fpga_based == frame.time_chunk_index, \
+                    (snrmap.ichunk_fpga_based, frame.time_chunk_index)
                 yield snrmap
         except BaseException as e:
             # Anything that raises in here can leave internal state out of
