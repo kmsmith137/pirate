@@ -498,10 +498,12 @@ void FrbSifterClient::close(double drain_timeout_sec)
     error_reported = true;
     lock.unlock();
 
+    // A sender that stops cleanly usually stops in the middle of a chunk (e.g. Ctrl-C of a
+    // server), so the message says that this is expected.
     if (partial) {
         AtomicPrint(2) << "FrbSifterClient::close(): warning: abandoning chunk " << partial_ichunk
                        << ", which covers only " << partial_nbeams << " of " << total_nbeams
-                       << " beams (is a send_events() call missing?)";
+                       << " beams (expected if the sender stopped in the middle of a chunk)";
     }
 
     if (nabandoned > 0) {
