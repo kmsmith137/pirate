@@ -69,17 +69,9 @@ struct GpuExternalGrouper : public GpuGrouperBase
     // Checks the ring against the plan and the allocator base, then spawns the threads.
     void init_ring(const GpuDedisperser::Outputs &ring) override;
 
-    // Checks that 'batch' is the next seq_id, and is its slot of the ring, then records a CUDA
-    // event on 'stream'. The send thread sends "produced" once the event has fired.
-    // 'zeroed_scratch' is unused (zeroed_scratch_nelts == 0).
-    void process_batch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
-
     // Blocks until the grouper process has acked batch seq_id. Returns at once if seq_id < 0,
     // or if the ack has arrived. Throws if stopped, including while blocked.
     void wait_until_released(long seq_id) override;
-
-    // Throws: the protocol has no end-of-stream message.
-    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
 
     // Throws: the grouper process produces the events.
     std::optional<FrbEventList> get_events() override;
@@ -128,7 +120,6 @@ protected:
     bool ring_initialized = false;   // init_ring() called-once guard
     bool handshake_done = false;     // set by the send thread after the HandshakeReply
     long nreleased = 0;              // (last acked seq_id) + 1, set by the receive thread
-    long next_seq_id = 0;            // next seq_id expected by process_batch()
 
     // Spawned by init_ring(), with the handles published under 'mutex'; joined in the destructor.
     std::thread send_thread;
@@ -141,10 +132,20 @@ protected:
     // Throws: the grouper process produces the events, so this is never called.
     void _put_events(const FrbEventList &events) override;
 
+    // Called by GpuGrouperBase::process_batch(), which has checked the batch and its seq_id.
+    // Checks that 'batch' is its slot of the ring, then records a CUDA event on 'stream'. The
+    // send thread sends "produced" once the event has fired. 'zeroed_scratch' is unused
+    // (zeroed_scratch_nelts == 0).
+    void _process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+                        const ksgpu::Array<ulong> &zeroed_scratch, cudaStream_t stream) override;
+
+    // Throws (so GpuGrouperBase::flush() throws, and stops the object): frb_grouper.proto has
+    // no end-of-stream message.
+    void _end_of_stream() override;
+
     // Entry-point bodies. The public methods stop the object if the body throws.
     void _allocate(BumpAllocator &gpu_allocator);
     void _init_ring(const GpuDedisperser::Outputs &ring);
-    void _process_batch(const GpuDedisperser::Outputs &batch, cudaStream_t stream);
 
     void send_thread_main();
     void _send_thread_main();

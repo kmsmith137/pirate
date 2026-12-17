@@ -220,20 +220,9 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 }
 
 
-void GpuExternalGrouper::process_batch(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, long seq_id,
+                                        const Array<ulong> &zeroed_scratch, cudaStream_t stream)
 {
-    try {
-        _process_batch(batch, stream);
-    } catch (...) {
-        stop(std::current_exception());
-        throw;
-    }
-}
-
-
-void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, cudaStream_t stream)
-{
-    long seq_id = _check_batch(batch);
     shared_ptr<CudaEventRingbuf> evrb;
 
     {
@@ -242,12 +231,6 @@ void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, cu
 
         if (!evrb_produced)
             throw runtime_error("GpuExternalGrouper::process_batch() called before init_ring()");
-
-        if (seq_id != next_seq_id) {
-            stringstream ss;
-            ss << "GpuExternalGrouper::process_batch(): expected seq_id=" << next_seq_id << ", got seq_id=" << seq_id;
-            throw runtime_error(ss.str());
-        }
 
         // The grouper process reads the batch from slot (seq_id % nslots) of the exported ring,
         // so the batch must be that slot.
@@ -263,7 +246,6 @@ void GpuExternalGrouper::_process_batch(const GpuDedisperser::Outputs &batch, cu
             }
         }
 
-        next_seq_id++;
         evrb = evrb_produced;
     }
 
@@ -289,13 +271,10 @@ void GpuExternalGrouper::wait_until_released(long seq_id)
 }
 
 
-void GpuExternalGrouper::flush(long ichunk, long ibatch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+void GpuExternalGrouper::_end_of_stream()
 {
-    // Entry point that always throws (and therefore stops the object).
-    std::exception_ptr e = std::make_exception_ptr(runtime_error(
-        "GpuExternalGrouper::flush() is not supported (frb_grouper.proto has no end-of-stream message)"));
-    stop(e);
-    std::rethrow_exception(e);
+    // GpuGrouperBase::flush() stops the object when this throws.
+    throw runtime_error("GpuExternalGrouper::flush() is not supported (frb_grouper.proto has no end-of-stream message)");
 }
 
 

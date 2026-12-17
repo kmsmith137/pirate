@@ -2012,46 +2012,63 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
     // The end of the grouper's stream. These checks must come before the consumer_id probe
     // below, which stops the dedisperser with an error (and the error cascades into the grouper).
     if (use_grouper) {
-        long nflush_calls = 0;
+        // One GpuGrouperBase::flush() (the pipeline's end of stream), called from this thread,
+        // which also made every process_batch() call (through
+        // release_input_and_launch_dd_kernels()), so the calls are serialized, and the
+        // dedisperser makes no more grouper calls. On the GPU, the grouper orders these calls
+        // after the last chunk's process_batch() calls (which ran on the compute streams) itself.
+        //
+        // The scratch batch is a real output slot, still holding the dedisperser's S/N data, as
+        // a caller at the end of a run would pass, so if flush() failed to zero it, the events
+        // would differ from the reference's. This is safe: the dedisperser has finished all of its GPU
+        // work (every compute stream was synchronized after its last batch was queued, in the
+        // loop above), and every consumer has released the slot.
+        GpuDedisperser::Outputs scratch_batch = gdd->output_ringbuf.slice(0, beams_per_batch);
+        Array<ulong> test_zeroed_scratch({grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
+        CudaStreamWrapper test_stream = CudaStreamWrapper::create();
+        StreamSyncGuard sync_guard{test_stream};   // declared last, so it runs first on scope exit
 
-        if (grouper->flush_nchunks > 0) {
-            // flush() through the pipeline (its only test), called from this thread, which also
-            // made every process_batch() call (through release_input_and_launch_dd_kernels()), so
-            // the calls are serialized, and the dedisperser makes no more grouper calls. On the
-            // GPU, the grouper orders these calls after the last chunk's process_batch() calls
-            // (which ran on the compute streams) itself.
-            Array<ulong> test_zeroed_scratch({grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
-            CudaStreamWrapper test_stream = CudaStreamWrapper::create();
-            StreamSyncGuard sync_guard{test_stream};   // declared last, so it runs first on scope exit
+        grouper->flush(scratch_batch, test_zeroed_scratch, test_stream);
 
-            for (long ichunk = nchunks; ichunk < nchunks + grouper->flush_nchunks; ichunk++) {
-                for (long ibatch = 0; ibatch < nbatches; ibatch++) {
-                    grouper->flush(ichunk, ibatch, test_zeroed_scratch, test_stream);
-                    vector<BowtieEvent> ref_events = ref_grouper->flush(ichunk, ibatch);
-                    check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
-                    nevents_checked += ref_events.size();
-                    nflush_calls++;
-                }
+        // The reference processes the same flush_nchunks chunks of zeros.
+        vector<Array<float>> zero_max(ntrees);
+        vector<Array<uint>> zero_argmax(ntrees);
+        for (long itree = 0; itree < ntrees; itree++) {
+            const DedispersionTree &t = plan->trees.at(itree);
+            zero_max[itree] = Array<float> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
+            zero_argmax[itree] = Array<uint> ({beams_per_batch, t.ndm_out, t.nt_out}, af_uhost | af_zero);
+        }
+
+        for (long ichunk = nchunks; ichunk < nchunks + grouper->flush_nchunks; ichunk++) {
+            for (long ibatch = 0; ibatch < nbatches; ibatch++) {
+                vector<BowtieEvent> ref_events = ref_grouper->process_batch(zero_max, zero_argmax, ichunk, ibatch);
+                check_grouper_call(*grouper, ref_events, ichunk, ibatch, ndropped_ref);
+                nevents_checked += ref_events.size();
             }
+        }
 
-            // The end of the stream.
-            xassert_msg(!grouper->get_events().has_value(), "GpuBowtieGrouper::get_events() returned a list after the last flush() call");
-        }
-        else {
-            // No flush() calls, so only stop() ends the stream. This clean-stops a dependency (the
-            // grouper) under a still-running holder (the dedisperser), which notes/stoppable_class.md
-            // warns against. It is safe here only because the dedisperser makes no further grouper
-            // calls (this thread made them all). Stopping the dedisperser instead would make the
-            // consumer_id probe below throw the wrong error.
-            grouper->stop();
-            xassert_msg(!grouper->get_events().has_value(), "GpuBowtieGrouper::get_events() returned a list after stop()");
-        }
+        xassert_msg(!grouper->get_events().has_value(), "GpuBowtieGrouper::get_events() returned a list after the end of the stream");
 
         // Exact at the end of the stream: the event thread has converted every call.
         xassert_eq(grouper->get_num_events_dropped(), ndropped_ref);
 
+        // After flush(), process_batch() throws (and stops the grouper with that error), even
+        // for the batch that would come next.
+        Outputs next_batch = scratch_batch;
+        next_batch.ichunk_zero_based = nchunks + grouper->flush_nchunks;
+        next_batch.ichunk_fpga_based = next_batch.ichunk_zero_based + initial_chunk;
+        next_batch.ibeam = 0;
+
+        bool threw = false;
+        try {
+            grouper->process_batch(next_batch, test_zeroed_scratch, test_stream);
+        } catch (const std::exception &e) {
+            threw = (string(e.what()).find("after flush()") != string::npos);
+        }
+        xassert_msg(threw, "GpuGrouperBase::process_batch() didn't throw after flush()");
+
         cout << "    grouper: " << nevents_checked << " events (" << ndropped_ref << " beyond max_events_per_beam), "
-             << nflush_calls << " flush calls, GPU == reference" << endl;
+             << (grouper->flush_nchunks * nbatches) << " calls in flush(), GPU == reference" << endl;
     }
 
     // Both output entry points range-check consumer_id. ONE probe, and it is the last thing

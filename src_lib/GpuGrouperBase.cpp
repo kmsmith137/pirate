@@ -4,10 +4,12 @@
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/inlines.hpp"   // xdiv()
 
+#include <sstream>
 #include <stdexcept>
 #include <string>
 
 #include <ksgpu/xassert.hpp>
+#include <ksgpu/cuda_utils.hpp>   // CUDA_CALL(), CudaSetDevice
 
 using namespace std;
 using namespace ksgpu;
@@ -73,12 +75,21 @@ void GpuGrouperBase::_throw_if_stopped(const char *method_name)
 
 long GpuGrouperBase::_check_batch(const GpuDedisperser::Outputs &batch) const
 {
-    xassert(batch.dtype == plan->dtype);
-    xassert_eq(batch.nbeams, beams_per_batch);
+    _check_batch_shapes(batch);
+
     xassert_ge(batch.ichunk_zero_based, 0L);
     xassert_eq(batch.ichunk_fpga_based - batch.ichunk_zero_based, initial_chunk);
     xassert((batch.ibeam >= 0) && (batch.ibeam < total_beams));
     xassert_divisible(batch.ibeam, beams_per_batch);
+
+    return batch.ichunk_zero_based * nbatches + (batch.ibeam / beams_per_batch);
+}
+
+
+void GpuGrouperBase::_check_batch_shapes(const GpuDedisperser::Outputs &batch) const
+{
+    xassert(batch.dtype == plan->dtype);
+    xassert_eq(batch.nbeams, beams_per_batch);
 
     xassert_eq(long(batch.ndm_out.size()), ntrees);
     xassert_eq(long(batch.nt_out.size()), ntrees);
@@ -97,8 +108,119 @@ long GpuGrouperBase::_check_batch(const GpuDedisperser::Outputs &batch) const
         xassert_shape_eq(a, ({beams_per_batch, t.ndm_out, t.nt_out}));
         xassert(m.on_gpu() && a.on_gpu());
     }
+}
 
-    return batch.ichunk_zero_based * nbatches + (batch.ibeam / beams_per_batch);
+
+void GpuGrouperBase::_advance_seq_id(long seq_id, const char *method_name)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    _throw_if_stopped(method_name);
+
+    if (flushed)
+        throw runtime_error(string(method_name) + "() called after flush()");
+
+    if (seq_id != next_seq_id) {
+        stringstream ss;
+        ss << method_name << "(): expected the batch with seq_id=" << next_seq_id << " (ichunk=" << (next_seq_id / nbatches)
+           << ", ibatch=" << (next_seq_id % nbatches) << "), got seq_id=" << seq_id << " (ichunk=" << (seq_id / nbatches)
+           << ", ibatch=" << (seq_id % nbatches) << ")";
+        throw runtime_error(ss.str());
+    }
+
+    next_seq_id++;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// process_batch() and flush().
+
+
+void GpuGrouperBase::process_batch(const GpuDedisperser::Outputs &batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+{
+    try {
+        long seq_id = _check_batch(batch);
+        _advance_seq_id(seq_id, "GpuGrouperBase::process_batch");
+        _process_batch(batch, seq_id, zeroed_scratch, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
+}
+
+
+void GpuGrouperBase::flush(const GpuDedisperser::Outputs &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+{
+    try {
+        _flush(scratch_batch, zeroed_scratch, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
+}
+
+
+void GpuGrouperBase::_flush(const GpuDedisperser::Outputs &scratch_batch, const Array<ulong> &zeroed_scratch, cudaStream_t stream)
+{
+    // For the memsets below. (A memset queued on a stream of another device fails.)
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+    long seq0 = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        _throw_if_stopped("GpuGrouperBase::flush");
+
+        if (flushed)
+            throw runtime_error("GpuGrouperBase::flush() called twice");
+
+        // The zero calls below continue the seq_id sequence from batch 0 of the next chunk.
+        if (next_seq_id % nbatches) {
+            stringstream ss;
+            ss << "GpuGrouperBase::flush(): must come after a whole chunk, but the last call to process_batch()"
+               << " was for batch " << ((next_seq_id - 1) % nbatches) << " of " << nbatches << " (chunk " << (next_seq_id / nbatches) << ")";
+            throw runtime_error(ss.str());
+        }
+
+        seq0 = next_seq_id;
+    }
+
+    if (flush_nchunks > 0) {
+        _check_batch_shapes(scratch_batch);
+
+        // Zeroed once, for all of the calls below: process_batch() never writes its input batch.
+        for (long itree = 0; itree < ntrees; itree++) {
+            const Array<void> &m = scratch_batch.out_max[itree];
+            const Array<uint> &a = scratch_batch.out_argmax[itree];
+            xassert(m.is_fully_contiguous() && a.is_fully_contiguous());
+            CUDA_CALL(cudaMemsetAsync(m.data, 0, m.size * xdiv(m.dtype.nbits, 8), stream));
+            CUDA_CALL(cudaMemsetAsync(a.data, 0, a.size * sizeof(uint), stream));
+        }
+
+        long ichunk0 = seq0 / nbatches;
+
+        for (long ichunk = ichunk0; ichunk < ichunk0 + flush_nchunks; ichunk++) {
+            for (long ibatch = 0; ibatch < nbatches; ibatch++) {
+                GpuDedisperser::Outputs batch = scratch_batch;   // shallow copy, with this call's metadata
+                batch.ichunk_zero_based = ichunk;
+                batch.ichunk_fpga_based = ichunk + initial_chunk;
+                batch.ibeam = ibatch * beams_per_batch;
+                process_batch(batch, zeroed_scratch, stream);
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        flushed = true;
+    }
+
+    _end_of_stream();
+}
+
+
+void GpuGrouperBase::_end_of_stream()
+{
+    _finish_events();
 }
 
 
