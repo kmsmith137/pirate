@@ -155,6 +155,18 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // flush() throw.
     void flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream) override;
 
+    // Low-level calls. Process one batch (or one flush() call), writing its events to the
+    // caller's arrays: out_events (bpb, K, 4) and out_nevents (bpb), on the GPU or in pinned host
+    // memory (af_rhost), contiguous, 16-byte aligned. Same call-order rules as launch(), and the
+    // CALLER orders a batch's consecutive chunks on the GPU (same stream, or an event), and reads
+    // the outputs once the stream has finished.
+    void launch_raw(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch,
+                    const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
+                    cudaStream_t stream);
+    void flush_raw(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch,
+                   const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
+                   cudaStream_t stream);
+
     // Unpacks one call's 'out_events', after the caller has copied it to the host. Returns at
     // most max_events_per_beam events per beam, beam by beam, best first.
     std::vector<BowtieEvent> unpack_events(const ksgpu::Array<uint> &out_events, long ichunk, long ibatch) const;
@@ -194,9 +206,11 @@ struct GpuBowtieGrouper : public GpuGrouperBase
 
     BowtieCallOrder call_order;
 
-    // Helper for launch() and flush(). The input vectors are empty in flush().
-    void _launch(Workspace &ws, const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
-                 long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
+    // Queues the kernels of one call. The input vectors are empty in a flush call. The caller
+    // checks and advances call_order.
+    void _launch_kernels(const std::vector<ksgpu::Array<void>> &out_max, const std::vector<ksgpu::Array<uint>> &out_argmax,
+                         const ksgpu::Array<ulong> &scratch, const ksgpu::Array<uint> &out_events,
+                         const ksgpu::Array<uint> &out_nevents, long ichunk, long ibatch, cudaStream_t stream, bool is_flush);
 };
 
 
