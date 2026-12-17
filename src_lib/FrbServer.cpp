@@ -913,14 +913,11 @@ void FrbServer::_processing_thread_main()
     // then. Note that the handshake sends the FrbServer's canonical metadata 'm', which is
     // frequency-scrubbed (see the xengine_metadata_yaml comment in frb_grouper.proto).
     if (params.grouper_client) {
-        GpuExternalGrouper::Params gp;
+        GpuGrouperBase::Params gp;
         gp.plan = plan_p;
-        gp.client = params.grouper_client;
         gp.cuda_device_id = params.cuda_device_id;
         gp.initial_chunk = dd_params.initial_chunk;
-        gp.rpc_ip_addr = params.rpc_server_address;
-        gp.xengine_metadata_yaml = m->to_yaml_string();
-        dd_params.grouper = GpuExternalGrouper::create(gp);
+        dd_params.grouper = GpuExternalGrouper::create(gp, params.grouper_client, params.rpc_server_address, m->to_yaml_string());
     }
 
     auto t_dd0 = std::chrono::steady_clock::now();

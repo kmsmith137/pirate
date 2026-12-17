@@ -1,5 +1,7 @@
 #include "../include/pirate/GpuBowtieGrouper.hpp"
+#include "../include/pirate/CudaEventRingbuf.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"
+#include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/PeakFindingKernel.hpp"   // parse_argmax_token()
 #include "../include/pirate/constants.hpp"
 #include "../include/pirate/inlines.hpp"             // pow2(), bit_length(), xdiv()
@@ -1541,15 +1543,31 @@ static void build_gpu_tables(const BowtieGrouperGeometry &g, BowtieGpuLayout &la
 }
 
 
-GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
-    GpuGrouperBase(plan_)
+shared_ptr<GpuBowtieGrouper> GpuBowtieGrouper::create(const GpuGrouperBase::Params &params, long nslots)
 {
-    // The base class constructor has checked the plan pointer, and set ntrees and the beam layout.
+    xassert_ge(nslots, 0L);
+
+    // Note: can't use make_shared since the constructor is protected.
+    return shared_ptr<GpuBowtieGrouper> (new GpuBowtieGrouper(params, nslots));
+}
+
+
+GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long nslots_) :
+    GpuGrouperBase(params)
+{
+    // The base class constructor has checked the plan pointer, cuda_device_id and the metadata
+    // (if any), and set ntrees and the beam layout.
     check_grouper_plan(*plan);
+    xassert_ge(nslots_, 0L);
+
+    // cudaFuncSetAttribute() below, and the CUDA events that CudaEventRingbuf creates (at the
+    // end of this constructor), apply to the current device.
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
 
     this->max_events_per_beam = plan->config.grouper_max_events_per_beam;
     this->snr_threshold = plan->config.grouper_snr_threshold;
     this->dtype = plan->dtype;
+    this->nslots = (nslots_ > 0) ? nslots_ : (4 * nbatches);
     this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
     this->layout = make_shared<BowtieGpuLayout> (*geometry);
     build_gpu_tables(*geometry, *layout);
@@ -1562,9 +1580,9 @@ GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
     call_order.nbatches = nbatches;
     call_order.nflush = nflush;
 
-    // Shared memory. The attribute is per-kernel (shared by all GpuBowtieGrouper instances), so
-    // we set it to the largest value that any instance can need, not to this instance's
-    // requirement.
+    // Shared memory. The attribute is per-kernel (shared by all GpuBowtieGrouper instances on
+    // the device), so we set it to the largest value that any instance can need, not to this
+    // instance's requirement.
     bool fp32 = (dtype == Dtype::native<float>());
     const void *kernel = fp32 ? (const void *) bowtie_grouper_step<float> : (const void *) bowtie_grouper_step<__half>;
 
@@ -1577,7 +1595,7 @@ GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
 
     // Resource tracking. The step kernel's input and history reads are estimated as one read of
     // each tile's halo-padded rectangle, which is an overestimate on sparse data (blocks with no
-    // candidates read only their tile).
+    // candidates read only their tile). Its outputs go to the host event ring.
     long ST = xdiv(dtype.nbits, 8);
     long step_bytes = 0;
     for (const BowtieGpuLayout::Segment &s: layout->segments) {
@@ -1585,7 +1603,6 @@ GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
         long nr = std::min(TR, s.row_hi - s.row_lo);
         step_bytes += s.nblk * (nr + 2*geometry->R) * (s.TC + 2*geometry->L) * (ST + 4);
     }
-    step_bytes += K * 16 + 4;   // outputs
 
     long update_bytes = 0;
     for (const BowtieGpuLayout::Update &u: layout->updates)
@@ -1593,27 +1610,96 @@ GpuBowtieGrouper::GpuBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
 
     resource_tracker.add_kernel("bowtie_grouper_step", beams_per_batch * step_bytes);
     resource_tracker.add_kernel("bowtie_grouper_ring_update", beams_per_batch * update_bytes);
+    resource_tracker.add_hmem_bw("bowtie_host_events", beams_per_batch * (K*16 + 4));
     resource_tracker.add_gmem_footprint("bowtie_ring_max", total_beams * ring_nelts_per_beam * ST, true);
     resource_tracker.add_gmem_footprint("bowtie_ring_argmax", total_beams * ring_nelts_per_beam * 4, true);
     resource_tracker.add_gmem_footprint("bowtie_tables", long(layout->tables.size()) * 4, true);
+    resource_tracker.add_hmem_footprint("bowtie_host_events", nslots * beams_per_batch * K * 16, true);
+    resource_tracker.add_hmem_footprint("bowtie_host_nevents", nslots * beams_per_batch * 4, true);
 
-    // One workspace (see allocate_workspace()).
-    workspace_resource_tracker.add_gmem_footprint("bowtie_scratch", scratch_nelts * 8, true);
-    workspace_resource_tracker.add_gmem_footprint("bowtie_out_events", beams_per_batch * K * 4 * 4, true);
-    workspace_resource_tracker.add_gmem_footprint("bowtie_out_nevents", beams_per_batch * 4, true);
+    // Consumers: see the declaration of 'evrb'. For max_size, see the record() in
+    // _pipeline_call(). Created in the constructor body, after 'set_device' (a member
+    // initializer would run before it).
+    this->evrb = make_shared<CudaEventRingbuf> ("bowtie", /*nconsumers=*/ 2, /*max_size=*/ std::max(nbatches, nslots));
 }
 
 
-void GpuBowtieGrouper::allocate(BumpAllocator &gpu_allocator)
+GpuBowtieGrouper::~GpuBowtieGrouper()
 {
-    if (is_allocated)
-        throw runtime_error("GpuBowtieGrouper: double call to allocate()");
-    if (!(gpu_allocator.aflags & af_gpu))
-        throw runtime_error("GpuBowtieGrouper::allocate(): allocator.aflags must contain af_gpu");
-    if (!(gpu_allocator.aflags & af_zero))
-        throw runtime_error("GpuBowtieGrouper::allocate(): allocator.aflags must contain af_zero");
+    this->stop();
 
-    long nbytes_before = gpu_allocator.get_nbytes_allocated();
+    // Synchronize with allocate(), which publishes the thread handle under the mutex. Join with
+    // the mutex released, since the event thread takes it.
+    { std::lock_guard<std::mutex> lock(mutex); }
+
+    if (worker.joinable())
+        worker.join();
+}
+
+
+void GpuBowtieGrouper::_on_stop(std::exception_ptr e) const
+{
+    // Wakes a launch() or flush() waiting for a host slot.
+    slot_cv.notify_all();
+
+    // Wakes the event thread if it is waiting for a call's record() (but not if it is parked in
+    // cudaEventSynchronize(), see the declaration of 'worker'), and makes every later evrb call
+    // throw.
+    evrb->stop(e);
+}
+
+
+// True if 'p' points to pinned host memory which a kernel can write through the same pointer:
+// allocated by (or registered with) the CUDA runtime, with device pointer == host pointer,
+// as seen from the current device. A kernel write to any other host pointer is an
+// illegal-address error on a driver without HMM, which kills the CUDA context (and with HMM,
+// it works, slowly).
+static bool is_kernel_writable_host_memory(const void *p)
+{
+    cudaPointerAttributes attr;
+    if (cudaPointerGetAttributes(&attr, p) != cudaSuccess) {
+        cudaGetLastError();   // clear the (non-sticky) error
+        return false;
+    }
+    return (attr.type == cudaMemoryTypeHost) && (attr.devicePointer == p);
+}
+
+
+void GpuBowtieGrouper::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
+{
+    try {
+        _allocate(gpu_allocator, host_allocator);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
+}
+
+
+void GpuBowtieGrouper::_allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
+{
+    // Double-call guard, set at entry: checking is_allocated (set at the end) instead would let
+    // two concurrent calls both pass, and the second assignment to the joinable 'worker' would
+    // be std::terminate. Never reset: any throw stops the object.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        _throw_if_stopped("GpuBowtieGrouper::allocate");
+        if (allocate_called)
+            throw runtime_error("GpuBowtieGrouper: double call to allocate()");
+        allocate_called = true;
+    }
+
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+
+    if (!(gpu_allocator.aflags & af_gpu))
+        throw runtime_error("GpuBowtieGrouper::allocate(): gpu_allocator.aflags must contain af_gpu");
+    if (!(gpu_allocator.aflags & af_zero))
+        throw runtime_error("GpuBowtieGrouper::allocate(): gpu_allocator.aflags must contain af_zero");
+    if (!(host_allocator.aflags & af_rhost))
+        throw runtime_error("GpuBowtieGrouper::allocate(): host_allocator.aflags must contain af_rhost");
+
+    // GPU side: the history ring (which must start zeroed) and the static tables.
+    long gpu_nbytes_before = gpu_allocator.get_nbytes_allocated();
 
     this->ring_max = gpu_allocator.allocate_array<void> (dtype, {total_beams, ring_nelts_per_beam});
     this->ring_argmax = gpu_allocator.allocate_array<uint> ({total_beams, ring_nelts_per_beam});
@@ -1624,31 +1710,38 @@ void GpuBowtieGrouper::allocate(BumpAllocator &gpu_allocator)
     this->gpu_tables = gpu_allocator.allocate_array<int> ({ntab});
     this->gpu_tables.fill(host_tables);
 
-    long nbytes_allocated = gpu_allocator.get_nbytes_allocated() - nbytes_before;
-    xassert_eq(nbytes_allocated, resource_tracker.get_gmem_footprint());
+    long gpu_nbytes_allocated = gpu_allocator.get_nbytes_allocated() - gpu_nbytes_before;
+    xassert_eq(gpu_nbytes_allocated, resource_tracker.get_gmem_footprint());
 
-    this->is_allocated = true;
-}
+    // Host side: the host event ring. The footprint check is an inequality, since other threads
+    // may carve from the host allocator concurrently (e.g. FrbServer shares it).
+    long K = max_events_per_beam;
+    long host_nbytes_before = host_allocator.get_nbytes_allocated();
 
+    this->host_events = host_allocator.allocate_array<uint> ({nslots, beams_per_batch, K, 4});
+    this->host_nevents = host_allocator.allocate_array<uint> ({nslots, beams_per_batch});
 
-GpuGrouperWorkspace GpuBowtieGrouper::allocate_workspace(BumpAllocator &gpu_allocator) const
-{
-    if (!(gpu_allocator.aflags & af_gpu))
-        throw runtime_error("GpuBowtieGrouper::allocate_workspace(): allocator.aflags must contain af_gpu");
-    if (!(gpu_allocator.aflags & af_zero))
-        throw runtime_error("GpuBowtieGrouper::allocate_workspace(): allocator.aflags must contain af_zero");
+    long host_nbytes_allocated = host_allocator.get_nbytes_allocated() - host_nbytes_before;
+    xassert_ge(host_nbytes_allocated, resource_tracker.get_hmem_footprint());
 
-    long nbytes_before = gpu_allocator.get_nbytes_allocated();
+    // The kernels write the host event ring directly, through its host pointer.
+    for (const Array<uint> *a: { &host_events, &host_nevents }) {
+        if (!is_kernel_writable_host_memory(a->data))
+            throw runtime_error("GpuBowtieGrouper::allocate(): the host_allocator's memory is not pinned memory"
+                                " that the GPU can write through its host pointer (expected memory allocated with"
+                                " cudaHostAlloc() or registered with cudaHostRegister())");
+    }
 
-    Workspace ws;
-    ws.scratch = gpu_allocator.allocate_array<ulong> ({scratch_nelts});
-    ws.out_events = gpu_allocator.allocate_array<uint> ({beams_per_batch, max_events_per_beam, 4});
-    ws.out_nevents = gpu_allocator.allocate_array<uint> ({beams_per_batch});
-
-    long nbytes_allocated = gpu_allocator.get_nbytes_allocated() - nbytes_before;
-    xassert_eq(nbytes_allocated, workspace_resource_tracker.get_gmem_footprint());
-
-    return ws;
+    // Publish is_allocated and spawn the event thread in one critical section (see "Spawning,
+    // joining, and teardown" in notes/cpp.md). The stopped-recheck covers a stop() that lands
+    // during the allocations above. Holding the lock across the spawn is safe, since we never
+    // wait on the thread.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        _throw_if_stopped("GpuBowtieGrouper::allocate");
+        this->is_allocated = true;
+        this->worker = std::thread(&GpuBowtieGrouper::worker_main, this);
+    }
 }
 
 
@@ -1752,37 +1845,273 @@ void GpuBowtieGrouper::_launch_kernels(const vector<Array<void>> &out_max, const
 }
 
 
+void GpuBowtieGrouper::_start_call(Mode m, const char *method_name)
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    _throw_if_stopped(method_name);
+
+    if (!is_allocated)
+        throw runtime_error(string(method_name) + "() called before allocate()");
+
+    if (mode == Mode::unset)
+        mode = m;
+    else if (mode != m)
+        throw runtime_error(string(method_name) + "(): the low-level calls (launch_raw(), flush_raw()) and"
+                            " the pipeline calls (launch(), flush()) can't be mixed on one GpuBowtieGrouper");
+
+    if ((m == Mode::pipeline) && !xmd)
+        throw runtime_error(string(method_name) + "(): requires GpuGrouperBase::Params::xmd, to convert events"
+                            " to physical units (the low-level calls launch_raw() and flush_raw() don't)");
+}
+
+
+void GpuBowtieGrouper::launch(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch, cudaStream_t stream)
+{
+    try {
+        _pipeline_call(&batch, -1, -1, scratch, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
+}
+
+
+void GpuBowtieGrouper::flush(long ichunk, long ibatch, const Array<ulong> &scratch, cudaStream_t stream)
+{
+    try {
+        _pipeline_call(nullptr, ichunk, ibatch, scratch, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
+}
+
+
+// Body of launch(), and of flush() (batch == nullptr, and (ichunk, ibatch) given). The call's
+// kernels write host slot (seq_id % nslots), and the event thread converts the slot once the
+// kernels have finished (_worker_main()). The order of the steps below matters, see comments.
+void GpuBowtieGrouper::_pipeline_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch,
+                                      const Array<ulong> &scratch, cudaStream_t stream)
+{
+    bool is_flush = (batch == nullptr);
+    const char *method_name = is_flush ? "GpuBowtieGrouper::flush" : "GpuBowtieGrouper::launch";
+
+    // A kernel launched into a stream of another device fails, so a caller whose current device
+    // differs (e.g. python) needs this. (The stream must belong to cuda_device_id.)
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+
+    _start_call(Mode::pipeline, method_name);
+
+    if (!is_flush) {
+        long s = _check_batch(*batch);
+        ichunk = s / nbatches;
+        ibatch = s % nbatches;
+    }
+
+    // The call order is checked first, before any waiting.
+    call_order.check(ichunk, ibatch, is_flush);
+
+    long seq_id = ichunk * nbatches + ibatch;
+    long slot = seq_id % nslots;
+
+    // Back-pressure. The kernels below write host slot 'slot', so the event thread must have
+    // converted its previous contents (call seq_id - nslots). This blocks only if the event
+    // thread is nslots calls behind.
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;) {
+            _throw_if_stopped(method_name);
+            if (seq_id - nconsumed < nslots)
+                break;
+            slot_cv.wait(lock);
+        }
+    }
+
+    // History order: the previous chunk's call for this batch updates the history ring that
+    // this call reads, and may have run on another stream. A no-op for the first chunk. Never
+    // blocks the host: that call has already recorded its event (calls are serialized, and in
+    // order).
+    evrb->wait(stream, seq_id - nbatches, /*blocking=*/ false);
+
+    static const vector<Array<void>> no_max;
+    static const vector<Array<uint>> no_argmax;
+
+    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, scratch,
+                    host_events.slice(0, slot), host_nevents.slice(0, slot), ichunk, ibatch, stream, is_flush);
+
+    call_order.advance(is_flush);
+
+    // This must come before the record() below. The event thread reads nseq_total after its
+    // synchronize(seq_id) returns, which happens after the record().
+    if (call_order.finished) {
+        std::lock_guard<std::mutex> lock(mutex);
+        nseq_total = seq_id + 1;
+    }
+
+    // The call's last action. blocking=false, although one consumer (the event thread) is on
+    // another thread (notes/cuda_event_ringbuf.md recommends blocking=true then), because the
+    // ring can't overflow: when call seq_id records, consumer (1) has consumed seq_id - nbatches
+    // (the wait() above), and the event thread has consumed at least seq_id - nslots (the
+    // back-pressure wait above). So at most max(nbatches, nslots) = evrb->max_size events are
+    // in the ring.
+    evrb->record(stream, seq_id, /*blocking=*/ false);
+}
+
+
 void GpuBowtieGrouper::launch_raw(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch,
                                   const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
-    long seq_id = _check_batch(batch);
-    long ichunk = seq_id / nbatches;
-    long ibatch = seq_id % nbatches;
-
-    call_order.check(ichunk, ibatch, /*is_flush=*/ false);
-    _launch_kernels(batch.out_max, batch.out_argmax, scratch, out_events, out_nevents, ichunk, ibatch, stream, /*is_flush=*/ false);
-    call_order.advance(/*is_flush=*/ false);
+    try {
+        _raw_call(&batch, -1, -1, scratch, out_events, out_nevents, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
 }
 
 
 void GpuBowtieGrouper::flush_raw(long ichunk, long ibatch, const Array<ulong> &scratch,
                                  const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
-    call_order.check(ichunk, ibatch, /*is_flush=*/ true);
-    _launch_kernels({}, {}, scratch, out_events, out_nevents, ichunk, ibatch, stream, /*is_flush=*/ true);
-    call_order.advance(/*is_flush=*/ true);
+    try {
+        _raw_call(nullptr, ichunk, ibatch, scratch, out_events, out_nevents, stream);
+    } catch (...) {
+        stop(std::current_exception());
+        throw;
+    }
 }
 
 
-void GpuBowtieGrouper::launch(const GpuDedisperser::Outputs &batch, Workspace &ws, cudaStream_t stream)
+// Body of launch_raw(), and of flush_raw() (batch == nullptr, and (ichunk, ibatch) given).
+void GpuBowtieGrouper::_raw_call(const GpuDedisperser::Outputs *batch, long ichunk, long ibatch, const Array<ulong> &scratch,
+                                 const Array<uint> &out_events, const Array<uint> &out_nevents, cudaStream_t stream)
 {
-    launch_raw(batch, ws.scratch, ws.out_events, ws.out_nevents, stream);
+    bool is_flush = (batch == nullptr);
+    const char *method_name = is_flush ? "GpuBowtieGrouper::flush_raw" : "GpuBowtieGrouper::launch_raw";
+
+    // See _pipeline_call().
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+
+    _start_call(Mode::raw, method_name);
+
+    if (!is_flush) {
+        long s = _check_batch(*batch);
+        ichunk = s / nbatches;
+        ibatch = s % nbatches;
+    }
+
+    static const vector<Array<void>> no_max;
+    static const vector<Array<uint>> no_argmax;
+
+    call_order.check(ichunk, ibatch, is_flush);
+    _launch_kernels(is_flush ? no_max : batch->out_max, is_flush ? no_argmax : batch->out_argmax, scratch,
+                    out_events, out_nevents, ichunk, ibatch, stream, is_flush);
+    call_order.advance(is_flush);
 }
 
 
-void GpuBowtieGrouper::flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream)
+// -------------------------------------------------------------------------------------------------
+//
+// The event thread, and event conversion.
+
+
+void GpuBowtieGrouper::worker_main()
 {
-    flush_raw(ichunk, ibatch, ws.scratch, ws.out_events, ws.out_nevents, stream);
+    try {
+        // Returns at the end of the stream (after the last flush() call), and otherwise exits
+        // by throwing (every evrb call throws once stop() has cascaded into it).
+        _worker_main();
+    } catch (...) {
+        stop(std::current_exception());
+    }
+}
+
+
+void GpuBowtieGrouper::_worker_main()
+{
+    // Otherwise a CUDA call on this thread could create a context on device 0.
+    CUDA_CALL(cudaSetDevice(cuda_device_id));
+
+    for (long seq_id = 0; ; seq_id++) {
+        // Waits for launch() or flush() call seq_id to record its event, then for its kernels.
+        evrb->synchronize(seq_id, /*blocking=*/ true);
+
+        long slot = seq_id % nslots;
+        long ichunk = seq_id / nbatches;
+        long ibatch = seq_id % nbatches;
+
+        // Everything is copied out of the slot here, before the slot is released below.
+        vector<BowtieEvent> events = unpack_events(host_events.slice(0, slot), ichunk, ibatch);
+        FrbEventList list = to_event_list(events, ichunk, ibatch);
+
+        long ndropped = 0;
+        for (long b = 0; b < beams_per_batch; b++)
+            ndropped += std::max(long(host_nevents.at({slot,b})) - max_events_per_beam, 0L);
+
+        bool last = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            nconsumed = seq_id + 1;
+            num_events_dropped += ndropped;
+            last = (seq_id + 1 == nseq_total);
+        }
+
+        // notify_all, although at most one thread waits (launch() and flush() calls are
+        // serialized), so it costs nothing extra.
+        slot_cv.notify_all();
+
+        // The sifter client (which doesn't block), or the unbounded queue.
+        _put_events(list);
+
+        if (last) {
+            _finish_events();
+            return;
+        }
+    }
+}
+
+
+FrbEventList GpuBowtieGrouper::to_event_list(const vector<BowtieEvent> &events, long ichunk, long ibatch) const
+{
+    if (!xmd)
+        throw runtime_error("GpuBowtieGrouper::to_event_list(): requires GpuGrouperBase::Params::xmd");
+
+    xassert_ge(ichunk, 0L);
+    xassert((ibatch >= 0) && (ibatch < nbatches));
+
+    long n = events.size();
+    long b0 = ibatch * beams_per_batch;
+    long b1 = b0 + beams_per_batch;
+
+    Array<long> itree({n}, af_uhost);
+    Array<long> ibeam({n}, af_uhost);
+    Array<long> idm({n}, af_uhost);
+    Array<long> it({n}, af_uhost);
+    Array<uint> token({n}, af_uhost);
+    Array<double> snr({n}, af_uhost);
+
+    for (long i = 0; i < n; i++) {
+        const BowtieEvent &e = events[i];
+        xassert((e.ibeam >= b0) && (e.ibeam < b1));
+        itree.data[i] = e.itree;
+        ibeam.data[i] = e.ibeam;
+        idm.data[i] = e.idm;
+        it.data[i] = e.it;
+        token.data[i] = e.token;
+        snr.data[i] = e.snr;   // float32 -> float64 (exact)
+    }
+
+    FrbEventList ret = FrbEventList::from_dedisperser_output(*plan, *xmd, initial_chunk, itree, ibeam, idm, it, token, snr);
+    ret.set_coverage(ichunk + initial_chunk, b0, b1);
+    return ret;
+}
+
+
+long GpuBowtieGrouper::get_num_events_dropped() const
+{
+    // Stopped-tolerant accessor: deliberately no _throw_if_stopped().
+    std::lock_guard<std::mutex> lock(mutex);
+    return num_events_dropped;
 }
 
 
@@ -2220,12 +2549,13 @@ static GpuDedisperser::Outputs make_test_batch(const DedispersionPlan &plan, con
     return ret;
 }
 
-}  // anonymous namespace
 
-
-// Static member function. See GpuBowtieGrouper.hpp.
-void GpuBowtieGrouper::_compare_events(const vector<BowtieEvent> &gpu_events, const Array<uint> &gpu_nevents,
-                                       const vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K)
+// Checks one call's GPU output (after GpuBowtieGrouper::unpack_events()) against
+// ReferenceBowtieGrouper's events for the same call: for each beam, the GPU's events must be the
+// first K of the reference's events, and its count must be the reference's count. Throws on any
+// difference.
+static void compare_events(const vector<BowtieEvent> &gpu_events, const Array<uint> &gpu_nevents,
+                           const vector<BowtieEvent> &ref_events, long ichunk, long ibatch, long bpb, long K)
 {
     for (long b = 0; b < bpb; b++) {
         long ibeam = ibatch * bpb + b;
@@ -2261,6 +2591,8 @@ void GpuBowtieGrouper::_compare_events(const vector<BowtieEvent> &gpu_events, co
         throw runtime_error(ss.str());
     }
 }
+
+}  // anonymous namespace
 
 
 void GpuBowtieGrouper::test_random()
@@ -2366,11 +2698,18 @@ void GpuBowtieGrouper::test_random()
     // be checked after one synchronization. The output arrays are either on the GPU, or in
     // pinned host memory, which the kernel writes directly.
     long K = plan.config.grouper_max_events_per_beam;
-    GpuBowtieGrouper gpu(ti.plan);
+
+    // No metadata: the low-level calls don't convert events.
+    GpuGrouperBase::Params params;
+    params.plan = ti.plan;
+    params.cuda_device_id = 0;
+    shared_ptr<GpuBowtieGrouper> gpu_p = GpuBowtieGrouper::create(params);
+    GpuBowtieGrouper &gpu = *gpu_p;
     xassert_eq(gpu.nflush, g.nflush);
 
     BumpAllocator gpu_allocator(af_gpu | af_zero, -1);  // dummy allocator
-    gpu.allocate(gpu_allocator);
+    BumpAllocator host_allocator(af_rhost, -1);         // dummy allocator (for the unused host event ring)
+    gpu.allocate(gpu_allocator, host_allocator);
 
     bool host_outputs = rand_bool();
     int out_aflags = (host_outputs ? af_rhost : af_gpu) | af_zero;
@@ -2425,7 +2764,7 @@ void GpuBowtieGrouper::test_random()
             Array<uint> ev = out_events[icall].to_host();
             Array<uint> nev = out_nevents[icall].to_host();
             vector<BowtieEvent> gpu_events = gpu.unpack_events(ev, ichunk, ibatch);
-            _compare_events(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
+            compare_events(gpu_events, nev, ref_calls[icall], ichunk, ibatch, bpb, K);
         }
     }
 
@@ -2599,10 +2938,16 @@ void GpuBowtieGrouper::time_selected()
             double chunk_ms = 0;
 
             for (long bpb: { 1L, 2L }) {
-                auto plan = make_shared<DedispersionPlan> (make_chord_sb2_et(dtype, bpb), DedispersionPlan::Params::minimal());
-                GpuBowtieGrouper gpu(plan);
-                BumpAllocator allocator(af_gpu | af_zero, -1);  // dummy allocator
-                gpu.allocate(allocator);
+                GpuGrouperBase::Params params;
+                params.plan = make_shared<DedispersionPlan> (make_chord_sb2_et(dtype, bpb), DedispersionPlan::Params::minimal());
+                params.cuda_device_id = 0;
+                shared_ptr<GpuBowtieGrouper> gpu_p = GpuBowtieGrouper::create(params);
+                GpuBowtieGrouper &gpu = *gpu_p;
+                const shared_ptr<DedispersionPlan> &plan = params.plan;
+
+                BumpAllocator gpu_allocator(af_gpu | af_zero, -1);  // dummy allocator
+                BumpAllocator host_allocator(af_rhost, -1);         // dummy allocator (for the unused host event ring)
+                gpu.allocate(gpu_allocator, host_allocator);
                 xassert_ge(nwarmup, gpu.layout->Hc + 1);
 
                 // All calls are on one stream, so they share one scratch array. Each batch gets its

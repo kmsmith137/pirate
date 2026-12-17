@@ -27,14 +27,14 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 // process (an FrbGrouper, e.g. 'pirate_frb run toy_grouper'), over the frb_grouper.proto
 // protocol: the ring of batch slots is exported once over CUDA IPC, then each batch passed to
 // launch() is announced with a "produced" message once the GPU has written it, and the grouper
-// process acks each batch when it has finished reading it.
-// It reports no events in-process (max_events_per_beam == 0, empty workspaces).
+// process acks each batch when it has finished reading it. The grouper process produces the
+// events (and sends them to the sifter itself), so get_events() throws.
 //
 // Usage: FrbServer builds one next to its DedispersionPlan and passes it to its GpuDedisperser
 // (GpuDedisperser::Params::grouper), which calls allocate(), init_ring() and launch() in turn.
 //
-//   - allocate() records the allocator's base: the IPC export covers the whole allocation, and
-//     the ring passed to init_ring() must be its first allocation.
+//   - allocate() records the GPU allocator's base: the IPC export covers the whole allocation,
+//     and the ring passed to init_ring() must be its first allocation.
 //   - init_ring() spawns two threads. The send thread connects to the grouper, sends the
 //     handshake, then sends a "produced" message for each batch once its GPU work has finished.
 //     The receive thread reads the acks, which wait_until_released() waits for.
@@ -42,8 +42,9 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 //     sizing comment in the .cpp).
 //   - flush() throws: the protocol has no end-of-stream message.
 //
-// Thread-backed class (notes/thread_backed_class.md). Every public method except stop() is an
-// entry point: it rethrows the saved error on a stopped instance, and any throw stops the object.
+// Thread-backed class (notes/thread_backed_class.md), with its stop-pattern state in
+// GpuGrouperBase. Every public method except stop() is an entry point: it rethrows the saved
+// error on a stopped instance, and any throw stops the object.
 //
 // Errors. If the grouper process goes away, the receive thread stops this object, and the
 // error reaches the caller at its next launch() or wait_until_released(). While no data flows,
@@ -51,46 +52,44 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 
 struct GpuExternalGrouper : public GpuGrouperBase
 {
-    struct Params {
-        std::shared_ptr<DedispersionPlan> plan;
-        std::shared_ptr<FrbGrouperClient> client;   // constructed (usually pinged), not connected
-        int cuda_device_id = -1;
-        long initial_chunk = 0;            // -> Handshake::initial_chunk
-        std::string rpc_ip_addr;           // -> Handshake::rpc_ip_addr (producer's frb_search endpoint)
-        std::string xengine_metadata_yaml; // -> Handshake::xengine_metadata_yaml
-    };
-
-    static std::shared_ptr<GpuExternalGrouper> create(const Params &params);
+    static std::shared_ptr<GpuExternalGrouper> create(
+        const GpuGrouperBase::Params &params,                  // xmd and sifter_client must be empty
+        const std::shared_ptr<FrbGrouperClient> &client,       // constructed (usually pinged), not connected
+        const std::string &rpc_ip_addr,                        // -> Handshake::rpc_ip_addr (producer's frb_search endpoint)
+        const std::string &xengine_metadata_yaml);             // -> Handshake::xengine_metadata_yaml
 
     // Calls stop(), then joins both threads.
     ~GpuExternalGrouper() override;
 
-    // Allocates nothing. Records the allocator's base and capacity, for the CUDA IPC export.
-    // The allocator must be real (capacity > 0).
-    void allocate(BumpAllocator &gpu_allocator) override;
+    // Allocates nothing. Records the GPU allocator's base and capacity, for the CUDA IPC export.
+    // The GPU allocator must be real (capacity > 0). The host allocator is unused.
+    void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) override;
 
     // Checks the ring against the plan and the allocator base, then spawns the threads.
     void init_ring(const GpuDedisperser::Outputs &ring) override;
 
     // Checks that 'batch' is the next seq_id, and is its slot of the ring, then records a CUDA
-    // event on 'stream'. The send thread sends "produced" once the event has fired. 'ws' is
-    // ignored.
-    void launch(const GpuDedisperser::Outputs &batch, Workspace &ws, cudaStream_t stream) override;
+    // event on 'stream'. The send thread sends "produced" once the event has fired. 'scratch'
+    // is unused (scratch_nelts == 0).
+    void launch(const GpuDedisperser::Outputs &batch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
 
     // Blocks until the grouper process has acked batch seq_id. Returns at once if seq_id < 0,
     // or if the ack has arrived. Throws if stopped, including while blocked.
     void wait_until_released(long seq_id) override;
 
     // Throws: the protocol has no end-of-stream message.
-    void flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream) override;
+    void flush(long ichunk, long ibatch, const ksgpu::Array<ulong> &scratch, cudaStream_t stream) override;
 
-    // Sets the stopped state, wakes all waiters, and cancels the gRPC session (which unblocks a
-    // pending read or write in the two threads).
-    void stop(std::exception_ptr e = nullptr) const override;
+    // Throws: the grouper process produces the events.
+    std::optional<FrbEventList> get_events() override;
 
     // ------------------------  Members  ------------------------
 
-    const Params params;
+    // Constructor arguments, immutable. (The base class holds plan, cuda_device_id and
+    // initial_chunk, which goes to Handshake::initial_chunk.)
+    const std::shared_ptr<FrbGrouperClient> client;
+    const std::string rpc_ip_addr;
+    const std::string xengine_metadata_yaml;
 
     // Set by allocate(), immutable afterwards.
     std::shared_ptr<void> alloc_base;   // the allocator's base (keeps the allocation alive)
@@ -105,25 +104,22 @@ struct GpuExternalGrouper : public GpuGrouperBase
     std::shared_ptr<CudaEventRingbuf> evrb_produced;
 
 protected:
-    GpuExternalGrouper(const Params &params);
+    GpuExternalGrouper(const GpuGrouperBase::Params &params, const std::shared_ptr<FrbGrouperClient> &client,
+                       const std::string &rpc_ip_addr, const std::string &xengine_metadata_yaml);
 
-    // Stop-pattern state ('mutable' since stop() is const -- see notes/stoppable_class.md).
-    mutable std::mutex mutex;
-
-    // One condition variable per wait-predicate (see the "Concurrency" section of notes/cpp.md).
+    // The stop-pattern state (mutex, is_stopped, error) is in GpuGrouperBase. One condition
+    // variable per wait-predicate (see the "Concurrency" section of notes/cpp.md), both waiting
+    // on the base class 'mutex':
     //
     // handshake_cv -- waiter: the receive thread's startup wait (predicate: handshake_done, or
     //   stopped). Signaled on: the handshake latch in the send thread (notify_all -- one-shot
-    //   latch), and stop().
+    //   latch), and _on_stop().
     //
     // released_cv -- waiters: callers of wait_until_released() (predicate: nreleased > seq_id,
     //   or stopped). Signaled on: each advance of nreleased in the receive thread (notify_all
-    //   -- waiters may wait for different seq_ids), and stop().
+    //   -- waiters may wait for different seq_ids), and _on_stop().
     mutable std::condition_variable handshake_cv;
     mutable std::condition_variable released_cv;
-
-    mutable bool is_stopped = false;
-    mutable std::exception_ptr error;
 
     // Protected by 'mutex'.
     bool allocate_called = false;    // allocate() called-once guard
@@ -137,8 +133,12 @@ protected:
     std::thread send_thread;
     std::thread receive_thread;
 
-    // Helper for entry points. Caller must hold 'mutex'.
-    void _throw_if_stopped(const char *method_name);
+    // Called once, by the first GpuGrouperBase::stop(): wakes all waiters, and cancels the gRPC
+    // session (which unblocks a pending read or write in the two threads).
+    void _on_stop(std::exception_ptr e) const override;
+
+    // Throws: the grouper process produces the events, so this is never called.
+    void _put_events(const FrbEventList &events) override;
 
     // Entry-point bodies. The public methods stop the object if the body throws.
     void _allocate(BumpAllocator &gpu_allocator);
@@ -150,7 +150,8 @@ protected:
     void receive_thread_main();
     void _receive_thread_main();
 
-    // Fills the Handshake from params, the plan, the ring and the allocation base.
+    // Fills the Handshake from the constructor arguments, the plan, the ring and the
+    // allocation base.
     void _fill_handshake(frb::grouper::v1::Handshake *hs) const;
 };
 

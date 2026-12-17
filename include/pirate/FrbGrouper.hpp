@@ -76,7 +76,7 @@ struct FrbGrouperClient
     // including concurrently with connect()). ClientContext::TryCancel() makes
     // the pending Write/Read return false; a cancel() that runs before or
     // during connect() makes connect() throw instead of opening a Session that
-    // nothing would ever cancel. Used by GpuExternalGrouper::stop().
+    // nothing would ever cancel. Used by GpuExternalGrouper::_on_stop().
     void cancel();
 
     // Noncopyable / nonmovable (owns gRPC state).

@@ -48,7 +48,7 @@ namespace fg = frb::grouper::v1;
 struct FrbGrouperClient::GrpcState
 {
     // Guards 'cancelled' and the members below against the one legal
-    // cross-thread overlap: cancel() (any thread, via GpuExternalGrouper::stop())
+    // cross-thread overlap: cancel() (any thread, via GpuExternalGrouper::_on_stop())
     // racing connect() (GpuExternalGrouper's send thread). write()/read()
     // deliberately do NOT take it: they only run after connect() has
     // returned, on threads ordered after it (the send thread ran connect()

@@ -37,22 +37,33 @@ namespace pirate {
 namespace fg = frb::grouper::v1;
 
 
-shared_ptr<GpuExternalGrouper> GpuExternalGrouper::create(const Params &params)
+shared_ptr<GpuExternalGrouper> GpuExternalGrouper::create(const GpuGrouperBase::Params &params,
+                                                          const shared_ptr<FrbGrouperClient> &client,
+                                                          const string &rpc_ip_addr,
+                                                          const string &xengine_metadata_yaml)
 {
     // Note: can't use make_shared since the constructor is protected.
-    return shared_ptr<GpuExternalGrouper> (new GpuExternalGrouper(params));
+    return shared_ptr<GpuExternalGrouper> (new GpuExternalGrouper(params, client, rpc_ip_addr, xengine_metadata_yaml));
 }
 
 
-GpuExternalGrouper::GpuExternalGrouper(const Params &params_) :
-    GpuGrouperBase(params_.plan),
-    params(params_)
+GpuExternalGrouper::GpuExternalGrouper(const GpuGrouperBase::Params &params,
+                                       const shared_ptr<FrbGrouperClient> &client_,
+                                       const string &rpc_ip_addr_,
+                                       const string &xengine_metadata_yaml_) :
+    GpuGrouperBase(params),
+    client(client_),
+    rpc_ip_addr(rpc_ip_addr_),
+    xengine_metadata_yaml(xengine_metadata_yaml_)
 {
-    xassert(params.client);
-    xassert(params.cuda_device_id >= 0);
+    xassert(client);
 
-    // The base class defaults are what we want: no events in-process
-    // (max_events_per_beam == 0, empty workspaces), no GPU memory, and nflush == 0.
+    // The grouper process converts and sends the events, so this object never produces any.
+    xassert(!params.xmd);
+    xassert(!params.sifter_client);
+
+    // The base class defaults are what we want: no scratch, no GPU or host memory, and
+    // nflush == 0.
 }
 
 
@@ -71,45 +82,31 @@ GpuExternalGrouper::~GpuExternalGrouper()
 }
 
 
-void GpuExternalGrouper::_throw_if_stopped(const char *method_name)
+void GpuExternalGrouper::_on_stop(std::exception_ptr e) const
 {
-    if (error)
-        std::rethrow_exception(error);
-
-    if (is_stopped)
-        throw runtime_error(string("GpuExternalGrouper::") + method_name + " called on stopped instance");
-}
-
-
-void GpuExternalGrouper::stop(std::exception_ptr e) const
-{
-    shared_ptr<CudaEventRingbuf> evrb;
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        if (is_stopped)
-            return;
-        is_stopped = true;
-        error = e;
-        evrb = evrb_produced;   // published under the mutex by init_ring()
-    }
-
     handshake_cv.notify_all();
     released_cv.notify_all();
 
-    // Cancel the gRPC session AFTER setting is_stopped, so that the receive thread, whose read
-    // fails as a result, sees is_stopped and exits quietly (rather than reporting "stream closed
-    // unexpectedly" as an error). A cancel() before or during the send thread's connect() makes
-    // connect() throw instead (see FrbGrouperClient::cancel()).
-    params.client->cancel();
+    // Cancel the gRPC session AFTER the stopped state is set (by GpuGrouperBase::stop()), so
+    // that the receive thread, whose read fails as a result, sees is_stopped and exits quietly
+    // (rather than reporting "stream closed unexpectedly" as an error). A cancel() before or
+    // during the send thread's connect() makes connect() throw instead (see
+    // FrbGrouperClient::cancel()).
+    client->cancel();
 
     // Unblocks the send thread, if it is waiting for a batch to be produced, and launch().
+    shared_ptr<CudaEventRingbuf> evrb;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        evrb = evrb_produced;   // published under the mutex by init_ring()
+    }
+
     if (evrb)
         evrb->stop(e);
 }
 
 
-void GpuExternalGrouper::allocate(BumpAllocator &gpu_allocator)
+void GpuExternalGrouper::allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator)
 {
     try {
         _allocate(gpu_allocator);
@@ -125,7 +122,7 @@ void GpuExternalGrouper::_allocate(BumpAllocator &gpu_allocator)
     // The guard flag is set here, and never reset: any throw below stops the object.
     {
         std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("allocate");
+        _throw_if_stopped("GpuExternalGrouper::allocate");
         if (allocate_called)
             throw runtime_error("GpuExternalGrouper: double call to allocate()");
         allocate_called = true;
@@ -146,7 +143,7 @@ void GpuExternalGrouper::_allocate(BumpAllocator &gpu_allocator)
     xassert(base.get() != nullptr);
 
     std::lock_guard<std::mutex> lock(mutex);
-    _throw_if_stopped("allocate");
+    _throw_if_stopped("GpuExternalGrouper::allocate");
     this->alloc_base = base;
     this->alloc_nbytes = gpu_allocator.capacity;
     this->is_allocated = true;
@@ -168,7 +165,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 {
     {
         std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("init_ring");
+        _throw_if_stopped("GpuExternalGrouper::init_ring");
         if (!is_allocated)
             throw runtime_error("GpuExternalGrouper::init_ring() called before allocate()");
         if (ring_initialized)
@@ -211,7 +208,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
     // the spawns is safe, since we never wait on the threads.
     {
         std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("init_ring");
+        _throw_if_stopped("GpuExternalGrouper::init_ring");
         this->ring = r;
         this->nslots = ns;
         this->evrb_produced = evrb;
@@ -221,7 +218,7 @@ void GpuExternalGrouper::_init_ring(const GpuDedisperser::Outputs &r)
 }
 
 
-void GpuExternalGrouper::launch(const GpuDedisperser::Outputs &batch, Workspace &ws, cudaStream_t stream)
+void GpuExternalGrouper::launch(const GpuDedisperser::Outputs &batch, const Array<ulong> &scratch, cudaStream_t stream)
 {
     try {
         _launch(batch, stream);
@@ -239,7 +236,7 @@ void GpuExternalGrouper::_launch(const GpuDedisperser::Outputs &batch, cudaStrea
 
     {
         std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("launch");
+        _throw_if_stopped("GpuExternalGrouper::launch");
 
         if (!evrb_produced)
             throw runtime_error("GpuExternalGrouper::launch() called before init_ring()");
@@ -264,9 +261,6 @@ void GpuExternalGrouper::_launch(const GpuDedisperser::Outputs &batch, cudaStrea
             }
         }
 
-        // The grouper process computes ichunk_fpga_based from the handshake's initial_chunk.
-        xassert_eq(batch.ichunk_fpga_based - batch.ichunk_zero_based, params.initial_chunk);
-
         next_seq_id++;
         evrb = evrb_produced;
     }
@@ -281,7 +275,7 @@ void GpuExternalGrouper::wait_until_released(long seq_id)
         std::unique_lock<std::mutex> lock(mutex);
 
         for (;;) {
-            _throw_if_stopped("wait_until_released");
+            _throw_if_stopped("GpuExternalGrouper::wait_until_released");
             if (seq_id < nreleased)
                 return;
             released_cv.wait(lock);
@@ -293,13 +287,29 @@ void GpuExternalGrouper::wait_until_released(long seq_id)
 }
 
 
-void GpuExternalGrouper::flush(Workspace &ws, long ichunk, long ibatch, cudaStream_t stream)
+void GpuExternalGrouper::flush(long ichunk, long ibatch, const Array<ulong> &scratch, cudaStream_t stream)
 {
     // Entry point that always throws (and therefore stops the object).
     std::exception_ptr e = std::make_exception_ptr(runtime_error(
         "GpuExternalGrouper::flush() is not supported (frb_grouper.proto has no end-of-stream message)"));
     stop(e);
     std::rethrow_exception(e);
+}
+
+
+std::optional<FrbEventList> GpuExternalGrouper::get_events()
+{
+    // Entry point that always throws (and therefore stops the object).
+    std::exception_ptr e = std::make_exception_ptr(runtime_error(
+        "GpuExternalGrouper::get_events() is not supported (the grouper process produces the events)"));
+    stop(e);
+    std::rethrow_exception(e);
+}
+
+
+void GpuExternalGrouper::_put_events(const FrbEventList &events)
+{
+    throw runtime_error("GpuExternalGrouper::_put_events(): not supported (the grouper process produces the events)");
 }
 
 
@@ -324,7 +334,7 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
     CUDA_CALL(cudaIpcGetMemHandle(&handle, base));
     static_assert(sizeof(cudaIpcMemHandle_t) == 64, "");
     hs->set_ipc_mem_handle(reinterpret_cast<const char*>(&handle), sizeof(handle));
-    hs->set_cuda_device_id(params.cuda_device_id);
+    hs->set_cuda_device_id(cuda_device_id);
     hs->set_base_nbytes(alloc_nbytes);
 
     // Array descriptors: out_max + out_argmax for each tree. Layout-agnostic: each array is
@@ -348,12 +358,12 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
     hs->set_num_trees(ntrees);
     hs->set_num_batch_slots(nslots);
     hs->set_beams_per_batch(beams_per_batch);
-    hs->set_initial_chunk(params.initial_chunk);   // -> Outputs::ichunk_fpga_based
+    hs->set_initial_chunk(initial_chunk);   // -> Outputs::ichunk_fpga_based
 
     // Run context. (See the xengine_metadata_yaml comment in frb_grouper.proto: FrbServer
     // sends its canonical metadata, which is frequency-scrubbed.)
-    hs->set_rpc_ip_addr(params.rpc_ip_addr);
-    hs->set_xengine_metadata_yaml(params.xengine_metadata_yaml);
+    hs->set_rpc_ip_addr(rpc_ip_addr);
+    hs->set_xengine_metadata_yaml(xengine_metadata_yaml);
     hs->set_dedispersion_config_yaml(plan->config.to_yaml_string());
     hs->set_dedispersion_plan_yaml(plan->to_yaml_string());
 }
@@ -361,26 +371,26 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
 
 void GpuExternalGrouper::_send_thread_main()
 {
-    CUDA_CALL(cudaSetDevice(params.cuda_device_id));   // cudaIpcGetMemHandle, evrb_produced->synchronize()
+    CUDA_CALL(cudaSetDevice(cuda_device_id));   // cudaIpcGetMemHandle, evrb_produced->synchronize()
 
     // (1) Open the real connection to the grouper. The client was usually pinged long ago
     //     (in run_server, before bump allocation), so this is a BOUNDED reconnect: it throws if
     //     the grouper is not reachable within grouper_connect_timeout_ms. Recheck is_stopped
     //     first, so that we don't start an RPC we're about to abandon.
     { std::lock_guard<std::mutex> lock(mutex); if (is_stopped) return; }
-    params.client->connect(constants::grouper_connect_timeout_ms);
-    AtomicPrint() << "GpuExternalGrouper: connected to grouper at " << params.client->grouper_ip_addr;
+    client->connect(constants::grouper_connect_timeout_ms);
+    AtomicPrint() << "GpuExternalGrouper: connected to grouper at " << client->grouper_ip_addr;
 
     // (2) Send the Handshake.
     fg::ProducerMessage msg;
     _fill_handshake(msg.mutable_handshake());
-    if (!params.client->write(msg))
+    if (!client->write(msg))
         throw runtime_error("GpuExternalGrouper: grouper Write(Handshake) failed (stream closed)");
 
     // (3) Read the single HandshakeReply (the only read done by this thread; the receive
     //     thread does all subsequent reads).
     fg::ConsumerMessage reply;
-    if (!params.client->read(&reply))
+    if (!client->read(&reply))
         throw runtime_error("GpuExternalGrouper: grouper closed stream before HandshakeReply");
     if (reply.body_case() != fg::ConsumerMessage::kHandshakeReply)
         throw runtime_error("GpuExternalGrouper: expected HandshakeReply as first grouper message");
@@ -399,7 +409,7 @@ void GpuExternalGrouper::_send_thread_main()
 
         fg::ProducerMessage pm;
         pm.set_produced_seq_id(seq_id);
-        if (!params.client->write(pm))
+        if (!client->write(pm))
             throw runtime_error("GpuExternalGrouper: grouper Write(produced_seq_id) failed");
     }
 }
@@ -433,7 +443,7 @@ void GpuExternalGrouper::_receive_thread_main()
     //     batch.)
     for (long seq_id = 0; ; seq_id++) {
         fg::ConsumerMessage msg;
-        if (!params.client->read(&msg)) {
+        if (!client->read(&msg)) {
             // Stream closed. If stop() closed it, exit quietly; else it's an error.
             { std::lock_guard<std::mutex> lock(mutex); if (is_stopped) return; }
             throw runtime_error("GpuExternalGrouper: grouper Session stream closed unexpectedly");
