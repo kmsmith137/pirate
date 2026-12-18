@@ -165,7 +165,7 @@ def parse_test(subparsers):
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
-    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), and a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper, against the python-bound ReferenceBowtieGrouper)')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), and a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule)')
     parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events(), the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
@@ -2995,8 +2995,8 @@ def run_offline_dedisperser_command(args):
 
 
 def parse_run_offline_grouper(subparsers):
-    help_text = ("Replay snrmap files through the bowtie grouper: per chunk, the max coarse_snr_max"
-                 " (the sifter's coarsegrain_snr) over beams, and the events")
+    help_text = ("Replay snrmap files through a grouper (the bowtie, or the toy): per chunk, the max"
+                 " coarse_snr_max (the sifter's coarsegrain_snr) over beams, and the events")
     parser = subparsers.add_parser("offline_grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_grouper_command)
     parser.add_argument("paths", nargs="+", metavar="PATH",
@@ -3005,22 +3005,28 @@ def parse_run_offline_grouper(subparsers):
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="also print each beam's coarse_snr_max, and one line per event")
     parser.add_argument("-g", "--gpu", type=int, default=0, help="GPU to use (default 0)")
+    parser.add_argument("--toy", action="store_true",
+                        help="run the toy grouper (one event per beam per chunk, at its best candidate)"
+                             " instead of the bowtie. Its only param is --snr-threshold")
     parser.add_argument("--snr-threshold", type=float, default=None, metavar="X",
-                        help="grouper S/N threshold (default: the files' config)")
+                        help="grouper S/N threshold (default: the files' config; with --toy, 10 if the"
+                             " files' config has no grouper params)")
     parser.add_argument("--dm-reach", type=int, default=None, metavar="R",
-                        help="grouper bowtie reach, in DM rows (default: the files' config)")
+                        help="bowtie reach, in DM rows (default: the files' config)")
     parser.add_argument("--waist-bins", type=int, default=None, metavar="W",
-                        help="grouper bowtie waist, in time columns (default: the files' config)")
+                        help="bowtie waist, in time columns (default: the files' config)")
     parser.add_argument("--max-events", type=int, default=None, metavar="K",
-                        help="grouper events kept per beam per chunk (default: the files' config). If"
-                             " the files' config has no grouper params, all four flags are required")
+                        help="bowtie events kept per beam per chunk (default: the files' config). For the"
+                             " bowtie, if the files' config has no grouper params, all four flags are"
+                             " required")
 
 
 def run_offline_grouper_command(args):
     from .run_offline_grouper import run_offline_grouper
     ksgpu.set_cuda_device(args.gpu)
     run_offline_grouper(args.paths, verbose=args.verbose, snr_threshold=args.snr_threshold,
-                        dm_reach=args.dm_reach, waist_bins=args.waist_bins, max_events=args.max_events)
+                        dm_reach=args.dm_reach, waist_bins=args.waist_bins, max_events=args.max_events,
+                        toy=args.toy)
 
 
 ######################################  run toy_sifter command  #####################################

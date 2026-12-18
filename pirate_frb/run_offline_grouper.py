@@ -1,11 +1,13 @@
 """
-Replays saved S/N maps (snrmap files) through the bowtie grouper, and prints what it reports.
+Replays saved S/N maps (snrmap files) through a grouper, and prints what it reports.
 
 'run offline_dedisperser --snrmap-dir' and the CHIME runs save each beam's S/N maps (the
 coarse_snr and argmax_token arrays of every tree and chunk) in snrmap files (pirate_frb.SnrMapFile).
-This module runs GpuBowtieGrouper on them, as the live server would have run it, and prints
-what the grouper would have sent to the sifter: per chunk, the largest coarse_snr_max over beams
-and the events.
+This module runs a grouper on them, as the live server (or a grouper process) would have run it,
+and prints what the grouper would have sent to the sifter: per chunk, the largest coarse_snr_max
+over beams and the events. The grouper is the bowtie (GpuBowtieGrouper), or with --toy the toy
+(ToyGrouper). The notes below are about the bowtie; the toy decides each chunk as it arrives, so
+its events are never late, and it has no flush calls.
 
 What a "chunk" means in the output, and why events appear late:
 
@@ -26,7 +28,7 @@ What a "chunk" means in the output, and why events appear late:
   - coarse_snr_max is a beam's largest finite positive S/N over the cells that one call decided.
     (The sifter's proto calls it coarsegrain_snr.)
 
-Run via: python -m pirate_frb run offline_grouper PATH [PATH ...] [-v] [-g GPU]
+Run via: python -m pirate_frb run offline_grouper PATH [PATH ...] [-v] [-g GPU] [--toy]
          [--snr-threshold X] [--dm-reach R] [--waist-bins W] [--max-events K]
 """
 
@@ -38,7 +40,7 @@ import os
 from .utils import atomic_print
 
 
-# The four grouper params: (DedispersionConfig attribute, command-line flag, name in the output).
+# The four bowtie grouper params: (DedispersionConfig attribute, command-line flag, name in the output).
 GROUPER_PARAMS = (
     ('grouper_snr_threshold', '--snr-threshold', 'snr_threshold'),
     ('grouper_dm_reach', '--dm-reach', 'dm_reach'),
@@ -91,16 +93,17 @@ def find_snrmap_files(paths):
     return sorted(ret)
 
 
-def grouper_config(file_config, overrides):
+def grouper_config(file_config, overrides, need_grouper_params=True):
     """Returns a copy of 'file_config' with the grouper params of 'overrides' (a dict
-    {config attribute: value}, see GROUPER_PARAMS) applied. Raises ValueError if the result has
-    no grouper params, naming the missing flags."""
+    {config attribute: value}, see GROUPER_PARAMS) applied. If 'need_grouper_params' is True
+    (the bowtie), raises ValueError if the result has no grouper params, naming the missing
+    flags."""
 
     config = file_config.clone()
     for (attr, value) in overrides.items():
         setattr(config, attr, value)
 
-    if not file_config.has_grouper():
+    if need_grouper_params and not file_config.has_grouper():
         missing = [flag for (attr, flag, _) in GROUPER_PARAMS if attr not in overrides]
         if missing:
             raise ValueError(f"offline_grouper: the snrmap files' config has no grouper params, so all four flags"
@@ -162,14 +165,15 @@ def _synthesize_xmd(f, config):
     return xmd
 
 
-def open_inputs(paths, overrides):
+def open_inputs(paths, overrides, need_grouper_params=True):
     """Opens and checks the snrmap files named by 'paths' (see find_snrmap_files()), before any
     GPU work.
 
     'overrides' is a dict {config attribute: value} of grouper params (see GROUPER_PARAMS), which
-    replace the files' own. Every file must have the same config (after the overrides) and the
-    same timing, and two files of one beam must not overlap in chunks. Each error raises
-    ValueError, naming the files.
+    replace the files' own. Unless 'need_grouper_params' is False (the toy, which doesn't read
+    them), the result must have grouper params (see grouper_config()). Every file must have the
+    same config (after the overrides) and the same timing, and two files of one beam must not
+    overlap in chunks. Each error raises ValueError, naming the files.
 
     Returns (segments, plan, config): the segments (see Segment), sorted by beam id and then
     chunk; the plan for the groupers (see make_plan()); and the config with the overrides.
@@ -180,11 +184,11 @@ def open_inputs(paths, overrides):
     files = [SnrMapFile(fn) for fn in find_snrmap_files(paths)]
 
     f0 = files[0]
-    config = grouper_config(f0.config, overrides)
+    config = grouper_config(f0.config, overrides, need_grouper_params)
     config_yaml = config.to_yaml_string()
 
     for f in files[1:]:
-        if grouper_config(f.config, overrides).to_yaml_string() != config_yaml:
+        if grouper_config(f.config, overrides, need_grouper_params).to_yaml_string() != config_yaml:
             raise ValueError(f'offline_grouper: {f0.filename} and {f.filename} have different dedispersion configs'
                              f' (after the grouper overrides, if any)')
         if f.timing != f0.timing:
@@ -225,9 +229,26 @@ def open_inputs(paths, overrides):
     return segments, plan, config
 
 
-def run_segment(segment, plan):
-    """Runs one segment through a new GpuBowtieGrouper on the current CUDA device, chunk by chunk,
-    then flushes it.
+def make_bowtie(plan, cuda_device_id, initial_chunk, xmd):
+    """A grouper factory for run_segment(): the bowtie, with the plan's grouper params."""
+    from .kernels import GpuBowtieGrouper
+    return GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=initial_chunk, xmd=xmd)
+
+
+def toy_factory(snr_threshold):
+    """Returns a grouper factory for run_segment(): the toy, with the given S/N threshold."""
+    from .ToyGrouper import ToyGrouper
+
+    def make_toy(plan, cuda_device_id, initial_chunk, xmd):
+        return ToyGrouper(plan, cuda_device_id, initial_chunk, xmd, snr_threshold=snr_threshold)
+
+    return make_toy
+
+
+def run_segment(segment, plan, make_grouper):
+    """Runs one segment through a new grouper on the current CUDA device, chunk by chunk, then
+    flushes it. The grouper is make_grouper(plan, cuda_device_id, initial_chunk, xmd) (e.g.
+    make_bowtie(), or the factory returned by toy_factory()).
 
     Returns a list of FrbEventLists, one per grouper call, in call order: segment.nchunks data
     calls, then flush_nchunks flush calls. Each list has coverage: its 'ichunk' is the call's
@@ -237,19 +258,18 @@ def run_segment(segment, plan):
     import cupy as cp
     import numpy as np
     from .core import BumpAllocator, FrbSnrMap
-    from .kernels import GpuBowtieGrouper
 
     dtype = np.dtype(plan.config.dtype)
     shapes = [(1, t.ndm_out, t.nt_out) for t in plan.trees]
     first = segment.ichunk_first
 
-    grouper = GpuBowtieGrouper(plan, cp.cuda.runtime.getDevice(), initial_chunk=first, xmd=segment.xmd)
+    grouper = make_grouper(plan, cp.cuda.runtime.getDevice(), first, segment.xmd)
     grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
     stream = cp.cuda.Stream(non_blocking=True)
     lists = []
 
-    # The finally: the grouper's kernels must finish before it is dropped (on a normal exit,
-    # get_events() has already waited for them).
+    # The finally: the grouper's GPU work must finish before it is dropped (on a normal exit,
+    # get_events() has already waited for it).
     try:
         with stream:
             zeroed_scratch = cp.zeros(grouper.zeroed_scratch_nelts, dtype=cp.uint64)
@@ -297,9 +317,10 @@ def _event_line(events, i, timing):
             f'  fpga {events.fpga_timestamps[i]}  utc {_utc(events.fpga_timestamps[i], timing)}')
 
 
-def run_offline_grouper(paths, verbose=False, snr_threshold=None, dm_reach=None, waist_bins=None, max_events=None):
-    """Replays snrmap files through the bowtie grouper, on the current CUDA device, and prints
-    per chunk what it reports (see the module docstring).
+def run_offline_grouper(paths, verbose=False, snr_threshold=None, dm_reach=None, waist_bins=None, max_events=None,
+                        toy=False):
+    """Replays snrmap files through a grouper, on the current CUDA device, and prints per chunk
+    what it reports (see the module docstring).
 
     Parameters
     ----------
@@ -308,37 +329,61 @@ def run_offline_grouper(paths, verbose=False, snr_threshold=None, dm_reach=None,
     verbose : bool
         If True, also print each beam's coarse_snr_max and one line per event.
     snr_threshold, dm_reach, waist_bins, max_events : float, int, int, int, or None
-        Grouper params that replace the files' own. If the files' config has no grouper params,
-        all four are required.
+        Bowtie grouper params that replace the files' own. If the files' config has no grouper
+        params, all four are required.
+    toy : bool
+        If True, the grouper is the toy (ToyGrouper), whose only param is 'snr_threshold': if
+        None, the files' grouper_snr_threshold, or 10 if the files have no grouper params. The
+        other three params must be None.
     """
 
-    overrides = {}
-    for ((attr, _, _), value) in zip(GROUPER_PARAMS, (snr_threshold, dm_reach, waist_bins, max_events)):
-        if value is not None:
-            overrides[attr] = value
+    if toy:
+        flagged = [flag for ((_, flag, _), value) in zip(GROUPER_PARAMS[1:], (dm_reach, waist_bins, max_events))
+                   if value is not None]
+        if flagged:
+            raise ValueError(f"offline_grouper: {', '.join(flagged)} {'is a bowtie param' if (len(flagged) == 1) else 'are bowtie params'},"
+                             f" which the toy grouper (--toy) doesn't take")
 
-    segments, plan, config = open_inputs(paths, overrides)
+        segments, plan, config = open_inputs(paths, {}, need_grouper_params=False)
+        if snr_threshold is not None:
+            (toy_threshold, source) = (float(snr_threshold), 'from the flag')
+        elif config.has_grouper():
+            (toy_threshold, source) = (float(config.grouper_snr_threshold), 'from the files')
+        else:
+            (toy_threshold, source) = (10.0, 'default')
+        make_grouper = toy_factory(toy_threshold)
+        grouper_desc = f'toy, snr_threshold {toy_threshold} ({source})'
+    else:
+        overrides = {}
+        for ((attr, _, _), value) in zip(GROUPER_PARAMS, (snr_threshold, dm_reach, waist_bins, max_events)):
+            if value is not None:
+                overrides[attr] = value
+
+        segments, plan, config = open_inputs(paths, overrides)
+        make_grouper = make_bowtie
+        params = ', '.join(f'{name} {getattr(config, attr)}' for (attr, _, name) in GROUPER_PARAMS)
+        flagged = [name for (attr, _, name) in GROUPER_PARAMS if attr in overrides]
+        source = ('from the files' if not flagged else 'from the flags' if (len(flagged) == len(GROUPER_PARAMS))
+                  else f"from the files, except {', '.join(flagged)} from the flags")
+        grouper_desc = f'{params} ({source})'
+
     timing = segments[0].files[0].timing
 
     beam_ids = sorted(set(s.beam_id for s in segments))
     nfiles = sum(len(s.files) for s in segments)
     c0 = min(s.ichunk_first for s in segments)
     c1 = max(s.ichunk_first + s.nchunks - 1 for s in segments)
-    params = ', '.join(f'{name} {getattr(config, attr)}' for (attr, _, name) in GROUPER_PARAMS)
-    flagged = [name for (attr, _, name) in GROUPER_PARAMS if attr in overrides]
-    source = ('from the files' if not flagged else 'from the flags' if (len(flagged) == len(GROUPER_PARAMS))
-              else f"from the files, except {', '.join(flagged)} from the flags")
     nseg = f' in {len(segments)} segments' if (len(segments) > len(beam_ids)) else ''
 
     atomic_print(f"offline_grouper: {_plural(nfiles, 'file')}, {_plural(len(beam_ids), 'beam')}"
                  f" ({' '.join(map(str, beam_ids))}){nseg},"
-                 f" chunks {c0}..{c1}; grouper: {params} ({source})")
+                 f" chunks {c0}..{c1}; grouper: {grouper_desc}")
 
     # One record per grouper call: (ichunk, beam_id, is_flush, FrbEventList).
     records = []
     flush_nchunks = None
     for s in segments:
-        lists = run_segment(s, plan)
+        lists = run_segment(s, plan, make_grouper)
         flush_nchunks = len(lists) - s.nchunks
         records += [(ev.ichunk, s.beam_id, (i >= s.nchunks), ev) for (i, ev) in enumerate(lists)]
 

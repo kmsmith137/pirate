@@ -62,5 +62,6 @@ classes/SlabAllocator
 classes/SnrMapFile
 classes/SnrMapWriter
 classes/ThreadAffinity
+classes/ToyGrouper
 classes/XEngineMetadata
 ```
