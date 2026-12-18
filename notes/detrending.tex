@@ -100,7 +100,7 @@ the sensitivity of the trend estimate at $t$ to the datum at $t$.  Equivalently,
 {\rm Var}\big(r[t]\big) = \sigma^2 \big(1 - \lambda[t]\big) ,
 \label{eq:dt_var_r}
 \end{equation}
-exactly, on every surviving sample where the mask is locally constant.  So $\lambda$ is simultaneously the
+exactly, on every surviving sample, whatever the mask.  So $\lambda$ is simultaneously the
 variance of the trend estimate in units of $\sigma^2$, the fraction of the variance the detrender removes, and
 a measure of how well determined the window is.  ${\rm Var}(r[t])$ is therefore {\em not} $t$-independent even
 though ${\rm Var}(\epsilon[t])$ is: it varies with the local mask, dropping sharply near mask edges and in
@@ -1833,8 +1833,9 @@ F_{\rm scat} = \sqrt{F_{\rm coh}(1 - F_{\rm coh})} \;\le\; \tfrac12 .
 \end{equation}
 So there is really one function and a square, which is a happier situation than it first appears: one does
 not have to adjudicate between the two definitions, only to say which is being quoted.  Three consequences
-are worth recording.  The worst-case scattering is exactly $1/2$ in amplitude and occurs exactly at the
-coherent half-power point, which for this configuration is $\omega = 0.0122$ (a period of $516$ samples);
+are worth recording.  The worst-case scattering is exactly $1/2$ in amplitude and occurs exactly where
+$F_{\rm coh} = 1/2$ (equivalently, where the total surviving power $F_{\rm pow}^2$ is one half), which for this
+configuration is $\omega = 0.0122$ (a period of $516$ samples);
 there, half the input amplitude emerges somewhere else.  That scattered power is not a smooth smear but a
 comb of spacing $2\pi/n_t = 0.0061$, comparable to the corner frequency itself.  And because squaring doubles
 a slope on a log-log plot, the two curves diverge badly in the passband: a degree-4 fit reproduces
@@ -1857,22 +1858,22 @@ total surviving power at any frequency.  They are related by $F_{\rm coh} = F_{\
 \label{fig:detrender_response}
 \end{figure}
 
-The three configurations plotted are matched at their half-power points, $\omega_* = 0.0148$, $0.0156$ and
-$0.0156$ respectively, which is the only way a comparison of this kind means anything.  Two features are
-worth reading off.
+The three configurations plotted are matched at their half-amplitude points, where $F = 1/2$ (so a quarter
+of the power survives): $\omega_* = 0.0148$, $0.0156$ and $0.0156$ respectively, which is the only way a
+comparison of this kind means anything.  Two features are worth reading off.
 
 The $n=2$ fit and the Kalman filter are nearly the {\em same filter} over the whole band, despite arriving
 there by quite different routes; both roll off as $\omega^4$, so matching them anywhere in the passband
 nearly matches them everywhere in it.  Where they differ is the stopband: the local fit is a truncated
 polynomial kernel and rings, reaching $|F| = 1.24$ near $\omega \approx 2.2\pi/W$ --- a band in which it
 {\em amplifies} --- while the Kalman response is monotone by inspection of (\ref{eq:ar_kf}).  The $n=1$ fit
-is a different animal: matched at the same half-power point, its shallower $\omega^2$ rolloff leaves it an
+is a different animal: matched at the same half-amplitude point, its shallower $\omega^2$ rolloff leaves it an
 order of magnitude higher through the passband.
 
 For CHIME, no single number can be quoted as ``the response'' in the passband.  At a period of $1500$
 samples the two definitions differ by a factor of $81$, and they fall on {\em opposite sides} of the $n=2$
 curve: $F_{\rm coh} = 1.5\times10^{-4}$, the local fit $4.6\times10^{-3}$, $F_{\rm pow} = 1.2\times10^{-2}$.
-The half-power point moves too, from $\omega = 0.0122$ under $F_{\rm coh}$ to $0.0105$ under $F_{\rm pow}$,
+The half-amplitude point moves too, from $\omega = 0.0122$ under $F_{\rm coh}$ to $0.0105$ under $F_{\rm pow}$,
 a ratio of $1.16$.  A block detrender is simply not summarized by a transfer function the way a sliding one
 is, and the gap between these two curves is a fair measure of how much is being left out.
 

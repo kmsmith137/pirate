@@ -134,7 +134,7 @@ def main():
 
     ax.axhline(0.5, color=INK3, lw=0.7, ls=(0, (1, 2.5)))
     ax.axhline(1.0, color=INK3, lw=0.7, ls=(0, (1, 2.5)))
-    ax.text(2.9, 0.53, "half power", color=INK3, fontsize=8, ha="right")
+    ax.text(2.9, 0.53, "half amplitude", color=INK3, fontsize=8, ha="right")
 
     ax.set_xscale("log")
     ax.set_yscale("log")
