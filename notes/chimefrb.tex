@@ -600,7 +600,11 @@ W_f \leftarrow \mbox{the number closest to } \bar w \mbox{ in the interval } [W_
 \label{eq:cf_mf_W}
 \end{equation}
 So $W_f$ follows the fraction of time the channel is unmasked, but slowly: going from 0 to 1 takes
-at least $1/\kappa$ segments, i.e.\ 400 s.
+at least $1/\kappa$ segments, i.e.\ 400 s. More precisely, $W_f$ steps by $\kappa$ toward $\bar w$
+however far away $\bar w$ is, so it settles at the {\em median} of $\bar w$ over segments, not at
+the mean. The two differ when whole segments are masked: a channel that is fully masked in 40\% of
+its segments and unmasked in the rest settles at $W_f = 1$, not 0.6, and gets there slowly: on
+average $W_f$ rises by only $(0.6 - 0.4)\,\kappa$ per segment, i.e.\ 2000 s from 0 to 1.
 
 \par\noindent
 {\bf What this achieves.} A uniform variable on $[-1, 1]$ has variance $1/3$, so the fill
