@@ -45,6 +45,7 @@ classes/FrbServer
 classes/FrbSifterClient
 classes/FrbSnrMap
 classes/FrequencySubbands
+classes/GpuBowtieGrouper
 classes/GpuDedisperser
 classes/GpuGrouperHistogram
 classes/GrouperHistogram

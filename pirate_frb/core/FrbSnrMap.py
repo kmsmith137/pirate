@@ -12,7 +12,8 @@ class FrbSnrMapInjections:
     coarse SNR array and an argmax token array.
 
     Obtained from FrbGrouper.get_output(), GpuDedisperser.get_output(), or
-    OfflineDedisperser.dedisperse().
+    OfflineDedisperser.dedisperse(), or built from your own GPU arrays with
+    :meth:`from_arrays`.
 
     Example usage::
 
@@ -45,10 +46,12 @@ class FrbSnrMapInjections:
     #
     # WHY THIS CACHE IS SAFE -- and the invariant it depends on:
     #
-    # GpuDedisperser.acquire_output() and FrbGrouper.acquire_output() return a
-    # fresh FrbSnrMap BY VALUE, so pybind creates a NEW Python object (with a fresh,
-    # empty __dict__) for every get_output() call. The cache therefore lives and
-    # dies with a single batch and can never serve a later batch's arrays.
+    # GpuDedisperser.acquire_output(), FrbGrouper.acquire_output() and
+    # FrbSnrMap.from_arrays() return a fresh FrbSnrMap BY VALUE, so pybind creates a
+    # NEW Python object (with a fresh, empty __dict__) for every call. The cache
+    # therefore lives and dies with a single batch and can never serve a later
+    # batch's arrays. (The members are read-only from python, so the cached lists
+    # can't go stale within one object either.)
     #
     # DANGER: this correctness rests ENTIRELY on the by-value return. If
     # acquire_output ever returns a reference/pointer into a persistent FrbSnrMap
@@ -62,14 +65,14 @@ class FrbSnrMapInjections:
     def coarse_snr(self):
         """Length-ntrees list of coarse SNR arrays.
 
-        Valid only inside the get_output() context manager (see the class
-        docstring)."""
+        For an FrbSnrMap from get_output(), valid only inside the context manager
+        (see the class docstring)."""
         return self._coarse_snr
 
     @functools.cached_property
     def argmax_token(self):
         """Length-ntrees list of argmax token arrays.
 
-        Valid only inside the get_output() context manager (see the class
-        docstring)."""
+        For an FrbSnrMap from get_output(), valid only inside the context manager
+        (see the class docstring)."""
         return self._argmax_token

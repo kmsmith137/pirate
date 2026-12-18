@@ -540,6 +540,7 @@ PYFILES = \
   pirate_frb/simpulse/test_pulse_upsampling.py \
   pirate_frb/simpulse/plot_pulses.py \
   pirate_frb/kernels/__init__.py \
+  pirate_frb/kernels/GpuBowtieGrouper.py \
   pirate_frb/kernels/GpuDetrenderLps1d.py \
   pirate_frb/kernels/GpuDetrenderLps2d.py \
   pirate_frb/kernels/GpuDequantizationKernel.py \

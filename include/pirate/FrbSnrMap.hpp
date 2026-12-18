@@ -25,7 +25,8 @@ struct BumpAllocator;   // defined in BumpAllocator.hpp
 //    sees the same memory as FrbGrouper::snrmap_ringbuf.)
 //
 //  - One batch of beams: returned by GpuDedisperser::acquire_output() and
-//    FrbGrouper::acquire_output(), and passed to GpuGrouperBase::process_batch().
+//    FrbGrouper::acquire_output(), or built from the caller's arrays by from_arrays(), and
+//    passed to GpuGrouperBase::process_batch().
 
 struct FrbSnrMap
 {
@@ -55,6 +56,16 @@ struct FrbSnrMap
 
     // Slice along beam axis and return a "view".
     FrbSnrMap slice(long start_beam_index, long end_beam_index) const;
+
+    // Builds an FrbSnrMap that references the caller's arrays (no copy). For each tree,
+    // coarse_snr[itree] and argmax_token[itree] are GPU arrays of the same shape
+    // (nbeams, ndm_out[itree], nt_out[itree]). dtype, nbeams, ndm_out and nt_out are taken from
+    // the arrays. Throws unless they are consistent: one dtype (float16 or float32) for every
+    // coarse_snr array, and one nbeams for every tree. Also requires ichunk_zero_based >= 0,
+    // ichunk_fpga_based >= ichunk_zero_based, and ibeam >= 0.
+    static FrbSnrMap from_arrays(const std::vector<ksgpu::Array<void>> &coarse_snr,
+                                 const std::vector<ksgpu::Array<uint>> &argmax_token,
+                                 long ichunk_zero_based, long ichunk_fpga_based, long ibeam);
 };
 
 

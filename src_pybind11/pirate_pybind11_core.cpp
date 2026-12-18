@@ -543,8 +543,9 @@ void register_core_bindings(pybind11::module &m)
         "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
         "(all of length ``size``).\n\n"
         "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
-        "``FrbGrouper.create_events()``) and by ``SimulatedFrameFactory.pop_events()``, and\n"
-        "passed to ``FrbSifterClient.send_events()`` once its coverage is set (see below).\n"
+        "``FrbGrouper.create_events()``), by ``GpuBowtieGrouper.get_events()`` and by\n"
+        "``SimulatedFrameFactory.pop_events()``, and passed to\n"
+        "``FrbSifterClient.send_events()`` once its coverage is set (see below).\n"
         "``FrbEventList(size)`` makes ``size`` zero-filled events, to be filled in place (e.g.\n"
         "``ev.dms[:] = values``).\n\n"
         "Coverage (optional): a list with coverage is the complete list of events found in one\n"
@@ -2088,12 +2089,12 @@ void register_core_bindings(pybind11::module &m)
              "is from a host BumpAllocator; may be async.")
     ;
 
-    // FrbSnrMap (FrbSnrMap.hpp). Returned by FrbGrouper.acquire_output() (below) and
-    // GpuDedisperser.acquire_output() (in pirate_pybind11.cpp). Registered before both, so
-    // that their signatures name the python type. No class docstring here: FrbSnrMap's
-    // docstring lives in the Python injector (pirate_frb/core/FrbSnrMap.py), which is also
-    // where coarse_snr/argmax_token get their cached_property accessors (option 2 in
-    // notes/docstrings.md).
+    // FrbSnrMap (FrbSnrMap.hpp). Returned by FrbGrouper.acquire_output() (below),
+    // GpuDedisperser.acquire_output() (in pirate_pybind11.cpp) and from_arrays(). Registered
+    // before the first two, so that their signatures name the python type. No class docstring
+    // here: FrbSnrMap's docstring lives in the Python injector (pirate_frb/core/FrbSnrMap.py),
+    // which is also where coarse_snr/argmax_token get their cached_property accessors (option 2
+    // in notes/docstrings.md).
     py::class_<FrbSnrMap>(m, "FrbSnrMap", py::dynamic_attr())
         // Member docstrings omitted on purpose -- documented in the class docstring
         // (which lives in the injector; see notes/docstrings.md).
@@ -2108,13 +2109,37 @@ void register_core_bindings(pybind11::module &m)
         // py::dynamic_attr() (above) gives each instance the __dict__ that
         // cached_property caches into.
         //
-        // CACHING CONTRACT: correct only because acquire_output() returns a fresh
-        // FrbSnrMap BY VALUE, so pybind mints a new Python object (empty __dict__)
+        // CACHING CONTRACT: correct only because acquire_output() and from_arrays() return
+        // a fresh FrbSnrMap BY VALUE, so pybind mints a new Python object (empty __dict__)
         // per batch. Returning a reference to a persistent FrbSnrMap would make the
         // cache serve a prior batch's recycled arrays -- see acquire_output() in
         // Dedisperser.hpp / FrbGrouper.hpp.
         .def_readonly("_coarse_snr", &FrbSnrMap::coarse_snr)
-        .def_readonly("_argmax_token", &FrbSnrMap::argmax_token);
+        .def_readonly("_argmax_token", &FrbSnrMap::argmax_token)
+        .def_static("from_arrays", &FrbSnrMap::from_arrays,
+            py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("ichunk_zero_based"),
+            py::arg("ichunk_fpga_based"), py::arg("ibeam"),
+            "Build an FrbSnrMap from your own GPU arrays, e.g. to pass to\n"
+            "``GpuBowtieGrouper.process_batch()``.\n\n"
+            "The FrbSnrMap references the arrays (no copy), and keeps them alive.\n\n"
+            "Parameters\n"
+            "----------\n"
+            "coarse_snr : list of cupy.ndarray\n"
+            "    One array per tree, of shape ``(nbeams, ndm_out, nt_out)``, all float16 or all\n"
+            "    float32.\n"
+            "argmax_token : list of cupy.ndarray\n"
+            "    One uint32 array per tree, with the shape of the tree's ``coarse_snr`` array.\n"
+            "ichunk_zero_based : int\n"
+            "    The chunk index, counted from the producer's first chunk (>= 0).\n"
+            "ichunk_fpga_based : int\n"
+            "    The absolute chunk index (``ichunk_zero_based`` + the producer's initial chunk).\n"
+            "ibeam : int\n"
+            "    The beam index (not beam id) of the first beam.\n\n"
+            "Returns\n"
+            "-------\n"
+            "FrbSnrMap\n"
+            "    Its dtype, beam count and tree shapes are taken from the arrays. Raises unless\n"
+            "    they are consistent.");
 
     // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
     // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.
