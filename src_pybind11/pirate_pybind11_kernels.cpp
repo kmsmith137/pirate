@@ -27,6 +27,7 @@
 #include "../include/pirate/RingbufCopyKernel.hpp"
 #include "../include/pirate/TreeGriddingKernel.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"         // GpuBowtieGrouper constructor argument
+#include "../include/pirate/constants.hpp"               // default_poll_cadence_ms (get_events())
 
 using namespace std;
 using namespace ksgpu;
@@ -1131,8 +1132,8 @@ void register_kernel_bindings(pybind11::module &m)
         "- Synchronize the stream before dropping the grouper: its kernels write the grouper's\n"
         "  memory. (After ``get_events()`` has returned a call's list, that call's kernels\n"
         "  have finished.)\n"
-        "- ``get_events()`` blocks until the next list, and Ctrl-C can't interrupt it. Calling\n"
-        "  it when no ``process_batch()`` call is waiting to be delivered blocks forever.\n\n"
+        "- ``get_events()`` blocks until the next list. Calling it when no ``process_batch()``\n"
+        "  call is waiting to be delivered blocks until Ctrl-C.\n\n"
         "Attributes (read-only):\n\n"
         "- ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes: the\n"
         "  largest lag of a cell behind its chunk, in chunks.\n"
@@ -1177,9 +1178,22 @@ void register_kernel_bindings(pybind11::module &m)
                py::call_guard<py::gil_scoped_release>(),
                "The raw form of flush(): stream_ptr is an integer. Python callers use the injected\n"
                "flush(scratch_batch, zeroed_scratch, stream=None), which wraps this.")
-          // Mandatory GIL release: blocks on the event thread.
-          .def("get_events", &GpuBowtieGrouper::get_events,
-               py::call_guard<py::gil_scoped_release>(),
+          // get_events() blocks on the event thread, and must stay interruptible by Ctrl-C.
+          // Releasing the GIL for the whole wait would keep Python's signal handler from running,
+          // so wait in steps of constants::default_poll_cadence_ms with the GIL released, and
+          // check for pending Python signals between steps (PyErr_CheckSignals() != 0 means the
+          // SIGINT handler raised KeyboardInterrupt). Same pattern as FrbGrouper._open.
+          .def("get_events", [](GpuBowtieGrouper &self) {
+               std::optional<FrbEventList> ret;
+               for (;;) {
+                   bool done;
+                   { py::gil_scoped_release nogil; done = self.try_get_events(constants::default_poll_cadence_ms, ret); }
+                   if (done)
+                       return ret;
+                   if (PyErr_CheckSignals() != 0)       // e.g. Ctrl-C
+                       throw py::error_already_set();
+               }
+          },
                "Return the next call's FrbEventList, or None at the end of the stream (after the\n"
                "lists of every ``flush()`` call), or after the grouper was stopped cleanly.\n\n"
                "Lists come in call order, one per ``process_batch()`` call (including those that\n"
@@ -1187,8 +1201,9 @@ void register_kernel_bindings(pybind11::module &m)
                "the beams are the batch's, and ``coarse_snr_max`` holds each beam's largest S/N\n"
                "over the cells that the call decided. The events are sorted by beam, then best\n"
                "first, at most ``plan.config.grouper_max_events_per_beam`` per beam.\n\n"
-               "Blocks until the list is ready (Ctrl-C can't interrupt it), and raises the error\n"
-               "if the grouper was stopped by one, e.g. by a bad argmax token.")
+               "Blocks until the list is ready, and raises the error if the grouper was stopped\n"
+               "by one, e.g. by a bad argmax token. Ctrl-C interrupts the wait (KeyboardInterrupt)\n"
+               "and leaves the grouper as it was.")
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),

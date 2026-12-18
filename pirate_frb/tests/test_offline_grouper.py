@@ -17,12 +17,19 @@ driver's own functions on them (open_inputs(), then run_segment() per segment), 
 Sometimes it also runs the CLI function (run_offline_grouper(), with and without verbose), and
 checks every line it prints against the oracle; and checks two refusals (incomplete override flags,
 and overlapping files).
+
+In the first iteration only, it checks that Ctrl-C interrupts GpuBowtieGrouper.get_events() while it
+waits (in a subprocess, which gets the SIGINT).
 """
 
 import os
 import re
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 
 import numpy as np
 
@@ -93,6 +100,11 @@ def _test_offline_grouper(iteration, tmpdir):
         got_max = max(float(ev.coarse_snr_max[0]) for ev in lists)
         assert got_max == want_max, f'beam {sp.beam_id}: max coarse_snr_max {got_max}, expected {want_max}'
 
+    interrupt = 'not run'
+    if iteration == 0:
+        _check_get_events_interruptible(plan, tmpdir)
+        interrupt = 'ok'
+
     cli = 'no'
     if rng.uniform() < 0.3:
         verbose = bool(rng.integers(2))
@@ -103,7 +115,64 @@ def _test_offline_grouper(iteration, tmpdir):
                  f' beams={len(case.beam_ids)}, segments={len(segments)}, chunks={sum(sp.nchunks for sp in case.segments)},'
                  f' flush_nchunks={flush_nchunks}, data={case.mode}, events={nevents} (+{ndropped} beyond K),'
                  f' xmd={case.xmd_mode}, overrides={case.override_mode}, cli={cli},'
-                 f" refusals={'+'.join(refusals) or 'none'}")
+                 f" refusals={'+'.join(refusals) or 'none'}, ctrl-c={interrupt}")
+
+
+# Run by _check_get_events_interruptible() in a subprocess: builds an allocated grouper, says
+# 'ready', then calls get_events() with nothing to deliver, which waits until interrupted.
+_INTERRUPT_SCRIPT = '''
+import sys
+from pirate_frb import DedispersionConfig, DedispersionPlan
+from pirate_frb.core import BumpAllocator
+from pirate_frb.kernels import GpuBowtieGrouper
+
+config = DedispersionConfig.from_yaml(sys.argv[1])
+plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+grouper = GpuBowtieGrouper(plan, int(sys.argv[2]))
+grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
+print('ready', flush=True)
+try:
+    grouper.get_events()
+    print('returned', flush=True)
+except KeyboardInterrupt:
+    print('interrupted', flush=True)
+'''
+
+
+def _check_get_events_interruptible(plan, tmpdir):
+    """Checks that SIGINT (Ctrl-C) interrupts a GpuBowtieGrouper.get_events() that is waiting,
+    with KeyboardInterrupt, within a few seconds. The wait happens in a subprocess, so that the
+    signal goes to it and not to the test."""
+
+    import cupy as cp
+
+    config_path = os.path.join(tmpdir, 'interrupt_config.yml')
+    with open(config_path, 'w') as f:
+        f.write(plan.config.to_yaml_string())
+
+    device = cp.cuda.runtime.getDevice()
+    proc = subprocess.Popen([sys.executable, '-c', _INTERRUPT_SCRIPT, config_path, str(device)],
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, cwd=tmpdir)
+    try:
+        line = proc.stdout.readline()
+        if line.strip() != 'ready':
+            proc.kill()
+            raise AssertionError(f'_check_get_events_interruptible: the subprocess failed before get_events():'
+                                 f' {line!r}\n{proc.stderr.read()}')
+        # The child calls get_events() right after printing 'ready'; half a second is ample.
+        time.sleep(0.5)
+        t0 = time.monotonic()
+        proc.send_signal(signal.SIGINT)
+        (out, err) = proc.communicate(timeout=30)
+        dt = time.monotonic() - t0
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+
+    assert (out.strip(), proc.returncode) == ('interrupted', 0), \
+        f'_check_get_events_interruptible: stdout {out!r}, return code {proc.returncode}\n{err}'
+    assert dt < 10, f'_check_get_events_interruptible: the interrupt took {dt:.1f} s'
 
 
 class _SegmentSpec:

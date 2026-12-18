@@ -4,6 +4,8 @@
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/inlines.hpp"   // xdiv()
 
+#include <algorithm>   // std::max()
+#include <chrono>      // try_get_events() deadline
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -266,11 +268,21 @@ void GpuGrouperBase::_finish_events()
 
 std::optional<FrbEventList> GpuGrouperBase::get_events()
 {
+    std::optional<FrbEventList> ret;
+    bool done = try_get_events(-1, ret);   // a negative timeout waits forever
+    xassert(done);
+    return ret;
+}
+
+
+bool GpuGrouperBase::try_get_events(long timeout_ms, std::optional<FrbEventList> &out)
+{
     try {
         if (sifter_client)
             throw runtime_error("GpuGrouperBase::get_events(): this grouper sends its events to"
                                 " its sifter client (Params::sifter_client), not to get_events()");
 
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max(timeout_ms, 0L));
         std::unique_lock<std::mutex> lock(mutex);
 
         // Done-value convention (notes/stoppable_class.md, "Error reporting"): after a clean
@@ -281,15 +293,24 @@ std::optional<FrbEventList> GpuGrouperBase::get_events()
                 std::rethrow_exception(error);
 
             if (!event_queue.empty()) {
-                FrbEventList ret = std::move(event_queue.front());
+                out = std::move(event_queue.front());
                 event_queue.pop_front();
-                return ret;
+                return true;
             }
 
-            if (events_finished || is_stopped)
-                return std::nullopt;
+            if (events_finished || is_stopped) {
+                out = std::nullopt;
+                return true;
+            }
 
-            events_cv.wait(lock);
+            // The time limit is checked only after the state, so a list that arrived during the
+            // last wait is still returned.
+            if (timeout_ms < 0)
+                events_cv.wait(lock);
+            else if (std::chrono::steady_clock::now() >= deadline)
+                return false;
+            else
+                events_cv.wait_until(lock, deadline);
         }
     } catch (...) {
         stop(std::current_exception());

@@ -85,8 +85,9 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 // caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
 //
 // Stoppable class (notes/stoppable_class.md), with its stop-pattern state in the base class.
-// Subclasses classify their own methods. In the base class, process_batch(), flush() and
-// get_events() (with a done value, see below) are entry points, and stop() is not.
+// Subclasses classify their own methods. In the base class, process_batch(), flush(),
+// get_events() and try_get_events() (with a done value, see below) are entry points, and stop()
+// is not.
 
 struct GpuGrouperBase
 {
@@ -190,6 +191,12 @@ struct GpuGrouperBase
     // lists of the last call made by flush()) or after a clean stop(), once the queue is empty.
     // Rethrows the error after an error stop. Throws if events go to the sifter client.
     virtual std::optional<FrbEventList> get_events();
+
+    // Like get_events(), but waits at most 'timeout_ms' (a negative value waits forever).
+    // Returns false if the time ran out, leaving 'out' unchanged. Otherwise it sets 'out' to what
+    // get_events() would have returned, and returns true. For a caller that must do something
+    // between waits: the python binding of get_events() checks for Ctrl-C.
+    bool try_get_events(long timeout_ms, std::optional<FrbEventList> &out);
 
     // Puts the grouper in the stopped state (the first caller sets 'error'), wakes all waiters,
     // and cascades: to the sifter client if 'e' is non-null (see 'sifter_client'), and to the
