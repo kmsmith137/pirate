@@ -472,7 +472,7 @@ says IDENTICAL and stops, which makes the command a regression check too.
     $C $R/running/sb ${O}_masks $F --pulsar 42.2 0.638565 --beams beam_2121 beam_3121
     $C $R/running_noprelude/nosb ${O}_masks          # the front end, both starting cold
     $C $R/running/nosb $R/running_noprelude/nosb     # what the prelude changes
-    $C $O ${O}_masks                                 # the floors, directly
+    $C $O ${O}_masks --floor $O ${O}_masks           # the floors, directly
     $C $R/running/sb $R/running_seed1/sb
     $C $R/running/sb/beam_2121 $R/identity_rerun/sb/beam_2121    # identity
 

@@ -2486,7 +2486,7 @@ mask filler puts under the mask (e.g. two seeds of pirate, or two runs of the ol
 95th percentiles of their events' SNR difference (each event of either run against the other's
 maximum nearby, per threshold) and of their weights' normalized ratio (per band) are the floors
 of the causes above, the larger over the pairs.
-Comparing such a pair directly prints the same numbers."""
+To print one pair's floors, give it as its own floor pair: compare_runs A1 B1 --floor A1 B1."""
     parser = subparsers.add_parser("compare_runs", help=help_text, description=description,
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.set_defaults(func=cfrb_compare_runs)
