@@ -683,11 +683,11 @@ can therefore be decoded from the dedispersion plan alone. The field is never ze
 $c = 0$ marks a malformed token, for example an array element that no kernel wrote.
 
 In practice, you shouldn't need to know the details of the token encoding -- there are helper
-functions that are intended to hide it. In particular, the method \verb|FrbGrouper.create_events()| 
+functions that are intended to hide it. In particular, the method \verb|PythonGrouper.create_events()| 
 decodes argmax tokens to recover the ``winning'' parameters (min/max freq, DM, timestamp, width) 
 for each coarse SNR value.
 
-When using \verb|FrbGrouper.create_events()|, note that the output timestamp is defined to 
+When using \verb|PythonGrouper.create_events()|, note that the output timestamp is defined to 
 be the arrival time at the lowest frequency of the band (400 MHz in CHIME, or 300 MHz 
 in CHORD), even if the FRB is detected in a subband.
 If there are early triggers, then the timestamp can be {\bf significantly later}

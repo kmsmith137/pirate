@@ -52,11 +52,12 @@ pirate_frb rpc rand_write 127.0.0.1:6000
 ```
 By default, the search runs its grouper (the "bowtie" grouper) in-process, and sends the
 grouper's events to the sifter at `sifter_ip_addr` in the server config.
-To run the grouper as a separate process (e.g. the toy grouper), start it before the server
+To run the grouper as a separate process (`pirate_frb run grouper`), start it before the server
 and add `-e` to `run server`. With `-G` there is no grouper. For example, the two commands
-below replace window 2 above:
+below replace window 2 above, with the toy grouper (`--toy`; without it, the grouper process
+runs the bowtie):
 ```
-pirate_frb run toy_grouper -s 127.0.0.1:7500 127.0.0.1:7000
+pirate_frb run grouper --toy -s 127.0.0.1:7500 127.0.0.1:7000
 pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
 ```
 
@@ -69,7 +70,7 @@ These event streams are distinguished by the `from_simulator` flag
 
 Note that you don't need to run this entire sequence every time!
 The programs above have command-line args to "short-circuit" the downstream programs.
-(For example, `pirate_frb run server --no-grouper` or `pirate_frb run toy_grouper --no-sifter`.)
+(For example, `pirate_frb run server --no-grouper` or `pirate_frb run grouper --toy --no-sifter`.)
 
 To end a run, Ctrl-C the last process (in this case, the toy sifter).
 Errors will cascade backwards, and all processes will stop (with error messages).

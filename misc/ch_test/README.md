@@ -59,7 +59,7 @@ mkdir -p $S/logs && touch $S/sweep-start
 
 cat > $S/toy.plan <<'EOF'
 sifter     | waiting for grouper(s) to connect | 1 | 30 | pirate_frb run toy_sifter 127.0.0.1:7500
-grouper    | waiting for FrbServer to connect  | 1 | 30 | pirate_frb run toy_grouper -s 127.0.0.1:7500 127.0.0.1:7000
+grouper    | waiting for FrbServer to connect  | 1 | 30 | pirate_frb run grouper --toy -s 127.0.0.1:7500 127.0.0.1:7000
 server     | server(s) started                 | 1 | 90 | pirate_frb run server configs/frb_server/toy.yml configs/dedispersion/toy.yml
 xengine    | FakeXEngine(s) running            | 1 | 30 | pirate_frb run fake_xengine -f -g 30 -s 127.0.0.1:7500 127.0.0.1:6000
 rpc_status | Running get_status                | 1 | 30 | pirate_frb rpc status 127.0.0.1:6000
@@ -138,7 +138,7 @@ together. The formats currently parsed:
 | Producer | Format |
 |----------|--------|
 | `FrbServer.cpp` | `FrbServer: beamset=B, ichunk=N, fpga=[a:b], ...` |
-| `run_toy_grouper.py` | `toy_grouper: ... coarse_snr_max=X, nevents=N` |
+| `ToyGrouper.py` | `toy_grouper: ... coarse_snr_max=X, nevents=N` |
 | `run_toy_sifter.py` | `toy_sifter [FROM_SIMULATOR ]beamset=B ...` + indented event lines |
 | `run_fake_xengine.py` | `injected FRB: beam_id=B, dm=D, fpga_timestamp=T, ..., snr=S`, and the startup `time_samples_per_chunk` / `seq_per_frb_time_sample` lines |
 | `run_rpc_status.py` | `[addr] connections=N, rb=[...]` and `[addr] FILE received` |

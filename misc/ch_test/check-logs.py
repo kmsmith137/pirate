@@ -94,8 +94,8 @@ MIN_CASCADE_LINES = 60
 MAX_TRAILING_PROGRESS = 10
 
 # Minimum nevents=0 chunks before the grouper baseline is worth reporting.
-# coarse_snr_max is a max over ALL beams (per_beam_max.max() in
-# run_toy_grouper.py), and nevents counts the beams that detected something,
+# coarse_snr_max is a max over ALL beams (of each beam's coarse_snr_max, in
+# pirate_frb/ToyGrouper.py), and nevents counts the beams that detected something,
 # so a chunk is "quiet" only when NO beam detected anything -- a population
 # that shrinks as beam count grows. A toy run (16 beams) leaves thousands of
 # quiet chunks; a production run (120 beams) left 2 out of 2122. Below this
