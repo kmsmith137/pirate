@@ -47,6 +47,7 @@ from .OfflineDedisperser import OfflineDedisperser
 from .SnrMapFile import SnrMapFile, SnrMapWriter
 from .ChordIncoherentFile import ChordIncoherentFile
 from .run_offline_dedisperser import run_offline_dedisperser
+from .run_offline_grouper import run_offline_grouper
 
 # GpuDedisperser carries method injections, so it is imported from its per-class
 # module (which applies the injections and re-exports the class); the rest are

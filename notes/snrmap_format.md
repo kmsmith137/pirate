@@ -322,6 +322,10 @@ which `SnrMapFile.decode()` calls). `SnrMapFile.steady_it0()` says where each DM
 dedisperser's warm-up, and `SnrMapFile.chunk_time_unix_ns()` gives absolute times. Anything
 malformed or incompatible is a ValueError naming the file.
 
+**Through the grouper.** `pirate_frb run offline_grouper PATH ...` replays snrmap files (or
+directories of them) through the bowtie grouper (`GpuBowtieGrouper`), as the live server would
+have run it, and prints per chunk the largest `coarse_snr_max` over beams and the events.
+
 **With python asdf.** `asdf.open(path, memmap=True)` gives the arrays as memory maps, under
 `af['pirate_snrmap']['trees'][itree]['coarse_snr']` (and `'argmax_token'`). Without
 `memmap=True`, python asdf (5.x) reads a whole block (all chunks of one array) on the first
