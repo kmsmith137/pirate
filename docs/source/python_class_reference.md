@@ -53,6 +53,7 @@ classes/GrouperHistogram
 classes/Hardware
 classes/OfflineDedisperser
 classes/PrimaryTree
+classes/PythonGrouper
 classes/Receiver
 classes/ReferenceDedisperser
 classes/SimulatedFrameFactory

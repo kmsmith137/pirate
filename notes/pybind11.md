@@ -126,6 +126,12 @@ The rules:
 - Leave unguarded: trivial getters/setters, and properties that return
   Arrays or build python containers (the conversion needs the GIL anyway).
 
+- Like a python-backed Array (see the background facts above), a
+  `std::shared_ptr<X>` that C++ received from a python subclass of a
+  `py::smart_holder` class (e.g. a `PythonGrouper` subclass) has a deleter that
+  takes the GIL. Never drop the last copy while holding a mutex that a GIL-holding
+  thread might wait on.
+
 - Avoid dropping the last reference to a python-sourced Array inside a
   released region (e.g. by reassigning an Array argument in the body). It is
   safe (the deleter takes the GIL), but needlessly re-enters python; prefer

@@ -35,4 +35,5 @@ from .GpuDequantizationKernel import GpuDequantizationKernel
 from .GpuDetrenderLps1d import GpuDetrenderLps1d
 from .GpuDetrenderLps2d import GpuDetrenderLps2d
 from .GpuGrouperBase import GpuGrouperBase
+from .PythonGrouper import PythonGrouper
 

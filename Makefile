@@ -339,6 +339,7 @@ LIB_SRCFILES = \
   src_lib/LaggedDownsamplingKernelParams.cpp \
   src_lib/MegaRingbuf.cpp \
   src_lib/PeakFindingKernel.cu \
+  src_lib/PythonGrouper.cpp \
   src_lib/Receiver.cpp \
   src_lib/ReferenceDedisperser.cpp \
   src_lib/ReferenceLagbuf.cpp \
@@ -542,6 +543,7 @@ PYFILES = \
   pirate_frb/simpulse/plot_pulses.py \
   pirate_frb/kernels/__init__.py \
   pirate_frb/kernels/GpuGrouperBase.py \
+  pirate_frb/kernels/PythonGrouper.py \
   pirate_frb/kernels/GpuDetrenderLps1d.py \
   pirate_frb/kernels/GpuDetrenderLps2d.py \
   pirate_frb/kernels/GpuDequantizationKernel.py \
@@ -558,6 +560,7 @@ PYFILES = \
   pirate_frb/tests/test_network.py \
   pirate_frb/tests/test_offline_grouper.py \
   pirate_frb/tests/test_pulse_injection.py \
+  pirate_frb/tests/test_python_grouper.py \
   pirate_frb/tests/test_server.py \
   pirate_frb/tests/test_sifter_client.py \
   pirate_frb/tests/test_snrmap_file.py \
@@ -631,6 +634,7 @@ HFILES = \
   include/pirate/MegaRingbuf.hpp \
   include/pirate/network_utils.hpp \
   include/pirate/PeakFindingKernel.hpp \
+  include/pirate/PythonGrouper.hpp \
   include/pirate/Receiver.hpp \
   include/pirate/ReferenceLagbuf.hpp \
   include/pirate/ReferenceTree.hpp \

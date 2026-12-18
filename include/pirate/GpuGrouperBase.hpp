@@ -29,6 +29,7 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 // (an FrbSnrMap) per process_batch() call, and produces FrbEventLists. Subclasses:
 //
 //   - GpuBowtieGrouper (GpuBowtieGrouper.hpp) runs in this process, on the caller's stream.
+//   - PythonGrouper (PythonGrouper.hpp) calls a python subclass's hook, synchronously.
 //   - GpuExternalGrouper (GpuExternalGrouper.hpp) forwards each batch to a grouper process,
 //     which produces the events itself.
 //
@@ -83,9 +84,9 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 // ends the stream: get_events() returns std::nullopt once the lists of every call have been
 // delivered.
 //
-// Synchronous groupers. A subclass whose process_batch() waits for the GPU works, but attached
-// to GpuDedisperser it stalls the thread that queues all of the dedisperser's GPU work (the
-// caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
+// Synchronous groupers. A subclass whose process_batch() waits for the GPU (e.g. PythonGrouper)
+// works, but attached to GpuDedisperser it stalls the thread that queues all of the
+// dedisperser's GPU work (the caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
 //
 // Stoppable class (notes/stoppable_class.md), with its stop-pattern state in the base class.
 // Subclasses classify their own methods. In the base class, process_batch(), flush(),
