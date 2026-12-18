@@ -2968,11 +2968,16 @@ def parse_run_offline_dedisperser(subparsers):
                         help="dedispersion config yaml")
     parser.add_argument("--max-chunks", type=int, default=None,
                         help="only process the first N chunks of each beam (default: all)")
+    parser.add_argument("--snrmap-dir", default=None, metavar="DIR",
+                        help="also write each beam's SNR maps to DIR/snrmap_beam<BEAM>_chunk<FIRST>.asdf"
+                             " (format: notes/snrmap_format.md). DIR is created if needed; it must not"
+                             " be ACQDIR or inside it")
 
 
 def run_offline_dedisperser_command(args):
     from .run_offline_dedisperser import run_offline_dedisperser
-    run_offline_dedisperser(args.acqdir, args.config, max_chunks=args.max_chunks)
+    run_offline_dedisperser(args.acqdir, args.config, max_chunks=args.max_chunks,
+                            snrmap_dir=args.snrmap_dir)
 
 
 ######################################  run toy_sifter command  #####################################

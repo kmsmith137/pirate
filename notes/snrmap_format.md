@@ -350,8 +350,9 @@ finishes the file on a normal exit and deletes it on an exception:
 The two producers in pirate:
 
 - `pirate_frb run offline_dedisperser ACQDIR CONFIG --snrmap-dir DIR` writes one file per beam,
-  `DIR/snrmap_beam<beam_id>_chunk<ichunk_first>.asdf`, from the `FrbSnrMap` of each chunk, with
-  the first frame's X-engine metadata.
+  `DIR/snrmap_beam<beam_id>_chunk<ichunk_first>.asdf`, from the `FrbSnrMap` of each chunk
+  (`ichunk_first` is the first frame's `time_chunk_index`), with the first frame's X-engine
+  metadata. With `--max-chunks N`, each file holds the first N chunks of its beam.
 - The CHIME port (`pirate_frb cfrb run_acq`) writes `snrmap.asdf` into each beam's run
   directory, with no X-engine metadata. Its chunks are on the absolute chunk grid
   (`ichunk_first` = the first data block's FPGA count / (384 * time_samples_per_chunk)).
