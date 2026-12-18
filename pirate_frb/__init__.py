@@ -45,6 +45,7 @@ from .run_toy_grouper import run_toy_grouper
 from .Acquisition import Acquisition
 from .OfflineDedisperser import OfflineDedisperser
 from .SnrMapFile import SnrMapFile, SnrMapWriter
+from .ChordIncoherentFile import ChordIncoherentFile
 from .run_offline_dedisperser import run_offline_dedisperser
 
 # GpuDedisperser carries method injections, so it is imported from its per-class

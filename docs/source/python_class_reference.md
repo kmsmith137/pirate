@@ -30,6 +30,7 @@ classes/AssembledFrame
 classes/AssembledFrameAllocator
 classes/AssembledFrameSet
 classes/BumpAllocator
+classes/ChordIncoherentFile
 classes/DedispersionConfig
 classes/DedispersionPlan
 classes/DedispersionTree
