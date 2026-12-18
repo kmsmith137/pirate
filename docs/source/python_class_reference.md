@@ -55,6 +55,8 @@ classes/ReferenceDedisperser
 classes/SimulatedFrameFactory
 classes/SinglePulse
 classes/SlabAllocator
+classes/SnrMapFile
+classes/SnrMapWriter
 classes/ThreadAffinity
 classes/XEngineMetadata
 ```

@@ -417,6 +417,7 @@ PYFILES = \
   pirate_frb/run_toy_sifter.py \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
+  pirate_frb/SnrMapFile.py \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \
   pirate_frb/chimefrb/__init__.py \
@@ -554,6 +555,7 @@ PYFILES = \
   pirate_frb/tests/test_pulse_injection.py \
   pirate_frb/tests/test_server.py \
   pirate_frb/tests/test_sifter_client.py \
+  pirate_frb/tests/test_snrmap_file.py \
   pirate_frb/tests/test_subbands.py \
   pirate_frb/tests/utils.py \
   pirate_frb/utils.py \

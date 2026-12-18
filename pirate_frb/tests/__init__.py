@@ -13,5 +13,6 @@ from .test_network import test_network, test_slow_subscriber
 from .test_pulse_injection import test_pulse_injection, test_pulse_invariants
 from .test_server import test_server
 from .test_sifter_client import test_sifter_client
+from .test_snrmap_file import test_snrmap_file
 from .test_subbands import test_frequency_subbands_parity, test_subband_property
 
