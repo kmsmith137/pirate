@@ -47,6 +47,7 @@ classes/FrbSnrMap
 classes/FrequencySubbands
 classes/GpuBowtieGrouper
 classes/GpuDedisperser
+classes/GpuGrouperBase
 classes/GpuGrouperHistogram
 classes/GrouperHistogram
 classes/Hardware

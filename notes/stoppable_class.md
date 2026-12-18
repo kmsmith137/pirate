@@ -95,7 +95,8 @@ each cv's "signaled on:" list therefore includes `stop()`.
 ## pybind11 bindings
 
 - Stoppable classes use a shared_ptr holder:
-  `py::class_<X, std::shared_ptr<X>>`.
+  `py::class_<X, std::shared_ptr<X>>`, or `py::smart_holder` if python may subclass
+  them (see "Member bindings and thread-safety" in [notes/pybind11.md](pybind11.md)).
 
 - Any binding that can block (entry points that wait, `poll_from_python`)
   releases the GIL via `py::call_guard<py::gil_scoped_release>()` -- the
@@ -270,8 +271,9 @@ stoppable/thread-backed classes:
     code does not implement. Verify every synchronization comment against
     the code -- in past review, stale comments were about as common as real
     bugs, and each one misleads the next reviewer.
-11. pybind11: missing shared_ptr holder; missing GIL release on a blocking
-    binding; `def_readonly` of a lock-protected member.
+11. pybind11: missing shared_ptr holder (or smart_holder, for a class that python
+    subclasses); missing GIL release on a blocking binding; `def_readonly` of a
+    lock-protected member.
 
 Closely related: the "thread-backed class" is a special case of a stoppable class, in which objects have one or more worker threads
 whose lifetime is tied to the object lifetime. Every thread-backed class is stoppable, but not vice versa. See notes/thread_backed_class.md

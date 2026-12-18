@@ -157,6 +157,16 @@ The rules:
   pattern's "accessed through a shared_ptr" rule and lets instances be
   passed to other C++ components that retain a reference.
 
+  Exception: a stoppable class that python may subclass (through a trampoline) uses
+  `py::smart_holder` instead, and so do its base classes and every subclass bound in C++
+  (pybind11 doesn't check that a hierarchy uses one holder). With a `std::shared_ptr`
+  holder, a C++ component that keeps the object after python has dropped its last
+  reference loses the python half, and the next call into the hook fails ("Tried to call
+  pure virtual function"); `py::smart_holder` keeps it alive. It still converts to
+  `std::shared_ptr<X>` arguments. The example is `GpuGrouperBase` / `GpuBowtieGrouper` /
+  `PythonGrouper` (see the comment at the `GpuGrouperBase` binding). Don't give such a class
+  `std::enable_shared_from_this`: pybind11 3.0 doesn't support it with a trampoline.
+
 ## Array conversion: streams, validation, overloads
 
 - Array conversion is zero-copy and does NO cuda stream synchronization:

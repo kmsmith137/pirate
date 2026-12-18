@@ -65,9 +65,12 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //
 // Events. A grouper hands off each FrbEventList it produces (GpuGrouperBase::_put_events()):
 //
-//   - Every list has coverage (FrbEventList::set_coverage()), and lists come in seq_id order:
-//     batch by batch, and every list of chunk i before any list of chunk i+1. FrbSifterClient
-//     requires this order.
+//   - Exactly one list per process_batch() call, including the calls that flush() makes, in
+//     call (seq_id) order. Each list's coverage (FrbEventList::set_coverage()) is the call's
+//     absolute chunk (ichunk_zero_based + initial_chunk) and the batch's beams, even if its
+//     events come from earlier data (as the bowtie's do). _put_events() checks this, and a
+//     missing, extra or out-of-order list stops the grouper. FrbSifterClient requires this
+//     order. (GpuExternalGrouper makes no lists: the grouper process makes the events.)
 //   - With a sifter client (Params::sifter_client), each list goes to
 //     FrbSifterClient::send_events(), which doesn't block, and copies its input. Its errors
 //     (e.g. a full queue) stop the grouper, and the next process_batch() rethrows them.
@@ -214,11 +217,13 @@ protected:
     // returning). Subclasses that deliver lists asynchronously override it.
     virtual void _end_of_stream();
 
-    // Hands off one list, which must have coverage. Thread-safe. Default: the sifter client, or
-    // the queue that get_events() reads.
+    // Hands off the list of the next call, in seq_id order (see "Events" above), and throws if
+    // its coverage isn't that call's. Thread-safe. Default: the sifter client, or the queue that
+    // get_events() reads.
     virtual void _put_events(const FrbEventList &events);
 
-    // Marks the end of the stream, for get_events().
+    // Marks the end of the stream, for get_events(). Throws unless every call has delivered its
+    // list.
     void _finish_events();
 
     // Called once, by the first stop(), after the stopped state is set and with the mutex
@@ -255,8 +260,9 @@ protected:
     std::deque<FrbEventList> event_queue;   // protected by 'mutex'
     bool events_finished = false;           // protected by 'mutex'
 
-    long next_seq_id = 0;    // the seq_id that process_batch() expects next; protected by 'mutex'
-    bool flushed = false;    // set by flush(); protected by 'mutex'
+    long next_seq_id = 0;       // the seq_id that process_batch() expects next; protected by 'mutex'
+    long next_put_seq_id = 0;   // the seq_id whose list _put_events() expects next; protected by 'mutex'
+    bool flushed = false;       // set by flush(); protected by 'mutex'
 
     // Entry-point body. The public method stops the object if the body throws.
     void _flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,

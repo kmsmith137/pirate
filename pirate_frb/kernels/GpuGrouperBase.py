@@ -1,26 +1,28 @@
-"""GpuBowtieGrouper method injections (+ re-export of the pybind11 class)."""
+"""GpuGrouperBase method injections (+ re-export of the pybind11 class)."""
 
 import ksgpu
-from ..pirate_pybind11 import GpuBowtieGrouper
+from ..pirate_pybind11 import GpuGrouperBase
 
 
-@ksgpu.inject_methods(GpuBowtieGrouper)
-class GpuBowtieGrouperInjections:
-    # No class docstring here: GpuBowtieGrouper's docstring lives in the pybind11
-    # binding (option 1 in notes/docstrings.md); this injector adds a stream
-    # argument for process_batch() and flush().
+@ksgpu.inject_methods(GpuGrouperBase)
+class GpuGrouperBaseInjections:
+    # No class docstring here: GpuGrouperBase's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). This injector adds a stream argument for
+    # process_batch() and flush(), which the subclasses (GpuBowtieGrouper, PythonGrouper)
+    # inherit.
 
     # Save references to the C++ methods, which take a raw stream pointer.
-    _cpp_process_batch = GpuBowtieGrouper.process_batch
-    _cpp_flush = GpuBowtieGrouper.flush
+    _cpp_process_batch = GpuGrouperBase.process_batch
+    _cpp_flush = GpuGrouperBase.flush
 
     def process_batch(self, batch, zeroed_scratch, stream=None):
-        """Process one batch: the next chunk of the next batch of beams (async).
+        """Process one batch: the next chunk of the next batch of beams.
 
-        Queues the grouper's kernels on ``stream`` and returns. The call's events arrive
-        later, through :meth:`get_events`. Blocks only if the grouper's event thread is a
-        few calls behind. Raises after :meth:`flush`, and if the grouper was stopped by an
-        error.
+        Queues the grouper's GPU work on ``stream``. GpuBowtieGrouper returns at once (its
+        list arrives later), and blocks only if its event thread is a few calls behind. A
+        PythonGrouper returns once the work has finished and the list has been handed off.
+        The call's list goes to the sifter client, or to :meth:`get_events`. Raises after
+        :meth:`flush`, and if the grouper was stopped by an error.
 
         Parameters
         ----------
@@ -48,8 +50,9 @@ class GpuBowtieGrouperInjections:
 
     def flush(self, scratch_batch, zeroed_scratch, stream=None):
         """End the stream: process ``flush_nchunks`` chunks of zeros (one
-        :meth:`process_batch` call per batch), which report the cells that are still
-        undecided. Then :meth:`get_events` returns those calls' lists, followed by None.
+        :meth:`process_batch` call per batch), which report the events that the grouper is
+        still holding back. Then :meth:`get_events` returns those calls' lists, followed by
+        None.
 
         Must come after a whole chunk (every batch of the last chunk). Afterwards,
         process_batch() and flush() raise.
@@ -58,7 +61,8 @@ class GpuBowtieGrouperInjections:
         ----------
         scratch_batch : FrbSnrMap
             One batch with the plan's shapes and dtype, on the GPU, each array contiguous.
-            flush() zeroes it on ``stream``, and its metadata (chunk, beam) is ignored.
+            flush() zeroes it on ``stream``, and its metadata (chunk, beam) is ignored. If
+            ``flush_nchunks`` is 0, it is unused.
         zeroed_scratch : cupy.ndarray
             As in :meth:`process_batch`.
         stream : cupy.cuda.Stream or None, optional

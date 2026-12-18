@@ -13,12 +13,14 @@
 #include "../include/pirate/CoalescedDdKernel2.hpp"
 #include "../include/pirate/DedispersionBuffer.hpp"
 #include "../include/pirate/DedispersionKernel.hpp"
-#include "../include/pirate/DedispersionPlan.hpp"    // GpuBowtieGrouper constructor argument
+#include "../include/pirate/DedispersionPlan.hpp"    // grouper constructor argument
 #include "../include/pirate/Detrender.hpp"
-#include "../include/pirate/FrbEventList.hpp"        // GpuBowtieGrouper::get_events()
-#include "../include/pirate/FrbSnrMap.hpp"           // GpuBowtieGrouper::process_batch() argument
+#include "../include/pirate/FrbEventList.hpp"        // GpuGrouperBase::get_events()
+#include "../include/pirate/FrbSifterClient.hpp"     // grouper constructor argument
+#include "../include/pirate/FrbSnrMap.hpp"           // GpuGrouperBase::process_batch() argument
 #include "../include/pirate/GpuBowtieGrouper.hpp"
 #include "../include/pirate/GpuDequantizationKernel.hpp"
+#include "../include/pirate/GpuGrouperBase.hpp"
 #include "../include/pirate/LaggedDownsamplingKernel.hpp"
 #include "../include/pirate/MegaRingbuf.hpp"
 #include "../include/pirate/PeakFindingKernel.hpp"
@@ -26,8 +28,13 @@
 #include "../include/pirate/ReferenceTree.hpp"
 #include "../include/pirate/RingbufCopyKernel.hpp"
 #include "../include/pirate/TreeGriddingKernel.hpp"
-#include "../include/pirate/XEngineMetadata.hpp"         // GpuBowtieGrouper constructor argument
+#include "../include/pirate/XEngineMetadata.hpp"         // grouper constructor argument
 #include "../include/pirate/constants.hpp"               // default_poll_cadence_ms (get_events())
+
+// The grouper bindings below use py::smart_holder, which pybind11 3.0 introduced.
+#if PYBIND11_VERSION_MAJOR < 3
+#error "pirate needs pybind11 >= 3.0 (py::smart_holder)"
+#endif
 
 using namespace std;
 using namespace ksgpu;
@@ -1085,34 +1092,35 @@ void register_kernel_bindings(pybind11::module &m)
           .def_static("test_random", &GpuRingbufCopyKernel::test_random, py::call_guard<py::gil_scoped_release>())
     ;
 
-    // GpuBowtieGrouper, with its pipeline interface (allocate(), process_batch(), flush(),
-    // get_events()). It can also be passed unallocated to GpuDedisperser(grouper=), whose
-    // resource_tracker then includes the grouper's memory ('test --serv' sizes its GPU allocator
-    // this way). A shared_ptr holder, since it is a stoppable class, and GpuDedisperser takes a
-    // shared_ptr. Registered before GpuDedisperser, whose grouper=None default needs this type's
-    // holder.
+    // GpuGrouperBase: the GPU grouper interface (allocate(), process_batch(), flush(),
+    // get_events()), which its subclasses inherit. Abstract, so no constructor.
     //
-    // Injections (pirate_frb/kernels/GpuBowtieGrouper.py): process_batch() and flush() with a
-    // cupy stream argument (stream=None), wrapping the stream_ptr forms bound here.
+    // Holder: py::smart_holder, for GpuGrouperBase and its subclasses (GpuBowtieGrouper, and
+    // PythonGrouper below), rather than the std::shared_ptr holder of other stoppable classes
+    // (notes/stoppable_class.md). Python code subclasses PythonGrouper, and smart_holder keeps
+    // the python half of such an object alive for as long as C++ holds it. smart_holder still
+    // converts to std::shared_ptr arguments (e.g. GpuDedisperser's grouper=). A base class and
+    // its subclasses must use the same holder, which pybind11 doesn't check: any future binding
+    // of a GpuGrouperBase subclass (e.g. GpuExternalGrouper) must use py::smart_holder too.
+    // Don't give these classes std::enable_shared_from_this: pybind11 3.0 doesn't support it
+    // together with smart_holder and a trampoline (PythonGrouper's).
     //
-    // Skipped: stop() (the destructor stops the object and joins its event thread, so dropping
-    // the last reference is enough), process_batch_raw(), unpack_events() and to_event_list()
-    // (low-level, for the C++ tests), wait_until_released() and init_ring() (no-ops for this
-    // grouper), get_num_events_dropped(), and the members other than the two below.
-    py::class_<GpuBowtieGrouper, std::shared_ptr<GpuBowtieGrouper>>(m, "GpuBowtieGrouper",
-        "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU. It reduces the\n"
-        "dedisperser's S/N maps (FrbSnrMap) to a short list of events per beam, and hands each\n"
-        "call's events to ``get_events()`` as an FrbEventList with coverage. The grouper params\n"
-        "come from the plan's config (``grouper_*``), which must have them.\n\n"
-        "Constructor: ``GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None)``.\n\n"
-        "- ``plan`` (DedispersionPlan) -- supplies the grouper params, the tree shapes and the\n"
-        "  beam layout. A minimal plan is enough.\n"
-        "- ``initial_chunk`` (int) -- the absolute chunk index of the first chunk, i.e. each\n"
-        "  batch's ``ichunk_fpga_based - ichunk_zero_based``.\n"
-        "- ``xmd`` (XEngineMetadata) -- converts events to physical units, so\n"
-        "  ``process_batch()`` and ``flush()`` need it. Its beam count must equal\n"
-        "  ``plan.beams_per_gpu``, and its sample time must equal the plan's (to 1e-9). Only\n"
-        "  the beam ids and the timing are read.\n\n"
+    // Injections (pirate_frb/kernels/GpuGrouperBase.py): process_batch() and flush() with a
+    // cupy stream argument (stream=None), wrapping the stream_ptr forms bound here. Subclasses
+    // inherit them.
+    //
+    // Skipped: stop() (dropping the last reference is enough: the subclass destructors stop the
+    // object), try_get_events() (the get_events() binding below is its interruptible python form),
+    // init_ring() and wait_until_released() (used only by GpuDedisperser and FrbGrouper.run()),
+    // and the members sifter_client and resource_tracker.
+    py::class_<GpuGrouperBase, py::smart_holder>(m, "GpuGrouperBase",
+        "The GPU grouper interface (include/pirate/GpuGrouperBase.hpp). A grouper consumes the\n"
+        "dedisperser's S/N maps (FrbSnrMap), one batch of beams per ``process_batch()`` call,\n"
+        "and makes exactly one FrbEventList per call, with coverage: the call's absolute chunk\n"
+        "and the batch's beams. The lists go to the grouper's sifter client (a constructor\n"
+        "argument of the subclasses), or else to ``get_events()``.\n\n"
+        "Not constructible. Subclasses: GpuBowtieGrouper (C++), and PythonGrouper, which python\n"
+        "groupers subclass (e.g. ToyGrouper).\n\n"
         "Usage, for chunks ``k = 0, 1, ...`` of one beam (``plan.beams_per_gpu ==\n"
         "plan.beams_per_batch == 1``)::\n\n"
         "    g = GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=ichunk0, xmd=xmd)\n"
@@ -1125,45 +1133,51 @@ void register_kernel_bindings(pybind11::module &m)
         "    g.flush(scratch_batch, zeroed_scratch)\n"
         "    while (events := g.get_events()) is not None:\n"
         "        ...                          # g.flush_nchunks more lists\n\n"
-        "The call for chunk ``k`` reports the cells that its data completes, which lie a few\n"
-        "chunks earlier in time (see \"WHEN EVENTS ARE REPORTED\" in GpuBowtieGrouper.hpp).\n"
-        "``flush()`` reports the rest, by processing chunks of zeros.\n\n"
+        "A grouper may hold events back until it has seen later data (the bowtie does), so a\n"
+        "call's list can report events from earlier chunks. ``flush()`` reports the rest, by\n"
+        "processing ``flush_nchunks`` chunks of zeros.\n\n"
         "Footguns:\n\n"
-        "- Synchronize the stream before dropping the grouper: its kernels write the grouper's\n"
-        "  memory. (After ``get_events()`` has returned a call's list, that call's kernels\n"
-        "  have finished.)\n"
+        "- Synchronize the stream before dropping the grouper: its GPU work may write the\n"
+        "  grouper's memory. (After ``get_events()`` has returned a call's list, that call's GPU\n"
+        "  work has finished.)\n"
         "- ``get_events()`` blocks until the next list. Calling it when no ``process_batch()``\n"
-        "  call is waiting to be delivered blocks until Ctrl-C.\n\n"
+        "  call is waiting to be delivered blocks until Ctrl-C.\n"
+        "- An error stops the grouper, and every later call raises.\n\n"
         "Attributes (read-only):\n\n"
-        "- ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes: the\n"
-        "  largest lag of a cell behind its chunk, in chunks.\n"
+        "- ``plan`` (DedispersionPlan) -- the beam layout and tree shapes that each batch must\n"
+        "  have.\n"
+        "- ``cuda_device_id`` (int) -- the grouper's GPU.\n"
+        "- ``initial_chunk`` (int) -- the absolute index of chunk 0, i.e. each batch's\n"
+        "  ``ichunk_fpga_based - ichunk_zero_based``.\n"
+        "- ``xmd`` (XEngineMetadata or None) -- converts events to physical units.\n"
+        "- ``total_beams``, ``beams_per_batch``, ``ntrees`` (int) -- from the plan.\n"
+        "- ``nbatches`` (int) -- batches per chunk, ``total_beams // beams_per_batch``.\n"
+        "- ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes (0 for a\n"
+        "  grouper that decides each chunk as it arrives).\n"
         "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.")
-          .def(py::init([](std::shared_ptr<DedispersionPlan> plan, int cuda_device_id, long initial_chunk,
-                           std::shared_ptr<XEngineMetadata> xmd) {
-                   GpuGrouperBase::Params params;
-                   params.plan = plan;
-                   params.cuda_device_id = cuda_device_id;
-                   params.initial_chunk = initial_chunk;
-                   params.xmd = xmd;
-                   return GpuBowtieGrouper::create(params);
-               }),
-               py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
-               py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
-               py::call_guard<py::gil_scoped_release>())   // CUDA calls (kernel attributes, events)
-          .def_readonly("flush_nchunks", &GpuBowtieGrouper::flush_nchunks)
-          .def_readonly("zeroed_scratch_nelts", &GpuBowtieGrouper::zeroed_scratch_nelts)
-          .def("allocate", &GpuBowtieGrouper::allocate,
+          .def_readonly("plan", &GpuGrouperBase::plan)
+          .def_readonly("cuda_device_id", &GpuGrouperBase::cuda_device_id)
+          .def_readonly("initial_chunk", &GpuGrouperBase::initial_chunk)
+          .def_readonly("xmd", &GpuGrouperBase::xmd)
+          .def_readonly("total_beams", &GpuGrouperBase::total_beams)
+          .def_readonly("beams_per_batch", &GpuGrouperBase::beams_per_batch)
+          .def_readonly("nbatches", &GpuGrouperBase::nbatches)
+          .def_readonly("ntrees", &GpuGrouperBase::ntrees)
+          .def_readonly("flush_nchunks", &GpuGrouperBase::flush_nchunks)
+          .def_readonly("zeroed_scratch_nelts", &GpuGrouperBase::zeroed_scratch_nelts)
+          .def("allocate", &GpuGrouperBase::allocate,
                py::arg("gpu_allocator"), py::arg("host_allocator"),
-               py::call_guard<py::gil_scoped_release>(),   // allocations, and spawns the event thread
-               "Allocate the grouper's state, and start its event thread. Call once, before\n"
-               "``process_batch()``.\n\n"
-               "``gpu_allocator`` must have flags ``af_gpu | af_zero``, and ``host_allocator``\n"
-               "``af_rhost`` (pinned memory, which the kernels write directly). A BumpAllocator\n"
-               "in dummy mode (capacity -1) is the simplest.")
+               py::call_guard<py::gil_scoped_release>(),   // allocations, and may spawn threads
+               "Allocate the grouper's state. Call once, before ``process_batch()``.\n\n"
+               "A BumpAllocator in dummy mode (capacity -1) is the simplest. GpuBowtieGrouper\n"
+               "needs flags ``af_gpu | af_zero`` for ``gpu_allocator`` and ``af_rhost`` (pinned\n"
+               "memory) for ``host_allocator``, and starts its event thread here. A PythonGrouper\n"
+               "allocates nothing.")
           // Raw forms of process_batch() and flush(), which the injections wrap. They release
-          // the GIL: process_batch() may block for back-pressure (on the event thread).
+          // the GIL: GpuBowtieGrouper's process_batch() may block for back-pressure (on its
+          // event thread), and PythonGrouper's takes the GIL back to call its python hook.
           .def("process_batch",
-               [](GpuBowtieGrouper &self, const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch, uintptr_t stream_ptr) {
+               [](GpuGrouperBase &self, const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch, uintptr_t stream_ptr) {
                    self.process_batch(batch, zeroed_scratch, reinterpret_cast<cudaStream_t>(stream_ptr));
                },
                py::arg("batch"), py::arg("zeroed_scratch"), py::arg("stream_ptr"),
@@ -1171,19 +1185,20 @@ void register_kernel_bindings(pybind11::module &m)
                "The raw form of process_batch(): stream_ptr is an integer. Python callers use the\n"
                "injected process_batch(batch, zeroed_scratch, stream=None), which wraps this.")
           .def("flush",
-               [](GpuBowtieGrouper &self, const FrbSnrMap &scratch_batch, const Array<ulong> &zeroed_scratch, uintptr_t stream_ptr) {
+               [](GpuGrouperBase &self, const FrbSnrMap &scratch_batch, const Array<ulong> &zeroed_scratch, uintptr_t stream_ptr) {
                    self.flush(scratch_batch, zeroed_scratch, reinterpret_cast<cudaStream_t>(stream_ptr));
                },
                py::arg("scratch_batch"), py::arg("zeroed_scratch"), py::arg("stream_ptr"),
                py::call_guard<py::gil_scoped_release>(),
                "The raw form of flush(): stream_ptr is an integer. Python callers use the injected\n"
                "flush(scratch_batch, zeroed_scratch, stream=None), which wraps this.")
-          // get_events() blocks on the event thread, and must stay interruptible by Ctrl-C.
-          // Releasing the GIL for the whole wait would keep Python's signal handler from running,
-          // so wait in steps of constants::default_poll_cadence_ms with the GIL released, and
-          // check for pending Python signals between steps (PyErr_CheckSignals() != 0 means the
-          // SIGINT handler raised KeyboardInterrupt). Same pattern as FrbGrouper._open.
-          .def("get_events", [](GpuBowtieGrouper &self) {
+          // get_events() may block on another thread (the bowtie's event thread), and must stay
+          // interruptible by Ctrl-C. Releasing the GIL for the whole wait would keep Python's
+          // signal handler from running, so wait in steps of constants::default_poll_cadence_ms
+          // with the GIL released, and check for pending Python signals between steps
+          // (PyErr_CheckSignals() != 0 means the SIGINT handler raised KeyboardInterrupt). Same
+          // pattern as FrbGrouper._open.
+          .def("get_events", [](GpuGrouperBase &self) {
                std::optional<FrbEventList> ret;
                for (;;) {
                    bool done;
@@ -1197,13 +1212,61 @@ void register_kernel_bindings(pybind11::module &m)
                "Return the next call's FrbEventList, or None at the end of the stream (after the\n"
                "lists of every ``flush()`` call), or after the grouper was stopped cleanly.\n\n"
                "Lists come in call order, one per ``process_batch()`` call (including those that\n"
-               "``flush()`` makes). Each has coverage: ``ichunk`` is the call's absolute chunk,\n"
-               "the beams are the batch's, and ``coarse_snr_max`` holds each beam's largest S/N\n"
-               "over the cells that the call decided. The events are sorted by beam, then best\n"
-               "first, at most ``plan.config.grouper_max_events_per_beam`` per beam.\n\n"
+               "``flush()`` makes). Each has coverage: ``ichunk`` is the call's absolute chunk, and\n"
+               "the beams are the batch's.\n\n"
                "Blocks until the list is ready, and raises the error if the grouper was stopped\n"
-               "by one, e.g. by a bad argmax token. Ctrl-C interrupts the wait (KeyboardInterrupt)\n"
-               "and leaves the grouper as it was.")
+               "by one. Raises if the grouper has a sifter client. Ctrl-C interrupts the wait\n"
+               "(KeyboardInterrupt) and leaves the grouper as it was.")
+    ;
+
+    // GpuBowtieGrouper. It can also be passed unallocated to GpuDedisperser(grouper=), whose
+    // resource_tracker then includes the grouper's memory ('test --serv' sizes its GPU allocator
+    // this way). Registered before GpuDedisperser, whose grouper=None default needs this type.
+    // Holder: see GpuGrouperBase above.
+    //
+    // Skipped: process_batch_raw(), unpack_events() and to_event_list() (low-level, for the C++
+    // tests), get_num_events_dropped(), and the members other than those of GpuGrouperBase.
+    py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
+        "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
+        "that reduces the dedisperser's S/N maps to a short list of events per beam. The grouper\n"
+        "params come from the plan's config (``grouper_*``), which must have them. See\n"
+        "GpuGrouperBase for the interface and a usage example.\n\n"
+        "Constructor: ``GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None,\n"
+        "sifter_client=None)``.\n\n"
+        "- ``plan`` (DedispersionPlan) -- supplies the grouper params, the tree shapes and the\n"
+        "  beam layout. A minimal plan is enough.\n"
+        "- ``initial_chunk`` (int) -- the absolute chunk index of the first chunk, i.e. each\n"
+        "  batch's ``ichunk_fpga_based - ichunk_zero_based``.\n"
+        "- ``xmd`` (XEngineMetadata) -- converts events to physical units, so\n"
+        "  ``process_batch()`` and ``flush()`` need it. Its beam count must equal\n"
+        "  ``plan.beams_per_gpu``, and its sample time must equal the plan's (to 1e-9). Only\n"
+        "  the beam ids and the timing are read.\n"
+        "- ``sifter_client`` (FrbSifterClient or None) -- if given, the grouper's event thread\n"
+        "  hands each list to ``sifter_client.send_events()``, and ``get_events()`` raises.\n\n"
+        "``allocate()`` needs flags ``af_gpu | af_zero`` (GPU) and ``af_rhost`` (host: pinned\n"
+        "memory, which the kernels write directly), and starts the event thread.\n"
+        "``process_batch()`` queues two kernels on the stream and returns; it blocks only if the\n"
+        "event thread is a few calls behind. Its batch must stay unchanged until the stream has\n"
+        "finished that work.\n\n"
+        "Each call's list holds the events that the call's data completes, which lie a few\n"
+        "chunks earlier in time (see \"WHEN EVENTS ARE REPORTED\" in GpuBowtieGrouper.hpp),\n"
+        "sorted by beam, then best first, at most ``plan.config.grouper_max_events_per_beam`` per\n"
+        "beam. Its ``coarse_snr_max`` holds each beam's largest S/N over the cells that the call\n"
+        "decided. ``flush_nchunks`` is the largest lag of a cell behind its chunk, in chunks.")
+          .def(py::init([](std::shared_ptr<DedispersionPlan> plan, int cuda_device_id, long initial_chunk,
+                           std::shared_ptr<XEngineMetadata> xmd, std::shared_ptr<FrbSifterClient> sifter_client) {
+                   GpuGrouperBase::Params params;
+                   params.plan = plan;
+                   params.cuda_device_id = cuda_device_id;
+                   params.initial_chunk = initial_chunk;
+                   params.xmd = xmd;
+                   params.sifter_client = sifter_client;
+                   return GpuBowtieGrouper::create(params);
+               }),
+               py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
+               py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
+               py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
+               py::call_guard<py::gil_scoped_release>())   // CUDA calls (kernel attributes, events)
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),

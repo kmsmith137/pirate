@@ -64,7 +64,7 @@ dependencies:
   - mkl-devel
 
   # Python build-time headers
-  - pybind11
+  - pybind11>=3     # pin: the grouper bindings use py::smart_holder (pybind11 3.0)
   - numpy
 
   # Python runtime

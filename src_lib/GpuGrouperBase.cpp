@@ -236,17 +236,37 @@ void GpuGrouperBase::_put_events(const FrbEventList &events)
     events.check();
     xassert(events.has_coverage());
 
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+
+        // One list per call, in call order (see "Events" in GpuGrouperBase.hpp).
+        long seq_id = next_put_seq_id;
+        long ichunk = initial_chunk + seq_id / nbatches;
+        long b0 = (seq_id % nbatches) * beams_per_batch;
+        long b1 = b0 + beams_per_batch;
+
+        if ((seq_id >= next_seq_id) || (events.ichunk != ichunk) || (events.ibeam_start != b0) || (events.ibeam_end != b1)) {
+            stringstream ss;
+            ss << "GpuGrouperBase::_put_events(): expected the list of process_batch() call seq_id=" << seq_id
+               << " (chunk " << ichunk << ", beams [" << b0 << "," << b1 << ")), got a list for chunk " << events.ichunk
+               << ", beams [" << events.ibeam_start << "," << events.ibeam_end << "), after " << next_seq_id
+               << " calls. A grouper must deliver exactly one list per call, in call order.";
+            throw runtime_error(ss.str());
+        }
+
+        next_put_seq_id++;
+
+        if (!sifter_client) {
+            _throw_if_stopped("GpuGrouperBase::_put_events");
+            xassert(!events_finished);
+            event_queue.push_back(events);
+        }
+    }
+
     // FrbSifterClient::send_events() doesn't block, and copies 'events'.
     if (sifter_client) {
         sifter_client->send_events(events);
         return;
-    }
-
-    {
-        std::lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("GpuGrouperBase::_put_events");
-        xassert(!events_finished);
-        event_queue.push_back(events);
     }
 
     // notify_one is sound: every events_cv waiter is in get_events() (same predicate), and one
@@ -259,6 +279,14 @@ void GpuGrouperBase::_finish_events()
 {
     {
         std::lock_guard<std::mutex> lock(mutex);
+
+        if (next_put_seq_id != next_seq_id) {
+            stringstream ss;
+            ss << "GpuGrouperBase: the stream ended after " << next_seq_id << " process_batch() calls, but only "
+               << next_put_seq_id << " event lists were delivered. A grouper must deliver exactly one list per call.";
+            throw runtime_error(ss.str());
+        }
+
         events_finished = true;
     }
 
