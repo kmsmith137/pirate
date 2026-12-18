@@ -6,6 +6,7 @@ from .coverage import report_coverage
 from .test_assembled_frame_allocator import test_assembled_frame_allocator
 from .test_assembled_frame_asdf import test_assembled_frame_asdf
 from .test_atomic_out import test_atomic_out
+from .test_chord_incoherent_file import test_chord_incoherent_file
 from .test_decode_argmax import test_decode_argmax
 from .test_dedispersion_config import test_primary_tree_chains, test_random_args_flags
 from .test_gpu_pf_kernel_bindings import test_gpu_pf_kernel_bindings

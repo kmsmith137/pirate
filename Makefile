@@ -549,6 +549,7 @@ PYFILES = \
   pirate_frb/tests/test_assembled_frame_allocator.py \
   pirate_frb/tests/test_assembled_frame_asdf.py \
   pirate_frb/tests/test_atomic_out.py \
+  pirate_frb/tests/test_chord_incoherent_file.py \
   pirate_frb/tests/test_decode_argmax.py \
   pirate_frb/tests/test_dedispersion_config.py \
   pirate_frb/tests/test_gpu_pf_kernel_bindings.py \
