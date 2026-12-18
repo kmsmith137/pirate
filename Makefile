@@ -418,6 +418,7 @@ PYFILES = \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
+  pirate_frb/ChordIncoherentFile.py \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \
   pirate_frb/chimefrb/__init__.py \
