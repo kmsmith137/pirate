@@ -482,10 +482,11 @@ cell of both nests. An event is a connected group of grid cells at or above a th
 and 10 by default), and events of the two runs match if they come within 2 cells. Two runs of one
 code differ, because the mask filler fills masked samples with random numbers (an unseeded
 generator in the old code, a seed in pirate's); `--floor` names pairs of such runs, whose 95th
-percentiles of the SNR difference of matched events (per threshold) and of the weights' ratio
-over its running median (per band) are the floors that two of the causes use. A comparison with
-the old pipeline takes about 75 s for the 12 beams with two floor pairs, an identity check 3 s
-per beam.
+percentiles of the SNR difference of events (each event of either run against the other's
+maximum nearby, per threshold; not only matched events, since on quiet data most events near the
+threshold are unmatched) and of the weights' ratio over its running median (per band) are the
+floors that two of the causes use. A comparison with the old pipeline takes about 75 s for the 12
+beams with two floor pairs, an identity check 3 s per beam.
 
 **The runs**: pirate's runs of "Pirate's whole search of saved data"; `$R/running_seed1/sb`
 (subbands, the mask filler's seed 1), for the floor; `$R/identity_rerun/sb/beam_2121`, a second

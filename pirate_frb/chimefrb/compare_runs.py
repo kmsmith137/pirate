@@ -679,16 +679,19 @@ def identity_beam(beam, dir_a, dir_b):
 
 
 def floor_beam(beam, dir_a, dir_b, opts):
-    """What a floor pair gives from one beam: per threshold, the |SNR difference| of matched
-    events and the counts; a Hist of |q - 1| over every trial both runs have; and with a pulsar,
-    the SNR ratios of matched pulses."""
+    """What a floor pair gives from one beam: per threshold, the |SNR difference| of every event
+    (against the other run's maximum nearby) and the counts; a Hist of |q - 1| over every trial
+    both runs have; and with a pulsar, the SNR ratios of matched pulses."""
     (ra, rb, G, va, vb) = _open_pair(dir_a, dir_b)
     window = ratio_window(G.chunk_seconds)
     ev = _events_beam(va, vb, opts['thresholds'], None, None, None, window, False, False)
     res = dict(beam=beam, events={})
     for (th, recs) in ev.items():
-        m = [abs(r['snr'] - r['other_max']) for r in recs if r['matched']]
-        res['events'][th] = dict(dsnr=m, nmatched=len(m), nevents=len(recs))
+        # Every event of either run, not only matched ones: on quiet data most events are noise
+        # near the threshold that the other run has just below it, and the few matched events
+        # would give a floor that is far too small.
+        m = [abs(r['snr'] - r['other_max']) for r in recs]
+        res['events'][th] = dict(dsnr=m, nmatched=sum(1 for r in recs if r['matched']), nevents=len(recs))
     res['q'] = weight_floor_hists(va, vb, window)
     if opts['pulsar'] is not None:
         p = pulsar_beam(va, vb, *opts['pulsar'], verbose=False)
@@ -1001,7 +1004,7 @@ def _report_events(say, res, thresholds, floor_res, snr_floor, w_floor, verbose)
             (nm, ne) = (sum(r['events'][th]['nmatched'] for r in rs), sum(r['events'][th]['nevents'] for r in rs))
             parts.append(f'{np.percentile(d, 95) if d else np.nan:.3f} at {th:g} ({nm} of {ne} events matched)')
         fl = {band: h.percentile(95) for (band, h) in _pool_floor_hists(rs).items()}
-        say(f'  floor pair {fa} vs {fb}: 95th percentile of |SNR difference| of matched events ' + ', '.join(parts)
+        say(f'  floor pair {fa} vs {fb}: 95th percentile of |SNR difference| of events (each against the other run\'s maximum nearby) ' + ', '.join(parts)
             + f'; of |q - 1|, per band: {_floors_text(fl)}')
     if snr_floor is None:
         say('  no --floor: the causes "near threshold" and "normalization" are not assigned')

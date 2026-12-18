@@ -2483,8 +2483,9 @@ The report:
 
 --floor A1 B1 (repeatable) names two runs of one code that differ only in the random numbers the
 mask filler puts under the mask (e.g. two seeds of pirate, or two runs of the old pipeline): the
-95th percentiles of their matched events' SNR difference (per threshold) and of their weights'
-normalized ratio (per band) are the floors of the causes above, the larger over the pairs.
+95th percentiles of their events' SNR difference (each event of either run against the other's
+maximum nearby, per threshold) and of their weights' normalized ratio (per band) are the floors
+of the causes above, the larger over the pairs.
 Comparing such a pair directly prints the same numbers."""
     parser = subparsers.add_parser("compare_runs", help=help_text, description=description,
                                    formatter_class=argparse.RawDescriptionHelpFormatter)
