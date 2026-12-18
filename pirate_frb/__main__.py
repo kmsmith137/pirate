@@ -1691,7 +1691,7 @@ def parse_run(subparsers):
     help_text = "Subcommand for running server/grouper/fake-xengine/etc (see run --help)"
     sub = _add_group(subparsers, "run", help_text)
     parse_run_server(sub)
-    parse_run_toy_grouper(sub)
+    parse_run_grouper(sub)
     parse_run_offline_dedisperser(sub)
     parse_run_offline_grouper(sub)
     parse_run_toy_sifter(sub)
@@ -2869,7 +2869,7 @@ def parse_run_server(subparsers):
                                help='Run without a grouper.')
     grouper_group.add_argument('-e', '--external-grouper', action='store_true',
                                help="Use an external grouper process (e.g. 'pirate_frb run "
-                                    "toy_grouper') at the server yaml's grouper_ip_addrs, "
+                                    "grouper --toy') at the server yaml's grouper_ip_addrs, "
                                     "instead of the in-process bowtie grouper.")
     parser.add_argument('-D', '--no-dedispersion', action='store_true',
                         help='Skip ALL GPU work in the processing thread: data '
@@ -2900,25 +2900,30 @@ def run_server_command(args):
                quiet=args.quiet)
 
 
-######################################  run toy_grouper command  #####################################
+######################################  run grouper command  #####################################
 
 
-def parse_run_toy_grouper(subparsers):
-    help_text = "Toy FrbGrouper consumer(s): per-chunk peak SNR + argmax, optionally reported to a sifter"
-    parser = subparsers.add_parser("toy_grouper", help=help_text, description=help_text)
-    parser.set_defaults(func=run_toy_grouper_command)
+def parse_run_grouper(subparsers):
+    help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -e'), run the bowtie"
+                 " grouper (or with --toy, the toy grouper) on them, and send the events to a sifter")
+    parser = subparsers.add_parser("grouper", help=help_text, description=help_text)
+    parser.set_defaults(func=run_grouper_command)
     parser.add_argument('grouper_addrs', nargs='+', metavar='grouper_addr',
                         help="FrbGrouper listen address(es) 'ip:port' (e.g. 127.0.0.1:7000). "
                              "With more than one, each grouper runs in its own child "
                              "subprocess; if any child exits, the parent and all siblings exit.")
+    parser.add_argument('--toy', action='store_true',
+                        help="Run the toy grouper (one event per beam per chunk, at its best candidate; "
+                             "prints one line per chunk) instead of the bowtie grouper. The bowtie needs "
+                             "grouper params (grouper_*) in the server's dedispersion config.")
+    parser.add_argument('-t', '--snr-threshold', type=float, default=None, metavar='SNR_THRESHOLD',
+                        help="Toy only: the S/N threshold of an event (default: the server's "
+                             "grouper_snr_threshold, or 10 if its config has no grouper params).")
     parser.add_argument('-d', '--delay', type=float, default=0.0, metavar='SECONDS',
-                        help="Artificial per-chunk delay (seconds) inserted into the grouper "
-                             "loop, e.g. -d 0.001 for a 1 ms delay (default: 0, no delay).")
-    parser.add_argument('-t', '--snr-threshold', type=float, default=10.0, metavar='SNR_THRESHOLD',
-                        help="Emit one event per chunk per beam whose peak SNR exceeds this "
-                             "threshold (default: 10).")
+                        help="Toy only: artificial per-chunk delay (seconds) in the grouper, e.g. "
+                             "-d 0.001 for a 1 ms delay (default: 0, no delay).")
     parser.add_argument('--histogram', metavar='STEM',
-                        help="Write histograms of steady-state SNR values (all values, plus "
+                        help="Toy only: write histograms of steady-state SNR values (all values, plus "
                              "per-(beam, chunk) maxes; warmup values are excluded) to 'STEM.pkl', "
                              "plus a plot 'STEM.pdf', upon termination. With multiple groupers, "
                              "the i-th grouper writes 'STEM<i>.pkl' / 'STEM<i>.pdf' (e.g. "
@@ -2931,15 +2936,21 @@ def parse_run_toy_grouper(subparsers):
                               help="Run without a sifter (don't send any sifter RPCs).")
 
 
-def run_toy_grouper_command(args):
-    from .run_toy_grouper import run_toy_grouper
+def run_grouper_command(args):
+    from .run_grouper import run_grouper
 
-    # Fail fast (before launching anything): a '.' in the stem means the caller
-    # almost certainly passed a filename. (Checked here, not just in
-    # run_toy_grouper(), so a multi-grouper run errors once in the parent with
-    # the original stem, rather than once per child with an index-mangled one.)
+    # Fail fast (before launching anything), once in the parent rather than once per child.
+    if not args.toy:
+        given = [flag for (flag, value) in (('-t/--snr-threshold', args.snr_threshold is not None),
+                                            ('-d/--delay', args.delay != 0), ('--histogram', args.histogram is not None))
+                 if value]
+        if given:
+            raise ValueError(f"run grouper: {', '.join(given)}: only the toy grouper (--toy) takes these")
+    # A '.' in the stem means the caller almost certainly passed a filename. (Checked here, not
+    # just in run_grouper(), so that a multi-grouper run errors with the original stem, rather
+    # than once per child with an index-mangled one.)
     if args.histogram and ('.' in args.histogram):
-        raise ValueError(f"run_toy_grouper: --histogram takes a filename STEM, got {args.histogram!r} "
+        raise ValueError(f"run grouper: --histogram takes a filename STEM, got {args.histogram!r} "
                          f"(contains a '.', looks like a full filename). The '.pkl' suffix is appended "
                          f"automatically, with a per-grouper index if there are multiple groupers.")
     # A single grouper runs in this process (no subprocess indirection). With more
@@ -2947,14 +2958,17 @@ def run_toy_grouper_command(args):
     # single address), and fail-fast: if any child exits, run_processes() stops the
     # rest. A fresh process (not fork) avoids CUDA-after-fork hazards.
     if len(args.grouper_addrs) == 1:
-        run_toy_grouper(args.grouper_addrs[0], sifter_addr=args.sifter, delay=args.delay,
-                        snr_threshold=args.snr_threshold, histogram_stem=args.histogram)
+        run_grouper(args.grouper_addrs[0], toy=args.toy, sifter_addr=args.sifter, snr_threshold=args.snr_threshold,
+                    delay=args.delay, histogram_stem=args.histogram)
         return
     from .utils import run_processes
-    # Re-pass exactly one of the (mutually-exclusive, required) sifter flags.
+    # Re-pass exactly one of the (mutually-exclusive, required) sifter flags, and the toy flags.
     sifter_flag = ['--sifter', args.sifter] if (args.sifter is not None) else ['--no-sifter']
-    base = [sys.executable, '-m', 'pirate_frb', 'run', 'toy_grouper', *sifter_flag,
-            '--delay', str(args.delay), '--snr-threshold', str(args.snr_threshold)]
+    base = [sys.executable, '-m', 'pirate_frb', 'run', 'grouper', *sifter_flag]
+    if args.toy:
+        base += ['--toy', '--delay', str(args.delay)]
+        if args.snr_threshold is not None:
+            base += ['--snr-threshold', str(args.snr_threshold)]
     # Each child gets a distinct histogram stem (STEM1, STEM2, ...), so the
     # '<stem>.pkl' output filenames don't collide.
     cmds = []
@@ -3187,7 +3201,7 @@ def _install_atomic_hooks():
     supposed to end with an exception in every upstream process), so
     tracebacks are our most common multi-line output. The interpreter's
     default hooks emit them in many small writes, which interleave both with
-    other threads and -- since run_toy_grouper's children share the parent's
+    other threads and -- since 'run grouper''s children share the parent's
     stderr -- with other PROCESSES. Formatting each traceback and emitting it
     in a single write fixes both.
 

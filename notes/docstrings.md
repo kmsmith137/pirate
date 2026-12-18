@@ -38,8 +38,9 @@ Choosing between them -- put the docstring where the class is most naturally des
   context-manager usage pattern, or accessors that return Python wrapper objects -- so
   the narrative (and the read-only-attribute bullet list, per the next section) belongs
   next to that Python code. Examples: `FrbGrouper` (the `with ... as g:` /
-  `g.get_output(...)` API), `GpuDedisperser` (`get_input`/`get_output` context
-  managers), `CudaStreamPool` (accessors returning `ksgpu.CudaStreamWrapper`).
+  `g.run(grouper)` API), `GpuDedisperser` (`get_input`/`get_output` context
+  managers), `PythonGrouper` (the python hook that subclasses implement),
+  `CudaStreamPool` (accessors returning `ksgpu.CudaStreamWrapper`).
 
 Either way the docstring is plain rST/napoleon, so all the conventions below apply
 regardless of which side it lives on.

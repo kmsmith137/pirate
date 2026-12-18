@@ -497,7 +497,8 @@ class RunServerHelper:
             except Exception:
                 grouper_addrs = ' '.join(self.config['grouper_ip_addrs'])
                 sifter = f"-s {self.config['sifter_ip_addr']}" if ('sifter_ip_addr' in self.config) else "(-s SIFTER_ADDR | -S)"
-                atomic_print(f"\nTo start toy grouper(s):  pirate_frb run toy_grouper {sifter} {grouper_addrs}\n\n")
+                atomic_print(f"\nTo start grouper process(es):  pirate_frb run grouper --toy {sifter} {grouper_addrs}"
+                             f"\n(or without --toy, for the bowtie grouper)\n\n")
                 raise
 
         # One ping suffices, since all servers share the sifter address.
@@ -761,7 +762,7 @@ def run_server(server_config_filename, dedispersion_config_filename,
         events to the sifter at the server config's 'sifter_ip_addr'. Needs the
         grouper_* params in the dedispersion config.
       - 'external': each server feeds an external grouper process (e.g.
-        'pirate_frb run toy_grouper') at the server config's 'grouper_ip_addrs'.
+        'pirate_frb run grouper --toy') at the server config's 'grouper_ip_addrs'.
       - 'none': no grouper.
 
     no_dedispersion (default False): if True, the processing thread skips ALL

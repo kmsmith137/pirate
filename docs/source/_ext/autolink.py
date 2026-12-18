@@ -107,7 +107,7 @@ def _entry_fields(entry):
 def _build_registry(app):
     env = app.env
     class_by_name = {}    # 'XEngineMetadata' and full dotted -> (docname, id)
-    member_by_name = {}   # 'FrbGrouper.get_output' -> (docname, id)
+    member_by_name = {}   # 'GpuGrouperBase.get_events' -> (docname, id)
     fullnames = {}        # exact fullname -> (docname, id)
 
     py = env.domains['py'].objects if 'py' in env.domains else {}

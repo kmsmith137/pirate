@@ -9,6 +9,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -27,6 +28,7 @@ namespace pirate {
 #endif
 
 struct DedispersionPlan;   // defined in DedispersionPlan.hpp
+struct GpuGrouperBase;     // defined in GpuGrouperBase.hpp
 
 
 // -------------------------------------------------------------------------------------------------
@@ -95,21 +97,22 @@ private:
 //
 // FrbGrouper: gRPC *server* side of the FrbGrouper service (frb_grouper.proto).
 //
-// A downstream Python consumer uses FrbGrouper to receive an FrbServer's
+// A grouper process uses FrbGrouper to receive an FrbServer's
 // GpuDedisperser::snrmap_ringbuf over CUDA IPC. The producer (FrbServer, the
 // gRPC *client*) connects, sends a Handshake (CUDA IPC mem handle + array
 // descriptors + run-context YAML), then streams produced_seq_id as each output
 // batch is written; the consumer streams back consumed_seq_id as it finishes
 // each batch. FrbGrouper opens the IPC handle, reconstructs the ring-buffer
-// arrays as views into the shared GPU memory, and exposes per-batch slices to
-// Python via acquire_output() / release_output().
+// arrays as views into the shared GPU memory, and hands out per-batch slices
+// (acquire_output() / release_output()). run() feeds them to a grouper (any
+// GpuGrouperBase, e.g. a python one), and is how a grouper process uses this class.
 //
 // Thread-backed class. Threads per session: the gRPC Session handler (a gRPC
 // pool thread) IS the "receive thread" (reads produced_seq_id), plus one
 // spawned "send thread" (writes HandshakeReply + consumed_seq_id), plus the
-// Python consumer thread (acquire_output / release_output). stop() unblocks the
-// handler's blocking Read via ServerContext::TryCancel(); see FrbGrouper.cpp
-// for the full threading / teardown rationale.
+// consumer thread (run(), or acquire_output() / release_output()). stop()
+// unblocks the handler's blocking Read via ServerContext::TryCancel(); see
+// FrbGrouper.cpp for the full threading / teardown rationale.
 //
 // Single session only: open() may be called once, and a second concurrent
 // Session RPC is rejected. There is no reconnect support (the intended
@@ -131,7 +134,8 @@ struct FrbGrouper
 
     // The producer's plan, rebuilt from the handshake's two yamls by
     // DedispersionPlan::from_yaml_string(). Supports decode_argmax*() and
-    // compute_steady_state_it0(); it decodes the producer's argmax tokens on its own,
+    // compute_steady_state_it0(), and is the plan for the grouper that run() feeds;
+    // it decodes the producer's argmax tokens on its own,
     // even if this process runs a different pirate_frb build, since each token records the
     // Dcore of the kernel that wrote it.
     //
@@ -196,22 +200,35 @@ struct FrbGrouper
     void start_listening();                   // bind port + spawn send thread (once); non-blocking
     bool wait_for_handshake(int timeout_ms);  // true once handshake done; else waits timeout_ms
 
-    // Blocks until produced_seq_id has been received for 'seq_id'; returns a
-    // per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf.
+    // Entry point. Runs 'grouper' on the producer's batches, in order, until the producer
+    // disconnects: for each seq_id, acquire_output(), grouper->process_batch(), wait until the
+    // grouper has finished reading the batch (stream sync, then wait_until_released()), then
+    // release_output(). Returns the number of batches processed. A producer disconnect is the
+    // normal end; any other error, from this object or the grouper, stops this object (so the
+    // producer sees the disconnect) and is rethrown. Never calls grouper->flush(): the protocol
+    // has no end-of-stream message.
     //
-    // MUST return FrbSnrMap BY VALUE (see the matching note at
-    // GpuDedisperser::acquire_output): the Python binding caches coarse_snr/argmax_token
-    // per FrbSnrMap instance, which relies on each call yielding a fresh object.
+    // Call once, after open(), on the thread that owns the grouper. The grouper (unallocated
+    // or allocated) must match the handshake: cuda_device_id, initial_chunk, total_beams and
+    // beams_per_batch (e.g. built from dedispersion_plan, cuda_device_id, initial_chunk and
+    // xengine_metadata). run() owns the CUDA stream and the zeroed scratch. If the grouper has
+    // no sifter client, its event lists are discarded. run() doesn't stop the grouper: the
+    // caller owns it.
+    //
+    // 'poll', if set, is called every constants::default_poll_cadence_ms while waiting for the
+    // producer, and may throw to end run() (the python binding checks for Ctrl-C). FrbGrouper
+    // keeps a C++ copy of the text of any exception that ends run() (it may be a python
+    // exception, which pybind11 can raise only once).
+    long run(const std::shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll = {});
+
+    // Blocks until produced_seq_id has been received for 'seq_id'; returns a
+    // per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf. Calls come
+    // in order, one at a time (seq_id = 0, 1, 2, ...).
     FrbSnrMap acquire_output(long seq_id);
 
     // Non-blocking: records that the caller is done with 'seq_id'; the send
     // thread will emit CONSUMED(seq_id).
     void release_output(long seq_id);
-
-    // Forwards to DedispersionPlan::compute_steady_state_it0() on the producer's plan from
-    // the handshake -- see DedispersionPlan.hpp for the meaning of the returned array.
-    // Valid only after the handshake.
-    ksgpu::Array<long> _compute_steady_state_it0(long itree) const;
 
     bool is_stopped_pub();   // lock-protected read, for Python polling
 
@@ -242,9 +259,10 @@ private:
     //   Signaled on: the handshake latch in _run_session() (notify_all --
     //   one-shot latch), and stop().
     //
-    // produced_cv -- waiter: acquire_output() (predicate: handshake_done &&
-    //   rb_produced > seq_id, or stopped). At most one thread can be parked
-    //   here: acquire_output() sets 'acquire_pending' before waiting, and a
+    // produced_cv -- waiter: _try_acquire_output(), which acquire_output() and
+    //   run() call (predicate: handshake_done && rb_produced > seq_id, or
+    //   stopped; a timed wait for run()). At most one thread can be parked
+    //   here: it sets 'acquire_pending' before waiting, and a
     //   second concurrent caller throws on that flag instead of waiting (the
     //   consecutive-seq_id cursor xassert alone would NOT reject a second
     //   caller with the SAME seq_id, since rb_acquired advances only after
@@ -279,6 +297,11 @@ private:
     bool send_io_done    = false;   // send thread has stopped touching the stream
     bool opened          = false;   // start_listening() called-once guard (single session)
     bool closed          = false;   // close() idempotency guard
+    bool run_called      = false;   // run() called-once guard
+
+    // Set by _receive_loop() when the producer closes the Session stream (under mutex), just
+    // before it throws. run() then returns normally, instead of rethrowing the error.
+    bool producer_closed = false;
 
     // Serializes concurrent close() calls: the second caller blocks until
     // the first has fully torn down (see FrbGrouper::close()). Leaf-level:
@@ -326,6 +349,14 @@ private:
 
     // Internals.
     void _throw_if_stopped(const char *method_name);   // caller holds mutex
+
+    // acquire_output(), waiting at most 'timeout_ms' (negative: forever). Returns false if the
+    // time ran out, leaving 'out' unchanged and the cursor where it was. For run(), which must
+    // call 'poll' between waits.
+    bool _try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &out);
+
+    // Entry-point body of run(): the checks, then the loop. 'nprocessed' counts the batches.
+    void _run(const std::shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll, long &nprocessed);
 
     // Called from the .cpp service handler. 'ctx' / 'stream' are actually
     // grpc::ServerContext* / grpc::ServerReaderWriter<...>* passed as void* to

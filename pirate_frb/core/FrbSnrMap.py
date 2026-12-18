@@ -11,16 +11,16 @@ class FrbSnrMapInjections:
     """The SNR map of one time chunk, for one batch of beams: for each dedispersion tree, a
     coarse SNR array and an argmax token array.
 
-    Obtained from FrbGrouper.get_output(), GpuDedisperser.get_output(), or
-    OfflineDedisperser.dedisperse(), or built from your own GPU arrays with
+    Obtained from GpuDedisperser.get_output() or OfflineDedisperser.dedisperse(), passed to a
+    PythonGrouper's hook (``_process_batch(batch)``), or built from your own GPU arrays with
     :meth:`from_arrays`.
 
     Example usage::
 
-        with grouper.get_output(ichunk, ibatch) as snrmap:
-            # 'snrmap' has type FrbSnrMap
+        def _process_batch(self, batch):       # in a PythonGrouper subclass
+            # 'batch' has type FrbSnrMap
             # Loop over dedispersion trees.
-            for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
+            for itree, tree_coarse_snr in enumerate(batch.coarse_snr):
                 # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out)
 
     Attributes (all read-only):
@@ -46,9 +46,10 @@ class FrbSnrMapInjections:
     #
     # WHY THIS CACHE IS SAFE -- and the invariant it depends on:
     #
-    # GpuDedisperser.acquire_output(), FrbGrouper.acquire_output() and
-    # FrbSnrMap.from_arrays() return a fresh FrbSnrMap BY VALUE, so pybind creates a
-    # NEW Python object (with a fresh, empty __dict__) for every call. The cache
+    # GpuDedisperser.acquire_output() and FrbSnrMap.from_arrays() return a fresh
+    # FrbSnrMap BY VALUE, and the PythonGrouper trampoline passes its hook a copy
+    # (src_pybind11/pirate_pybind11_kernels.cpp), so pybind creates a NEW Python
+    # object (with a fresh, empty __dict__) for every call. The cache
     # therefore lives and dies with a single batch and can never serve a later
     # batch's arrays. (The members are read-only from python, so the cached lists
     # can't go stale within one object either.)
@@ -58,21 +59,21 @@ class FrbSnrMapInjections:
     # (e.g. GpuDedisperser::snrmap_ringbuf), pybind would hand back the SAME
     # Python object across batches, and this cache would then return stale views
     # into recycled GPU ring-buffer memory -- a silent wrong-answer bug. The C++
-    # declarations (Dedisperser.hpp, FrbGrouper.hpp) carry a matching warning; do
-    # not switch them to return by reference without removing this cache.
+    # declaration (Dedisperser.hpp) and the trampoline carry a matching warning; do
+    # not switch them to a reference without removing this cache.
 
     @functools.cached_property
     def coarse_snr(self):
         """Length-ntrees list of coarse SNR arrays.
 
-        For an FrbSnrMap from get_output(), valid only inside the context manager
-        (see the class docstring)."""
+        For an FrbSnrMap from GpuDedisperser.get_output(), valid only inside the context
+        manager; in a PythonGrouper's hook, only during the call."""
         return self._coarse_snr
 
     @functools.cached_property
     def argmax_token(self):
         """Length-ntrees list of argmax token arrays.
 
-        For an FrbSnrMap from get_output(), valid only inside the context manager
-        (see the class docstring)."""
+        For an FrbSnrMap from GpuDedisperser.get_output(), valid only inside the context
+        manager; in a PythonGrouper's hook, only during the call."""
         return self._argmax_token

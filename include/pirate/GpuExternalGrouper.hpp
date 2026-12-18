@@ -24,7 +24,7 @@ struct FrbGrouperClient;   // defined in FrbGrouper.hpp
 
 
 // GpuExternalGrouper: a GpuGrouperBase that forwards each batch to a grouper in another
-// process (an FrbGrouper, e.g. 'pirate_frb run toy_grouper'), over the frb_grouper.proto
+// process (an FrbGrouper, e.g. 'pirate_frb run grouper'), over the frb_grouper.proto
 // protocol: the ring of batch slots is exported once over CUDA IPC, then each batch passed to
 // process_batch() is announced with a "produced" message once the GPU has written it, and the
 // grouper process acks each batch when it has finished reading it. The grouper process produces

@@ -454,7 +454,7 @@ class GrouperHistogram:
 class GpuGrouperHistogram:
     """Helper class, to accumulate SNR histograms in GPU memory.
 
-    Used in run_toy_grouper.py.
+    Used by ToyGrouper (its 'histogram' option).
 
     It computes two histograms of the dedisperser's peak-finding output (coarse_snr),
     both accumulated on the GPU as the grouper's main loop consumes each chunk.
@@ -463,21 +463,21 @@ class GpuGrouperHistogram:
     chunk. Warmup values are excluded from both, since they are partial sums and
     would be artificially low.
 
-    Intended usage (see run_toy_grouper.py): call add_tree() on each per-tree
+    Intended usage (see ToyGrouper): call add_tree() on each per-tree
     coarse_snr array as it is processed, then finalize() on termination to obtain a
     host-side GrouperHistogram, which handles saving/fitting/plotting. All
     accumulation state is cupy (a few small GPU calls per add_tree); nothing is
     copied to the host until finalize().
 
-    Example (from run_toy_grouper.py)::
+    Example (from ToyGrouper, a PythonGrouper subclass)::
 
         histogram = GpuGrouperHistogram()
         ...
-        # In the grouper main loop, per chunk, per tree. Only chunks that are
+        # In the grouper's hook, per batch, per tree. Only chunks that are
         # ENTIRELY steady-state feed the per-(beam, chunk) max histogram; a
         # partially-steady chunk passes a mask instead.
-        full_steady = ichunk >= grouper.full_steady_ichunk
-        mask = None if full_steady else grouper.steady_state_mask(itree, ichunk)
+        full_steady = ichunk >= self.full_steady_ichunk
+        mask = None if full_steady else self.steady_state_mask(itree, ichunk)
         histogram.add_tree(tree_coarse_snr, itree, full_steady, mask=mask)
         ...
         # On termination: hand off to the host-side class.
@@ -543,7 +543,7 @@ class GpuGrouperHistogram:
         'full_steady' (bool) gates ONLY the per-(beam, chunk) max histogram: the
         group's per-beam max is accumulated only when full_steady is True for every
         call of the group. Pass True only when the WHOLE chunk (all trees, all
-        dm/time) is steady-state (e.g. ichunk >= FrbGrouper.full_steady_ichunk), so
+        dm/time) is steady-state (e.g. ichunk >= PythonGrouper.full_steady_ichunk), so
         that every max sample is a max over the same full set of cells (a clean
         max-of-N). A chunk with full_steady=False contributes no max sample. (The
         plain 'histogram' is unaffected -- it accumulates every masked value.)
@@ -551,7 +551,7 @@ class GpuGrouperHistogram:
         If 'mask' is not None, it must be a boolean cupy array matching the TRAILING
         axes of 'tree_coarse_snr' (e.g. shape (ndm_out, nt_out), applied to every beam), and
         only values where the mask is True are accumulated -- e.g. pass
-        FrbGrouper.steady_state_mask(itree, ichunk) to exclude warmup values. When
+        PythonGrouper.steady_state_mask(itree, ichunk) to exclude warmup values. When
         full_steady is True the mask is all-True, so pass mask=None to skip it.
         """
         import cupy as cp

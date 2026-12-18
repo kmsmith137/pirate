@@ -41,7 +41,7 @@ from .HwtestSender import HwtestSender
 from .Hwtest import Hwtest
 from .Hardware import Hardware
 from .run_server import run_server
-from .run_toy_grouper import run_toy_grouper
+from .run_grouper import run_grouper
 from .Acquisition import Acquisition
 from .OfflineDedisperser import OfflineDedisperser
 from .SnrMapFile import SnrMapFile, SnrMapWriter

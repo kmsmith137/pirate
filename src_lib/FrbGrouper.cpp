@@ -1,5 +1,6 @@
 #include "../include/pirate/FrbGrouper.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"  // DedispersionPlan::from_yaml_string()
+#include "../include/pirate/GpuGrouperBase.hpp"    // run()
 #include "../include/pirate/network_utils.hpp"    // parse_ip_address, is_loopback_address
 #include "../include/pirate/utils.hpp"            // AtomicPrint
 
@@ -19,7 +20,7 @@
 #pragma pop_macro("NDEBUG")
 
 #include <cuda_runtime.h>
-#include <ksgpu/cuda_utils.hpp>   // CUDA_CALL()
+#include <ksgpu/cuda_utils.hpp>   // CUDA_CALL(), CudaSetDevice, CudaStreamWrapper
 #include <ksgpu/xassert.hpp>
 
 #include <chrono>     // Server::Shutdown() deadline
@@ -101,7 +102,7 @@ static void _wait_ready_or_throw(const shared_ptr<grpc::Channel> &channel,
             stringstream ss;
             ss << "FrbGrouperClient: grouper at " << grouper_ip_addr
                << " not reachable within " << timeout_ms
-               << " ms (is run_toy_grouper running?)";
+               << " ms (is 'pirate_frb run grouper' running?)";
             throw runtime_error(ss.str());
         }
     }
@@ -635,7 +636,12 @@ void FrbGrouper::_receive_loop()
             // unexpected client/stream close. Distinguish: if we did not
             // initiate the stop, treat it as an error so it propagates through
             // _run_session's catch -> stop(error) -> the consumer.
-            { lock_guard<std::mutex> lock(mutex); if (is_stopped) return; }
+            {
+                lock_guard<std::mutex> lock(mutex);
+                if (is_stopped)
+                    return;
+                producer_closed = true;   // see run()
+            }
             throw runtime_error("FrbGrouper: producer closed the Session stream");
         }
         if (pm.body_case() != fg::ProducerMessage::kProducedSeqId)
@@ -741,6 +747,15 @@ void FrbGrouper::send_thread_main()
 
 FrbSnrMap FrbGrouper::acquire_output(long seq_id)
 {
+    FrbSnrMap ret;
+    bool done = _try_acquire_output(seq_id, -1, ret);   // a negative timeout waits forever
+    xassert(done);
+    return ret;
+}
+
+
+bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &out)
+{
     // Per the strict stoppable-class policy, ANY throw (including the
     // defensive cursor xasserts) stops the grouper.
     try {
@@ -762,8 +777,14 @@ FrbSnrMap FrbGrouper::acquire_output(long seq_id)
         xassert(!acquire_pending);
         acquire_pending = true;
 
-        // Block until the handshake is done AND produced_seq_id has reached seq_id.
-        produced_cv.wait(lock, [&]{ return is_stopped || (handshake_done && rb_produced > seq_id); });
+        // Block until the handshake is done AND produced_seq_id has reached seq_id
+        // (or the time runs out).
+        auto ready = [&]{ return is_stopped || (handshake_done && rb_produced > seq_id); };
+        bool done = true;
+        if (timeout_ms < 0)
+            produced_cv.wait(lock, ready);
+        else
+            done = produced_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), ready);
 
         // Reset BEFORE the stopped-check, so the flag clears on every exit
         // path including the throw below (in-progress-flag rule, notes/cpp.md;
@@ -771,6 +792,9 @@ FrbSnrMap FrbGrouper::acquire_output(long seq_id)
         // tests acquire_pending -- a second caller throws rather than waits.
         acquire_pending = false;
         _throw_if_stopped("FrbGrouper::acquire_output");
+
+        if (!done)
+            return false;
 
         rb_acquired = seq_id + 1;
         long iout = seq_id % num_batch_slots;
@@ -785,7 +809,8 @@ FrbSnrMap FrbGrouper::acquire_output(long seq_id)
         snrmap.ichunk_zero_based = seq_id / nbatches;
         snrmap.ichunk_fpga_based = snrmap.ichunk_zero_based + initial_chunk;
         snrmap.ibeam = (seq_id % nbatches) * beams_per_batch;
-        return snrmap;
+        out = snrmap;
+        return true;
     } catch (...) {
         stop(std::current_exception());
         throw;
@@ -815,11 +840,103 @@ void FrbGrouper::release_output(long seq_id)
 }
 
 
-// Forwards to the producer's plan (see FrbGrouper.hpp for rationale).
-Array<long> FrbGrouper::_compute_steady_state_it0(long itree) const
+// -------------------------------------------------------------------------------------------------
+//
+// run()
+
+
+// A std::runtime_error with the text of exception 'e'. FrbGrouper keeps this copy, rather
+// than 'e' itself, of an exception that ends run(), since 'e' may be a python exception
+// (pybind11's error_already_set), which pybind11 can raise in python only once. (Its what()
+// takes the GIL, so this is called with no mutex held.)
+static std::exception_ptr _copy_as_runtime_error(std::exception_ptr e)
 {
-    xassert(dedispersion_plan);   // populated at handshake
-    return dedispersion_plan->compute_steady_state_it0(itree);
+    try {
+        std::rethrow_exception(e);
+    } catch (const std::exception &x) {
+        return std::make_exception_ptr(runtime_error(x.what()));
+    } catch (...) {
+        return std::make_exception_ptr(runtime_error("FrbGrouper::run(): unknown exception"));
+    }
+}
+
+
+long FrbGrouper::run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll)
+{
+    long nprocessed = 0;
+
+    try {
+        _run(grouper, poll, nprocessed);
+    } catch (...) {
+        // A producer disconnect is how the stream ends (the protocol has no end-of-stream
+        // message). _receive_loop() has already stopped this object with its error.
+        {
+            lock_guard<std::mutex> lock(mutex);
+            if (producer_closed)
+                return nprocessed;
+        }
+
+        // Stopping (if nothing has yet) cancels the session, so the producer sees the disconnect.
+        stop(_copy_as_runtime_error(std::current_exception()));
+        throw;
+    }
+
+    // _run() only ends by throwing.
+    throw runtime_error("FrbGrouper::run(): internal error");
+}
+
+
+void FrbGrouper::_run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll, long &nprocessed)
+{
+    xassert(grouper);
+
+    {
+        lock_guard<std::mutex> lock(mutex);
+        _throw_if_stopped("FrbGrouper::run");
+        if (!handshake_done)
+            throw runtime_error("FrbGrouper::run(): called before open()");
+        if (run_called)
+            throw runtime_error("FrbGrouper::run(): called twice");
+        run_called = true;
+    }
+
+    // The grouper must match the producer. (The handshake members are immutable once
+    // handshake_done is set, which the lock above synchronized with.)
+    xassert_eq(grouper->cuda_device_id, cuda_device_id);
+    xassert_eq(grouper->initial_chunk, initial_chunk);
+    xassert_eq(grouper->total_beams, total_beams);
+    xassert_eq(grouper->beams_per_batch, beams_per_batch);
+
+    // The stream and the zeroed scratch are on the producer's device, and so is the
+    // grouper's work: process_batch() runs on this thread.
+    ksgpu::CudaSetDevice set_device(cuda_device_id);
+    ksgpu::CudaStreamWrapper stream = ksgpu::CudaStreamWrapper::create();
+    Array<ulong> zeroed_scratch({grouper->zeroed_scratch_nelts}, af_gpu | af_zero);
+    std::optional<FrbEventList> events;
+
+    for (long seq_id = 0; ; seq_id++) {
+        FrbSnrMap batch;
+        while (!_try_acquire_output(seq_id, constants::default_poll_cadence_ms, batch)) {
+            if (poll)
+                poll();
+        }
+
+        grouper->process_batch(batch, zeroed_scratch, stream);
+
+        // Serial: the batch's slot goes back to the producer only once the grouper has
+        // finished reading it ("Overwriting a batch" in GpuGrouperBase.hpp).
+        CUDA_CALL(cudaStreamSynchronize(stream));
+        grouper->wait_until_released(seq_id);
+        release_output(seq_id);
+        nprocessed++;
+
+        // Without a sifter client, the lists go to the grouper's get_events() queue, which
+        // would grow without bound: discard what has arrived.
+        if (!grouper->sifter_client) {
+            while (grouper->try_get_events(0, events) && events.has_value())
+                ;
+        }
+    }
 }
 
 

@@ -18,6 +18,9 @@ It does not run against current pirate:
   profile field in bits 8-15, so `_token_validity()` in `BowtiePeakfinding.py` marks every
   token invalid, and the grouper finds nothing without raising an error. The code also
   reads Dcores from `FrbGrouper.dcores`, which no longer exists.
+- **Grouper interface:** `OnlineGrouper.py` reads batches with `FrbGrouper.get_output()`,
+  which no longer exists. A grouper process now runs a `PythonGrouper` subclass (see
+  `pirate_frb/kernels/PythonGrouper.py`) through `FrbGrouper.run()`.
 - **Decoder:** `GpuArgmaxDecoder.py` is a CuPy copy of `DedispersionPlan::decode_argmax()`
   and `decode_argmax2()` as they were at the time of the PR. The C++ has changed since
   (the DM slope, and the widths of the tapered profiles), and the copy has not.

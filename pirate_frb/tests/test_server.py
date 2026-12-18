@@ -27,9 +27,12 @@ of the FrbServer's two grouper modes, with equal odds:
 Process layout (external mode): CUDA IPC does not allow opening a memory handle in the process
 that exported it (cudaIpcOpenMemHandle fails on a same-process handle), so the
 grouper consumer runs in a CHILD process (multiprocessing 'spawn' -- fork is
-unsafe once the parent has touched CUDA). The child just loops
-FrbGrouper.get_output(), host-copies the SNR maps, and ships them to the parent
-over a multiprocessing.Queue; the parent does everything else, single-threaded.
+unsafe once the parent has touched CUDA). The child runs a small PythonGrouper
+(_ServGrouper) through FrbGrouper.run(), as 'pirate_frb run grouper' does; the
+grouper host-copies the SNR maps, and ships them to the parent over a
+multiprocessing.Queue. The parent does everything else, single-threaded. At the
+end, the parent stops the server, and checks that the child's FrbGrouper.run()
+returned normally, after every batch.
 
 Sequencing subtleties (see also the Receiver's 2-chunk assembly window,
 Receiver.hpp): chunk c only becomes fully assembled -- and hence dedispersed --
@@ -81,7 +84,8 @@ from ..pirate_pybind11 import (
     peak_finding_test_tolerance,
 )
 from ..Hardware import Hardware
-from ..rpc import FrbSifterClient
+from ..kernels import PythonGrouper
+from ..rpc import FrbEventList, FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
 from .utils import make_random_subscale_config, pick_receiver_worker_counts, SifterServer
@@ -104,17 +108,17 @@ def _corner_events(plan):
             for ito in (0, trees[it].nt_out - 1)]
 
 
-def _gather_peaks(g, ibatch, snrmap):
+def _gather_peaks(snrmap):
     """For each tree and each beam of one batch: the (dm, time) argmax of coarse_snr, and the
-    argmax token there, gathered on the GPU as pirate_frb/run_toy_grouper.py does.
+    argmax token there, gathered on the GPU.
 
-    Must be called inside g.get_output(), while 'snrmap' is valid. Returns cupy arrays
-    (itrees, ibeams, idm, itime, snr, argmax_token) in the form FrbGrouper.create_events()
+    Must be called while 'snrmap' is valid (during the grouper's hook). Returns cupy arrays
+    (itrees, ibeams, idm, itime, snr, argmax_token) in the form PythonGrouper.create_events()
     takes, one event per (tree, beam), with global beam indices.
     """
     import cupy as cp
 
-    beam0 = ibatch * g.beams_per_batch
+    beam0 = snrmap.ibeam
     cols = ([], [], [], [], [], [])
 
     for itree, (coarse_snr, argmax_token) in enumerate(zip(snrmap.coarse_snr, snrmap.argmax_token)):
@@ -135,9 +139,9 @@ def _gather_peaks(g, ibatch, snrmap):
 
 
 def _check_create_events(g, ichunk, peaks):
-    """Decode real producer argmax tokens through FrbGrouper.create_events(), the production event
-    path (pirate_frb.rpc.FrbGrouper), and check that it returns one event per input, with
-    finite values. 'peaks' is the output of _gather_peaks()."""
+    """Decode real producer argmax tokens through PythonGrouper.create_events(), the production
+    event path of a python grouper, and check that it returns one event per input, with finite
+    values. 'g' is the grouper, and 'peaks' is the output of _gather_peaks()."""
 
     import numpy as np
 
@@ -153,63 +157,72 @@ def _check_create_events(g, ichunk, peaks):
     assert (ev.dms >= 0).all() and (ev.widths_ms > 0).all()
 
 
-def _grouper_child_main(grouper_addr, nchunks, out_queue, shutdown_event):
-    """Child-process main: the ad hoc grouper consumer.
+class _ServGrouper(PythonGrouper):
+    """The grouper of the external-mode child: for each batch, host-copies the per-tree arrays
+    and ships them to the parent, as ('out', ichunk, ibatch, coarse_snr, argmax_token), if
+    ichunk < nchunks (later chunks, if any, are junk). One batch also goes through
+    create_events(). It makes no events."""
+
+    def __init__(self, fg, nchunks, out_queue):
+        super().__init__(fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata)
+        self.nchunks = nchunks
+        self.out_queue = out_queue
+
+    def _process_batch(self, batch):
+        import cupy as cp
+
+        ichunk = batch.ichunk_zero_based
+        ibatch = batch.ibeam // self.beams_per_batch
+
+        if ichunk < self.nchunks:
+            gpu_coarse_snr = [cp.asnumpy(a) for a in batch.coarse_snr]
+            gpu_argmax_token = [cp.asnumpy(a) for a in batch.argmax_token]
+            if (ichunk == self.nchunks - 1) and (ibatch == 0):
+                _check_create_events(self, ichunk, _gather_peaks(batch))
+            self.out_queue.put(('out', ichunk, ibatch, gpu_coarse_snr, gpu_argmax_token))
+
+        return FrbEventList(), None
+
+
+def _grouper_child_main(grouper_addr, nchunks, out_queue):
+    """Child-process main: a grouper process.
 
     Blocks in FrbGrouper.__enter__ until the producer (FrbServer) completes the
-    handshake, then consumes every (ichunk, ibatch) output in order, host-copies
-    the per-tree arrays, and ships them to the parent. Runs in a separate
-    process because CUDA IPC cannot map a same-process handle (see module
-    docstring). All messages are tuples whose first element is a tag:
-    ('handshake', ...), ('out', ...), ('done',), or ('error', traceback_str).
+    handshake, then runs a _ServGrouper through FrbGrouper.run(), until the
+    parent stops the server. Runs in a separate process because CUDA IPC cannot
+    map a same-process handle (see module docstring). All messages are tuples
+    whose first element is a tag: ('handshake', ...), ('out', ...),
+    ('done', nbatches), or ('error', traceback_str).
     """
     # Ignore SIGINT: on Ctrl-C the whole process group gets it, but the parent
-    # must orchestrate this child's shutdown (stop the server first, then release
-    # us via shutdown_event -- see ServerTester.__exit__). Tearing ourselves down
-    # on SIGINT would close the grouper stream while the server is still running,
-    # which the server would report as an unexpected disconnect.
+    # must orchestrate this child's shutdown (stop the server first, which ends
+    # our FrbGrouper.run()). Tearing ourselves down on SIGINT would close the
+    # grouper stream while the server is still running, which the server would
+    # report as an unexpected disconnect.
     import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        import cupy as cp
         from pirate_frb.rpc import FrbGrouper
 
         # restore_cuda_device=False: this child process is a dedicated grouper
-        # (same situation as run_toy_grouper; see FrbGrouper docstring).
-        with FrbGrouper(grouper_addr, restore_cuda_device=False) as g:
+        # (same situation as 'run grouper'; see FrbGrouper docstring).
+        with FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
             # The plan the grouper rebuilt from the handshake yamls, which create_events()
             # (the production event path) decodes with. Checked through its batch decoders,
             # and through FrbEventList.from_dedisperser_output() with the handshake metadata.
             # Checked before the first message: a failure here then reaches the parent as
             # ('error', traceback) on its very first queue read, rather than racing the
             # server's "grouper Session stream closed unexpectedly".
-            assert g.dedispersion_plan.ntrees == g.ntrees
-            corner_events = _corner_events(g.dedispersion_plan)
-            check_batch_decode(g.dedispersion_plan, corner_events)
-            check_frb_event_list(g.dedispersion_plan, g.xengine_metadata, g.initial_chunk,
+            assert fg.dedispersion_plan.ntrees == fg.ntrees
+            corner_events = _corner_events(fg.dedispersion_plan)
+            check_batch_decode(fg.dedispersion_plan, corner_events)
+            check_frb_event_list(fg.dedispersion_plan, fg.xengine_metadata, fg.initial_chunk,
                                  corner_events)
-            out_queue.put(('handshake', g.nbatches, g.initial_chunk, g.ntrees))
-            for ichunk in range(nchunks):
-                for ibatch in range(g.nbatches):
-                    # One batch goes through create_events(), the production event path.
-                    check_events = (ichunk == nchunks - 1) and (ibatch == 0)
-                    with g.get_output(ichunk, ibatch) as snrmap:
-                        assert snrmap.ichunk_zero_based == ichunk
-                        # Host-copy INSIDE the context manager -- the arrays are
-                        # raw views of the IPC-mapped ring buffer, only valid here.
-                        gpu_coarse_snr = [cp.asnumpy(a) for a in snrmap.coarse_snr]
-                        gpu_argmax_token = [cp.asnumpy(a) for a in snrmap.argmax_token]
-                        if check_events:
-                            peaks = _gather_peaks(g, ibatch, snrmap)
-                    if check_events:
-                        _check_create_events(g, ichunk, peaks)
-                    out_queue.put(('out', ichunk, ibatch, gpu_coarse_snr, gpu_argmax_token))
-            out_queue.put(('done',))
-            # Hold the grouper Session open until the parent has stopped the
-            # server. Then the server's receive thread is unblocked by its own
-            # stop() (is_stopped=True -> quiet) rather than by us disconnecting
-            # first (which it would report as an unexpected stream close).
-            shutdown_event.wait()
+            out_queue.put(('handshake', fg.nbatches, fg.initial_chunk, fg.ntrees))
+
+            # Returns when the parent stops the server (the producer disconnects).
+            n = fg.run(_ServGrouper(fg, nchunks, out_queue))
+        out_queue.put(('done', n))
     except BaseException:
         import traceback
         out_queue.put(('error', traceback.format_exc()))
@@ -298,7 +311,6 @@ class ServerTester:
         self.grouper_client = None   # external mode
         self.child       = None      # external mode
         self.queue       = None      # external mode
-        self.shutdown_event = None   # external mode
         self.sifter_server = None    # bowtie mode
         self.sifter_client = None    # bowtie mode
         self.nevents     = 0         # bowtie mode: events received by the sifter
@@ -352,21 +364,16 @@ class ServerTester:
             if self.fxe is not None:
                 self.fxe.stop()
             if self.server is not None:
-                # Stop the server FIRST (before releasing the child): the stop
-                # cascades into the server's GpuExternalGrouper, which marks
-                # itself stopped before cancelling the grouper Session, so its
-                # receive thread exits quietly instead of reporting the child's
-                # disconnect as unexpected. Also wakes a child still blocked in
-                # get_output() on the failure paths.
+                # Stop the server before the child disconnects: the stop cascades
+                # into the server's GpuExternalGrouper, which marks itself stopped
+                # before cancelling the grouper Session, so its receive thread exits
+                # quietly instead of reporting the child's disconnect as unexpected.
+                # The cancelled Session is what ends the child's FrbGrouper.run().
                 self.server.stop()
             if self.sifter_client is not None:
                 # After server.stop(), whose clean stop doesn't reach the client:
                 # close() delivers any queued messages, then stops the client.
                 self.sifter_client.close()
-            if self.shutdown_event is not None:
-                # Release the child from its post-'done' wait, now that the
-                # server is stopped, so it disconnects cleanly.
-                self.shutdown_event.set()
             if self.child is not None:
                 # Clean shutdown returns promptly; the terminate() is a fallback
                 # for a child wedged in a C++ wait (e.g. grouper never connected).
@@ -503,15 +510,11 @@ class ServerTester:
         # forked child would inherit a broken CUDA context.
         ctx = multiprocessing.get_context('spawn')
         self.queue = ctx.Queue()
-        # Set (by __exit__, after server.stop()) to release the child from its
-        # post-'done' wait so it disconnects cleanly. See _grouper_child_main.
-        self.shutdown_event = ctx.Event()
         # daemon=True: if the parent dies unexpectedly, the child is auto-killed
         # rather than left orphaned (blocked in the grouper).
         self.child = ctx.Process(
             target=_grouper_child_main,
-            args=(f"127.0.0.1:{self.p['grouper_port']}", self.nchunks,
-                  self.queue, self.shutdown_event),
+            args=(f"127.0.0.1:{self.p['grouper_port']}", self.nchunks, self.queue),
             daemon=True,
         )
         self.child.start()
@@ -895,11 +898,7 @@ class ServerTester:
             self._send_junk_chunk(self.c0 + self.nchunks + j)
             self._check_chunk(self.nchunks - 2 + j)
 
-        if self.mode == 'external':
-            # Child exits its with-block after nchunks chunks and reports 'done'.
-            msg = self._queue_get()
-            assert msg[0] == 'done', f"expected done message, got {msg[0]!r}"
-        else:
+        if self.mode == 'bowtie':
             # Every message has been answered, and there is one per chunk (the junk
             # chunks are never assembled, so they produce none).
             self.sifter_client.wait_until_sent()
@@ -913,6 +912,15 @@ class ServerTester:
                 status = self.fxe.get_minichunk_status(w, imc)
                 assert status == FakeXEngine.STATUS_ASSEMBLED, \
                     f"worker {w}, minichunk {imc}: status {status} != ASSEMBLED"
+
+        if self.mode == 'external':
+            # Stopping the server ends the child's FrbGrouper.run() normally (a producer
+            # disconnect), after every real batch. (__exit__ stops both again, harmlessly.)
+            self.fxe.stop()
+            self.server.stop()
+            msg = self._queue_get()
+            assert msg[0] == 'done', f"expected done message, got {msg[0]!r}"
+            assert msg[1] >= self.nchunks * self.nbatches, (msg[1], self.nchunks, self.nbatches)
 
 
 def test_server():

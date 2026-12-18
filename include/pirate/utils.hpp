@@ -33,9 +33,9 @@ namespace pirate {
 //     binding of atomic_print);
 //
 //   - the single syscall makes a line unsplittable even ACROSS PROCESSES
-//     sharing the fd -- which no in-process lock can do. run_toy_grouper
-//     spawns one child subprocess per grouper address, all inheriting the
-//     parent's stdout, so this case is real.
+//     sharing the fd -- which no in-process lock can do. 'pirate_frb run
+//     grouper' spawns one child subprocess per grouper address, all
+//     inheriting the parent's stdout, so this case is real.
 //
 // A side benefit: write(2) bypasses stdio and python buffering, so output
 // reaches a redirected log immediately, with no flush() or PYTHONUNBUFFERED

@@ -1,21 +1,17 @@
 """FrbGrouper method injections, plus re-export of the pybind11 class."""
 
-from contextlib import contextmanager, ExitStack
-
-import numpy as np
+from contextlib import ExitStack
 
 import ksgpu
 from ..pirate_pybind11 import FrbGrouper
-from ..pirate_pybind11 import FrbEventList
 from ..utils import atomic_print
 
 
 @ksgpu.inject_methods(FrbGrouper)
 class FrbGrouperInjections:
-    """The FrbGrouper manages pirate-grouper communication (from the grouper side).
-    
-    This is a complex class, and the docstrings just summarize syntax.
-    For a lot more info, see the grouper-specific parts of the sphinx docs.
+    """The FrbGrouper manages pirate-grouper communication (from the grouper side): it receives
+    an FrbServer's S/N maps over CUDA IPC, and feeds them to a grouper. A grouper process
+    (``pirate_frb run grouper``) is a few lines around it.
 
     Constructor::
 
@@ -34,25 +30,18 @@ class FrbGrouperInjections:
       out-of-memory errors on shutdown paths. In contexts such as the grouper, where
       the intent is to use one gpu throughout, False is recommended.
 
-    Usage summary is straightforward, but note warnings below::
+    Usage::
 
         with pirate_frb.rpc.FrbGrouper('127.0.0.1:7000', restore_cuda_device=False) as g:
-            for ichunk in itertools.count():       # outer loop over time chunks
-                for ibatch in range(g.nbatches):   # inner loop over beam batches
-                   with g.get_output(ichunk, ibatch) as snrmap:
-                       pass
-                events = g.create_events(...)
+            grouper = ToyGrouper(g.dedispersion_plan, g.cuda_device_id, g.initial_chunk,
+                                 g.xengine_metadata, sifter_client, snr_threshold=9.0)
+            n = g.run(grouper)     # returns when the producer disconnects
 
-    WARNING 1: don't use output arrays outside their context manager -- otherwise
-    you'll get a silent race condition!! (The output arrays are views into a GPU
-    memory ring buffer, and will be overwritten soon after context manager exit.)
-
-    WARNING 2: the context manager synchronizes the current cupy stream on exit,
-    then 'releases' the output arrays for the dedisperser to overwrite. The caller
-    is responsible for ensuring that synchronizing the cupy stream is sufficient
-    for buffer reuse. In normal cupy usage, you shouldn't need to worry about
-    race conditions, but if you're using multiple streams then you may need
-    additional synchronization logic.
+    The context manager blocks until the producer connects and its handshake is processed,
+    then pins the thread to the GPU's CPUs and selects the GPU (``cuda_device_id``) for cupy:
+    don't touch the GPU before entering it. ``run()`` then feeds the producer's batches to
+    the grouper (any GpuGrouperBase: GpuBowtieGrouper, or a PythonGrouper subclass such as
+    ToyGrouper).
 
     Attributes (all read-only):
 
@@ -71,8 +60,8 @@ class FrbGrouperInjections:
     - ``dedispersion_config`` (DedispersionConfig) -- producer's dedispersion config (from the handshake).
     - ``dedispersion_plan`` (DedispersionPlan) -- producer's dedispersion plan, rebuilt from
       the two handshake yamls by ``DedispersionPlan.from_yaml_string()``. A
-      "minimal" (GPU-less) plan. It decodes the producer's argmax tokens on its own
-      (each token records its kernel's Dcore): ``create_events()`` decodes with it.
+      "minimal" (GPU-less) plan, and the plan to build the grouper with. It decodes the
+      producer's argmax tokens on its own (each token records its kernel's Dcore).
     - ``xengine_metadata`` (XEngineMetadata) -- X-engine metadata (from the handshake).
     - ``xengine_metadata_yaml_string`` (str) -- X-engine metadata as a YAML string.
     - ``dedispersion_config_yaml_string`` (str) -- dedispersion config as a YAML string.
@@ -85,22 +74,11 @@ class FrbGrouperInjections:
     - ``xengine_yaml`` (dict) -- parsed X-engine metadata (from xengine_metadata_yaml_string).
     - ``dedispersion_config_yaml`` (dict) -- parsed dedispersion config.
     - ``dedispersion_plan_yaml`` (dict) -- parsed dedispersion plan.
-    - ``steady_state_it0`` (list of cupy int arrays, one per tree). A coarse SNR
-      array element (ichunk, beam, itree, idm, it) is "steady-state", i.e.
-      unaffected by initial zero-padding, if:
-      ``ichunk*nt_out + it >= steady_state_it0[itree][idm]``. Deliberately
-      GPU-resident: it is consumed on the GPU once per tree per chunk (see
-      ``steady_state_mask()``), and keeping it there avoids per-call host->GPU
-      copies. Call ``.get()`` on the elements for host copies.
-    - ``full_steady_ichunk`` (int) -- the smallest ichunk at/above which EVERY
-      element of EVERY tree's output is steady-state (so the whole chunk is free of
-      zero-padding artifacts). For ``ichunk >= full_steady_ichunk`` the entire
-      ``steady_state_mask()`` is True.
     """
     # This class docstring (above) is the FrbGrouper docstring: the pybind11 binding
     # deliberately sets none, and ksgpu.inject_methods copies this one onto the class
     # (option 2 in notes/docstrings.md). It's kept here, next to the context-manager
-    # / get_output() code that defines FrbGrouper's primary Python interface.
+    # code that is FrbGrouper's primary Python interface.
 
     # Save the pybind11 C++ constructor so the Python __init__ below can call it
     # (the ksgpu.inject_methods constructor-override pattern). Storing the extra
@@ -158,10 +136,6 @@ class FrbGrouperInjections:
                 self._exit_stack.enter_context(cp.cuda.Device(self.cuda_device_id))
             else:
                 cp.cuda.Device(self.cuda_device_id).use()
-
-            # Precompute (once) the lookup tables derived from the handshake metadata,
-            # used by steady_state_mask().
-            self._precompute_derived_tables()
         except BaseException:
             # Mirror __exit__: ensure close() runs even if the ExitStack unwind raises.
             try:
@@ -188,209 +162,3 @@ class FrbGrouperInjections:
         finally:
             self._close()
         return False
-
-    @contextmanager
-    def get_output(self, ichunk, ibatch):
-        """Acquire one beam-batch's outputs, as an FrbSnrMap object.
-
-        Usage summary (see grouper-specific parts of sphinx docs for more info)::
-
-            # Warning: output arrays are only valid inside the context manager!!
-            # Therefore, each batch must be fully processed, before seeing the next batch.
-            with grouper.get_output(ichunk, ibatch) as snrmap:
-                # Loop over dedispersion trees.
-                for itree, tree_coarse_snr in enumerate(snrmap.coarse_snr):
-                    # 'tree_coarse_snr' has shape (beams_per_batch, ndm_out, nt_out)
-        
-        WARNING 1: don't use output arrays outside their context manager -- otherwise
-        you'll get a silent race condition!! (The output arrays are views into a GPU
-        memory ring buffer, and will be overwritten soon after context manager exit.)
-        
-        WARNING 2: the context manager synchronizes the current cupy stream on exit,
-        then 'releases' the output arrays for the dedisperser to overwrite. The caller
-        is responsible for ensuring that synchronizing the cupy stream is sufficient
-        for buffer reuse. In normal cupy usage, you shouldn't need to worry about
-        race conditions, but if you're using multiple streams then you may need
-        additional synchronization logic. For example:
-        
-        - Any GPU read of 'snrmap' that has not COMPLETED by block exit races
-          with the producer. The exit sync covers only work enqueued on the
-          current cupy stream: enqueue all reads there, and don't leave a
-          different stream current at exit. Work on any other stream must be
-          synchronized manually before the block exits.
-
-        - A GPU->host copy on the current cupy stream is covered by the exit
-          sync, so its host buffer is valid after the block. On any other
-          stream, it is not.
-
-        Parameters
-        ----------
-        ichunk : int
-            Zero-based time-chunk index (i.e. first call to get_output() should
-            specify ichunk=0, and ignore the value of FrbGrouper.initial_chunk).
-        ibatch : int
-            Beam-batch index within the chunk (must satisfy
-            0 <= ibatch < self.nbatches).
-
-        Yields
-        ------
-        FrbSnrMap
-            Per-batch slice with .coarse_snr / .argmax_token (lists of cupy arrays,
-            one per dedispersion tree -- the pybind11 layer converts the C++
-            GPU arrays to cupy via DLPack).
-        """
-        if ichunk < 0:
-            raise ValueError(f"FrbGrouper.get_output: ichunk must be >= 0 (got {ichunk})")
-        if not (0 <= ibatch < self.nbatches):
-            raise ValueError(f"FrbGrouper.get_output: ibatch must be in "
-                             f"[0, {self.nbatches}) (got {ibatch})")
-        import cupy as cp
-        seq_id = ichunk * self.nbatches + ibatch
-        snrmap = self._acquire_output(seq_id)
-        try:
-            yield snrmap
-        finally:
-            cp.cuda.get_current_stream().synchronize()
-            self._release_output(seq_id)
-
-    def _precompute_derived_tables(self):
-        """Precompute the lookup tables used by steady_state_mask(): the per-tree
-        steady-state boundary steady_state_it0 and the chunk-level threshold
-        full_steady_ichunk, both documented in the class docstring.
-
-        Called once from __enter__ (after the handshake). steady_state_it0 is computed in
-        C++ (_compute_steady_state_it0), not re-derived in python.
-        """
-        import cupy as cp
-
-        # Per-tree steady-state boundary (see class docstring), computed in C++
-        # (_compute_steady_state_it0() forwards DedispersionPlan.compute_steady_state_it0()
-        # on the producer's plan from the handshake), then moved to the GPU: it is
-        # consumed on the GPU once per tree per chunk by steady_state_mask(), and
-        # keeping it GPU-resident avoids a host->GPU copy on every call. (__enter__
-        # has already selected the grouper's CUDA device at this point.)
-        # (ichunk*nt_out + it) >= steady_state_it0[itree][idm]  ==>  steady-state.
-        it0 = [self._compute_steady_state_it0(i) for i in range(self.ntrees)]  # host (numpy)
-        self.steady_state_it0 = [cp.asarray(a) for a in it0]
-
-        # Chunk-level threshold: the smallest ichunk at/above which every element of
-        # every tree is steady-state. For tree i, the whole chunk is steady once
-        # ichunk*nt_out[i] >= max(it0[i]) (worst element is idm=argmax(it0), it=0), so
-        # ichunk >= ceil(max(it0[i]) / nt_out[i]); take the max over trees.
-        self.full_steady_ichunk = max(
-            ((int(a.max()) + self.nt_out[i] - 1) // self.nt_out[i] for i, a in enumerate(it0)),
-            default=0)
-
-    def steady_state_mask(self, itree, ichunk):
-        """Return a cupy bool mask of shape (ndm_out, nt_out) for tree 'itree'.
-
-        The mask is True where output element (ichunk, idm, it) is steady-state,
-        i.e. unaffected by the zero-padding before the start of the acquisition
-        (see the 'steady_state_it0' bullet in the class docstring; the mask is
-        independent of the beam axis).
-
-        Computed entirely on the GPU (steady_state_it0 is GPU-resident), with no
-        host<->GPU copies or syncs -- cheap enough to call once per tree per chunk.
-        Intended for masking per-chunk statistics, e.g.
-        GpuGrouperHistogram.add_tree(tree_coarse_snr, itree, ..., mask=grouper.steady_state_mask(...)).
-        (For ichunk >= full_steady_ichunk the mask is all True; callers may pass
-        mask=None in that case to skip the redundant mask + copy.)
-        """
-        import cupy as cp
-        min_it = self.steady_state_it0[itree] - ichunk * self.nt_out[itree]
-        return cp.arange(self.nt_out[itree])[None, :] >= min_it[:, None]
-
-    def create_events(self, ichunk, itrees, ibeams, idm, itime, snr, argmax_token):
-        """Build an FrbEventList from GPU arrays of (tree, beam, dm, time, argmax token) data.
-
-        The grouper finds peaks at index quadruples (itree, ibeam, idm, itime), and
-        needs to translate these indices into physical quantities (DM, time, etc)
-        before sending events to the sifter.
-
-        The create_events() method performs this translation by decoding the
-        argmax tokens, with ``FrbEventList.from_dedisperser_output()`` (which calls
-        the ``dedispersion_plan`` decoders): the per-event dm, arrival time, intrinsic
-        width, and frequency subband are the fine-grained "winning" trial parameters,
-        not coarse-pixel centers. This includes subtleties like early triggers: arrival
-        times are extrapolated to the lowest frequency of the full band, so they can lie
-        outside the chunk's time window -- in the future (early triggers), or slightly
-        before the chunk start (finite peak-finder kernel widths shift the estimated
-        pulse-center time earlier than the detection sample). For more info, see the
-        grouper-specific parts of the sphinx docs, and/or the dedispersion tex notes.
-
-        The per-event arrays (itrees, ibeams, idm, itime, snr, argmax_token) must all
-        be 1-d cupy arrays of the same length -- one event per element. The
-        'argmax_token' values are the argmax tokens of the selected peaks, which the
-        caller must gather (on the GPU) while the output arrays are valid, i.e. inside
-        the get_output() context manager. Indices and tokens are bounds-checked on the
-        host as a side effect of decoding.
-
-        Parameters
-        ----------
-        ichunk : int
-            Time-chunk index, using the same zero-based indexing as get_output().
-            (Note: when create_events() computes the arrival time, it adds the value
-            of 'initial_chunk', which was sent in the pirate-grouper handshake.)
-        itrees : cupy.ndarray
-            Per-event dedispersion-tree index.
-        ibeams : cupy.ndarray
-            Per-event global beam index.
-        idm : cupy.ndarray
-            Per-event index along the selected tree's output DM axis.
-        itime : cupy.ndarray
-            Per-event index along the selected tree's output time axis.
-        snr : cupy.ndarray
-            Per-event SNR.
-        argmax_token : cupy.ndarray
-            Per-event argmax token (uint32), gathered by the caller from
-            snrmap.argmax_token[itree][ibeam - beam0, idm, itime] inside the
-            get_output() context manager.
-
-        Returns
-        -------
-        FrbEventList
-            The events translated into physical units (beam id, absolute FPGA
-            timestamp, DM, SNR, width, frequency subband), with no coverage. Set its
-            coverage (FrbEventList.set_coverage()) before passing it to
-            FrbSifterClient.send_events(). Per-event timestamps may lie before or after
-            the chunk's FPGA window (see above), but negative absolute timestamps
-            (possible in the earliest chunks, where events are warmup artifacts anyway)
-            are clamped to zero. rfi_prob is a placeholder (= 0, not measured by the
-            grouper).
-        """
-        import cupy as cp
-
-        if not isinstance(ichunk, (int, np.integer)):
-            raise TypeError(f"FrbGrouper.create_events: ichunk must be an int, "
-                            f"got {type(ichunk).__name__}")
-        if ichunk < 0:
-            raise ValueError(f"FrbGrouper.create_events: ichunk must be >= 0 (got {ichunk})")
-
-        named = dict(itrees=itrees, ibeams=ibeams, idm=idm, itime=itime, snr=snr,
-                     argmax_token=argmax_token)
-        for name, a in named.items():
-            if not isinstance(a, cp.ndarray):
-                raise TypeError(f"FrbGrouper.create_events: {name!r} must be a cupy array, "
-                                f"got {type(a).__name__}")
-            if a.ndim != 1:
-                raise ValueError(f"FrbGrouper.create_events: {name!r} must be 1-d "
-                                 f"(one event per element), got shape {a.shape}")
-        shapes = {name: a.shape for name, a in named.items()}
-        if len(set(shapes.values())) != 1:
-            raise ValueError(f"FrbGrouper.create_events: itrees/ibeams/idm/itime/snr/argmax_token "
-                             f"must all have the same shape, got {shapes}")
-
-        # Copy the (tiny) per-event arrays to the host in one stacked device->host copy, plus
-        # snr. The conversion runs on the CPU: for these tiny arrays, a GPU kernel launch
-        # would cost more than the CPU compute.
-        itree_h, ibeam_h, idm_h, itime_h, argmax_token_h = \
-            cp.stack([itrees, ibeams, idm, itime, argmax_token.astype(cp.int64)]).get().astype(np.int64)
-        snr_h = snr.get().astype(np.float64)
-
-        # Global time column of each event (from_dedisperser_output() splits it back into
-        # chunk and column).
-        it = int(ichunk) * np.asarray(self.nt_out, dtype=np.int64)[itree_h] + itime_h
-
-        return FrbEventList.from_dedisperser_output(
-            self.dedispersion_plan, self.xengine_metadata, self.initial_chunk,
-            itree_h, ibeam_h, idm_h, it, argmax_token_h.astype(np.uint32), snr_h)

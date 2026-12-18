@@ -27,6 +27,7 @@
 #include "../include/pirate/Receiver.hpp"
 #include "../include/pirate/FrbServer.hpp"
 #include "../include/pirate/FrbGrouper.hpp"
+#include "../include/pirate/GpuGrouperBase.hpp"   // FrbGrouper::run() argument
 #include "../include/pirate/FrbEventList.hpp"
 #include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
@@ -543,7 +544,7 @@ void register_core_bindings(pybind11::module &m)
         "A list of FRB events in physical units, stored as one 1-d numpy array per member\n"
         "(all of length ``size``).\n\n"
         "Produced by ``FrbEventList.from_dedisperser_output()`` (through\n"
-        "``FrbGrouper.create_events()``), by ``GpuBowtieGrouper.get_events()`` and by\n"
+        "``PythonGrouper.create_events()``), by ``GpuGrouperBase.get_events()`` and by\n"
         "``SimulatedFrameFactory.pop_events()``, and passed to\n"
         "``FrbSifterClient.send_events()`` once its coverage is set (see below).\n"
         "``FrbEventList(size)`` makes ``size`` zero-filled events, to be filled in place (e.g.\n"
@@ -636,14 +637,14 @@ void register_core_bindings(pybind11::module &m)
                "``decode_argmax()`` and ``decode_argmax2()``. Arrival times are extrapolated to\n"
                "the bottom of the full band, and converted to absolute FPGA counts; negative\n"
                "timestamps (warmup artifacts in the first chunks) are clamped to 0. This is the\n"
-               "conversion behind ``FrbGrouper.create_events()``.\n\n"
+               "conversion behind ``PythonGrouper.create_events()``.\n\n"
                "The inputs must be host (numpy) arrays of the dtypes below. They are not cast,\n"
                "so convert first if needed, e.g. with ``.astype(np.int64)``.\n\n"
                "Parameters\n"
                "----------\n"
                "plan : DedispersionPlan\n"
                "    The dedisperser's plan. A minimal plan suffices, e.g.\n"
-               "    ``FrbGrouper.dedispersion_plan``.\n"
+               "    ``FrbGrouper.dedispersion_plan``, or a grouper's ``plan``.\n"
                "xmd : XEngineMetadata\n"
                "    Its beam count must equal ``plan.beams_per_gpu``, and its sample time must\n"
                "    agree with ``plan.config.time_sample_ms``.\n"
@@ -2089,9 +2090,10 @@ void register_core_bindings(pybind11::module &m)
              "is from a host BumpAllocator; may be async.")
     ;
 
-    // FrbSnrMap (FrbSnrMap.hpp). Returned by FrbGrouper.acquire_output() (below),
-    // GpuDedisperser.acquire_output() (in pirate_pybind11.cpp) and from_arrays(). Registered
-    // before the first two, so that their signatures name the python type. No class docstring
+    // FrbSnrMap (FrbSnrMap.hpp). Returned by GpuDedisperser.acquire_output() (in
+    // pirate_pybind11.cpp) and from_arrays(), and passed to a PythonGrouper's hook (by copy, see
+    // the trampoline in pirate_pybind11_kernels.cpp). Registered before GpuDedisperser, so that
+    // its signatures name the python type. No class docstring
     // here: FrbSnrMap's docstring lives in the Python injector (pirate_frb/core/FrbSnrMap.py),
     // which is also where coarse_snr/argmax_token get their cached_property accessors (option 2
     // in notes/docstrings.md).
@@ -2110,10 +2112,10 @@ void register_core_bindings(pybind11::module &m)
         // cached_property caches into.
         //
         // CACHING CONTRACT: correct only because acquire_output() and from_arrays() return
-        // a fresh FrbSnrMap BY VALUE, so pybind mints a new Python object (empty __dict__)
-        // per batch. Returning a reference to a persistent FrbSnrMap would make the
-        // cache serve a prior batch's recycled arrays -- see acquire_output() in
-        // Dedisperser.hpp / FrbGrouper.hpp.
+        // a fresh FrbSnrMap BY VALUE, and the PythonGrouper trampoline passes a copy, so pybind
+        // mints a new Python object (empty __dict__) per batch. Returning a reference to a
+        // persistent FrbSnrMap would make the cache serve a prior batch's recycled arrays --
+        // see acquire_output() in Dedisperser.hpp.
         .def_readonly("_coarse_snr", &FrbSnrMap::coarse_snr)
         .def_readonly("_argmax_token", &FrbSnrMap::argmax_token)
         .def_static("from_arrays", &FrbSnrMap::from_arrays,
@@ -2144,16 +2146,17 @@ void register_core_bindings(pybind11::module &m)
     // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
     // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.
     // py::dynamic_attr() lets the Python injection attach derived attributes (the
-    // parsed-yaml dicts, steady_state_it0, full_steady_ichunk, etc.).
+    // parsed-yaml dicts, etc.).
     // Injections (pirate_frb/rpc/FrbGrouper.py) override __init__ -- python
     // callers write FrbGrouper(ip_addr, restore_cuda_device), not the one-arg
-    // init bound below -- and add __enter__/__exit__ plus a get_output()
-    // context manager.
+    // init bound below -- and add __enter__/__exit__.
     // The class docstring (including the read-only-attribute bullet list) lives in
     // the Python injector pirate_frb/rpc/FrbGrouper.py, NOT here: FrbGrouper's
-    // primary interface is the context-manager / get_output() usage defined there,
+    // primary interface is the context-manager usage defined there,
     // and ksgpu.inject_methods copies the injector's docstring onto this class
     // (overriding any docstring set here). Per-class policy: notes/docstrings.md.
+    //
+    // Skipped: acquire_output() and release_output() (run() is the python interface).
     py::class_<FrbGrouper, std::shared_ptr<FrbGrouper>>(m, "FrbGrouper", py::dynamic_attr())
           .def(py::init([](const std::string &ip_addr){ return FrbGrouper::create(ip_addr); }),
                py::arg("ip_addr"))
@@ -2180,17 +2183,37 @@ void register_core_bindings(pybind11::module &m)
                "Stop the session + join the send thread + shut down the gRPC server.")
           .def("_stop", [](FrbGrouper &self){ self.stop(); },
                "Put the FrbGrouper into the stopped state (idempotent).")
-          .def("_acquire_output", &FrbGrouper::acquire_output,
-               py::arg("seq_id"), py::call_guard<py::gil_scoped_release>(),
-               "Block until produced_seq_id has been received for 'seq_id'; return\n"
-               "a per-batch slice (nbeams == beams_per_batch) of snrmap_ringbuf.")
-          .def("_release_output", &FrbGrouper::release_output, py::arg("seq_id"),
-               "Record that the caller is done with 'seq_id' (emits CONSUMED).")
-          .def("_compute_steady_state_it0", &FrbGrouper::_compute_steady_state_it0,
-               py::arg("itree"),
-               "Forwards DedispersionPlan.compute_steady_state_it0(), using the producer's\n"
-               "plan from the handshake (see the 'steady_state_it0' bullet in the FrbGrouper\n"
-               "class docstring). Valid only after the handshake.")
+          // run() releases the GIL while it waits for the producer and drives the grouper (a
+          // PythonGrouper's hook takes the GIL back). It must stay interruptible by Ctrl-C, so
+          // its 'poll' callback takes the GIL between waits (every
+          // constants::default_poll_cadence_ms) and checks for pending Python signals
+          // (PyErr_CheckSignals() != 0 means the SIGINT handler raised KeyboardInterrupt).
+          // Same pattern as _open. The grouper argument (a shared_ptr) is released after the
+          // GIL is reacquired.
+          .def("run", [](FrbGrouper &self, const std::shared_ptr<GpuGrouperBase> &grouper) {
+               auto poll = []() {
+                   py::gil_scoped_acquire gil;
+                   if (PyErr_CheckSignals() != 0)       // e.g. Ctrl-C
+                       throw py::error_already_set();
+               };
+               py::gil_scoped_release nogil;
+               return self.run(grouper, poll);
+          }, py::arg("grouper"),
+               "Run ``grouper`` on the producer's batches until the producer disconnects, and\n"
+               "return the number of batches processed.\n\n"
+               "``grouper`` is any GpuGrouperBase (GpuBowtieGrouper, or a PythonGrouper subclass\n"
+               "such as ToyGrouper) that matches the handshake: built from ``dedispersion_plan``,\n"
+               "``cuda_device_id``, ``initial_chunk`` and ``xengine_metadata``. For each batch, in\n"
+               "order, run() calls ``grouper.process_batch()`` on a stream that it owns, waits until\n"
+               "the grouper has finished reading the batch, and hands the batch back to the\n"
+               "producer. Batches are processed one at a time. If the grouper has no sifter client,\n"
+               "its event lists are discarded. run() never calls ``grouper.flush()``: the producer\n"
+               "sends no end of stream, so a grouper that holds events back (``flush_nchunks > 0``)\n"
+               "doesn't report its last ones.\n\n"
+               "Call once, inside the context manager. A producer disconnect is the normal end;\n"
+               "any other error (from the grouper or the connection) is raised, and closes the\n"
+               "session. Ctrl-C interrupts the wait for the producer (KeyboardInterrupt), and a\n"
+               "Ctrl-C while a python grouper's hook runs raises inside the hook.")
           // Member docstrings are intentionally omitted here: each member is documented
           // in the bullet list in the class docstring, which lives in the Python injector
           // (pirate_frb/rpc/FrbGrouper.py). Kept as a plain list, not a napoleon
@@ -2227,7 +2250,7 @@ void register_core_bindings(pybind11::module &m)
           // NOTE: FrbGrouper::dedispersion_plan_yaml (YAML::Node) is intentionally
           // NOT wrapped; the injection adds a Python dedispersion_plan_yaml attribute
           // parsed from dedispersion_plan_yaml_string. snrmap_ringbuf is private
-          // (reached only via _acquire_output).
+          // (reached only via run()).
     ;
 
     // FileWriter: writes AssembledFrames to disk via SSD and NFS queues.
