@@ -345,7 +345,8 @@ production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's produ
 filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
 min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
 data start; `--no-prelude` starts the whole search from zero at the first data block, as
-bonsai did.  The run directory keeps `coarse_snr` unmasked and adds the trigger mask and the
+bonsai did.  The run directory keeps `coarse_snr` unmasked, with the argmax tokens, in
+`snrmap.asdf` (pirate's snrmap file, `notes/snrmap_format.md`), and adds the trigger mask and the
 estimator's state per block (`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the
 percentage of trigger cells the mask zeroes after the burn-in
 (`ChimeRunReader.trigger_mask_percentage()`, also printed in the summary line).  Every run also
@@ -367,9 +368,9 @@ should not be reused as they stand:
   Run `python -m pirate_frb` followed by `command[1:]`, from this repository.
 - **`--outdir`** is where the run was first WRITTEN, which is not necessarily where it is now.
   Runs are usually regenerated into a temporary root, compared with the old ones, and then
-  moved into place, and the move does not edit the manifests. For example, the runs now in
-  `/scratch/pirate_runs` record `--outdir /scratch/pirate_runs_dcore/...`. So replace the
-  recorded `--outdir` value as a whole. Substituting the directory where the run lives now
+  moved into place, and the move does not edit the manifests. So a run's recorded `--outdir` is
+  usually that temporary root, not the directory the run is in now. Replace the recorded
+  `--outdir` value as a whole. Substituting the directory where the run lives now
   would silently match nothing, and the command would write to the old temporary root.
 
 ## One run: `pirate_frb cfrb show_run`
@@ -442,8 +443,9 @@ record), when each run starts searching at each DM, the triggers cell by cell an
 (with a cause for every event that only one run has), the peak finder's weights, the trigger
 mask, and optionally a pulsar's pulses. Differences are information, not failures: the exit
 status is 1 only if the two runs cannot be compared (not of the same files, or trees that do not
-fit a common grid). Two pirate runs of the same config, flags, seed and files are byte-identical;
-the report then says IDENTICAL and stops, which makes the command a regression check too.
+fit a common grid). Two pirate runs of the same config, flags, seed and files are identical
+(apart from the snrmap file's provenance); the report then says IDENTICAL and stops, which makes
+the command a regression check too.
 `--help` defines every statistic; the code is `pirate_frb/chimefrb/compare_runs.py`.
 
     R=/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56

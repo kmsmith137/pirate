@@ -30,6 +30,7 @@ import warnings
 
 import numpy as np
 
+from ..SnrMapFile import SnrMapFile
 from .run_helpers import (DEFAULT_THRESHOLDS, NDM_BINS, PULSAR_DM_WINDOW, PULSAR_MIN_SNR, Grid, Hist, RunError, RunView,
                           dm_bins, find_events, find_pulses, first_true, global_max, grid_tmask_counts, med_range,
                           open_run, pool_map, pulsar_cell, pulsar_series, ranges_text, run_dirs, same_width,
@@ -151,25 +152,47 @@ def check_pair(ra, rb):
 
 
 def identical_runs(ra, rb):
-    """For two runs of a deterministic code: whether every array file is byte-identical. Returns
-    (identical, differing files, files in one run only)."""
-    (fa, fb) = [sorted(f for f in os.listdir(r.rundir) if f.endswith('.npy')) for r in (ra, rb)]
+    """For two runs of a deterministic code: whether their array files are identical. Returns
+    (identical, differing files, files in one run only).
+
+    Every ``.npy`` file is compared byte for byte. ``snrmap.asdf`` (pirate's runs) is compared
+    as a snrmap file (:class:`SnrMapFile`): its header fields must be equal except
+    ``provenance`` (the creation time, command line and git state, which legitimately differ
+    between two identical runs), and every array byte for byte."""
+    (fa, fb) = [sorted(f for f in os.listdir(r.rundir) if f.endswith('.npy') or (f == 'snrmap.asdf')) for r in (ra, rb)]
     only = sorted(set(fa) ^ set(fb))
     differ = []
     for f in sorted(set(fa) & set(fb)):
         (pa, pb) = (os.path.join(ra.rundir, f), os.path.join(rb.rundir, f))
-        if os.path.getsize(pa) != os.path.getsize(pb):
+        if not (_same_snrmap(pa, pb) if (f == 'snrmap.asdf') else _same_bytes(pa, pb)):
             differ.append(f)
-            continue
-        with open(pa, 'rb') as xa, open(pb, 'rb') as xb:
-            while True:
-                (ba, bb) = (xa.read(1 << 26), xb.read(1 << 26))
-                if ba != bb:
-                    differ.append(f)
-                    break
-                if not ba:
-                    break
     return (not differ and not only, differ, only)
+
+
+def _same_bytes(pa, pb):
+    if os.path.getsize(pa) != os.path.getsize(pb):
+        return False
+    with open(pa, 'rb') as xa, open(pb, 'rb') as xb:
+        while True:
+            (ba, bb) = (xa.read(1 << 26), xb.read(1 << 26))
+            if ba != bb:
+                return False
+            if not ba:
+                return True
+
+
+def _same_snrmap(pa, pb):
+    """Whether two snrmap files have the same header apart from 'provenance', and the same
+    arrays, byte for byte (compared one chunk at a time, to bound memory)."""
+    (sa, sb) = (SnrMapFile(pa), SnrMapFile(pb))
+    strip = lambda h: {k: v for (k, v) in h.items() if k != 'provenance'}
+    if strip(sa.header) != strip(sb.header):
+        return False
+    for itree in range(sa.ntrees):
+        for (a, b) in ((sa.coarse_snr(itree), sb.coarse_snr(itree)), (sa.argmax_token(itree), sb.argmax_token(itree))):
+            if not all(np.array_equal(a[c].view(np.uint8), b[c].view(np.uint8)) for c in range(a.shape[0])):
+                return False
+    return True
 
 
 # -------------------------------------------------------------------------------------------------
@@ -741,7 +764,8 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
     if all(ra.deterministic and rb.deterministic and (ra.code == rb.code) for (ra, rb, _) in views):
         ident = pool_map(identity_beam, [(beam, da, db) for (beam, da, db) in pairs], nproc)
         if all(x['identical'] for x in ident):
-            say('', f'IDENTICAL: the two runs are byte-identical (every .npy file) in every beam ({len(ident)}).')
+            say('', 'IDENTICAL: the two runs are identical (every .npy file byte for byte, and snrmap.asdf\'s'
+                f' arrays) in every beam ({len(ident)}).')
             if not verbose:
                 return 0
         else:

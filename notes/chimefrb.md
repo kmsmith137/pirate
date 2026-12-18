@@ -332,11 +332,11 @@ block from the block's record entry and `acc`: block k is dedispersed with block
 The record and the estimators start at the first data block, with the dedisperser.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
 bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
-(pirate's coarse SNR arrays, `coarse_snr`) and argmax tokens, the weights, and `nmsq`, the
-variance of the SNR per weight element (`ChimeDedisperser.normalized_mean_square()`, from
-`acc`), with the filler's state, the variance record, per block the number of mask samples
-that differ from the saved masks (in the prelude, both reversed), and the RFI chain's mask of
-every data file (`rfimask.npy`, unless
+(pirate's coarse SNR arrays, `coarse_snr`) and argmax tokens, in `snrmap.asdf` (pirate's snrmap
+file, see `notes/snrmap_format.md`), the weights, and `nmsq`, the variance of the SNR per weight
+element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
+variance record, per block the number of mask samples that differ from the saved masks (in the
+prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless
 `save_rfimask=False`). On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
 variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they
@@ -534,8 +534,8 @@ a band the other does not search), the two estimators' weights chunk by chunk, t
 and optionally a pulsar's pulses. Two runs of one code differ, because the mask filler fills
 masked samples with random numbers (an unseeded generator in the old code, a seed in pirate's),
 and such pairs give the floors (`--floor`); two pirate runs of the same config, flags and seed
-are byte-identical, which the report says first. The width of a pulse is the thing to keep in
-mind when reading the results: the two codes search the same set of widths, but pirate searches
-them all in each tree, while bonsai splits them among trees that start minutes apart, so early in
-a run pirate finds wide events that bonsai cannot yet see. See "Comparing two runs" in
-`misc/chimefrb/README.md` for the results.
+are identical (apart from the snrmap file's provenance), which the report says first. The width
+of a pulse is the thing to keep in mind when reading the results: the two codes search the same
+set of widths, but pirate searches them all in each tree, while bonsai splits them among trees
+that start minutes apart, so early in a run pirate finds wide events that bonsai cannot yet see.
+See "Comparing two runs" in `misc/chimefrb/README.md` for the results.

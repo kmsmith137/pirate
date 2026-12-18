@@ -20,12 +20,14 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
 
   - test_end_to_end(): small pirate runs (test_chime_offline_dedisperser's case drawing) through
     compare_runs: a run against itself and against a rerun with the same seed is reported
-    identical; against a run with another seed, the report is produced, and compare_beam()'s
-    events agree with a brute-force count on grids built by hand from coarse_snr. Then the first run
-    is rewritten in the old format (to_bonsai_format(): each pirate tree as a tree from DM 0, zero
-    below its range, with extra spectral-index trials that never win), and compared with the
-    original: the two grids, built through the two readers, must be equal, the old format's
-    winners must map back to their cells and spectral trials, and every event must match.
+    identical, and against a copy of the rerun with one byte of one snrmap array flipped, not
+    (identical_runs() names snrmap.asdf); against a run with another seed, the report is
+    produced, and compare_beam()'s events agree with a brute-force count on grids built by hand
+    from coarse_snr. Then the first run is rewritten in the old format (to_bonsai_format(): each
+    pirate tree as a tree from DM 0, zero below its range, with extra spectral-index trials that
+    never win), and compared with the original: the two grids, built through the two readers,
+    must be equal, the old format's winners must map back to their cells and spectral trials,
+    and every event must match.
 
 (ChimeRunReader's common accessors are checked in test_chime_offline_dedisperser.py, on the
 run directory that test makes.)
@@ -541,8 +543,9 @@ def test_end_to_end(iteration=0, rng=None):
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .BonsaiRunReader import BonsaiRunReader
-    from .compare_runs import compare_beam, compare_runs, _events_beam, ratio_window
-    from .run_helpers import Grid, RunView
+    from .compare_runs import compare_beam, compare_runs, identical_runs, _events_beam, ratio_window
+    from .run_helpers import Grid, RunView, open_run
+    from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
     from .test_chime_offline_dedisperser import _draw_case
 
@@ -569,6 +572,23 @@ def test_end_to_end(iteration=0, rng=None):
             buf = io.StringIO()
             assert compare_runs(dirs['a'], dirs[other], nproc=1, out=buf) == 0
             assert 'IDENTICAL' in buf.getvalue(), (tag, other, buf.getvalue())
+
+        # A copy of the rerun with one byte flipped in one random snrmap array: identical_runs()
+        # compares the arrays (not just the snrmap headers, which are unchanged).
+        dirs['a3'] = os.path.join(tmp, 'a3', 'beam_0007')
+        shutil.copytree(dirs['a2'], dirs['a3'])
+        f = SnrMapFile(os.path.join(dirs['a3'], 'snrmap.asdf'))
+        itree = int(rng.integers(f.ntrees))
+        a = f.coarse_snr(itree) if (rng.uniform() < 0.5) else f.argmax_token(itree)
+        pos = int(a.offset) + int(rng.integers(a.nbytes))
+        del f, a
+        with open(os.path.join(dirs['a3'], 'snrmap.asdf'), 'r+b') as fp:
+            fp.seek(pos)
+            b = fp.read(1)[0]
+            fp.seek(pos)
+            fp.write(bytes([b ^ int(rng.integers(1, 256))]))
+        got = identical_runs(open_run(dirs['a']), open_run(dirs['a3']))
+        assert got == (False, ['snrmap.asdf'], []), (tag, got)
 
         # Against another seed: the grids against brute force, then the whole report, and its
         # events against a brute-force count. The thresholds are drawn from the grid's own values

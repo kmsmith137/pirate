@@ -354,5 +354,9 @@ The two producers in pirate:
   (`ichunk_first` is the first frame's `time_chunk_index`), with the first frame's X-engine
   metadata. With `--max-chunks N`, each file holds the first N chunks of its beam.
 - The CHIME port (`pirate_frb cfrb run_acq`) writes `snrmap.asdf` into each beam's run
-  directory, with no X-engine metadata. Its chunks are on the absolute chunk grid
-  (`ichunk_first` = the first data block's FPGA count / (384 * time_samples_per_chunk)).
+  directory, one chunk per data block, with no X-engine metadata. Its chunks are on the absolute
+  chunk grid: `ichunk_first` = the first data block's FPGA count / (384 *
+  time_samples_per_chunk), and `run_acq` refuses data that do not start on that grid. The
+  dedisperser starts at the first data block, so `ichunk_producer_start` = `ichunk_first`. The
+  timing is CHIME's: 384 FPGA counts per sample, 2560 ns per count, and the data files'
+  `frame0_nano`.

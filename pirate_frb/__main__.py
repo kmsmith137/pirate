@@ -2140,8 +2140,9 @@ in a common grid).
 
 The report:
   - what each side is, and the trees of each;
-  - identity: two pirate runs of the same config, flags, seed and files are byte-identical, and
-    the report then says so and stops (unless -v);
+  - identity: two pirate runs of the same config, flags, seed and files are identical (their
+    files byte for byte, apart from snrmap.asdf's provenance), and the report then says so and
+    stops (unless -v);
   - the front end: the RFI masks (rfimask.npy), the mask filler's state W_f and V_f (filler.npy),
     and the variance record;
   - startup: per DM bin, the first chunk from which each run is live;

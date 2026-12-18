@@ -27,8 +27,10 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks, and data shorter than tau raise before anything is written; without the prelude, data
-shorter than tau run. And ChimeRunReader reads the directory back, the trigger mask applied to
-coarse_snr and global_max() by default, and refuses it once a weights file has the wrong shape.
+shorter than tau run. The metadata of snrmap.asdf (SnrMapFile, md5s verified) against the
+chunks and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
+coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
+every run has is missing, or once a weights file has the wrong shape.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
 this test alone) that fail. Of the 20 draws, 12 have a prelude; 18 have nonzero weights in
@@ -308,6 +310,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .ChimeRunWriter import ChimeRunWriter
+    from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
 
@@ -357,9 +360,26 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
 
             m = s.run(filenames, rundir)
             want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale, seed, nfreq_bins)
+            acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
         assert (run.nchunks, run.has_prelude) == (nblocks, prelude), tag
+
+        # snrmap.asdf's metadata: the run's chunk 0 is absolute chunk fpga_begin / (fpc * ntime),
+        # where the dedisperser starts. (Its arrays are run.coarse_snr() and run.argmax_token(),
+        # compared below.)
+        f = SnrMapFile(os.path.join(rundir, 'snrmap.asdf'), verify=True)
+        fpc = int(chunks[0].fpga_counts_per_sample)
+        ichunk_first = int(chunks[0].fpga_begin) // (fpc * ntime)
+        assert (f.beam_id, f.ichunk_first, f.nchunks, f.ichunk_producer_start) == \
+            (int(chunks[0].beam_id), ichunk_first, nblocks, ichunk_first), tag
+        assert f.timing == {'seq_per_frb_time_sample': fpc, 'dt_ns_per_seq': 2560,
+                            'unix_ns_at_seq_0': int(chunks[0].frame0_nano)}, (tag, f.timing)
+        assert f.xengine_metadata_yaml is None, tag
+        assert f.config.to_yaml_string() == config.to_yaml_string(), tag
+        assert f.provenance['input_path'] == acqdir, (tag, f.provenance['input_path'], acqdir)
+        del f
+
         assert None not in want['prelude_masks'] + want['masks'], tag      # the counts are compared
         if prelude:
             assert m['prelude']['nblocks'] == nprelude, tag
@@ -459,6 +479,18 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             f.write(original)
         os.replace(mpath + '.tmp', mpath)
         ChimeRunReader(rundir)
+
+        # A fresh ChimeRunReader refuses a run without snrmap.asdf, and without one random file
+        # of the others that every run has (rfimask.npy is optional), naming the file; with the
+        # file moved back, it reads the run again. Also before the weights-file mutations.
+        always = ['files.txt', 'filler.npy', 'record.npy']
+        always += [f'{key}_tree{i}.npy' for i in range(run.ntrees) for key in ('weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')]
+        for name in ('snrmap.asdf', always[int(rng.integers(len(always)))]):
+            path = os.path.join(rundir, name)
+            os.rename(path, path + '.away')
+            _expect_raise(ValueError, ChimeRunReader, rundir, match=name)
+            os.rename(path + '.away', path)
+            ChimeRunReader(rundir)
 
         # A fresh ChimeRunReader refuses a run whose weights file has the wrong shape: one
         # tree's weights with their last two axes swapped (when that changes the shape, i.e.

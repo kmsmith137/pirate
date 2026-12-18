@@ -38,6 +38,10 @@ NFREQ_BINS = 16
 # run directories (misc/chimefrb/02-run-oldpipe.py), whose time reference these share.
 SECONDS_PER_FPGA_COUNT = 2.56e-6
 
+# The same quantity as an exact integer, for the timing in snrmap.asdf (SnrMapWriter's
+# dt_ns_per_seq).
+NANOSECONDS_PER_FPGA_COUNT = 2560
+
 
 def _count_mask_differences(new, saved):
     """The number of mask samples (bits) where the masks of one block differ: 'new' and 'saved'
@@ -228,7 +232,8 @@ class ChimeOfflineDedisperser:
             The files, consecutive and in time order, from one beam: a :class:`FileSelection`
             from :func:`select_files` (whose dropped files and report go in the manifest), or
             a list of paths. Blocks start at the first file, so the first file must be aligned
-            (``ichunk % files_per_block == 0``, which ChimePreDedisperser checks), and the
+            (``ichunk % files_per_block == 0``, which ChimePreDedisperser checks, and its
+            ``fpga_begin`` a multiple of a block's FPGA counts, which this checks), and the
             count must be a whole number of blocks.
         rundir : str
             The run directory to write. It must not exist, or be empty.
@@ -269,6 +274,13 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser.run(): the data start at fpga_begin={b0}, less than'
                              f' the prelude\'s length ({n} files of {span} FPGA counts) after count 0,'
                              f' so the prelude\'s timestamps would be negative')
+        # snrmap.asdf numbers the run's chunks on the absolute grid of chunks since FPGA count 0
+        # (its ichunk_first), so the first block must start on that grid.
+        fpc = int(first.fpga_counts_per_sample)
+        if b0 % (fpc * self.ntime):
+            raise ValueError(f'ChimeOfflineDedisperser.run(): the data start at fpga_begin={b0}, which is not a'
+                             f' multiple of {fpc * self.ntime} FPGA counts (one block): the data do not start'
+                             f' on a chunk boundary of the FPGA count grid')
 
         rundir = os.path.abspath(rundir)
         if os.path.exists(rundir) and os.listdir(rundir):
@@ -380,45 +392,56 @@ class ChimeOfflineDedisperser:
         # block k+1.
         t0 = time.time()
         t_est = 0.0
-        writer = ChimeRunWriter(rundir, cd, nblocks, rw=rw)
+        # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
+        # multiple), and the dedisperser starts there: the prelude is never dedispersed.
+        writer = ChimeRunWriter(rundir, cd, nblocks, rw=rw, beam_id=int(first.beam_id),
+                                ichunk_first=b0 // (fpc * self.ntime), seq_per_frb_time_sample=fpc,
+                                dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
+                                input_path=os.path.dirname(paths[0]))
         data_filler = np.zeros((nblocks, 2, nfreq), dtype=np.float32)        # W, V
         record = np.zeros((nblocks, self.nfreq_bins))
         data_mask_diff = []
         saved = []
         rfimask = None        # rfimask.npy, made after the first data block (the masks' shape is known then)
-        with AssembledChunkReader(paths, self.nthreads) as reader:
-            for (i, chunk) in enumerate(reader):
-                cpd.put_chunk(chunk)
-                saved.append(chunk.rfi_mask)
-                del chunk
-                if len(saved) < cpb:
-                    continue
-                k = i // cpb
-                if cpd.block_t0 != b0 // fpc + k * self.ntime:
-                    raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
-                                       f' expected {b0 // fpc + k * self.ntime}')
-                cd.process_chunk(cpd.x)
-                state = cpd.state.get()
-                data_filler[k] = (state[2], state[0])
-                record[k] = variance_record_from_state(state, self.nfreq_bins)
-                t1 = time.time()
-                rw.update(record[k], cd.acc)
-                t_est += time.time() - t1
-                writer.write_chunk(k, cd, weights, rw=rw)
-                weights = rw.weights
-                for (itree, wt) in enumerate(weights):
-                    cd.set_weights(itree, wt)
-                data_mask_diff.append(take_masks(saved))
-                saved = []
-                if self.save_rfimask:
-                    if rfimask is None:
-                        from numpy.lib.format import open_memmap
-                        rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
-                                              shape=(len(paths),) + mask_out[0].shape)
-                    rfimask[k*cpb:(k+1)*cpb] = mask_out       # take_masks() just filled mask_out
-                if self.verbose and ((k + 1) % 50 == 0):
-                    atomic_print(f'    data: {k+1} / {nblocks} blocks, {time.time() - t0:.1f} s')
-        cpd.finish()
+        # On any exception (KeyboardInterrupt included), snrmap.asdf.tmp is deleted, so that no
+        # unfinished snrmap file is left in the run directory.
+        try:
+            with AssembledChunkReader(paths, self.nthreads) as reader:
+                for (i, chunk) in enumerate(reader):
+                    cpd.put_chunk(chunk)
+                    saved.append(chunk.rfi_mask)
+                    del chunk
+                    if len(saved) < cpb:
+                        continue
+                    k = i // cpb
+                    if cpd.block_t0 != b0 // fpc + k * self.ntime:
+                        raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
+                                           f' expected {b0 // fpc + k * self.ntime}')
+                    cd.process_chunk(cpd.x)
+                    state = cpd.state.get()
+                    data_filler[k] = (state[2], state[0])
+                    record[k] = variance_record_from_state(state, self.nfreq_bins)
+                    t1 = time.time()
+                    rw.update(record[k], cd.acc)
+                    t_est += time.time() - t1
+                    writer.write_chunk(k, cd, weights, rw=rw)
+                    weights = rw.weights
+                    for (itree, wt) in enumerate(weights):
+                        cd.set_weights(itree, wt)
+                    data_mask_diff.append(take_masks(saved))
+                    saved = []
+                    if self.save_rfimask:
+                        if rfimask is None:
+                            from numpy.lib.format import open_memmap
+                            rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
+                                                  shape=(len(paths),) + mask_out[0].shape)
+                        rfimask[k*cpb:(k+1)*cpb] = mask_out       # take_masks() just filled mask_out
+                    if self.verbose and ((k + 1) % 50 == 0):
+                        atomic_print(f'    data: {k+1} / {nblocks} blocks, {time.time() - t0:.1f} s')
+            cpd.finish()
+        except BaseException:
+            writer.abort()
+            raise
         nbytes = writer.close()
         if rfimask is not None:
             rfimask.flush()

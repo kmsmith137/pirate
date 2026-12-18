@@ -11,6 +11,7 @@ import os
 
 import numpy as np
 
+from ..SnrMapFile import SnrMapFile
 from .TreeGeometry import TreeGeometry
 from .ChimeRunWriter import ChimeRunWriter
 
@@ -67,10 +68,10 @@ class ChimeRunReader:
       GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
       ``tmin=0``).
     - ``files.txt`` -- the data files, in order.
-    - ``coarse_snr_tree<i>.npy``, ``argmax_token_tree<i>.npy`` -- ``(nchunks, ndm_out, nt_out)``,
-      float32 and uint32: the triggers of each chunk, and the argmax tokens that say which trial
-      won.
-      Saved before the trigger mask (see :meth:`coarse_snr`).
+    - ``snrmap.asdf`` -- per tree, ``coarse_snr`` and ``argmax_token``, ``(nchunks, ndm_out,
+      nt_out)`` float32 and uint32: the triggers of each chunk, saved before the trigger mask
+      (see :meth:`coarse_snr`), and the argmax tokens that say which trial won. In pirate's
+      snrmap file format (:class:`SnrMapFile`, notes/snrmap_format.md).
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
       each chunk (the same at every time of the weight grid): chunk c's are those from the
       running estimator's update after chunk c-1.
@@ -97,9 +98,11 @@ class ChimeRunReader:
       ``(vhat^-, vhat^+)``.
 
     The constructor raises ValueError if the manifest's ``format_version`` is missing or is not
-    ``ChimeRunWriter.FORMAT_VERSION``, or if the shape or dtype of a per-tree file differs from
-    what the run's config gives: for example, in a run directory written by a version of
-    ChimeOfflineDedisperser with another layout.
+    ``ChimeRunWriter.FORMAT_VERSION``, if a file that every run has (all of the above but
+    ``rfimask.npy``) is missing, if the shape or dtype of a per-tree file differs from what the
+    run's config gives (for example, in a run directory written by a version of
+    ChimeOfflineDedisperser with another layout), or if ``snrmap.asdf`` is not a snrmap file this
+    pirate_frb can read (:class:`SnrMapFile`) or does not match the manifest.
 
     Times are in seconds after FPGA count 0, as in the old pipeline's run directories
     (``manifest['time_reference']``); add ``frame0_nano / 1e9`` for a unix time. Chunk c is the
@@ -122,7 +125,8 @@ class ChimeRunReader:
     - ``rundir``, ``manifest`` (dict).
     - ``code`` (str) -- ``'pirate'``.
     - ``deterministic`` (bool) -- True: two runs of the same files with the same config, flags
-      and seed are identical, byte for byte.
+      and seed are identical: every ``.npy`` file byte for byte, and ``snrmap.asdf``'s arrays
+      and metadata other than its provenance.
     - ``has_prelude`` (bool).
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
@@ -159,27 +163,54 @@ class ChimeRunReader:
         self.dt_sample = float(m['dt_sample'])
         self.t0 = float(m['time_reference']['t0'])
         self._trees = self.plan.trees     # plan.trees builds a new list on each access
-        self._check_tree_files()
+        self._check_files()
+        self._snrmap = self._open_snrmap()
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, name):
         path = os.path.join(self.rundir, name)
         return np.load(path, mmap_mode='r') if os.path.exists(path) else None
 
-    def _check_tree_files(self):
-        """Raises ValueError unless every per-tree file has the shape and dtype that
-        ChimeRunWriter gives it for this run's config. Reads only the files' headers.
+    def _regenerate(self, what):
+        """The ValueError for a run directory that this reader cannot read: 'what' is wrong."""
+        return ValueError(f'ChimeRunReader: {self.rundir}: {what}. The run directory was written by a different'
+                          ' version of ChimeOfflineDedisperser (pirate_frb cfrb run_acq), or is incomplete, and must'
+                          ' be regenerated.')
+
+    def _open_snrmap(self):
+        """Opens snrmap.asdf (SnrMapFile, which raises ValueError for a file it cannot read),
+        and raises ValueError unless its metadata match the manifest."""
+        path = os.path.join(self.rundir, 'snrmap.asdf')
+        if not os.path.exists(path):
+            raise self._regenerate('it has no snrmap.asdf')
+        f = SnrMapFile(path)
+        tr = self.manifest['time_reference']
+        want = {'nchunks': self.nchunks, 'beam_id': int(tr['beam_id']),
+                'ichunk_first': int(tr['fpga0']) // (int(tr['fpga_counts_per_sample']) * self.nt_chunk)}
+        for (key, val) in want.items():
+            if getattr(f, key) != val:
+                raise self._regenerate(f'snrmap.asdf has {key}={getattr(f, key)}, but the manifest gives {val}')
+        if f.config.to_yaml_string() != self.manifest['inputs']['dd_config_yaml']:
+            raise self._regenerate('the config in snrmap.asdf is not the manifest\'s (inputs.dd_config_yaml)')
+        return f
+
+    def _check_files(self):
+        """Raises ValueError unless every file that ChimeRunWriter and ChimeOfflineDedisperser
+        always write exists (all but rfimask.npy; snrmap.asdf is checked by _open_snrmap()), and
+        every per-tree npy file has the shape and dtype that ChimeRunWriter gives it for this
+        run's config. Reads only the npy files' headers.
 
         Called by the constructor rather than when a file is read, so that run_helpers.open_run()
         refuses such a run cleanly, before compare_runs.identical_runs() (which compares the
-        files' bytes, never reading them as arrays) or a worker process gets to it."""
+        npy files' bytes, never reading them as arrays) or a worker process gets to it."""
+        for name in ('files.txt', 'filler.npy', 'record.npy'):
+            if not os.path.exists(os.path.join(self.rundir, name)):
+                raise self._regenerate(f'it has no {name}')
         nbins = int(self.manifest['estimator']['nbins'])
         for (itree, tree) in enumerate(self._trees):
-            (ndm_out, nt_out, ndm_wt) = (int(tree.ndm_out), int(tree.nt_out), int(tree.ndm_wt))
+            (ndm_out, ndm_wt) = (int(tree.ndm_out), int(tree.ndm_wt))
             (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
-            want = {'coarse_snr': ((ndm_out, nt_out), np.float32),
-                    'argmax_token': ((ndm_out, nt_out), np.uint32),
-                    'mask': ((ndm_out,), np.bool_),
+            want = {'mask': ((ndm_out,), np.bool_),
                     'weights': ((ndm_wt, N, P), np.float32),
                     'nmsq': ((ndm_wt, N, P), np.float32),
                     'omega': ((nbins, N, P), np.float64),
@@ -189,13 +220,10 @@ class ChimeRunReader:
                 name = f'{key}_tree{itree}.npy'
                 a = self._load(name)
                 if a is None:
-                    continue
+                    raise self._regenerate(f'it has no {name}')
                 (shape, dtype) = ((self.nchunks,) + shape, np.dtype(dtype))
                 if (a.shape != shape) or (a.dtype != dtype):
-                    raise ValueError(f'ChimeRunReader: {self.rundir}: {name} has shape {a.shape} and dtype {a.dtype},'
-                                     f' expected {shape} and {dtype}. The run directory was written by a different'
-                                     ' version of ChimeOfflineDedisperser (pirate_frb cfrb run_acq), and must be'
-                                     ' regenerated.')
+                    raise self._regenerate(f'{name} has shape {a.shape} and dtype {a.dtype}, expected {shape} and {dtype}')
 
     def _make_geometry(self, itree):
         tree = self._trees[itree]
@@ -237,8 +265,7 @@ class ChimeRunReader:
         return ', '.join(parts)
 
     def files(self):
-        """The data files, in order (``files.txt``), as a list of str; None if the run has no
-        ``files.txt``."""
+        """The data files, in order (``files.txt``), as a list of str."""
         return _read_files_txt(self.rundir)
 
     def freq_range(self):
@@ -376,8 +403,8 @@ class ChimeRunReader:
         """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With ``masked=True`` (the
         default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
         one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
-        triggers, memory-mapped."""
-        a = self._load(f'coarse_snr_tree{itree}.npy')
+        triggers, memory-mapped (from ``snrmap.asdf``)."""
+        a = self._snrmap.coarse_snr(itree)
         return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
@@ -401,8 +428,8 @@ class ChimeRunReader:
         return self._load(f'vhat_tree{itree}.npy')
 
     def argmax_token(self, itree):
-        """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped."""
-        return self._load(f'argmax_token_tree{itree}.npy')
+        """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped (from ``snrmap.asdf``)."""
+        return self._snrmap.argmax_token(itree)
 
     def weights(self, itree):
         """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""
