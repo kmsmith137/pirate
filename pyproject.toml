@@ -15,6 +15,12 @@ docs = [
     'myst-parser >= 2.0',
     'sphinxcontrib-argparse >= 0.4.0',
 ]
+# ChordIncoherentFile (CHORD incoherent-beam HDF5 files): an exploratory reader, so its
+# packages are optional rather than in 'dependencies'.
+chord = [
+    'h5py',
+    'hdf5plugin',
+]
 
 [project.scripts]
 pirate_frb = "pirate_frb.__main__:main"

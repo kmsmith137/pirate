@@ -80,6 +80,10 @@ dependencies:
   - scipy
   - matplotlib
 
+  # HDF5 files (pirate_frb.ChordIncoherentFile; the optional extra 'pirate_frb[chord]')
+  - h5py
+  - hdf5plugin
+
   # Interactive / notebook
   - ipykernel
   - jupyterlab
