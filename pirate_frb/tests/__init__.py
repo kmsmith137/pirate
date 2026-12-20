@@ -18,4 +18,5 @@ from .test_server import test_server
 from .test_sifter_client import test_sifter_client
 from .test_snrmap_file import test_snrmap_file
 from .test_subbands import test_frequency_subbands_parity, test_subband_property
+from .test_two_stage_grouper import test_two_stage_grouper
 

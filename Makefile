@@ -576,6 +576,7 @@ PYFILES = \
   pirate_frb/tests/test_sifter_client.py \
   pirate_frb/tests/test_snrmap_file.py \
   pirate_frb/tests/test_subbands.py \
+  pirate_frb/tests/test_two_stage_grouper.py \
   pirate_frb/tests/utils.py \
   pirate_frb/utils.py \
   pirate_frb/rpc/__init__.py \

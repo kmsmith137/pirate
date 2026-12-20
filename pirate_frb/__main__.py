@@ -167,6 +167,7 @@ def parse_test(subparsers):
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
     parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold), and the grouper choice (make_grouper(), and the checks of \'run server\' and \'run grouper\')')
     parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events(), the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
+    parser.add_argument('--tsg', action='store_true', help='Runs the TwoStageGrouper tests (Matteo Trudu\'s two-stage grouper: random streams with planted peaks through process_batch() and flush(), and sometimes run_segment(), against a reference built from his pieces; his clustering kernel against his serial oracle; his updated argmax decoder against the C++ one; the timeout policies; and validate_config())')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
     parser.add_argument('--cdd2', action='store_true', help='Runs CoalescedDdKernel2.test_random()')
@@ -211,7 +212,7 @@ def rrange(registry_class):
 
 
 def test(args):
-    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util', 'dtl1', 'dtk1', 'dtl2' ]
+    test_flags = [ 'rt', 'pfwr', 'pfom', 'pfsq', 'gldk', 'gddk', 'gpfk', 'grck', 'gbg', 'pyg', 'tsg', 'gtgk', 'gdqk', 'cdd2', 'sbdd', 'casm', 'chime', 'cfrb', 'zomb', 'dd', 'varmap', 'net', 'serv', 'sifter', 'sim', 'amax', 'snrmap', 'chord', 'sb', 'aout', 'util', 'dtl1', 'dtk1', 'dtl2' ]
     run_all_tests = not any(getattr(args,x) for x in test_flags)
 
     seed = draw_random_seed() if args.randomize_seed else args.seed
@@ -314,6 +315,9 @@ def test(args):
 
         if run_all_tests or args.pyg:
             tests.test_python_grouper(i)
+
+        if run_all_tests or args.tsg:
+            tests.test_two_stage_grouper(i)
         
         if run_all_tests or args.gtgk:
             kernels.GpuTreeGriddingKernel.test_random()
