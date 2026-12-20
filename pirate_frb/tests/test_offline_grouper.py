@@ -777,6 +777,32 @@ def _check_overlap_refused(case, rng):
         shutil.rmtree(d)
 
 
+def expected_chunk_line(label, ichunk, lists, show_beam, flush):
+    """The chunk line that a grouper prints with print_chunks ("Chunk lines" in
+    include/pirate/GpuGrouperBase.hpp), rebuilt in python from the chunk's lists (in hand-off
+    order). 'label' is e.g. 'beam 100' or 'beamset 0'; 'show_beam' adds the strongest event's beam
+    id (a grouper with several beams); 'flush' marks a chunk that flush() processed."""
+
+    csm = [float(x) for ev in lists for x in ev.coarse_snr_max]
+    line = f'{label}  chunk {ichunk}  coarse_snr_max ' + (f'{max(csm):6.2f}' if csm else '  none')
+    line += f'  events {sum(ev.size for ev in lists)}'
+
+    best = None     # (list, index): the largest S/N, the first one if tied
+    for ev in lists:
+        for i in range(ev.size):
+            if (best is None) or (ev.snrs[i] > best[0].snrs[best[1]]):
+                best = (ev, i)
+
+    if best is not None:
+        (ev, i) = best
+        line += (f'  best: snr {ev.snrs[i]:.2f}  dm {ev.dms[i]:.1f}  width {ev.widths_ms[i]:.2f} ms'
+                 f'  band {ev.subband_freqs_lo_MHz[i]:.1f}-{ev.subband_freqs_hi_MHz[i]:.1f} MHz')
+        if show_beam:
+            line += f'  beam {ev.beam_ids[i]}'
+
+    return line + ('  (flush)' if flush else '')
+
+
 def _check_cli(case, oracle, flush_nchunks, verbose):
     """Runs run_offline_grouper() (the CLI function), and checks every line it prints against the
     oracle's lists: the header (including where the grouper params come from), one line per call

@@ -1222,7 +1222,17 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``nbatches`` (int) -- batches per chunk, ``total_beams // beams_per_batch``.\n"
         "- ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes (0 for a\n"
         "  grouper that decides each chunk as it arrives).\n"
-        "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.")
+        "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.\n\n"
+        "Writable attribute, until the first ``process_batch()`` or ``flush()``:\n\n"
+        "- ``print_chunks`` (bool, default False) -- if True, print one line per chunk, after\n"
+        "  the chunk's last list: the largest ``coarse_snr_max`` over its lists, the event count,\n"
+        "  and the strongest event, e.g. ``beam 100  chunk 46  coarse_snr_max  31.20  events 1\n"
+        "  best: snr 31.20  dm 1310.4  width 3.99 ms  band 400.0-800.0 MHz``. (Format: \"Chunk\n"
+        "  lines\" in include/pirate/GpuGrouperBase.hpp.) The line comes before its list is\n"
+        "  handed off, so output printed after ``get_events()`` follows it.")
+          .def_property("print_chunks",
+               [](const GpuGrouperBase &self) { return self.print_chunks; },
+               &GpuGrouperBase::set_print_chunks)
           .def_readonly("plan", &GpuGrouperBase::plan)
           .def_readonly("grouper_config", &GpuGrouperBase::grouper_config)
           .def_readonly("cuda_device_id", &GpuGrouperBase::cuda_device_id)

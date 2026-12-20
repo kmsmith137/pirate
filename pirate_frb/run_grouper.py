@@ -53,7 +53,8 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
       values to '<histogram_stem>.pkl', and a plot to '<histogram_stem>.pdf' (see
       ToyGrouper.write_histogram()). Must not contain a '.'.
 
-    The toy also prints one line per chunk.
+    Every grouper prints one line per chunk (GpuGrouperBase's ``print_chunks``): the largest
+    coarse_snr_max over the beams, the event count, and the strongest event.
     """
 
     # Imported here (not at module top) so 'import pirate_frb' stays light.
@@ -96,10 +97,11 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
                 source = config_file
 
             desc = grouper_description(gc, source, snr_threshold is not None)
-            options = dict(print_chunks=True, delay=delay, histogram=(histogram_stem is not None)) if (gc.type == 'toy') else {}
+            options = dict(delay=delay, histogram=(histogram_stem is not None)) if (gc.type == 'toy') else {}
             args = (fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata, sifter)
 
             grouper = make_grouper(gc, *args, **options)
+            grouper.print_chunks = True    # one line per chunk, whatever the grouper type
             grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
 
             if sifter is not None:

@@ -14,7 +14,7 @@ from .two_stage_grouper import TwoStageGrouper
 #    **options)
 #
 # where grouper_config=None means the plan's (plan.config.grouper), and 'options' are runtime
-# options rather than config params (e.g. the toy's print_chunks). Each class also has
+# options rather than config params (e.g. the toy's delay). Each class also has
 # validate_config(grouper_config, plan=None), which checks a block of its type (a static method
 # in C++, a classmethod in python). To add a python grouper, write such a class (a
 # PythonGrouper subclass), and add it here; or, for a class outside pirate_frb, register it at
@@ -99,7 +99,7 @@ def make_grouper(grouper_config, plan, cuda_device_id, initial_chunk=0, xmd=None
         As in the GpuGrouperBase subclasses (e.g. ``GpuBowtieGrouper``).
     options
         Runtime options of the grouper class, which are not config params (e.g. ToyGrouper's
-        ``print_chunks``, ``delay`` and ``histogram``). A class that doesn't take an option
+        ``delay`` and ``histogram``). A class that doesn't take an option
         raises.
 
     Returns

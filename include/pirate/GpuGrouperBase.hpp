@@ -85,6 +85,21 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 // ends the stream: get_events() returns std::nullopt once the lists of every call have been
 // delivered.
 //
+// Chunk lines. With 'print_chunks' set, the grouper prints one line per chunk, after the chunk's
+// last list (the offline tools and 'pirate_frb run grouper' turn it on):
+//
+//   beam 100  chunk 46  coarse_snr_max  31.20  events 1  best: snr 31.20  dm 1310.4  width 3.99 ms  band 400.0-800.0 MHz
+//
+//   - The label is "beam <id>" for a one-beam grouper, and "beamset <b>" otherwise (from 'xmd').
+//   - "chunk" is the absolute chunk of the line's calls. Their events may have arrived earlier.
+//   - coarse_snr_max is the largest over the chunk's lists ("none" if no list has one).
+//   - "best:" is the event with the largest S/N (the first one, if tied), absent if there are no
+//     events. A grouper with several beams adds the event's beam id ("  beam <id>").
+//   - The chunks that flush() processes end with "  (flush)".
+//
+// A line is printed before its chunk's last list is handed off, so output that a caller prints
+// after get_events() returns that list comes after the line.
+//
 // Synchronous groupers. A subclass whose process_batch() waits for the GPU (e.g. PythonGrouper)
 // works, but attached to GpuDedisperser it stalls the thread that queues all of the
 // dedisperser's GPU work (the caller of GpuDedisperser::release_input_and_launch_dd_kernels()).
@@ -197,6 +212,11 @@ struct GpuGrouperBase
     void flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
                cudaStream_t stream);
 
+    // If true, print one line per chunk (see "Chunk lines" above). Set with set_print_chunks(),
+    // which throws after the first process_batch() or flush().
+    bool print_chunks = false;
+    void set_print_chunks(bool print_chunks);
+
     // Blocking. Returns the next event list, or std::nullopt at the end of the stream (after the
     // lists of the last call made by flush()) or after a clean stop(), once the queue is empty.
     // Rethrows the error after an error stop. Throws if events go to the sifter client.
@@ -270,6 +290,23 @@ protected:
     long next_seq_id = 0;       // the seq_id that process_batch() expects next; protected by 'mutex'
     long next_put_seq_id = 0;   // the seq_id whose list _put_events() expects next; protected by 'mutex'
     bool flushed = false;       // set by flush(); protected by 'mutex'
+    long flush_seq_id = -1;     // seq_id of flush()'s first call (-1 before flush()); protected by 'mutex'
+
+    // The chunk line being accumulated (see "Chunk lines" above), over the lists of the current
+    // chunk so far. Protected by 'mutex'.
+    struct ChunkLine {
+        long nevents = 0;
+        bool has_csm = false;     // some list had a coarse_snr_max
+        double csm_max = 0.0;
+        bool has_best = false;    // the strongest event so far:
+        double snr = 0.0, dm = 0.0, width_ms = 0.0, freq_lo_MHz = 0.0, freq_hi_MHz = 0.0;
+        long beam_id = 0;
+    };
+    ChunkLine chunk_line;
+
+    // Adds the list of call 'seq_id' to 'chunk_line'. After the chunk's last list, returns the
+    // chunk's line and resets 'chunk_line'; otherwise returns "". Caller holds 'mutex'.
+    std::string _add_to_chunk_line(const FrbEventList &events, long seq_id);
 
     // Entry-point body. The public method stops the object if the body throws.
     void _flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,

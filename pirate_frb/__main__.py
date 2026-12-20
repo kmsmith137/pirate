@@ -166,7 +166,7 @@ def parse_test(subparsers):
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
     parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, and the bowtie\'s get_num_events_dropped()), and the grouper choice (make_grouper(), register_grouper_class(), and the checks of \'run server\' and \'run grouper\')')
-    parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events() with numpy or cupy inputs, assigning flush_nchunks, the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
+    parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events() with numpy or cupy inputs, assigning flush_nchunks, the chunk lines of print_chunks, the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
     parser.add_argument('--tsg', action='store_true', help='Runs the TwoStageGrouper tests (Matteo Trudu\'s two-stage grouper: random streams with planted peaks through process_batch() and flush(), and sometimes run_segment(), against a reference built from his pieces; his clustering kernel against his serial oracle; his updated argmax decoder against the C++ one; the timeout policies; and validate_config())')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
@@ -2924,9 +2924,10 @@ def parse_run_grouper(subparsers):
                              "subprocess; if any child exits, the parent and all siblings exit.")
     parser.add_argument('-c', '--config', metavar='YAML',
                         help="The grouper to run: any yaml file with a 'grouper:' block, e.g. "
-                             "configs/grouper/toy.yml (the toy grouper, which prints one line per chunk) "
-                             "or a dedispersion config. Default: the server's grouper (the 'grouper:' "
-                             "block of its dedispersion config).")
+                             "configs/grouper/toy.yml or a dedispersion config. Default: the server's "
+                             "grouper (the 'grouper:' block of its dedispersion config). Every grouper "
+                             "prints one line per chunk: the largest coarse_snr_max over the beams, "
+                             "the event count, and the strongest event.")
     parser.add_argument('-t', '--snr-threshold', type=float, default=None, metavar='SNR_THRESHOLD',
                         help="Override the grouper's S/N threshold (any grouper).")
     parser.add_argument('-d', '--delay', type=float, default=0.0, metavar='SECONDS',

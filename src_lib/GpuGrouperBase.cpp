@@ -4,9 +4,11 @@
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
 #include "../include/pirate/inlines.hpp"   // xdiv()
+#include "../include/pirate/utils.hpp"     // AtomicPrint
 
 #include <algorithm>   // std::max()
 #include <chrono>      // try_get_events() deadline
+#include <iomanip>     // std::setprecision(), std::setw() (chunk lines)
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -186,6 +188,7 @@ void GpuGrouperBase::_flush(const FrbSnrMap &scratch_batch, const Array<ulong> &
         }
 
         seq0 = next_seq_id;
+        flush_seq_id = seq0;
     }
 
     if (flush_nchunks > 0) {
@@ -258,6 +261,15 @@ void GpuGrouperBase::_put_events(const FrbEventList &events)
 
         next_put_seq_id++;
 
+        // Printed before the list is handed off (see "Chunk lines" in GpuGrouperBase.hpp), and
+        // under the mutex, which keeps the lines of consecutive calls in order. (AtomicPrint's
+        // own lock is a leaf.)
+        if (print_chunks) {
+            string line = _add_to_chunk_line(events, seq_id);
+            if (!line.empty())
+                AtomicPrint() << line;
+        }
+
         if (!sifter_client) {
             _throw_if_stopped("GpuGrouperBase::_put_events");
             xassert(!events_finished);
@@ -274,6 +286,86 @@ void GpuGrouperBase::_put_events(const FrbEventList &events)
     // notify_one is sound: every events_cv waiter is in get_events() (same predicate), and one
     // list satisfies exactly one of them (work-queue handoff).
     events_cv.notify_one();
+}
+
+
+void GpuGrouperBase::set_print_chunks(bool print_chunks_)
+{
+    // Under the mutex: _put_events() reads print_chunks under it.
+    std::lock_guard<std::mutex> lock(mutex);
+
+    if ((next_seq_id > 0) || (flush_seq_id >= 0))
+        throw runtime_error("GpuGrouperBase: print_chunks can only be set before the first process_batch() or flush()");
+
+    this->print_chunks = print_chunks_;
+}
+
+
+string GpuGrouperBase::_add_to_chunk_line(const FrbEventList &events, long seq_id)
+{
+    ChunkLine &c = chunk_line;
+    c.nevents += events.size;
+
+    for (long i = 0; i < events.coarse_snr_max.size; i++) {
+        double x = events.coarse_snr_max.data[i];
+        if (!c.has_csm || (x > c.csm_max)) {
+            c.has_csm = true;
+            c.csm_max = x;
+        }
+    }
+
+    // The strongest event: strictly larger S/N, so the first one wins a tie.
+    for (long i = 0; i < events.size; i++) {
+        double snr = events.snrs.data[i];
+        if (c.has_best && !(snr > c.snr))
+            continue;
+        c.has_best = true;
+        c.snr = snr;
+        c.dm = events.dms.data[i];
+        c.width_ms = events.widths_ms.data[i];
+        c.freq_lo_MHz = events.subband_freqs_lo_MHz.data[i];
+        c.freq_hi_MHz = events.subband_freqs_hi_MHz.data[i];
+        c.beam_id = events.beam_ids.data[i];
+    }
+
+    if ((seq_id % nbatches) != (nbatches - 1))
+        return "";
+
+    // The chunk's last list: format the line ("Chunk lines" in GpuGrouperBase.hpp). The tests
+    // rebuild it in python (expected_chunk_line() in pirate_frb/tests/test_offline_grouper.py),
+    // and misc/ch_test/check-logs.py parses it: keep them in sync with any change here.
+    stringstream ss;
+    ss << std::fixed;
+
+    if (!xmd)
+        ss << "grouper";
+    else if (total_beams == 1)
+        ss << "beam " << xmd->beam_ids.at(0);
+    else
+        ss << "beamset " << xmd->beamset;
+
+    ss << "  chunk " << (initial_chunk + seq_id / nbatches) << "  coarse_snr_max ";
+    if (c.has_csm)
+        ss << std::setw(6) << std::setprecision(2) << c.csm_max;
+    else
+        ss << "  none";
+
+    ss << "  events " << c.nevents;
+
+    if (c.has_best) {
+        ss << "  best: snr " << std::setprecision(2) << c.snr
+           << "  dm " << std::setprecision(1) << c.dm
+           << "  width " << std::setprecision(2) << c.width_ms << " ms"
+           << "  band " << std::setprecision(1) << c.freq_lo_MHz << "-" << c.freq_hi_MHz << " MHz";
+        if (total_beams > 1)
+            ss << "  beam " << c.beam_id;
+    }
+
+    if ((flush_seq_id >= 0) && (seq_id >= flush_seq_id))
+        ss << "  (flush)";
+
+    chunk_line = ChunkLine();
+    return ss.str();
 }
 
 

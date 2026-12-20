@@ -14,6 +14,10 @@ list with get_events() right away. It checks:
     create_events() is checked too, with its inputs as cupy arrays, numpy arrays or a mix); then
     None at the end of the stream;
   - that flush_nchunks can't be assigned a negative value, or after the first call;
+  - the chunk lines that GpuGrouperBase prints with print_chunks (set before or after allocate(),
+    in about two thirds of the fault-free iterations), against test_offline_grouper's
+    expected_chunk_line(), and that nothing is printed without it; and that print_chunks can't be
+    set after the first call;
   - steady_state_mask() and full_steady_ichunk, against the plan's compute_steady_state_it0().
 
 In about half of the iterations (and always in the first), a fault at a random call: the hook
@@ -31,7 +35,8 @@ from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, FrbSnrMap
 from ..core import BumpAllocator, XEngineMetadata
 from ..kernels import PythonGrouper
-from .test_offline_grouper import _random_tokens
+from .test_offline_grouper import _random_tokens, expected_chunk_line
+from .test_sifter_client import _CaptureFd
 
 
 # Fault kinds, and the exception (type, message fragment) that each must raise.
@@ -59,6 +64,7 @@ def test_python_grouper(iteration):
     atomic_print(f'test_python_grouper({iteration}): dtype={np.dtype(t.plan.config.dtype).name}, ntrees={t.plan.ntrees},'
                  f' beams={t.plan.beams_per_gpu} ({t.plan.beams_per_batch} per batch), chunks={t.nchunks},'
                  f' flush_nchunks={t.flush_nchunks} ({t.flush_mode}), calls={t.ncalls}, stream={t.stream_mode},'
+                 f' print_chunks={t.print_mode},'
                  f' csm={t.csm_mode}, create_events from {t.events_mode},'
                  f' events={t.nevents}, fault={t.fault or "none"}')
 
@@ -123,13 +129,13 @@ class _RecordingGrouper(PythonGrouper):
         return (events, csm)
 
 
-def _expect_assignment_refused(g, value, words):
+def _expect_assignment_refused(g, value, words, attr='flush_nchunks'):
     try:
-        g.flush_nchunks = value
+        setattr(g, attr, value)
     except RuntimeError as e:
         assert words in str(e), (words, str(e))
     else:
-        raise AssertionError(f'assigning flush_nchunks={value} should have raised')
+        raise AssertionError(f'assigning {attr}={value} should have raised')
 
 
 def _pick_cells(coarse_snr, argmax_token, ichunk, ibeam0, ntrees, xp):
@@ -172,6 +178,7 @@ class _Case:
         self.plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=config.beams_per_gpu, replace=False))
         self.xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), beam_ids, 1.0)
+        self.xmd.beamset = int(rng.integers(0, 1000))     # in the chunk lines of a multi-beam grouper
         for (k, v) in timing.items():
             setattr(self.xmd, k, v)
 
@@ -192,6 +199,11 @@ class _Case:
             self.fault = 'order' if force_order_fault else str(rng.choice(list(_FAULTS)))
             self.fault_call = int(rng.integers(0, self.ncalls))
 
+        # Chunk lines: print_chunks set before or after allocate(), or not at all. (Not with a
+        # fault, which ends the stream mid-chunk.)
+        self.print_mode = 'off' if (self.fault is not None) else str(rng.choice(['off', 'before_allocate', 'after_allocate']))
+        self.got = []     # the lists that get_events() returned, in call order
+
     def run(self):
         plan = self.plan
         dev = cp.cuda.runtime.getDevice()
@@ -201,8 +213,13 @@ class _Case:
             _expect_assignment_refused(g, -1, 'flush_nchunks')
 
         assert (g.flush_nchunks, g.zeroed_scratch_nelts, g.nbatches) == (self.flush_nchunks, 0, self.nbatches)
+        assert g.print_chunks is False
+        if self.print_mode == 'before_allocate':
+            g.print_chunks = True
         if self.rng.uniform() < 0.5:
             g.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))   # optional, allocates nothing
+        if self.print_mode == 'after_allocate':
+            g.print_chunks = True
 
         stream = cp.cuda.Stream(non_blocking=True) if (self.stream_mode != 'default') else cp.cuda.Stream.null
         zeroed_scratch = cp.zeros(0, dtype=cp.uint64)
@@ -230,40 +247,44 @@ class _Case:
                     return f(*args)
             return f(*args, (stream if (self.stream_mode == 'explicit') else None))
 
-        error = None
-        k = 0
-        try:
-            for (is_flush, ichunk, ibatch, snr, tok) in calls:
-                if is_flush:
-                    break
-                batch = FrbSnrMap.from_arrays([cp.asarray(a) for a in snr], [cp.asarray(a) for a in tok],
-                                              ichunk, ichunk + self.initial_chunk, ibatch * bpb)
-                call(g.process_batch, batch, zeroed_scratch)
-                self._check_list(g, g.get_events(), k, calls[k])
-                k += 1
+        # Everything that the stream prints (the chunk lines, if print_chunks) is captured.
+        with _CaptureFd(1) as cap:
+            error = None
+            k = 0
+            try:
+                for (is_flush, ichunk, ibatch, snr, tok) in calls:
+                    if is_flush:
+                        break
+                    batch = FrbSnrMap.from_arrays([cp.asarray(a) for a in snr], [cp.asarray(a) for a in tok],
+                                                  ichunk, ichunk + self.initial_chunk, ibatch * bpb)
+                    call(g.process_batch, batch, zeroed_scratch)
+                    self._check_list(g, g.get_events(), k, calls[k])
+                    k += 1
 
-            # flush() ends the stream, even with flush_nchunks == 0 (no calls). It zeroes the
-            # scratch batch first, so the scratch batch starts with garbage.
-            shapes = [(bpb, t.ndm_out, t.nt_out) for t in plan.trees]
-            scratch = FrbSnrMap.from_arrays([cp.full(s, 7, dtype=dtype) for s in shapes],
-                                            [cp.full(s, 7, dtype=cp.uint32) for s in shapes], 0, self.initial_chunk, 0)
-            call(g.flush, scratch, zeroed_scratch)
-            for k in range(k, len(calls)):
-                self._check_list(g, g.get_events(), k, calls[k])
-            k = len(calls)
-            assert g.get_events() is None, 'get_events() should return None at the end of the stream'
-        except BaseException as e:
-            if self.fault is None:
-                raise
-            error = e
+                # flush() ends the stream, even with flush_nchunks == 0 (no calls). It zeroes the
+                # scratch batch first, so the scratch batch starts with garbage.
+                shapes = [(bpb, t.ndm_out, t.nt_out) for t in plan.trees]
+                scratch = FrbSnrMap.from_arrays([cp.full(s, 7, dtype=dtype) for s in shapes],
+                                                [cp.full(s, 7, dtype=cp.uint32) for s in shapes], 0, self.initial_chunk, 0)
+                call(g.flush, scratch, zeroed_scratch)
+                for k in range(k, len(calls)):
+                    self._check_list(g, g.get_events(), k, calls[k])
+                k = len(calls)
+                assert g.get_events() is None, 'get_events() should return None at the end of the stream'
+            except BaseException as e:
+                if self.fault is None:
+                    raise
+                error = e
 
         self._check_hook_calls(g, calls, stream, dev)
         self._check_steady_state(g)
+        self._check_chunk_lines(cap.text)
 
         if self.fault is None:
             assert error is None
-            # After the first call (here, after the whole stream), flush_nchunks is fixed.
+            # After the first call (here, after the whole stream), flush_nchunks and print_chunks are fixed.
             _expect_assignment_refused(g, self.flush_nchunks, 'before the first')
+            _expect_assignment_refused(g, self.print_mode == 'off', 'before the first', attr='print_chunks')
             return
 
         # The fault: the right exception, from the faulty call.
@@ -310,6 +331,22 @@ class _Case:
             raise AssertionError(f'test_python_grouper: call {k} (chunk {ichunk}, batch {ibatch}{", flush" if is_flush else ""}):'
                                  f' the list differs from the expected one\n  got:\n{ev}\n  expected:\n{want}')
         self.nevents += ev.size
+        self.got.append(ev)
+
+    def _check_chunk_lines(self, text):
+        # With print_chunks, one line per chunk (data and flush), from the chunk's lists; without
+        # it, no output at all.
+        lines = text.splitlines()
+        if self.print_mode == 'off':
+            assert lines == [], lines
+            return
+
+        nb = self.nbatches
+        multi = (self.plan.beams_per_gpu > 1)
+        label = f'beamset {self.xmd.beamset}' if multi else f'beam {self.xmd.beam_ids[0]}'
+        want = [expected_chunk_line(label, c + self.initial_chunk, self.got[c*nb:(c+1)*nb], multi, c >= self.nchunks)
+                for c in range(self.nchunks + self.flush_nchunks)]
+        assert lines == want, f'chunk lines:\n  got:\n' + '\n'.join(lines) + '\n  expected:\n' + '\n'.join(want)
 
     def _check_hook_calls(self, g, calls, stream, dev):
         # Every call up to the fault (inclusive) reached the hook, in order, with its input.
