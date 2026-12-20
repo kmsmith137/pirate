@@ -4,9 +4,13 @@ against launch(), which takes float32 weights.
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 For any mask, launch_masked() must give exactly the mask that launch() gives on the
-corresponding {0,1} weights, with no tolerance, and must leave the intensity alone. The masked
-samples hold NaN, infinities and large numbers in launch_masked()'s input, and ordinary values in
-launch()'s, which multiplies them by zero.
+corresponding {0,1} weights, with no tolerance. If the mask is coarser in frequency than the
+intensity, then the weights are the mask repeated over the channels that share a mask channel.
+
+The clippers and the bad-channel mask must leave the intensity alone. The detrenders must give the
+same intensity as launch(), bit for bit, at every sample, since both versions subtract the fit from
+masked samples too. Then the masked samples are replaced by NaN, infinities and large numbers, and
+launch_masked() must give the same mask, and the same intensity at the good samples.
 
 The configurations, shapes and intensities come from the generators of each transform's own test,
 which inject outliers, so that the clippers have something to clip.
@@ -14,12 +18,16 @@ which inject outliers, so that the clippers have something to clip.
 
 import numpy as np
 
-from . import GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender, GpuStdDevClipper, ReferenceBadChannelMask
+from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
+               GpuSplineDetrender, GpuStdDevClipper, ReferenceBadChannelMask, ReferencePolynomialDetrender)
 from . import test_badchannel_mask as bct
 from . import test_intensity_clipper as ict
+from . import test_polynomial_detrender as pdt
+from . import test_spline_detrender as spt
 from . import test_std_dev_clipper as sdt
-from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, assert_same_bits, fill_masked_samples, random_good_samples
+from ..utils import atomic_print, random_nfreq
+from .testutils import (default_rng as _default_rng, assert_same_bits, draw_within_budget, fill_masked_samples,
+                        random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -27,9 +35,9 @@ WARP_COUNTS = [4, 8, 16, 32]
 
 
 def random_good(rng, in_w):
-    """A bool mask for a test of a clipper (True = good), from the weights that the clipper's own
-    generator made. One third of the time these are used as they are, since they have the
-    clipper's special cases (for example, a beam with only one good row). One third of the time
+    """A bool mask for a test of a transform (True = good), from the weights that the transform's
+    own generator made. One third of the time these are used as they are, since they have the
+    transform's special cases (for example, a beam with only one good row). One third of the time
     the mask is from random_good_samples(), and one third of the time it is both."""
 
     u = rng.uniform()
@@ -39,37 +47,51 @@ def random_good(rng, in_w):
 
 def launch_masked(cp, t, in_i, good):
     """Runs t.launch_masked() on numpy inputs, where 'good' is a bool array of shape
-    (nbeams, nfreq_rfi, ntime). Returns the new mask, uint32. Checks that the intensity does not
-    change, and that nothing is written outside the mask and the scratch array."""
+    (nbeams, nfreq_rfi, ntime). Returns (intensity, mask) after the launch, float32 and uint32.
+    Checks that nothing is written outside the three arrays."""
 
     mask = pack_rfi_mask(good)
     (B, nfreq_rfi, nw) = mask.shape
     fence = 0xa5a5a5a5
 
-    # One extra beam on each side of the mask, and 32 extra elements on each side of the scratch.
-    # The scratch starts as NaN, so that a read before the first write shows up.
+    # One extra beam on each side of the mask and the intensity, and 32 extra elements on each
+    # side of the scratch. Except for the mask these are NaN, and so is the scratch itself, so
+    # that a wrong read shows up.
     big_mask = cp.full((B+2, nfreq_rfi, nw), fence, dtype=cp.uint32)
     big_mask[1:-1] = cp.asarray(mask)
+    big_i = cp.full((B+2,) + in_i.shape[1:], cp.nan, dtype=cp.float32)
+    big_i[1:-1] = cp.asarray(in_i)
     nscr = t.masked_scratch_nelts(nfreq_rfi)
     big_scratch = cp.full(nscr + 64, cp.nan, dtype=cp.float32)
-    g_i = cp.asarray(in_i)
 
-    t.launch_masked(g_i, big_mask[1:-1], big_scratch[32:32+nscr])
+    t.launch_masked(big_i[1:-1], big_mask[1:-1], big_scratch[32:32+nscr])
 
-    assert_same_bits(cp.asnumpy(g_i), in_i, f'{t}: intensity after launch_masked()')
-    assert bool((big_mask[0] == fence).all() & (big_mask[-1] == fence).all()), f'{t}: wrote outside the mask'
+    for (name, x, ok) in [('mask', big_mask, lambda e: e == fence), ('intensity', big_i, cp.isnan)]:
+        assert bool(ok(x[0]).all() & ok(x[-1]).all()), f'{t}: wrote outside the {name}'
     assert bool(cp.isnan(big_scratch[:32]).all() & cp.isnan(big_scratch[-32:]).all()), f'{t}: wrote outside the scratch'
-    return cp.asnumpy(big_mask[1:-1])
+    return (cp.asnumpy(big_i[1:-1]), cp.asnumpy(big_mask[1:-1]))
+
+
+def launch_masked_readonly(cp, t, in_i, good):
+    """launch_masked(), for a transform which must not change the intensity. Returns the mask."""
+
+    (out_i, mask) = launch_masked(cp, t, in_i, good)
+    assert_same_bits(out_i, in_i, f'{t}: intensity after launch_masked()')
+    return mask
 
 
 def launch_float(cp, t, in_i, good):
-    """Runs t.launch() on {0,1} weights. Returns the mask of nonzero weights, uint32."""
+    """Runs t.launch() on {0,1} weights, with 'good' as in launch_masked(). Returns
+    (intensity, mask) after the launch, where the mask has the nonzero weights, uint32."""
 
-    g_w = cp.asarray(good.astype(np.float32))
-    t.launch(cp.asarray(in_i), g_w, None)
+    r = in_i.shape[1] // good.shape[1]
+    (g_i, g_w) = (cp.asarray(in_i), cp.asarray(np.repeat(good, r, axis=1).astype(np.float32)))
+    t.launch(g_i, g_w, None)
+
     w = cp.asnumpy(g_w)
     assert np.all((w == 0) | (w == 1))
-    return pack_rfi_mask(w != 0)
+    assert np.array_equal(w, np.repeat(w[:, ::r], r, axis=1)), f'{t}: channels with the same weights were masked differently'
+    return (cp.asnumpy(g_i), pack_rfi_mask(w[:, ::r] != 0))
 
 
 def assert_same_mask(got, want, what):
@@ -84,11 +106,11 @@ def compare_clipper(cp, rng, make, in_i, good, tag):
     """launch_masked() against launch(), at every warps_per_block. 'make' constructs the clipper,
     given warps_per_block. Returns the number of samples that the clipper masks."""
 
-    want = launch_float(cp, make(16), in_i, good)
+    (_, want) = launch_float(cp, make(16), in_i, good)
     junk = fill_masked_samples(rng, in_i, good)
 
     for W in WARP_COUNTS:
-        got = launch_masked(cp, make(W), junk, good)
+        got = launch_masked_readonly(cp, make(W), junk, good)
         assert_same_mask(got, want, f'{tag} warps_per_block={W}')
 
     return int(good.sum()) - int(np.bitwise_count(want).sum())
@@ -154,9 +176,9 @@ def _check_badchannel_mask(cp, rng, verbose):
 
     for W in WARP_COUNTS:
         t = GpuBadChannelMask(B, F, T, ranges, band, W)
-        assert_same_mask(launch_masked(cp, t, junk, good), want, f'{tag} warps_per_block={W}')
+        assert_same_mask(launch_masked_readonly(cp, t, junk, good), want, f'{tag} warps_per_block={W}')
         if r == 1:
-            assert_same_mask(launch_float(cp, t, in_i, good), want, f'launch(): {tag} warps_per_block={W}')
+            assert_same_mask(launch_float(cp, t, in_i, good)[1], want, f'launch(): {tag} warps_per_block={W}')
 
     if verbose:
         atomic_print(f'    test_launch_masked: GpuBadChannelMask({B=}, {F=}, {T=}), {nfreq_rfi=}:'
@@ -169,10 +191,94 @@ def _check_production_badchannel_mask(cp):
 
     t = GpuBadChannelMask(1, 16384, 32, bct.PRODUCTION_MASK_RANGES, (400.0, 800.0))
     good = np.ones((1, 1024, 32), dtype=bool)
-    got = launch_masked(cp, t, np.zeros((1, 16384, 32), dtype=np.float32), good)
+    got = launch_masked_readonly(cp, t, np.zeros((1, 16384, 32), dtype=np.float32), good)
     for (a, b) in bct.PRODUCTION_MASKED_RUNS_1024:
         good[:, a:b] = False
     assert_same_mask(got, pack_rfi_mask(good), 'the production bad-channel mask')
+
+
+def compare_detrender(cp, rng, transforms, in_i, good, tag):
+    """launch_masked() against launch(), for detrenders that should all give the same result (the
+    same parameters, but different warps_per_block). Returns the mask after the launch."""
+
+    (want_i, want_m) = launch_float(cp, transforms[0], in_i, good)
+    fine_good = np.repeat(good, in_i.shape[1] // good.shape[1], axis=1)
+    junk = fill_masked_samples(rng, in_i, fine_good)
+
+    for (k, t) in enumerate(transforms):
+        what = f'{type(t).__name__}({tag}), instance {k}'
+        (got_i, got_m) = launch_masked(cp, t, in_i, good)
+        assert_same_mask(got_m, want_m, what)
+        assert_same_bits(got_i, want_i, f'{what}: intensity')
+
+        (got_i, got_m) = launch_masked(cp, t, junk, good)
+        assert_same_mask(got_m, want_m, f'{what}, junk at the masked samples')
+        assert_same_bits(np.where(fine_good, got_i, np.float32(0)), np.where(fine_good, want_i, np.float32(0)),
+                         f'{what}, junk at the masked samples: intensity at the good samples')
+
+    return want_m
+
+
+def _check_polynomial_detrender(cp, rng, verbose):
+    """GpuPolynomialDetrender, with r = nfreq/nfreq_rfi in {1, 2, 3, 16}.
+
+    Half of the time, epsilon is the smallest pivot of one of the rows, computed in float64. Then
+    the decision whether to fit this row depends on the float32 roundoff, so it only agrees if the
+    two versions do the same arithmetic."""
+
+    r = int(rng.choice([1, 2, 3, 16]))
+    (polydeg, epsilon, nt_chunk, kind, _) = pdt.random_config(rng)
+    (B, nfreq_rfi, nchunk) = pdt.random_geometry(rng)
+    F = r * nfreq_rfi
+    T = nchunk * nt_chunk
+
+    ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
+    good = random_good(rng, pdt.random_weights(rng, ref, (B, nfreq_rfi, T), kind))
+    in_i = pdt.random_intensity(rng, ref, (B, F, T), pdt.random_noise_level(rng))
+
+    pivots = ref.gate_pivots(good.astype(np.float32)).min(axis=-1)
+    pivots = pivots[(pivots > 1.0e-4) & (pivots < 0.9)]
+    at_threshold = (rng.uniform() < 0.5) and (len(pivots) > 0)
+    if at_threshold:
+        epsilon = float(rng.choice(pivots))
+
+    tag = f'{B=}, {F=}, {nfreq_rfi=}, {T=}, {polydeg=}, {epsilon=}, {nt_chunk=}'
+    ts = [GpuPolynomialDetrender(B, F, T, polydeg, epsilon, nt_chunk, W) for W in pdt.WARP_COUNTS]
+    mask = compare_detrender(cp, rng, ts, in_i, good, tag)
+
+    had_data = good.reshape(B, nfreq_rfi, nchunk, nt_chunk).any(axis=-1)
+    has_data = unpack_rfi_mask(mask).reshape(B, nfreq_rfi, nchunk, nt_chunk).any(axis=-1)
+    if verbose:
+        atomic_print(f'    test_launch_masked: GpuPolynomialDetrender({tag}), {at_threshold=}:'
+                     f' {int((had_data & ~has_data).sum())} of {int(had_data.sum())} rows masked')
+    return (at_threshold, int(had_data.sum()), int(has_data.sum()))
+
+
+def _check_spline_detrender(cp, rng, verbose):
+    """GpuSplineDetrender, with r = nfreq/nfreq_rfi in {1, 2, 3, 16}. The chunk can be longer than
+    the 256 samples that one block of its kernels handles."""
+
+    if rng.uniform() < 0.3:
+        (F, nbins, epsilon, _) = spt.PRODUCTION_CONFIGS[rng.integers(len(spt.PRODUCTION_CONFIGS))]
+        r = F // 1024
+    else:
+        r = int(rng.choice([1, 2, 3, 16]))
+        nbins = int(rng.integers(1, 9))
+        F = r * random_nfreq(rng, 16384//r, lo=(max(nbins, 8) + r-1)//r)
+        epsilon = float(10.0 ** rng.uniform(-6.0, -2.0))
+
+    nfreq_rfi = F // r
+    (B, T) = draw_within_budget(rng, [(b, t) for b in (1, 2, 3) for t in (32, 96, 256, 320, 1024)],
+                                lambda bt: F * bt[0] * bt[1], spt.COST_BUDGET)
+
+    good = random_good(rng, spt.random_weights(rng, B, nfreq_rfi, min(nbins, nfreq_rfi), T))
+    in_i = spt.random_intensity(rng, B, F, nbins, T)
+    tag = f'{B=}, {F=}, {nfreq_rfi=}, {T=}, {nbins=}, {epsilon=}'
+    mask = compare_detrender(cp, rng, [GpuSplineDetrender(B, F, T, nbins, epsilon)], in_i, good, tag)
+    assert_same_mask(mask, pack_rfi_mask(good), f'{tag}: the mask must not change')
+
+    if verbose:
+        atomic_print(f'    test_launch_masked: GpuSplineDetrender({tag}): {good.mean():.3f} of the samples are good')
 
 
 def _check_arguments(cp):
@@ -217,8 +323,7 @@ def _check_arguments(cp):
     bcm = GpuBadChannelMask(1, 8, 48, [(500.0, 510.0)], (400.0, 800.0))
     expect('ntime not a multiple of 32', lambda: bcm.launch_masked(
         cp.zeros((1, 8, 48), dtype=cp.float32), cp.zeros((1, 8, 1), dtype=cp.uint32), None))
-    expect('a transform that does not implement it', lambda: GpuPolynomialDetrender(B, F, T, 4, 0.01, T).launch_masked(
-        i, m, None))
+    expect('a transform that does not implement it', lambda: ExamplePythonTransform(B, F, T).launch_masked(i, m, None))
 
 
 def test_launch_masked(iteration=0, rng=None, verbose=False):
@@ -233,3 +338,5 @@ def test_launch_masked(iteration=0, rng=None, verbose=False):
     _check_intensity_clipper(cp, rng, verbose)
     _check_std_dev_clipper(cp, rng, verbose)
     _check_badchannel_mask(cp, rng, verbose)
+    _check_polynomial_detrender(cp, rng, verbose)
+    _check_spline_detrender(cp, rng, verbose)

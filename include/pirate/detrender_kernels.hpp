@@ -4,8 +4,8 @@
 // The cuda kernels of the 2-d spline detrender, and the host helpers that size their
 // launches. Shared by GpuDetrenderLps2d (src_lib/DetrenderLps2d.cu) and by
 // pirate::chimefrb::GpuSplineDetrender (src_lib/chimefrb/SplineDetrender.cu), which drives
-// the same three-kernel pipeline with a different basis, weight convention and regulator;
-// the two policy structs below are the knobs.
+// the same three-kernel pipeline with a different basis, mask format and regulator; the two
+// kinds of policy struct below (input and regulator strength) are the knobs.
 //
 // This header is DEVICE code and is included from .cu files only. Detrender.hpp, the
 // public header, deliberately knows nothing about it.
@@ -97,8 +97,8 @@ namespace pirate {
 //          because it sizes register arrays (acc[NCOMP], a[NPHI+1]) and drives the
 //          #pragma unroll in kernel 1's inner loop.
 //
-//   In     the input policy (kernels 1 and 3): what the second array is, how a weight is
-//          read from it, and what kernel 3 writes back. MaskedInput or WeightedInput.
+//   In     the input policy (kernels 1 and 3): what the mask array is, how a weight is
+//          read from it, and what kernel 3 writes back. MaskedInput or CoarseBitMaskInput.
 //
 //   Reg    the regulator-strength policy (kernel 2): FixedStrength or WeightScaledStrength.
 //
@@ -186,58 +186,121 @@ TimeStencils make_time_stencils(long n, long W);
 //
 // Input policies (kernels 1 and 3).
 //
-// load(): from the second array's element and the datum, produce the weight w and the
-// weighted datum wd that kernel 1 accumulates. store(): what kernel 3 writes back, given
-// the datum, the fitted model, and whether kernel 2 flagged the zone. weight_t is the
-// element type of the second array; out_weight_t is the type kernel 3 points at it with,
-// writable for a mask that gets expanded and const for weights that are never touched.
-// Static member functions rather than lambdas, so that the header can be instantiated
+// A policy says what the mask array is, and how the kernels read and write it. In::arg_t is
+// the type of the kernel argument that describes the whole array. Each thread of kernels 1
+// and 3 handles one (beam, buffer sample), and loops over channels. So it constructs
+//
+//     In in(arg, m, t, nfreq, nbuf);      // beam m, buffer sample t
+//
+// which is a view of that one sample, indexed by channel f. It has two methods:
+//
+//   in.load(f, d, w, wd)
+//      Called by kernel 1. From the datum d at channel f, gives the weight w and the weighted
+//      datum wd to accumulate. Where the weight is zero, d can be anything, including NaN, so
+//      the policy must SELECT wd = 0, and never multiply.
+//
+//   in.store(f, data, dv, model, bad)
+//      Called by kernel 3, to write back channel f. Here 'data' points to the datum, dv is its
+//      value, 'model' is the fit, and 'bad' says whether kernel 2 flagged the zone.
+//
+// These are member functions rather than lambdas, so that the header can be instantiated
 // from more than one .cu file (notes/cpp.md).
 
-// A uint8 mask, {0,1}-valued. Masked samples are SELECTED away, never multiplied, and
-// kernel 3 writes a zero residual and clears the mask wherever the sample is masked or
-// its zone was flagged. This is the GpuDetrenderLps2d convention.
+// A uint8 mask, {0,1}-valued, with one element per datum: shape (M, nfreq, nbuf), contiguous.
+// Kernel 3 writes a zero residual and clears the mask wherever the sample is masked or its zone
+// was flagged. This is the GpuDetrenderLps2d convention.
 struct MaskedInput
 {
-    using weight_t = unsigned char;
-    using out_weight_t = unsigned char;
+    using arg_t = unsigned char *;
 
-    static __device__ __forceinline__ void load(unsigned char m, float d, float &w, float &wd)
+    unsigned char *mask;    // shape (nfreq,), stride nbuf
+    int nbuf;
+
+    __device__ __forceinline__ MaskedInput(arg_t arg, int m, int t, int nfreq, int nbuf_) :
+        mask(arg + (long(m)*nfreq)*nbuf_ + t), nbuf(nbuf_)
+    { }
+
+    __device__ __forceinline__ void load(int f, float d, float &w, float &wd) const
     {
-        const bool mv = (m != 0);
+        const bool mv = (mask[long(f)*nbuf] != 0);
         w  = mv ? 1.0f : 0.0f;
         wd = mv ? d : 0.0f;
     }
 
-    static __device__ __forceinline__ void store(float *data, unsigned char *m, float dv, float model, bool bad)
+    __device__ __forceinline__ void store(int f, float *data, float dv, float model, bool bad) const
     {
         // SELECT, do not multiply. 'dv - model' IS computed at masked channels and may be
         // NaN there; the select discards it. The arithmetic form mask*(d-model) would
         // propagate the NaN, since 0*nan = nan.
-        const bool keep = (*m != 0) && !bad;
+        unsigned char *mp = mask + long(f)*nbuf;
+        const bool keep = (*mp != 0) && !bad;
         *data = keep ? (dv - model) : 0.0f;
-        *m = keep ? 1 : 0;
+        *mp = keep ? 1 : 0;
     }
 };
 
-// Real-valued nonnegative weights, as the chimefrb pipeline carries them. The fit is
-// weighted least squares; kernel 3 subtracts the model at EVERY channel and never writes
-// the weight array. This is the pirate::chimefrb::GpuSplineDetrender convention.
+// A mask with one bit per sample, which can be coarser in frequency than the data: a uint32
+// array of shape (M, nfreq/r, nbuf/32), contiguous, where channel f of the data has mask channel
+// f/r, buffer sample t is bit (t & 31) of word (t >> 5), and a SET bit means good data. Here r
+// is any divisor of nfreq, and nbuf must be a multiple of 32. (This is the format of an RFI mask
+// in pirate::chimefrb, see chimefrb/rfi_mask.hpp.)
 //
-// The select on wt != 0 is deliberate: a plain wt*d would let a NaN at a zero-weight
-// channel poison the whole time sample.
+// The mask is read-only. Kernel 3 subtracts the model at EVERY sample, masked or not, so it does
+// not need the mask. This is the pirate::chimefrb::GpuSplineDetrender convention.
+struct CoarseBitMaskInput
+{
+    struct arg_t
+    {
+        const uint *mask;
+        int r;
+    };
+
+    const uint *words;      // shape (nfreq/r,), stride nw
+    int nw;                 // words per mask channel (nbuf/32)
+    int r;
+    int bit;
+
+    __device__ __forceinline__ CoarseBitMaskInput(arg_t arg, int m, int t, int nfreq, int nbuf) :
+        words(arg.mask + (long(m)*(nfreq/arg.r))*(nbuf >> 5) + (t >> 5)), nw(nbuf >> 5), r(arg.r), bit(t & 31)
+    { }
+
+    __device__ __forceinline__ void load(int f, float d, float &w, float &wd) const
+    {
+        const bool good = (words[long(f/r)*nw] >> bit) & 1U;
+        w  = good ? 1.0f : 0.0f;
+        wd = good ? d : 0.0f;
+    }
+
+    __device__ __forceinline__ void store(int f, float *data, float dv, float model, bool bad) const
+    {
+        *data = dv - model;
+    }
+};
+
+// INTERIM: the float32 version of pirate::chimefrb::GpuSplineDetrender is its only user.
+//
+// Real-valued nonnegative weights, with one element per datum: shape (M, nfreq, nbuf),
+// contiguous. The fit is weighted least squares. Kernel 3 subtracts the model at EVERY channel,
+// and never accesses the weights.
 struct WeightedInput
 {
-    using weight_t = float;
-    using out_weight_t = const float;
+    using arg_t = const float *;
 
-    static __device__ __forceinline__ void load(float wt, float d, float &w, float &wd)
+    const float *weights;   // shape (nfreq,), stride nbuf
+    int nbuf;
+
+    __device__ __forceinline__ WeightedInput(arg_t arg, int m, int t, int nfreq, int nbuf_) :
+        weights(arg + (long(m)*nfreq)*nbuf_ + t), nbuf(nbuf_)
+    { }
+
+    __device__ __forceinline__ void load(int f, float d, float &w, float &wd) const
     {
+        const float wt = weights[long(f)*nbuf];
         w  = wt;
         wd = (wt != 0.0f) ? wt*d : 0.0f;
     }
 
-    static __device__ __forceinline__ void store(float *data, const float *, float dv, float model, bool)
+    __device__ __forceinline__ void store(int f, float *data, float dv, float model, bool bad) const
     {
         *data = dv - model;
     }
@@ -260,7 +323,7 @@ struct WeightScaledStrength { static constexpr bool scaled = true;  };
 // buffer sample t = b*PASS_THREADS + i and loops over its freq-range's channels. A warp
 // therefore reads 128 contiguous bytes of 'data' (one full cache line) and, with a uint8
 // mask, 32 contiguous bytes of it (one 32-byte sector), so nothing is wasted at DRAM
-// granularity.
+// granularity. With a bit mask, the whole warp reads one word.
 //
 // The basis tables are broadcast loads -- every thread in the block reads the same
 // address -- so the ~1 MB of tables is served from L1/L2, not DRAM. They are read as
@@ -271,7 +334,7 @@ struct WeightScaledStrength { static constexpr bool scaled = true;  };
 
 template<int NPHI, class In>
 __global__ void __launch_bounds__(PASS_THREADS)
-detrend_2d_accum_kernel(const float *data, const typename In::weight_t *wt, float *gu,
+detrend_2d_accum_kernel(const float *data, typename In::arg_t mask, float *gu,
                         const float *phi_tab, const float *prod_tab, const int *fr_desc,
                         int nfreq, int nfrange, int nbuf,
                         int phi_stride, int prod_stride)
@@ -292,11 +355,12 @@ detrend_2d_accum_kernel(const float *data, const typename In::weight_t *wt, floa
     const int c_lo = fr_desc[4*fr + 0];
     const int c_hi = fr_desc[4*fr + 1];
 
-    // Apply per-block and per-thread offsets to the full-resolution arrays.
+    // Apply per-block and per-thread offsets to the full-resolution data. The input policy
+    // does the same for the mask.
     //   before: shape (M, nfreq, nbuf), contiguous
     //   after:  shape (nfreq,), stride nbuf  -- one element per channel
     data += (long(m)*nfreq)*nbuf + t;
-    wt += (long(m)*nfreq)*nbuf + t;
+    const In in(mask, m, t, nfreq, nbuf);
 
     float acc[NCOMP];
     #pragma unroll
@@ -323,7 +387,7 @@ detrend_2d_accum_kernel(const float *data, const typename In::weight_t *wt, floa
             // The policy SELECTS on the weight, never multiplies: dv may be NaN where the
             // weight is zero.
             float w, wd;
-            In::load(wt[long(f)*nbuf], dv, w, wd);
+            in.load(f, dv, w, wd);
 
             #pragma unroll
             for (int p = 0; p < NPAIR_F; p++)
@@ -731,7 +795,7 @@ detrend_2d_solve_kernel(const float *gu, float *acoef, float *rmin_out,
 
 template<int NPHI, class In>
 __global__ void __launch_bounds__(PASS_THREADS)
-detrend_2d_subtract_kernel(float *data, typename In::out_weight_t *wt,
+detrend_2d_subtract_kernel(float *data, typename In::arg_t mask,
                            const float *acoef, const float *rmin,
                            const float *phi_tab, const int *fr_desc,
                            int nfreq, int N_phi, int nzone, int nbuf,
@@ -775,11 +839,12 @@ detrend_2d_subtract_kernel(float *data, typename In::out_weight_t *wt,
     // regardless, and that is what makes the zone actually disappear downstream.
     const bool bad = (rmin[(long(m)*nzone + z)*T + t] < eps);
 
-    // Apply per-block and per-thread offsets to the full-resolution arrays.
+    // Apply per-block and per-thread offsets to the full-resolution data. The input policy
+    // does the same for the mask.
     //   before: shape (M, nfreq, nbuf), contiguous
     //   after:  shape (nfreq,), stride nbuf, based at output sample t
     data += (long(m)*nfreq)*nbuf + bi;
-    wt += (long(m)*nfreq)*nbuf + bi;
+    const In in(mask, m, bi, nfreq, nbuf);
 
     #pragma unroll 4
     for (int f = c_lo; f < c_hi; f++) {
@@ -791,7 +856,7 @@ detrend_2d_subtract_kernel(float *data, typename In::out_weight_t *wt,
             model += __ldg(phi_tab + long(f)*phi_stride + aa) * a[aa];
 
         const float dv = data[long(f)*nbuf];
-        In::store(data + long(f)*nbuf, wt + long(f)*nbuf, dv, model, bad);
+        in.store(f, data + long(f)*nbuf, dv, model, bad);
     }
 }
 

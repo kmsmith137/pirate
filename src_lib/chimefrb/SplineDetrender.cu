@@ -301,8 +301,9 @@ vector<long> GpuSplineDetrender::bin_edges() const
 }
 
 
-void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<float> &weights,
-                                        Array<float> &scratch, cudaStream_t stream) const
+template<class In>
+void GpuSplineDetrender::_launch_kernels(Array<float> &intensity, typename In::arg_t mask,
+                                         Array<float> &scratch, cudaStream_t stream) const
 {
     // The per-launch workspace. _carve() is the same function the constructor sized from,
     // so the assert can only fail if _carve() ever reads something that is not a const
@@ -321,13 +322,13 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<float> &w
     const int S = int(solve_threads);
     const int phi_stride = 4, prod_stride = 12;
 
-    // Kernel 1: (intensity, weights) -> per-freq-range Gram matrices and data moments.
+    // Kernel 1: (intensity, mask) -> per-freq-range Gram matrices and data moments.
     {
         dim3 nblocks((nbuf + PASS_THREADS - 1)/PASS_THREADS, int(nfrange), int(nbeams));
-        detrend_2d_accum_kernel<NPHI, WeightedInput> <<< nblocks, PASS_THREADS, 0, stream >>>
-            (intensity.data, weights.data, gu.data, phi_tab.data, prod_tab.data, fr_desc.data,
+        detrend_2d_accum_kernel<NPHI, In> <<< nblocks, PASS_THREADS, 0, stream >>>
+            (intensity.data, mask, gu.data, phi_tab.data, prod_tab.data, fr_desc.data,
              int(nfreq), int(nfrange), nbuf, phi_stride, prod_stride);
-        CUDA_PEEK("detrend_2d_accum_kernel<WeightedInput>");
+        CUDA_PEEK("detrend_2d_accum_kernel");
     }
 
     // Kernel 2: assemble, regularize, solve. The kernel multiplies reg_strength by the
@@ -345,17 +346,33 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<float> &w
              reg_tab.data, unit_coef.data, /*nreg_bands=*/4,
              int(nfrange), /*nzone=*/1, int(N_phi), nbuf, int(nblk_max),
              /*n_deg=*/0, /*W=*/0, int(ntime), /*reg_strength=*/float(epsilon / double(nbins)), /*eps=*/0.0f, tb);
-        CUDA_PEEK("detrend_2d_solve_kernel<WeightScaledStrength>");
+        CUDA_PEEK("detrend_2d_solve_kernel");
     }
 
     // Kernel 3: evaluate the spline and subtract it at every channel.
     {
         dim3 nblocks((nbuf + PASS_THREADS - 1)/PASS_THREADS, int(nfrange), int(nbeams));
-        detrend_2d_subtract_kernel<NPHI, WeightedInput> <<< nblocks, PASS_THREADS, 0, stream >>>
-            (intensity.data, weights.data, acoef.data, rmin.data, phi_tab.data, fr_desc.data,
+        detrend_2d_subtract_kernel<NPHI, In> <<< nblocks, PASS_THREADS, 0, stream >>>
+            (intensity.data, mask, acoef.data, rmin.data, phi_tab.data, fr_desc.data,
              int(nfreq), int(N_phi), /*nzone=*/1, nbuf, /*W=*/0, int(ntime), phi_stride, /*eps=*/0.0f);
-        CUDA_PEEK("detrend_2d_subtract_kernel<WeightedInput>");
+        CUDA_PEEK("detrend_2d_subtract_kernel");
     }
+}
+
+
+void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<float> &weights,
+                                        Array<float> &scratch, cudaStream_t stream) const
+{
+    _launch_kernels<WeightedInput> (intensity, weights.data, scratch, stream);
+}
+
+
+// INTERIM
+void GpuSplineDetrender::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                               Array<float> &scratch, cudaStream_t stream) const
+{
+    const CoarseBitMaskInput::arg_t mask = { rfi_mask.data, int(nfreq / rfi_mask.shape[1]) };
+    _launch_kernels<CoarseBitMaskInput> (intensity, mask, scratch, stream);
 }
 
 

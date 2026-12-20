@@ -107,6 +107,14 @@ struct GpuSplineDetrender : public GpuTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
                         ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
 
+    // INTERIM: see GpuTransform::launch_masked(). The mask can have any number of channels that
+    // divides nfreq, and is read only. As in launch_checked(), the baseline is subtracted at
+    // every channel, masked or not, and a time sample that is masked in all channels is left
+    // untouched.
+    long masked_scratch_nelts(long nfreq_rfi) const override { return scratch_nelts; }
+    void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                               ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // two shapes the old search's production RFI chain uses this detrender at, and
     // reports the memory bandwidth achieved against the traffic a perfect implementation
@@ -124,6 +132,12 @@ private:
     };
 
     Scratch _carve(ScratchLayout &lay) const;
+
+    // Launches the three kernels. INTERIM: a template over the input policy of the kernels (see
+    // detrender_kernels.hpp), so that launch() and launch_masked() share it.
+    template<class In>
+    void _launch_kernels(ksgpu::Array<float> &intensity, typename In::arg_t mask,
+                         ksgpu::Array<float> &scratch, cudaStream_t stream) const;
 
     // Everything the constructor derives from (nfreq, ntime, nbins) alone: the bin edges,
     // the freq-range decomposition, and the counts that fix the scratch layout. Computed by

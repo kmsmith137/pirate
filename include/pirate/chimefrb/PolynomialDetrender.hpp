@@ -100,10 +100,24 @@ struct GpuPolynomialDetrender : public GpuTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
                         ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
 
+    // INTERIM: see GpuTransform::launch_masked(). The mask can have any number of channels that
+    // divides nfreq. The decision whether to fit is made once per (beam, mask channel, chunk). If
+    // it fails, the bits of that mask channel are cleared for the whole chunk, and the intensity is
+    // left untouched in all of its channels. Otherwise, the polynomial is subtracted at every
+    // sample, masked or not.
+    long masked_scratch_nelts(long nfreq_rfi) const override;
+    void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                               ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // production configuration at the two channel counts the old chain runs it at, for
     // every warps_per_block, against the traffic an ideal implementation would move.
     static void time_selected();
+
+private:
+    // The per-launch workspace of launch_masked(): shape (nbeams, nfreq_rfi, ntime/nt_chunk, nrec),
+    // where nrec is the size of what the first kernel computes for the second (see the .cu file).
+    ksgpu::Array<float> _carve_records(ScratchLayout &lay, long nfreq_rfi) const;
 };
 
 
