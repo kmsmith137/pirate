@@ -1041,14 +1041,14 @@ def _sec_chimefrb(rep, ndraw):
              'a kernel that confused the two is invisible when they are drawn equal')
 
     # The tripwire on vacuity. A draw where the clip fires on nothing compares two
-    # untouched weight arrays and tests almost nothing, so this must stay high. It is
+    # untouched masks and tests almost nothing, so this must stay high. It is
     # sensitive to the injected-outlier amplitudes in random_arrays(), which have to stay
     # clear of the rms they themselves inflate -- see the comment there.
-    rep.rate('>= 1 weight clipped', any_clipped, ndraw, (60, 100),
+    rep.rate('>= 1 good sample clipped', any_clipped, ndraw, (60, 100),
              'test_intensity_clipper: without this the comparison is vacuous')
     rep.rate('>= 1 row with no usable statistic', any_dead, ndraw, (30, 100),
-             'the var == 0 path, where a whole row of weights is zeroed')
-    rep.dist('fraction of weights clipped', clip_frac, ('p90', 0.001, 1.0),
+             'the var == 0 path, where a whole row is masked')
+    rep.dist('fraction of good samples clipped', clip_frac, ('p90', 0.001, 1.0),
              'test_intensity_clipper', fmt='{:.3g}')
 
     # THE COST TRIPWIRE. random_geometry() bounds the TILE counts, not their product, so the

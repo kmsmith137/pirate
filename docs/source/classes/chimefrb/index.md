@@ -29,7 +29,7 @@ category here, and in alphabetical order in the toctree at the end of this file.
 
 ## Pre-dedisperser (GPU)
 
-Data files &rarr; (intensity, weights) &rarr; RFI chain &rarr; mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
+Data files &rarr; (intensity, RFI mask) &rarr; RFI chain &rarr; mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
 
 ```{list-table}
 :widths: 36 64
@@ -39,14 +39,14 @@ Data files &rarr; (intensity, weights) &rarr; RFI chain &rarr; mask filler &rarr
 * - [`ChimePreDedisperser`](ChimePreDedisperser.md)
   - Drives a stream of chunks through decode, the RFI chain and (optionally) the mask filler; hands back one RFI mask per chunk. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
-  - *Helper.* Decodes one block of data files into the (intensity, weights) pair the RFI chain runs on, times the prescale.
+  - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
 * - &emsp;&#8627;&nbsp;[`GpuMaskFillingKernel`](GpuMaskFillingKernel.md)
   - *Helper (optional).* The mask filler: fills masked samples with noise of variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Port of `rf_kernels::online_mask_filler`.
 ```
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on an (intensity, weights) block of shape `(nbeams, nfreq, ntime)`. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, ntime)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -54,11 +54,11 @@ Each transform works in place on an (intensity, weights) block of shape `(nbeams
 :class: chimefrb-classes
 
 * - [`GpuTransform`](GpuTransform.md)
-  - Base class of every transform: the block geometry (nbeams, nfreq, ntime), a checked `launch()`, and reading/writing its yaml form.
+  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, ntime), a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
-  - *Subclass.* Zeroes the weights of a fixed list of bad frequency channels. Port of `rf_pipelines::badchannel_mask`.
+  - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
-  - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; zeroes poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
+  - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; masks poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
@@ -70,19 +70,19 @@ Each transform works in place on an (intensity, weights) block of shape `(nbeams
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuWrmsKernel`](GpuWrmsKernel.md)
   - *Helper.* Weighted mean and variance of each row, refined by iterated sigma clipping: the statistic both clippers use. Port of `rf_kernels::weighted_mean_rms`.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
-  - *Helper.* Downsamples an (intensity, weights) pair by (Df, Dt), summing weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
+  - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
 * - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
-  - *Subclass.* A worked example in forty lines: a 3-sigma clip per channel.
+  - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
-  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); packs the mask at that point.
+  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole RFI chain is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
-  - *Subclass.* Runs a list of transforms on a downsampled copy, then upsamples the mask and applies it. Port of `rf_pipelines::wi_sub_pipeline`.
+  - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_rfi` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
 ```
 
 ## Dedisperser (GPU)
@@ -150,39 +150,45 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
-`(nbeams, nfreq, ntime)` block through `launch(intensity, weights, scratch, stream=None)`,
-which the base class supplies and which checks its arguments before running the
-transform's `launch_checked()`, and it reads and writes a yaml form through
-`to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms are C++. To write one in
-python, subclass `GpuPythonTransform`: a constructor that calls
-`super().__init__(nbeams, nfreq, ntime)`, a `launch_checked(intensity, weights, scratch)`
+`(nbeams, nfreq, ntime)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
+`launch(intensity, rfi_mask, scratch, stream=None)`, which the base class supplies and which
+checks its arguments before running the transform's `launch_checked()`, and it reads and
+writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms
+are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+`super().__init__(nbeams, nfreq, nfreq_rfi, ntime)`, a `launch_checked(intensity, rfi_mask, scratch)`
 that does the work in cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
 ```python
 class MyTransform(GpuPythonTransform):
-    def __init__(self, nbeams, nfreq, ntime, sigma=3.0):
-        super().__init__(nbeams, nfreq, ntime)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, sigma=3.0):
+        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, weights, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch):
         ...   # cupy code, in place; the pipeline's stream is current
 
     def to_yaml_dict(self):
         return {'class_name': 'MyTransform', 'sigma': self.sigma}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, ntime, sigma=d['sigma'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, sigma=d['sigma'])
 ```
 
-`ExamplePythonTransform` is a complete example in forty lines, and the `GpuPythonTransform`
+The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, ntime//32)`, one bit per sample,
+a set bit meaning good data. `unpack_rfi_mask(rfi_mask)` (in `pirate_frb.chimefrb.utils`) turns
+it into a bool array, and `rfi_mask &= pack_rfi_mask(keep)` masks the samples where `keep` is
+False. The intensity at a masked sample can be NaN, so select it out (`cp.where(good, intensity,
+0)`) rather than multiply it by zero.
+
+`ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`
 docstring states the contract (`launch_checked()` gets checked cupy arrays, views of the
 caller's, with the pipeline's stream current). `GpuPythonTransform` is plain python, in
 `pirate_frb/chimefrb/GpuPythonTransform.py`; what it inherits from the C++ base is python
 too (`launch()`, in `cpp_transforms.py`) except the argument checking, and a failed check
 raises `RuntimeError` with a message starting with your class's name
-(`MyTransform.launch(): expected 'weights' of shape (1, 64, 64), got (1, 64, 32)`).
+(`MyTransform.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. A class defined outside
 `pirate_frb.chimefrb` is handed to the yaml reader as `classes=[MyTransform]`.

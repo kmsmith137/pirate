@@ -270,10 +270,18 @@ sample is a multiple of 4096, and a reprocessing must do the same in order to re
 
 \subsection{Pirate notes}
 
-No differences. {\tt ChimeDequantizationKernel} implements Eq.~(\ref{eq:cf_decode}) on the GPU,
-with the same prescale, and agrees with the old code bit for bit. Blocks start at the same
+{\tt ChimeDequantizationKernel} implements Eq.~(\ref{eq:cf_decode}) on the GPU, with the same
+prescale, and its intensity agrees with the old code bit for bit. Blocks start at the same
 files, and pirate checks that they do. ({\tt AssembledChunk} and {\tt AssembledChunkReader} read
 the files.)
+
+One difference: pirate has no 16K weights. In place of $w_{ft}$, the decoder writes a mask at
+1K, one bit per $(k, t)$ in the format of the file's {\tt rfi\_mask}, and a coarse sample is
+masked if {\em any} of its 16 channels has $w_{ft} = 0$. This mask stays at 1K all the way to
+the mask filler (\S\ref{sec:cf_rfi}--\S\ref{sec:cf_mask_filler}). On real data it loses nothing,
+since the 16 channels of a coarse channel are always missing together: none of 1266 files,
+sampled from 85 directories of saved data, has a coarse sample with only some of its channels
+masked. The masked 16K intensities keep their decoded values, as in the old code.
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -433,9 +441,28 @@ again with the trends removed.
 
 No differences in the algorithm. The production chain has been converted to pirate's yaml format,
 and each of the five kinds of transform has a GPU port, checked against the old code ({\tt
-GpuBadChannelMask}, {\tt GpuIntensityClipper} and so on). ({\tt RfiMaskPipeline} runs a chain at
-reduced resolution, and {\tt RfiMaskExtractor} packs its mask in the format of the files.) What
-differs is roundoff. On the saved data we have (five acquisitions, 26000 files), pirate's masks
+GpuBadChannelMask}, {\tt GpuIntensityClipper} and so on). ({\tt RfiMaskPipeline} runs a chain on
+the 1K intensity of Eq.~(\ref{eq:cf_wi_downsample}) and the 1K mask, and {\tt RfiMaskExtractor}
+copies the mask, which already has the format of the files.)
+
+Two differences in the representation, neither of which changes the result on real data:
+\begin{itemize}
+\item {\bf A mask instead of the 1K weights.} The transforms see a mask, not the counts $\tilde
+w_{kt}$ of Eq.~(\ref{eq:cf_wi_downsample}): every good sample has weight 1 in the statistics of
+\S\ref{sec:cf_wrms}. On real data $\tilde w_{kt}$ is always 0 or 16 (\S\ref{sec:cf_decode}), and
+weights 0 and 1 then give exactly the masks that weights 0 and 16 give (checked on 36 real blocks:
+no bit differs). A transform downsampled by ({\tt Df}, {\tt Dt}) still weights a cell by its
+number of good samples.
+\item {\bf Bad channels.} As in the old chain, the bad-channel mask works at 1K: each of its
+eight frequency ranges is rounded outward to whole coarse channels. (CHIME's saved masks agree:
+the 12 coarse channels that the ranges cover only in part are masked in all of 520 files.) The
+ranges cover 1924 16K channels (47.0 MHz), and the 129 coarse channels that are masked hold 2064
+(50.4 MHz), so 140 channels (3.4 MHz, 0.85\% of the band) are masked only because they share a
+coarse channel with a bad one; 88 of them carry data. Masking the ranges themselves would need a
+bad-channel mask at 16K, which pirate cannot express: it masks whole coarse channels everywhere.
+\end{itemize}
+
+What differs is roundoff. On the saved data we have (five acquisitions, 26000 files), pirate's masks
 agree with the masks in the files except for 0.5 to 4 samples per million, depending on the
 acquisition: threshold decisions that roundoff can flip. The old code, rerun offline, does no
 better: it reproduces the masks of one acquisition (B0037+56) exactly, but misses about 6 samples
@@ -482,10 +509,19 @@ the 16K polynomial detrender can mask more. The saved mask is taken before this 
 
 \subsection{Pirate notes}
 
-No differences. The yaml file of \S\ref{sec:cf_rfi} contains this stage too ({\tt RfiMaskPipeline}
-applies the mask, and the two detrenders follow at 16K). Compared with the old pipeline's output
-on five blocks of real data, the weights are identical, and the intensities differ by at most $1.3
-\times 10^{-5}$ of the data's level ($1.1 \times 10^{-4}$ of the noise).
+The yaml file of \S\ref{sec:cf_rfi} contains this stage too: the two detrenders follow {\tt
+RfiMaskPipeline}, at 16K. Step~1 has no counterpart, since pirate has no 16K mask: the 1K mask
+that leaves the chain describes the 16K data directly, each bit covering the 16 channels of its
+coarse channel. When the 16K polynomial detrender finds a fit poorly constrained, it masks the
+whole coarse channel for the chunk. Its test depends on the mask alone, so the 16 channels pass
+or fail together, as they do in the old code whenever they are masked alike, i.e.\ always on
+real data. Of the two points above, the second therefore applies to pirate only in part: the
+mask after this stage can still differ from the saved one, because the 16K polynomial detrender
+can mask more, but never because of a partly masked coarse channel.
+
+Compared with the old pipeline's output on five blocks of real data, the masks are identical,
+and the intensities differ by at most $1.3 \times 10^{-5}$ of the data's level ($1.1 \times
+10^{-4}$ of the noise).
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -650,6 +686,10 @@ variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
 from zero (the prelude of \S\ref{sec:cf_offline}).
+\item {\bf The mask.} Pirate's filler reads the 1K mask of \S\ref{sec:cf_decode}, and keeps its
+state per 16K channel: $w_{ft}$ in Eqs.~(\ref{eq:cf_mf_x})--(\ref{eq:cf_mf_V}) is the bit of
+channel $f$'s coarse channel, and the threshold $1/2$ has nothing left to decide. On real data
+this is the old filler's input.
 \end{itemize}
 On real data (12 beams of B0458+46, 195 blocks each, against bonsai run offline) the state agrees
 with bonsai's wherever the two RFI chains make the same masking decisions: $W_f$ bit for bit,
@@ -1313,7 +1353,8 @@ one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). For 
 of 4096 samples, the work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
 \begin{itemize}
 \item the {\em pre-dedisperser} ({\tt ChimePreDedisperser}, on the GPU): decoding, the RFI chain at
-1K and 16K, and the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler});
+1K and 16K, and the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}), with the
+RFI mask at 1K throughout, one bit per coarse channel and sample;
 \item the {\em dedisperser} ({\tt ChimeDedisperser}, on the GPU): the trees, peak finding with the
 weights $\omega_{dsp}$, and coarse-graining (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding});
 \item the {\em normalization} ({\tt ChimeRunningWeights}, on the CPU): the variance record, the

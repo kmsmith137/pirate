@@ -73,8 +73,8 @@ GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuT
 (`include/pirate/chimefrb/Transform.hpp`), and so are the container classes `Pipeline`
 (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`),
 which are python; a pipeline can therefore run any sequence of them. The base class owns
-the geometry members `nbeams`, `nfreq`, `ntime`, `scratch_nelts` and the non-virtual
-`launch(intensity, weights, scratch, stream)`, which checks its arguments and calls the
+the geometry members `nbeams`, `nfreq`, `nfreq_rfi`, `ntime`, `scratch_nelts` and the non-virtual
+`launch(intensity, rfi_mask, scratch, stream)`, which checks its arguments and calls the
 virtual `launch_checked()` -- overridden in C++ by the ported transforms, and in python by
 the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11 trampoline in
 `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
@@ -86,13 +86,41 @@ top of the base that holds the constructor, the `launch_checked()` and yaml stub
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
 One that RUNS other transforms subclasses `GpuContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share, and it is the class the
-readers in `pirate_frb/chimefrb/utils.py` test in order to pass the extra `classes` / `nds`
-arguments down to a container's factory. That file states the whole interface. A newly
+readers in `pirate_frb/chimefrb/utils.py` test in order to pass the extra `classes`
+argument down to a container's factory. That file states the whole interface. A newly
 ported transform should follow it (constructor: geometry first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
 base is what prefixes its error messages), and only transforms
 with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts an
 old json chain to the yaml form, and `pirate_frb cfrb time_pipeline` times one on the GPU.
+A yaml file records no geometry, so its readers take all four numbers
+(`Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, ntime=4096)` for CHIME),
+and both commands take `--nfreq-rfi` (1024 by default).
+
+A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, ntime), and the
+RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning good
+data, as a uint32 array of shape (nbeams, nfreq_rfi, ntime/32). `include/pirate/chimefrb/rfi_mask.hpp`
+states the format, and `pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/chimefrb/utils.py`
+convert it to and from a bool array. The mask can be coarser in frequency than the intensity:
+each of its `nfreq_rfi` channels covers `nfreq/nfreq_rfi` consecutive channels of the intensity.
+For CHIME, `nfreq_rfi` is 1024 everywhere, one mask channel per coarse channel, so everything
+pirate masks -- missing data at the decode, the bad channels, and every decision of the chain --
+is masked in whole coarse channels. The old code carries float32 weights at 16384 channels
+instead, but on CHIME's data that makes no difference: in the files we have, the 16 fine channels
+of a coarse channel are always masked together, and the old chain ran its clippers and its
+bad-channel mask at 1024 channels too (`notes/chimefrb.tex`, the "Pirate notes" of sections
+2-5). The clippers need the mask at the resolution of the intensity (`nfreq == nfreq_rfi`), as
+in the old chain, where they all ran at 1024 channels; their yaml and json factories raise
+otherwise.
+
+`RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
+from `nfreq` to `nfreq_rfi` channels with `GpuWiDownsamplingKernel` (each sample becomes the
+mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
+caller's mask, which they modify in place. So there is nothing to upsample afterwards, and the
+class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples to the mask's
+resolution, never in time, and has no weight cutoff. The legacy-json reader refuses a
+`wi_sub_pipeline` that does anything else, and a clipper outside one (unless `nfreq ==
+nfreq_rfi`), with a message that names the element; the production chain is not affected.
 
 Feeding a chain from real data means reading a lot of `.msg` files, so `AssembledChunkReader`
 (`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping
@@ -103,10 +131,15 @@ that a worker's read error waits in its file's slot instead of stopping the read
 
 Getting a chunk from there into the chain is `ChimeDequantizationKernel`
 (`include/pirate/chimefrb/ChimeDequantizationKernel.hpp`), the GPU version of
-`AssembledChunk`'s two decode methods: it turns the raw (scales, offsets, data, rfi_mask)
-into the (intensity, weights) pair a transform runs on, writing into a column window of a
-pipeline block so that several chunks can fill one block's time axis. It agrees with the CPU
-decode bit for bit, which is what its unit test asserts.
+`AssembledChunk`'s two decode methods: it turns the raw (scales, offsets, data) into the
+intensity and the RFI mask a transform runs on, writing into a column window of a
+pipeline block so that several chunks can fill one block's time axis. The mask has one channel
+per coarse channel, and a coarse channel is masked at a time sample if ANY of its fine channels
+is missing there (raw value 0 or 255), while every intensity keeps its decoded value. The
+intensity agrees with the CPU decode bit for bit, and the mask with the CPU decode's weights
+reduced by that rule, which is what its unit test asserts. The kernel ignores the mask saved in
+the file, which the CPU decode can still apply (`apply_rfimask`); since the layouts agree, a
+caller who wants it can AND it into the decoded mask.
 
 A chain's RFI mask has the bytes of the mask that a data file carries
 (`include/pirate/chimefrb/rfi_mask.hpp` states the format), so nothing has to pack it after the
@@ -120,10 +153,12 @@ counterpart for.
 
 The other step after a chain is `GpuMaskFillingKernel`
 (`include/pirate/chimefrb/MaskFillingKernel.hpp`), the port of `rf_kernels::online_mask_filler`
-in the form bonsai uses it. It turns the chain's (intensity, weights) pair into the one array
+in the form bonsai uses it. It turns the chain's intensity and RFI mask into the one array
 that is dedispersed: masked samples are replaced by noise, with a running estimate of the
-channel's variance, and the result is multiplied by a slowly varying weight. The kernel is not
-a `GpuTransform`, since it needs a state that persists between launches (one (3, nfreq) array,
+channel's variance, and the result is multiplied by a slowly varying weight. It reads the mask
+at the chain's resolution (a fine channel is masked where its coarse channel is), and keeps its
+state per fine channel. The kernel is not a `GpuTransform`, since it needs a state that
+persists between launches (one (3, nfreq) array,
 owned by the caller, which in a pipeline is `ChimePreDedisperser`), and the absolute time of
 the launch. The time is needed because the random numbers are a function of (seed, beam id,
 channel, absolute sample index), and nothing else, so that they do not depend on where a run
@@ -282,17 +317,20 @@ it tends to E[m]^(-1/2) whatever the (constant) record.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
-it sees into an array that the driver supplies. It is the old `mask_counter` in
+it sees into an array that the driver supplies. The copy needs no packing, since one window of
+the mask, viewed as bytes, is one data file's `rfi_mask`. It is the old `mask_counter` in
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
 chain and used the others for statistics, so the legacy-json reader
 (`chimefrb.utils.legacy_chain_from_json`, behind `Pipeline.read_json_file` and `cfrb
 json2yaml`) turns that one into an extractor and skips the rest. Since `launch()` carries only
-(intensity, weights, scratch, stream), the extractor's destination is PLANTED before a launch
+(intensity, rfi_mask, scratch, stream), the extractor's destination is PLANTED before a launch
 with `set_rfi_mask()`, and every transform has `get_mask_extractor()` (None for a leaf, the
 unique one for a container) so that a driver can find it. That driver is `ChimePreDedisperser`
 (`pirate_frb/chimefrb/ChimePreDedisperser.py`, python): chunks in, one mask per chunk out, the
-decode, the chain and the copies in between, on one stream with no ring buffers. `pirate_frb
-cfrb reproduce_rfimask` runs it over an acquisition and compares against the saved masks.
+decode, the chain and the copies in between, on one stream with no ring buffers. The chain's
+`nfreq_rfi` must be the chunks' number of coarse channels (`nfreq_coarse`), which the class
+checks. `pirate_frb cfrb reproduce_rfimask` runs it over an acquisition and compares against
+the saved masks.
 Given a `GpuMaskFillingKernel`, it is the whole front end of a search: after the chain, every
 block goes through the filler, whose state the class owns, and whose output `x` is
 `ChimeDedisperser`'s input. The class runs on the stream it is given (`stream=`), by default the

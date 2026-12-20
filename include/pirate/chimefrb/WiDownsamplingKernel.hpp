@@ -25,8 +25,8 @@ namespace chimefrb {
 // One thing the old kernel does not have: 'transpose' writes the output with frequency
 // as the fastest-varying axis. The clippers want the downsampled data in both layouts
 // -- a frequency-axis statistic wants a contiguous frequency column, and applying the
-// resulting mask to full-resolution weights wants contiguous time -- so a caller may
-// run this kernel twice on the same source arrays, once each way.
+// resulting mask wants contiguous time -- so a caller may run this kernel twice on the
+// same source arrays, once each way.
 //
 //
 // One deliberate divergence from rf_kernels, in a don't-care slot. Where a cell's

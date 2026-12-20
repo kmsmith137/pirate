@@ -28,7 +28,7 @@ constexpr float wrms_eps_3 = 1.0e3f * 1.19e-07f;
 //
 // THIS PREDICATE IS SHARED ON PURPOSE, and the sharing is load-bearing. GpuWrmsKernel uses it
 // to decide which samples a refinement keeps; the intensity_clipper's final clip uses its
-// exact complement to decide which weights to zero. They must agree, including on the
+// exact complement to decide which samples to mask. They must agree, including on the
 // boundary -- note the strict '<', which means thresh = 0 kills everything, and which is
 // how a rejected variance propagates through the remaining refinements.
 //
