@@ -49,6 +49,7 @@ classes/GpuBowtieGrouper
 classes/GpuDedisperser
 classes/GpuGrouperBase
 classes/GpuGrouperHistogram
+classes/GrouperConfig
 classes/GrouperHistogram
 classes/Hardware
 classes/OfflineDedisperser

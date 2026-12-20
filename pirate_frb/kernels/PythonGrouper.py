@@ -22,7 +22,7 @@ class PythonGrouperInjections:
     Constructor::
 
         PythonGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
-                      flush_nchunks=0)
+                      flush_nchunks=0, grouper_config=None)
 
     A subclass must call it from its own ``__init__`` (``super().__init__(...)``). The
     arguments are those of GpuBowtieGrouper, plus ``flush_nchunks``:
@@ -35,6 +35,16 @@ class PythonGrouperInjections:
       ``sifter_client.send_events()``, and ``get_events()`` raises.
     - ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes: 0 for a
       grouper that decides each chunk as it arrives, more for one that holds events back.
+    - ``grouper_config`` (GrouperConfig or None) -- the grouper's type and params, available
+      as ``self.grouper_config``; None means the plan's (``plan.config.grouper``).
+
+    A grouper that is selected by its config (see ``make_grouper()``, and "Running a grouper
+    process" in notes/grouper_interface.md) also follows the convention of every grouper
+    class: its constructor takes ``(plan, cuda_device_id, initial_chunk=0, xmd=None,
+    sifter_client=None, grouper_config=None)``, plus keyword-only runtime options if any, and
+    it has a classmethod ``validate_config(grouper_config, plan=None)``, which checks a block of
+    its type and raises if anything is wrong. Its type goes in ``GROUPER_CLASSES``
+    (pirate_frb/make_grouper.py). ToyGrouper is the example.
 
     The hook, ``_process_batch(self, batch)``:
 

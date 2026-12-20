@@ -55,7 +55,7 @@ struct constants
     static constexpr int bowtie_max_events = 32;      // hard to change
     static constexpr int bowtie_max_trees = 64;       // straightforward to change
 
-    // Caps on DedispersionConfig::grouper_dm_reach and grouper_waist_bins. The GPU grouper's
+    // Caps on the bowtie grouper's params dm_reach and waist_bins. The GPU grouper's
     // shared memory per threadblock grows with both; GpuBowtieGrouper.cu static_asserts that it
     // fits at the caps.
     static constexpr int bowtie_max_dm_reach = 32;

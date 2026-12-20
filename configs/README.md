@@ -37,7 +37,8 @@ documentation snapshots (do not edit them by hand; regenerate by running
   overlapping half-bands plus the full band.
 
 - **`dedispersion/`** -- GPU dedispersion pipeline configs (frequency zones, tree rank,
-  downsampling levels, peak-finding parameters, batching, etc.). Used by several
+  downsampling levels, peak-finding parameters, batching, etc., and an optional `grouper:`
+  block, see `grouper/` below). Used by several
   subcommands, most directly:
 
   - `pirate_frb show dedisperser [-v] [-c] configs/dedispersion/chime.yml`
@@ -53,6 +54,19 @@ documentation snapshots (do not edit them by hand; regenerate by running
 
   Production configs are also used by the build system (`makefile_helper.py`) to
   determine which CUDA kernels to autogenerate.
+
+- **`grouper/`** -- grouper configs: "grouper-only" files, each holding just a `grouper:`
+  block, which names a grouper and its params (see `pirate_frb.GrouperConfig`). Any yaml
+  file with a top-level `grouper:` block can name a grouper, so the same block can also live
+  in a dedispersion config (as in `dedispersion/*.yml`). Used by:
+
+  ```
+  pirate_frb run offline_grouper -c configs/grouper/toy.yml PATH         # replay snrmap files
+  pirate_frb run grouper -c configs/grouper/toy.yml -S 127.0.0.1:7000    # a grouper process
+  ```
+
+  `bowtie.yml` is the bowtie grouper (`GpuBowtieGrouper`), with the CHORD values of
+  `dedispersion/chord_sb2_et.yml`, and `toy.yml` the toy grouper (`ToyGrouper`).
 
 - **`frb_server/`** -- FRB search server configs (server/CPU layout, network addresses,
   host+GPU memory pools, ring buffer length, file-writing threads, SSD/NFS paths). Used by:

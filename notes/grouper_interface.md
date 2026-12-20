@@ -11,14 +11,22 @@ run a classifier on each peak, and send a top-k list of peaks ("events")
 to the "sifter". The sifter is a process that runs on a central node,
 that receives events from groupers on all search nodes.
 
-There are two kinds of grouper:
+Every grouper is named and configured by one yaml block, a `GrouperConfig`:
+```yaml
+grouper:
+    type: toy           # or bowtie, ...
+    snr_threshold: 9.0  # every grouper has one
+                        # ... then the grouper's own params
+```
+The block lives in a dedispersion config (optional), or alone in a "grouper-only" file
+(e.g. [`configs/grouper/toy.yml`](../configs/grouper/toy.yml)). There are two kinds of grouper:
 
- - The bowtie grouper (`GpuBowtieGrouper`), in C++/CUDA. By default, it runs inside
-   `pirate` (the search server).
+ - The bowtie grouper (`GpuBowtieGrouper`, type `bowtie`), in C++/CUDA. By default, it runs
+   inside `pirate` (the search server).
 
  - Python groupers, which subclass `PythonGrouper` and implement one hook,
-   `_process_batch(batch)`, usually with `cupy`. The toy grouper (`ToyGrouper`) is the
-   example below. A python grouper runs in a separate grouper process
+   `_process_batch(batch)`, usually with `cupy`. The toy grouper (`ToyGrouper`, type `toy`)
+   is the example below. A python grouper runs in a separate grouper process
    (`pirate_frb run grouper`), or offline on saved SNR maps
    (`pirate_frb run offline_grouper`), but not inside `pirate`.
 
@@ -33,6 +41,8 @@ if possible, and process them with `cupy`.
  - `PythonGrouper`: the base class of a python grouper. Its docstring is the reference
    for the hook.
  - `ToyGrouper`: the toy grouper.
+ - `GrouperConfig`: a grouper's type and params (the `grouper:` block), and
+   `make_grouper()`, which builds any grouper from its block.
  - `GpuGrouperBase`: the interface that every grouper implements (`process_batch()`,
    `flush()`, `get_events()`).
  - `FrbGrouper`: for managing communication with pirate, in a grouper process.
@@ -54,11 +64,26 @@ class ToyGrouper(PythonGrouper):
     # a candidate if its S/N is finite and >= snr_threshold, and a peak-finder wrote its
     # argmax token (nonzero Dcore field): the bowtie grouper's rule.
 
-    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, *,
-                 snr_threshold):
-        # The last argument is flush_nchunks: 0, since the toy decides each chunk as it arrives.
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0)
-        self.snr_threshold = float(snr_threshold)
+    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
+                 grouper_config=None):
+        # The positional argument 0 is flush_nchunks: the toy decides each chunk as it arrives.
+        # grouper_config=None means the plan's (plan.config.grouper).
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0,
+                         grouper_config=grouper_config)
+        self.validate_config(self.grouper_config, plan)
+        self.snr_threshold = float(self.grouper_config.snr_threshold)
+
+    @classmethod
+    def validate_config(cls, grouper_config, plan=None):
+        # Checks a block of type 'toy' (its only param is snr_threshold), raising ValueError if
+        # anything is wrong. Called by the constructor, and by GrouperConfig.validate().
+        gc = grouper_config
+        if gc.type != 'toy':
+            raise ValueError(f"ToyGrouper: expected a grouper config of type 'toy', got {gc.type!r}")
+        if gc.params:
+            raise ValueError(f"ToyGrouper: unexpected key(s) {', '.join(gc.params)}")
+        if not (np.isfinite(gc.snr_threshold) and (gc.snr_threshold > 0)):
+            raise ValueError(f'ToyGrouper: snr_threshold must be finite and > 0, got {gc.snr_threshold}')
 
     def _process_batch(self, batch):
         # Called once per batch: one time chunk, for 'beams_per_batch' beams. For each
@@ -123,22 +148,33 @@ To run it:
 
  - In a grouper process, fed by a search started with `-e` (see `notes/quick_start.md`):
    ```
-   pirate_frb run grouper --toy -s 127.0.0.1:7500 127.0.0.1:7000
+   pirate_frb run grouper -c configs/grouper/toy.yml -s 127.0.0.1:7500 127.0.0.1:7000
    pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
    ```
-   Without `--toy`, `run grouper` runs the bowtie grouper in the grouper process.
+   Without `-c`, `run grouper` runs the search's grouper (the `grouper:` block of the
+   dedispersion config that `run server -e` was started with), whatever its type.
 
  - Offline, on SNR maps saved by `pirate_frb run offline_dedisperser --snrmap-dir` or by a
-   CHIME run: `pirate_frb run offline_grouper --toy PATH`. This prints what the grouper
-   would have sent to the sifter, per chunk.
+   CHIME run: `pirate_frb run offline_grouper -c configs/grouper/toy.yml PATH`. This prints
+   what the grouper would have sent to the sifter, per chunk. Without `-c`, it runs the
+   grouper that the files' config names.
 
  - From python, on your own arrays: construct the grouper, call `process_batch()` once per
    batch (an `FrbSnrMap`, e.g. from `FrbSnrMap.from_arrays()`), and read each call's event
    list with `get_events()` (see the `GpuGrouperBase` docstring).
 
-`pirate_frb run grouper` knows two groupers (the bowtie and the toy). To run a new python
-grouper in a grouper process, copy `run_grouper()` (`pirate_frb/run_grouper.py`, a short
-function) and construct your grouper instead.
+`pirate_frb run grouper` and `pirate_frb run offline_grouper` run any registered grouper type,
+selected by its config. To add a python grouper:
+
+ - Write a `PythonGrouper` subclass whose constructor takes the arguments that every grouper
+   takes, `(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
+   grouper_config=None)` (plus keyword-only runtime options, if any), and with a classmethod
+   `validate_config(grouper_config, plan=None)` that checks a block of its type, as the toy
+   does above.
+
+ - Add its type to `GROUPER_CLASSES` in `pirate_frb/make_grouper.py`. Then a `grouper:` block
+   of that type selects it, in a dedispersion config (for `run server -e` and `run grouper`)
+   or in a grouper-only file (`-c`), and `GrouperConfig.validate()` checks its blocks.
 
 ## The hook
 
@@ -186,16 +222,18 @@ A grouper process is a few lines around `FrbGrouper` (see `run_grouper()` in
 with FrbSifterClient(sifter_addr) as sifter, \
      FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
 
+    # The grouper is built from the metadata that pirate sent. Its config is pirate's
+    # (the 'grouper:' block of its dedispersion config), or e.g.
+    # GrouperConfig.from_yaml_file('configs/grouper/toy.yml').
+    grouper = make_grouper(fg.dedispersion_config.grouper, fg.dedispersion_plan,
+                           fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata, sifter)
+
     # Send the ConfigMessage to the sifter (this is only done once).
     sifter.send_configuration(fg.xengine_metadata, fg.nt_in,
                               pirate_yaml = fg.dedispersion_config_yaml_string,
                               dedispersion_plan_yaml = fg.dedispersion_plan_yaml_string,
-                              grouper_yaml = {'toy_grouper': True},
+                              grouper_yaml = grouper.grouper_config.to_yaml_string(),
                               search_ip_addr = fg.search_ip_addr)
-
-    # The grouper is built from the metadata that pirate sent.
-    grouper = ToyGrouper(fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk,
-                         fg.xengine_metadata, sifter, snr_threshold=9.0)
 
     # Feeds every batch to the grouper, until pirate disconnects.
     n = fg.run(grouper)
