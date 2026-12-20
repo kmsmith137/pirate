@@ -10,7 +10,7 @@ it is the home of the CPU reference implementation of the "adaptive" footprint r
 we write GPU versions of them later.
 
 This is the kept version of a December 2026 study that chose the bowtie's footprint,
-`fixed(16,2)`; it reproduces that study's tables (see the last section).
+`fixed(16,2)`.
 
 **Files:**
 - `common.py`: the configs, the streams' burst schedules and seeds, and `ROWS`, the groupers that
@@ -269,16 +269,3 @@ cells.
   subband wider than itself, so $u = w/\phi$ underestimates its plateau. This is why the plain
   adaptive rule leaves near duplicates on narrowband bursts, and why `width_only` uses the
   group's $\phi_{\min}$ instead.
-
-## Consistency with the December 2026 study
-
-The study's saved cells (S/N >= 7, from its unseeded noise) were replayed through this code.
-FootprintGrouper's events equal the study's `find_events()` exactly, for every rule, stream and
-threshold, and `score.py` reproduces the study's headline and by-class tables digit for digit,
-for every CPU rule and for the two-stage grouper (the study's run with pirate's argmax
-decoder). The GPU bowtie matches the study's CPU `fixed` rules except at tree seams (3 events)
-and in one chunk where `fixed(8,1)` hit its 32-event cap (19 far events of one bright narrowband
-burst, the same burst as in the fresh run), which moves one number: its events per burst (all)
-at $\tau$ = 8 is 3.99 instead of 4.02. The fresh run's rates differ from the study's by the
-scatter of a new noise draw (at most 1.5 sigma, e.g. 18.9% against 21.3% any extra for
-`fixed(16,2)`).
