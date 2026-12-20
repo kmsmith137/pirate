@@ -421,6 +421,11 @@ PYFILES = \
   pirate_frb/ToyGrouper.py \
   pirate_frb/GrouperConfig.py \
   pirate_frb/make_grouper.py \
+  pirate_frb/two_stage_grouper/BowtiePeakfinding.py \
+  pirate_frb/two_stage_grouper/Clustering.py \
+  pirate_frb/two_stage_grouper/GpuArgmaxDecoder.py \
+  pirate_frb/two_stage_grouper/GrouperConfig.py \
+  pirate_frb/two_stage_grouper/GrouperPipeline.py \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
