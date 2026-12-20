@@ -3,10 +3,13 @@
 Each iteration writes a few random snrmap files to a temporary directory: 1-3 beams, each with 1-2
 files of 1-6 chunks, the second file either abutting the first or after a gap. It runs the
 driver's own functions on them (open_inputs(), then run_segment() per segment), with the bowtie
-grouper or (one time in three) the toy grouper (ToyGrouper, '--toy'), and checks:
+grouper or (one time in three) the toy grouper (ToyGrouper), and checks:
 
-  - the segments (beam, first chunk, chunk count) and the plan's grouper params, against the
-    test's own bookkeeping;
+  - where the grouper comes from: the files' own block, or -c with a grouper-only file, or -c
+    with a full dedispersion config (whose other keys are ignored), each optionally with
+    --snr-threshold. A -c block replaces the files' block, which is then absent or different;
+  - the segments (beam, first chunk, chunk count) and the plan's grouper, against the test's own
+    bookkeeping;
   - every grouper call's FrbEventList, against an oracle, with the test's own plan, X-engine
     metadata and initial chunk, and its events converted with
     FrbEventList.from_dedisperser_output(). For the bowtie, the oracle is the bound
@@ -18,8 +21,11 @@ grouper or (one time in three) the toy grouper (ToyGrouper, '--toy'), and checks
     the largest finite positive S/N in the segment's arrays (every cell is decided exactly once).
 
 Sometimes it also runs the CLI function (run_offline_grouper(), with and without verbose), and
-checks every line it prints against the oracle; and checks refusals (incomplete override flags,
-overlapping files, and bowtie flags with --toy).
+checks every line it prints against the oracle; and checks refusals (no grouper anywhere, an
+unknown grouper type, and overlapping files).
+
+The two-stage grouper is not covered here (this test has no oracle for it): test --tsg runs it
+through run_segment().
 
 In the first iteration only, it checks that Ctrl-C interrupts GpuBowtieGrouper.get_events() while it
 waits (in a subprocess, which gets the SIGINT).
@@ -41,10 +47,83 @@ from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
-from ..run_offline_grouper import (GROUPER_PARAMS, bowtie_param, open_inputs, run_segment, run_offline_grouper,
-                                   make_bowtie, toy_factory)
+from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
 from .test_decode_argmax import _token, _draw_dcores
 from .test_sifter_client import _CaptureFd
+
+
+# An example block of each registered grouper type, for test_grouper_selection(): a function of
+# the plan. (When a type is added to make_grouper.GROUPER_CLASSES, add it here.)
+_EXAMPLE_BLOCKS = {
+    'bowtie': lambda plan: GpuBowtieGrouper.make_random_config(plan),
+    'toy': lambda plan: GrouperConfig('toy', float(np.random.choice([7.5, 9.0, 10.0]))),
+}
+
+
+def test_grouper_selection():
+    """Choosing a grouper, outside the replay: make_grouper() builds every registered type with its
+    config, and refuses unknown types and foreign options; 'run server' refuses a python grouper
+    in-process (unless -e or -G); 'run grouper' refuses the toy-only options for another grouper."""
+
+    import cupy as cp
+    from ..make_grouper import GROUPER_CLASSES, make_grouper
+    from ..run_server import check_grouper_mode
+    from ..run_grouper import resolve_grouper_config
+
+    assert set(_EXAMPLE_BLOCKS) == set(GROUPER_CLASSES), (sorted(_EXAMPLE_BLOCKS), sorted(GROUPER_CLASSES))
+
+    config = DedispersionConfig.make_random(max_toplevel_rank=8, single_beam=True)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), [7], 1.0)
+    xmd.seq_per_frb_time_sample = 1
+    xmd.dt_ns_per_seq = int(round(config.time_sample_ms * 1.0e6))
+    config.time_sample_ms = xmd.dt_ns_per_seq / 1.0e6
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    dev = cp.cuda.runtime.getDevice()
+
+    for (t, cls) in GROUPER_CLASSES.items():
+        gc = _EXAMPLE_BLOCKS[t](plan)
+        g = make_grouper(gc, plan, dev, 0, xmd)
+        assert isinstance(g, cls) and (g.grouper_config.to_yaml_string() == gc.to_yaml_string()), (t, g.grouper_config)
+
+        # A runtime option that the class doesn't take.
+        try:
+            make_grouper(gc, plan, dev, 0, xmd, no_such_option=1)
+        except (ValueError, TypeError) as e:
+            assert 'no_such_option' in str(e), str(e)
+        else:
+            raise AssertionError(f'make_grouper({t!r}) should have refused a foreign option')
+
+        # 'run server': in-process needs a C++ grouper; -e and -G take any. 'run grouper': the
+        # toy-only options are refused for another grouper.
+        c = config.clone()
+        c.grouper = gc
+        server_config = {'sifter_ip_addr': '127.0.0.1:1', 'grouper_ip_addrs': ['127.0.0.1:2']}
+        assert check_grouper_mode('external', server_config, c) == 'external'
+        assert check_grouper_mode('none', server_config, c) == 'none'
+        if gc.is_cpp_type():
+            assert check_grouper_mode('in_process', server_config, c) == 'in_process'
+        else:
+            _expect_raise(lambda: check_grouper_mode('in_process', server_config, c), ['-e', t])
+        for kw in (dict(delay=0.5), dict(histogram_stem='h')):
+            if t == 'toy':
+                resolve_grouper_config(gc, **kw)
+            else:
+                _expect_raise(lambda: resolve_grouper_config(gc, **kw), list(kw))
+
+    _expect_raise(lambda: make_grouper(GrouperConfig('nope', 9.0), plan, dev, 0, xmd), ['nope'] + sorted(GROUPER_CLASSES))
+    c = config.clone()
+    c.grouper = GrouperConfig()
+    _expect_raise(lambda: check_grouper_mode('in_process', {'sifter_ip_addr': '127.0.0.1:1'}, c), ['grouper:'])
+
+
+def _expect_raise(f, words):
+    try:
+        f()
+    except (ValueError, RuntimeError, TypeError) as e:
+        assert all(w in str(e) for w in words), (words, str(e))
+        return
+    raise AssertionError(f'should have raised, naming {words}')
 
 
 def test_offline_grouper(iteration):
@@ -60,18 +139,18 @@ def _test_offline_grouper(iteration, tmpdir):
     case = _Case(rng, tmpdir)
 
     refusals = []
-    if case.refuse_flags is not None:
-        _check_incomplete_flags(case)
-        refusals.append('flags')
+    if (case.config_file is not None) and (case.file_grouper is None) and (rng.uniform() < 0.3):
+        _check_no_grouper_refused(case)
+        refusals.append('no grouper')
+    if rng.uniform() < 0.1:
+        _check_unknown_type_refused(case, rng)
+        refusals.append('unknown type')
     if rng.uniform() < 0.1:
         _check_overlap_refused(case, rng)
         refusals.append('overlap')
-    if case.toy and (rng.uniform() < 0.2):
-        _check_toy_flags_refused(case, rng)
-        refusals.append('toy flags')
 
-    (segments, plan, config) = open_inputs(case.paths, case.overrides, need_grouper_params=(not case.toy))
-    make_grouper = toy_factory(case.toy_threshold) if case.toy else make_bowtie
+    gc = None if (case.config_file is None) else GrouperConfig.from_yaml_file(case.config_file)
+    (segments, plan, config) = open_inputs(case.paths, gc, case.threshold_flag)
 
     # Segments and grouper params, against the test's own bookkeeping.
     got = [(s.beam_id, s.ichunk_first, s.nchunks) for s in segments]
@@ -86,7 +165,7 @@ def _test_offline_grouper(iteration, tmpdir):
     nevents = ndropped = 0
     oracle = []      # per segment, the oracle's lists
     for (s, sp) in zip(segments, case.segments):
-        lists = run_segment(s, plan, make_grouper)
+        lists = run_segment(s, plan)
         (ref_lists, nd) = _toy_oracle(case, sp) if case.toy else _oracle(case, sp)
         oracle.append(ref_lists)
         ndropped += nd
@@ -124,7 +203,7 @@ def _test_offline_grouper(iteration, tmpdir):
                  f' dtype={np.dtype(case.config.dtype).name}, ntrees={plan.ntrees},'
                  f' beams={len(case.beam_ids)}, segments={len(segments)}, chunks={sum(sp.nchunks for sp in case.segments)},'
                  f' flush_nchunks={flush_nchunks}, data={case.mode}, events={nevents} (+{ndropped} beyond K),'
-                 f' xmd={case.xmd_mode}, overrides={case.override_mode}, cli={cli},'
+                 f' xmd={case.xmd_mode}, grouper from {case.source_mode}, cli={cli},'
                  f" refusals={'+'.join(refusals) or 'none'}, ctrl-c={interrupt}")
 
 
@@ -206,15 +285,15 @@ class _SegmentSpec:
 
 
 class _Case:
-    """A random config and grouper params, snrmap files written to 'tmpdir', the paths and
-    overrides to run the driver with, and the expected segments.
+    """A random config and grouper, snrmap files written to 'tmpdir', the paths, -c file and
+    --snr-threshold to run the driver with, and the expected segments.
 
-    Attributes: config (the effective config, beams_per_gpu = beams_per_batch = 1), plan (its
-    minimal plan), timing, beam_ids, segments (list of _SegmentSpec, sorted as the driver sorts
-    them), paths, overrides, refuse_flags (an incomplete override dict, or None), mode, xmd_mode,
-    override_mode, files (per beam, the list of (filename, ichunk_first, nchunks)), toy (True for
-    the toy grouper), toy_threshold (its S/N threshold) and toy_flag (its --snr-threshold, or
-    None)."""
+    Attributes: config (the effective config, with the grouper to run, and beams_per_gpu =
+    beams_per_batch = 1), plan (its minimal plan), effective (the grouper to run), toy (True if it
+    is the toy), timing, beam_ids, segments (list of _SegmentSpec, sorted as the driver sorts
+    them), paths, config_file (the -c file, or None), threshold_flag (--snr-threshold, or None),
+    file_grouper (the files' grouper, or None), source_mode, mode, xmd_mode, files (per beam, the
+    list of (filename, ichunk_first, nchunks))."""
 
     def __init__(self, rng, tmpdir):
         self.tmpdir = tmpdir
@@ -236,58 +315,51 @@ class _Case:
         config = DedispersionConfig.from_yaml_string(config.to_yaml_string())
         file_config = config.clone()
 
-        # Grouper params: from the files, or overridden. An overridden param has a different
-        # (valid) value in the files, so that ignoring the flag changes the result. For the toy,
-        # only the S/N threshold, which is from the files, the flag, or the default (10).
+        # The grouper to run: the drawn bowtie block, or (one time in three) a toy block.
         self.toy = (rng.uniform() < 1/3)
-        self.toy_threshold = self.toy_flag = None
+        eff = GrouperConfig('toy', float(config.grouper.snr_threshold)) if self.toy else config.grouper.clone()
+
+        # Where it comes from: the files' own block, or -c with a grouper-only file or a full
+        # config. With --snr-threshold, the source block has a different threshold; with -c, the
+        # files have no block or a different one. So ignoring the flag or the file changes the
+        # result.
         u = rng.uniform()
-        self.overrides = {}
-        self.refuse_flags = None
-        if self.toy:
-            self.toy_threshold = float(config.grouper.snr_threshold)
-            if u < 0.4:
-                self.override_mode = 'toy: from the files'
-            elif u < 0.7:
-                self.toy_flag = self.toy_threshold
-                if rng.uniform() < 0.5:
-                    file_config.grouper.snr_threshold = _alternative_params(config, rng)['snr_threshold']
-                else:
-                    _clear_grouper_params(file_config)
-                self.override_mode = 'toy: from the flag'
-            else:
-                _clear_grouper_params(file_config)
-                self.toy_threshold = 10.0
-                self.override_mode = 'toy: default'
-            # The toy reads no grouper params, so the effective config is the files'.
-            config = file_config.clone()
-        elif u < 0.4:
-            self.override_mode = 'none'
-        elif u < 0.7:
-            alts = _alternative_params(config, rng)
-            names = [key for (key, _, _) in GROUPER_PARAMS if key in alts]
-            chosen = [a for a in names if rng.uniform() < 0.5] or names[:1]
-            for key in chosen:
-                self.overrides[key] = bowtie_param(config.grouper, key)
-                _set_bowtie_param(file_config, key, alts[key])
-            self.override_mode = '+'.join(chosen)
+        self.source_mode = 'the files' if (u < 0.4) else '-c grouper-only' if (u < 0.7) else '-c full config'
+        src = eff.clone()
+        self.threshold_flag = None
+        if rng.uniform() < 0.4:
+            self.threshold_flag = float(eff.snr_threshold)
+            src.snr_threshold = float(eff.snr_threshold) * float(rng.choice([0.5, 0.75, 1.5, 2.0]))
+            self.source_mode += ' + --snr-threshold'
+
+        self.config_file = None
+        if self.source_mode.startswith('the files'):
+            self.file_grouper = src
         else:
-            for (key, _, _) in GROUPER_PARAMS:
-                self.overrides[key] = bowtie_param(config.grouper, key)
-            _clear_grouper_params(file_config)
-            self.override_mode = 'all (no grouper in the files)'
-            if rng.uniform() < 0.3:
-                keep = [a for a in self.overrides if rng.uniform() < 0.5][:3]
-                self.refuse_flags = {a: self.overrides[a] for a in keep}
+            self.file_grouper = None if (rng.uniform() < 0.5) else _other_grouper(config, eff, rng)
+            self.config_file = os.path.join(tmpdir, 'grouper_config.yml')
+            if self.source_mode.startswith('-c grouper-only'):
+                text = 'grouper:\n' + ''.join(f'    {line}\n' for line in src.to_yaml_string().splitlines())
+            else:
+                c = config.clone()          # a full config, whose other keys are ignored
+                c.grouper = src
+                c.time_sample_ms = 2 * c.time_sample_ms
+                text = c.to_yaml_string() + '\n'
+            with open(self.config_file, 'w') as f:
+                f.write(text)
+
+        file_config.grouper = self.file_grouper if (self.file_grouper is not None) else GrouperConfig()
         file_config.validate()
 
+        self.effective = eff
         self.config = config.clone()
+        self.config.grouper = eff
         self.config.beams_per_gpu = self.config.beams_per_batch = self.config.num_active_batches = 1
         self.config.validate()
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False)
 
         # Data, and the files. Each beam: one or two files, the second abutting or after a gap.
-        tau = self.toy_threshold if self.toy else float(config.grouper.snr_threshold)
+        tau = float(eff.snr_threshold)
         self.mode = rng.choice(['mixed'] * 13 + ['noise'] * 3 + ['levels', 'allequal', 'storm', 'empty'])
         self.xmd_mode = rng.choice(['stored', 'none', 'mixed'])
         self.beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=int(rng.integers(1, 4)), replace=False))
@@ -364,19 +436,15 @@ def _random_bowtie_config(**kwargs):
     return config
 
 
-def _clear_grouper_params(config):
-    """Removes the grouper from 'config' (as in a config without a grouper)."""
-    config.grouper = GrouperConfig()
-
-
-def _set_bowtie_param(config, key, value):
-    """Sets one of the bowtie params in GROUPER_PARAMS, in config.grouper."""
-    if key == 'snr_threshold':
-        config.grouper.snr_threshold = value
-    else:
-        params = config.grouper.params
-        params[key] = value
-        config.grouper.params = params
+def _other_grouper(config, eff, rng):
+    """A valid grouper other than 'eff' (for the files, when -c replaces their block): a toy with
+    another threshold, or a bowtie with other params (see _alternative_params())."""
+    if rng.uniform() < 0.5:
+        return GrouperConfig('toy', float(eff.snr_threshold) * float(rng.choice([0.5, 1.5])))
+    alts = _alternative_params(config, rng)
+    params = config.grouper.params
+    params.update({k: v for (k, v) in alts.items() if k != 'snr_threshold'})
+    return GrouperConfig('bowtie', float(config.grouper.snr_threshold), params)
 
 
 def _alternative_params(config, rng):
@@ -526,7 +594,7 @@ def _toy_oracle(case, sp):
     the ToyGrouper docstring, in numpy). Returns (lists, 0)."""
 
     plan = case.plan
-    tau = np.float32(case.toy_threshold)
+    tau = np.float32(case.effective.snr_threshold)
     xmd = _oracle_xmd(case, sp)
 
     lists = []
@@ -564,30 +632,26 @@ def _oracle_xmd(case, sp):
     return xmd
 
 
-def _check_toy_flags_refused(case, rng):
-    """With --toy, the three bowtie-only flags are refused, and the message names them."""
-    flags = {'dm_reach': ('--dm-reach', 3), 'waist_bins': ('--waist-bins', 2), 'max_events': ('--max-events', 5)}
-    chosen = [k for k in flags if rng.uniform() < 0.5] or ['dm_reach']
+def _check_no_grouper_refused(case):
+    """With no -c, files that have no grouper are refused, and the message names -c."""
     try:
-        run_offline_grouper(case.paths, toy=True, **{k: flags[k][1] for k in chosen})
+        open_inputs(case.paths)
     except ValueError as e:
-        assert all(flags[k][0] in str(e) for k in chosen) and ('--toy' in str(e)), str(e)
+        assert ('-c' in str(e)) and ('grouper' in str(e)), str(e)
         return
-    raise AssertionError(f'run_offline_grouper(toy=True) should have refused {chosen}')
+    raise AssertionError('open_inputs() should have refused files with no grouper')
 
 
-def _check_incomplete_flags(case):
-    """With no grouper params in the files, an incomplete set of override flags is refused, and
-    the message names every missing flag."""
+def _check_unknown_type_refused(case, rng):
+    """A grouper of an unknown type is refused, and the message lists the known types."""
+    name = 'nope_' + str(int(rng.integers(1000)))
+    gc = GrouperConfig(name, 9.0, {'x': 1})
     try:
-        open_inputs(case.paths, case.refuse_flags)
+        open_inputs(case.paths, gc)
     except ValueError as e:
-        m = re.search(r'missing: ([^.]*)\.', str(e))
-        assert m, str(e)
-        want = [flag for (key, flag, _) in GROUPER_PARAMS if key not in case.refuse_flags]
-        assert m.group(1).split(', ') == want, (m.group(1), want)
+        assert all(w in str(e) for w in (name, 'bowtie', 'toy')), str(e)
         return
-    raise AssertionError('open_inputs() should have refused an incomplete set of override flags')
+    raise AssertionError(f'open_inputs() should have refused grouper type {name!r}')
 
 
 def _check_overlap_refused(case, rng):
@@ -607,7 +671,7 @@ def _check_overlap_refused(case, rng):
             w.write_chunk([f.coarse_snr(t)[k] for t in range(f.ntrees)], [f.argmax_token(t)[k] for t in range(f.ntrees)],
                           ichunk=c2 + k)
     try:
-        open_inputs([fn, fn2], case.overrides, need_grouper_params=(not case.toy))
+        open_inputs([fn, fn2], case.effective)
     except ValueError as e:
         assert ('overlap' in str(e)) and (fn in str(e)) and (fn2 in str(e)), str(e)
     else:
@@ -622,25 +686,20 @@ def _check_cli(case, oracle, flush_nchunks, verbose):
     chunk (beam count, largest coarse_snr_max, event count), with -v each call's beam line and
     event lines, and the totals line."""
 
-    if case.toy:
-        kw = dict(snr_threshold=case.toy_flag, toy=True)
-    else:
-        kw = {name: case.overrides.get(key) for (key, _, name) in GROUPER_PARAMS}
     with _CaptureFd(1) as cap:
-        run_offline_grouper(case.paths, verbose=verbose, **kw)
+        run_offline_grouper(case.paths, config_file=case.config_file, snr_threshold=case.threshold_flag,
+                            verbose=verbose)
     lines = cap.text.splitlines()
 
-    # Header: the params, and where they come from.
-    if case.toy:
-        source = case.override_mode.split(': ')[1]
-        desc = f'toy, snr_threshold {case.toy_threshold} ({source})'
-    else:
-        flagged = [name for (key, _, name) in GROUPER_PARAMS if key in case.overrides]
-        source = ('from the files' if not flagged else 'from the flags' if (len(flagged) == 4)
-                  else f"from the files, except {', '.join(flagged)} from the flags")
-        params = ', '.join(f'{name} {bowtie_param(case.config.grouper, key)}' for (key, _, name) in GROUPER_PARAMS)
-        desc = f'{params} ({source})'
-    assert lines[0].startswith('offline_grouper: ') and lines[0].endswith(f'grouper: {desc}'), lines[0]
+    # Header: the type, every param, and where they come from.
+    eff = case.effective
+    flagged = (case.threshold_flag is not None)
+    source = 'the files' if (case.config_file is None) else case.config_file
+    items = [f'snr_threshold {eff.snr_threshold}' + (' (from --snr-threshold)' if flagged else '')]
+    items += [f'{k} {v}' for (k, v) in eff.params.items()]
+    where = f'from {source}' + (', except snr_threshold' if flagged else '')
+    desc = f"type {eff.type}, {', '.join(items)} ({where})"
+    assert lines[0].startswith('offline_grouper: ') and lines[0].endswith(f'grouper: {desc}'), (lines[0], desc)
 
     # The expected calls, by call chunk: (beam_id, is_flush, coarse_snr_max, FrbEventList).
     by_chunk = {}

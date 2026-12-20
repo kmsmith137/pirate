@@ -165,7 +165,7 @@ def parse_test(subparsers):
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
-    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), and a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule)')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold), and the grouper choice (make_grouper(), and the checks of \'run server\' and \'run grouper\')')
     parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events(), the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
@@ -310,6 +310,7 @@ def test(args):
         if run_all_tests or args.gbg:
             kernels.GpuBowtieGrouper.test_random()
             tests.test_offline_grouper(i)
+            tests.test_grouper_selection()
 
         if run_all_tests or args.pyg:
             tests.test_python_grouper(i)
@@ -2870,9 +2871,11 @@ def parse_run_server(subparsers):
     grouper_group.add_argument('-G', '--no-grouper', action='store_true',
                                help='Run without a grouper.')
     grouper_group.add_argument('-e', '--external-grouper', action='store_true',
-                               help="Use an external grouper process (e.g. 'pirate_frb run "
-                                    "grouper --toy') at the server yaml's grouper_ip_addrs, "
-                                    "instead of the in-process bowtie grouper.")
+                               help="Use an external grouper process ('pirate_frb run grouper', "
+                                    "which runs the dedispersion config's grouper, or e.g. with "
+                                    "-c configs/grouper/toy.yml another one) at the server yaml's "
+                                    "grouper_ip_addrs, instead of the in-process grouper. Needed "
+                                    "for a python grouper (e.g. 'toy', 'two_stage').")
     parser.add_argument('-D', '--no-dedispersion', action='store_true',
                         help='Skip ALL GPU work in the processing thread: data '
                              'is not even copied host->GPU, and no dequantization '
@@ -2893,7 +2896,7 @@ def run_server_command(args):
     elif args.external_grouper:
         grouper = 'external'
     else:
-        grouper = 'bowtie'
+        grouper = 'in_process'
     run_server(args.server_config, args.dedispersion_config,
                processing_delay_sec=args.processing_delay,
                write_delay_sec=args.write_delay,
@@ -2906,21 +2909,21 @@ def run_server_command(args):
 
 
 def parse_run_grouper(subparsers):
-    help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -e'), run the bowtie"
-                 " grouper (or with --toy, the toy grouper) on them, and send the events to a sifter")
+    help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -e'), run a grouper"
+                 " on them (the FrbServer's, or with -c another one), and send the events to a sifter")
     parser = subparsers.add_parser("grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_grouper_command)
     parser.add_argument('grouper_addrs', nargs='+', metavar='grouper_addr',
                         help="FrbGrouper listen address(es) 'ip:port' (e.g. 127.0.0.1:7000). "
                              "With more than one, each grouper runs in its own child "
                              "subprocess; if any child exits, the parent and all siblings exit.")
-    parser.add_argument('--toy', action='store_true',
-                        help="Run the toy grouper (one event per beam per chunk, at its best candidate; "
-                             "prints one line per chunk) instead of the bowtie grouper. The bowtie needs "
-                             "a bowtie 'grouper:' block in the server's dedispersion config.")
+    parser.add_argument('-c', '--config', metavar='YAML',
+                        help="The grouper to run: any yaml file with a 'grouper:' block, e.g. "
+                             "configs/grouper/toy.yml (the toy grouper, which prints one line per chunk) "
+                             "or a dedispersion config. Default: the server's grouper (the 'grouper:' "
+                             "block of its dedispersion config).")
     parser.add_argument('-t', '--snr-threshold', type=float, default=None, metavar='SNR_THRESHOLD',
-                        help="Toy only: the S/N threshold of an event (default: the snr_threshold of "
-                             "the server's grouper, or 10 if its config has no grouper).")
+                        help="Override the grouper's S/N threshold (any grouper).")
     parser.add_argument('-d', '--delay', type=float, default=0.0, metavar='SECONDS',
                         help="Toy only: artificial per-chunk delay (seconds) in the grouper, e.g. "
                              "-d 0.001 for a 1 ms delay (default: 0, no delay).")
@@ -2939,15 +2942,14 @@ def parse_run_grouper(subparsers):
 
 
 def run_grouper_command(args):
-    from .run_grouper import run_grouper
+    from .run_grouper import run_grouper, resolve_grouper_config
 
-    # Fail fast (before launching anything), once in the parent rather than once per child.
-    if not args.toy:
-        given = [flag for (flag, value) in (('-t/--snr-threshold', args.snr_threshold is not None),
-                                            ('-d/--delay', args.delay != 0), ('--histogram', args.histogram is not None))
-                 if value]
-        if given:
-            raise ValueError(f"run grouper: {', '.join(given)}: only the toy grouper (--toy) takes these")
+    # Fail fast (before launching anything), once in the parent rather than once per child: a
+    # -c file, and the toy-only flags against it. (Without -c, each grouper checks the
+    # producer's grouper after its handshake.)
+    if args.config is not None:
+        from .GrouperConfig import GrouperConfig
+        resolve_grouper_config(GrouperConfig.from_yaml_file(args.config), args.snr_threshold, args.delay, args.histogram)
     # A '.' in the stem means the caller almost certainly passed a filename. (Checked here, not
     # just in run_grouper(), so that a multi-grouper run errors with the original stem, rather
     # than once per child with an index-mangled one.)
@@ -2960,17 +2962,17 @@ def run_grouper_command(args):
     # single address), and fail-fast: if any child exits, run_processes() stops the
     # rest. A fresh process (not fork) avoids CUDA-after-fork hazards.
     if len(args.grouper_addrs) == 1:
-        run_grouper(args.grouper_addrs[0], toy=args.toy, sifter_addr=args.sifter, snr_threshold=args.snr_threshold,
-                    delay=args.delay, histogram_stem=args.histogram)
+        run_grouper(args.grouper_addrs[0], config_file=args.config, sifter_addr=args.sifter,
+                    snr_threshold=args.snr_threshold, delay=args.delay, histogram_stem=args.histogram)
         return
     from .utils import run_processes
-    # Re-pass exactly one of the (mutually-exclusive, required) sifter flags, and the toy flags.
+    # Re-pass exactly one of the (mutually-exclusive, required) sifter flags, and the other flags.
     sifter_flag = ['--sifter', args.sifter] if (args.sifter is not None) else ['--no-sifter']
-    base = [sys.executable, '-m', 'pirate_frb', 'run', 'grouper', *sifter_flag]
-    if args.toy:
-        base += ['--toy', '--delay', str(args.delay)]
-        if args.snr_threshold is not None:
-            base += ['--snr-threshold', str(args.snr_threshold)]
+    base = [sys.executable, '-m', 'pirate_frb', 'run', 'grouper', *sifter_flag, '--delay', str(args.delay)]
+    if args.config is not None:
+        base += ['--config', args.config]
+    if args.snr_threshold is not None:
+        base += ['--snr-threshold', str(args.snr_threshold)]
     # Each child gets a distinct histogram stem (STEM1, STEM2, ...), so the
     # '<stem>.pkl' output filenames don't collide.
     cmds = []
@@ -3011,8 +3013,8 @@ def run_offline_dedisperser_command(args):
 
 
 def parse_run_offline_grouper(subparsers):
-    help_text = ("Replay snrmap files through a grouper (the bowtie, or the toy): per chunk, the max"
-                 " coarse_snr_max (the sifter's coarsegrain_snr) over beams, and the events")
+    help_text = ("Replay snrmap files through a grouper (the files' own, or with -c another one): per chunk,"
+                 " the max coarse_snr_max (the sifter's coarsegrain_snr) over beams, and the events")
     parser = subparsers.add_parser("offline_grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_grouper_command)
     parser.add_argument("paths", nargs="+", metavar="PATH",
@@ -3021,28 +3023,19 @@ def parse_run_offline_grouper(subparsers):
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="also print each beam's coarse_snr_max, and one line per event")
     parser.add_argument("-g", "--gpu", type=int, default=0, help="GPU to use (default 0)")
-    parser.add_argument("--toy", action="store_true",
-                        help="run the toy grouper (one event per beam per chunk, at its best candidate)"
-                             " instead of the bowtie. Its only param is --snr-threshold")
+    parser.add_argument("-c", "--config", metavar="YAML",
+                        help="the grouper to run: any yaml file with a 'grouper:' block, e.g."
+                             " configs/grouper/bowtie.yml or configs/grouper/toy.yml (default: the files'"
+                             " own grouper; an error if they have none, as CHIME runs don't)")
     parser.add_argument("--snr-threshold", type=float, default=None, metavar="X",
-                        help="grouper S/N threshold (default: the files' config; with --toy, 10 if the"
-                             " files' config has no grouper params)")
-    parser.add_argument("--dm-reach", type=int, default=None, metavar="R",
-                        help="bowtie reach, in DM rows (default: the files' config)")
-    parser.add_argument("--waist-bins", type=int, default=None, metavar="W",
-                        help="bowtie waist, in time columns (default: the files' config)")
-    parser.add_argument("--max-events", type=int, default=None, metavar="K",
-                        help="bowtie events kept per beam per chunk (default: the files' config). For the"
-                             " bowtie, if the files' config has no grouper params, all four flags are"
-                             " required")
+                        help="override the grouper's S/N threshold (any grouper)")
 
 
 def run_offline_grouper_command(args):
     from .run_offline_grouper import run_offline_grouper
     ksgpu.set_cuda_device(args.gpu)
-    run_offline_grouper(args.paths, verbose=args.verbose, snr_threshold=args.snr_threshold,
-                        dm_reach=args.dm_reach, waist_bins=args.waist_bins, max_events=args.max_events,
-                        toy=args.toy)
+    run_offline_grouper(args.paths, config_file=args.config, snr_threshold=args.snr_threshold,
+                        verbose=args.verbose)
 
 
 ######################################  run toy_sifter command  #####################################

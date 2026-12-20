@@ -199,8 +199,8 @@ def _parse_config(filename):
             if not isinstance(addr, str):
                 raise RuntimeError(f"{filename}: grouper_ip_addrs[{i}] must be a string, got {type(addr).__name__}")
 
-    # sifter_ip_addr (used by the default mode, the in-process bowtie grouper): one 'ip:port'
-    # string, shared by all servers.
+    # sifter_ip_addr (used by the default mode, the in-process grouper): one 'ip:port' string,
+    # shared by all servers.
     if ('sifter_ip_addr' in config) and not isinstance(config['sifter_ip_addr'], str):
         raise RuntimeError(f"{filename}: 'sifter_ip_addr' must be a string, got {type(config['sifter_ip_addr']).__name__}")
 
@@ -329,6 +329,48 @@ def _validate_hardware(config, hw):
             )
 
 
+def check_grouper_mode(grouper, server_config, dedisp_config, no_dedispersion=False, server_yml='', dd_yml=''):
+    """Returns the grouper mode ('in_process', 'external' or 'none', see run_server()), after
+    checking it against the flags, the server config's keys (a dict, see _parse_config()), and
+    the dedispersion config's grouper. The grouper's block, if any, is checked in any mode
+    (GrouperConfig.validate(), with a minimal plan), so a bad block fails at startup. Raises
+    RuntimeError or ValueError; 'server_yml' and 'dd_yml' name the files in the messages."""
+
+    from .pirate_pybind11 import DedispersionPlan
+
+    if grouper not in ('in_process', 'external', 'none'):
+        raise RuntimeError(f"run_server: grouper must be 'in_process', 'external' or 'none', got {grouper!r}")
+
+    if dedisp_config.has_grouper():
+        plan = DedispersionPlan(dedisp_config, mega_ringbuf=False, gpu_kernels=False)
+        dedisp_config.grouper.validate(plan)
+
+    # --no-dedispersion implies no grouper (no GPU work => no dedispersion output for a
+    # grouper to consume).
+    if no_dedispersion:
+        if grouper == 'external':
+            raise RuntimeError("-D (--no-dedispersion) implies no grouper, and can't be combined with -e")
+        return 'none'
+
+    if (grouper == 'external') and ('grouper_ip_addrs' not in server_config):
+        raise RuntimeError(f"{server_yml}: -e (--external-grouper) needs 'grouper_ip_addrs'")
+
+    if grouper == 'in_process':
+        if 'sifter_ip_addr' not in server_config:
+            raise RuntimeError(f"{server_yml}: the in-process grouper (the default) needs 'sifter_ip_addr'."
+                               f" Use -e for an external grouper, or -G for no grouper.")
+        gc = dedisp_config.grouper
+        if gc.empty():
+            raise RuntimeError(f"{dd_yml}: the in-process grouper (the default) needs a 'grouper:' block in the"
+                               f" dedispersion config. Use -e (an external grouper process, 'run grouper'), or -G"
+                               f" (no grouper).")
+        if not gc.is_cpp_type():
+            raise RuntimeError(f"{dd_yml}: the grouper '{gc.type}' is a python grouper, which runs in a grouper"
+                               f" process, not in-process. Use -e (and 'run grouper'), or -G (no grouper).")
+
+    return grouper
+
+
 class RunServerHelper:
     """Encapsulates state and logic for 'pirate_frb run server'.
 
@@ -338,17 +380,17 @@ class RunServerHelper:
     """
 
     def __init__(self, server_config_filename, dedispersion_config_filename,
-                 processing_delay_sec=0.0, write_delay_sec=0.0, grouper='bowtie',
+                 processing_delay_sec=0.0, write_delay_sec=0.0, grouper='in_process',
                  no_dedispersion=False, quiet=False):
         self.server_config_filename = server_config_filename
         self.config = _parse_config(server_config_filename)
         self.dedisp_config = DedispersionConfig.from_yaml(dedispersion_config_filename)
         self.n = self.config['num_servers']
         self.no_dedispersion = no_dedispersion
-        # The grouper mode: 'bowtie', 'external' or 'none' (see run_server()). Checked
+        # The grouper mode: 'in_process', 'external' or 'none' (see run_server()). Checked
         # here, before any slow init, against the flags and the config keys.
-        self.grouper = self._check_grouper_mode(grouper, server_config_filename,
-                                                dedispersion_config_filename)
+        self.grouper = check_grouper_mode(grouper, self.config, self.dedisp_config, no_dedispersion,
+                                          server_config_filename, dedispersion_config_filename)
         self.hw = Hardware()
         # Resolve any glob / device-name 'ip' specs in data_ip_addrs / rpc_ip_addrs
         # to this machine's concrete IPv4 addresses, so the same config file works
@@ -367,34 +409,8 @@ class RunServerHelper:
         self.aflags = None
         self.servers = []
         self._grouper_clients = []   # external mode: one per server, pinged in phase 1.5
-        self._sifter_clients = []    # bowtie mode: one per server, closed by _stop_all_servers()
+        self._sifter_clients = []    # in-process mode: one per server, closed by _stop_all_servers()
         self._print_config_summary(server_config_filename, dedispersion_config_filename)
-
-    def _check_grouper_mode(self, grouper, server_yml, dd_yml):
-        """Returns the grouper mode, after checking it against the flags and the config keys."""
-
-        if grouper not in ('bowtie', 'external', 'none'):
-            raise RuntimeError(f"run_server: grouper must be 'bowtie', 'external' or 'none', got {grouper!r}")
-
-        # --no-dedispersion implies no grouper (no GPU work => no dedispersion output for a
-        # grouper to consume).
-        if self.no_dedispersion:
-            if grouper == 'external':
-                raise RuntimeError("-D (--no-dedispersion) implies no grouper, and can't be combined with -e")
-            return 'none'
-
-        if (grouper == 'external') and ('grouper_ip_addrs' not in self.config):
-            raise RuntimeError(f"{server_yml}: -e (--external-grouper) needs 'grouper_ip_addrs'")
-
-        if grouper == 'bowtie':
-            if 'sifter_ip_addr' not in self.config:
-                raise RuntimeError(f"{server_yml}: the in-process bowtie grouper (the default) needs "
-                                   f"'sifter_ip_addr'. Use -e for an external grouper, or -G for no grouper.")
-            if self.dedisp_config.grouper.type != 'bowtie':
-                raise RuntimeError(f"{dd_yml}: the in-process bowtie grouper (the default) needs a bowtie "
-                                   f"'grouper:' block. Use -e or -G.")
-
-        return grouper
 
     def run(self):
         """Top-level lifecycle for the whole set of servers.
@@ -427,8 +443,8 @@ class RunServerHelper:
             atomic_print(f"  write_delay_sec = {self.write_delay_sec}  (artificial per-file ssd->nfs delay)")
         if self.no_dedispersion:
             atomic_print(f"  no_dedispersion = True  (skip all GPU work; implies no grouper)")
-        if self.grouper == 'bowtie':
-            atomic_print(f"  grouper = bowtie (in-process), sifter_ip_addr = {self.config['sifter_ip_addr']}")
+        if self.grouper == 'in_process':
+            atomic_print(f"  grouper = {self.dedisp_config.grouper.type} (in-process), sifter_ip_addr = {self.config['sifter_ip_addr']}")
         elif self.grouper == 'external':
             atomic_print(f"  grouper = external (-e)")
         elif self.no_dedispersion:
@@ -479,7 +495,7 @@ class RunServerHelper:
         for i in range(self.n):
             self._build_server(i)
 
-        # Phase 1.5: ping every grouper (external mode), or the sifter (bowtie mode),
+        # Phase 1.5: ping every grouper (external mode), or the sifter (in-process mode),
         # BEFORE the slow bump-alloc wait, so that a missing one fails fast here rather
         # than after a long init. These are channel-level checks, which send no RPC.
         # The real connections are made later, once X-engine data has arrived: each
@@ -497,8 +513,9 @@ class RunServerHelper:
             except Exception:
                 grouper_addrs = ' '.join(self.config['grouper_ip_addrs'])
                 sifter = f"-s {self.config['sifter_ip_addr']}" if ('sifter_ip_addr' in self.config) else "(-s SIFTER_ADDR | -S)"
-                atomic_print(f"\nTo start grouper process(es):  pirate_frb run grouper --toy {sifter} {grouper_addrs}"
-                             f"\n(or without --toy, for the bowtie grouper)\n\n")
+                atomic_print(f"\nTo start grouper process(es):  pirate_frb run grouper {sifter} {grouper_addrs}"
+                             f"\n(this runs the dedispersion config's grouper; add e.g. -c configs/grouper/toy.yml"
+                             f" for another)\n\n")
                 raise
 
         # One ping suffices, since all servers share the sifter address.
@@ -646,7 +663,7 @@ class RunServerHelper:
             #     opens the real connection + Handshake later, from its
             #     GpuExternalGrouper.
             #
-            #   - bowtie mode: an FrbSifterClient, for the FrbServer's bowtie grouper.
+            #   - in-process mode: an FrbSifterClient, for the FrbServer's grouper.
             #     One per server, all for the same sifter. Its defaults include
             #     drop_on_failure=False: losing the sifter error-stops the server. We
             #     own it, and close() it after stopping the server (_stop_all_servers()).
@@ -656,7 +673,7 @@ class RunServerHelper:
             if self.grouper == 'external':
                 grouper_client = FrbGrouperClient(self.config['grouper_ip_addrs'][i])
                 self._grouper_clients.append(grouper_client)
-            elif self.grouper == 'bowtie':
+            elif self.grouper == 'in_process':
                 sifter_client = FrbSifterClient(self.config['sifter_ip_addr'])
                 self._sifter_clients.append(sifter_client)
             server = FrbServer(self.dedisp_config, receivers, file_writer,
@@ -744,7 +761,7 @@ class RunServerHelper:
 
 
 def run_server(server_config_filename, dedispersion_config_filename,
-               processing_delay_sec=0.0, write_delay_sec=0.0, grouper='bowtie',
+               processing_delay_sec=0.0, write_delay_sec=0.0, grouper='in_process',
                no_dedispersion=False, quiet=False):
     """Main entry point for 'pirate_frb run server'.
 
@@ -756,13 +773,14 @@ def run_server(server_config_filename, dedispersion_config_filename,
     FileWriter to every SSD->NFS copy. Used to simulate a slow NFS mount,
     for testing the file-writing backlog seen by WriteFiles / StartStream.
 
-    grouper (default 'bowtie'): the grouper mode, one of
+    grouper (default 'in_process'): the grouper mode, one of
 
-      - 'bowtie': each server runs the bowtie grouper in-process, and sends its
-        events to the sifter at the server config's 'sifter_ip_addr'. Needs a
-        bowtie 'grouper:' block in the dedispersion config.
+      - 'in_process': each server runs the dedispersion config's grouper
+        in-process, and sends its events to the sifter at the server config's
+        'sifter_ip_addr'. The grouper must be a C++ grouper (today the bowtie).
       - 'external': each server feeds an external grouper process (e.g.
-        'pirate_frb run grouper --toy') at the server config's 'grouper_ip_addrs'.
+        'pirate_frb run grouper') at the server config's 'grouper_ip_addrs'.
+        It can run any grouper, by default the dedispersion config's.
       - 'none': no grouper.
 
     no_dedispersion (default False): if True, the processing thread skips ALL

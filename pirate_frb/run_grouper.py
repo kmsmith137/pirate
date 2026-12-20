@@ -1,6 +1,7 @@
 """
 A grouper process ('pirate_frb run grouper'): receives an FrbServer's S/N maps over CUDA IPC
-(FrbGrouper), runs a grouper on them (the bowtie, or the toy), and sends its events to a sifter.
+(FrbGrouper), runs a grouper on them (any grouper type, by default the FrbServer's), and sends its
+events to a sifter.
 """
 
 import contextlib
@@ -8,27 +9,51 @@ import contextlib
 from .utils import atomic_print
 
 
-def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, delay=0.0, histogram_stem=None):
+def resolve_grouper_config(grouper_config, snr_threshold=None, delay=0.0, histogram_stem=None):
+    """Returns a copy of 'grouper_config' (a GrouperConfig) with 'snr_threshold' (if not None) as
+    its threshold, after checking it (GrouperConfig.validate(), without a plan), and that the
+    toy-only options ('delay' nonzero, 'histogram_stem' given) are only given to the toy. Raises
+    ValueError."""
+
+    gc = grouper_config.clone()
+    if snr_threshold is not None:
+        gc.snr_threshold = float(snr_threshold)
+    gc.validate()
+
+    given = [name for (name, given) in (('delay', delay != 0), ('histogram_stem', histogram_stem is not None)) if given]
+    if given and (gc.type != 'toy'):
+        raise ValueError(f"run_grouper: {', '.join(given)}: only the toy grouper takes these (the grouper is"
+                         f" {gc.type!r})")
+    return gc
+
+
+def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=None, delay=0.0, histogram_stem=None):
     """Run a grouper process at 'grouper_addr' (e.g. '127.0.0.1:7000'), until the producer
     disconnects or Ctrl-C.
 
     Blocks until the producer (an FrbServer started with 'run server -e') connects, then builds
     the grouper from the handshake (the producer's plan, GPU, initial chunk and X-engine
-    metadata), and feeds it the producer's batches (FrbGrouper.run()). The grouper is the
-    bowtie (GpuBowtieGrouper), which needs a bowtie grouper in the producer's dedispersion
-    config, or with toy=True the toy (ToyGrouper), which prints one line per chunk.
+    metadata) with make_grouper(), and feeds it the producer's batches (FrbGrouper.run()).
+
+    The grouper is the producer's: the 'grouper:' block of the dedispersion config that
+    'run server -e' was started with (an error if there is none). Any grouper type runs.
+    'config_file' (any yaml file with a 'grouper:' block, e.g. configs/grouper/toy.yml)
+    overrides it. A 'config_file' is read and checked before connecting; without one, the
+    producer's grouper is checked after the handshake.
 
     'sifter_addr' is the sifter's 'ip:port', or None to run without a sifter (the events are
     then discarded).
 
-    The other arguments are toy-only (they raise without toy=True):
+    - 'snr_threshold' (float or None): replaces the grouper's S/N threshold, for any grouper.
 
-    - 'snr_threshold' (float or None): the toy's S/N threshold. If None, the snr_threshold of
-      the producer's grouper, or 10 if its config has no grouper.
+    The other arguments are toy-only (they raise for another grouper):
+
     - 'delay' (seconds): an artificial per-chunk slowdown (ToyGrouper's 'delay').
     - 'histogram_stem' (str or None): on exit, write histograms of the steady-state coarse_snr
       values to '<histogram_stem>.pkl', and a plot to '<histogram_stem>.pdf' (see
       ToyGrouper.write_histogram()). Must not contain a '.'.
+
+    The toy also prints one line per chunk.
     """
 
     # Imported here (not at module top) so 'import pirate_frb' stays light.
@@ -36,17 +61,16 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
     from .GrouperConfig import GrouperConfig
     from .make_grouper import make_grouper
     from .rpc import FrbGrouper, FrbSifterClient
+    from .run_offline_grouper import grouper_description
 
-    if not toy:
-        given = [name for (name, given) in (('snr_threshold', snr_threshold is not None), ('delay', delay != 0),
-                                            ('histogram_stem', histogram_stem is not None)) if given]
-        if given:
-            raise ValueError(f"run_grouper: {', '.join(given)}: only the toy grouper (toy=True) takes these")
-
-    # Checked before connecting to anything, so that a bad stem fails fast.
+    # Checked before connecting to anything, so that a bad stem or config fails fast.
     if (histogram_stem is not None) and ('.' in histogram_stem):
         raise ValueError(f"run_grouper: histogram_stem {histogram_stem!r} contains a '.' -- expected a filename"
                          f" stem, not a full filename (the '.pkl' suffix is appended automatically)")
+
+    gc = None
+    if config_file is not None:
+        gc = resolve_grouper_config(GrouperConfig.from_yaml_file(config_file), snr_threshold, delay, histogram_stem)
 
     # The sifter client (if any) is used as a context manager, so that it is closed on every exit
     # path, after FrbGrouper. With no sifter, nullcontext() yields None.
@@ -62,27 +86,18 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
         # re-select the previously-current GPU, which allocates a CUDA context on it and OOMs
         # when a co-located FrbServer owns that GPU (see the FrbGrouper docstring).
         with sifter_cm as sifter, FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
-            config = fg.dedispersion_config
-            args = (fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata, sifter)
-
-            if toy:
-                if snr_threshold is not None:
-                    (threshold, source) = (float(snr_threshold), 'from the flag')
-                elif config.has_grouper():
-                    (threshold, source) = (float(config.grouper.snr_threshold), "from the producer's config")
-                else:
-                    (threshold, source) = (10.0, 'default')
-                gc = GrouperConfig('toy', threshold)
-                options = dict(print_chunks=True, delay=delay, histogram=(histogram_stem is not None))
-                desc = f'toy grouper, snr_threshold {threshold} ({source})'
+            if gc is None:
+                if not fg.dedispersion_config.has_grouper():
+                    raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no grouper ('grouper:'"
+                                       f" block). Name one with -c YAML, e.g. -c configs/grouper/toy.yml")
+                gc = resolve_grouper_config(fg.dedispersion_config.grouper, snr_threshold, delay, histogram_stem)
+                source = "the producer's config"
             else:
-                if config.grouper.type != 'bowtie':
-                    raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no bowtie grouper,"
-                                       f" which the bowtie grouper needs. Use --toy for the toy grouper.")
-                (gc, options) = (config.grouper, {})
-                gp = config.grouper.params
-                desc = (f"bowtie grouper, snr_threshold {config.grouper.snr_threshold}, dm_reach {gp['dm_reach']},"
-                        f" waist_bins {gp['waist_bins']}, max_events {gp['max_events_per_beam']}")
+                source = config_file
+
+            desc = grouper_description(gc, source, snr_threshold is not None)
+            options = dict(print_chunks=True, delay=delay, histogram=(histogram_stem is not None)) if (gc.type == 'toy') else {}
+            args = (fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata, sifter)
 
             grouper = make_grouper(gc, *args, **options)
             grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
@@ -96,7 +111,7 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
                                           search_ip_addr=fg.search_ip_addr)
                 atomic_print(f'{grouper_addr}: connected to sifter at {sifter.sifter_ip_addr}, sent ConfigMessage')
 
-            atomic_print(f'{grouper_addr}: running the {desc}')
+            atomic_print(f'{grouper_addr}: running the grouper: {desc}')
 
             try:
                 n = fg.run(grouper)
