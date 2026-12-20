@@ -933,6 +933,47 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
              'both values of L, on the two sides of it')
 
+    # ---- The random chunks for an RFI mask at the coarse frequency resolution
+
+    from ..chimefrb.test_assembled_chunk import make_random_chunk
+
+    rep.section('chimefrb.test_assembled_chunk.make_random_chunk(coarse_missing=True)',
+                subtitle=f'{ndraw} draws. A fine channel is missing at a time sample if the data are 0 or 255',
+                consumer='test --cfrb: ChimeDequantizationKernel, which masks a coarse channel if any of its fine'
+                         ' channels is missing')
+
+    none, one, some, full, ncells, nmulti = 0, 0, 0, 0, 0, 0
+    words_good, nwords, partial_tile, single, odd = 0, 0, 0, 0, 0
+
+    for _ in range(ndraw):
+        c = make_random_chunk(coarse_missing=True)
+        missing = (c.data == 0) | (c.data == 255)
+        nmiss = missing.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)      # (nfreq_coarse, nt)
+
+        ncells += nmiss.size
+        none += int(np.sum(nmiss == 0))
+        full += int(np.sum(nmiss == c.nupfreq))
+        if c.nupfreq > 2:
+            nmulti += nmiss.size
+            one += int(np.sum(nmiss == 1))
+            some += int(np.sum((nmiss > 1) & (nmiss < c.nupfreq)))
+
+        good_words = (nmiss == 0).reshape(c.nfreq_coarse, -1, 32).all(axis=2)
+        nwords += good_words.size
+        words_good += int(good_words.sum())
+        partial_tile += (c.nt % 128) != 0
+        single += (c.nupfreq == 1)
+        odd += (c.nupfreq > 1) and (c.nupfreq % 2 == 1)
+
+    rep.rate('coarse samples: no fine channel missing', none, ncells, (25, 60), 'a good sample of the mask')
+    rep.rate('coarse samples: all fine channels missing', full, ncells, (20, 60), 'almost all masked samples in real data')
+    rep.rate('coarse samples: one missing (nupfreq > 2)', one, nmulti, (5, 25), 'masked because of one fine channel')
+    rep.rate('coarse samples: several, not all (nupfreq > 2)', some, nmulti, (5, 25), 'masked because of some fine channels')
+    rep.rate('mask words with no masked sample', words_good, nwords, (4, 35), 'the most common word in real data')
+    rep.rate('nt not a multiple of 128', partial_tile, ndraw, (50, 90), 'the last tile of a row is not full')
+    rep.rate('nupfreq = 1', single, ndraw, (2, 15), 'one fine channel per coarse channel')
+    rep.rate('nupfreq odd and > 1', odd, ndraw, (25, 65), 'nupfreq is 16 in real data')
+
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict

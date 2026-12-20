@@ -54,6 +54,38 @@ class GpuMaskFillingKernelInjections:
 
         self._cpp_launch(out, state, intensity, weights, beam_id, t0, stream.ptr)
 
+    # INTERIM: launch_masked()
+    _cpp_launch_masked = GpuMaskFillingKernel.launch_masked
+
+    def launch_masked(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None):
+        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async, does not
+        sync stream). The same as weight 1 for good samples and 0 for masked samples. The value of
+        ``w_cutoff`` is not used.
+
+        Parameters
+        ----------
+        out, state : cupy.ndarray
+            As in :meth:`launch`.
+        intensity : cupy.ndarray
+            As in :meth:`launch`. Can be anything, including NaN, where masked.
+        rfi_mask : cupy.ndarray
+            Shape ``(nfreq_rfi, nt//32)``, uint32, on GPU
+            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Read only. Here,
+            ``nfreq_rfi`` is any divisor of ``nfreq``: each mask channel covers
+            ``nfreq/nfreq_rfi`` consecutive channels. The time stride must be 1, but the
+            frequency stride is free (``>= nt//32``), so this can be a window of a longer mask.
+        beam_id, t0 : int
+            As in :meth:`launch`.
+        stream : cupy.cuda.Stream or None, optional
+            CUDA stream to use. If None, uses current cupy stream.
+        """
+        import cupy as cp
+
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+
+        self._cpp_launch_masked(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr)
+
     def make_state(self):
         """The ``state`` array at the start of a stream: a new cupy array of zeros, with shape
         ``(3, nfreq)``, float32. To restart after a gap, zero the array."""

@@ -111,6 +111,98 @@ chime_dequantize_kernel(float *intensity, float *weights,
 
 // -------------------------------------------------------------------------------------------------
 //
+// The kernel for launch_masked(): one warp per (coarse channel, 128 time samples), one lane per
+// sample.
+//
+// A bit of the mask depends on all fine channels of its coarse channel, so one warp handles all
+// of them, in a loop. For each fine channel, it makes four passes of 32 samples, where lane L
+// takes sample 32*j + L of the tile in pass j. Then each store of the intensity is 32 consecutive
+// floats, i.e. one full cache line if the row is aligned, and a ballot over the lanes is one word
+// of the mask.
+//
+// The loads of the data are 32 consecutive BYTES, and the stores of the mask are 4 consecutive
+// words per warp, so neither is a full cache line. This is harmless: the data are a fifth of the
+// memory traffic, with 4 passes sharing a line, and the mask is less than 1% of it.
+
+__global__ void __launch_bounds__(1024)
+chime_dequantize_masked_kernel(float *intensity, uint *rfi_mask,
+                               const float *scales, const float *offsets, const uint8_t *data,
+                               long nt, long nt_coarse, long i_fstride, long m_fstride,
+                               int nupfreq, float scale, long nwarps)
+{
+    // Decompose the warp index into (ifc, t_tile). The whole warp returns together, so that the
+    // ballots below have all 32 lanes.
+    const long g = long(blockIdx.x) * blockDim.y + threadIdx.y;
+
+    if (g >= nwarps)
+        return;
+
+    const long ntile_t = (nt + 127) >> 7;
+    const long ifc = g / ntile_t;
+    const long t0 = (g - ifc*ntile_t) << 7;          // first time sample of the tile
+    const int nw = int(min((nt - t0) >> 5, 4L));     // mask words in the tile (4, unless at the end)
+    const int lane = threadIdx.x;
+
+    // Apply per-warp pointer offsets. Afterwards, the time axis of each array starts at the tile.
+    //   scales, offsets:  (nfreq_coarse, nt_coarse), contiguous  ->  (8,), contiguous
+    //   data:             (nfreq, nt), contiguous                ->  (nupfreq, 128), strides (nt, 1)
+    //   intensity:        (nfreq, nt), strides (i_fstride, 1)    ->  (nupfreq, 128), same strides
+    //   rfi_mask:         (nfreq_coarse, nt/32), strides (m_fstride, 1)  ->  (4,), contiguous
+    scales += ifc*nt_coarse + (t0 >> 4);
+    offsets += ifc*nt_coarse + (t0 >> 4);
+    data += ifc*nupfreq*nt + t0;
+    intensity += ifc*nupfreq*i_fstride + t0;
+    rfi_mask += ifc*m_fstride + (t0 >> 5);
+
+    // In pass j, this lane has sample t = 32*j + lane of the tile, in every fine channel.
+    float s[4], o[4];
+    bool good[4];
+
+    #pragma unroll
+    for (int j = 0; j < 4; j++) {
+        good[j] = true;
+
+        // The products with 'scale' are each rounded once (__fmul_rn() is never fused with the
+        // addition below), as in AssembledChunk::decode_intensity().
+        if (j < nw) {
+            const int itc = (32*j + lane) >> 4;      // since nt_per_packet = 16
+            s[j] = __fmul_rn(scales[itc], scale);
+            o[j] = __fmul_rn(offsets[itc], scale);
+        }
+    }
+
+    for (int iup = 0; iup < nupfreq; iup++) {
+        #pragma unroll
+        for (int j = 0; j < 4; j++) {
+            if (j < nw) {
+                const int t = 32*j + lane;
+                const uint x = data[t];
+
+                // One fused multiply-add, written out so that the rounding does not depend on
+                // the compiler.
+                intensity[t] = fmaf(s[j], float(x), o[j]);
+                good[j] = good[j] && (x != 0) && (x != 255);
+            }
+        }
+
+        data += nt;
+        intensity += i_fstride;
+    }
+
+    #pragma unroll
+    for (int j = 0; j < 4; j++) {
+        if (j < nw) {
+            // Bit L of the ballot is the predicate of lane L, which has time sample 32*j + L.
+            const uint word = __ballot_sync(0xffffffffU, good[j]);
+            if (lane == j)
+                rfi_mask[j] = word;
+        }
+    }
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // Constructor
 
 
@@ -170,26 +262,27 @@ ChimeDequantizationKernel::ChimeDequantizationKernel(long nfreq_, long nt_, long
 // launch()
 
 
-// Checks one output array. Written out rather than xassert-ed because the two outputs go
-// through the same code: an xassert would report a line number that does not say which array
-// was wrong.
-static void _check_output(const Array<float> &arr, const char *name, long nfreq, long nt)
+// Checks one output array, which should have shape (nrows, ncols). Written out rather than
+// xassert-ed because all outputs go through the same code: an xassert would report a line number
+// that does not say which array was wrong.
+template<typename T>
+static void _check_output(const Array<T> &arr, const char *name, long nrows, long ncols)
 {
     stringstream ss;
 
-    if ((arr.ndim != 2) || (arr.shape[0] != nfreq) || (arr.shape[1] != nt))
-        ss << name << ": expected shape (" << nfreq << ", " << nt << "), got " << arr.shape_str();
+    if ((arr.ndim != 2) || (arr.shape[0] != nrows) || (arr.shape[1] != ncols))
+        ss << name << ": expected shape (" << nrows << ", " << ncols << "), got " << arr.shape_str();
 
     else if (arr.strides[1] != 1)
         ss << name << ": expected a contiguous time axis (stride 1), got stride "
            << arr.strides[1];
 
     // The frequency stride is otherwise free -- that is the point of the array being only
-    // partially contiguous -- but a stride below nt would make consecutive rows overlap, and
+    // partially contiguous -- but a smaller stride would make consecutive rows overlap, and
     // the kernel's warps would then race to write the same elements.
-    else if (arr.strides[0] < nt)
-        ss << name << ": frequency stride " << arr.strides[0] << " is smaller than nt=" << nt
-           << ", so its rows overlap";
+    else if (arr.strides[0] < ncols)
+        ss << name << ": frequency stride " << arr.strides[0] << " is smaller than the row length "
+           << ncols << ", so its rows overlap";
 
     else if (!arr.on_gpu())
         ss << name << ": expected an array in GPU memory";
@@ -197,7 +290,7 @@ static void _check_output(const Array<float> &arr, const char *name, long nfreq,
     else
         return;
 
-    throw runtime_error("ChimeDequantizationKernel::launch(): " + ss.str());
+    throw runtime_error("ChimeDequantizationKernel: " + ss.str());
 }
 
 
@@ -251,6 +344,45 @@ void ChimeDequantizationKernel::launch(Array<float> &intensity, Array<float> &we
          int(nupfreq), int(fdiv), apply_rfimask, scale, nwarps);
 
     CUDA_PEEK("chime_dequantize_kernel");
+}
+
+
+// INTERIM
+void ChimeDequantizationKernel::launch_masked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                              const Array<float> &scales, const Array<float> &offsets,
+                                              const Array<uint8_t> &data, float scale,
+                                              cudaStream_t stream) const
+{
+    xassert_divisible(nt, 32);     // samples per mask word
+
+    _check_output(intensity, "intensity", nfreq, nt);
+    _check_output(rfi_mask, "rfi_mask", nfreq_coarse, nt/32);
+
+    // A partial overlap is the caller's responsibility: there is nothing cheap to check.
+    xassert((void *) intensity.data != (void *) rfi_mask.data);
+
+    xassert_shape_eq(scales, ({nfreq_coarse, nt_coarse}));
+    xassert_shape_eq(offsets, ({nfreq_coarse, nt_coarse}));
+    xassert_shape_eq(data, ({nfreq, nt}));
+    xassert(scales.is_fully_contiguous());
+    xassert(offsets.is_fully_contiguous());
+    xassert(data.is_fully_contiguous());
+    xassert(scales.on_gpu());
+    xassert(offsets.on_gpu());
+    xassert(data.on_gpu());
+
+    const long nwarps = nfreq_coarse * ((nt + 127) / 128);
+    const long nblocks = (nwarps + warps_per_block - 1) / warps_per_block;
+    const dim3 nthreads(32, warps_per_block);
+
+    xassert_lt(nblocks, 1L << 31);
+
+    chime_dequantize_masked_kernel <<< nblocks, nthreads, 0, stream >>>
+        (intensity.data, rfi_mask.data, scales.data, offsets.data, data.data,
+         nt, nt_coarse, intensity.strides[0], rfi_mask.strides[0],
+         int(nupfreq), scale, nwarps);
+
+    CUDA_PEEK("chime_dequantize_masked_kernel");
 }
 
 
@@ -334,6 +466,38 @@ void ChimeDequantizationKernel::time_selected()
             cout << "    into a (nfreq, " << block_nt << ") block (frequency stride "
                  << block_nt << "), warps_per_block = " << k.warps_per_block
                  << ":  dt = " << (dt * 1.0e3) << " ms"
+                 << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
+        }
+    }
+
+    // One pipeline block: four chunks, decoded into consecutive windows of a (nfreq, block_nt)
+    // block by launch_masked(). (One chunk's output would fit in the L2 cache.)
+    {
+        Array<uint> block_m({nfreq_coarse, block_nt/32}, af_gpu | af_zero);
+        const long nchunks = block_nt / nt;
+        const double nbytes = nchunks * (5.0*nfreq*nt + coarse_bytes) + 4.0*block_m.size;
+
+        cout << "\nChimeDequantizationKernel::time_selected(), launch_masked()\n"
+             << "    " << nchunks << " chunks into a (" << nfreq << ", " << block_nt
+             << ") block, traffic = " << (nbytes / 1.0e9) << " GB per block" << endl;
+
+        for (long W: warp_counts) {
+            ChimeDequantizationKernel k(nfreq, nt, nfreq_coarse, nt_coarse, W);
+            KernelTimer kt(niter_timing, 1);
+            double dt = 0.0;
+
+            while (kt.next()) {
+                for (long i = 0; i < nchunks; i++) {
+                    Array<float> slice_i = block_i.slice(1, i*nt, (i+1)*nt);
+                    Array<uint> slice_m = block_m.slice(1, i*nt/32, (i+1)*nt/32);
+                    k.launch_masked(slice_i, slice_m, scales, offsets, data, 1.0f, kt.stream);
+                }
+                if (kt.warmed_up)
+                    dt = kt.dt;
+            }
+
+            cout << "    warps_per_block = " << W
+                 << ":  dt = " << (dt * 1.0e3) << " ms per block"
                  << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
         }
     }

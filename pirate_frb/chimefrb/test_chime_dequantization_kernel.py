@@ -16,6 +16,11 @@ comparison is there to catch, which a tolerance would hide:
 - the saturation sentinels (data 0 and 255) zero the WEIGHT only. The intensity still gets
   the affine transform.
 
+launch_masked() gives the same intensity, and an RFI mask in which a coarse channel is masked if any
+of its fine channels has weight 0. Here the any-rule is applied in numpy, to the CPU's weights. The
+chunks are drawn so that none, one, some or all of the fine channels have weight 0, each an order-one
+fraction of the time.
+
 The one way bit-exactness could fail legitimately is a denormal intensity: the GPU build
 uses --use_fast_math, which flushes denormals to zero, and the CPU does not. It takes
 |scale*data + offset| < 1.2e-38 from inputs of order 100, which these draws do not produce.
@@ -31,7 +36,8 @@ import numpy as np
 from . import AssembledChunk, ChimeDequantizationKernel
 from ..utils import atomic_print
 from .test_assembled_chunk import (TempChunkFile, _expect_raise, make_random_chunk, random_scale)
-from .testutils import default_rng as _default_rng
+from .testutils import assert_same_bits, default_rng as _default_rng
+from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]
@@ -167,6 +173,106 @@ def _check_freq_stride(cp, rng, c, inputs, verbose):
         atomic_print(f'    test_chime_dequantization_kernel: strided outputs, {tag}: ok')
 
 
+def _random_window(cp, rng, shape, dtype):
+    """A window of a larger GPU array of random bits, with a random position and size of the larger
+    array. Returns (window, full array, rows, columns), the last two as slices."""
+
+    (pad, off) = ([], [])
+    for _ in range(2):
+        pad.append(int(rng.integers(0, 40)) if (rng.uniform() < 0.7) else 0)
+        off.append(int(rng.integers(0, pad[-1] + 1)))
+
+    (rows, cols) = (slice(o, o+n) for (o, n) in zip(off, shape))
+    bits = rng.integers(0, 1 << 32, size=(shape[0] + pad[0], shape[1] + pad[1]), dtype=np.uint32)
+    full = cp.asarray(bits).view(dtype)
+    return (full[rows, cols], full, rows, cols)
+
+
+def _check_launch_masked(cp, rng, c, verbose, warp_counts=WARP_COUNTS):
+    """launch_masked() against the CPU decode, at every warps_per_block. Both outputs are windows
+    of larger arrays, which must not change outside the window."""
+
+    (scales, offsets, data, _) = _gpu_inputs(cp, c)
+    scale = random_scale()
+
+    want_i = np.asarray(c.decode_intensity(apply_rfimask=False, scale=scale))
+    present = np.asarray(c.decode_weights(apply_rfimask=False)) > 0
+    good = present.reshape(c.nfreq_coarse, c.nupfreq, c.nt).all(axis=1)      # the any-rule
+    want_m = pack_rfi_mask(good)
+
+    for warps in warp_counts:
+        (win_i, full_i, *where_i) = _random_window(cp, rng, want_i.shape, cp.float32)
+        (win_m, full_m, *where_m) = _random_window(cp, rng, want_m.shape, cp.uint32)
+
+        # The expected larger arrays: unchanged outside the window.
+        (all_i, all_m) = (cp.asnumpy(full_i), cp.asnumpy(full_m))
+        all_i[tuple(where_i)] = want_i
+        all_m[tuple(where_m)] = want_m
+
+        k = ChimeDequantizationKernel(c.nfreq, c.nt, c.nfreq_coarse, c.nt_coarse, warps)
+        k.launch_masked(win_i, win_m, scales, offsets, data, scale=scale)
+        cp.cuda.get_current_stream().synchronize()
+
+        tag = (f'test_chime_dequantization_kernel: launch_masked(): (nfreq,nt)=({c.nfreq},{c.nt})'
+               f' nupfreq={c.nupfreq} warps={warps} scale={scale:g} windows={where_i},{where_m}')
+        assert_same_bits(cp.asnumpy(full_i), all_i, f'{tag}: intensity')
+
+        got_m = cp.asnumpy(full_m)
+        if not np.array_equal(got_m, all_m):
+            bad = np.argwhere(unpack_rfi_mask(got_m) != unpack_rfi_mask(all_m))
+            (f, t) = (int(bad[0][0]) - where_m[0].start, int(bad[0][1]) - 32*where_m[1].start)
+            raise AssertionError(f'{tag}: {len(bad)} mask samples differ, first at (coarse channel, time) ='
+                                 f' ({f}, {t}) relative to the window')
+
+    if verbose:
+        nmiss = c.nupfreq - present.reshape(c.nfreq_coarse, c.nupfreq, c.nt).sum(axis=1)
+        atomic_print(f'    {tag}: ok. Coarse samples with 0, 1, some, all'
+                     f' fine channels missing: {np.mean(nmiss == 0):.2f}, {np.mean(nmiss == 1):.2f},'
+                     f' {np.mean((nmiss > 1) & (nmiss < c.nupfreq)):.2f}, {np.mean(nmiss == c.nupfreq):.2f}')
+
+
+def _check_masked_arguments(cp):
+    """Every argument error of launch_masked() raises. Runs on iteration 0 only."""
+
+    (nfreq, nt, nfreq_coarse, nt_coarse) = (4, 64, 2, 4)
+    k = ChimeDequantizationKernel(nfreq, nt, nfreq_coarse, nt_coarse)
+
+    def zeros(*shape, dtype=cp.float32):
+        return cp.zeros(shape, dtype=dtype)
+
+    def launch(k=k, **kw):
+        args = dict(intensity=zeros(nfreq, nt), rfi_mask=zeros(nfreq_coarse, nt//32, dtype=cp.uint32),
+                    scales=zeros(nfreq_coarse, nt_coarse), offsets=zeros(nfreq_coarse, nt_coarse),
+                    data=zeros(nfreq, nt, dtype=cp.uint8))
+        args.update(kw)
+        return lambda: k.launch_masked(**args)
+
+    launch()()      # these arguments are fine
+
+    _expect_raise('nt is not a multiple of 32', launch(
+        k=ChimeDequantizationKernel(nfreq, 48, nfreq_coarse, 3), intensity=zeros(nfreq, 48),
+        rfi_mask=zeros(nfreq_coarse, 1, dtype=cp.uint32), scales=zeros(nfreq_coarse, 3),
+        offsets=zeros(nfreq_coarse, 3), data=zeros(nfreq, 48, dtype=cp.uint8)))
+
+    for (what, shape) in [('rows', (nfreq, nt//32)), ('words', (nfreq_coarse, nt//32 + 1)),
+                          ('axes', (1, nfreq_coarse, nt//32))]:
+        _expect_raise(f'rfi_mask has the wrong number of {what}', launch(rfi_mask=zeros(*shape, dtype=cp.uint32)))
+
+    _expect_raise('the time axis of rfi_mask is not contiguous',
+                  launch(rfi_mask=zeros(nfreq_coarse, nt//16, dtype=cp.uint32)[:, ::2]))
+    _expect_raise('rfi_mask is on the host', launch(rfi_mask=np.zeros((nfreq_coarse, nt//32), dtype=np.uint32)))
+    _expect_raise('intensity has the wrong shape', launch(intensity=zeros(nfreq, nt//2)))
+    _expect_raise('the time axis of intensity is not contiguous', launch(intensity=zeros(nfreq, 2*nt)[:, ::2]))
+    _expect_raise('intensity is on the host', launch(intensity=np.zeros((nfreq, nt), dtype=np.float32)))
+    _expect_raise('scales has the wrong shape', launch(scales=zeros(nfreq_coarse, nt_coarse+1)))
+    _expect_raise('offsets is on the host', launch(offsets=np.zeros((nfreq_coarse, nt_coarse), dtype=np.float32)))
+    _expect_raise('data is not contiguous', launch(data=zeros(nfreq, 2*nt, dtype=cp.uint8)[:, ::2]))
+
+    buf = zeros(nfreq, nt)
+    _expect_raise('intensity and rfi_mask are the same memory',
+                  launch(intensity=buf, rfi_mask=buf.ravel()[:nfreq_coarse*(nt//32)].view(cp.uint32).reshape(-1, nt//32)))
+
+
 def _check_arguments(cp):
     """Every argument error raises. Runs on iteration 0 only."""
 
@@ -230,6 +336,7 @@ def test_chime_dequantization_kernel(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         _check_arguments(cp)
+        _check_masked_arguments(cp)
 
         # The production CHIME geometry (16384 x 1024, nupfreq = 16), once: the random draws
         # below are small, and this is the shape the kernel will actually run on. Costs a
@@ -237,7 +344,9 @@ def test_chime_dequantization_kernel(iteration=0, rng=None, verbose=False):
         # its own full-size draw on iteration 0.
         big = _read_chunk(make_random_chunk(full_size=True), rng)
         _check_kernel(cp, rng, big, _gpu_inputs(cp, big), verbose)
-        atomic_print('    test_chime_dequantization_kernel: full-size (16384 x 1024) draw passed')
+        big = _read_chunk(make_random_chunk(full_size=True, coarse_missing=True), rng)
+        _check_launch_masked(cp, rng, big, verbose, warp_counts=[32])
+        atomic_print('    test_chime_dequantization_kernel: full-size (16384 x 1024) draws passed')
 
     # force_ntpp16: the kernel requires nt_per_packet == 16, as the CPU decode does, so any
     # other draw would have neither a legal kernel nor an oracle.
@@ -246,3 +355,6 @@ def test_chime_dequantization_kernel(iteration=0, rng=None, verbose=False):
 
     _check_kernel(cp, rng, c, inputs, verbose)
     _check_freq_stride(cp, rng, c, inputs, verbose)
+
+    c = _read_chunk(make_random_chunk(coarse_missing=True), rng)
+    _check_launch_masked(cp, rng, c, verbose)

@@ -1,5 +1,6 @@
-"""INTERIM: randomized tests of GpuTransform.launch_masked(), which takes a bit-packed RFI mask,
-against launch(), which takes float32 weights.
+"""INTERIM: randomized tests of launch_masked(), which takes a bit-packed RFI mask, against
+launch(), which takes float32 weights, for the subclasses of GpuTransform and for
+GpuMaskFillingKernel.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -12,6 +13,10 @@ same intensity as launch(), bit for bit, at every sample, since both versions su
 masked samples too. Then the masked samples are replaced by NaN, infinities and large numbers, and
 launch_masked() must give the same mask, and the same intensity at the good samples.
 
+The mask filler must give the same output and the same state, bit for bit, at every sample. This must
+not depend on how the launch is split in time, on windows of larger arrays, on running in place, or on
+the intensity at the masked samples.
+
 The configurations, shapes and intensities come from the generators of each transform's own test,
 which inject outliers, so that the clippers have something to clip.
 """
@@ -19,9 +24,11 @@ which inject outliers, so that the clippers have something to clip.
 import numpy as np
 
 from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
-               GpuSplineDetrender, GpuStdDevClipper, ReferenceBadChannelMask, ReferencePolynomialDetrender)
+               GpuMaskFillingKernel, GpuSplineDetrender, GpuStdDevClipper, ReferenceBadChannelMask,
+               ReferencePolynomialDetrender)
 from . import test_badchannel_mask as bct
 from . import test_intensity_clipper as ict
+from . import test_mask_filling_kernel as mft
 from . import test_polynomial_detrender as pdt
 from . import test_spline_detrender as spt
 from . import test_std_dev_clipper as sdt
@@ -281,6 +288,135 @@ def _check_spline_detrender(cp, rng, verbose):
         atomic_print(f'    test_launch_masked: GpuSplineDetrender({tag}): {good.mean():.3f} of the samples are good')
 
 
+def _random_window(cp, rng, arr):
+    """Copies a 2-d numpy array to a window of a larger GPU array, with a random position and
+    stride. Returns (window, full array, mask of the elements outside the window)."""
+
+    (n0, n1) = arr.shape
+    (p, q, s) = (int(x) for x in rng.integers(0, 40, size=3)) if (rng.uniform() < 0.8) else (0, 0, 0)
+    (r0, r1) = (int(x) for x in rng.integers(0, 3, size=2))
+    full = cp.asarray(rng.integers(0, 1 << 32, size=(r0+n0+r1, p+n1+q+s), dtype=np.uint32)).view(arr.dtype)
+    outside = np.ones(full.shape, dtype=bool)
+    outside[r0:r0+n0, p:p+n1] = False
+    window = full[r0:r0+n0, p:p+n1]
+    window[...] = cp.asarray(arr)
+    return (window, full, outside)
+
+
+def launch_filler_masked(cp, rng, k, state, intensity, mask, beam_id, t0, edges, in_place):
+    """Runs k.launch_masked(), a GpuMaskFillingKernel with any nt, on numpy arrays, in pieces of
+    the time axis: the pieces are between consecutive elements of 'edges'. The arrays are windows
+    of larger arrays. Returns numpy arrays (out, state), and checks that nothing else is written."""
+
+    (gi, gi_full, i_outside) = _random_window(cp, rng, intensity)
+    (gm, gm_full, _) = _random_window(cp, rng, mask)
+    (go, go_full, o_outside) = (gi, gi_full, i_outside) if in_place else _random_window(cp, rng, np.zeros_like(intensity))
+    (i_before, m_before, o_before) = (cp.asnumpy(x) for x in (gi_full, gm_full, go_full))
+    big_state = cp.full((5, state.shape[1]), 137.0, dtype=cp.float32)
+    big_state[1:4] = cp.asarray(state)
+
+    for (a, b) in zip(edges[:-1], edges[1:]):
+        kab = GpuMaskFillingKernel(k.nfreq, b-a, k.var_weight, k.w_clamp, k.w_cutoff, k.seed, k.warps_per_block)
+        kab.launch_masked(go[:, a:b], big_state[1:4], gi[:, a:b], gm[:, a//32:b//32], beam_id, t0+a)
+    cp.cuda.get_current_stream().synchronize()
+
+    bits = lambda x: cp.asnumpy(x).view(np.uint32)
+    assert np.array_equal(bits(gm_full), m_before), 'the mask was modified'
+    assert in_place or np.array_equal(bits(gi_full), i_before.view(np.uint32)), 'the intensity was modified'
+    assert np.array_equal(bits(go_full)[o_outside], o_before.view(np.uint32)[o_outside]), 'wrote outside the output'
+    assert bool((big_state[0] == 137).all() & (big_state[4] == 137).all()), 'wrote outside the state'
+    return (cp.asnumpy(go), cp.asnumpy(big_state[1:4]))
+
+
+def _check_mask_filler(cp, rng, verbose):
+    """GpuMaskFillingKernel, with any r = nfreq/nfreq_rfi from 1 to 16."""
+
+    (nfreq_rfi, nt, var_weight, w_clamp, _) = mft.random_config(rng)
+    r = int(rng.choice([1, 16, int(rng.integers(2, 16))]))
+    F = r * nfreq_rfi
+    (seed, beam_id, t0) = mft.random_stream(rng)
+    (intensity, scale) = mft.random_intensity(rng, F, nt)
+    state0 = mft.random_state(rng, scale)
+
+    good = random_good(rng, mft.random_weights(rng, nfreq_rfi, nt, 0.5, binary=True)[None])[0]
+    mask = pack_rfi_mask(good)
+    fine_good = np.repeat(good, r, axis=0)
+
+    # The weights are 0 or 1, so every cutoff in [0,1) has the same effect. The two versions get
+    # different cutoffs, since launch_masked() must not use it.
+    (w_cutoff, unused) = (float(rng.choice([0.0, 0.5, rng.uniform(0.0, 0.999)])) for _ in range(2))
+    tag = (f'GpuMaskFillingKernel({F=}, {nfreq_rfi=}, {nt=}, {var_weight=:.4g}, {w_clamp=:.4g}, {w_cutoff=:.4g},'
+           f' {seed=}, {beam_id=}, {t0=})')
+
+    k = GpuMaskFillingKernel(F, nt, var_weight, w_clamp, w_cutoff, seed, int(rng.choice(WARP_COUNTS)))
+    (gs, gi, gw) = (cp.array(state0), cp.asarray(intensity), cp.asarray(fine_good.astype(np.float32)))
+    go = cp.full(gi.shape, cp.nan, dtype=cp.float32)
+    k.launch(go, gs, gi, gw, beam_id, t0)
+    (want_o, want_s) = (cp.asnumpy(go), cp.asnumpy(gs))
+
+    n = nt // 128
+    for W in WARP_COUNTS:
+        k = GpuMaskFillingKernel(F, nt, var_weight, w_clamp, unused, seed, W)
+        cuts = rng.permutation(np.arange(1, n))[:int(rng.integers(0, n))] if (rng.uniform() < 0.5) else []
+        edges = [0] + sorted(128 * int(i) for i in cuts) + [nt]
+        (in_place, junk) = (bool(x) for x in (rng.uniform(size=2) < 0.5))
+        in_i = fill_masked_samples(rng, intensity, fine_good) if junk else intensity
+
+        (got_o, got_s) = launch_filler_masked(cp, rng, k, state0, in_i, mask, beam_id, t0, edges, in_place)
+        what = f'{tag}, warps_per_block={W}, {edges=}, {in_place=}, {junk=}'
+        assert_same_bits(got_o, want_o, f'{what}: output')
+        assert_same_bits(got_s, want_s, f'{what}: state')
+
+    if verbose:
+        atomic_print(f'    test_launch_masked: {tag}: {good.mean():.3f} of the samples are good')
+
+
+def _check_filler_arguments(cp):
+    """Argument errors of GpuMaskFillingKernel.launch_masked()."""
+
+    (F, nt) = (12, 256)
+    k = GpuMaskFillingKernel(F, nt, 0.01, 0.1, 0.5, 0)
+
+    def zeros(*shape, dtype=cp.float32):
+        return cp.zeros(shape, dtype=dtype)
+
+    def launch(**kw):
+        args = dict(out=zeros(F, nt), state=k.make_state(), intensity=zeros(F, nt),
+                    rfi_mask=zeros(4, nt//32, dtype=cp.uint32), beam_id=0, t0=0)
+        args.update(kw)
+        return lambda: k.launch_masked(**args)
+
+    for nfreq_rfi in (1, 2, 3, 4, 6, 12):
+        launch(rfi_mask=zeros(nfreq_rfi, nt//32, dtype=cp.uint32))()
+
+    for (what, shape) in [('channels, not a divisor of nfreq', (5, nt//32)), ('channels, zero', (0, nt//32)),
+                          ('channels, more than nfreq', (24, nt//32)), ('words', (4, nt//32 + 1)),
+                          ('axes', (1, 4, nt//32))]:
+        mft._expect_raise(f'mask with the wrong number of {what}', launch(rfi_mask=zeros(*shape, dtype=cp.uint32)))
+
+    m = zeros(4, nt//16, dtype=cp.uint32)
+    mft._expect_raise('noncontiguous time axis of the mask', launch(rfi_mask=m[:, ::2]))
+    mft._expect_raise('mask on the host', launch(rfi_mask=np.zeros((4, nt//32), dtype=np.uint32)))
+    mft._expect_raise('intensity with the wrong shape', launch(intensity=zeros(F, nt+1)))
+    mft._expect_raise('out on the host', launch(out=np.zeros((F, nt), dtype=np.float32)))
+    mft._expect_raise('state with the wrong shape', launch(state=zeros(2, F)))
+    mft._expect_raise('beam_id = 2^32', launch(beam_id=2**32))
+    mft._expect_raise('t0 is not a multiple of 128', launch(t0=32))
+
+    a = zeros(F, nt)
+    launch(out=a, intensity=a)()
+    buf = zeros(2*F, nt)
+    mft._expect_raise('out is intensity, with a different stride',
+                      launch(out=buf[:F], intensity=buf.reshape(F, 2*nt)[:, :nt]))
+    overlap = a.ravel()[:4*(nt//32)].view(cp.uint32).reshape(4, nt//32)
+    mft._expect_raise('the mask overlaps out', launch(out=a, rfi_mask=overlap))
+    s = buf.ravel()[:3*F].reshape(3, F)
+    overlap = buf.ravel()[:4*(nt//32)].view(cp.uint32).reshape(4, nt//32)
+    mft._expect_raise('the mask overlaps the state', launch(state=s, rfi_mask=overlap))
+    for name in ('out', 'intensity'):
+        mft._expect_raise(f'{name} overlaps the state', launch(**{'state': s, name: buf[:F]}))
+
+
 def _check_arguments(cp):
     """Argument errors of launch_masked()."""
 
@@ -333,6 +469,7 @@ def test_launch_masked(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         _check_arguments(cp)
+        _check_filler_arguments(cp)
         _check_production_badchannel_mask(cp)
 
     _check_intensity_clipper(cp, rng, verbose)
@@ -340,3 +477,4 @@ def test_launch_masked(iteration=0, rng=None, verbose=False):
     _check_badchannel_mask(cp, rng, verbose)
     _check_polynomial_detrender(cp, rng, verbose)
     _check_spline_detrender(cp, rng, verbose)
+    _check_mask_filler(cp, rng, verbose)

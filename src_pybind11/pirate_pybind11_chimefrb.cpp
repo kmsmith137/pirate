@@ -1043,8 +1043,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // ChimeDequantizationKernel: Python injections in ChimeDequantizationKernel.py:
-    //   - launch: converts stream=None to the current cupy stream, and rfi_mask=None to an
-    //     empty array (the ksgpu caster cannot convert None)
+    //   - launch, launch_masked: convert stream=None to the current cupy stream
+    //   - launch: also converts rfi_mask=None to an empty array (the ksgpu caster cannot
+    //     convert None)
     py::class_<ChimeDequantizationKernel>(m, "ChimeDequantizationKernel",
         "Turns one AssembledChunk's raw arrays into the (intensity, weights) pair the ported\n"
         "RFI chain runs on, on the GPU::\n"
@@ -1138,6 +1139,19 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    scale: multiplies the scales and offsets before the decode (see the class\n"
             "        docstring); 1 for no scaling.\n"
             "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+
+        // INTERIM: launch_masked()
+        .def("launch_masked",
+            [](const ChimeDequantizationKernel &self, Array<float> &intensity, Array<uint> &rfi_mask,
+               const Array<float> &scales, const Array<float> &offsets, const Array<uint8_t> &data,
+               float scale, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(intensity, rfi_mask, scales, offsets, data, scale, stream);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scales"), py::arg("offsets"),
+            py::arg("data"), py::arg("scale"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "The raw form of launch_masked(): stream_ptr is an integer.")
         ;
 
     // RfiMaskPackingKernel: Python injections in RfiMaskPackingKernel.py:
@@ -1220,7 +1234,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // GpuMaskFillingKernel: Python injections in GpuMaskFillingKernel.py:
-    //   - launch: converts stream=None to the current cupy stream
+    //   - launch, launch_masked: convert stream=None to the current cupy stream
     //   - make_state: allocates a zeroed state array
     //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
     py::class_<GpuMaskFillingKernel>(m, "GpuMaskFillingKernel",
@@ -1315,6 +1329,19 @@ void register_chimefrb_bindings(pybind11::module &m)
             "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
             "GpuMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
             "'stream'.")
+
+        // INTERIM: launch_masked()
+        .def("launch_masked",
+            [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,
+               const Array<float> &intensity, const Array<uint> &rfi_mask, long beam_id, long t0,
+               uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(out, state, intensity, rfi_mask, beam_id, t0, stream);
+            },
+            py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("rfi_mask"),
+            py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "The raw form of launch_masked(): stream_ptr is an integer.")
         ;
 
     // GpuWtUpsamplingKernel: Python injections in cpp_transforms.py:

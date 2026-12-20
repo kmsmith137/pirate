@@ -104,8 +104,23 @@ struct GpuMaskFillingKernel
                 const ksgpu::Array<float> &intensity, const ksgpu::Array<float> &weights,
                 long beam_id, long t0, cudaStream_t stream) const;
 
-    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times one beam at
-    // the production geometry, and compares with global memory bandwidth.
+    // INTERIM: launch(), with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights. The
+    // result is the same, bit for bit, as launch() with weight 1 at good samples and weight 0 at
+    // masked samples, for any w_cutoff < 1. The value of w_cutoff is not used.
+    //
+    //   rfi_mask    shape (nfreq_rfi, nt/32), uint32, in GPU memory. Read only. Here, nfreq_rfi is
+    //               any divisor of nfreq: each mask channel covers nfreq/nfreq_rfi consecutive
+    //               channels of the intensity. The time stride must be 1, but the frequency
+    //               stride is free (>= nt/32), so this can be a window of a longer mask.
+    //
+    // The other arguments are as in launch(). The intensity of a masked sample is not read.
+    void launch_masked(ksgpu::Array<float> &out, ksgpu::Array<float> &state,
+                       const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
+                       long beam_id, long t0, cudaStream_t stream) const;
+
+    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times launch() and
+    // launch_masked() for one beam at the production geometry, and compares with global memory
+    // bandwidth.
     static void time_selected();
 };
 

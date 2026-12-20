@@ -365,7 +365,43 @@ def intensity_tolerance(chunk, scale=1.0):
 # Randomization.
 
 
-def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None):
+def random_chunk_data(rng, nfreq_coarse, nupfreq, nt, p_one, p_some, p_all):
+    """A random 'data' array for a Chunk: uint8, shape (nfreq_coarse*nupfreq, nt).
+
+    A sample is called missing if its value is 0 or 255. Here the missing samples are correlated
+    between the fine channels of a coarse channel, since ChimeDequantizationKernel masks the whole
+    coarse channel if one of its fine channels is missing. For each (coarse channel, time sample),
+    independently:
+
+      - with probability p_one, one fine channel is missing
+      - with probability p_some, several are missing, but not all (needs nupfreq > 2, otherwise
+        this is the same as p_one)
+      - with probability p_all, all of them are missing, as in almost all real data
+      - otherwise none is missing.
+
+    If nupfreq = 1, then the first three are the same. Each probability is a number, or an array of
+    shape (nfreq_coarse, 1).
+    """
+
+    shape = (nfreq_coarse, nt)
+    u = rng.uniform(size=shape)
+    n_some = rng.integers(2, nupfreq, size=shape) if (nupfreq > 2) else 1
+    nmiss = np.select([u < p_one, u < p_one + p_some, u < p_one + p_some + p_all], [1, n_some, nupfreq], default=0)
+
+    # The missing fine channels are consecutive (cyclically), starting anywhere.
+    start = rng.integers(0, nupfreq, size=shape)
+    iup = np.arange(nupfreq)[None, :, None]
+    missing = (iup - start[:, None, :]) % nupfreq < nmiss[:, None, :]
+
+    # The other samples are in 1..254. The two values next to a missing one are drawn more often.
+    shape = missing.shape
+    data = rng.integers(1, 255, size=shape, dtype=np.uint8)
+    data = np.where(rng.uniform(size=shape) < 0.05, rng.choice(np.array([1, 254], dtype=np.uint8), size=shape), data)
+    data = np.where(missing, rng.choice(np.array([0, 255], dtype=np.uint8), size=shape), data)
+    return data.reshape(nfreq_coarse * nupfreq, nt)
+
+
+def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None, coarse_missing=False):
     """Draw a random Chunk.
 
     Chunks are small by default (a few KB): the C++ parser derives nfreq_coarse and
@@ -374,6 +410,12 @@ def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None):
     which is worth sampling occasionally but costs ~50x more per iteration.
 
     'force_ntpp16' restricts nt_per_packet to 16, which is what the decode kernels support.
+
+    'coarse_missing' is for tests of an RFI mask at the coarse frequency resolution. The data
+    come from random_chunk_data(), so that no, one, some, or all of the fine channels of a coarse
+    channel are missing, each an order-one fraction of the time. (Without it, the fine channels are
+    independent, and it is rare that none is missing.) Also, nt_per_packet is 16, and the number of
+    samples is a multiple of 32.
     """
 
     if full_size:
@@ -383,6 +425,10 @@ def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None):
         nupfreq = int(np.random.randint(1, 17))            # odd and even both matter
         nt_per_packet = 16 if force_ntpp16 else int(2 ** np.random.randint(2, 6))   # 4,8,16,32
         nt_coarse = int(np.random.randint(1, 9))
+
+        if coarse_missing:
+            nt_per_packet = 16
+            nt_coarse = 2 * int(np.random.randint(1, 13))
 
     nt_per_chunk = nt_coarse * nt_per_packet
     nfreq = nfreq_coarse * nupfreq
@@ -422,7 +468,15 @@ def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None):
     offsets = np.random.uniform(-7300.0, 7300.0, size=(nfreq_coarse, nt_coarse)).astype(np.float32)
     offsets[zero_mask] = 0.0    # matches the encoder: a never-written block is all zeros
 
-    data = np.random.randint(0, 256, size=(nfreq, nt_per_chunk), dtype=np.uint8)
+    if coarse_missing:
+        # The rates vary between coarse channels, and some channels have no missing samples (except
+        # in the zeroed blocks), so that there are mask words with no masked sample.
+        rng = _default_rng()
+        p = np.clip(rng.uniform(-0.3, 1.0, size=(nfreq_coarse, 1)), 0.0, 1.0)
+        data = random_chunk_data(rng, nfreq_coarse, nupfreq, nt_per_chunk, 0.4*p, 0.4*p, 0.2*p)
+    else:
+        data = np.random.randint(0, 256, size=(nfreq, nt_per_chunk), dtype=np.uint8)
+
     data = data.reshape(nfreq_coarse, nupfreq, nt_coarse, nt_per_packet)
     data[zero_mask[:, None, :, None].repeat(nupfreq, 1).repeat(nt_per_packet, 3)] = 0
     data = data.reshape(nfreq, nt_per_chunk)
@@ -430,9 +484,10 @@ def make_random_chunk(full_size=False, force_ntpp16=False, has_rfi_mask=None):
     # Sentinels (0 and 255) drive the weights, so sample them deliberately: 'p' is
     # sometimes 0 and sometimes 1, giving all-masked and no-masked chunks a few percent of
     # the time each rather than never.
-    p = np.clip(np.random.uniform(-0.1, 1.1), 0.0, 1.0)
-    hit = np.random.uniform(size=data.shape) < (0.2 * p)
-    data[hit] = np.where(np.random.uniform(size=int(hit.sum())) < 0.5, 0, 255).astype(np.uint8)
+    if not coarse_missing:
+        p = np.clip(np.random.uniform(-0.1, 1.1), 0.0, 1.0)
+        hit = np.random.uniform(size=data.shape) < (0.2 * p)
+        data[hit] = np.where(np.random.uniform(size=int(hit.sum())) < 0.5, 0, 255).astype(np.uint8)
 
     return Chunk(beam_id=int(np.random.randint(0, 65536)),
                  nupfreq=nupfreq, nt_per_packet=nt_per_packet,

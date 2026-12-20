@@ -95,10 +95,33 @@ struct ChimeDequantizationKernel
                 float scale,
                 cudaStream_t stream) const;
 
-    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
-    // production CHIME geometry with and without the RFI mask, at every supported
-    // warps_per_block, and reports the bandwidth achieved against a cudaMemset of the two
-    // output arrays -- the ceiling, since this kernel is store-bound.
+    // INTERIM: launch(), but the second output is a bit-packed RFI mask (rfi_mask.hpp) at the
+    // coarse frequency resolution, in place of the weights. There is no 'apply_rfimask'.
+    //
+    // A coarse channel is masked at a time sample if ANY of its fine channels is missing there,
+    // i.e. has data 0 or 255. The intensity is the same as in launch() with apply_rfimask=false,
+    // bit for bit, at every sample. In particular, a fine channel which is masked only because
+    // another fine channel is missing keeps its decoded value.
+    //
+    //   intensity   as in launch().
+    //
+    //   rfi_mask    shape (nfreq_coarse, nt/32), uint32, in GPU memory. Fully overwritten. The
+    //               time stride must be 1, but the frequency stride is free (>= nt/32), so this
+    //               can be a window of the mask of a larger block.
+    //
+    // The other arguments are as in launch(). Throws unless nt is a multiple of 32.
+    void launch_masked(ksgpu::Array<float> &intensity,
+                       ksgpu::Array<uint> &rfi_mask,
+                       const ksgpu::Array<float> &scales,
+                       const ksgpu::Array<float> &offsets,
+                       const ksgpu::Array<uint8_t> &data,
+                       float scale,
+                       cudaStream_t stream) const;
+
+    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times launch(),
+    // with and without the RFI mask, and launch_masked(), on the production CHIME geometry at
+    // every supported warps_per_block, and reports the bandwidth achieved against a cudaMemset
+    // of two float32 arrays -- the ceiling, since this kernel is store-bound.
     static void time_selected();
 };
 

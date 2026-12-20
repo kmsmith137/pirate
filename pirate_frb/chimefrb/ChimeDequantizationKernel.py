@@ -63,3 +63,41 @@ class ChimeDequantizationKernelInjections:
 
         self._cpp_launch(intensity, weights, scales, offsets, data, rfi_mask,
                          apply_rfimask, float(scale), stream.ptr)
+
+    # INTERIM: launch_masked()
+    _cpp_launch_masked = ChimeDequantizationKernel.launch_masked
+
+    def launch_masked(self, intensity, rfi_mask, scales, offsets, data, scale=1.0, stream=None):
+        """:meth:`launch`, with a bit-packed RFI mask as the second output in place of the weights
+        (async, does not sync stream). ``nt`` must be a multiple of 32.
+
+        A coarse channel is masked at a time sample if ANY of its fine channels is missing there
+        (data 0 or 255). The intensity does not depend on this: every sample gets its decoded
+        value.
+
+        Parameters
+        ----------
+        intensity : cupy.ndarray
+            Shape ``(nfreq, nt)``, float32, on GPU. Fully overwritten. The time stride must be 1,
+            but the frequency stride is free (``>= nt``), so this may be a window of a larger
+            block.
+        rfi_mask : cupy.ndarray
+            Shape ``(nfreq_coarse, nt//32)``, uint32, on GPU
+            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Fully overwritten.
+            The time stride must be 1, but the frequency stride is free (``>= nt//32``), so this
+            may be a window of the mask of a larger block.
+        scales, offsets : cupy.ndarray
+            Shape ``(nfreq_coarse, nt_coarse)``, float32, contiguous, on GPU. Read only.
+        data : cupy.ndarray
+            Shape ``(nfreq, nt)``, uint8, contiguous, on GPU. Read only.
+        scale : float, optional
+            Multiplies the scales and offsets before the decode. Defaults to 1.
+        stream : cupy.cuda.Stream or None, optional
+            CUDA stream to use. If None, uses current cupy stream.
+        """
+        import cupy as cp
+
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+
+        self._cpp_launch_masked(intensity, rfi_mask, scales, offsets, data, float(scale), stream.ptr)
