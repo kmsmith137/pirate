@@ -3,15 +3,16 @@
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The oracle is the same chain run WITHOUT the driver: every chunk of a block decoded on the
-CPU (with the same prescale), concatenated along time, run through a second copy of the
-pipeline in one launch with a fresh extractor planted on a fresh array, and sliced per
-chunk. With a mask filler, the same kernel then runs on the oracle chain's output, block by
+CPU (with the same prescale, and the RFI mask from the CPU's weights, a coarse channel masked
+wherever any of its fine channels has weight 0), concatenated along time, run through a second
+copy of the pipeline in one launch with a fresh extractor planted on a fresh array, and sliced
+per chunk. With a mask filler, the same kernel then runs on the oracle chain's output, block by
 block, with one state for the whole sequence, and with the beam id and the block's absolute
 time taken from the test's own draw rather than from the chunks. What the driver adds on top
-of that -- the staged copies, the decode into a column window, the block-by-block handshake,
-the per-chunk copy out, the filler's arguments -- must change nothing, so every comparison is
-BITWISE: the masks, and the chain's output, the filler's output and its state after every
-block. Those GPU arrays are copied right after the block's last put_chunk(), on the CURRENT
+of that -- the staged copies, the decode into a column window of the intensity and of the mask,
+the block-by-block handshake, the per-chunk copy out, the filler's arguments -- must change
+nothing, so every comparison is BITWISE: the masks, and the chain's output, the filler's output
+and its state after every block. Those GPU arrays are copied right after the block's last put_chunk(), on the CURRENT
 stream, with no 'with cpd.stream:', and compared at the end. That is how the class's stream
 rule says a consumer should use it, in one of three ways drawn at random: a stream passed to
 the constructor and made current around the loop; no stream passed, the class built inside
@@ -33,10 +34,11 @@ from . import (AssembledChunk, AssembledChunkReader, ChimePreDedisperser, Exampl
                GpuMaskFillingKernel, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
 from ..core import SlabAllocator
 from ..utils import atomic_print
-from .test_assembled_chunk import Chunk
+from .test_assembled_chunk import Chunk, random_chunk_data
 from .test_assembled_chunk_reader import TempChunkFiles
 from .test_mask_filling_kernel import random_config as random_filler_config, random_stream
 from .testutils import default_rng as _default_rng
+from .utils import pack_rfi_mask
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -55,8 +57,12 @@ def _expect_raise(exc, f, *args, **kwds):
 def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id=7,
                         fpga_counts_per_sample=384):
     """'nchunks' chunks with identical parameters, contiguous in time, the first at absolute
-    chunk index 'ichunk0'. nt_per_packet is 16 (the decode kernels' requirement) and the RFI
-    mask, which the driver ignores, is random."""
+    chunk index 'ichunk0'. nt_per_packet is 16 (the decode kernels' requirement), and the RFI
+    mask, which the driver ignores, is random.
+
+    As in CHIME's data, a sample is missing (data 0 or 255) mostly in all fine channels of its
+    coarse channel at once, and rarely in only some of them (test_assembled_chunk.random_chunk_data()),
+    which the decode masks in the whole coarse channel. The other samples are in 1..254."""
 
     nt = 16 * nt_coarse
     nfreq = nfreq_coarse * nupfreq
@@ -68,12 +74,10 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
         scales[zero] = 0.0
         offsets[zero] = 0.0
 
-        data = rng.integers(0, 256, size=(nfreq, nt), dtype=np.uint8)
+        data = random_chunk_data(rng, nfreq_coarse, nupfreq, nt, 0.005, 0.005, 0.05)
         data = data.reshape(nfreq_coarse, nupfreq, nt_coarse, 16)
         data[zero[:, None, :, None].repeat(nupfreq, 1).repeat(16, 3)] = 0
         data = data.reshape(nfreq, nt)
-        hit = rng.uniform(size=data.shape) < 0.1
-        data[hit] = np.where(rng.uniform(size=int(hit.sum())) < 0.5, 0, 255).astype(np.uint8)
 
         rfi_mask = rng.integers(0, 256, size=(nfreq_coarse, nt // 8), dtype=np.uint8)
         chunks.append(Chunk(beam_id=beam_id, nupfreq=nupfreq, nt_per_packet=16,
@@ -85,14 +89,41 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
     return chunks
 
 
-def random_chain(rng, nfreq, ntime):
-    """A chain with one extractor: a plain Pipeline, or one wrapping an RfiMaskPipeline
-    (Df=2, Dt=1) when the geometry allows it."""
+def random_coarse_geometry(rng):
+    """Draw (nfreq_coarse, nupfreq) for a chain that random_chain() can build: with one fine channel
+    per coarse channel, any number of coarse channels; otherwise a multiple of 32 (an
+    RfiMaskPipeline's rule)."""
+    nupfreq = int(rng.choice([1, 2, 16]))
+    nfreq_coarse = int(rng.choice([2, 4, 32])) if (nupfreq == 1) else 32
+    return (nfreq_coarse, nupfreq)
 
-    if (nfreq % 64 == 0) and (rng.uniform() < 0.5):
-        inner = [ExamplePythonTransform(1, nfreq // 2, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq // 2, ntime)]
-        return Pipeline([RfiMaskPipeline(inner, 2, 1, 0.0)])
-    return Pipeline([ExamplePythonTransform(1, nfreq, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq, ntime)])
+
+def random_chain(rng, nfreq, nfreq_rfi, ntime):
+    """A chain with one extractor. With nfreq == nfreq_rfi, a plain Pipeline. Otherwise a
+    Pipeline wrapping an RfiMaskPipeline, which needs nfreq_rfi to be a multiple of 32, with the
+    extractor inside it or after it."""
+
+    if nfreq == nfreq_rfi:
+        return Pipeline([ExamplePythonTransform(1, nfreq, nfreq, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq, nfreq, ntime)])
+
+    g = (1, nfreq_rfi, nfreq_rfi, ntime)
+    if rng.uniform() < 0.5:
+        return Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
+    return Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0)], nfreq),
+                     RfiMaskExtractor(1, nfreq, nfreq_rfi, ntime)])
+
+
+def decode_block(chunks, prescale, reverse=False):
+    """One BLOCK of chunks decoded on the CPU, concatenated along time, each reversed in time first
+    if 'reverse': (intensity, good), shapes (1, nfreq, ntime) float32 and (1, nfreq_coarse, ntime)
+    bool, where a coarse channel is masked wherever any of its fine channels has weight 0."""
+    s = slice(None, None, -1) if reverse else slice(None)
+    (ilist, glist) = ([], [])
+    for c in chunks:
+        ilist.append(np.asarray(c.decode_intensity(apply_rfimask=False, scale=prescale))[:, s])
+        w = np.asarray(c.decode_weights(apply_rfimask=False))[:, s]
+        glist.append((w > 0).reshape(c.nfreq_coarse, c.nupfreq, -1).all(axis=1))
+    return (np.concatenate(ilist, axis=1)[None], np.concatenate(glist, axis=1)[None])
 
 
 # -------------------------------------------------------------------------------------------------
@@ -102,24 +133,23 @@ def random_chain(rng, nfreq, ntime):
 
 def expected_block(cp, pipeline, chunks, prescale):
     """One BLOCK of chunks through a fresh copy of the chain, in one launch on the CPU-decoded,
-    concatenated data. Returns (masks, intensity, weights): the per-chunk masks (numpy), and
-    the chain's output, (1, nfreq, ntime) cupy arrays."""
+    concatenated data. Returns (masks, intensity, rfi_mask): the per-chunk masks (numpy), and
+    the chain's output, cupy arrays of shapes (1, nfreq, ntime) and (1, nfreq_rfi, ntime//32)."""
 
     cpb = len(chunks)
-    p2 = Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq, pipeline.ntime)
+    p2 = Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq,
+                                 pipeline.nfreq_rfi, pipeline.ntime)
     ext = p2.get_mask_extractor()
-    nt_mask = ext.ntime // cpb
+    nt = ext.ntime // cpb
 
-    intensity = np.concatenate([np.asarray(c.decode_intensity(apply_rfimask=False, scale=prescale))
-                                for c in chunks], axis=1)[None]
-    weights = np.concatenate([np.asarray(c.decode_weights(apply_rfimask=False)) for c in chunks], axis=1)[None]
+    (intensity, good) = decode_block(chunks, prescale)
 
-    dst = cp.full((cpb, 1, ext.nfreq, nt_mask // 8), 0xAA, dtype=cp.uint8)
+    dst = cp.full((cpb, 1, ext.nfreq_rfi, nt // 8), 0xAA, dtype=cp.uint8)
     ext.set_rfi_mask(dst)
-    (gi, gw) = (cp.asarray(intensity), cp.asarray(weights))
-    p2.launch(gi, gw, None)
+    (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
+    p2.launch(gi, gm, None)
     cp.cuda.get_current_stream().synchronize()
-    return ([cp.asnumpy(dst[j, 0]) for j in range(cpb)], gi, gw)
+    return ([cp.asnumpy(dst[j, 0]) for j in range(cpb)], gi, gm)
 
 
 def _compare(got, want, tag):
@@ -143,12 +173,12 @@ def _compare_gpu(cp, got, want, tag):
 
 def snapshot(cp, cpd):
     """What a consumer sees after a block's last put_chunk(): (block_t0, beam_id, intensity,
-    weights, x, state), the arrays copied on the current stream and not synchronized (x and
+    rfi_mask, x, state), the arrays copied on the current stream and not synchronized (x and
     state are None without a filler). The current stream must be the driver's, which is the
     caller's job (see the module docstring)."""
     assert cp.cuda.get_current_stream().ptr == cpd.stream.ptr, 'snapshot() off the driver\'s stream'
     copy = lambda a: None if (a is None) else a.copy()
-    return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.weights),
+    return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.rfi_mask),
             copy(cpd.x), copy(cpd.state))
 
 
@@ -207,7 +237,7 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
     got = []
     while True:
         if len(got) % 2:
-            out = np.zeros((cpd.nrfifreq, cpd.nt_mask // 8), dtype=np.uint8) if cpd.nt_mask else None
+            out = np.zeros((cpd.nfreq_rfi, cpd.nt // 8), dtype=np.uint8) if cpd.nt else None
             m = cpd.get_rfimask(out=out) if (out is not None) else cpd.get_rfimask()
             if (m is not None) and (out is not None):
                 assert m is out, f'{tag}: out= was not written in place'
@@ -222,13 +252,13 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
     return (got, snaps)
 
 
-def random_filler(rng, nfreq, ntime):
-    """A GpuMaskFillingKernel for a chain of shape (nfreq, ntime), with random parameters and
-    seed (test_mask_filling_kernel's generators)."""
-    (var_weight, w_clamp, w_cutoff) = random_filler_config(rng)[2:]
+def random_filler(rng, nfreq, nfreq_rfi, ntime):
+    """A GpuMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, ntime), with random
+    parameters and seed (test_mask_filling_kernel's generators)."""
+    (var_weight, w_clamp) = random_filler_config(rng)[2:4]
     seed = random_stream(rng)[0]
     warps = int(rng.choice([4, 8, 16, 32]))
-    return GpuMaskFillingKernel(nfreq, ntime, var_weight, w_clamp, w_cutoff, seed, warps)
+    return GpuMaskFillingKernel(nfreq, nfreq_rfi, ntime, var_weight, w_clamp, seed, warps)
 
 
 def check_run(cp, rng, verbose):
@@ -236,8 +266,7 @@ def check_run(cp, rng, verbose):
     single-threaded or two-threaded, on a stream chosen in one of three ways, against the
     oracle."""
 
-    nfreq_coarse = int(rng.choice([2, 4]))
-    nupfreq = int(rng.choice([1, 2, 16]))
+    (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
     nfreq = nfreq_coarse * nupfreq
     nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
     nt = 16 * nt_coarse
@@ -255,8 +284,8 @@ def check_run(cp, rng, verbose):
     s = cp.cuda.Stream(non_blocking=True) if (stream_mode != 'default') else None
     stream_context = (lambda: s) if (s is not None) else contextlib.nullcontext
 
-    pipeline = random_chain(rng, nfreq, cpb * nt)
-    filler = random_filler(rng, nfreq, cpb * nt) if (rng.uniform() < 0.5) else None
+    pipeline = random_chain(rng, nfreq, nfreq_coarse, cpb * nt)
+    filler = random_filler(rng, nfreq, nfreq_coarse, cpb * nt) if (rng.uniform() < 0.5) else None
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
     tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} nblocks={nblocks} prescale={prescale:g}'
            f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
@@ -270,7 +299,7 @@ def check_run(cp, rng, verbose):
                 cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert cpd.cuda_device_id == cp.cuda.Device().id, tag
-        assert (cpd.nfreq, cpd.ntime, cpd.nt, cpd.chunks_per_block) == (nfreq, cpb * nt, None, None)
+        assert (cpd.nfreq, cpd.nfreq_rfi, cpd.ntime, cpd.nt, cpd.chunks_per_block) == (nfreq, nfreq_coarse, cpb * nt, None, None)
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
         assert (cpd.x is None) == (cpd.state is None) == (filler is None)
 
@@ -282,7 +311,7 @@ def check_run(cp, rng, verbose):
             with stream_context():
                 (got, snaps) = run_single_threaded(cp, cpd, filenames, verbose, tag)
 
-        assert (cpd.nt, cpd.chunks_per_block, cpd.nt_mask) == (nt, cpb, nt), tag
+        assert (cpd.nt, cpd.chunks_per_block) == (nt, cpb), tag
         assert len(snaps) == nblocks, tag
         cpd.stream.synchronize()
 
@@ -290,19 +319,19 @@ def check_run(cp, rng, verbose):
         state = filler.make_state() if (filler is not None) else None
         for k in range(nblocks):
             block = [AssembledChunk.from_msgpack(fn) for fn in filenames[k*cpb:(k+1)*cpb]]
-            (masks, intensity, weights) = expected_block(cp, pipeline, block, prescale)
+            (masks, intensity, rfi_mask) = expected_block(cp, pipeline, block, prescale)
             for (j, want) in enumerate(masks):
                 _compare(got[k*cpb + j], want, f'{tag} block {k} chunk {j}')
 
             t0 = ichunk0 * nt + k * cpb * nt
-            (s_t0, s_beam, s_intensity, s_weights, s_x, s_state) = snaps[k]
+            (s_t0, s_beam, s_intensity, s_mask, s_x, s_state) = snaps[k]
             assert (s_t0, s_beam) == (t0, beam_id), f'{tag} block {k}: (block_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
             _compare_gpu(cp, s_intensity, intensity, f'{tag} block {k} intensity')
-            _compare_gpu(cp, s_weights, weights, f'{tag} block {k} weights')
+            _compare_gpu(cp, s_mask, rfi_mask, f'{tag} block {k} rfi_mask')
 
             if filler is not None:
                 x = cp.empty_like(intensity)
-                filler.launch(x[0], state, intensity[0], weights[0], beam_id, t0)
+                filler.launch(x[0], state, intensity[0], rfi_mask[0], beam_id, t0)
                 _compare_gpu(cp, s_x, x, f'{tag} block {k} x')
                 _compare_gpu(cp, s_state, state, f'{tag} block {k} state')
 
@@ -316,11 +345,11 @@ def check_errors(cp, rng):
     (nfreq_coarse, nupfreq, nt_coarse, cpb) = (2, 2, 64, 2)
     nfreq = nfreq_coarse * nupfreq
     nt = 16 * nt_coarse
-    chain = lambda: Pipeline([RfiMaskExtractor(1, nfreq, cpb * nt)])
+    chain = lambda: Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt)])
 
     # Construction.
-    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, cpb * nt)]), 1.0)  # no extractor
-    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, cpb * nt)]), 1.0)     # nbeams
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt)]), 1.0)  # no extractor
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt)]), 1.0)     # nbeams
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePreDedisperser, 'not a chain', 1.0)
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, stream='not a stream')
@@ -336,9 +365,10 @@ def check_errors(cp, rng):
         assert ChimePreDedisperser(chain_other, 1.0).cuda_device_id == other
 
     # A filler of the wrong shape, or not a filler.
-    filler = lambda nf, ntm: GpuMaskFillingKernel(nf, ntm, 0.01, 1.0e-3, 0.5, 137)
-    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq + 1, cpb * nt))
-    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, cpb * nt + 128))
+    filler = lambda nf, nr, ntm: GpuMaskFillingKernel(nf, nr, ntm, 0.01, 1.0e-3, 137)
+    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(2 * nfreq, nfreq_coarse, cpb * nt))
+    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq, cpb * nt))
+    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq_coarse, cpb * nt + 128))
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, filler='not a filler')
 
     chunks = make_chunk_sequence(rng, 3 * cpb, nfreq_coarse, nupfreq, nt_coarse, ichunk0=4 * cpb)
@@ -355,7 +385,7 @@ def check_errors(cp, rng):
 
         # Only a filler needs a whole sample: without one, the chunk is accepted.
         ChimePreDedisperser(chain(), 1.0).put_chunk(read(len(chunks) + 2))
-        cpd = ChimePreDedisperser(chain(), 1.0, filler=filler(nfreq, cpb * nt))
+        cpd = ChimePreDedisperser(chain(), 1.0, filler=filler(nfreq, nfreq_coarse, cpb * nt))
         _expect_raise(ValueError, cpd.put_chunk, read(len(chunks) + 2))
         assert cpd.is_stopped
 
@@ -373,7 +403,11 @@ def check_errors(cp, rng):
         cpd = ChimePreDedisperser(chain(), 1.0, check_alignment=False)
         cpd.put_chunk(read(1))
         cpd.put_chunk(read(2))
-        assert cpd.get_rfimask().shape == (nfreq, nt // 8)
+        assert cpd.get_rfimask().shape == (nfreq_coarse, nt // 8)
+
+        # A chain whose mask does not have one channel per coarse channel.
+        cpd = ChimePreDedisperser(Pipeline([RfiMaskExtractor(1, nfreq, nfreq, cpb * nt)]), 1.0)
+        _expect_raise(ValueError, cpd.put_chunk, read(0))
 
         # Another beam; other parameters; the wrong channel count; metadata only; a partial block.
         _expect_raise(ValueError, ChimePreDedisperser(chain(), 1.0).put_chunk, read(len(chunks) + 1))
@@ -391,7 +425,7 @@ def check_errors(cp, rng):
         cpd = ChimePreDedisperser(chain(), 1.0)
         cpd.put_chunk(read(0))
         cpd.put_chunk(read(1))
-        _expect_raise(ValueError, cpd.get_rfimask, out=np.zeros((nfreq, nt // 8 + 1), dtype=np.uint8))
+        _expect_raise(ValueError, cpd.get_rfimask, out=np.zeros((nfreq_coarse, nt // 8 + 1), dtype=np.uint8))
         _expect_raise(RuntimeError, cpd.get_rfimask)                          # latched by the bad out
 
         # stop() wakes a consumer parked in get_rfimask().
@@ -449,9 +483,9 @@ def test_chime_pre_dedisperser(iteration=0, rng=None, verbose=False):
 
 def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     """reproduce_rfimask() on a short synthetic acquisition, written to a scratch directory as
-    chunk_NNNNNNNN.msg files: it runs to the end with a chain whose masks have the shape of the
-    files' saved masks, and raises, rather than hanging, with a chain whose extractor works at
-    half the time resolution.
+    chunk_NNNNNNNN.msg files: it runs to the end when the files' saved masks have one channel per
+    coarse channel, which is the chain's mask, and raises, rather than hanging, when they have one
+    channel per fine channel.
 
     The second case is the one that hung: the comparison (the consumer, on the calling thread)
     raises on the first file, while the producer thread is blocked in put_chunk() waiting for
@@ -467,36 +501,34 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     from .reproduce_rfimask import reproduce_rfimask
     from .test_assembled_chunk import _SCRATCH_DIR
 
-    # The half-resolution chain needs nfreq to be a multiple of 32 (RfiMaskPipeline), and each
-    # chunk to be a multiple of 1024 samples at the extractor's resolution (RfiMaskExtractor,
-    # ChimePreDedisperser): nt = 2048.
+    # An RfiMaskPipeline, with 32 coarse channels (its rule) of 16 fine channels.
     rng = _default_rng(rng)
-    nfreq_coarse = int(rng.choice([2, 4]))
-    nupfreq = 16
+    (nfreq_coarse, nupfreq) = (32, 16)
     nfreq = nfreq_coarse * nupfreq
-    (nt, cpb) = (2048, int(rng.integers(1, 4)))
+    (nt, cpb) = (1024, int(rng.integers(1, 4)))
     nt_coarse = nt // 16
-    nblocks = int(rng.integers(2, 4))       # at least 2, so that the producer blocks on block 1
+    # Enough blocks that the producer blocks in the case that raises. There the consumer takes
+    # one mask of block 0 and raises, and put_chunk() waits, at the last chunk of block k, until
+    # every mask of block k-1 is taken: it waits forever at block 1 if a block has two chunks or
+    # more, and at block 2 if it has one.
+    nblocks = int(rng.integers(2 if (cpb > 1) else 3, 4))
     ntime = cpb * nt
     ichunk0 = cpb * int(rng.integers(0, 1000))
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
-    for c in chunks:
-        # Saved masks at full resolution, with the chains' channel count.
-        c.nrfifreq = nfreq
-        c.rfi_mask = rng.integers(0, 256, size=(nfreq, nt // 8), dtype=np.uint8)
-
-    full = Pipeline([ExamplePythonTransform(1, nfreq, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq, ntime)])
-    half = Pipeline([RfiMaskPipeline([ExamplePythonTransform(1, nfreq, ntime // 2, sigma=3.0),
-                                      RfiMaskExtractor(1, nfreq, ntime // 2)], 1, 2, 0.0)])
+    g = (1, nfreq_coarse, nfreq_coarse, ntime)
+    chain = Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
     try:
-        for (k, c) in enumerate(chunks):
-            with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
-                f.write(c.to_msgpack(rng=rng))
+        def run(nrfifreq):
+            # The files, with saved masks of 'nrfifreq' channels.
+            for (k, c) in enumerate(chunks):
+                c.nrfifreq = nrfifreq
+                c.rfi_mask = rng.integers(0, 256, size=(nrfifreq, nt // 8), dtype=np.uint8)
+                with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
+                    f.write(c.to_msgpack(rng=rng))
 
-        def run(chain):
             path = os.path.join(d, 'chain.yml')
             chain.write_yaml_file(path)
             out = []
@@ -524,9 +556,9 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
             assert not th.is_alive(), 'test_reproduce_rfimask: reproduce_rfimask() did not return within 120 s'
             return out[0]
 
-        status = run(full)
+        status = run(nfreq_coarse)
         assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
-        err = run(half)
+        err = run(nfreq)
         assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
     finally:
         shutil.rmtree(d, ignore_errors=True)

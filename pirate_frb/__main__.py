@@ -41,7 +41,6 @@ from .chimefrb import test_wt_upsampling_kernel as chimefrb_wt_tests
 from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
 from .chimefrb import test_rfi_mask_packing_kernel as chimefrb_rmp_tests
 from .chimefrb import test_rfi_mask as chimefrb_rm_tests
-from .chimefrb import test_launch_masked as chimefrb_lm_tests    # INTERIM
 from .chimefrb import test_mask_filling_kernel as chimefrb_mf_tests
 from .chimefrb import test_acquisition as chimefrb_acq_tests
 from .chimefrb import test_pipeline as chimefrb_pipe_tests
@@ -374,7 +373,6 @@ def test(args):
             chimefrb_ic_tests.test_intensity_clipper(i)
             chimefrb_sd_tests.test_std_dev_clipper(i)
             chimefrb_bcm_tests.test_badchannel_mask(i)
-            chimefrb_lm_tests.test_launch_masked(i)    # INTERIM
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)
             chimefrb_wt_tests.test_wt_upsampling_kernel(i)
@@ -1757,6 +1755,10 @@ def parse_dev(subparsers):
 ########################################   cfrb subcommands  ########################################
 
 
+# The channels of the RFI mask in CHIME's data: one per coarse channel (16 fine channels).
+CHIME_NFREQ_RFI = 1024
+
+
 def parse_cfrb(subparsers):
     """The 'cfrb' group: the CHIME FRB port (pirate_frb.chimefrb).
 
@@ -1869,6 +1871,9 @@ def parse_cfrb_json2yaml(subparsers):
                         help='a legacy rf_pipelines chain (e.g. misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json)')
     parser.add_argument('--nbeams', type=int, default=1, help='beams the chain is BUILT at (default 1)')
     parser.add_argument('--nfreq', type=int, default=16384, help='channels the chain is BUILT at (default 16384, the full CHIME band)')
+    parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
+                        help=f'channels of the RFI mask the chain is BUILT at (default {CHIME_NFREQ_RFI}, the coarse'
+                             f' channels of CHIME\'s data)')
     parser.add_argument('--ntime', type=int, default=4096, help='time samples the chain is BUILT at (default 4096)')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH});"
@@ -1896,7 +1901,10 @@ def cfrb_json2yaml(args):
     if args.width < 40:
         sys.exit(f'pirate_frb cfrb json2yaml: expected -w/--width >= 40, got {args.width}')
 
-    chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.ntime)
+    try:
+        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi, args.ntime)
+    except (ValueError, RuntimeError) as e:
+        sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
     if chain is None:
         sys.exit(f'{args.json_file}: the top-level element has no pirate counterpart')
 
@@ -1906,7 +1914,8 @@ def cfrb_json2yaml(args):
     # it was left at its default. The 'pirate_frb' prefix is literal (argv[0] is the
     # __main__.py path under 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
-               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --ntime {args.ntime} -w {args.width}')
+               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi} --ntime {args.ntime}'
+               f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
               + pipeline_yaml_header(type(chain).__name__, from_json=True))
     sys.stdout.write(yaml_string(chain.to_yaml_dict(), header=header, width=args.width))
@@ -1930,6 +1939,8 @@ def parse_cfrb_time_pipeline(subparsers):
     parser.add_argument('--nbeams', type=int, nargs='+', default=[1], metavar='N',
                         help='beam counts to time, one run each (default: 1)')
     parser.add_argument('--nfreq', type=int, default=16384, help='channels (default 16384, the full CHIME band)')
+    parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
+                        help=f'channels of the RFI mask (default {CHIME_NFREQ_RFI}, the coarse channels of CHIME\'s data)')
     parser.add_argument('--ntime', type=int, default=4096, help='time samples per chunk (default 4096)')
     parser.add_argument('--nchunks', type=int, default=32, help='chunks per timed run (default 32)')
     parser.add_argument('--tsamp', type=float, default=CHIME_TSAMP_MS,
@@ -1939,11 +1950,11 @@ def parse_cfrb_time_pipeline(subparsers):
 def cfrb_time_pipeline(args):
     """Time one chain at each beam count, and report the beams a GPU could keep up with.
 
-    Every chunk copies a pristine (intensity, weights) pair over the working arrays before
-    launching. Without that, each chunk would start from the previous chunk's output -- and
-    since the transforms only ever ZERO weights, the chain would get cheaper, and less
-    realistic, chunk by chunk. The copy is inside the timed loop because a real pipeline also
-    pays to get its data into place.
+    Every chunk copies a pristine (intensity, rfi_mask) pair over the working arrays before
+    launching: random intensity, and a mask in which every sample is good. Without the copy,
+    each chunk would start from the previous chunk's output -- and since the transforms only
+    ever MASK samples, the chain would get cheaper, and less realistic, chunk by chunk. The
+    copy is inside the timed loop because a real pipeline also pays to get its data into place.
 
     "Real-time beams per GPU" is the headline number: one chunk holds ntime*tsamp seconds of
     one beam's data, so a run that processes nbeams*nchunks chunk-beams in 'dt' seconds keeps
@@ -1955,10 +1966,10 @@ def cfrb_time_pipeline(args):
     ksgpu.set_cuda_device(args.gpu)
 
     d = read_yaml(args.yaml_file)
-    (nfreq, ntime, nchunks) = (args.nfreq, args.ntime, args.nchunks)
+    (nfreq, nfreq_rfi, ntime, nchunks) = (args.nfreq, args.nfreq_rfi, args.ntime, args.nchunks)
     chunk_sec = ntime * args.tsamp * 1.0e-3      # stream seconds in one chunk, for one beam
 
-    print(f'{args.yaml_file}: nfreq={nfreq}, ntime={ntime}, {nchunks} chunks per run,'
+    print(f'{args.yaml_file}: nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, ntime={ntime}, {nchunks} chunks per run,'
           f' tsamp={args.tsamp} ms')
     print(f'One chunk is {chunk_sec:.3f} s of one beam\'s data.'
           f' Each run is preceded by one untimed chunk (kernel load + autotune).\n')
@@ -1968,27 +1979,28 @@ def cfrb_time_pipeline(args):
     stream = cp.cuda.get_current_stream()
 
     for nbeams in args.nbeams:
-        chain = transform_from_yaml_dict(d, nbeams, nfreq, ntime)
+        chain = transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
         shape = (nbeams, nfreq, ntime)
+        mask_shape = (nbeams, nfreq_rfi, ntime // 32)
 
         # A chain with an RfiMaskExtractor refuses to launch with nothing planted, so plant a
-        # whole-block mask nobody reads: the packing is part of what is being timed.
+        # whole-block mask nobody reads: the copy is part of what is being timed.
         ext = chain.get_mask_extractor()
         if ext is not None:
-            ext.set_rfi_mask(cp.empty((1, nbeams, ext.nfreq, ext.ntime // 8), dtype=cp.uint8))
+            ext.set_rfi_mask(cp.empty((1, nbeams, ext.nfreq_rfi, ext.ntime // 8), dtype=cp.uint8))
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
-        weights0 = cp.random.random(shape, dtype=cp.float32)
+        rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
         intensity = cp.empty(shape, dtype=cp.float32)
-        weights = cp.empty(shape, dtype=cp.float32)
+        rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
         scratch = cp.empty(int(chain.scratch_nelts), dtype=cp.float32)
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
                                         intensity0.nbytes, d2d, stream.ptr)
-            cp.cuda.runtime.memcpyAsync(weights.data.ptr, weights0.data.ptr,
-                                        weights0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, weights, scratch, stream)
+            cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
+                                        rfi_mask0.nbytes, d2d, stream.ptr)
+            chain.launch(intensity, rfi_mask, scratch, stream)
 
         one_chunk()
         stream.synchronize()
@@ -2003,7 +2015,7 @@ def cfrb_time_pipeline(args):
         print(f'{nbeams:7d} {scratch.nbytes/2**20:9.1f}M {dt:8.3f}s'
               f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
 
-        del intensity0, weights0, intensity, weights, scratch, chain
+        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 
@@ -2104,7 +2116,7 @@ def cfrb_run_acq(args):
         # The chain's transforms keep GPU memory from their construction, on the current
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
-            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, ntime=ntime)
+            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI, ntime=ntime)
         s = ChimeOfflineDedisperser(config, chain, seed=args.seed, prelude=not args.no_prelude,
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)

@@ -25,9 +25,12 @@ class ChimePreDedisperser:
 
     Chunks go in with :meth:`put_chunk`, masks come out with :meth:`get_rfimask`, each covering
     one chunk's ``nt`` samples. Inside, ``chunks_per_block = pipeline.ntime // nt`` consecutive
-    chunks are decoded into one GPU block, the chain runs on it, and the extractor packs each
-    chunk's window of the block's mask into its own slice of one GPU array, from which
-    :meth:`get_rfimask` copies. So chunks must arrive in time order, without gaps, and by
+    chunks are decoded into one GPU block of intensity and RFI mask, the chain runs on it, and
+    the extractor copies each chunk's window of the block's mask into its own slice of one GPU
+    array, from which :meth:`get_rfimask` copies. The RFI mask has one channel per coarse
+    channel of the chunks (``nfreq_coarse``), which must be the chain's ``nfreq_rfi``, and a
+    coarse channel is masked at a time sample if any of its fine channels is missing there
+    (see :class:`ChimeDequantizationKernel`). So chunks must arrive in time order, without gaps, and by
     default the first chunk of every block must be aligned the way the CHIME L1 server aligned
     its 4096-sample blocks (``ichunk % chunks_per_block == 0``, with ``ichunk = fpga_begin //
     (fpga_counts_per_sample * nt)``) -- all of which is checked, so that a mistake is an
@@ -61,7 +64,7 @@ class ChimePreDedisperser:
 
     STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
     or by default the cupy stream that is current when the class is built, as for
-    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``state``, ``intensity`` and ``weights``
+    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``state``, ``intensity`` and ``rfi_mask``
     are valid ON THAT STREAM, from the ``put_chunk()`` that completes a block. So the simple
     way to be correct is the one above: build the class, and run everything that reads its
     arrays, on one stream. The ordering is then free, since the class's next writes are queued
@@ -73,7 +76,7 @@ class ChimePreDedisperser:
       That call first waits until this block's masks are taken, so work queued on the producer
       thread between the two calls is always in time, as above. A consumer on another thread
       would have to queue its work before taking the block's last mask.
-    - ``intensity`` and ``weights`` are overwritten from the next ``put_chunk()`` on, which
+    - ``intensity`` and ``rfi_mask`` are overwritten from the next ``put_chunk()`` on, which
       decodes the next chunk into the same block.
 
     MEMORY. A chunk read the default way lives in unpinned host memory, and its copy to the
@@ -83,16 +86,17 @@ class ChimePreDedisperser:
     out: ``get_rfimask(out=None)`` returns a pinned array (``cupyx.empty_pinned``), and a
     caller allocating its own ``out`` can do the same. Neither is required.
 
-    On the GPU: one (1, nfreq, ntime) block of intensity and weights, the chain's scratch,
-    staging arrays for one chunk, and the mask array; with a filler, ``x`` (one more block) and
-    ``state``. Nothing is ring-buffered, which is what the block-by-block alternation above
+    On the GPU: one (1, nfreq, ntime) block of intensity and its RFI mask, the chain's scratch,
+    staging arrays for one chunk, and the extractor's array; with a filler, ``x`` (one more
+    block) and ``state``. Nothing is ring-buffered, which is what the block-by-block alternation above
     buys.
 
     Attributes (read-only):
 
     - ``pipeline`` -- the chain, and ``extractor`` -- its RfiMaskExtractor.
     - ``filler`` -- the GpuMaskFillingKernel, or None.
-    - ``nbeams`` (always 1), ``nfreq``, ``ntime`` -- the block shape, from the chain.
+    - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the block's geometry, from
+      the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
       1e-4 (its ``intensity_prescale``).
     - ``stream`` (``cupy.cuda.Stream``) -- where everything runs; see STREAMS.
@@ -100,8 +104,9 @@ class ChimePreDedisperser:
       (the last one completed), highest frequency first. None without a filler.
     - ``state`` -- (3, nfreq) float32 cupy array: the filler's state after the current block,
       rows V, D, W. None without a filler.
-    - ``intensity``, ``weights`` -- (1, nfreq, ntime) float32 cupy arrays: the chain's output
-      for the current block. These are the block itself (see STREAMS).
+    - ``intensity`` -- (1, nfreq, ntime) float32 cupy array, and ``rfi_mask`` -- (1, nfreq_rfi,
+      ntime//32) uint32 cupy array: the chain's output for the current block. These are the
+      block itself (see STREAMS).
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample,
       ``fpga_begin / fpga_counts_per_sample`` of its first chunk: the ``t0`` the filler gets,
@@ -109,9 +114,6 @@ class ChimePreDedisperser:
       is complete.
     - ``nt``, ``chunks_per_block`` -- samples per chunk and chunks per block; None until the
       first chunk, which fixes them (and the chunk parameters every later one must match).
-    - ``nrfifreq``, ``nt_mask`` -- the mask's shape per chunk is ``(nrfifreq, nt_mask // 8)``:
-      the extractor's channel count, and ``nt`` at the extractor's time resolution (``nt`` for
-      the production chain). ``nt_mask`` is None until the first chunk.
     - ``nchunks_put``, ``nchunks_got``, ``is_stopped``.
     """
 
@@ -123,7 +125,8 @@ class ChimePreDedisperser:
         pipeline : GpuTransform
             The chain: a :class:`Pipeline` (or any transform) with ``nbeams == 1`` whose
             ``get_mask_extractor()`` finds exactly one :class:`RfiMaskExtractor`. Its ``ntime``
-            is the block length, and must be a multiple of the chunk length.
+            is the block length, and must be a multiple of the chunk length, and its
+            ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -131,7 +134,7 @@ class ChimePreDedisperser:
             without it.
         filler : GpuMaskFillingKernel or None, optional
             The mask filler to run after the chain on every block (see the class docstring),
-            with ``(nfreq, nt)`` equal to the chain's ``(nfreq, ntime)``. Its seed is the
+            with ``(nfreq, nfreq_rfi, nt)`` equal to the chain's ``(nfreq, nfreq_rfi, ntime)``. Its seed is the
             caller's choice. With a filler, every chunk's ``fpga_begin`` must be a whole number
             of samples (a multiple of ``fpga_counts_per_sample``), as in every CHIME file.
         stream : cupy.cuda.Stream or None, optional
@@ -168,9 +171,10 @@ class ChimePreDedisperser:
             raise ValueError('ChimePreDedisperser: the chain contains no RfiMaskExtractor, so there'
                              ' is no mask to hand back; add one at the point where the mask is'
                              ' to be taken (see RfiMaskExtractor)')
-        if pipeline.ntime % extractor.ntime != 0:
-            raise ValueError(f'ChimePreDedisperser: the chain\'s ntime ({pipeline.ntime}) is not a'
-                             f' multiple of its extractor\'s ({extractor.ntime})')
+        if (extractor.ntime, extractor.nfreq_rfi) != (pipeline.ntime, pipeline.nfreq_rfi):
+            raise ValueError(f'ChimePreDedisperser: the extractor has (ntime, nfreq_rfi) = ({extractor.ntime},'
+                             f' {extractor.nfreq_rfi}), but the chain has ({pipeline.ntime}, {pipeline.nfreq_rfi});'
+                             f' the extractor must see the chain\'s RFI mask')
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
@@ -180,19 +184,20 @@ class ChimePreDedisperser:
             if not isinstance(filler, GpuMaskFillingKernel):
                 raise TypeError(f'ChimePreDedisperser: expected filler to be a GpuMaskFillingKernel'
                                 f' or None, got {type(filler).__name__}')
-            if (filler.nfreq, filler.nt) != (pipeline.nfreq, pipeline.ntime):
-                raise ValueError(f'ChimePreDedisperser: the filler has (nfreq, nt) = ({filler.nfreq},'
-                                 f' {filler.nt}), but the chain has (nfreq, ntime) = ({pipeline.nfreq},'
-                                 f' {pipeline.ntime}); the filler runs on one whole block')
+            if (filler.nfreq, filler.nfreq_rfi, filler.nt) != (pipeline.nfreq, pipeline.nfreq_rfi, pipeline.ntime):
+                raise ValueError(f'ChimePreDedisperser: the filler has (nfreq, nfreq_rfi, nt) = ({filler.nfreq},'
+                                 f' {filler.nfreq_rfi}, {filler.nt}), but the chain has (nfreq, nfreq_rfi, ntime) ='
+                                 f' ({pipeline.nfreq}, {pipeline.nfreq_rfi}, {pipeline.ntime}); the filler runs on'
+                                 f' one whole block')
 
         self.pipeline = pipeline
         self.extractor = extractor
         self.nbeams = 1
         self.nfreq = pipeline.nfreq
+        self.nfreq_rfi = pipeline.nfreq_rfi
         self.ntime = pipeline.ntime
         self.prescale = prescale
         self.filler = filler
-        self.nrfifreq = extractor.nfreq
         self.check_alignment = bool(check_alignment)
         self.cuda_device_id = pipeline.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
         if self.cuda_device_id != pipeline.cuda_device_id:
@@ -202,12 +207,11 @@ class ChimePreDedisperser:
         # Fixed by the first chunk (see _initialize()).
         self.nt = None
         self.chunks_per_block = None
-        self.nt_mask = None
         self._first = None             # the parameters every later chunk must match
         self._next_fpga_begin = None   # where the next chunk must start
         self._dqk = None
         self._g_scales = self._g_offsets = self._g_data = None
-        self._g_mask = None
+        self._g_extracted = None
         self.beam_id = None
 
         # Set by the producer at the first chunk of a block, and published as block_t0 when
@@ -248,7 +252,7 @@ class ChimePreDedisperser:
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
-            self.weights = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
+            self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.ntime // 32), dtype=cp.uint32)
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
             self.x = self.state = None
             if filler is not None:
@@ -275,33 +279,30 @@ class ChimePreDedisperser:
         who = 'ChimePreDedisperser'
         if chunk.nfreq != self.nfreq:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq} channels, the chain {self.nfreq}')
+        if chunk.nfreq_coarse != self.nfreq_rfi:
+            raise ValueError(f'{who}: the chunk has {chunk.nfreq_coarse} coarse channels, but the chain\'s'
+                             f' RFI mask has nfreq_rfi={self.nfreq_rfi}; the decode makes one mask channel'
+                             f' per coarse channel')
         if self.ntime % chunk.nt != 0:
             raise ValueError(f'{who}: the chain\'s ntime ({self.ntime}) is not a multiple of the'
                              f' chunk length ({chunk.nt})')
 
         nt = chunk.nt
         cpb = self.ntime // nt
-        if self.extractor.ntime % cpb != 0:
-            raise ValueError(f'{who}: the extractor\'s ntime ({self.extractor.ntime}) does not split'
-                             f' into {cpb} windows, one per chunk')
-        nt_mask = self.extractor.ntime // cpb
-        if nt_mask % 1024 != 0:
-            raise ValueError(f'{who}: one chunk is {nt_mask} samples at the extractor\'s resolution,'
-                             f' which is not a multiple of 1024 (the tiling of RfiMaskPackingKernel)')
 
-        # The kernel's constructor checks nt_per_packet == 16 and the coarse geometry.
+        # The kernel's constructor checks nt_per_packet == 16, that nt is a multiple of 32, and the
+        # coarse geometry.
         self._dqk = ChimeDequantizationKernel(self.nfreq, nt, chunk.nfreq_coarse, chunk.nt_coarse)
 
         with cp.cuda.Device(self.cuda_device_id):
             self._g_scales = cp.empty((chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
             self._g_offsets = cp.empty((chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
             self._g_data = cp.empty((self.nfreq, nt), dtype=cp.uint8)
-            self._g_mask = cp.empty((cpb, 1, self.nrfifreq, nt_mask // 8), dtype=cp.uint8)
+            self._g_extracted = cp.empty((cpb, 1, self.nfreq_rfi, nt // 8), dtype=cp.uint8)
 
-        self.extractor.set_rfi_mask(self._g_mask)
+        self.extractor.set_rfi_mask(self._g_extracted)
         self.nt = nt
         self.chunks_per_block = cpb
-        self.nt_mask = nt_mask
         self.beam_id = chunk.beam_id
         self._first = dict(beam_id=chunk.beam_id, nupfreq=chunk.nupfreq, nt_per_packet=chunk.nt_per_packet,
                            fpga_counts_per_sample=chunk.fpga_counts_per_sample, nt=chunk.nt,
@@ -446,22 +447,22 @@ class ChimePreDedisperser:
                 self._g_scales.set(np.asarray(chunk.scales), stream=s)
                 self._g_offsets.set(np.asarray(chunk.offsets), stream=s)
                 self._g_data.set(np.asarray(chunk.data), stream=s)
-                self._dqk.launch(self.intensity[0, :, t0:t1], self.weights[0, :, t0:t1],
+                self._dqk.launch(self.intensity[0, :, t0:t1], self.rfi_mask[0, :, t0//32:t1//32],
                                  self._g_scales, self._g_offsets, self._g_data,
                                  scale=self.prescale, stream=s)
                 self._h2d_event.record(s)
 
                 if j == self.chunks_per_block - 1:
-                    # The chain is about to overwrite the mask array: wait until the consumer
-                    # has copied every mask of the previous block out of it.
+                    # The chain is about to overwrite the extractor's array: wait until the
+                    # consumer has copied every mask of the previous block out of it.
                     with self._cond:
                         while self._blocks_consumed < k:
                             self._raise_if_unusable('put_chunk')
                             self._cond.wait()
-                    self.pipeline.launch(self.intensity, self.weights, self._scratch, s)
+                    self.pipeline.launch(self.intensity, self.rfi_mask, self._scratch, s)
                     self._event.record(s)       # before the filler: get_rfimask() needs only the chain
                     if self.filler is not None:
-                        self.filler.launch(self.x[0], self.state, self.intensity[0], self.weights[0],
+                        self.filler.launch(self.x[0], self.state, self.intensity[0], self.rfi_mask[0],
                                            self.beam_id, self._pending_t0, stream=s)
                     with self._cond:
                         self.block_t0 = self._pending_t0
@@ -491,7 +492,7 @@ class ChimePreDedisperser:
         Parameters
         ----------
         out : numpy.ndarray or None, optional
-            A uint8, C-contiguous array of shape ``(nrfifreq, nt_mask // 8)`` to write into;
+            A uint8, C-contiguous array of shape ``(nfreq_rfi, nt // 8)`` to write into;
             None allocates a pinned one (``cupyx.empty_pinned``).
 
         Returns
@@ -522,7 +523,7 @@ class ChimePreDedisperser:
             (k, j) = divmod(i, cpb)
 
         try:
-            shape = (self.nrfifreq, self.nt_mask // 8)
+            shape = (self.nfreq_rfi, self.nt // 8)
             if out is None:
                 out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \
@@ -532,8 +533,8 @@ class ChimePreDedisperser:
                                  + (f' {out.dtype} {tuple(out.shape)}' if isinstance(out, np.ndarray) else ''))
 
             with cp.cuda.Device(self.cuda_device_id):
-                self._event.synchronize()             # the chain that wrote the mask array is done
-                self._g_mask[j, 0].get(out=out)       # one contiguous slice, synchronous copy
+                self._event.synchronize()             # the chain that wrote the extractor's array is done
+                self._g_extracted[j, 0].get(out=out)  # one contiguous slice, synchronous copy
 
             with self._cond:
                 self._ngot += 1

@@ -1,38 +1,34 @@
-"""RfiMaskPipeline: run a list of chimefrb transforms on a downsampled copy of the data, and
-feed only the resulting mask back to full resolution.
+"""RfiMaskPipeline: run a list of chimefrb transforms on a copy of the intensity downsampled to
+the frequency resolution of the RFI mask, and on the caller's mask.
 
 A python port of rf_pipelines::wi_sub_pipeline. See the class docstring, and Pipeline.py
 for the plain (undownsampled) container.
 """
 
-import math
-
 from .GpuContainerBase import GpuContainerBase
-from .cpp_transforms import GpuWiDownsamplingKernel, GpuWtUpsamplingKernel
+from .cpp_transforms import GpuWiDownsamplingKernel
 from .utils import check_json_keys, padded_scratch_nelts
 
 
 class RfiMaskPipeline(GpuContainerBase):
-    """Transforms run on a (Df, Dt)-downsampled copy of the data, whose mask is then applied
-    to the full-resolution weights.
+    """Transforms run at the frequency resolution of the RFI mask, on a downsampled copy of the
+    intensity and on the caller's mask.
 
     A port of rf_pipelines::wi_sub_pipeline. The old CHIME FRB search ran most of its RFI
     chain this way: at 1024 channels instead of 16384, so that 108 clippers cost a sixteenth
-    of what they would at full resolution, with the resulting mask upsampled back. One launch
-    does three things:
+    of what they would at full resolution. One launch does two things:
 
-    1. Downsample (intensity, weights) by (Df, Dt) with :class:`GpuWiDownsamplingKernel` into
-       scratch. Downsampled weights are the SUM of a cell's weights, not the mean, so {0,1}
-       weights become counts up to Df*Dt.
-    2. Run the transforms, in order, on the downsampled pair.
-    3. With :class:`GpuWtUpsamplingKernel`, zero every full-resolution weight whose cell's
-       downsampled weight is ``<= w_cutoff``; leave every other weight bit-identical.
+    1. Downsample the intensity from ``nfreq`` to ``nfreq_rfi`` channels, into scratch, with
+       :class:`GpuWiDownsamplingKernel`: each downsampled sample is the mean of the good
+       samples of its ``nfreq/nfreq_rfi`` channels, or 0 if there are none. The time axis is
+       not downsampled.
+    2. Run the transforms, in order, on the downsampled intensity and the CALLER's mask, which
+       has ``nfreq_rfi`` channels already. So whatever they mask is masked in the caller's mask.
 
-    Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY
-    (only the weights, zeroed under every downsampled cell whose weight ends up
-    ``<= w_cutoff`` and bit-identical elsewhere), and whatever the transforms do to the
-    downsampled intensity is discarded with the scratch. The transforms' geometry is the
-    INNER one, (nbeams, nfreq/Df, ntime/Dt); the pipeline's own is the full-resolution shape.
+    Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
+    and whatever the transforms do to the downsampled intensity is discarded with the scratch.
+    The transforms' geometry is (nbeams, nfreq_rfi, nfreq_rfi, ntime); the pipeline's own is
+    (nbeams, nfreq, nfreq_rfi, ntime).
 
     An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally
     one element of a :class:`Pipeline`. Like a Pipeline it holds no per-launch state, so one
@@ -42,114 +38,103 @@ class RfiMaskPipeline(GpuContainerBase):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order, at the inner geometry.
-    - ``Df``, ``Dt``, ``w_cutoff`` -- the constructor arguments.
-    - ``nbeams``, ``nfreq``, ``ntime`` -- the FULL-RESOLUTION block shape.
-    - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the two
-      downsampled arrays plus what the transforms need.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the FULL-RESOLUTION geometry.
+    - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the downsampled
+      intensity plus what the transforms need.
     """
 
-    def __init__(self, transforms, Df, Dt, w_cutoff=0.0):
+    def __init__(self, transforms, nfreq):
         """Create an RfiMaskPipeline.
 
         Parameters
         ----------
         transforms : sequence
-            One or more transforms at the INNER geometry (nbeams, nfreq/Df, ntime/Dt), all
-            alike. The inner nfreq and ntime must be multiples of 32 (GpuWiDownsamplingKernel's
-            output tile).
-        Df, Dt : int
-            Downsampling factors in frequency and time, each >= 1 and not both 1: at (1, 1)
-            the bracket would only copy the data, and it is not a no-op even then (the
-            transforms' intensity changes would be discarded), so a Pipeline should be used
-            instead.
-        w_cutoff : float, optional
-            A full-resolution weight is zeroed when its cell's downsampled weight is
-            ``<= w_cutoff`` (strictly: a downsampled weight equal to the cutoff masks). The
-            production chain uses 0.
+            One or more transforms, all with the same geometry (nbeams, nfreq_rfi, nfreq_rfi,
+            ntime): their intensity has one channel per channel of the mask. ``nfreq_rfi`` must
+            be a multiple of 32 (the output tile of GpuWiDownsamplingKernel).
+        nfreq : int
+            The channels of the full-resolution intensity: a multiple of ``nfreq_rfi``, and
+            not equal to it. (With nothing to downsample, the bracket would only copy the
+            intensity, and discard the transforms' changes to it; a Pipeline is what to use.)
         """
-        (transforms, (nbeams, nfreq_ds, ntime_ds)) = self.check_transforms(transforms)
+        (transforms, (nbeams, nfreq_in, nfreq_rfi, ntime)) = self.check_transforms(transforms)
 
-        for (name, x) in (('Df', Df), ('Dt', Dt)):
-            if not (isinstance(x, int) and (x >= 1)):
-                raise ValueError(f'RfiMaskPipeline: expected {name} to be an integer >= 1, got {x!r}')
-        if (Df, Dt) == (1, 1):
-            raise ValueError('RfiMaskPipeline: (Df, Dt) = (1, 1) is not supported. The bracket would'
-                             ' only copy the data (and would still discard the transforms\' intensity'
-                             ' changes); use a Pipeline if you do not need the downsampling')
-        w_cutoff = float(w_cutoff)
-        if not (w_cutoff >= 0.0) or math.isnan(w_cutoff):
-            raise ValueError(f'RfiMaskPipeline: expected w_cutoff >= 0, got {w_cutoff!r}')
-        if (nfreq_ds % 32 != 0) or (ntime_ds % 32 != 0):
-            raise ValueError(f'RfiMaskPipeline: the transforms\' (nfreq, ntime) = ({nfreq_ds}, {ntime_ds})'
-                             f' must both be multiples of 32, the output tile of GpuWiDownsamplingKernel'
-                             f' (the full-resolution shape is then a multiple of (32*Df, 32*Dt))')
+        if nfreq_in != nfreq_rfi:
+            raise ValueError(f'RfiMaskPipeline: the transforms must run at the resolution of the mask'
+                             f' (nfreq == nfreq_rfi), got nfreq={nfreq_in}, nfreq_rfi={nfreq_rfi}')
+        if not isinstance(nfreq, int):
+            raise ValueError(f'RfiMaskPipeline: expected nfreq to be an integer, got {nfreq!r}')
+        if (nfreq < 1) or (nfreq % nfreq_rfi):
+            raise ValueError(f'RfiMaskPipeline: expected nfreq to be a multiple of the channels of the'
+                             f' mask (nfreq_rfi={nfreq_rfi}), got nfreq={nfreq}')
+        if nfreq == nfreq_rfi:
+            raise ValueError(f'RfiMaskPipeline: nfreq == nfreq_rfi == {nfreq} is not supported. The'
+                             f' pipeline would only copy the intensity, and would still discard the'
+                             f" transforms' changes to it. Use a Pipeline if you do not need the"
+                             f' downsampling')
+        if nfreq_rfi % 32:
+            raise ValueError(f'RfiMaskPipeline: nfreq_rfi={nfreq_rfi} must be a multiple of 32, the'
+                             f' output tile of GpuWiDownsamplingKernel')
 
-        # Scratch layout: the downsampled intensity, the downsampled weights, then the
-        # transforms' own scratch. Each piece is padded to a 128-byte boundary
-        # (padded_scratch_nelts()), so all three start on a cache line.
-        ds_nelts = nbeams * nfreq_ds * ntime_ds
-        ds_stride = padded_scratch_nelts(ds_nelts)
-        sub_offset = 2 * ds_stride
-        super().__init__(nbeams, nfreq_ds * Df, ntime_ds * Dt,
-                         sub_offset + self.max_scratch_nelts(transforms))
+        # Scratch layout: the downsampled intensity, then the transforms' own scratch. The first
+        # piece is padded to a 128-byte boundary (padded_scratch_nelts()), so that the second
+        # starts on a cache line.
+        ds_nelts = nbeams * nfreq_rfi * ntime
+        sub_offset = padded_scratch_nelts(ds_nelts)
+        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, sub_offset + self.max_scratch_nelts(transforms))
 
         self.transforms = transforms
-        self.Df = Df
-        self.Dt = Dt
-        self.w_cutoff = w_cutoff
-
-        self._downsampler = GpuWiDownsamplingKernel(Df, Dt, False)
-        self._upsampler = GpuWtUpsamplingKernel(Df, Dt, w_cutoff)
-        self._ds_shape = (nbeams, nfreq_ds, ntime_ds)
+        self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_rfi, 1, False)
+        self._ds_shape = (nbeams, nfreq_rfi, ntime)
         self._ds_nelts = ds_nelts
-        self._ds_stride = ds_stride
         self._sub_offset = sub_offset
 
-    def launch_checked(self, intensity, weights, scratch):
-        # Steps 1-3 of the class docstring. The pipeline's stream is current
+    def launch_checked(self, intensity, rfi_mask, scratch):
+        # Steps 1-2 of the class docstring. The pipeline's stream is current
         # (GpuTransform.launch() made it so), and every launch below defaults to it.
-        (n, stride) = (self._ds_nelts, self._ds_stride)
-        i_ds = scratch[:n].reshape(self._ds_shape)
-        w_ds = scratch[stride:stride+n].reshape(self._ds_shape)
+        i_ds = scratch[:self._ds_nelts].reshape(self._ds_shape)
         sub = scratch[self._sub_offset:]
 
-        self._downsampler.launch(i_ds, w_ds, intensity, weights)
-        self.launch_transforms(i_ds, w_ds, sub)
-        self._upsampler.launch(weights, w_ds)
+        self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
+        self.launch_transforms(i_ds, rfi_mask, sub)
 
     def to_yaml_dict(self):
-        """``{'class_name': 'RfiMaskPipeline', 'Df', 'Dt', 'w_cutoff', 'transforms': [...]}``."""
-        return {'class_name': 'RfiMaskPipeline', 'Df': int(self.Df), 'Dt': int(self.Dt),
-                'w_cutoff': float(self.w_cutoff),
-                'transforms': [t.to_yaml_dict() for t in self.transforms]}
+        """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""
+        return {'class_name': 'RfiMaskPipeline', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
         """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry; the
-        transforms are built at (nbeams, nfreq/Df, ntime/Dt). ``classes`` is passed to the
-        reader of each element (see :meth:`read_yaml_file`)."""
-        cls.check_yaml_keys(d, ['Df', 'Dt', 'w_cutoff', 'transforms'])
-        (Df, Dt) = (d['Df'], d['Dt'])
-        for (name, x) in (('Df', Df), ('Dt', Dt)):
-            if not (isinstance(x, int) and (x >= 1)):
-                raise ValueError(f'RfiMaskPipeline.from_yaml_dict: expected {name} to be an integer >= 1, got {x!r}')
-        if (nfreq % Df != 0) or (ntime % Dt != 0):
-            raise ValueError(f'RfiMaskPipeline.from_yaml_dict: (nfreq, ntime) = ({nfreq}, {ntime}) is not'
-                             f' divisible by (Df, Dt) = ({Df}, {Dt})')
+        transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, ntime). ``classes`` is passed to
+        the reader of each element (see :meth:`read_yaml_file`).
+
+        Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
+        RfiMaskPipeline does not take, with a message that says what to do."""
+
+        extra = [k for k in ('Df', 'Dt', 'w_cutoff') if (isinstance(d, dict) and (k in d))]
+        if extra:
+            raise ValueError(f'RfiMaskPipeline.from_yaml_dict: got the key(s) {extra}, which an RfiMaskPipeline'
+                             f' does not take: it always downsamples from nfreq to nfreq_rfi channels, and'
+                             f' not in time, and its transforms modify the RFI mask of the caller. Delete'
+                             f' these lines from the file. The chain is then the one the file described if'
+                             f' Df = nfreq/nfreq_rfi, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
+
+        cls.check_yaml_keys(d, ['transforms'])
         # The elements are built at the INNER geometry: that is what they will be launched at.
-        transforms = cls.transforms_from_yaml_list(d, nbeams, nfreq // Df, ntime // Dt, classes)
-        return cls(transforms, Df, Dt, d['w_cutoff'])
+        transforms = cls.transforms_from_yaml_list(d, nbeams, nfreq_rfi, nfreq_rfi, ntime, classes)
+        return cls(transforms, nfreq)
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime, nds=1):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From a legacy rf_pipelines ``wi_sub_pipeline`` element, at the given FULL-RESOLUTION
         geometry.
 
         The old object could be given (Df, Dt) directly, or as the downsampled channel count
-        ``nfreq_out`` and the downsampled time resolution ``nds_out`` (relative to the native
-        stream), with 0 meaning "not given"; both spellings are resolved as the old bind step
-        did. ``nds`` is the time downsampling of the data arriving here (1 at top level). The
-        old ``sub_pipeline`` is always a ``pipeline`` in practice; its elements become this
+        ``nfreq_out`` and the downsampled time resolution ``nds_out``, with 0 meaning "not
+        given"; both spellings are resolved as the old bind step did. The element is refused
+        unless it downsamples ``nfreq`` to ``nfreq_rfi`` channels, does not downsample in time,
+        and has ``w_cutoff = 0``, since that is the one thing an RfiMaskPipeline does. The old
+        ``sub_pipeline`` is always a ``pipeline`` in practice; its elements become this
         object's transforms (skipping the inert unported ones, see ``chimefrb.utils``), and a
         bare transform is accepted as a list of one.
         """
@@ -173,17 +158,23 @@ class RfiMaskPipeline(GpuContainerBase):
                 raise ValueError(f'{who}: nfreq={nfreq} is not a multiple of nfreq_out={nfreq_out}')
             Df = nfreq // nfreq_out
 
-        if Dt_j:
-            Dt = Dt_j
-            if nds_out and (nds_out != nds * Dt):
-                raise ValueError(f'{who}: nds_out={nds_out} does not match nds*Dt = {nds}*{Dt}')
-        else:
-            if nds_out % nds:
-                raise ValueError(f'{who}: nds_out={nds_out} is not a multiple of the incoming nds={nds}')
-            Dt = nds_out // nds
+        # The data arriving here are not downsampled in time, so nds_out is Dt.
+        Dt = Dt_j if Dt_j else nds_out
+        if nds_out and (nds_out != Dt):
+            raise ValueError(f'{who}: nds_out={nds_out} does not match Dt={Dt}')
 
-        if (nfreq % Df) or (ntime % Dt):
-            raise ValueError(f'{who}: (nfreq, ntime) = ({nfreq}, {ntime}) is not divisible by (Df, Dt) = ({Df}, {Dt})')
+        if (nfreq % Df) or (nfreq // Df != nfreq_rfi):
+            raise ValueError(f'{who}: this wi_sub_pipeline runs its transforms at nfreq/Df = {nfreq}/{Df} channels,'
+                             f' but the RFI mask has nfreq_rfi={nfreq_rfi}. An RfiMaskPipeline runs its'
+                             f' transforms at the resolution of the mask, so the chain cannot be read at this'
+                             f' geometry; it can be read with nfreq_rfi = nfreq/Df')
+        if Dt != 1:
+            raise ValueError(f'{who}: this wi_sub_pipeline downsamples in time by Dt={Dt}. An RfiMaskPipeline'
+                             f' runs its transforms at full time resolution, so the chain cannot be read')
+        if float(d['w_cutoff']) != 0.0:
+            raise ValueError(f'{who}: this wi_sub_pipeline has w_cutoff={d["w_cutoff"]}. An RfiMaskPipeline'
+                             f' has no cutoff (a sample of the mask is good or masked), which is the old'
+                             f' code with w_cutoff = 0, so the chain cannot be read')
 
         sub = d['sub_pipeline']
         if isinstance(sub, dict) and (sub.get('class_name') == 'pipeline'):
@@ -191,11 +182,11 @@ class RfiMaskPipeline(GpuContainerBase):
             elements = sub['elements']
         else:
             elements = [sub]
-        transforms = cls.transforms_from_json_elements(elements, nbeams, nfreq // Df, ntime // Dt,
-                                                       nds * Dt, 'sub_pipeline')
+        transforms = cls.transforms_from_json_elements(elements, nbeams, nfreq_rfi, nfreq_rfi, ntime,
+                                                       'sub_pipeline')
 
-        return cls(transforms, Df, Dt, float(d['w_cutoff']))
+        return cls(transforms, nfreq)
 
     def __repr__(self):
-        return (f'RfiMaskPipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, ntime={self.ntime},'
-                f' Df={self.Df}, Dt={self.Dt}, w_cutoff={self.w_cutoff}, {len(self.transforms)} transform(s))')
+        return (f'RfiMaskPipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+                f' ntime={self.ntime}, {len(self.transforms)} transform(s))')

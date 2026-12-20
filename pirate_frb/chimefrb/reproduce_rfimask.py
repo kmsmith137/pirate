@@ -78,7 +78,7 @@ def trim_to_blocks(pairs, chunks_per_block, nfiles=0, quiet=False):
 
 
 def _unpack(packed):
-    """(nrfifreq, nt/8) packed bytes -> (nrfifreq, nt) bool, LSB-first, True = unmasked."""
+    """(nchannels, nt/8) packed bytes -> (nchannels, nt) bool, LSB-first, True = unmasked."""
     return np.unpackbits(packed, axis=1, bitorder='little').astype(bool)
 
 
@@ -91,8 +91,9 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
 
     pairs = list_chunk_files(acqdir)
 
-    # The first file's header fixes the chunk length and channel count, which the chain is
-    # built for; every later file must match (ChimePreDedisperser checks).
+    # The first file's header fixes the chunk length and the channel counts, which the chain is
+    # built for: the RFI mask has one channel per coarse channel. Every later file must match
+    # (ChimePreDedisperser checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
     if ntime % md.nt:
         raise ValueError(f'--ntime {ntime} is not a multiple of the chunk length {md.nt}')
@@ -102,7 +103,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     # so the chain is built on the GPU it will run on.
     import cupy as cp
     with cp.cuda.Device(gpu):
-        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, ntime=ntime)
+        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse, ntime=ntime)
     if chain.get_mask_extractor() is None:
         raise ValueError(f'{yaml_file}: the chain contains no RfiMaskExtractor, so there is no'
                          f' mask to compare; convert the legacy json with "pirate_frb cfrb'
@@ -113,8 +114,8 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     paths = [os.path.join(acqdir, name) for name in names]
     atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {ntime}'
                  f' samples): {names[0]} .. {names[-1]}')
-    atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, ntime) = (1, {md.nfreq}, {ntime}),'
-                 f' {chunks_per_block} chunks of {md.nt} samples per block')
+    atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, nfreq_rfi, ntime) = (1, {md.nfreq}, {md.nfreq_coarse},'
+                 f' {ntime}), {chunks_per_block} chunks of {md.nt} samples per block')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's
@@ -136,9 +137,6 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
                     if not chunk.has_rfi_mask:
                         raise ValueError(f'{chunk.filename}: no RFI mask saved (nrfifreq={chunk.nrfifreq});'
                                          f' the L1 server that wrote this acquisition was not saving masks')
-                    if chunk.nrfifreq != cpd.nrfifreq:
-                        raise ValueError(f'{chunk.filename}: the saved mask has {chunk.nrfifreq} channels,'
-                                         f' but the chain\'s extractor runs at {cpd.nrfifreq}')
                     saved_masks.put(np.array(chunk.rfi_mask))
                     cpd.put_chunk(chunk)
             cpd.finish()
@@ -162,7 +160,8 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
             saved = saved_masks.get()
             if np.shape(saved) != np.shape(new):
                 raise ValueError(f'{names[nfiles_done]}: the saved mask has shape {np.shape(saved)}, but the'
-                                 f' chain\'s extractor gives {np.shape(new)} (a different time resolution?)')
+                                 f' chain\'s extractor gives {np.shape(new)}, one channel per coarse channel'
+                                 f' (the file has nrfifreq={np.shape(saved)[0]})')
             (s, n) = (_unpack(saved), _unpack(new))
             n11 = int(np.count_nonzero(s & n))
             n10 = int(np.count_nonzero(s & ~n))

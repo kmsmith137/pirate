@@ -2,8 +2,9 @@
 """Spot test: the mask filler, pirate vs rf_kernels.
 
 Compares pirate_frb.chimefrb.ReferenceMaskFillingKernel -- and GpuMaskFillingKernel, when cupy
-is available -- against the AVX2 kernel of rf_kernels::online_mask_filler, the code that bonsai
-runs between the RFI chain and the dedispersion transform.
+is available, on weights 0 and 1, which its RFI mask can express -- against the AVX2 kernel of
+rf_kernels::online_mask_filler, the code that bonsai runs between the RFI chain and the
+dedispersion transform.
 
 The old code runs in the form mask_fill_in_place(), which returns the filled intensity I' and
 the running weight W separately. bonsai uses the product W*I', which is pirate's output. The
@@ -43,6 +44,7 @@ import harness
 from pirate_frb.chimefrb import ReferenceMaskFillingKernel
 from pirate_frb.chimefrb.test_mask_filling_kernel import (EPS, random_config, random_intensity, random_weights,
                                                           reference_history, state_tolerance, uniform_sigmas)
+from pirate_frb.chimefrb.utils import pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -63,16 +65,19 @@ CONFIGS = ([('production', VAR_WEIGHT, W_CLAMP, 0.5, True),
 
 
 def run_gpu(cp, Gpu, intensity, weights, params, seed, beam_id):
-    """Runs GpuMaskFillingKernel 128 samples at a time, from a zero state. Returns (out, hist),
-    where 'hist' is the state after every fourth block, (3, F, NB/4)."""
-    k = Gpu(F, 128, *params, seed)
+    """Runs GpuMaskFillingKernel 128 samples at a time, from a zero state, with the RFI mask that
+    has a good sample where the weight is 1 (the weights must be 0 or 1). 'params' is
+    (var_weight, w_clamp). Returns (out, hist), where 'hist' is the state after every fourth
+    block, (3, F, NB/4)."""
+    assert np.all((weights == 0) | (weights == 1))
+    k = Gpu(F, F, 128, *params, seed)
     state = k.make_state()
-    (gi, gw) = (cp.asarray(intensity), cp.asarray(weights))
+    (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(weights > 0)))
     out = cp.empty((F, T), dtype=cp.float32)
     hist = np.empty((3, F, NB//4))
     for b in range(NB//4):
         s = slice(128*b, 128*(b+1))
-        k.launch(out[:, s], state, gi[:, s], gw[:, s], beam_id, 128*b)
+        k.launch(out[:, s], state, gi[:, s], gm[:, 4*b:4*(b+1)], beam_id, 128*b)
         hist[:, :, b] = cp.asnumpy(state)
     return (cp.asnumpy(out), hist)
 
@@ -162,8 +167,10 @@ def main():
         dyadic = binary and (np.log2(c) % 1 == 0)
         check_state(t, 'old vs reference', old_hist, hist, weights, c, 1, dyadic)
 
-        if gpu is not None:
-            (gout, ghist) = run_gpu(*gpu, intensity, weights, (lam, c, cut), seed, beam_id)
+        # The GPU takes an RFI mask, which can express weights 0 and 1 only.
+        on_gpu = (gpu is not None) and binary
+        if on_gpu:
+            (gout, ghist) = run_gpu(*gpu, intensity, weights, (lam, c), seed, beam_id)
             check_state(t, 'GPU vs old', ghist, old_hist[:, :, 3::4], weights, c, 2, binary)
 
         # ---- Unmasked samples.
@@ -180,7 +187,7 @@ def main():
         t.check_allclose('reference: W*I', out[~filled], (W * intensity)[~filled], rtol=1.0e-12,
                          why='float64, and the same operations in both')
 
-        if gpu is not None:
+        if on_gpu:
             # The old code's output, computed from what the old code returned.
             want = old[0] * old[1]
             tol = np.abs(intensity) * state_tolerance(weights, state0, hist[:, :, -1], c)[2][:, None]
@@ -196,7 +203,7 @@ def main():
         check_fill(t, 'old', old[0] / np.sqrt(3 * np.where(live, V, 1.0)), live)
         scale = np.where(live, W, 1.0) * np.sqrt(3 * np.where(live, V, 1.0))
         check_fill(t, 'reference', out / scale, live)
-        if gpu is not None:
+        if on_gpu:
             check_fill(t, 'GPU', gout / scale, live)
 
     return t.done()

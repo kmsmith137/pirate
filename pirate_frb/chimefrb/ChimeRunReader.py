@@ -82,7 +82,7 @@ class ChimeRunReader:
       chunk, highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record_from_state`), which the running estimator reads.
-    - ``rfimask.npy`` -- ``(nfiles, nrfifreq, nt_mask // 8)`` uint8: the RFI chain's mask of each
+    - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt // 8)`` uint8: the RFI chain's mask of each
       data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`). Not in runs with
       ``save_rfimask=False`` (``run_acq --no-rfimask``).
 
@@ -387,7 +387,7 @@ class ChimeRunReader:
         return self._load('filler.npy')
 
     def rfimask(self):
-        """The RFI chain's mask of each data file, ``(nfiles, nrfifreq, nt_mask // 8)`` uint8,
+        """The RFI chain's mask of each data file, ``(nfiles, nfreq_rfi, nt // 8)`` uint8,
         memory-mapped, or None if the run did not save it. Each row is bit-packed like a data
         file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
         a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files

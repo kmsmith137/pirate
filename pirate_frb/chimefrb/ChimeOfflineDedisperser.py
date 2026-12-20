@@ -21,12 +21,11 @@ from .ChimeRunWriter import ChimeRunWriter
 
 
 # The mask filler's parameters in CHIME's production bonsai config
-# (bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt), and the cutoff that bonsai
-# hardcodes; see notes/chimefrb.tex, "The mask filler".
+# (bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt); see notes/chimefrb.tex, "The
+# mask filler".
 BONSAI_DT_SAMPLE = 0.00098304
 BONSAI_VARIANCE_TIMESCALE = 200.0
 BONSAI_REWEIGHTING_TIMESCALE = 400.0
-BONSAI_W_CUTOFF = 0.5
 
 # The L1 server's 'intensity_prescale' (ch_frb_l1/l1_configs/l1_production_8beam.yaml).
 REALTIME_PRESCALE = 1.0e-4
@@ -113,11 +112,12 @@ class ChimeOfflineDedisperser:
     - ``config`` -- the DedispersionConfig, and ``rfi_chain`` -- the chain (a GpuTransform).
     - ``seed`` (int) -- the mask filler's seed: it selects the noise put under the mask.
     - ``prescale`` (float) -- multiplies the intensity at decode time.
-    - ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``w_cutoff`` (float)
-      -- the mask filler's parameters (see :meth:`GpuMaskFillingKernel.from_timescales`).
+    - ``dt_sample``, ``variance_timescale``, ``reweighting_timescale`` (float) -- the mask
+      filler's parameters (see :meth:`GpuMaskFillingKernel.from_timescales`).
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
-    - ``nfreq``, ``ntime`` (int) -- channels, and samples per block.
+    - ``nfreq``, ``nfreq_rfi``, ``ntime`` (int) -- channels of the intensity and of the RFI
+      mask, and samples per block.
     - ``prelude`` (bool).
     - ``nthreads`` (int), ``verbose`` (bool).
     - ``cuda_device_id`` (int) -- the GPU the run uses: the one the chain was built on.
@@ -125,8 +125,7 @@ class ChimeOfflineDedisperser:
 
     def __init__(self, dd_config, rfi_chain, seed=0, *, prelude=True, prescale=REALTIME_PRESCALE,
                  dt_sample=BONSAI_DT_SAMPLE, variance_timescale=BONSAI_VARIANCE_TIMESCALE,
-                 reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, w_cutoff=BONSAI_W_CUTOFF,
-                 nfreq_bins=NFREQ_BINS, save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
+                 reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, nfreq_bins=NFREQ_BINS, save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
         """
         Parameters
         ----------
@@ -136,8 +135,9 @@ class ChimeOfflineDedisperser:
             the CHIME configs do.
         rfi_chain : GpuTransform
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
-            with ``nbeams = 1``, the config's channels, and one block of the config's
-            ``time_samples_per_chunk`` samples. It must contain an :class:`RfiMaskExtractor`.
+            with ``nbeams = 1``, the config's channels, one block of the config's
+            ``time_samples_per_chunk`` samples, and the data files' coarse channels as
+            ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
             The run uses the GPU the chain was built on (its ``cuda_device_id``): a transform
             keeps its GPU memory there.
         seed : int, optional
@@ -147,7 +147,7 @@ class ChimeOfflineDedisperser:
             class docstring.
         prescale : float, optional
             As in :class:`ChimePreDedisperser`. The default is the L1 server's.
-        dt_sample, variance_timescale, reweighting_timescale, w_cutoff : float, optional
+        dt_sample, variance_timescale, reweighting_timescale : float, optional
             The mask filler's parameters, in seconds where they are times. The defaults are
             bonsai's production values. The reweighting timescale also sets the prelude's
             length, and must be at least half a block.
@@ -181,8 +181,8 @@ class ChimeOfflineDedisperser:
                              f' ({rfi_chain.nbeams}, {rfi_chain.nfreq}, {rfi_chain.ntime}), and the'
                              f' dedisperser needs (1, {nfreq}, {ntime})')
 
-        (dt_sample, variance_timescale, reweighting_timescale, w_cutoff) = \
-            (float(dt_sample), float(variance_timescale), float(reweighting_timescale), float(w_cutoff))
+        (dt_sample, variance_timescale, reweighting_timescale) = \
+            (float(dt_sample), float(variance_timescale), float(reweighting_timescale))
         if not (dt_sample > 0) or not (variance_timescale > 0) or not (reweighting_timescale > 0):
             raise ValueError('ChimeOfflineDedisperser: expected dt_sample, variance_timescale and'
                              ' reweighting_timescale > 0')
@@ -199,10 +199,10 @@ class ChimeOfflineDedisperser:
         self.dt_sample = dt_sample
         self.variance_timescale = variance_timescale
         self.reweighting_timescale = reweighting_timescale
-        self.w_cutoff = w_cutoff
         self.nfreq_bins = int(nfreq_bins)
         self.save_rfimask = bool(save_rfimask)
         self.nfreq = nfreq
+        self.nfreq_rfi = int(rfi_chain.nfreq_rfi)
         self.ntime = ntime
         self.nthreads = int(nthreads)
         self.cuda_device_id = rfi_chain.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
@@ -309,7 +309,7 @@ class ChimeOfflineDedisperser:
             'prescale': self.prescale,
             'seed': self.seed,
             'filler': {'dt_sample': self.dt_sample, 'variance_timescale': self.variance_timescale,
-                       'reweighting_timescale': self.reweighting_timescale, 'w_cutoff': self.w_cutoff},
+                       'reweighting_timescale': self.reweighting_timescale},
             'nfreq_bins': self.nfreq_bins,
             'host': socket.gethostname(),
             'started': datetime.datetime.fromtimestamp(t_start).isoformat(timespec='seconds'),
@@ -342,8 +342,8 @@ class ChimeOfflineDedisperser:
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        filler = GpuMaskFillingKernel.from_timescales(nfreq, self.ntime, self.dt_sample, self.variance_timescale,
-                                                      self.reweighting_timescale, self.seed, self.w_cutoff)
+        filler = GpuMaskFillingKernel.from_timescales(nfreq, self.nfreq_rfi, self.ntime, self.dt_sample,
+                                                      self.variance_timescale, self.reweighting_timescale, self.seed)
         cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, filler=filler, cuda_device_id=self.cuda_device_id)
         cd = ChimeDedisperser(self.config)
         cd.allocate()
@@ -352,7 +352,7 @@ class ChimeOfflineDedisperser:
         def take_masks(saved):
             nonlocal mask_out
             if mask_out is None:
-                mask_out = [np.empty((cpd.nrfifreq, cpd.nt_mask // 8), dtype=np.uint8) for _ in range(cpb)]
+                mask_out = [np.empty((cpd.nfreq_rfi, cpd.nt // 8), dtype=np.uint8) for _ in range(cpb)]
             new = [cpd.get_rfimask(out=mask_out[j]) for j in range(cpb)]
             return _count_mask_differences(new, saved)
 

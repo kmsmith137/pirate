@@ -30,9 +30,8 @@
 //     docstring (option 2 in notes/docstrings.md), since the python interface IS the
 //     injection.
 //   - ChimeDequantizationKernel (pirate_frb/chimefrb/ChimeDequantizationKernel.py), the step
-//     BEFORE a chain: launch() converts stream=None to the current cupy stream and
-//     rfi_mask=None to an empty array. Its class docstring is here (option 1), like the
-//     other kernels'.
+//     BEFORE a chain: launch() converts stream=None to the current cupy stream. Its class
+//     docstring is here (option 1), like the other kernels'.
 //   - RfiMaskPackingKernel (pirate_frb/chimefrb/RfiMaskPackingKernel.py), the step AFTER
 //     a chain: launch() converts stream=None to the current cupy stream.
 //   - GpuMaskFillingKernel (pirate_frb/chimefrb/GpuMaskFillingKernel.py), another step AFTER
@@ -147,7 +146,7 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 // reaches the python subclass. It hands everything to ONE python method,
 // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
 // which makes the stream current and calls the subclass's launch_checked(intensity,
-// weights, scratch). Keeping the stream and scratch handling in python keeps it readable
+// rfi_mask, scratch). Keeping the stream and scratch handling in python keeps it readable
 // from python. A python class that subclasses GpuTransform directly, rather than
 // GpuPythonTransform, has no such method, and its first launch() is refused here.
 //
@@ -158,7 +157,7 @@ struct PyGpuTransform : public GpuTransform
 {
     using GpuTransform::GpuTransform;
 
-    void launch_checked(Array<float> &intensity, Array<float> &weights,
+    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
                         Array<float> &scratch, cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
@@ -171,7 +170,7 @@ struct PyGpuTransform : public GpuTransform
                                      " GpuTransform directly; see GpuPythonTransform.py");
 
         py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
-        f(intensity, weights, s, reinterpret_cast<uintptr_t>(stream));
+        f(intensity, rfi_mask, s, reinterpret_cast<uintptr_t>(stream));
     }
 };
 
@@ -634,42 +633,29 @@ void register_chimefrb_bindings(pybind11::module &m)
     // handling, the check_yaml_keys() classmethod, and __repr__. The python-only side is
     // GpuPythonTransform (see the trampoline above).
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        .def(py::init<const std::string &, long, long, long, long>(),
-            py::arg("name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("scratch_nelts"),
+        .def(py::init<const std::string &, long, long, long, long, long>(),
+            py::arg("name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("ntime"),
+            py::arg("scratch_nelts"),
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
             "name. Not for direct use: a bare GpuTransform has no computation to launch.")
 
         .def_readonly("nbeams", &GpuTransform::nbeams)
         .def_readonly("nfreq", &GpuTransform::nfreq)
+        .def_readonly("nfreq_rfi", &GpuTransform::nfreq_rfi)
         .def_readonly("ntime", &GpuTransform::ntime)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
         .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
 
         .def("launch",
-            [](const GpuTransform &self, Array<float> &intensity, Array<float> &weights,
-               Array<float> &scratch, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(intensity, weights, scratch, stream);
-            },
-            py::arg("intensity"), py::arg("weights"), py::arg("scratch"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
-            "The raw form of launch(): stream_ptr is an integer. Python callers use the injected\n"
-            "launch(intensity, weights, scratch, stream=None), which wraps this.")
-
-        // INTERIM: launch_masked() and masked_scratch_nelts().
-        .def("launch_masked",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
                Array<float> &scratch, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch_masked(intensity, rfi_mask, scratch, stream);
+                self.launch(intensity, rfi_mask, scratch, stream);
             },
             py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "The raw form of launch_masked(): stream_ptr is an integer.")
-
-        .def("masked_scratch_nelts", &GpuTransform::masked_scratch_nelts, py::arg("nfreq_rfi"),
-            "Float32 scratch elements that launch_masked() needs, for a mask with nfreq_rfi\n"
-            "channels.")
+            py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
+            "The raw form of launch(): stream_ptr is an integer. Python callers use the injected\n"
+            "launch(intensity, rfi_mask, scratch, stream=None), which wraps this.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
@@ -680,16 +666,16 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Per (beam, time sample), independently: fit a piecewise-cubic spline in frequency\n"
         "-- ``nbins`` equal bins, C^1 at the bin edges, 2*(nbins+1) coefficients -- to the\n"
-        "intensity by weighted least squares, and subtract it from every channel. The fit\n"
-        "is regularized by ``epsilon * (sum of weights) / nbins`` times the integrated\n"
-        "squared slope, so a constant baseline is removed exactly and the penalty weakens\n"
-        "with the sample's total weight. Weights are real-valued and nonnegative ({0,1} at\n"
-        "full resolution, integer counts after downsampling, in the production chain), and\n"
-        "are read but never modified. A sample whose weights are all zero is left untouched.\n"
+        "good channels of the intensity by least squares, and subtract it from every channel.\n"
+        "The fit is regularized by ``epsilon * (number of good channels) / nbins`` times the\n"
+        "integrated squared slope, so a constant baseline is removed exactly and the penalty\n"
+        "weakens as more channels are masked. The RFI mask is read but never modified, and can\n"
+        "be coarser in frequency than the intensity. A time sample that is masked in every\n"
+        "channel is left untouched.\n"
         "\n"
         "This reproduces the old code's ESTIMATOR, including its bin geometry to the\n"
         "fraction of a channel, but not its arithmetic: the solve is equilibrated, and a\n"
-        "zero-weight channel contributes exactly zero even if its intensity is NaN. There\n"
+        "masked channel contributes exactly zero even if its intensity is NaN. There\n"
         "is no mask expansion and no conditioning statistic. Validated against\n"
         ":class:`ReferenceSplineDetrender`, a transcription of the old code's own reference;\n"
         "the GPU kernels are those of :class:`pirate_frb.kernels.GpuDetrenderLps2d`,\n"
@@ -699,29 +685,31 @@ void register_chimefrb_bindings(pybind11::module &m)
         "workspace comes from the caller's scratch array, so one instance may be used from\n"
         "any number of streams at once (with one scratch per stream).\n"
         "\n"
-        "launch() modifies ``intensity`` only; ``weights`` is read.\n"
+        "launch() modifies ``intensity`` only; ``rfi_mask`` is read.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``ntime``, ``nbins``, ``epsilon`` -- the constructor arguments.\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``nbins``, ``epsilon`` -- the\n"
+        "  constructor arguments.\n"
         "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
         "- ``nfrange``, ``channels_per_range``, ``solve_threads`` -- launch geometry, derived\n"
         "  in the constructor; of interest to timing runs only.\n")
 
-        .def(py::init<long, long, long, long, double>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("nbins"), py::arg("epsilon"),
+        .def(py::init<long, long, long, long, long, double>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("ntime"), py::arg("nbins"),
+            py::arg("epsilon"),
             "Create a GpuSplineDetrender.\n"
             "\n"
             "Args:\n"
-            "    nbeams, nfreq, ntime: the array shape launch() will be given; ntime a\n"
-            "        positive multiple of 32.\n"
+            "    nbeams, nfreq, nfreq_rfi, ntime: the geometry launch() will be given (see\n"
+            "        GpuTransform).\n"
             "    nbins: equal bins; the spline is C^1 across bin edges.\n"
             "    epsilon: regularization strength (the production chain uses 3e-4).\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on nbeams < 1, ntime not a positive multiple of 32, nbins < 1,\n"
-            "        nfreq < nbins, or epsilon <= 0.")
+            "    RuntimeError: on a geometry that GpuTransform refuses, nbins < 1, nfreq < nbins,\n"
+            "        or epsilon <= 0.")
 
         .def_readonly("nbins", &GpuSplineDetrender::nbins)
         .def_readonly("epsilon", &GpuSplineDetrender::epsilon)
@@ -747,43 +735,46 @@ void register_chimefrb_bindings(pybind11::module &m)
         "the old CHIME FRB search's production RFI chain ran it on.\n"
         "\n"
         "Per (beam, channel, chunk of ``nt_chunk`` samples), independently: fit a polynomial\n"
-        "of degree ``polydeg`` in time to the intensity by weighted least squares (Legendre\n"
-        "basis, no regularization), and subtract it at every sample of the chunk. Before\n"
-        "the solve, a CONDITIONING GATE decides whether the row is fit at all: the normal\n"
+        "of degree ``polydeg`` in time to the good samples of the intensity by least squares\n"
+        "(Legendre basis, no regularization), and subtract it at every sample of the chunk.\n"
+        "Before the solve, a CONDITIONING GATE decides whether the row is fit at all: the normal\n"
         "matrix is Cholesky-factored pivot by pivot, and the row passes only if at every\n"
         "pivot the Schur complement exceeds ``epsilon`` times the diagonal entry. A row that\n"
-        "fails has ALL its weights set to zero and its intensity left untouched -- the\n"
-        "transform's only effect on the weights, and not a corner case: at the production\n"
-        "setting (degree 4, epsilon 0.01, 1024-sample chunks) a channel whose weighted\n"
-        "samples form one contiguous run shorter than about half the chunk is erased for\n"
-        "that chunk.\n"
+        "fails is masked for the whole chunk, and its intensity is left untouched -- the\n"
+        "transform's only effect on the mask, and not a corner case: at the production\n"
+        "setting (degree 4, epsilon 0.01, 1024-sample chunks) a channel whose good samples\n"
+        "form one contiguous run shorter than about half the chunk is erased for that chunk.\n"
+        "The gate depends on the mask alone, so it is evaluated once per channel of the mask,\n"
+        "and channels of the intensity that share a mask channel pass or fail together.\n"
         "\n"
         "This reproduces the old code's ESTIMATOR and gate DECISION, not its arithmetic:\n"
         "the solve is rescaled to unit diagonal first, and a row within float32 roundoff\n"
-        "of the threshold may be decided either way. A NaN intensity at a zero-weight\n"
+        "of the threshold may be decided either way. A NaN intensity at a masked\n"
         "sample contributes exactly zero (the old code let it poison the row). Validated\n"
         "against :class:`ReferencePolynomialDetrender`, a transcription of the old kernel,\n"
         "which also implements the old code's 'freq' variant.\n"
         "\n"
-        "Stateless: one instance may be used from any number of streams at once.\n"
+        "Stateless: one instance may be used from any number of streams at once, with one\n"
+        "scratch per stream.\n"
         "\n"
-        "launch() modifies both arrays: ``intensity`` on rows that pass the gate, ``weights``\n"
+        "launch() modifies both arrays: ``intensity`` on rows that pass the gate, ``rfi_mask``\n"
         "on rows that fail it.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``ntime``, ``polydeg``, ``epsilon``, ``nt_chunk``,\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``polydeg``, ``epsilon``, ``nt_chunk``,\n"
         "  ``warps_per_block`` -- the constructor arguments.\n"
-        "- ``scratch_nelts`` (int) -- always 0: launch() needs no scratch.\n")
+        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs.\n")
 
-        .def(py::init<long, long, long, long, double, long, long>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("polydeg"),
+        .def(py::init<long, long, long, long, long, double, long, long>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("ntime"), py::arg("polydeg"),
             py::arg("epsilon"), py::arg("nt_chunk"), py::arg("warps_per_block") = 16,
             "Create a GpuPolynomialDetrender.\n"
             "\n"
             "Args:\n"
-            "    nbeams, nfreq, ntime: the array shape launch() will be given; ntime a\n"
-            "        positive multiple of nt_chunk (one fit per beam, channel and chunk).\n"
+            "    nbeams, nfreq, nfreq_rfi, ntime: the geometry launch() will be given (see\n"
+            "        GpuTransform); ntime a positive multiple of nt_chunk (one fit per beam,\n"
+            "        channel and chunk).\n"
             "    polydeg: degree of the fit, 0..8 (the production chain uses 4).\n"
             "    epsilon: gate threshold, > 0 (the production chain uses 0.01).\n"
             "    nt_chunk: samples per independent fit; a positive multiple of 64 (the\n"
@@ -791,7 +782,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    warps_per_block: 4, 8 or 16. A performance knob; does not change the result.\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on an argument outside those ranges.")
+            "    RuntimeError: on an argument outside those ranges, or a geometry that GpuTransform\n"
+            "        refuses.")
 
         .def_readonly("polydeg", &GpuPolynomialDetrender::polydeg)
         .def_readonly("epsilon", &GpuPolynomialDetrender::epsilon)
@@ -810,9 +802,12 @@ void register_chimefrb_bindings(pybind11::module &m)
     // documented, once; the clippers are bound as its subclasses.
     py::class_<GpuClipperBase, GpuTransform>(m, "GpuClipperBase",
         "What the chimefrb clippers have in common, on top of GpuTransform: axis,\n"
-        "(Df, Dt), the per-row weighted mean and variance (downsample, transpose if\n"
+        "(Df, Dt), the per-row mean and variance of the good samples (downsample, transpose if\n"
         "axis == FREQ, then GpuWrmsKernel), and the scratch layout. Not constructible on its own:\n"
         "GpuIntensityClipper and GpuStdDevClipper derive from it.\n"
+        "\n"
+        "A clipper's RFI mask has the frequency resolution of the intensity: ``nfreq_rfi`` is\n"
+        "always ``nfreq``, and is not a constructor argument.\n"
         "\n"
         "CHUNKING: every clipper requires ntime == nt_chunk (the array holds exactly one\n"
         "chunk). The old code's ntime = N*nt_chunk behaviour is implemented by the numpy\n"
@@ -846,14 +841,14 @@ void register_chimefrb_bindings(pybind11::module &m)
     // GpuIntensityClipper: Python injections in cpp_transforms.py (the yaml and
     // legacy-json methods; see the top of this file).
     py::class_<GpuIntensityClipper, GpuClipperBase>(m, "GpuIntensityClipper",
-        "Zeroes the weights of samples that sit more than 'sigma' standard deviations from\n"
-        "a weighted mean. A port of rf_kernels::intensity_clipper, the old CHIME FRB\n"
+        "Masks samples that sit more than 'sigma' standard deviations from the mean of the\n"
+        "good samples. A port of rf_kernels::intensity_clipper, the old CHIME FRB\n"
         "search's principal RFI flagger (48 of its production chain's 120 nodes).\n"
         "\n"
         "Three steps, of which only the last is new code: downsample by (Df, Dt), compute\n"
-        "the weighted mean and variance over ``axis`` (GpuWrmsKernel), then mask every\n"
-        "downsampled cell with ``|I_ds - mean| >= sigma*sqrt(var)``, zeroing all Df*Dt\n"
-        "full-resolution weights of a masked cell.\n"
+        "the mean and variance of the good samples over ``axis`` (GpuWrmsKernel), then mask\n"
+        "every downsampled cell with ``|I_ds - mean| >= sigma*sqrt(var)``, i.e. all Df*Dt\n"
+        "full-resolution samples of the cell.\n"
         "\n"
         "Three things are worth knowing before calling it:\n"
         "\n"
@@ -873,7 +868,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "ReferenceIntensityClipper does implement it, so the semantics are pinned down and\n"
         "tested.\n"
         "\n"
-        "launch() modifies ``weights`` only; ``intensity`` is read.")
+        "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
         .def(py::init<long, long, long, long, ClipperAxis, double, long, long, long, double, bool, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("nt_chunk"), py::arg("axis"),
@@ -883,6 +878,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Args:\n"
             "    nbeams, nfreq, ntime: the full-resolution array shape, fixed at construction.\n"
+            "        The mask has nfreq channels too.\n"
             "    nt_chunk: samples per chunk; must equal ntime for now (see CHUNKING above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
@@ -917,21 +913,21 @@ void register_chimefrb_bindings(pybind11::module &m)
     // GpuStdDevClipper: Python injections in cpp_transforms.py (the yaml and
     // legacy-json methods; see the top of this file).
     py::class_<GpuStdDevClipper, GpuClipperBase>(m, "GpuStdDevClipper",
-        "Zeroes whole channels (axis 'time') or whole time samples (axis 'freq') whose variance\n"
+        "Masks whole channels (axis 'time') or whole time samples (axis 'freq') whose variance\n"
         "is an outlier among its peers. A port of rf_kernels::std_dev_clipper, the most\n"
         "numerous transform in the old CHIME FRB search's RFI chain (60 of its 120 nodes).\n"
         "Where GpuIntensityClipper catches samples that are too bright, this catches rows\n"
         "whose NOISE LEVEL is wrong.\n"
         "\n"
-        "Per row, a weighted variance (GpuWrmsKernel at niter=1 -- variances, not standard\n"
-        "deviations, despite the name). Per beam, the mean vbar and standard deviation s of\n"
-        "the nonzero variances (s divides by n, not n-1), computed before anything is\n"
-        "clipped; every row with ``|v - vbar| >= sigma*s`` then has all its weights zeroed.\n"
+        "Per row, the variance of the good samples (GpuWrmsKernel at niter=1 -- variances, not\n"
+        "standard deviations, despite the name). Per beam, the mean vbar and standard deviation\n"
+        "s of the nonzero variances (s divides by n, not n-1), computed before anything is\n"
+        "clipped; every row with ``|v - vbar| >= sigma*s`` is then masked entirely.\n"
         "\n"
         "Two things are worth knowing before calling it:\n"
         "\n"
         "If at most ONE row of a beam has a usable variance, the whole beam's chunk is\n"
-        "zeroed -- including, when exactly one channel has data, that channel. This is the\n"
+        "masked -- including, when exactly one channel has data, that channel. This is the\n"
         "old code's behaviour, reproduced deliberately.\n"
         "\n"
         "If every usable variance in a beam is exactly equal, the outcome is decided by\n"
@@ -942,7 +938,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Axis 'none' is not supported, as in the old code. Like every GpuClipperBase, it\n"
         "requires ntime == nt_chunk (the array holds exactly one chunk).\n"
         "\n"
-        "launch() modifies ``weights`` only; ``intensity`` is read.")
+        "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
         .def(py::init<long, long, long, long, ClipperAxis, double, long, long, bool, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("nt_chunk"), py::arg("axis"),
@@ -951,6 +947,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Args:\n"
             "    nbeams, nfreq, ntime: the full-resolution array shape, fixed at construction.\n"
+            "        The mask has nfreq channels too.\n"
             "    nt_chunk: samples per chunk; must equal ntime for now.\n"
             "    axis: 'time' or 'freq' ('none' is not supported; see above).\n"
             "    sigma: the clip threshold, in units of the standard deviation OF THE\n"
@@ -958,8 +955,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        rows in a beam.\n"
             "    Df, Dt: downsampling factors for frequency and time.\n"
             "    two_pass: use the stabler two-pass form of the per-row variance.\n"
-            "    warps_per_block: performance knob, 4/8/16/32, for the kernel that zeroes the\n"
-            "        weights. Must not change the result. See time_selected().\n"
+            "    warps_per_block: performance knob, 4/8/16/32, for the kernel that masks the\n"
+            "        rows. Must not change the result. See time_selected().\n"
             "\n"
             "Raises:\n"
             "    RuntimeError: on axis NONE; unless ntime == nt_chunk, nfreq is divisible by\n"
@@ -970,7 +967,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("sigma", &GpuStdDevClipper::sigma,
             "Clip threshold, in units of the standard deviation of the variances")
         .def_readonly("warps_per_block", &GpuStdDevClipper::warps_per_block,
-            "Performance knob for the kernel that zeroes the weights (4, 8, 16 or 32)")
+            "Performance knob for the kernel that masks the rows (4, 8, 16 or 32)")
 
         .def_static("time_selected", &GpuStdDevClipper::time_selected,
             py::call_guard<py::gil_scoped_release>(),
@@ -983,40 +980,41 @@ void register_chimefrb_bindings(pybind11::module &m)
     // methods; see the top of this file). Its __init__ also normalizes 'mask_ranges' and
     // 'freq_range' to python floats.
     py::class_<GpuBadChannelMask, GpuTransform>(m, "GpuBadChannelMask",
-        "Zeroes the weights of whole frequency channels. A port of rf_pipelines::badchannel_mask,\n"
-        "which the old CHIME FRB search used at the start of its RFI chain to remove channels\n"
-        "known in advance to be bad.\n"
+        "Masks whole frequency channels. A port of rf_pipelines::badchannel_mask, which the old\n"
+        "CHIME FRB search used at the start of its RFI chain to remove channels known in\n"
+        "advance to be bad.\n"
         "\n"
         "As in the old transform, the channels are given as a list of (lo, hi) frequency ranges\n"
-        "in MHz, together with the band ``freq_range`` that the ``nfreq`` channels span, channel\n"
-        "0 at the top. The constructor converts them to a per-channel ``keep`` array with the old\n"
-        "code's arithmetic, including its quirks; ``badchannel_keep()`` is the python\n"
-        "transcription of that arithmetic, and its docstring states the rule.\n"
+        "in MHz, together with the band ``freq_range`` that the channels span, channel 0 at the\n"
+        "top. The constructor converts them to a per-channel ``keep`` array with the old code's\n"
+        "arithmetic, including its quirks; ``badchannel_keep()`` is the python transcription of\n"
+        "that arithmetic, and its docstring states the rule.\n"
         "\n"
-        "A masked channel is set to +0.0, whatever it held (the old code stores a literal 0),\n"
-        "and every other weight is left bit-identical. The kernel writes only the zeros, so its\n"
-        "cost is proportional to the number of masked channels. Nothing depends on time, so\n"
-        "ntime may be anything.\n"
+        "The channels are those of the RFI mask (``nfreq_rfi`` of them), not of the intensity.\n"
+        "If the mask is coarser, then a mask channel that is only partly inside a range is\n"
+        "masked in full. The kernel writes only the masked channels, so its cost is proportional\n"
+        "to their number.\n"
         "\n"
-        "launch() modifies ``weights`` only; ``intensity`` is checked and never touched.\n"
+        "launch() modifies ``rfi_mask`` only; ``intensity`` is checked and never touched.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``ntime``, ``mask_ranges``, ``freq_range``,\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``mask_ranges``, ``freq_range``,\n"
         "  ``warps_per_block`` -- the constructor arguments.\n"
-        "- ``nmasked`` (int) -- number of masked channels.\n"
-        "- ``keep`` (cupy uint8 array, shape (nfreq,)) -- 1 = keep, 0 = mask.\n"
+        "- ``nmasked`` (int) -- number of masked channels of the RFI mask.\n"
+        "- ``keep`` (cupy uint8 array, shape (nfreq_rfi,)) -- 1 = keep, 0 = mask.\n"
         "- ``scratch_nelts`` (int) -- always 0: launch() needs no scratch.\n")
 
-        .def(py::init<long, long, long, const std::vector<std::pair<double,double>> &,
+        .def(py::init<long, long, long, long, const std::vector<std::pair<double,double>> &,
                       std::pair<double,double>, long>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("ntime"), py::arg("mask_ranges"),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("ntime"), py::arg("mask_ranges"),
             py::arg("freq_range"), py::arg("warps_per_block") = 4,
             py::call_guard<py::gil_scoped_release>(),   // copies 'keep' to the GPU; pure C++
             "Create a GpuBadChannelMask.\n"
             "\n"
             "Args:\n"
-            "    nbeams, nfreq, ntime: the array shape launch() will be given.\n"
+            "    nbeams, nfreq, nfreq_rfi, ntime: the geometry launch() will be given (see\n"
+            "        GpuTransform).\n"
             "    mask_ranges: sequence of (lo, hi) pairs in MHz, each with lo < hi, in any\n"
             "        order; overlaps are fine.\n"
             "    freq_range: (lo, hi) of the band in MHz; (400, 800) for CHIME.\n"
@@ -1024,8 +1022,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        result. See time_selected().\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on nbeams, nfreq or ntime < 1; a range with lo >= hi, or one\n"
-            "        lying entirely outside the band or strictly covering it (to mask every\n"
+            "    RuntimeError: on a geometry that GpuTransform refuses; a range with lo >= hi, or\n"
+            "        one lying entirely outside the band or strictly covering it (to mask every\n"
             "        channel, pass the band itself); freq_range with lo >= hi; or an\n"
             "        unsupported warps_per_block.")
 
@@ -1043,27 +1041,28 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // ChimeDequantizationKernel: Python injections in ChimeDequantizationKernel.py:
-    //   - launch, launch_masked: convert stream=None to the current cupy stream
-    //   - launch: also converts rfi_mask=None to an empty array (the ksgpu caster cannot
-    //     convert None)
+    //   - launch: converts stream=None to the current cupy stream
     py::class_<ChimeDequantizationKernel>(m, "ChimeDequantizationKernel",
-        "Turns one AssembledChunk's raw arrays into the (intensity, weights) pair the ported\n"
+        "Turns one AssembledChunk's raw arrays into the (intensity, rfi_mask) pair the ported\n"
         "RFI chain runs on, on the GPU::\n"
         "\n"
         "    intensity[f,t] = (scales[ifc,itc] * scale) * data[f,t] + (offsets[ifc,itc] * scale)\n"
-        "    weights[f,t]   = 0 where data is 0 or 255 (the saturation sentinels), else 1\n"
         "\n"
-        "where ``ifc = f/nupfreq`` and ``itc = t/16``, and where -- if ``apply_rfimask`` is\n"
-        "True -- both outputs are instead +0.0 wherever the file's RFI mask marks the sample\n"
-        "bad. ``scale`` is the CHIME L1 server's ``intensity_prescale`` (1e-4 in production),\n"
-        "applied as its decode applied it: the two products are rounded to float32 first,\n"
-        "then one fused multiply-add. With scale = 1 the products are exact.\n"
+        "where ``ifc = f/nupfreq`` and ``itc = t/16``. ``scale`` is the CHIME L1 server's\n"
+        "``intensity_prescale`` (1e-4 in production), applied as its decode applied it: the two\n"
+        "products are rounded to float32 first, then one fused multiply-add. With scale = 1 the\n"
+        "products are exact.\n"
         "\n"
-        "This is the GPU version of :meth:`AssembledChunk.decode_intensity` and\n"
-        ":meth:`AssembledChunk.decode_weights`, and agrees with them BIT FOR BIT. See\n"
-        ":class:`AssembledChunk` for what the mask's polarity and resolution mean. Note the\n"
-        "class name: ``pirate_frb.kernels.GpuDequantizationKernel`` is a different operation\n"
-        "on a different data format.\n"
+        "The RFI mask has one bit per (coarse channel, time sample), in the format of\n"
+        ":func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`. A sample is masked if the data are 0 or\n"
+        "255 (the values that mean \"missing\") in ANY fine channel of the coarse channel. The\n"
+        "intensity does not depend on this: every sample gets its decoded value.\n"
+        "\n"
+        "This is the GPU version of :meth:`AssembledChunk.decode_intensity` with\n"
+        "``apply_rfimask=False``, and agrees with it BIT FOR BIT. The RFI mask that a data file\n"
+        "carries is not used; a caller who wants it can AND it with the output mask, since the\n"
+        "two have the same layout. Note the class name: ``pirate_frb.kernels.GpuDequantizationKernel``\n"
+        "is a different operation on a different data format.\n"
         "\n"
         "The kernel does NOT copy anything to the GPU -- its inputs are cupy arrays, and\n"
         "getting a chunk there is the caller's job.")
@@ -1075,9 +1074,9 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Args:\n"
             "    nfreq: fine frequency channels\n"
-            "    nt: time samples, which must equal 16*nt_coarse\n"
-            "    nfreq_coarse: coarse channels, one (scale, offset) row each; must divide\n"
-            "        nfreq\n"
+            "    nt: time samples, which must equal 16*nt_coarse, and be a multiple of 32\n"
+            "    nfreq_coarse: coarse channels, one (scale, offset) row and one mask channel\n"
+            "        each; must divide nfreq\n"
             "    nt_coarse: (scale, offset) columns\n"
             "    warps_per_block: performance knob, 4/8/16/32. Must not change the result.\n"
             "        See time_selected().\n"
@@ -1088,12 +1087,12 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "Raises:\n"
             "    RuntimeError: on non-positive geometry, nfreq_coarse not dividing nfreq,\n"
-            "        nt != 16*nt_coarse, or an unsupported warps_per_block.")
+            "        nt != 16*nt_coarse, nt not a multiple of 32, or an unsupported warps_per_block.")
 
         .def_readonly("nfreq", &ChimeDequantizationKernel::nfreq, "Fine frequency channels")
         .def_readonly("nt", &ChimeDequantizationKernel::nt, "Time samples, == 16*nt_coarse")
         .def_readonly("nfreq_coarse", &ChimeDequantizationKernel::nfreq_coarse,
-            "Coarse channels: one (scale, offset) row each")
+            "Coarse channels: one (scale, offset) row and one mask channel each")
         .def_readonly("nt_coarse", &ChimeDequantizationKernel::nt_coarse,
             "(scale, offset) columns, == nt/16")
         .def_readonly("nupfreq", &ChimeDequantizationKernel::nupfreq,
@@ -1103,55 +1102,22 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_static("time_selected", &ChimeDequantizationKernel::time_selected,
             py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks at the production CHIME geometry, with and without the\n"
-            "RFI mask (called via 'python -m pirate_frb time --cfrb')")
+            "Run timing benchmarks at the production CHIME geometry (called via\n"
+            "'python -m pirate_frb time --cfrb')")
 
         .def("launch",
-            [](const ChimeDequantizationKernel &self, Array<float> &intensity,
-               Array<float> &weights, const Array<float> &scales, const Array<float> &offsets,
-               const Array<uint8_t> &data, const Array<uint8_t> &rfi_mask, bool apply_rfimask,
-               float scale, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(intensity, weights, scales, offsets, data, rfi_mask,
-                            apply_rfimask, scale, stream);
-            },
-            py::arg("intensity"), py::arg("weights"), py::arg("scales"), py::arg("offsets"),
-            py::arg("data"), py::arg("rfi_mask"), py::arg("apply_rfimask"), py::arg("scale"),
-            py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "GPU kernel launch (async, does not sync stream).\n"
-            "\n"
-            "Args:\n"
-            "    intensity: cupy float32 array, shape (nfreq, nt), on GPU. Fully overwritten.\n"
-            "        PARTIALLY CONTIGUOUS: the time stride must be 1, but the frequency\n"
-            "        stride is free (>= nt), so this may be a column slice of a larger block.\n"
-            "    weights: same rules as 'intensity', and its own frequency stride. Fully\n"
-            "        overwritten. Must not be the same array as 'intensity'.\n"
-            "    scales: cupy float32 array, shape (nfreq_coarse, nt_coarse), contiguous, on\n"
-            "        GPU. Read only.\n"
-            "    offsets: same as 'scales'.\n"
-            "    data: cupy uint8 array, shape (nfreq, nt), contiguous, on GPU. Read only.\n"
-            "    rfi_mask: cupy uint8 array, shape (nrfifreq, nt/8), contiguous, on GPU,\n"
-            "        bit-packed LSB-first with a SET bit meaning GOOD data. nrfifreq must\n"
-            "        divide nfreq. Ignored when apply_rfimask is False, and may then be empty.\n"
-            "    apply_rfimask: if True, both outputs are +0.0 wherever the mask marks the\n"
-            "        sample bad. No default, as for AssembledChunk.decode_intensity().\n"
-            "    scale: multiplies the scales and offsets before the decode (see the class\n"
-            "        docstring); 1 for no scaling.\n"
-            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
-
-        // INTERIM: launch_masked()
-        .def("launch_masked",
             [](const ChimeDequantizationKernel &self, Array<float> &intensity, Array<uint> &rfi_mask,
                const Array<float> &scales, const Array<float> &offsets, const Array<uint8_t> &data,
                float scale, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch_masked(intensity, rfi_mask, scales, offsets, data, scale, stream);
+                self.launch(intensity, rfi_mask, scales, offsets, data, scale, stream);
             },
             py::arg("intensity"), py::arg("rfi_mask"), py::arg("scales"), py::arg("offsets"),
             py::arg("data"), py::arg("scale"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "The raw form of launch_masked(): stream_ptr is an integer.")
+            "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
+            "ChimeDequantizationKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
+            "'stream'.")
         ;
 
     // RfiMaskPackingKernel: Python injections in RfiMaskPackingKernel.py:
@@ -1234,11 +1200,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // GpuMaskFillingKernel: Python injections in GpuMaskFillingKernel.py:
-    //   - launch, launch_masked: convert stream=None to the current cupy stream
+    //   - launch: converts stream=None to the current cupy stream
     //   - make_state: allocates a zeroed state array
     //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
     py::class_<GpuMaskFillingKernel>(m, "GpuMaskFillingKernel",
-        "The step between the RFI chain and tree gridding: turns the (intensity, weights) pair\n"
+        "The step between the RFI chain and tree gridding: turns the (intensity, rfi_mask) pair\n"
         "that a chain leaves behind into the one array that is dedispersed, on the GPU. A port\n"
         "of ``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
         "\n"
@@ -1249,53 +1215,52 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Time is processed in order, in blocks of 32 samples. Each channel has a state, with\n"
         "three numbers: V (running variance), D (the denominator of the running variance), and\n"
         "W (running weight), all zero at the start of a stream. For a block with intensities\n"
-        "``I[t]`` and weights ``w[t]``::\n"
+        "``I[t]``, where the sums run over the good samples::\n"
         "\n"
-        "    wbar = sum_t w[t] / 32\n"
+        "    wbar = (number of good samples) / 32\n"
         "    a = (1 - var_weight) * D\n"
         "    b = var_weight * wbar\n"
         "\n"
-        "    V <- (a*V + b*v) / (a+b),  where v = (sum_t w[t] I[t]^2) / (sum_t w[t])   [unless b=0]\n"
+        "    V <- (a*V + b*v) / (a+b),  where v = (mean of I[t]^2)   [unless b=0]\n"
         "    D <- a+b\n"
         "    W <- wbar, but changing by at most w_clamp\n"
         "\n"
-        "    out[t] = W * I[t]              if w[t] > w_cutoff\n"
-        "           = W * sqrt(3V) * u[t]   otherwise, with u[t] uniform on (-1,1)\n"
+        "    out[t] = W * I[t]              at a good sample\n"
+        "           = W * sqrt(3V) * u[t]   at a masked sample, with u[t] uniform on (-1,1)\n"
         "\n"
         "Notes:\n"
         "\n"
         "- The kernel itself is stateless: the caller owns the state array, see\n"
         "  :meth:`make_state`.\n"
+        "- The RFI mask can be coarser in frequency than the intensity (``nfreq_rfi`` channels).\n"
+        "  The state and the random numbers are per channel of the intensity.\n"
         "- The mean of the intensity is assumed to be zero, which is what the detrenders at the\n"
         "  end of the chain are for.\n"
-        "- A weight in (0, w_cutoff] counts in V, D, and W, and its sample is then replaced.\n"
-        "- A NaN or negative weight counts as masked. The intensity of a sample with ``w <= 0``\n"
-        "  has no effect, and may be NaN or inf. A NaN or inf where ``w > 0`` propagates into V,\n"
-        "  and stays.\n"
+        "- The intensity of a masked sample has no effect, and may be NaN or inf. A NaN or inf at\n"
+        "  a good sample propagates into V, and stays.\n"
         "- Random numbers are a function of (seed, beam_id, channel, absolute time sample). So\n"
         "  the output is reproducible, and does not depend on how the data are split into\n"
         "  launches.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nfreq`` (int) -- frequency channels.\n"
+        "- ``nfreq``, ``nfreq_rfi`` (int) -- frequency channels of the intensity and of the mask.\n"
         "- ``nt`` (int) -- time samples per launch, a multiple of 128.\n"
-        "- ``var_weight``, ``w_clamp``, ``w_cutoff`` (float) -- see formulas above.\n"
+        "- ``var_weight``, ``w_clamp`` (float) -- see formulas above.\n"
         "- ``seed`` (int) -- 64 bits, selects random numbers.\n"
         "- ``warps_per_block`` (int) -- performance knob (4, 8, 16 or 32).")
 
-        .def(py::init<long, long, double, double, double, uint64_t, long>(),
-            py::arg("nfreq"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
-            py::arg("w_cutoff"), py::arg("seed"), py::arg("warps_per_block") = 32,
+        .def(py::init<long, long, long, double, double, uint64_t, long>(),
+            py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
+            py::arg("seed"), py::arg("warps_per_block") = 32,
             "Create a GpuMaskFillingKernel. See also :meth:`from_timescales`.\n"
             "\n"
             "Args:\n"
-            "    nfreq: frequency channels\n"
+            "    nfreq: frequency channels of the intensity\n"
+            "    nfreq_rfi: frequency channels of the RFI mask, a divisor of nfreq\n"
             "    nt: time samples per launch, which must be a multiple of 128\n"
             "    var_weight: see the formulas in the class docstring. Must be > 0 and < 0.2.\n"
             "    w_clamp: see the formulas in the class docstring. Must be > 0.\n"
-            "    w_cutoff: a sample with weight <= w_cutoff is replaced by noise. Must be >= 0.\n"
-            "        The comparison is made in float32, against ``float32(w_cutoff)``.\n"
             "    seed: selects random numbers (64 bits)\n"
             "    warps_per_block: performance knob, 4/8/16/32. Does not change the result.\n"
             "        See time_selected().\n"
@@ -1304,10 +1269,10 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    RuntimeError: if an argument is invalid.")
 
         .def_readonly("nfreq", &GpuMaskFillingKernel::nfreq)
+        .def_readonly("nfreq_rfi", &GpuMaskFillingKernel::nfreq_rfi)
         .def_readonly("nt", &GpuMaskFillingKernel::nt)
         .def_readonly("var_weight", &GpuMaskFillingKernel::var_weight)
         .def_readonly("w_clamp", &GpuMaskFillingKernel::w_clamp)
-        .def_readonly("w_cutoff", &GpuMaskFillingKernel::w_cutoff)
         .def_readonly("seed", &GpuMaskFillingKernel::seed)
         .def_readonly("warps_per_block", &GpuMaskFillingKernel::warps_per_block)
 
@@ -1318,30 +1283,17 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("launch",
             [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,
-               const Array<float> &intensity, const Array<float> &weights, long beam_id, long t0,
+               const Array<float> &intensity, const Array<uint> &rfi_mask, long beam_id, long t0,
                uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(out, state, intensity, weights, beam_id, t0, stream);
+                self.launch(out, state, intensity, rfi_mask, beam_id, t0, stream);
             },
-            py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("weights"),
+            py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("rfi_mask"),
             py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
             "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
             "GpuMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
             "'stream'.")
-
-        // INTERIM: launch_masked()
-        .def("launch_masked",
-            [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,
-               const Array<float> &intensity, const Array<uint> &rfi_mask, long beam_id, long t0,
-               uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch_masked(out, state, intensity, rfi_mask, beam_id, t0, stream);
-            },
-            py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("rfi_mask"),
-            py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "The raw form of launch_masked(): stream_ptr is an integer.")
         ;
 
     // GpuWtUpsamplingKernel: Python injections in cpp_transforms.py:

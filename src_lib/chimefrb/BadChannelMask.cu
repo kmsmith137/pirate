@@ -21,48 +21,12 @@ namespace chimefrb {
 
 // -------------------------------------------------------------------------------------------------
 //
-// The kernel: one warp per (beam, channel) row of the weights array.
-//
-// A warp whose channel is kept returns at once, having read one byte. A warp whose channel is
-// masked stores zeros over its row, and never reads the weights. So the kernel's traffic is
-// exactly the masked rows, and a masked channel comes out +0.0 whatever it held -- which is
-// what the old code does (it stores a literal 0, not a multiply).
-//
-// The row loop's bound (t < T) doubles as the tail predicate, so there is no divisibility
-// requirement on anything. Nothing is templated and nothing synchronizes, so the warp count is
-// a runtime parameter, taken from blockDim.y (the rule in WiDownsamplingKernel.cu).
-//
-// Single-float stores, not float4: on an L40S, float4 stores measured no faster at any mask
-// time_selected() tries, so the simpler loop stays.
+// The kernel: one warp per (beam, mask channel), which clears all 'nw' words of a channel with
+// keep == 0, and otherwise returns after reading one byte. So no two warps touch the same word, and
+// the mask is never read. The number of warps per block is a runtime parameter (blockDim.y).
 
 __global__ void __launch_bounds__(1024)
-badchannel_mask_kernel(float *weights, const uint8_t *keep, long F, long T, long nrows)
-{
-    // Rows of the (B, F, T) array are numbered row = b*F + f, so the channel is row % F: one
-    // integer division per warp.
-    const long row = long(blockIdx.x) * blockDim.y + threadIdx.y;
-
-    if ((row >= nrows) || keep[row % F])
-        return;
-
-    // Per-warp offset. Before: 'weights' has shape (B*F, T), contiguous.
-    // After: 'w' has shape (T,), contiguous. The per-thread offset is applied in the loop.
-    float *w = weights + row*T;
-
-    // Each store instruction writes 32 consecutive floats: one 128-byte cache line per warp
-    // when the row is 128-byte aligned (T % 32 == 0, as in the chain), two otherwise.
-    for (long t = threadIdx.x; t < T; t += 32)
-        w[t] = 0.0f;
-}
-
-
-// The kernel, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights. One warp per
-// (beam, mask channel), which clears all 'nw' words of a channel with keep == 0, and otherwise
-// returns after reading one byte. So no two warps touch the same word, and the mask is never
-// read. The number of warps per block is a runtime parameter (blockDim.y).
-
-__global__ void __launch_bounds__(1024)
-badchannel_rfi_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_rfi, long nw, long nrows)
+badchannel_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_rfi, long nw, long nrows)
 {
     // Rows of the (B, nfreq_rfi, nw) array are numbered row = b*nfreq_rfi + f.
     const long row = long(blockIdx.x) * blockDim.y + threadIdx.y;
@@ -91,8 +55,9 @@ badchannel_rfi_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_rfi, 
 static constexpr double BADCHANNEL_FUDGE = 1.0e-3;
 
 
-// Returns the host 'keep' array, shape (nfreq,), 1 = keep, 0 = mask. Throws where the old
-// code throws (see the constructor comment in the header).
+// Returns the host 'keep' array, shape (nfreq,), 1 = keep, 0 = mask. Here, 'nfreq' is the number of
+// channels of the RFI mask. Throws where the old code throws (see the constructor comment in the
+// header).
 static Array<uint8_t> _host_keep(const vector<pair<double,double>> &mask_ranges, long nfreq,
                                  pair<double,double> freq_range)
 {
@@ -100,7 +65,7 @@ static Array<uint8_t> _host_keep(const vector<pair<double,double>> &mask_ranges,
     const double fhi = freq_range.second;
 
     if (nfreq < 1)
-        throw runtime_error("GpuBadChannelMask: expected nfreq >= 1");
+        throw runtime_error("GpuBadChannelMask: expected nfreq_rfi >= 1");
     if (!(flo < fhi)) {
         stringstream ss;
         ss << "GpuBadChannelMask: expected freq_range=(lo, hi) with lo < hi, got (" << flo << ", " << fhi << ")";
@@ -194,19 +159,19 @@ static long _count_masked(const Array<uint8_t> &keep)
 }
 
 
-GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long ntime_,
+GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_) :
-    GpuBadChannelMask(nbeams_, nfreq_, ntime_, mask_ranges_, freq_range_, warps_per_block_,
-                      _host_keep(mask_ranges_, nfreq_, freq_range_))
+    GpuBadChannelMask(nbeams_, nfreq_, nfreq_rfi_, ntime_, mask_ranges_, freq_range_, warps_per_block_,
+                      _host_keep(mask_ranges_, nfreq_rfi_, freq_range_))
 { }
 
 
-GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long ntime_,
+GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_,
                                      const Array<uint8_t> &host_keep) :
-    GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, ntime_, /*scratch_nelts=*/0),
+    GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, nfreq_rfi_, ntime_, /*scratch_nelts=*/0),
     mask_ranges(mask_ranges_),
     freq_range(freq_range_),
     warps_per_block(_checked_warps(warps_per_block_)),
@@ -215,54 +180,21 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long ntime_,
 { }
 
 
-void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<float> &weights,
+void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
                                        Array<float> &scratch, cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)
         return;
 
-    const long nrows = nbeams * nfreq;
-    const long nblocks = (nrows + warps_per_block - 1) / warps_per_block;
-    const dim3 nthreads(32, warps_per_block);
-
-    badchannel_mask_kernel <<< nblocks, nthreads, 0, stream >>>
-        (weights.data, keep.data, nfreq, ntime, nrows);
-
-    CUDA_PEEK("badchannel_mask_kernel");
-}
-
-
-// INTERIM
-void GpuBadChannelMask::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                              Array<float> &scratch, cudaStream_t stream) const
-{
-    const long nfreq_rfi = rfi_mask.shape[1];
-    Array<uint8_t> keep_rfi = keep;
-    long nmasked_rfi = nmasked;
-
-    if (nfreq_rfi != nfreq) {
-        Array<uint8_t> host_keep = _host_keep(mask_ranges, nfreq_rfi, freq_range);
-        nmasked_rfi = _count_masked(host_keep);
-        keep_rfi = host_keep.to_gpu();
-    }
-
-    // The kernel would do nothing, but it would still cost a launch.
-    if (nmasked_rfi == 0)
-        return;
-
     const long nrows = nbeams * nfreq_rfi;
     const long nblocks = (nrows + warps_per_block - 1) / warps_per_block;
     const dim3 nthreads(32, warps_per_block);
 
-    badchannel_rfi_mask_kernel <<< nblocks, nthreads, 0, stream >>>
-        (rfi_mask.data, keep_rfi.data, nfreq_rfi, ntime/32, nrows);
+    badchannel_mask_kernel <<< nblocks, nthreads, 0, stream >>>
+        (rfi_mask.data, keep.data, nfreq_rfi, ntime/32, nrows);
 
-    CUDA_PEEK("badchannel_rfi_mask_kernel");
-
-    // The kernel must finish before 'keep_rfi' is freed.
-    if (nfreq_rfi != nfreq)
-        CUDA_CALL(cudaStreamSynchronize(stream));
+    CUDA_PEEK("badchannel_mask_kernel");
 }
 
 
@@ -272,7 +204,7 @@ void GpuBadChannelMask::launch_masked_checked(Array<float> &intensity, Array<uin
 static const char *_timing_mask_names[4] = {
     "one channel",
     "every 8th channel",
-    "one contiguous run of F/8 channels",
+    "one contiguous run of an eighth of the channels",
     "all channels"
 };
 
@@ -307,39 +239,40 @@ void GpuBadChannelMask::time_selected()
     // The production chain runs this once per chunk, at 1024 channels, with 12.6% of them
     // masked in a few contiguous runs. The four masks bracket that: the fixed cost of a launch
     // (one channel), an eighth of the channels spread evenly or bunched together, and all of
-    // them, which is a plain memset and is timed against one.
+    // them, which is a plain memset and is timed against one. The whole mask is only 4 MB, so
+    // these times are mostly the fixed cost.
     const long B = 8, F = 1024, T = 4096;
     const pair<double,double> band = { 400.0, 800.0 };
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
 
-    // The kernel never reads the weights, so one array serves every launch, and its contents
-    // do not matter. The intensity is checked and never read; the scratch is unused.
+    // The kernel never reads the mask, so one array serves every launch, and its contents do not
+    // matter. The intensity is checked and never read; the scratch is unused.
     Array<float> intensity({B, F, T}, af_gpu | af_zero);
-    Array<float> weights({B, F, T}, af_gpu | af_zero);
+    Array<uint> rfi_mask({B, F, T/32}, af_gpu | af_zero);
     Array<float> scratch({1}, af_gpu | af_zero);
-    const double full = 4.0 * B * F * T;
+    const double full = 4.0 * rfi_mask.size;
 
     for (int which = 0; which < 4; which++) {
         vector<pair<double,double>> ranges = _timing_ranges(F, which, band);
-        GpuBadChannelMask probe(B, F, T, ranges, band);
+        GpuBadChannelMask probe(B, F, F, T, ranges, band);
 
-        // Predicted traffic: the masked rows, written once. Nothing is read but 'keep'.
-        const double nbytes = 4.0 * B * T * probe.nmasked;
+        // Predicted traffic: the masked channels, written once. Nothing is read but 'keep'.
+        const double nbytes = 4.0 * B * (T/32) * probe.nmasked;
 
         cout << "\nGpuBadChannelMask::time_selected()\n"
              << "    mask = " << _timing_mask_names[which] << " (" << probe.nmasked << " of "
              << F << " channels), (B, F, T) = (" << B << ", " << F << ", " << T << ")\n"
              << "    predicted traffic = " << (nbytes / 1.0e6) << " MB of writes = "
-             << (nbytes / full) << " full-array passes" << endl;
+             << (nbytes / full) << " passes over the mask" << endl;
 
         for (long W: warp_counts) {
-            GpuBadChannelMask bcm(B, F, T, ranges, band, W);
+            GpuBadChannelMask bcm(B, F, F, T, ranges, band, W);
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
 
             while (kt.next()) {
-                bcm.launch(intensity, weights, scratch, kt.stream);
+                bcm.launch(intensity, rfi_mask, scratch, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }
@@ -354,12 +287,12 @@ void GpuBadChannelMask::time_selected()
             double dt = 0.0;
 
             while (kt.next()) {
-                CUDA_CALL(cudaMemsetAsync(weights.data, 0, size_t(full), kt.stream));
+                CUDA_CALL(cudaMemsetAsync(rfi_mask.data, 0, size_t(full), kt.stream));
                 if (kt.warmed_up)
                     dt = kt.dt;
             }
 
-            cout << "    cudaMemsetAsync of the whole array, for comparison:  dt = "
+            cout << "    cudaMemsetAsync of the whole mask, for comparison:  dt = "
                  << (dt * 1.0e6) << " us,  bandwidth = " << (full / dt / 1.0e9) << " GB/s" << endl;
         }
     }

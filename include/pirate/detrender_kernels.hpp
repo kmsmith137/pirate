@@ -277,36 +277,6 @@ struct CoarseBitMaskInput
     }
 };
 
-// INTERIM: the float32 version of pirate::chimefrb::GpuSplineDetrender is its only user.
-//
-// Real-valued nonnegative weights, with one element per datum: shape (M, nfreq, nbuf),
-// contiguous. The fit is weighted least squares. Kernel 3 subtracts the model at EVERY channel,
-// and never accesses the weights.
-struct WeightedInput
-{
-    using arg_t = const float *;
-
-    const float *weights;   // shape (nfreq,), stride nbuf
-    int nbuf;
-
-    __device__ __forceinline__ WeightedInput(arg_t arg, int m, int t, int nfreq, int nbuf_) :
-        weights(arg + (long(m)*nfreq)*nbuf_ + t), nbuf(nbuf_)
-    { }
-
-    __device__ __forceinline__ void load(int f, float d, float &w, float &wd) const
-    {
-        const float wt = weights[long(f)*nbuf];
-        w  = wt;
-        wd = (wt != 0.0f) ? wt*d : 0.0f;
-    }
-
-    __device__ __forceinline__ void store(int f, float *data, float dv, float model, bool bad) const
-    {
-        *data = dv - model;
-    }
-};
-
-
 // Regulator-strength policies (kernel 2). With FixedStrength the regulator is
 // reg_strength * R. With WeightScaledStrength it is (reg_strength * W_tot[t]) * R, where
 // W_tot[t] is the total weight of the window-centre sample, and kernel 2 computes W_tot

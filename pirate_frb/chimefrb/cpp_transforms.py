@@ -46,10 +46,16 @@ class GpuTransformInjections:
     """Base class of every chimefrb transform: anything a :class:`Pipeline` or
     :class:`RfiMaskPipeline` can run.
 
-    A transform processes one (nbeams, nfreq, ntime) block of intensity and weights, in place,
-    on the GPU, through :meth:`launch`, which checks its arguments and then runs the
+    A transform processes one (nbeams, nfreq, ntime) block of intensity and its RFI mask, in
+    place, on the GPU, through :meth:`launch`, which checks its arguments and then runs the
     transform's computation. Which of the two arrays a transform modifies is stated in its
     class docstring.
+
+    The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
+    data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
+    channels, a divisor of ``nfreq``, and each mask channel covers ``nfreq/nfreq_rfi``
+    consecutive channels of the intensity. The intensity at a masked sample can be anything,
+    NaN included.
 
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
@@ -59,7 +65,8 @@ class GpuTransformInjections:
 
     Attributes (read-only):
 
-    - ``nbeams``, ``nfreq``, ``ntime`` -- the block shape, from the constructor.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, from the constructor:
+      ``nfreq`` is a multiple of ``nfreq_rfi``, and ``ntime`` a multiple of 32.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
@@ -69,7 +76,7 @@ class GpuTransformInjections:
     # Save reference to C++ method
     _cpp_launch = GpuTransform.launch
 
-    def launch(self, intensity, weights, scratch, stream=None):
+    def launch(self, intensity, rfi_mask, scratch, stream=None):
         """Run the transform on one block (async; does not sync the stream).
 
         Checks the arguments (see the class docstring for what must hold), then runs the
@@ -78,9 +85,12 @@ class GpuTransformInjections:
 
         Parameters
         ----------
-        intensity, weights : cupy.ndarray
-            Shape (nbeams, nfreq, ntime), float32, C-contiguous, distinct. Modified in place
-            as the transform sees fit.
+        intensity : cupy.ndarray
+            Shape (nbeams, nfreq, ntime), float32, C-contiguous. Can be anything, including NaN,
+            where masked.
+        rfi_mask : cupy.ndarray
+            Shape (nbeams, nfreq_rfi, ntime//32), uint32, C-contiguous
+            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         scratch : cupy.ndarray or None
             1-d float32 with at least ``scratch_nelts`` elements (any array when that is 0),
             or None to allocate one -- convenient interactively, wasteful in a loop, since the
@@ -94,10 +104,10 @@ class GpuTransformInjections:
         ------
         RuntimeError
             If the current CUDA device is not ``cuda_device_id``; if an argument has the wrong
-            shape, is not C-contiguous, is not on the GPU, or aliases another; or if
+            shape, is not C-contiguous, is not on the GPU, or overlaps another; or if
             ``scratch`` is too small.
         TypeError
-            If an argument is not a cupy array, or not float32.
+            If an argument is not a cupy array, or has the wrong dtype.
         """
         import cupy as cp
 
@@ -106,35 +116,7 @@ class GpuTransformInjections:
         if scratch is None:
             scratch = cp.empty(self.scratch_nelts, dtype=cp.float32)
 
-        self._cpp_launch(intensity, weights, scratch, stream.ptr)
-
-    # INTERIM: launch_masked()
-    _cpp_launch_masked = GpuTransform.launch_masked
-
-    def launch_masked(self, intensity, rfi_mask, scratch, stream=None):
-        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async; does not
-        sync the stream). Only some transforms implement it, and the others raise.
-
-        Parameters
-        ----------
-        intensity : cupy.ndarray
-            As in :meth:`launch`, except that it can be anything, including NaN, where masked.
-        rfi_mask : cupy.ndarray
-            Shape (nbeams, nfreq_rfi, ntime//32), uint32, C-contiguous
-            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Modified in place.
-        scratch : cupy.ndarray or None
-            As in :meth:`launch`, but with ``masked_scratch_nelts(nfreq_rfi)`` elements.
-        stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
-        """
-        import cupy as cp
-
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        if scratch is None:
-            scratch = cp.empty(self.masked_scratch_nelts(rfi_mask.shape[1]), dtype=cp.float32)
-
-        self._cpp_launch_masked(intensity, rfi_mask, scratch, stream.ptr)
+        self._cpp_launch(intensity, rfi_mask, scratch, stream.ptr)
 
     def get_mask_extractor(self):
         """The :class:`RfiMaskExtractor` in this transform, if there is exactly one.
@@ -170,7 +152,8 @@ class GpuTransformInjections:
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
-        return f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, ntime={self.ntime})'
+        return (f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+                f' ntime={self.ntime})')
 
 
 # -------------------------------------------------------------------------------------------------
@@ -359,6 +342,16 @@ class GpuWtUpsamplingKernelInjections:
 # methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
+def _check_clipper_geometry(cls, method, nfreq, nfreq_rfi):
+    """A clipper's mask has one channel per channel of the intensity, so its constructor takes
+    no nfreq_rfi. The yaml and json factories take one, like every other transform's, and
+    refuse a geometry that the clipper cannot run at."""
+    if nfreq != nfreq_rfi:
+        raise ValueError(f'{cls.__name__}.{method}: a clipper needs an RFI mask with one channel per'
+                         f' channel of the intensity, got nfreq={nfreq} and nfreq_rfi={nfreq_rfi}. Put it'
+                         f' inside an RfiMaskPipeline, which runs its transforms at nfreq_rfi channels')
+
+
 # The yaml keys of GpuBadChannelMask, which are also its constructor's argument names after
 # the geometry.
 BADCHANNEL_MASK_YAML_KEYS = ('mask_ranges', 'freq_range')
@@ -386,13 +379,14 @@ class GpuBadChannelMaskInjections:
     # Save references to C++ methods
     _cpp_init = GpuBadChannelMask.__init__
 
-    def __init__(self, nbeams, nfreq, ntime, mask_ranges, freq_range, warps_per_block=4):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, mask_ranges, freq_range, warps_per_block=4):
         """Create a GpuBadChannelMask.
 
         Parameters
         ----------
-        nbeams, nfreq, ntime : int
-            The array shape launch() will be given.
+        nbeams, nfreq, nfreq_rfi, ntime : int
+            The geometry launch() will be given (see :class:`GpuTransform`). The channels that
+            are masked are those of the RFI mask.
         mask_ranges : sequence of (lo, hi) pairs
             Frequency ranges to mask, in MHz, each with lo < hi, in any order. A numpy array
             of shape (n, 2) is fine.
@@ -403,8 +397,8 @@ class GpuBadChannelMaskInjections:
             :meth:`time_selected`.
         """
         band = _as_range_list([freq_range])[0]
-        self._cpp_init(int(nbeams), int(nfreq), int(ntime), _as_range_list(mask_ranges), band,
-                       int(warps_per_block))
+        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(ntime), _as_range_list(mask_ranges),
+                       band, int(warps_per_block))
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name, ``freq_range`` and
@@ -414,13 +408,13 @@ class GpuBadChannelMaskInjections:
                 'mask_ranges': [[float(lo), float(hi)] for (lo, hi) in self.mask_ranges]}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
         cls.check_yaml_keys(d, BADCHANNEL_MASK_YAML_KEYS)
-        return cls(nbeams, nfreq, ntime, d['mask_ranges'], d['freq_range'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['mask_ranges'], d['freq_range'])
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From the legacy rf_pipelines json element (``class_name: badchannel_mask``).
 
         The legacy json carries the MHz ranges but NOT the band, which rf_pipelines read
@@ -435,7 +429,7 @@ class GpuBadChannelMaskInjections:
         atomic_print(f'GpuBadChannelMask.from_json_dict: assuming freq_range = {CHIME_FREQ_RANGE} MHz'
                      f' (the legacy json does not record the band; rf_pipelines took it from the stream)',
                      fd=2)   # stderr, so that a converter writing yaml to stdout stays clean
-        return cls(nbeams, nfreq, ntime, d['mask_ranges'], CHIME_FREQ_RANGE)
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['mask_ranges'], CHIME_FREQ_RANGE)
 
 
 # The yaml keys of GpuIntensityClipper, which are also its constructor's argument names after
@@ -459,19 +453,23 @@ class GpuIntensityClipperInjections:
                 'Df': int(self.Df), 'Dt': int(self.Dt), 'two_pass': bool(self.two_pass)}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
+        ``nfreq == nfreq_rfi``."""
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
+        _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
         return cls(nbeams, nfreq, ntime, d['nt_chunk'], d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From the legacy rf_pipelines json element (``class_name: intensity_clipper``),
         applying two of its conventions: ``nt_chunk == 0`` means the whole block (here
-        ``ntime``), and ``iter_sigma == 0`` means ``sigma``."""
+        ``ntime``), and ``iter_sigma == 0`` means ``sigma``. Raises unless
+        ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'intensity_clipper',
                         ['axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
+        _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
         nt_chunk = d['nt_chunk'] if d['nt_chunk'] else ntime
         iter_sigma = d['iter_sigma'] if d['iter_sigma'] else d['sigma']
         return cls(nbeams, nfreq, ntime, nt_chunk, axis_from_json(d['axis']), d['sigma'],
@@ -497,17 +495,21 @@ class GpuStdDevClipperInjections:
                 'Df': int(self.Df), 'Dt': int(self.Dt), 'two_pass': bool(self.two_pass)}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
+        ``nfreq == nfreq_rfi``."""
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
+        _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
         return cls(nbeams, nfreq, ntime, d['nt_chunk'], d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``);
-        ``nt_chunk == 0`` means the whole block (here ``ntime``)."""
+        ``nt_chunk == 0`` means the whole block (here ``ntime``). Raises unless
+        ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'std_dev_clipper', ['axis', 'sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
+        _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
         nt_chunk = d['nt_chunk'] if d['nt_chunk'] else ntime
         return cls(nbeams, nfreq, ntime, nt_chunk, axis_from_json(d['axis']), d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
@@ -532,16 +534,16 @@ class GpuPolynomialDetrenderInjections:
                 'epsilon': float(self.epsilon), 'nt_chunk': int(self.nt_chunk), 'axis': 'time'}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
         cls.check_yaml_keys(d, POLYNOMIAL_DETRENDER_YAML_KEYS)
         if d['axis'] != 'time':
             raise ValueError(f"GpuPolynomialDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
                              f" implements axis 'time' only (ReferencePolynomialDetrender also does 'freq')")
-        return cls(nbeams, nfreq, ntime, d['polydeg'], d['epsilon'], d['nt_chunk'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['polydeg'], d['epsilon'], d['nt_chunk'])
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From the legacy rf_pipelines json element (``class_name: polynomial_detrender``),
         whose ``polydeg`` is written as a double and whose ``nt_chunk == 0`` means the whole
         block (here ``ntime``)."""
@@ -553,7 +555,7 @@ class GpuPolynomialDetrenderInjections:
         if int(polydeg) != polydeg:
             raise ValueError(f"GpuPolynomialDetrender.from_json_dict: polydeg={polydeg!r} is not an integer")
         nt_chunk = d['nt_chunk'] if d['nt_chunk'] else ntime
-        return cls(nbeams, nfreq, ntime, int(polydeg), d['epsilon'], nt_chunk)
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, int(polydeg), d['epsilon'], nt_chunk)
 
 
 # The yaml keys of GpuSplineDetrender: its constructor's argument names after the geometry,
@@ -575,16 +577,16 @@ class GpuSplineDetrenderInjections:
                 'epsilon': float(self.epsilon), 'axis': 'freq'}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
         cls.check_yaml_keys(d, SPLINE_DETRENDER_YAML_KEYS)
         if d['axis'] != 'freq':
             raise ValueError(f"GpuSplineDetrender.from_yaml_dict: axis={d['axis']!r}, but this class"
                              f" implements axis 'freq' only (as did the old code)")
-        return cls(nbeams, nfreq, ntime, d['nbins'], d['epsilon'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['nbins'], d['epsilon'])
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From the legacy rf_pipelines json element (``class_name: spline_detrender``). Its
         ``nt_chunk`` is a processing granularity with no effect on the result (the fit is per
         time sample), and is ignored."""
@@ -594,4 +596,4 @@ class GpuSplineDetrenderInjections:
                              f" implements axis 'freq' only (as did the old code)")
         if d['nt_chunk'] < 0:
             raise ValueError(f"GpuSplineDetrender.from_json_dict: nt_chunk={d['nt_chunk']} < 0")
-        return cls(nbeams, nfreq, ntime, d['nbins'], d['epsilon'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['nbins'], d['epsilon'])

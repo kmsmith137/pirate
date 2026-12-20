@@ -6,15 +6,17 @@ the whole base class a python transform sees.
 """
 
 from .GpuPythonTransform import GpuPythonTransform
+from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 class ExamplePythonTransform(GpuPythonTransform):
     """Masks every sample more than ``sigma`` standard deviations from its row's mean.
 
-    Per (beam, channel) row, over time: the weighted mean and variance of the intensity, then
-    the weight of every sample with ``|intensity - mean| > sigma * sqrt(variance)`` is set to
-    zero. The intensity is not modified. A row with no weight, or with zero variance, has
-    nothing masked.
+    Per (beam, channel) row, over time: the mean and variance of the intensity at the good
+    samples, then every sample with ``|intensity - mean| > sigma * sqrt(variance)`` is masked.
+    The intensity is not modified. A row with no good samples, or with zero variance, has
+    nothing masked. The mask must have one channel per channel of the intensity
+    (``nfreq_rfi == nfreq``), as for the clippers.
 
     This is :class:`GpuIntensityClipper` with ``axis='time'``, ``Df = Dt = 1``, ``niter = 1``
     and ``two_pass = True``, except for two details of the real thing: the clipper also
@@ -22,33 +24,37 @@ class ExamplePythonTransform(GpuPythonTransform):
     ``>=`` where this uses ``>``. It is here as the example to copy when writing a transform
     in cupy, not as something to run.
 
-    Attributes (read-only): ``nbeams``, ``nfreq``, ``ntime``, ``scratch_nelts`` (always 0), and
-    ``sigma``.
+    Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``scratch_nelts``
+    (always 0), and ``sigma``.
     """
 
-    def __init__(self, nbeams, nfreq, ntime, sigma=3.0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, sigma=3.0):
         # scratch_nelts stays 0: cupy allocates the few temporaries below from its pool.
-        super().__init__(nbeams, nfreq, ntime)
+        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
 
+        if nfreq_rfi != nfreq:
+            raise ValueError(f'ExamplePythonTransform: expected nfreq_rfi == nfreq, got nfreq={nfreq},'
+                             f' nfreq_rfi={nfreq_rfi}')
         if not (sigma > 0):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, weights, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch):
         import cupy as cp
 
-        wsum = weights.sum(axis=2, keepdims=True)                          # (nbeams, nfreq, 1)
-        den = cp.where(wsum > 0, wsum, 1.0)                                # no divide by zero
-        wi = cp.where(weights != 0, weights * intensity, 0.0)              # a NaN at zero weight stays out
-        mean = wi.sum(axis=2, keepdims=True) / den
+        good = unpack_rfi_mask(rfi_mask)                                   # bool, like 'intensity'
+        n = good.sum(axis=2, keepdims=True)                                # (nbeams, nfreq, 1)
+        den = cp.where(n > 0, n, 1)                                        # no divide by zero
+        x = cp.where(good, intensity, 0.0)                                 # a NaN under the mask stays out
+        mean = x.sum(axis=2, keepdims=True) / den
         d = intensity - mean
-        var = cp.where(weights != 0, weights * d * d, 0.0).sum(axis=2, keepdims=True) / den
-        weights[cp.abs(d) > self.sigma * cp.sqrt(var)] = 0                 # var == 0 masks nothing
+        var = cp.where(good, d * d, 0.0).sum(axis=2, keepdims=True) / den
+        rfi_mask &= pack_rfi_mask(~(cp.abs(d) > self.sigma * cp.sqrt(var)))   # var == 0 masks nothing
 
     def to_yaml_dict(self):
         return {'class_name': 'ExamplePythonTransform', 'sigma': self.sigma}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, ntime, sigma=d['sigma'])
+        return cls(nbeams, nfreq, nfreq_rfi, ntime, sigma=d['sigma'])

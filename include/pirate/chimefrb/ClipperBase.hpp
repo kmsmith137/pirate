@@ -6,7 +6,6 @@
 
 #include "ClipperAxis.hpp"
 #include "Transform.hpp"
-#include "WtUpsamplingKernel.hpp"   // zero_cell(), which both clippers' final kernels call
 
 namespace pirate {
 namespace chimefrb {
@@ -21,17 +20,24 @@ namespace chimefrb {
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
 //
-// The statistic is two steps, shared by both clippers:
+// A clipper only reads the intensity, and modifies the RFI mask (rfi_mask.hpp) by clearing
+// bits. The mask must have the same frequency resolution as the intensity (nfreq_rfi == nfreq),
+// so nfreq_rfi is not a constructor argument.
 //
-//   1. GpuWiDownsamplingKernel(Df, Dt, false), skipped when (Df,Dt) == (1,1) because it
-//      is then the identity; then GpuWiDownsamplingKernel(1, 1, true) on that result when
-//      axis == FREQ, since the statistic wants a contiguous frequency column.
-//      (Transposing the small downsampled pair, rather than downsampling a second time
-//      with transpose=true, is bit-identical and reads the full-resolution pair once
-//      instead of twice.)
-//   2. GpuWrmsKernel on the resulting array viewed as (R, L). The three axes differ only
-//      in the reshape: one row per downsampled frequency (TIME), per downsampled time
-//      sample (FREQ), or per beam (NONE).
+// The statistic is two steps, shared by both clippers. A good sample has weight 1, and a masked
+// sample has weight 0.
+//
+//   1. If (Df,Dt) != (1,1), GpuWiDownsamplingKernel::launch_masked() downsamples the intensity,
+//      and turns the mask into float32 weights: the number of good samples in each cell. Then,
+//      if axis == FREQ, the result is transposed, since the statistic wants a contiguous
+//      frequency column. (Transposing the small downsampled pair, rather than downsampling a
+//      second time with transpose=true, is bit-identical and reads the full-resolution
+//      intensity once instead of twice.) If (Df,Dt) == (1,1), the transpose is of the
+//      full-resolution intensity and of the mask bits.
+//   2. GpuWrmsKernel on the resulting array viewed as (R, L): launch() if step 1 made float32
+//      weights, and otherwise launch_masked(). The three axes differ only in the reshape: one
+//      row per downsampled frequency (TIME), per downsampled time sample (FREQ), or per beam
+//      (NONE).
 //
 // CHUNKING. The old code applies each clipper to one 'nt_chunk' block of the stream at a
 // time, and the result does depend on where those boundaries fall. This class requires
@@ -54,7 +60,7 @@ namespace chimefrb {
 struct GpuClipperBase : public GpuTransform
 {
     // Inherited from GpuTransform: name, nbeams, nfreq, ntime (the full-resolution
-    // array shape), scratch_nelts, and launch().
+    // array shape), nfreq_rfi (== nfreq), scratch_nelts, and launch().
     const long nt_chunk;               // samples per chunk; == ntime (see CHUNKING above)
     const ClipperAxis axis;
     const long Df, Dt;             // downsampling factors
@@ -93,8 +99,9 @@ protected:
     // need are empty Arrays, and cost nothing -- which is exactly why writing it once matters.
     struct StatisticScratch {
         ksgpu::Array<float> cell_i, cell_w;   // (nbeams, F_ds, T_ds); empty unless (Df,Dt) != (1,1)
-        ksgpu::Array<float> stat_i, stat_w;   // (nbeams, T_ds, F_ds); empty unless axis == FREQ
-        ksgpu::Array<uint> stat_mask;         // (nbeams, ntime, nfreq/32); the transposed RFI mask, see below
+        ksgpu::Array<float> stat_i;           // (nbeams, T_ds, F_ds); empty unless axis == FREQ
+        ksgpu::Array<float> stat_w;           // same shape; empty unless axis == FREQ and (Df,Dt) != (1,1)
+        ksgpu::Array<uint> stat_mask;         // (nbeams, T_ds, F_ds/32); empty unless axis == FREQ and (Df,Dt) == (1,1)
         ksgpu::Array<float> mean, var;        // (wrms_R,)
         ksgpu::Array<float> wrms;             // GpuWrmsKernel's own; empty on the shared-memory path
     };
@@ -114,28 +121,9 @@ protected:
     // launch_checked(), so the arguments have already been checked by
     // GpuTransform::launch(), and 'scratch' holds exactly scratch_nelts elements.
     StatisticOutputs _launch_statistic(const ksgpu::Array<float> &intensity,
-                                       const ksgpu::Array<float> &weights,
+                                       const ksgpu::Array<uint> &rfi_mask,
                                        ksgpu::Array<float> &scratch,
                                        cudaStream_t stream) const;
-
-    // The statistic, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights. The
-    // mask has nfreq channels. The results are the same, bit for bit, as with weight 1 at good
-    // samples and 0 at masked ones.
-    //
-    // At (Df,Dt) == (1,1) the mask goes to GpuWrmsKernel as bits, and if axis == FREQ then it is
-    // transposed as bits ('stat_mask' in StatisticScratch, where 'stat_w' is then empty). At any
-    // other (Df,Dt), the downsampler turns it into float32 weights, the number of good samples in
-    // each cell, and the steps after that are those above.
-    StatisticScratch _carve_masked_statistic(ScratchLayout &lay) const;
-
-    StatisticOutputs _launch_masked_statistic(const ksgpu::Array<float> &intensity,
-                                              const ksgpu::Array<uint> &rfi_mask,
-                                              ksgpu::Array<float> &scratch,
-                                              cudaStream_t stream) const;
-
-public:
-    // INTERIM: see GpuTransform. Throws unless nfreq_rfi == nfreq.
-    long masked_scratch_nelts(long nfreq_rfi) const override;
 };
 
 

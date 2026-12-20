@@ -13,16 +13,17 @@ namespace chimefrb {
 #endif
 
 
-// GpuIntensityClipper: zeroes the weights of samples that sit more than 'sigma' standard
-// deviations from a weighted mean. A port of rf_kernels::intensity_clipper, which is the
+// GpuIntensityClipper: masks samples that sit more than 'sigma' standard deviations from the
+// mean of the good samples. A port of rf_kernels::intensity_clipper, which is the
 // old CHIME FRB search's principal RFI flagger (48 of its production chain's 120 nodes).
 //
 // Three steps, of which only the last is this class's own code:
 //
-//   1-2. The per-row weighted mean and variance, computed by GpuClipperBase: downsample
-//        by (Df, Dt), transpose if axis == FREQ, then GpuWrmsKernel at (niter, iter_sigma).
+//   1-2. The per-row mean and variance of the good samples, computed by GpuClipperBase:
+//        downsample by (Df, Dt), transpose if axis == FREQ, then GpuWrmsKernel at
+//        (niter, iter_sigma).
 //   3.   intensity_clip: mask every downsampled cell with |I_ds - mean| >= sigma*sqrt(var),
-//        and zero all Df*Dt full-resolution weights of a masked cell.
+//        i.e. clear the RFI mask bits of all its Df*Dt full-resolution samples.
 //
 // Three things are worth knowing before calling it:
 //
@@ -79,32 +80,27 @@ struct GpuIntensityClipper : public GpuClipperBase
     const double sigma;            // FINAL clip threshold, in rms units (not iter_sigma)
     const long warps_per_block;    // 4, 8, 16 or 32; intensity_clip only
 
-    // Inherited from GpuClipperBase and GpuTransform: name, nbeams, nfreq, ntime,
-    // nt_chunk, axis, Df, Dt, niter, iter_sigma, two_pass; the derived geometry F_ds, T_ds,
+    // Inherited from GpuClipperBase and GpuTransform: name, nbeams, nfreq, nfreq_rfi
+    // (== nfreq), ntime, nt_chunk, axis, Df, Dt, niter, iter_sigma, two_pass; the derived geometry F_ds, T_ds,
     // wrms_L, wrms_R; scratch_nelts; and launch().
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    // All arrays are float32, fully contiguous, and in GPU memory.
+    // All arrays are fully contiguous, and in GPU memory.
     //
-    //   intensity  shape (nbeams, nfreq, ntime). Read only, never modified.
+    //   intensity  shape (nbeams, nfreq, ntime), float32. Read only, never modified. Can be
+    //              anything, including NaN, where masked.
     //
-    //   weights    shape (nbeams, nfreq, ntime). MODIFIED IN PLACE: zeroed where the clip
-    //              fires, and left bit-identical everywhere else. Must be >= 0 on entry,
-    //              which is not checked (see GpuWrmsKernel::launch()).
+    //   rfi_mask   shape (nbeams, nfreq, ntime/32), uint32 (rfi_mask.hpp). MODIFIED IN PLACE:
+    //              bits are cleared where the clip fires, and no bit is ever set.
     //
-    //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
-    //              on exit are garbage.
+    //   scratch    1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
+    //              and on exit are garbage.
     //
     //   stream     CUDA stream.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
-
-    // INTERIM: see GpuTransform::launch_masked(). The mask must have nfreq channels. A bit is
-    // cleared where launch_checked() would zero the weight.
-    void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                               ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the four configurations the old search's production RFI chain uses, at every

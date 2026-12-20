@@ -4,12 +4,17 @@ misc/chimefrb/spot_checks/rfi_mask_fill/.
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The kernel is compared with ReferenceMaskFillingKernel, in every element of the state and of
-the output, including the filled samples, since the two use the same random numbers.
+the output, including the filled samples, since the two use the same random numbers. The
+kernel takes an RFI mask with nfreq_rfi channels, each covering r = nfreq/nfreq_rfi channels of
+the intensity (r is drawn from 1 to 16), and the reference takes float32 weights: it gets weight
+1 at a good sample and 0 at a masked one, repeated over the r channels, and a cutoff in [0, 1)
+(which is the same for every such cutoff).
 
 Beyond the comparison with the reference, several properties hold BITWISE and are tested as
 such: the result does not depend on how the time axis is split into launches, on
-``warps_per_block``, on the frequency strides, on whether the kernel runs in place, on what the
-intensity holds under the mask, or on how a masked weight is represented (zero, negative, NaN).
+``warps_per_block``, on the frequency strides of the three arrays (each can be a window of a
+larger one, and nothing outside the window is written), on whether the kernel runs in place,
+or on what the intensity holds under the mask.
 
 WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
 
@@ -49,7 +54,9 @@ from . import GpuMaskFillingKernel
 from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel, fill_uniform, philox4x32_10
 from ..utils import atomic_print
 from .test_assembled_chunk import _expect_raise
-from .testutils import BASE_KINDS, default_rng as _default_rng, random_weight_base
+from .testutils import (BASE_KINDS, assert_same_bits, default_rng as _default_rng, fill_masked_samples,
+                        random_good, random_weight_base)
+from .utils import pack_rfi_mask
 
 
 WARP_COUNTS = [4, 8, 16, 32]
@@ -112,9 +119,10 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
     """(nfreq, nt) float32 weights, with an independent pattern (WEIGHT_PATTERNS) per channel.
 
     The weights under the pattern are from one of the families of random_weight_base(). With
-    binary=True they are 0 or 1, as they are after the production chain. Otherwise half of
-    the channels are rescaled, and a few percent of the weights are set to exactly
-    float32(w_cutoff), or to one of its two neighbors: 'w > w_cutoff' is the only sharp
+    binary=True they are 0 or 1, as they are after the production chain, from the families
+    'ones' and 'binary', so that many 32-sample blocks have no masked sample, as in real data.
+    Otherwise half of the channels are rescaled, and a few percent of the weights are set to
+    exactly float32(w_cutoff), or to one of its two neighbors: 'w > w_cutoff' is the only sharp
     decision that the mask filler makes.
     """
     w = np.empty((nfreq, nt), dtype=np.float32)
@@ -122,7 +130,8 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
     probs = list(WEIGHT_PATTERNS.values())
 
     for f in range(nfreq):
-        kind = 'binary' if binary else BASE_KINDS[int(rng.integers(len(BASE_KINDS)))]
+        kinds = ('ones', 'binary') if binary else BASE_KINDS
+        kind = kinds[int(rng.integers(len(kinds)))]
         c = random_weight_base(rng, nt, kind)
         if (not binary) and (rng.uniform() < 0.5):
             c *= 10.0 ** rng.uniform(-2.0, 2.0)
@@ -263,25 +272,56 @@ def _check_fill_uniform(rng):
             f'fill_uniform: got {u[f, i]}, want {want} (seed={seed}, beam_id={beam_id}, F={freqs[f]}, t={t})'
 
 
-def _launch(cp, k, state, intensity, weights, beam_id, t0):
+def _launch(cp, k, state, intensity, good, beam_id, t0):
     """Launches the kernel on numpy arrays, out of place, with contiguous arrays on the GPU.
-    Returns numpy arrays (out, new_state)."""
-    (gs, gi, gw) = (cp.array(x, order='C') for x in (state, intensity, weights))
+    'good' is a bool mask with k.nfreq_rfi channels. Returns numpy arrays (out, new_state)."""
+    (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
+    gm = cp.asarray(pack_rfi_mask(good))
     go = cp.full(gi.shape, np.nan, dtype=cp.float32)
-    k.launch(go, gs, gi, gw, beam_id, t0)
+    k.launch(go, gs, gi, gm, beam_id, t0)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(go), cp.asnumpy(gs))
 
 
-def _strided(cp, rng, arr):
-    """Copies a 2-d numpy array to a column window of a wider GPU array, at a random offset.
-    Returns (window, full array). The other columns are guards, which hold 137."""
-    (nfreq, nt) = arr.shape
-    (n0, n1) = (int(n) for n in rng.integers(0, 100, size=2))
-    full = cp.full((nfreq, n0 + nt + n1), 137.0, dtype=cp.float32)
-    window = full[:, n0:n0+nt]
-    window[:] = cp.asarray(arr)
-    return (window, full)
+def _random_window(cp, rng, arr):
+    """Copies a 2-d numpy array (float32 or uint32) to a window of a larger GPU array, at a random
+    position, with random rows and columns around it (sometimes none). Returns (window, full
+    array, mask of the elements outside the window)."""
+    (n0, n1) = arr.shape
+    (p, q) = (int(x) for x in rng.integers(0, 40, size=2)) if (rng.uniform() < 0.8) else (0, 0)
+    (r0, r1) = (int(x) for x in rng.integers(0, 3, size=2))
+    full = cp.asarray(rng.integers(0, 1 << 32, size=(r0+n0+r1, p+n1+q), dtype=np.uint32)).view(arr.dtype)
+    outside = np.ones(full.shape, dtype=bool)
+    outside[r0:r0+n0, p:p+n1] = False
+    window = full[r0:r0+n0, p:p+n1]
+    window[...] = cp.asarray(arr)
+    return (window, full, outside)
+
+
+def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_place):
+    """Runs k, a GpuMaskFillingKernel with any nt, on numpy arrays, in pieces of the time axis: the
+    pieces are between consecutive elements of 'edges'. The arrays are windows of larger arrays
+    (_random_window()), and 'out' is the intensity if 'in_place'. Returns numpy arrays (out,
+    state), and checks that nothing else is written."""
+
+    (gi, gi_full, i_outside) = _random_window(cp, rng, intensity)
+    (gm, gm_full, _) = _random_window(cp, rng, pack_rfi_mask(good))
+    (go, go_full, o_outside) = (gi, gi_full, i_outside) if in_place else _random_window(cp, rng, np.zeros_like(intensity))
+    (i_before, m_before, o_before) = (cp.asnumpy(x).view(np.uint32) for x in (gi_full, gm_full, go_full))
+    big_state = cp.full((5, state.shape[1]), 137.0, dtype=cp.float32)
+    big_state[1:4] = cp.asarray(state)
+
+    for (a, b) in zip(edges[:-1], edges[1:]):
+        kab = GpuMaskFillingKernel(k.nfreq, k.nfreq_rfi, b-a, k.var_weight, k.w_clamp, k.seed, k.warps_per_block)
+        kab.launch(go[:, a:b], big_state[1:4], gi[:, a:b], gm[:, a//32:b//32], beam_id, t0+a)
+    cp.cuda.get_current_stream().synchronize()
+
+    bits = lambda x: cp.asnumpy(x).view(np.uint32)
+    assert np.array_equal(bits(gm_full), m_before), 'the mask was modified'
+    assert in_place or np.array_equal(bits(gi_full), i_before), 'the intensity was modified'
+    assert np.array_equal(bits(go_full)[o_outside], o_before[o_outside]), 'wrote outside the output'
+    assert bool((big_state[0] == 137).all() & (big_state[4] == 137).all()), 'wrote outside the state'
+    return (cp.asnumpy(go), cp.asnumpy(big_state[1:4]))
 
 
 def _assert_equal(got, want, what, tag):
@@ -295,15 +335,16 @@ def _assert_equal(got, want, what, tag):
                                  f' {bad.size} elements, first at {i}: {g[i]} vs {w[i]} {tag}')
 
 
-def _check_reference(got, k, state0, intensity, weights, beam_id, t0, tag):
-    """Compares (out, state) with the reference. Returns the largest error in each of
-    (V, D, W, out), as a fraction of its tolerance."""
+def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag):
+    """Compares (out, state) with the reference, which runs on 'weights' (0 or 1, at the
+    resolution of the intensity) with the cutoff 'w_cutoff' (in [0,1)). Returns the largest error
+    in each of (V, D, W, out), as a fraction of its tolerance."""
 
     (got_out, got_state) = got
     (nfreq, nt) = intensity.shape
     nblocks = nt // 32
 
-    ref1 = ReferenceMaskFillingKernel(nfreq, 32, k.var_weight, k.w_clamp, k.w_cutoff, k.seed)
+    ref1 = ReferenceMaskFillingKernel(nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
     (want_out, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
     want_state = hist[:, :, -1]
 
@@ -315,7 +356,7 @@ def _check_reference(got, k, state0, intensity, weights, beam_id, t0, tag):
     tol_state = state_tolerance(weights, state0, want_state, k.w_clamp)
     (V, _, W) = np.repeat(hist, 32, axis=2)
     u = fill_uniform(k.seed, beam_id, np.arange(nfreq), t0, nt)
-    keep = weights > np.float32(k.w_cutoff)
+    keep = weights > np.float32(w_cutoff)
     absx = np.where(keep, np.abs(intensity), np.sqrt(3*V) * np.abs(u))
     tol_out = absx * tol_state[2][:, None]
     tol_out += absx * W * EPS * (4 + np.where(keep, 0.0, 0.5 * TOL_VD * (1 + nblocks)))
@@ -337,25 +378,37 @@ def _check_reference(got, k, state0, intensity, weights, beam_id, t0, tag):
     return ret
 
 
+def random_r(rng):
+    """r = nfreq/nfreq_rfi for a test: 1, 16 (as in the production chain), or anything between."""
+    return int(rng.choice([1, 16, int(rng.integers(2, 16))]))
+
+
 def _check_random(cp, rng, verbose):
     """One random draw: comparison with the reference, and everything that holds bitwise."""
 
-    (nfreq, nt, var_weight, w_clamp, w_cutoff) = random_config(rng)
+    (nfreq_rfi, nt, var_weight, w_clamp, _) = random_config(rng)
+    r = random_r(rng)
+    nfreq = r * nfreq_rfi
     (seed, beam_id, t0) = random_stream(rng)
-    weights = random_weights(rng, nfreq, nt, w_cutoff)
+    good = random_good(rng, random_weights(rng, nfreq_rfi, nt, 0.5, binary=True)[None] > 0)[0]
+    fine = np.repeat(good, r, axis=0)
+    weights = fine.astype(np.float32)
     (intensity, scale) = random_intensity(rng, nfreq, nt)
     state0 = random_state(rng, scale)
     warps = int(rng.choice(WARP_COUNTS))
 
-    tag = (f'(nfreq={nfreq}, nt={nt}, var_weight={var_weight:.4g}, w_clamp={w_clamp:.4g},'
-           f' w_cutoff={w_cutoff:.4g}, seed={seed}, beam_id={beam_id}, t0={t0}, warps={warps})')
+    # The reference's cutoff: any value in [0,1) has the same effect on weights 0 and 1.
+    w_cutoff = float(rng.choice([0.0, 0.5, rng.uniform(0.0, 0.999)]))
+
+    tag = (f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nt={nt}, var_weight={var_weight:.4g}, w_clamp={w_clamp:.4g},'
+           f' seed={seed}, beam_id={beam_id}, t0={t0}, warps={warps})')
 
     def kernel(nt_, warps_):
-        return GpuMaskFillingKernel(nfreq, nt_, var_weight, w_clamp, w_cutoff, seed, warps_)
+        return GpuMaskFillingKernel(nfreq, nfreq_rfi, nt_, var_weight, w_clamp, seed, warps_)
 
     k = kernel(nt, warps)
-    base = _launch(cp, k, state0, intensity, weights, beam_id, t0)
-    errs = _check_reference(base, k, state0, intensity, weights, beam_id, t0, tag)
+    base = _launch(cp, k, state0, intensity, good, beam_id, t0)
+    errs = _check_reference(base, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag)
 
     # ---- Splitting the time axis into launches, at random multiples of 128.
 
@@ -364,55 +417,38 @@ def _check_random(cp, rng, verbose):
     edges = [0] + sorted(128 * int(i) for i in cuts) + [nt]
     (outs, state) = ([], state0)
     for (ta, tb) in zip(edges[:-1], edges[1:]):
-        (o, state) = _launch(cp, kernel(tb-ta, warps), state, intensity[:, ta:tb], weights[:, ta:tb], beam_id, t0+ta)
+        (o, state) = _launch(cp, kernel(tb-ta, warps), state, intensity[:, ta:tb], good[:, ta:tb], beam_id, t0+ta)
         outs.append(o)
     _assert_equal((np.concatenate(outs, axis=1), state), base, f'launches split at {edges}', tag)
 
     # ---- Another warps_per_block.
 
     w2 = int(rng.choice(WARP_COUNTS))
-    got = _launch(cp, kernel(nt, w2), state0, intensity, weights, beam_id, t0)
+    got = _launch(cp, kernel(nt, w2), state0, intensity, good, beam_id, t0)
     _assert_equal(got, base, f'warps_per_block={w2}', tag)
 
-    # ---- Arbitrary frequency strides, in or out of place.
+    # ---- The three arrays are windows of larger ones, in or out of place, split in time, and
+    # with NaN, infinities or large numbers at the masked samples half of the time. Bitwise,
+    # since the intensity of a masked sample is not read.
 
-    in_place = (rng.uniform() < 0.5)
-    (gi, gi_full) = _strided(cp, rng, intensity)
-    (gw, gw_full) = _strided(cp, rng, weights)
-    (go, go_full) = (gi, gi_full) if in_place else _strided(cp, rng, np.zeros_like(intensity))
-    gs = cp.array(state0)
-    k.launch(go, gs, gi, gw, beam_id, t0)
-    cp.cuda.get_current_stream().synchronize()
-    _assert_equal((cp.asnumpy(go), cp.asnumpy(gs)), base, f'strided arrays, in_place={in_place}', tag)
-    assert np.array_equal(cp.asnumpy(gw), weights), f'weights were modified {tag}'
-    assert in_place or np.array_equal(cp.asnumpy(gi), intensity), f'intensity was modified {tag}'
-    for (window, full) in ((go, go_full), (gi, gi_full), (gw, gw_full)):
-        window[:] = 137.0
-        assert bool((full == 137.0).all()), f'a guard column was written {tag}'
+    cuts = rng.permutation(np.arange(1, n))[:int(rng.integers(0, n))] if (rng.uniform() < 0.5) else []
+    edges = [0] + sorted(128 * int(i) for i in cuts) + [nt]
+    (in_place, junk) = (bool(x) for x in (rng.uniform(size=2) < 0.5))
+    in_i = fill_masked_samples(rng, intensity, fine) if junk else intensity
+    got = launch_windows(cp, rng, k, state0, in_i, good, beam_id, t0, edges, in_place)
+    what = f'windows, edges={edges}, in_place={in_place}, junk={junk}'
+    assert_same_bits(got[0], base[0], f'{what}: output {tag}')
+    assert_same_bits(got[1], base[1], f'{what}: state {tag}')
 
-    # ---- Permuting the channels permutes the state, and everything in 'out' that does not
-    # depend on the random numbers.
+    # ---- Permuting the mask channels, with their r channels of the intensity, permutes the
+    # state, and everything in 'out' that does not depend on the random numbers.
 
-    p = rng.permutation(nfreq)
-    args = (state0[:, p], intensity[p], weights[p], beam_id, t0)
+    pm = rng.permutation(nfreq_rfi)
+    p = (r * pm[:, None] + np.arange(r)).reshape(-1)
+    args = (state0[:, p], intensity[p], good[pm], beam_id, t0)
     got = _launch(cp, k, *args)
-    keep = weights > np.float32(w_cutoff)
-    _assert_equal((got[0][keep[p]], got[1]), (base[0][p][keep[p]], base[1][:, p]), 'permuted channels', tag)
-    _check_reference(got, k, *args, tag)
-
-    # ---- The intensity under the mask is ignored, whatever it holds, and so is the
-    # difference between a weight that is zero, negative, or NaN.
-
-    masked = ~(weights > 0)
-    junk = rng.choice(np.array([np.nan, np.inf, -np.inf, 1.0e30, -1.0, 0.0], dtype=np.float32), size=weights.shape)
-    i2 = np.where(masked, junk, intensity)
-    got = _launch(cp, k, state0, i2, weights, beam_id, t0)
-    _assert_equal(got, base, 'junk intensity under the mask', tag)
-
-    junk = rng.choice(np.array([np.nan, -np.inf, -1.0, -1.0e-30, -0.0], dtype=np.float32), size=weights.shape)
-    w2 = np.where(masked, junk, weights)
-    got = _launch(cp, k, state0, i2, w2, beam_id, t0)
-    _assert_equal(got, base, 'negative or NaN weights', tag)
+    _assert_equal((got[0][fine[p]], got[1]), (base[0][p][fine[p]], base[1][:, p]), 'permuted channels', tag)
+    _check_reference(got, k, state0[:, p], intensity[p], weights[p], w_cutoff, beam_id, t0, tag)
 
     if verbose:
         atomic_print(f'    test_mask_filling_kernel: {tag}: max error in (V,D,W,out), as a fraction of the'
@@ -425,6 +461,7 @@ def _check_fill_statistics(cp, rng):
     has the right variance. Uses about 10^6 samples, and 6-sigma thresholds."""
 
     (nfreq, nt) = (256, 4096)
+    nfreq_rfi = nfreq // int(rng.choice([1, 16]))
     (seed, beam_id, t0) = random_stream(rng)
     beam_id = min(beam_id, 2**32 - 2)
     sigma = 10.0 ** rng.uniform(-6.0, 6.0)
@@ -434,12 +471,12 @@ def _check_fill_statistics(cp, rng):
     state0 = np.ones((3, nfreq), dtype=np.float32)
     state0[0] = sigma**2
     intensity = np.full((nfreq, nt), np.nan, dtype=np.float32)
-    weights = np.zeros((nfreq, nt), dtype=np.float32)
-    k = GpuMaskFillingKernel(nfreq, nt, 0.01, 1.0e-12, 0.5, seed)
+    good = np.zeros((nfreq_rfi, nt), dtype=bool)
+    k = GpuMaskFillingKernel(nfreq, nfreq_rfi, nt, 0.01, 1.0e-12, seed)
 
     u = []
     for b in (beam_id, beam_id + 1):
-        (out, state) = _launch(cp, k, state0, intensity, weights, b, t0)
+        (out, state) = _launch(cp, k, state0, intensity, good, b, t0)
         assert np.array_equal(state[0], state0[0]) and np.array_equal(state[2], state0[2])
         u.append(out / np.sqrt(3 * state0[0].astype(np.float64))[:, None])
 
@@ -457,21 +494,22 @@ def _check_production_size(cp, rng):
     """One launch at (nfreq, nt) = (16384, 4096), with production parameters. Compared with the
     reference in full. Runs on iteration 0 only, since the reference takes a few seconds."""
 
-    (nfreq, nt) = (16384, 4096)
+    (nfreq, nfreq_rfi, nt) = (16384, 1024, 4096)
     (seed, beam_id, t0) = random_stream(rng)
-    k = GpuMaskFillingKernel.from_timescales(nfreq, nt, 0.00098304, 200.0, 400.0, seed)
+    k = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, nt, 0.00098304, 200.0, 400.0, seed)
 
     gi = cp.random.RandomState(int(rng.integers(1 << 31))).normal(size=(nfreq, nt), dtype=cp.float32)
-    weights = random_weights(rng, 512, nt, k.w_cutoff, binary=True)
-    weights = weights[rng.integers(512, size=nfreq)]
+    good = random_weights(rng, nfreq_rfi, nt, 0.5, binary=True) > 0
+    weights = np.repeat(good, nfreq // nfreq_rfi, axis=0).astype(np.float32)
     intensity = cp.asnumpy(gi)
     state = cp.asnumpy(k.make_state())
 
-    (out, new_state) = _launch(cp, k, state, intensity, weights, beam_id, t0)
+    (out, new_state) = _launch(cp, k, state, intensity, good, beam_id, t0)
 
-    # In pieces, since the reference is slow if its arrays do not fit in cache.
+    # In pieces, since the reference is slow if its arrays do not fit in cache. Its cutoff is
+    # bonsai's (any value in [0,1) has the same effect on weights 0 and 1).
     n = 128
-    ref = ReferenceMaskFillingKernel(nfreq, n, k.var_weight, k.w_clamp, k.w_cutoff, seed)
+    ref = ReferenceMaskFillingKernel(nfreq, n, k.var_weight, k.w_clamp, 0.5, seed)
     for t in range(0, nt, n):
         s = slice(t, t+n)
         (want, state) = ref.apply(state, intensity[:, s], weights[:, s], beam_id, t0+t)
@@ -487,58 +525,78 @@ def _check_production_size(cp, rng):
 def _check_arguments(cp):
     """Constructor and launch() arguments. Runs on iteration 0 only."""
 
-    k = GpuMaskFillingKernel.from_timescales(8, 256, 0.00098304, 200.0, 400.0, 2**63 + 137)
-    assert (k.nfreq, k.nt, k.w_cutoff, k.seed, k.warps_per_block) == (8, 256, 0.5, 2**63 + 137, 32)
+    k = GpuMaskFillingKernel.from_timescales(8, 4, 256, 0.00098304, 200.0, 400.0, 2**63 + 137)
+    assert (k.nfreq, k.nfreq_rfi, k.nt, k.seed, k.warps_per_block) == (8, 4, 256, 2**63 + 137, 32)
     assert np.allclose([k.var_weight, k.w_clamp], [0.0092508, 7.86432e-5], rtol=1.0e-5)
 
-    good = dict(nfreq=8, nt=256, var_weight=0.01, w_clamp=0.1, w_cutoff=0.5, seed=0, warps_per_block=8)
+    good = dict(nfreq=8, nfreq_rfi=4, nt=256, var_weight=0.01, w_clamp=0.1, seed=0, warps_per_block=8)
     GpuMaskFillingKernel(**good)
-    for (key, values) in (('nfreq', [0, -1]), ('nt', [0, 64, 192, -128]),
+    for (key, values) in (('nfreq', [0, -1, 6]), ('nfreq_rfi', [0, -1, 3, 16]), ('nt', [0, 64, 192, -128]),
                           ('var_weight', [0.0, -0.1, 0.2, np.nan]),
                           ('w_clamp', [0.0, -0.1, np.nan, np.inf]),
-                          ('w_cutoff', [-0.1, np.nan, np.inf]),
                           ('warps_per_block', [0, 2, 5, 64])):
         for v in values:
             _expect_raise(f'{key} = {v}', lambda: GpuMaskFillingKernel(**{**good, key: v}))
 
-    (nfreq, nt) = (k.nfreq, k.nt)
+    (F, nt) = (12, 256)
 
-    def zeros(*shape):
-        return cp.zeros(shape, dtype=cp.float32)
+    def zeros(*shape, dtype=cp.float32):
+        return cp.zeros(shape, dtype=dtype)
+
+    for nfreq_rfi in (1, 2, 3, 4, 6, 12):
+        k = GpuMaskFillingKernel(F, nfreq_rfi, nt, 0.01, 0.1, 0)
+        k.launch(zeros(F, nt), k.make_state(), zeros(F, nt), zeros(nfreq_rfi, nt//32, dtype=cp.uint32), 0, 0)
+
+    k = GpuMaskFillingKernel(F, 4, nt, 0.01, 0.1, 0)
 
     def launch(**kw):
-        args = dict(out=zeros(nfreq, nt), state=k.make_state(), intensity=zeros(nfreq, nt),
-                    weights=zeros(nfreq, nt), beam_id=0, t0=0)
+        args = dict(out=zeros(F, nt), state=k.make_state(), intensity=zeros(F, nt),
+                    rfi_mask=zeros(4, nt//32, dtype=cp.uint32), beam_id=0, t0=0)
         args.update(kw)
         return lambda: k.launch(**args)
 
     launch()()
     launch(beam_id=2**32 - 1, t0=2**62)()
 
-    for name in ('out', 'intensity', 'weights'):
-        _expect_raise(f'{name} has the wrong shape', launch(**{name: zeros(nfreq, nt+1)}))
-        _expect_raise(f'{name} has a noncontiguous time axis', launch(**{name: zeros(nfreq, 2*nt)[:, ::2]}))
-        _expect_raise(f'{name} is transposed', launch(**{name: zeros(nt, nfreq).T}))
-        _expect_raise(f'{name} is on the host', launch(**{name: np.zeros((nfreq, nt), dtype=np.float32)}))
+    for name in ('out', 'intensity'):
+        _expect_raise(f'{name} has the wrong shape', launch(**{name: zeros(F, nt+1)}))
+        _expect_raise(f'{name} has a noncontiguous time axis', launch(**{name: zeros(F, 2*nt)[:, ::2]}))
+        _expect_raise(f'{name} is transposed', launch(**{name: zeros(nt, F).T}))
+        _expect_raise(f'{name} is on the host', launch(**{name: np.zeros((F, nt), dtype=np.float32)}))
 
-    _expect_raise('state has the wrong shape', launch(state=zeros(2, nfreq)))
-    _expect_raise('state is not contiguous', launch(state=zeros(3, 2*nfreq)[:, ::2]))
-    _expect_raise('state is on the host', launch(state=np.zeros((3, nfreq), dtype=np.float32)))
+    for (what, shape) in [('channels, another divisor of nfreq', (6, nt//32)), ('channels, zero', (0, nt//32)),
+                          ('words', (4, nt//32 + 1)), ('axes', (1, 4, nt//32))]:
+        _expect_raise(f'the mask has the wrong number of {what}', launch(rfi_mask=zeros(*shape, dtype=cp.uint32)))
+    _expect_raise('the mask has a noncontiguous time axis', launch(rfi_mask=zeros(4, nt//16, dtype=cp.uint32)[:, ::2]))
+    _expect_raise('the mask is on the host', launch(rfi_mask=np.zeros((4, nt//32), dtype=np.uint32)))
+    try:
+        launch(rfi_mask=zeros(4, nt//32))()
+    except TypeError:
+        pass
+    else:
+        raise AssertionError('expected float32 weights in place of the mask to raise TypeError')
+
+    _expect_raise('state has the wrong shape', launch(state=zeros(2, F)))
+    _expect_raise('state is not contiguous', launch(state=zeros(3, 2*F)[:, ::2]))
+    _expect_raise('state is on the host', launch(state=np.zeros((3, F), dtype=np.float32)))
     _expect_raise('beam_id < 0', launch(beam_id=-1))
     _expect_raise('beam_id = 2^32', launch(beam_id=2**32))
     _expect_raise('t0 < 0', launch(t0=-128))
     _expect_raise('t0 is not a multiple of 128', launch(t0=32))
 
     # Overlapping arrays. Running in place is allowed, but only with equal strides.
-    a = zeros(nfreq, nt)
+    a = zeros(F, nt)
     launch(out=a, intensity=a)()
-    buf = zeros(2 * nfreq * nt)
+    buf = zeros(2*F, nt)
     _expect_raise('out is intensity, with a different stride',
-                  launch(out=buf[:nfreq*nt].reshape(nfreq, nt), intensity=buf.reshape(nfreq, 2*nt)[:, :nt]))
-    _expect_raise('out is weights', launch(out=a, weights=a))
-    s = buf[:3*nfreq].reshape(3, nfreq)
-    for name in ('out', 'intensity', 'weights'):
-        _expect_raise(f'{name} is state', launch(**{'state': s, name: buf[:nfreq*nt].reshape(nfreq, nt)}))
+                  launch(out=buf[:F], intensity=buf.reshape(F, 2*nt)[:, :nt]))
+    overlap = a.ravel()[:4*(nt//32)].view(cp.uint32).reshape(4, nt//32)
+    _expect_raise('the mask is out', launch(out=a, rfi_mask=overlap))
+    s = buf.ravel()[:3*F].reshape(3, F)
+    overlap = buf.ravel()[:4*(nt//32)].view(cp.uint32).reshape(4, nt//32)
+    _expect_raise('the mask is the state', launch(state=s, rfi_mask=overlap))
+    for name in ('out', 'intensity'):
+        _expect_raise(f'{name} is the state', launch(**{'state': s, name: buf[:F]}))
 
 
 def test_mask_filling_kernel(iteration=0, rng=None, verbose=False):

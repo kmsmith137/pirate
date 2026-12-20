@@ -41,9 +41,9 @@ from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClippe
 # Four more classes with injections in files of their own, none of them part of the transform
 # interface: they are the steps that surround a chain rather than links in it. The reader
 # (iteration, the context manager), the kernel that turns a chunk into the (intensity,
-# weights) pair a chain runs on, the kernel that packs the weights a chain leaves behind
-# back into a file's RFI mask, and the kernel that fills the masked samples with noise, and
-# makes the one array that is dedispersed.
+# rfi_mask) pair a chain runs on, the kernel that packs float32 weights into a file's RFI mask,
+# and the kernel that fills the masked samples with noise, and makes the one array that is
+# dedispersed.
 from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .RfiMaskPackingKernel import RfiMaskPackingKernel
@@ -68,7 +68,7 @@ from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel
 
-# The transform that marks where a chain's RFI mask is taken, and packs it (python, on
+# The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
 from .RfiMaskExtractor import RfiMaskExtractor
 

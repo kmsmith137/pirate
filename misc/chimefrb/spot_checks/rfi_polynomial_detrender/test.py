@@ -2,9 +2,9 @@
 """Spot test: the polynomial detrender, pirate vs rf_kernels.
 
 Compares pirate_frb.chimefrb.ReferencePolynomialDetrender -- and GpuPolynomialDetrender,
-when it is built and cupy is available -- against rf_kernels::polynomial_detrender, at
-the production configuration (degree 4, epsilon 0.01, 1024-sample chunks, along time)
-and on a sweep of degrees along both axes.
+when it is built and cupy is available, on weights 0 and 1, which its RFI mask can express --
+against rf_kernels::polynomial_detrender, at the production configuration (degree 4, epsilon
+0.01, 1024-sample chunks, along time) and on a sweep of degrees along both axes.
 
 WHY THIS TEST MATTERS MORE THAN MOST. The transform's main effect on the data stream is
 its conditioning GATE: rows whose Cholesky pivots fall below epsilon have all their
@@ -43,6 +43,7 @@ import harness
 from pirate_frb.chimefrb.ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from pirate_frb.chimefrb.test_polynomial_detrender import (gate_bracket, random_weights,
                                                            random_intensity)
+from pirate_frb.chimefrb.utils import pack_rfi_mask, unpack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -52,12 +53,14 @@ SEED = 137
 # length with a few dozen rows; the degree sweep uses shorter chunks. Along frequency the
 # rows are time samples and F is the fit length. 'mix' draws every pattern of
 # test_polynomial_detrender.weight_row(); the production rows pin their own kind but are
-# given dead runs too, since that is what the chain produces.
+# given dead runs too, since that is what the chain produces. The GPU runs only on the 'binary'
+# rows (weights 0 and 1), which is why there are three of them in the degree sweep.
 EPSILON = 0.01
 CONFIGS = ([('time', 4, EPSILON, 1024, 64, 2048, 'counts'),
             ('time', 4, EPSILON, 1024, 64, 2048, 'binary'),
             ('time', 4, EPSILON, 1024, 64, 2048, None)]
            + [('time', d, EPSILON, 256, 32, 512, None) for d in range(0, 9)]
+           + [('time', d, EPSILON, 256, 32, 512, 'binary') for d in (0, 2, 8)]
            + [('freq', d, EPSILON, 0, 512, 32, None) for d in (0, 4, 8)])
 
 # See "what agree means". Both relative to each row's max |fit|, and per axis. MEASURED
@@ -189,14 +192,15 @@ def main():
         model = ref.fit(x[0][None], x[1][None])
         old_masked = compare(t, "old vs reference", x, old[0], old[1], ref, model)
 
-        if (gpu is not None) and (axis == 'time'):
+        # The GPU takes an RFI mask, which can express weights 0 and 1 only.
+        if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
-            det = Gpu(1, F, T, polydeg, epsilon, nt_chunk)
+            det = Gpu(1, F, F, T, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
-            gw = cp.asarray(x[1][None])
-            det.launch(gi, gw, None)
+            gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
+            det.launch(gi, gm, None)
             cp.cuda.get_current_stream().synchronize()
-            (gi, gw) = (cp.asnumpy(gi)[0], cp.asnumpy(gw)[0])
+            (gi, gw) = (cp.asnumpy(gi)[0], unpack_rfi_mask(cp.asnumpy(gm))[0].astype(np.float32))
             gpu_masked = compare(t, "GPU vs reference", x, gi, gw, ref, model)
             # And the two float32 codes directly against each other, where both fit.
             fit_check(t, "GPU vs old", ref, x, x[0].astype(np.float64) - gi,

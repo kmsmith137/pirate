@@ -9,11 +9,6 @@ itself (strict, in float32, false for NaN), and the draws are built to reach bot
 the comparison is bitwise over the whole array, it subsumes the usual determinism,
 beam-spectator and cell-uniformity checks, which are therefore not written separately.
 
-A second check composes three built classes: an intensity clipper at (Df, Dt) must equal
-"downsample, clip at (1,1), upsample the mask", BITWISE. That identity is the old code's own
-(rf_pipelines' test-cpp-python-equivalence.py argues correctness with it), and it is the only
-check that ties this kernel's cell geometry to the clippers'.
-
 WHAT THIS FILE CANNOT ESTABLISH: that the numpy reference matches the old code. Both pirate
 implementations were written from one reading of it, so a misreading would pass here. That is
 what misc/chimefrb/spot_checks/rfi_weight_upsample/ is for.
@@ -21,9 +16,7 @@ what misc/chimefrb/spot_checks/rfi_weight_upsample/ is for.
 
 import numpy as np
 
-from . import (GpuIntensityClipper, GpuWtUpsamplingKernel, GpuWiDownsamplingKernel,
-               ReferenceWtUpsamplingKernel)
-from . import test_intensity_clipper as ict
+from . import GpuWtUpsamplingKernel, ReferenceWtUpsamplingKernel
 from ..utils import atomic_print
 from .testutils import default_rng as _default_rng
 
@@ -187,60 +180,6 @@ def _check_kernel(cp, rng, verbose):
                      f' planted {kinds}: ok')
 
 
-def _check_composition(cp, rng, verbose):
-    """A clipper at (Df,Dt) equals downsample, clip at (1,1), upsample the mask -- bitwise.
-
-    The two paths run the same kernels with the same parameters on the same values, so they
-    make the same decisions: the (Df,Dt) clipper downsamples with GpuWiDownsamplingKernel and then
-    thresholds, and the composed path hands that same downsampled pair to a (1,1) clipper.
-    Where the first zeroes a cell's Df-by-Dt block of weights, the second zeroes the cell's
-    low-resolution weight and this class zeroes the block. The composed path also zeroes the
-    blocks of cells that had no weight to begin with, but those blocks are already +0.0.
-    """
-
-    while True:
-        (axis, Df, Dt, niter, sigma, iter_sigma, two_pass, _) = ict.random_config(rng)
-        if (Df, Dt) != (1, 1):
-            break
-
-    (B, F, T) = ict.random_geometry(rng, axis, Df, Dt)
-    (I, W) = ict.random_arrays(rng, B, F, T)
-    (F_ds, T_ds) = (F // Df, T // Dt)
-
-    # The transform itself.
-    g_w = cp.asarray(W)
-    GpuIntensityClipper(B, F, T, T, axis, sigma, Df, Dt, niter, iter_sigma,
-                        two_pass).launch(cp.asarray(I), g_w, None)
-    cp.cuda.get_current_stream().synchronize()
-    direct = cp.asnumpy(g_w)
-
-    # The same thing, composed out of three classes.
-    ds_i = cp.empty((B, F_ds, T_ds), dtype=cp.float32)
-    ds_w = cp.empty((B, F_ds, T_ds), dtype=cp.float32)
-    GpuWiDownsamplingKernel(Df, Dt, False).launch(ds_i, ds_w, cp.asarray(I), cp.asarray(W))
-
-    GpuIntensityClipper(B, F_ds, T_ds, T_ds, axis, sigma, 1, 1, niter, iter_sigma,
-                        two_pass).launch(ds_i, ds_w, None)
-
-    g_w2 = cp.asarray(W)
-    GpuWtUpsamplingKernel(Df, Dt, 0.0).launch(g_w2, ds_w)
-    cp.cuda.get_current_stream().synchronize()
-    composed = cp.asnumpy(g_w2)
-
-    bad = (direct.view(np.uint32) != composed.view(np.uint32))
-    if bad.any():
-        (b, f, t) = np.argwhere(bad)[0]
-        raise AssertionError(
-            f'test_wt_upsampling_kernel: the clipper at (Df,Dt)=({Df},{Dt}) and its'
-            f' downsample/clip/upsample composition differ at {int(bad.sum())} of {bad.size}'
-            f' weights; first at (b,f,t) = ({b},{f},{t}): {direct[b,f,t]!r} vs'
-            f' {composed[b,f,t]!r}')
-
-    if verbose:
-        atomic_print(f'    test_wt_upsampling_kernel: downsampling reduction, axis={axis},'
-                     f' (Df,Dt)=({Df},{Dt}), (B,F,T)=({B},{F},{T}), niter={niter}: ok')
-
-
 def _check_arguments(cp):
     """Every argument error raises. Runs on iteration 0 only."""
 
@@ -280,8 +219,3 @@ def test_wt_upsampling_kernel(iteration=0, rng=None, verbose=False):
         _check_arguments(cp)
 
     _check_kernel(cp, rng, verbose)
-
-    # The composition check runs a whole intensity clipper twice, so it is not run every
-    # iteration; a third of the time is plenty to keep it exercised.
-    if rng.uniform() < 0.34:
-        _check_composition(cp, rng, verbose)

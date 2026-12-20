@@ -1,9 +1,8 @@
 """Pipeline: run a list of chimefrb transforms in order on one block of data.
 
 A python port of rf_pipelines::pipeline, the container the old CHIME FRB search's RFI chain
-was built from. Its companion RfiMaskPipeline (rf_pipelines::wi_sub_pipeline; "wi" is the old
-code's abbreviation for a (weights, intensity) pair, and survives in the name
-GpuWiDownsamplingKernel) runs a list of transforms on a downsampled copy of the data
+was built from. Its companion RfiMaskPipeline (rf_pipelines::wi_sub_pipeline) runs a list of
+transforms on a copy of the intensity downsampled to the resolution of the RFI mask
 instead. Both are containers (GpuContainerBase, which supplies what they share) and
 transforms themselves, so they nest.
 """
@@ -19,8 +18,8 @@ class Pipeline(GpuContainerBase):
     built from. Each transform sees the output of the one before it. A Pipeline is itself a
     transform (a :class:`GpuContainerBase`, so it may hold other containers), so pipelines
     nest, and an :class:`RfiMaskPipeline` -- the old code's downsampled sub-pipeline -- can be
-    one of its elements. ``launch()`` runs every transform in order; whichever arrays they
-    modify, it modifies.
+    one of its elements. ``launch()`` runs every transform in order, on the caller's intensity
+    and RFI mask; whichever arrays they modify, it modifies.
 
     One ``launch()`` processes exactly one (nbeams, nfreq, ntime) block. Assembling that block
     from the data source (four 1024-sample AssembledChunks for the production chain, whose
@@ -35,7 +34,7 @@ class Pipeline(GpuContainerBase):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order.
-    - ``nbeams``, ``nfreq``, ``ntime`` -- the block shape, shared by every transform.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, shared by every transform.
     - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the largest of
       the transforms', since they run in sequence and share one array.
     """
@@ -47,16 +46,16 @@ class Pipeline(GpuContainerBase):
         ----------
         transforms : sequence
             One or more transforms (:class:`GpuTransform` subclasses), all with the same
-            (nbeams, nfreq, ntime).
+            (nbeams, nfreq, nfreq_rfi, ntime).
         """
-        (transforms, (nbeams, nfreq, ntime)) = self.check_transforms(transforms)
-        super().__init__(nbeams, nfreq, ntime, self.max_scratch_nelts(transforms))
+        (transforms, (nbeams, nfreq, nfreq_rfi, ntime)) = self.check_transforms(transforms)
+        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, self.max_scratch_nelts(transforms))
         self.transforms = transforms
 
-    def launch_checked(self, intensity, weights, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch):
         # 'scratch' is the largest any of them needs, and the pipeline's stream is current
         # (GpuTransform.launch() made it so), which each transform's launch() defaults to.
-        self.launch_transforms(intensity, weights, scratch)
+        self.launch_transforms(intensity, rfi_mask, scratch)
 
     def to_yaml_dict(self):
         """``{'class_name': 'Pipeline', 'transforms': [...]}``, each element its own
@@ -64,21 +63,20 @@ class Pipeline(GpuContainerBase):
         return {'class_name': 'Pipeline', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, ntime, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. ``classes`` is passed to
         the reader of each element (see :meth:`read_yaml_file`)."""
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, ntime, classes))
+        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, ntime, classes))
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, ntime, nds=1):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
         """From a legacy rf_pipelines ``pipeline`` element. Its ``name`` is ignored; elements
         with no pirate counterpart that do not modify the data are skipped with a printed note
-        (see ``chimefrb.utils``); ``nds`` is the data's time downsampling relative to the native
-        stream, needed only by nested ``wi_sub_pipeline`` elements."""
+        (see ``chimefrb.utils``)."""
         check_json_keys(d, 'pipeline', ['elements'])
-        return cls(cls.transforms_from_json_elements(d['elements'], nbeams, nfreq, ntime, nds, 'pipeline'))
+        return cls(cls.transforms_from_json_elements(d['elements'], nbeams, nfreq, nfreq_rfi, ntime, 'pipeline'))
 
     def __repr__(self):
-        return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, ntime={self.ntime},'
-                f' {len(self.transforms)} transform(s))')
+        return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+                f' ntime={self.ntime}, {len(self.transforms)} transform(s))')

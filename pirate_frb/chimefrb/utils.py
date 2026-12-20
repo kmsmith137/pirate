@@ -9,38 +9,44 @@ class directly; a transform written in python subclasses :class:`GpuPythonTransf
 is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
 user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
-classes are those, and its ``from_yaml_dict`` / ``from_json_dict`` take the extra
-``classes`` / ``nds`` arguments that the two dispatchers below forward to a container and
-not to a leaf. Every transform has::
+classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument that the
+dispatcher below forwards to a container and not to a leaf. Every transform has::
 
     nbeams, nfreq, ntime    ints: the (beams, channels, time samples) block it processes,
                             fixed at construction
+    nfreq_rfi               int: the channels of its RFI mask, a divisor of nfreq
     scratch_nelts           int: float32 scratch elements launch() needs; may be 0
 
-    launch(intensity, weights, scratch, stream=None)     inherited from GpuTransform
-    to_yaml_dict()                              -> dict
-    from_yaml_dict(d, nbeams, nfreq, ntime)     classmethod -> instance
+    launch(intensity, rfi_mask, scratch, stream=None)       inherited from GpuTransform
+    to_yaml_dict()                                         -> dict
+    from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)     classmethod -> instance
 
 and, for the transforms with a legacy form only -- the five C++ transforms, the two
 pipelines, and :class:`RfiMaskExtractor`, which is the old ``mask_counter`` in its
 mask-saving role::
 
-    from_json_dict(d, nbeams, nfreq, ntime)     classmethod -> instance
+    from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)     classmethod -> instance
+
+A clipper's mask has the resolution of the intensity, so its constructor takes no
+``nfreq_rfi``, and its factories raise unless ``nfreq == nfreq_rfi``.
 
 THE launch() CONTRACT. ``launch()`` is GpuTransform's; it checks everything below and
 raises RuntimeError, naming the transform, on a violation, before running the transform's
 ``launch_checked()``.
 
-- ``intensity`` and ``weights`` are cupy float32 arrays of shape (nbeams, nfreq, ntime),
-  C-contiguous, and distinct. Either or both may be modified in place; which one is the
-  transform's business, stated in its docstring. Weights are nonnegative, and a zero weight
-  means "ignore this sample".
+- ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, ntime), C-contiguous. It can
+  be anything, including NaN, at a masked sample.
+- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_rfi, ntime//32), C-contiguous, in
+  the format of :func:`pack_rfi_mask`: one bit per (beam, mask channel, time sample), and a set
+  bit means good data. Each mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the
+  intensity. Either array, or both, may be modified in place; which one is the transform's
+  business, stated in its docstring.
 - ``scratch`` is a REQUIRED positional argument: a 1-d C-contiguous cupy float32 array with
   at least ``scratch_nelts`` elements (any array, even an empty one, when scratch_nelts is
   0), or the literal ``None``, which allocates one. There is deliberately no default, so
   that a caller who wants the allocation says ``scratch=None`` and can see it in the call.
-  Contents on entry are ignored and on exit are garbage; a transform uses a prefix of it,
-  and it must not alias the data arrays. One call processes exactly one block. The caller is
+  Contents on entry are ignored and on exit are garbage; a transform uses a prefix of it.
+  No two of the three arrays may overlap. One call processes exactly one block. The caller is
   responsible for passing a 128-byte-aligned array, which is not checked (a cupy allocation
   always is): the sub-arrays a transform carves out are aligned relative to the base, so a
   misaligned base misaligns all of them.
@@ -52,9 +58,9 @@ SERIALIZATION.
 - ``to_yaml_dict()`` returns a plain dict of python scalars and lists that
   ``yaml.safe_dump`` accepts: a ``class_name`` key holding the transform's PYTHON class
   name (``GpuBadChannelMask``, ``Pipeline``, ...), then its semantic parameters. It never
-  writes nbeams/nfreq/ntime (they are properties of the data, supplied when reading) and
-  never writes performance knobs, so a file is not tied to a GPU.
-- ``from_yaml_dict(d, nbeams, nfreq, ntime)`` checks that ``d['class_name']`` is the class's
+  writes nbeams/nfreq/nfreq_rfi/ntime (they are properties of the data, supplied when
+  reading) and never writes performance knobs, so a file is not tied to a GPU.
+- ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)`` checks that ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
@@ -237,7 +243,7 @@ def _checked_transform_class(cls, class_name):
     return cls
 
 
-def transform_from_yaml_dict(d, nbeams, nfreq, ntime, classes=None):
+def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
     """Build the transform that the yaml dict ``d`` describes, at the given geometry.
 
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). A CONTAINER -- a
@@ -254,8 +260,8 @@ def transform_from_yaml_dict(d, nbeams, nfreq, ntime, classes=None):
 
     cls = resolve_class(d['class_name'], classes)
     if issubclass(cls, GpuContainerBase):
-        return cls.from_yaml_dict(d, nbeams, nfreq, ntime, classes=classes)
-    return cls.from_yaml_dict(d, nbeams, nfreq, ntime)
+        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=classes)
+    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -294,19 +300,14 @@ IGNORED_JSON_CLASSES = frozenset([
 ])
 
 
-def transform_from_json_dict(d, nbeams, nfreq, ntime, nds=1):
+def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime):
     """Build the transform that one element of a legacy rf_pipelines json describes, at the
     given geometry -- or return None if the element is one of :data:`IGNORED_JSON_CLASSES`,
     or a ``mask_counter`` that is not the marked extraction point.
 
     A whole file should go through :func:`legacy_chain_from_json`, which does the marking;
-    called on an unmarked tree, this skips every ``mask_counter``. ``nds`` is the time
-    downsampling of the data relative to the native stream (1 at top level; ``nds*Dt`` inside
-    a wi_sub_pipeline), which only a container needs, to resolve a ``wi_sub_pipeline`` given
-    as ``nds_out``.
+    called on an unmarked tree, this skips every ``mask_counter``.
     """
-
-    from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle
 
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a legacy json element with a 'class_name' key, got {d!r}")
@@ -329,9 +330,7 @@ def transform_from_json_dict(d, nbeams, nfreq, ntime, nds=1):
                          f"{sorted(LEGACY_JSON_CLASS_NAMES)}, skipped names: {sorted(IGNORED_JSON_CLASSES)}")
 
     cls = resolve_class(LEGACY_JSON_CLASS_NAMES[name])
-    if issubclass(cls, GpuContainerBase):
-        return cls.from_json_dict(d, nbeams, nfreq, ntime, nds=nds)
-    return cls.from_json_dict(d, nbeams, nfreq, ntime)
+    return cls.from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
 
 
 def _legacy_leaves(d):
@@ -348,7 +347,7 @@ def _legacy_leaves(d):
         yield d
 
 
-def legacy_chain_from_json(d, nbeams, nfreq, ntime):
+def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, ntime):
     """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given
     geometry: the entry point for a legacy file (``Pipeline.read_json_file`` and
     ``pirate_frb cfrb json2yaml`` both come here).
@@ -362,6 +361,12 @@ def legacy_chain_from_json(d, nbeams, nfreq, ntime):
     The L1 server also refused a chain in which a clipper followed that mask_counter. Pirate
     runs such a chain -- the mask is whatever the extractor sees -- but prints a note on
     stderr, since the mask then differs from what the old server would have saved.
+
+    Since every transform modifies one mask, at ``nfreq_rfi`` channels, some legacy chains
+    cannot be read: a ``wi_sub_pipeline`` must downsample ``nfreq`` to ``nfreq_rfi`` channels,
+    with no downsampling in time and ``w_cutoff = 0``, and a clipper must run at ``nfreq_rfi``
+    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_rfi``. Such a chain is
+    refused with a message that says which element is the problem.
 
     Returns the top-level transform, or None if the top-level element has no pirate
     counterpart (a lone writer, say).
@@ -383,7 +388,7 @@ def legacy_chain_from_json(d, nbeams, nfreq, ntime):
                          f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
                          fd=2)
 
-    chain = transform_from_json_dict(d, nbeams, nfreq, ntime)
+    chain = transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
 
     if counters and (chain is not None) and (chain.get_mask_extractor() is None):
         raise RuntimeError('legacy_chain_from_json: internal error: the marked mask_counter did'
@@ -448,7 +453,7 @@ def pipeline_yaml_header(class_name, from_json=False):
 
     lines += ['To read it:',
               f'  pipeline = pirate_frb.chimefrb.{class_name}.read_yaml_file'
-              '(filename, nbeams=..., nfreq=..., ntime=...)']
+              '(filename, nbeams=..., nfreq=..., nfreq_rfi=..., ntime=...)']
 
     return ''.join(f'# {line}\n' for line in lines) + '\n'
 

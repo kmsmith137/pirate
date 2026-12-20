@@ -182,14 +182,15 @@ GpuSplineDetrender::Scratch GpuSplineDetrender::_carve(ScratchLayout &lay) const
 }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long ntime_, long nbins_, double epsilon_) :
-    GpuSplineDetrender(nbeams_, nfreq_, ntime_, nbins_, epsilon_, _geometry(nfreq_, ntime_, nbins_))
+GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
+                                       long nbins_, double epsilon_) :
+    GpuSplineDetrender(nbeams_, nfreq_, nfreq_rfi_, ntime_, nbins_, epsilon_, _geometry(nfreq_, ntime_, nbins_))
 { }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long ntime_, long nbins_, double epsilon_,
-                                       const Geometry &g) :
-    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, ntime_, /*scratch_nelts=*/0),
+GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
+                                       long nbins_, double epsilon_, const Geometry &g) :
+    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, ntime_, /*scratch_nelts=*/0),
     nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
     N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
     ncomp(g.ncomp), _bin_edges(g.bin_edges)
@@ -301,10 +302,12 @@ vector<long> GpuSplineDetrender::bin_edges() const
 }
 
 
-template<class In>
-void GpuSplineDetrender::_launch_kernels(Array<float> &intensity, typename In::arg_t mask,
-                                         Array<float> &scratch, cudaStream_t stream) const
+void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                        Array<float> &scratch, cudaStream_t stream) const
 {
+    using In = CoarseBitMaskInput;
+    const In::arg_t mask = { rfi_mask.data, int(nfreq / nfreq_rfi) };
+
     // The per-launch workspace. _carve() is the same function the constructor sized from,
     // so the assert can only fail if _carve() ever reads something that is not a const
     // member -- which is exactly what it is here to catch.
@@ -360,65 +363,46 @@ void GpuSplineDetrender::_launch_kernels(Array<float> &intensity, typename In::a
 }
 
 
-void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<float> &weights,
-                                        Array<float> &scratch, cudaStream_t stream) const
-{
-    _launch_kernels<WeightedInput> (intensity, weights.data, scratch, stream);
-}
-
-
-// INTERIM
-void GpuSplineDetrender::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                               Array<float> &scratch, cudaStream_t stream) const
-{
-    const CoarseBitMaskInput::arg_t mask = { rfi_mask.data, int(nfreq / rfi_mask.shape[1]) };
-    _launch_kernels<CoarseBitMaskInput> (intensity, mask, scratch, stream);
-}
-
-
 // -------------------------------------------------------------------------------------------------
 
 
 void GpuSplineDetrender::time_selected()
 {
     // The two shapes the production RFI chain runs this detrender at (nbins = 6,
-    // epsilon = 3e-4 in both): the 16x-downsampled sub-pipelines, and the full band.
+    // epsilon = 3e-4 in both): the 16x-downsampled sub-pipelines, and the full band. The mask
+    // has 1024 channels in both.
     // 8 beams and 1024-sample chunks, as the other chimefrb timing functions use.
     struct TimingConfig { long nfreq; long nbins; const char *what; };
     const vector<TimingConfig> configs = {
-        { 1024,  6, "sub-pipeline instances (16x downsampled, count-valued weights)" },
-        { 16384, 6, "top-level instance (full resolution, {0,1} weights)" },
+        { 1024,  6, "sub-pipeline instances (16x downsampled)" },
+        { 16384, 6, "top-level instance (full resolution)" },
     };
-    const long M = 8, T = 1024;
+    const long M = 8, T = 1024, nfreq_rfi = 1024;
     const double epsilon = 3.0e-4;
     const int niter = 20;
 
     for (const TimingConfig &c: configs) {
-        GpuSplineDetrender det(M, c.nfreq, T, c.nbins, epsilon);
+        GpuSplineDetrender det(M, c.nfreq, nfreq_rfi, T, c.nbins, epsilon);
         Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
 
-        // Random intensity and unit weights. The kernels are branch-free and their work
-        // is weight-independent, so the timing does not depend on the data; unit weights
-        // time the ordinary path.
+        // Random intensity, and a mask with every sample good. The work does not depend on the
+        // data or on the mask.
         Array<float> intensity({M, c.nfreq, T}, af_gpu);
-        Array<float> weights({M, c.nfreq, T}, af_gpu);
+        Array<uint> rfi_mask({M, nfreq_rfi, T/32}, af_gpu);
         {
             Array<float> hi({M, c.nfreq, T}, af_uhost);
-            Array<float> hw({M, c.nfreq, T}, af_uhost);
             hi.randomize();
-            for (long j = 0; j < M*c.nfreq*T; j++)
-                hw.data[j] = 1.0f;
             intensity.fill(hi);
-            weights.fill(hw);
+            CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
         }
 
-        // Global memory traffic of an ideal implementation: kernel 1 reads intensity and
-        // weights (8 bytes per sample), kernel 3 reads both and writes the intensity (12).
-        // Everything else is per-freq-range or per-coefficient and negligible.
-        const double nbytes = double(M) * double(c.nfreq) * double(T) * 20.0;
+        // Global memory traffic of an ideal implementation: kernel 1 reads the intensity, and
+        // kernel 3 reads and writes it (12 bytes per sample). Everything else, the mask
+        // included, is much smaller.
+        const double nbytes = double(M) * double(c.nfreq) * double(T) * 12.0;
 
         cout << "\nGpuSplineDetrender::time_selected()\n"
-             << "    (nfreq, nbins, epsilon) = (" << c.nfreq << ", " << c.nbins << ", " << epsilon
+             << "    (nfreq, nfreq_rfi, nbins, epsilon) = (" << c.nfreq << ", " << nfreq_rfi << ", " << c.nbins << ", " << epsilon
              << "):  " << c.what << "\n"
              << "    M = " << M << ", T = " << T << ", N_phi = " << det.N_phi
              << ", nfrange = " << det.nfrange << ", channels_per_range = " << det.channels_per_range
@@ -429,7 +413,7 @@ void GpuSplineDetrender::time_selected()
         KernelTimer kt(niter, 1);
         double dt = 0.0;
         while (kt.next()) {
-            det.launch(intensity, weights, scratch, kt.stream);
+            det.launch(intensity, rfi_mask, scratch, kt.stream);
             if (kt.warmed_up)
                 dt = kt.dt;
         }

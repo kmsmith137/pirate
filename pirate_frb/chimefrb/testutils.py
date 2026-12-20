@@ -201,6 +201,21 @@ def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
     return good
 
 
+def random_good(rng, good):
+    """A random RFI mask for a test of one transform, as a bool array (True = good data), from
+    'good', the mask that the transform's own generator drew (same shape).
+
+    One third of the time 'good' is used as it is, since it has the transform's special cases
+    (for example, a beam with only one good row). One third of the time the mask is a draw of
+    random_good_samples() instead, and one third of the time a sample is good in both.
+    """
+    u = rng.uniform()
+    if u < 1/3:
+        return good.copy()
+    other = random_good_samples(rng, *good.shape)
+    return other if (u < 2/3) else (good & other)
+
+
 def fill_masked_samples(rng, intensity, good):
     """A copy of the float32 array 'intensity', with the samples where 'good' is False replaced
     by values that must not reach any output: NaN, infinities, and large numbers."""

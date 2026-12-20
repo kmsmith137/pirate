@@ -75,7 +75,11 @@ private:
 
 // GpuTransform: the base class of every chimefrb transform -- anything that a
 // Pipeline or RfiMaskPipeline (pirate_frb.chimefrb) can run. A transform processes one
-// (nbeams, nfreq, ntime) block of intensity and weights, in place, on the GPU.
+// (nbeams, nfreq, ntime) block of intensity and its RFI mask, in place, on the GPU.
+//
+// The RFI mask is bit-packed, with one bit per (beam, mask channel, time sample): see
+// rfi_mask.hpp. It has nfreq_rfi channels, which can be fewer than nfreq. Each mask channel
+// then covers nfreq/nfreq_rfi consecutive channels of the intensity.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, the scratch size, and launch(), which checks its arguments and then calls
@@ -99,12 +103,17 @@ struct GpuTransform
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // Throws std::runtime_error on nbeams, nfreq or ntime < 1, or scratch_nelts < 0.
-    GpuTransform(const std::string &name, long nbeams, long nfreq, long ntime, long scratch_nelts);
+    // Throws std::runtime_error on nbeams, nfreq, nfreq_rfi or ntime < 1, if nfreq is not a
+    // multiple of nfreq_rfi, if ntime is not a multiple of 32, or on scratch_nelts < 0.
+    GpuTransform(const std::string &name, long nbeams, long nfreq, long nfreq_rfi, long ntime,
+                 long scratch_nelts);
     virtual ~GpuTransform() = default;
 
     const std::string name;
-    const long nbeams, nfreq, ntime;   // shape of the arrays launch() takes
+    const long nbeams;
+    const long nfreq;        // channels of the intensity
+    const long nfreq_rfi;    // channels of the RFI mask, a divisor of nfreq
+    const long ntime;        // time samples, a multiple of 32
 
     // The CUDA device that was current when the transform was constructed. A transform
     // allocates its GPU memory then, so it can only run there, and launch() throws if another
@@ -125,46 +134,30 @@ struct GpuTransform
     //
     //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, in GPU memory.
     //
-    //   weights    same shape and layout, and not the same array as 'intensity'. Weights
-    //              are >= 0 (not checked), and a zero weight means "ignore this sample".
+    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32, fully contiguous, in GPU
+    //              memory. The format is in rfi_mask.hpp: a SET bit means good data. The
+    //              intensity at a masked sample can be anything, including NaN.
     //
     //   scratch    1-d, fully contiguous, in GPU memory, with at least scratch_nelts
-    //              elements, aliasing neither data array. May be any array, even an empty
-    //              one, when scratch_nelts == 0. Contents on entry are ignored and on exit
-    //              are garbage. The CALLER is responsible for passing a 128-byte-aligned
-    //              array (this is not checked): the sub-arrays a transform carves out of it
-    //              are aligned relative to its base, so a misaligned base misaligns them all.
+    //              elements. May be any array, even an empty one, when scratch_nelts == 0.
+    //              Contents on entry are ignored and on exit are garbage. The CALLER is
+    //              responsible for passing a 128-byte-aligned array (this is not checked): the
+    //              sub-arrays a transform carves out of it are aligned relative to its base, so a
+    //              misaligned base misaligns them all.
     //
     //   stream     CUDA stream.
     //
-    // Either or both data arrays may be modified in place, as the subclass sees fit. A
-    // failed check throws std::runtime_error with a message that names the transform and
-    // says what was expected and what was received.
-    void launch(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
+    // No two of the three arrays may overlap. The intensity and the mask may both be modified
+    // in place, as the subclass sees fit. A failed check throws std::runtime_error with a
+    // message that names the transform and says what was expected and what was received.
+    void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                 ksgpu::Array<float> &scratch, cudaStream_t stream) const;
 
     // launch_checked(): the computation. Called by launch() after the checks above, with
     // 'scratch' cut to exactly scratch_nelts elements (an empty array when that is 0). May
     // assume everything launch() checked, and must launch asynchronously on 'stream'.
-    virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
+    virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                                 ksgpu::Array<float> &scratch, cudaStream_t stream) const = 0;
-
-    // INTERIM: launch(), with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights, for
-    // the subclasses that define launch_masked_checked(). The others throw.
-    //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32, fully contiguous, in GPU memory,
-    //              where nfreq_rfi is any divisor of nfreq that the subclass allows.
-    //
-    //   scratch    as in launch(), but with at least masked_scratch_nelts(nfreq_rfi) elements.
-    void launch_masked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                       ksgpu::Array<float> &scratch, cudaStream_t stream) const;
-
-    // INTERIM: the scratch_nelts of launch_masked(), for a mask with nfreq_rfi channels.
-    virtual long masked_scratch_nelts(long nfreq_rfi) const { return 0; }
-
-    // INTERIM: the launch_checked() of launch_masked().
-    virtual void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                       ksgpu::Array<float> &scratch, cudaStream_t stream) const;
 };
 
 

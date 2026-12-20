@@ -10,9 +10,10 @@ start from zero without it. The run directory is then compared, BIT FOR BIT, wit
 pieces run by hand, which share nothing with the driver but the kernels and ChimeRunningWeights
 (tested on its own):
 
-  - the prelude: the files in reverse order, each decoded on the CPU and reversed in time with
-    numpy (not AssembledChunk.time_reversed()), through a second copy of the chain and a
-    second GpuMaskFillingKernel, with one state (which the data blocks then continue from);
+  - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
+    RFI mask from the CPU's weights) and reversed in time with numpy (not
+    AssembledChunk.time_reversed()), through a second copy of the chain and a second
+    GpuMaskFillingKernel, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
     second ChimeRunningWeights, updated after every block from the record entry and acc, its
@@ -54,6 +55,7 @@ import numpy as np
 
 from ..utils import atomic_print
 from .testutils import default_rng as _default_rng
+from .utils import pack_rfi_mask
 
 
 def _draw_case(rng):
@@ -66,11 +68,10 @@ def _draw_case(rng):
     from .ChimeDedisperser import ChimeDedisperser
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
-    from .test_chime_pre_dedisperser import make_chunk_sequence, random_chain
+    from .test_chime_pre_dedisperser import make_chunk_sequence, random_chain, random_coarse_geometry
 
     for _ in range(200):
-        nfreq_coarse = int(rng.choice([2, 4]))
-        nupfreq = int(rng.choice([1, 2, 16]))
+        (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
         nfreq = nfreq_coarse * nupfreq
         nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
         nt = 16 * nt_coarse
@@ -103,7 +104,7 @@ def _draw_case(rng):
     beam_id = int(rng.integers(0, 1 << 31))
     ichunk0 = cpb * int(rng.integers(nblocks, 1000))      # the prelude's timestamps stay >= 0
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
-    chain = random_chain(rng, nfreq, cpb * nt)
+    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt)
 
     # Stationary statistics, so that the record is stable enough for the estimator: each
     # channel keeps one scale and offset in every chunk (make_chunk_sequence() draws them per
@@ -118,7 +119,7 @@ def _draw_case(rng):
     # Saved masks at the resolution of the chain's extractor, as in CHIME's files, so that the
     # mask counts are always compared. Random bits: a mask compared without its reversal, or
     # reversed twice, gives a different count.
-    nr = chain.get_mask_extractor().nfreq
+    nr = chain.get_mask_extractor().nfreq_rfi
     for c in chunks:
         c.nrfifreq = nr
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)
@@ -128,20 +129,10 @@ def _draw_case(rng):
     return (config, chain, chunks, nblocks, prescale, seed)
 
 
-def _decode_block(chunks, prescale, reverse):
-    """One block on the CPU: (intensity, weights), (1, nfreq, ntime) float32, the chunks
-    concatenated in the order given, each reversed in time first if 'reverse'."""
-    s = slice(None, None, -1) if reverse else slice(None)
-    i = np.concatenate([np.asarray(c.decode_intensity(apply_rfimask=False, scale=prescale))[:, s] for c in chunks], axis=1)
-    w = np.concatenate([np.asarray(c.decode_weights(apply_rfimask=False))[:, s] for c in chunks], axis=1)
-    return (i[None], w[None])
-
-
 def _mask_diff(new, saved, reverse):
     """Mask samples where the chain's masks of a block ('new', bit-packed) differ from the
     files' saved masks, reversed in time first if 'reverse'; None if a saved mask is missing or
-    has another shape (make_chunk_sequence()'s masks are at the coarse resolution, the chain's
-    extractor need not be)."""
+    has another shape."""
     if any((b is None) or (np.shape(b) != a.shape) for (a, b) in zip(new, saved)):
         return None
     n = 0
@@ -178,8 +169,9 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
 
     from . import AssembledChunk, ChimeRunningWeights, GpuMaskFillingKernel, Pipeline
     from .ChimeDedisperser import ChimeDedisperser
-    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, BONSAI_VARIANCE_TIMESCALE, BONSAI_W_CUTOFF
+    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, BONSAI_VARIANCE_TIMESCALE
     from .ChimeVarianceRingbuf import variance_record_from_state
+    from .test_chime_pre_dedisperser import decode_block
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
     (nfreq, ntime) = (chain.nfreq, chain.ntime)
@@ -188,20 +180,21 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     t_data = chunks[0].fpga_begin // fpc                  # the data's first sample
     t_prelude = t_data - n * nt                           # the prelude's
 
-    p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, ntime)
+    nfreq_rfi = chain.nfreq_rfi
+    p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, nfreq_rfi, ntime)
     ext = p2.get_mask_extractor()
-    gmask = cp.zeros((cpb, 1, ext.nfreq, ext.ntime // cpb // 8), dtype=cp.uint8)
+    gmask = cp.zeros((cpb, 1, ext.nfreq_rfi, ext.ntime // cpb // 8), dtype=cp.uint8)
     ext.set_rfi_mask(gmask)
-    filler = GpuMaskFillingKernel.from_timescales(nfreq, ntime, BONSAI_DT_SAMPLE, BONSAI_VARIANCE_TIMESCALE,
-                                                  tau, seed, BONSAI_W_CUTOFF)
+    filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
+                                                  BONSAI_VARIANCE_TIMESCALE, tau, seed)
     state = filler.make_state()
 
     def front_end(block, reverse, t0):
-        (i, w) = _decode_block(block, prescale, reverse)
-        (gi, gw) = (cp.asarray(i), cp.asarray(w))
-        p2.launch(gi, gw, None)
+        (i, good) = decode_block(block, prescale, reverse)
+        (gi, gm) = (cp.asarray(i), cp.asarray(pack_rfi_mask(good)))
+        p2.launch(gi, gm, None)
         x = cp.empty_like(gi)
-        filler.launch(x[0], state, gi[0], gw[0], beam_id, t0)
+        filler.launch(x[0], state, gi[0], gm[0], beam_id, t0)
         masks = [cp.asnumpy(gmask[j, 0]) for j in range(cpb)]
         return (x, masks, cp.asnumpy(state))
 

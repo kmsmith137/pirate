@@ -1,16 +1,13 @@
-# Created with: pirate_frb cfrb json2yaml misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json --nbeams 1 --nfreq 16384 --ntime 4096 -w 130
+# Created with: pirate_frb cfrb json2yaml misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --ntime 4096 -w 130
 
 # This is the "pirate" yaml format for a CHIMEFRB transform chain.
 # It was converted from the "rf_pipelines" json format, using 'pirate_frb cfrb json2yaml'.
 # To read it:
-#   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., ntime=...)
+#   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=..., ntime=...)
 
 class_name: Pipeline
 transforms:
 -   class_name: RfiMaskPipeline
-    Df: 16
-    Dt: 1
-    w_cutoff: 0.0
     transforms:
     -   class_name: GpuBadChannelMask
         freq_range: [400.0, 800.0]

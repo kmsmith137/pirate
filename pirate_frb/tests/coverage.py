@@ -993,7 +993,8 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         (axis, Df, Dt, niter, sigma, iter_sigma, two_pass, _w) = ict.random_config(rng)
         (B, F, T) = ict.random_geometry(rng, axis, Df, Dt)
-        (I, W) = ict.random_arrays(rng, B, F, T)
+        (I, good) = ict.random_arrays(rng, B, F, T)
+        W = good.astype(np.float64)
         ic_cost.append(B * F * T)
 
         production += (axis, Df, Dt) in ict.PRODUCTION_CONFIGS
@@ -1078,7 +1079,8 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         (axis, Df, Dt, sigma, two_pass, _w) = sdt.random_config(rng)
         (B, F, T) = sdt.random_geometry(rng, axis, Df, Dt)
-        (I, W) = sdt.random_arrays(rng, B, F, T, axis, Df, Dt)
+        (I, good) = sdt.random_arrays(rng, B, F, T, axis, Df, Dt)
+        W = good.astype(np.float64)
         sd_cost.append(B * F * T)
 
         production += (axis, Df, Dt) in sdt.PRODUCTION_CONFIGS
@@ -1122,7 +1124,7 @@ def _sec_chimefrb(rep, ndraw):
     # The vacuity tripwire: a draw in which stage 2 clips nothing tests stage 2 not at all.
     rep.rate('stage 2 clips >= 1 row', any_clipped, ndraw, (50, 100),
              'test_std_dev_clipper: without this, the sigma bracket is vacuous')
-    # Wide on top: draws whose weights are all zero (about 9%, by random_arrays()'s design)
+    # Wide on top: draws whose mask is all masked (a few percent, by random_arrays()'s design)
     # count here too, since every beam then has no valid row.
     rep.rate('>= 1 beam with at most one valid row', any_beam_killed, ndraw, (2, 45),
              'the whole-beam branch (the old code\'s acc0 < 1.5)')
@@ -1205,16 +1207,17 @@ def _sec_chimefrb(rep, ndraw):
                 consumer='test --cfrb: GpuBadChannelMask against ReferenceBadChannelMask, and'
                          ' badchannel_keep() against keep_by_rule()')
 
-    keep_kinds, production, odd_F, odd_T, short_T, nonfinite = {}, 0, 0, 0, 0, 0
+    keep_kinds, production, odd_C, short_T, fine_ranges, per_r = {}, 0, 0, 0, 0, {}
 
     for _ in range(ndraw):
         c = bct.random_kernel_case(rng)
         keep_kinds[c['keep_kind']] = keep_kinds.get(c['keep_kind'], 0) + 1
-        production += (c['F'], c['T']) == (1024, 4096)
-        odd_F += (c['F'] % 32) != 0
-        odd_T += (c['T'] % 32) != 0
-        short_T += (c['T'] < 32)
-        nonfinite += any((not c['keep'][f]) for (_, f, _, _) in c['plants'])
+        production += (c['F'], c['nfreq_rfi'], c['T']) == (16384, 1024, 4096)
+        odd_C += (c['nfreq_rfi'] % 32) != 0
+        short_T += (c['T'] == 32)
+        fine_ranges += (c['where'] == 'intensity channels')
+        r = c['F'] // c['nfreq_rfi']
+        per_r[r] = per_r.get(r, 0) + 1
 
     # 'all kept' and 'all masked' are drawn at 5% each, so 200 draws has a mean of 10 counts
     # and an sd of 3.1. The (2, 10) band this used to carry -- 4 to 20 counts -- put its lower
@@ -1226,15 +1229,16 @@ def _sec_chimefrb(rep, ndraw):
         band = (1, 12) if kind.startswith('all') else (30, 60)
         rep.rate(f'keep: {kind}', keep_kinds.get(kind, 0), ndraw, band,
                  'masks of every shape, and launch()\'s early return when nothing is masked')
-    rep.rate('production (F, T) = (1024, 4096)', production, ndraw, (4, 18),
-             'the size the chain runs at')
-    rep.rate('F % 32 != 0', odd_F, ndraw, (50, 85),
-             'the kernel has no divisibility rule, unlike every other chimefrb kernel')
-    rep.rate('T % 32 != 0', odd_T, ndraw, (65, 95),
-             'rows that are not whole cache lines: the row loop\'s bound is the tail predicate')
-    rep.rate('T < 32', short_T, ndraw, (10, 28), 'rows shorter than a warp')
-    rep.rate('non-finite weight in a masked channel', nonfinite, ndraw, (10, 55),
-             'a masked channel must become +0.0 whatever it held')
+    rep.rate('production (nfreq, nfreq_rfi, ntime) = (16384, 1024, 4096)', production, ndraw, (4, 18),
+             'the geometry the chain runs at')
+    for r in (1, 2, 3, 16):
+        rep.rate(f'r = nfreq/nfreq_rfi = {r}', per_r.get(r, 0), ndraw, (12, 40),
+                 'the kernel works on the channels of the mask, and must not see the intensity\'s')
+    rep.rate('nfreq_rfi % 32 != 0', odd_C, ndraw, (50, 85),
+             'the kernel has no divisibility rule of its own, unlike most chimefrb kernels')
+    rep.rate('ntime = 32 (one word per row)', short_T, ndraw, (10, 28), 'rows shorter than a warp\'s loop')
+    rep.rate('ranges drawn at the channels of the intensity', fine_ranges, ndraw, (20, 55),
+             'a range can cover a mask channel in part, which masks the whole mask channel')
 
     kinds, nranges, empty, clamp_decides, near = {}, 0, 0, 0, 0
 
@@ -1270,35 +1274,37 @@ def _sec_chimefrb(rep, ndraw):
     from ..chimefrb.ReferenceSplineDetrender import bin_edges
 
     rep.section('chimefrb.test_spline_detrender randomization',
-                subtitle=f'{ndraw} draws of random_config() + random_geometry()'
-                         f' + random_weights() (8 columns each)',
+                subtitle=f'{ndraw} draws of random_config_r() + random_geometry()'
+                         f' + random_weights(binary=True) (8 columns each, at the mask\'s channels)',
                 consumer='test --cfrb: GpuSplineDetrender against ReferenceSplineDetrender')
 
     rng = default_rng()
-    production, big, ncols = 0, 0, 0
+    production, big, ncols, coarse, r16 = 0, 0, 0, 0, 0
     spd_cost = []
-    zero, single, dead_bin, nonbinary, full = 0, 0, 0, 0, 0
+    zero, single, dead_bin, full = 0, 0, 0, 0
 
     for _ in range(ndraw):
-        (nfreq, nbins, epsilon, kind) = spd.random_config(rng)
+        (nfreq, nfreq_rfi, nbins, epsilon, kind) = spd.random_config_r(rng)
         (M, T) = spd.random_geometry(rng, nfreq)
-        production += (nfreq, nbins, epsilon, kind) in spd.PRODUCTION_CONFIGS
+        production += (kind == 'binary')
         big += (nfreq >= 4096)
+        coarse += (nfreq > nfreq_rfi)
+        r16 += (nfreq == 16 * nfreq_rfi)
         spd_cost.append(nfreq * M * T)
 
         # Eight columns per draw, not a full (M, T) geometry: the column patterns are
         # what matters here, and a 16384-channel draw at T = 128 would dominate the run.
-        w = spd.random_weights(rng, 1, nfreq, nbins, 8, kind)[0]
-        edges = bin_edges(nfreq, nbins)
+        nb = min(nbins, nfreq_rfi)
+        w = spd.random_weights(rng, 1, nfreq_rfi, nb, 8, kind, binary=True)[0]
+        edges = bin_edges(nfreq_rfi, nb)
         for t in range(w.shape[1]):
             c = w[:, t]
             nz = int(np.count_nonzero(c))
             ncols += 1
             zero += (nz == 0)
             single += (nz == 1)
-            full += (nz == nfreq)
-            nonbinary += bool(np.any((c != 0) & (c != 1)))
-            dead_bin += (nz > 0) and any(not np.any(c[edges[b]:edges[b+1]]) for b in range(nbins))
+            full += (nz == nfreq_rfi)
+            dead_bin += (nz > 0) and any(not np.any(c[edges[b]:edges[b+1]]) for b in range(nb))
 
     rep.rate('config drawn from the production two', production, ndraw, (25, 50),
              'spends iterations at the shapes the port will run at')
@@ -1308,9 +1314,12 @@ def _sec_chimefrb(rep, ndraw):
     # rate, so it belongs several sigma clear on both sides.
     rep.rate('nfreq >= 4096', big, ndraw, (15, 50),
              'full-band scale: freq-ranges of hundreds of channels, the longest accumulations')
+    rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (45, 85),
+             'the mask\'s channel f/r, and the comparison with the same transform at r = 1')
+    rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (15, 45), 'the production full-band instance, and more')
 
     # THE COST TRIPWIRE, and the reason random_geometry() takes nfreq at all: nfreq comes
-    # from random_config() and (M, T) from random_geometry(), so their product is the one
+    # from random_config_r() and (M, T) from random_geometry(), so their product is the one
     # number no single randomizer controls -- and it is what a draw costs. Banded on the MAX,
     # because random_geometry() enforces COST_BUDGET exactly: a max above it means the
     # budget has been bypassed, not that one draw got unlucky.
@@ -1319,15 +1328,13 @@ def _sec_chimefrb(rep, ndraw):
 
     # The column patterns, each of which is a code path or a structural check in
     # test_spline_detrender(); a row collapsing to zero means that check has gone vacuous.
-    rep.rate('column: all weights zero', zero, ncols, (2, 12),
+    rep.rate('column: all masked', zero, ncols, (2, 15),
              'test_spline_detrender: the untouched-sample path')
-    rep.rate('column: exactly one nonzero weight', single, ncols, (1, 10),
-             'the fit passes through one point; the regulator sets everything else')
-    rep.rate('column: a whole bin with no weight (and not all zero)', dead_bin, ncols, (10, 45),
+    rep.rate('column: exactly one good mask channel', single, ncols, (1, 12),
+             'the fit passes through few points; the regulator sets everything else')
+    rep.rate('column: a whole bin masked (and not all of it)', dead_bin, ncols, (10, 50),
              'coefficients set by the regulator alone -- a bad-channel run covering a bin')
-    rep.rate('column: non-binary weights', nonbinary, ncols, (30, 65),
-             'the weighted fit: counts and continuous weights, not a mask')
-    rep.rate('column: fully valid', full, ncols, (8, 35),
+    rep.rate('column: all good', full, ncols, (8, 45),
              'the ordinary case, which must stay common')
 
     # ---- GpuPolynomialDetrender
@@ -1336,24 +1343,30 @@ def _sec_chimefrb(rep, ndraw):
     from ..chimefrb import ReferencePolynomialDetrender
 
     rep.section('chimefrb.test_polynomial_detrender randomization',
-                subtitle=f'{ndraw} draws of random_config() + random_geometry()'
-                         f' + random_weights() + random_noise_level() + inject_nans()',
+                subtitle=f'{ndraw} draws of random_config(binary=True) + random_geometry_r()'
+                         f' + random_weights(binary=True) + random_noise_level() + inject_nans()'
+                         f' + epsilon_at_threshold()',
                 consumer='test --cfrb: GpuPolynomialDetrender against ReferencePolynomialDetrender')
 
-    production, deg4, deg0, deg6, multichunk, nonbinary, nan_planted = 0, 0, 0, 0, 0, 0, 0
-    nulling = 0
+    production, deg4, deg0, deg6, multichunk, coarse, r16, nan_planted = 0, 0, 0, 0, 0, 0, 0, 0
+    nulling, at_threshold = 0, 0
     any_masked, any_singular, any_zero, any_full, prod_masked, nprod = 0, 0, 0, 0, 0, 0
     masked_frac, band_frac = [], []
 
     for _ in range(ndraw):
-        (polydeg, epsilon, nt_chunk, kind, _W) = pdt.random_config(rng)
-        (M, nfreq, nchunk) = pdt.random_geometry(rng)
-        shape = (M, nfreq, nchunk * nt_chunk)
+        (polydeg, epsilon, nt_chunk, kind, _W) = pdt.random_config(rng, binary=True)
+        (M, nfreq, nfreq_rfi, nchunk) = pdt.random_geometry_r(rng)
+        T = nchunk * nt_chunk
         ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
-        w = pdt.random_weights(rng, ref, shape, kind)
+        w = pdt.random_weights(rng, ref, (M, nfreq_rfi, T), kind, binary=True)
         noise = pdt.random_noise_level(rng)
-        intensity = pdt.random_intensity(rng, ref, shape, noise)
-        (_, _, zw_nan, rows_wnan, rows_nanw) = pdt.inject_nans(rng, ref, intensity, w)
+        intensity = pdt.random_intensity(rng, ref, (M, nfreq, T), noise)
+        fine = np.repeat(w > 0, nfreq // nfreq_rfi, axis=1)
+        (_, junk, rows_nan) = pdt.inject_nans(rng, ref, intensity, fine)
+
+        # The test sets epsilon at a row's pivot half of the time, when a row has one in range.
+        if (rng.uniform() < 0.5) and (pdt.epsilon_at_threshold(rng, ref, w > 0) is not None):
+            at_threshold += 1
 
         is_prod = (polydeg, epsilon, nt_chunk, kind) in pdt.PRODUCTION_CONFIGS
         production += is_prod
@@ -1361,14 +1374,15 @@ def _sec_chimefrb(rep, ndraw):
         deg0 += (polydeg == 0)
         deg6 += (polydeg >= 6)
         multichunk += (nchunk > 1)
-        nonbinary += bool(np.any((w != 0) & (w != 1)))
-        nan_planted += bool(zw_nan.any() or rows_wnan.any() or rows_nanw.any())
+        coarse += (nfreq > nfreq_rfi)
+        r16 += (nfreq == 16 * nfreq_rfi)
+        nan_planted += bool(junk.any() or rows_nan.any())
         nulling += (noise == 0.0)
 
         # The gate decision and its roundoff band, from the reference; the row patterns
-        # that reach the kernel's branches.
+        # that reach the kernels' branches.
         (surely_masked, _, band) = pdt.gate_bracket(ref, w)
-        nz = (w.reshape(M, nfreq, nchunk, nt_chunk) != 0).sum(axis=3)
+        nz = (w.reshape(M, nfreq_rfi, nchunk, nt_chunk) != 0).sum(axis=3)
         any_masked += bool(surely_masked.any())
         masked_frac.append(float(surely_masked.mean()))
         band_frac.append(float(band.mean()))
@@ -1379,16 +1393,20 @@ def _sec_chimefrb(rep, ndraw):
             nprod += 1
             prod_masked += bool(surely_masked.any())
 
-    rep.rate('config drawn from the production two', production, ndraw, (30, 55),
+    rep.rate('config drawn from production', production, ndraw, (30, 55),
              'spends iterations at the configuration the port will run at')
     rep.rate('polydeg = 4', deg4, ndraw, (35, 65), 'the production degree (N = 5)')
     rep.rate('polydeg = 0', deg0, ndraw, (2, 15), 'a weighted mean; the gate is sum(w) > 0')
     rep.rate('polydeg >= 6', deg6, ndraw, (10, 35),
              'the register-heavy instantiations, and the pivots that compound roundoff')
     rep.rate('nchunk > 1', multichunk, ndraw, (45, 85), 'test_polynomial_detrender: chunk independence')
-    rep.rate('non-binary weights', nonbinary, ndraw, (55, 95), 'the weighted fit, not a mask')
-    rep.rate('NaN planted somewhere', nan_planted, ndraw, (10, 40),
-             'the select at zero weight, the all-NaN row, the NaN weight')
+    rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (55, 90),
+             'one gate per mask channel, and the comparison with the same transform at r = 1')
+    rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (10, 40), 'the production full-band instance')
+    rep.rate('NaN planted somewhere', nan_planted, ndraw, (35, 75),
+             'junk under the mask (the select), and the all-NaN row')
+    rep.rate('epsilon at the pivot of a row', at_threshold, ndraw, (25, 55),
+             'a gate decided by float32 roundoff, where only the bitwise checks have teeth')
     # The nulling draw, at one in ten by construction. Reportable at all only because the
     # level is drawn by a named randomizer rather than inline in the test.
     rep.rate('noise = 0 (a nulling draw)', nulling, ndraw, (3, 20),
@@ -1401,10 +1419,10 @@ def _sec_chimefrb(rep, ndraw):
              'test_polynomial_detrender: without this the gate sandwich is vacuous')
     rep.rate('production draw with >= 1 masked row', prod_masked, max(nprod, 1), (70, 100),
              'the gate at (degree 4, epsilon 0.01, 1024 samples): the dead-run rows')
-    rep.rate('>= 1 exactly singular row (1..polydeg weighted samples)', any_singular, ndraw, (25, 70),
+    rep.rate('>= 1 exactly singular row (1..polydeg good samples)', any_singular, ndraw, (25, 70),
              'the sparse kind: the old test\'s only gate case')
-    rep.rate('>= 1 row with no weight', any_zero, ndraw, (25, 75), 'pivot 0 fails; untouched')
-    rep.rate('>= 1 fully weighted row', any_full, ndraw, (40, 100), 'the ordinary case, which must stay common')
+    rep.rate('>= 1 row with no good sample', any_zero, ndraw, (25, 75), 'pivot 0 fails; untouched')
+    rep.rate('>= 1 row with every sample good', any_full, ndraw, (40, 100), 'the ordinary case, which must stay common')
     rep.dist('fraction of rows masked', masked_frac, ('p90', 0.01, 1.0),
              'test_polynomial_detrender', fmt='{:.3g}')
     # Rows inside the band are accepted either way, so the band must stay a small fraction
@@ -1418,38 +1436,41 @@ def _sec_chimefrb(rep, ndraw):
 
     from ..chimefrb import test_mask_filling_kernel as mft
     from ..chimefrb import ReferenceMaskFillingKernel
+    from ..chimefrb.testutils import random_good
 
     rep.section('chimefrb.test_mask_filling_kernel randomization',
-                subtitle=f'{ndraw} draws of random_config() + random_stream() + random_weights()'
-                         f' + random_intensity() + random_state()',
+                subtitle=f'{ndraw} draws of random_config() + random_r() + random_stream()'
+                         f' + random_weights(binary=True) + random_good() + random_intensity() + random_state()',
                 consumer='test --cfrb: GpuMaskFillingKernel against ReferenceMaskFillingKernel')
 
-    big_t0, zero_state, cutoff_hit = 0, 0, 0
+    big_t0, zero_state, per_r = 0, 0, {'1': 0, '16': 0, 'other': 0}
     nblocks, masked, unmasked, first, up, down = 0, 0, 0, 0, 0, 0
     nchan, dead, revived = 0, 0, 0
-    nsamp, filled, low = 0, 0, 0
+    nsamp, filled = 0, 0
 
     for _ in range(ndraw):
-        (nfreq, nt, var_weight, w_clamp, w_cutoff) = mft.random_config(rng)
+        (nfreq_rfi, nt, var_weight, w_clamp, _) = mft.random_config(rng)
+        r = mft.random_r(rng)
         (seed, beam_id, t0) = mft.random_stream(rng)
-        w = mft.random_weights(rng, nfreq, nt, w_cutoff)
-        (intensity, scale) = mft.random_intensity(rng, nfreq, nt)
+        # The mask as the test draws it (testutils.random_good()), as weights 0 and 1.
+        w = mft.random_weights(rng, nfreq_rfi, nt, 0.5, binary=True)
+        w = random_good(rng, w[None] > 0)[0].astype(np.float32)
+        (intensity, scale) = mft.random_intensity(rng, nfreq_rfi, nt)
         state0 = mft.random_state(rng, scale)
 
+        per_r[str(r) if (r in (1, 16)) else 'other'] += 1
         big_t0 += (t0 >= 2**34)
         zero_state += (not state0.any())
-        cut = np.float32(w_cutoff)
-        cutoff_hit += bool((w_cutoff > 0) and np.any(w == cut))
-
         nsamp += w.size
-        filled += int(np.sum(w <= cut))
-        low += int(np.sum((w > 0) & (w <= cut)))
+        filled += int(np.sum(w == 0))
 
-        # The state before and after every block, and the weights of every block.
-        ref1 = ReferenceMaskFillingKernel(nfreq, 32, var_weight, w_clamp, w_cutoff, seed)
+        # The state before and after every block, and the mask of every block. The rates below
+        # depend on the mask of a channel alone, so the reference runs at the mask's channels,
+        # as if r = 1.
+        ref1 = ReferenceMaskFillingKernel(nfreq_rfi, 32, var_weight, w_clamp, 0.5, seed)
         (_, after) = mft.reference_history(ref1, state0, intensity, w, beam_id, t0)
         before = np.concatenate([state0[:, :, None], after[:, :, :-1]], axis=2)
-        wb = w.reshape(nfreq, nt//32, 32).astype(np.float64)
+        wb = w.reshape(nfreq_rfi, nt//32, 32).astype(np.float64)
         wbar = wb.mean(axis=2)
         is_masked = (wbar == 0)
 
@@ -1460,7 +1481,7 @@ def _sec_chimefrb(rep, ndraw):
         up += int((wbar > before[2] + w_clamp).sum())
         down += int((wbar < before[2] - w_clamp).sum())
 
-        nchan += nfreq
+        nchan += nfreq_rfi
         dead += int(is_masked.all(axis=1).sum())
         # Live, then masked for at least two blocks, then live.
         for m in is_masked:
@@ -1469,8 +1490,8 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.rate('initial state is zero', zero_state, ndraw, (35, 65), 'a new stream; the rest are random states')
     rep.rate('t0 >= 2^34', big_t0, ndraw, (35, 65), 'the high word of the 64-bit time count in the Philox counter')
-    rep.rate('>= 1 weight equal to float32(w_cutoff) > 0', cutoff_hit, ndraw, (45, 85),
-             "'w > w_cutoff', the one sharp decision")
+    for (k, label) in (('1', 'r = 1'), ('16', 'r = 16'), ('other', 'r in 2..15')):
+        rep.rate(label, per_r[k], ndraw, (15, 55), 'the mask channel f/r of channel f')
     rep.rate('block: fully masked', masked, nblocks, (20, 60), 'b = 0, V unchanged')
     rep.rate('block: unmasked', unmasked, nblocks, (20, 70), 'the ordinary case')
     rep.rate('block: partly masked', nblocks - masked - unmasked, nblocks, (5, 40), 'the ordinary case')
@@ -1482,7 +1503,6 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('channel: entirely masked', dead, nchan, (5, 30), 'never unmasked: V = D = W = 0 if the state was')
     rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
     rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_mask_filling_kernel')
-    rep.rate('sample: 0 < w <= w_cutoff', low, nsamp, (1, 20), 'counted in the state, and then replaced')
 
 
 def report_coverage(select=(), scale=1.0):

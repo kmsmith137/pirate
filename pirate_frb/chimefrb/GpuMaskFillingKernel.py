@@ -2,7 +2,7 @@
 src_lib/chimefrb/MaskFillingKernel.cu).
 
 In a file of its own, rather than in cpp_transforms.py with the other kernels, because this
-is a step AFTER the transforms -- it turns the (intensity, weights) pair that a chain leaves
+is a step AFTER the transforms -- it turns the (intensity, rfi_mask) pair that a chain leaves
 behind into the one array that is dedispersed -- rather than part of the transform interface.
 """
 
@@ -19,26 +19,29 @@ class GpuMaskFillingKernelInjections:
     # Save reference to C++ method
     _cpp_launch = GpuMaskFillingKernel.launch
 
-    def launch(self, out, state, intensity, weights, beam_id, t0, stream=None):
+    def launch(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None):
         """GPU kernel launch (async, does not sync stream).
 
         One launch is one beam. Launches that share a ``state`` array must run in time order,
-        e.g. by using one stream. The arrays ``out``, ``intensity`` and ``weights`` have shape
-        ``(nfreq, nt)``, float32, on GPU. Their time stride must be 1, but their frequency
-        strides are free (``>= nt``), so each can be a column slice of a wider block.
+        e.g. by using one stream. The arrays ``out``, ``intensity`` and ``rfi_mask`` are on the
+        GPU. Their time stride must be 1, but their frequency strides are free (at least the
+        row length), so each can be a column window of a wider block.
 
         Parameters
         ----------
         out : cupy.ndarray
-            Fully overwritten. Can be the same array as ``intensity``, but otherwise must not
-            overlap an input.
+            Shape ``(nfreq, nt)``, float32. Fully overwritten. Can be the same array as
+            ``intensity``, but otherwise must not overlap an input.
         state : cupy.ndarray
             Shape ``(3, nfreq)``, float32, fully contiguous, on GPU, with rows V, D, W. Read
             and updated. See :meth:`make_state`.
         intensity : cupy.ndarray
-            Read only.
-        weights : cupy.ndarray
-            Read only.
+            Shape ``(nfreq, nt)``, float32. Read only. Can be anything, including NaN, where
+            masked.
+        rfi_mask : cupy.ndarray
+            Shape ``(nfreq_rfi, nt//32)``, uint32
+            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Read only. Each
+            mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the intensity.
         beam_id : int
             CHIME beam id, ``0 <= beam_id < 2^32``. Selects random numbers only.
         t0 : int
@@ -52,39 +55,7 @@ class GpuMaskFillingKernelInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
 
-        self._cpp_launch(out, state, intensity, weights, beam_id, t0, stream.ptr)
-
-    # INTERIM: launch_masked()
-    _cpp_launch_masked = GpuMaskFillingKernel.launch_masked
-
-    def launch_masked(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None):
-        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async, does not
-        sync stream). The same as weight 1 for good samples and 0 for masked samples. The value of
-        ``w_cutoff`` is not used.
-
-        Parameters
-        ----------
-        out, state : cupy.ndarray
-            As in :meth:`launch`.
-        intensity : cupy.ndarray
-            As in :meth:`launch`. Can be anything, including NaN, where masked.
-        rfi_mask : cupy.ndarray
-            Shape ``(nfreq_rfi, nt//32)``, uint32, on GPU
-            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Read only. Here,
-            ``nfreq_rfi`` is any divisor of ``nfreq``: each mask channel covers
-            ``nfreq/nfreq_rfi`` consecutive channels. The time stride must be 1, but the
-            frequency stride is free (``>= nt//32``), so this can be a window of a longer mask.
-        beam_id, t0 : int
-            As in :meth:`launch`.
-        stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
-        """
-        import cupy as cp
-
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-
-        self._cpp_launch_masked(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr)
+        self._cpp_launch(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr)
 
     def make_state(self):
         """The ``state`` array at the start of a stream: a new cupy array of zeros, with shape
@@ -93,17 +64,16 @@ class GpuMaskFillingKernelInjections:
         return cp.zeros((3, self.nfreq), dtype=cp.float32)
 
     @classmethod
-    def from_timescales(cls, nfreq, nt, dt_sample, variance_timescale, reweighting_timescale,
-                        seed, w_cutoff=0.5):
+    def from_timescales(cls, nfreq, nfreq_rfi, nt, dt_sample, variance_timescale, reweighting_timescale, seed):
         """Constructs a GpuMaskFillingKernel from the parameters in a bonsai config file. All
         times are in seconds.
 
-        The production CHIME config has ``dt_sample=0.00098304``, ``variance_timescale=200``,
-        ``reweighting_timescale=400``, and bonsai hardcodes ``w_cutoff=0.5``.
+        The production CHIME config has ``dt_sample=0.00098304``, ``variance_timescale=200``
+        and ``reweighting_timescale=400``.
 
         Parameters
         ----------
-        nfreq, nt : int
+        nfreq, nfreq_rfi, nt : int
             As in the constructor.
         dt_sample : float
             Length of one time sample.
@@ -114,11 +84,9 @@ class GpuMaskFillingKernelInjections:
             The time that the running weight takes to change by 1.
         seed : int
             64 bits. Selects random numbers.
-        w_cutoff : float, optional
-            As in the constructor.
         """
         dt_block = 32 * dt_sample
         variance_estimation_timescale = variance_timescale**(2/3) * dt_sample**(1/3)
         var_weight = dt_block / variance_estimation_timescale
         w_clamp = dt_block / reweighting_timescale
-        return cls(nfreq, nt, var_weight, w_clamp, w_cutoff, seed)
+        return cls(nfreq, nfreq_rfi, nt, var_weight, w_clamp, seed)

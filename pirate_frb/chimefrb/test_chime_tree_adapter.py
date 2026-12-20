@@ -498,8 +498,11 @@ def _test_bad_arguments(rng):
     _expect_raise(ValueError, ad.weights, ad.ntrees, est)
     _expect_raise(TypeError, ad.mask_rows, 0, None)
 
+    # Another dm_offset, and another nclip: one more or one less, whichever the estimator's own
+    # constructor accepts (it needs ndm - nclip >= nbins).
     kw = ad.estimator_kwargs(0)
-    for (key, value) in [('dm_offset', kw['dm_offset'] + 1), ('nclip', kw['nclip'] + 1)]:
+    nclips = [n for n in (kw['nclip'] + 1, kw['nclip'] - 1) if (n >= 0) and (kw['ndm'] - n >= est.nbins)]
+    for (key, value) in [('dm_offset', kw['dm_offset'] + 1)] + [('nclip', n) for n in nclips[:1]]:
         bad = ChimeVarianceEstimator(est.T, est.vrb, **dict(kw, **{key: value}))
         _expect_raise(ValueError, ad.weights, 0, bad)
         _expect_raise(ValueError, ad.mask_rows, 0, bad)

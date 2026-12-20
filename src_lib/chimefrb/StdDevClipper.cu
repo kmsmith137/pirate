@@ -1,6 +1,4 @@
 #include "../../include/pirate/chimefrb/StdDevClipper.hpp"
-#include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
-#include "../../include/pirate/chimefrb/WrmsKernel.hpp"
 #include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <sstream>
@@ -136,78 +134,9 @@ sd_clip_1d_kernel(float *var, long nrows, float sigma)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Step 4: sd_apply_kernel, zero the full-resolution weights of every killed row.
-//
-// STORES ZEROS ONLY. The old code ANDs a mask into the weights (its AXIS_FREQ) or memsets
-// whole rows (AXIS_TIME); storing +0.0f only where a row was killed is bit-identical to both, and
-// touches the weights only in proportion to the killed fraction.
-//
-// A warp owns a 32-by-32 tile of downsampled cells: 32 consecutive t_ds (one per lane) by
-// 32 consecutive f_ds. This differs from intensity_clip_kernel's 1-by-32 strip because the
-// mask here is a function of the row alone -- there is no per-cell data to read -- so
-// covering more cells per warp costs nothing, and a strip-per-warp grid would launch a
-// million warps at production size to each read one float and exit.
-//
-// ONE LOAD PER WARP. The tile touches 32 rows (TIME: its 32 f_ds) or 32 columns (FREQ: its
-// 32 t_ds), and the warp reads all 32 variances with a single coalesced load, then loops
-// only over what was killed. So on clean data -- almost every tile -- a warp reads one
-// cache line and exits. This is not a micro-optimization: steps 3-4 cost grows with the
-// beam count, so it is per-warp work rather than launch latency, and a loop issuing 32
-// loads per warp is where it went. (For FREQ the compiler cannot hoist a reload out of such
-// a loop, since 'var' and 'weights' may alias as far as it knows.)
-//
-// No shared memory, no block reduction, no __syncthreads(): the warp count is a runtime
-// knob (blockDim.y), as in intensity_clip_kernel.
-
-__global__ void __launch_bounds__(1024)
-sd_apply_kernel(float *weights, const float *var, int Df, int Dt,
-                long F_ds, long T_ds, long ntiles, int axis)
-{
-    long g = long(blockIdx.x) * blockDim.y + threadIdx.y;
-
-    // Warp-uniform (g depends only on threadIdx.y), so the whole warp returns together and
-    // the ballot below always has all 32 lanes.
-    if (g >= ntiles)
-        return;
-
-    const int lane = threadIdx.x;
-    const long ntile_t = T_ds >> 5;
-    const long ntile_f = F_ds >> 5;
-    const long t_tile = g % ntile_t;  g /= ntile_t;
-    const long f_tile = g % ntile_f;  g /= ntile_f;
-    const long b = g;
-
-    const long t_ds = (t_tile << 5) + lane;
-    const long f0 = f_tile << 5;
-
-    if (axis == int(ClipperAxis::TIME)) {
-        // Lane j loads the variance of row f0+j, and a ballot tells every lane which of
-        // the tile's 32 rows were killed. Each lane then zeroes its own cell in those rows.
-        const float v = var[clipper_row(axis, b, f0 + lane, t_ds, F_ds, T_ds)];
-        unsigned int killed = __ballot_sync(0xffffffffu, !(v > 0.0f));
-
-        while (killed) {
-            const int j = __ffs(killed) - 1;
-            killed &= (killed - 1);
-            zero_cell(weights, b, f0 + j, t_ds, F_ds, T_ds, Df, Dt);
-        }
-    }
-    else {
-        // FREQ: the row is this lane's column, the same for all 32 f_ds of the tile.
-        if (var[clipper_row(axis, b, f0, t_ds, F_ds, T_ds)] > 0.0f)
-            return;
-
-        for (int j = 0; j < 32; j++)
-            zero_cell(weights, b, f0 + j, t_ds, F_ds, T_ds, Df, Dt);
-    }
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
-// Step 4, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights: mask every sample of
-// every killed row. There is one kernel for each axis. In both, the number of warps per block is
-// a runtime parameter (blockDim.y), since the warps are independent.
+// Step 4: mask every full-resolution sample of every killed row, i.e. clear its bits in the RFI
+// mask (rfi_mask.hpp). There is one kernel for each axis. In both, the number of warps per block
+// is a runtime parameter (blockDim.y), since the warps are independent.
 
 
 // ClipperAxis::TIME: a killed row is Df whole channels. One warp per row of the statistic, which
@@ -317,37 +246,12 @@ GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long ntime_, long 
 { }
 
 
-void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<float> &weights,
+void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
                                       Array<float> &scratch, cudaStream_t stream) const
 {
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
     // the mean is computed and discarded.
-    StatisticOutputs st = _launch_statistic(intensity, weights, scratch, stream);
-
-    // Step 3, in place on st.var.
-    const long nrows = wrms_R / nbeams;
-    sd_clip_1d_kernel <<< nbeams, sd_clip_nthreads, 0, stream >>>
-        (st.var.data, nrows, float(sigma));
-    CUDA_PEEK("sd_clip_1d_kernel");
-
-    // Step 4.
-    const long ntiles = nbeams * (F_ds / 32) * (T_ds / 32);
-    const long nblocks = (ntiles + warps_per_block - 1) / warps_per_block;
-    const dim3 nthreads(32, warps_per_block);
-
-    sd_apply_kernel <<< nblocks, nthreads, 0, stream >>>
-        (weights.data, st.var.data, int(Df), int(Dt), F_ds, T_ds, ntiles, int(axis));
-    CUDA_PEEK("sd_apply_kernel");
-}
-
-
-// INTERIM
-void GpuStdDevClipper::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                             Array<float> &scratch, cudaStream_t stream) const
-{
-    // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
-    // the mean is computed and discarded.
-    StatisticOutputs st = _launch_masked_statistic(intensity, rfi_mask, scratch, stream);
+    StatisticOutputs st = _launch_statistic(intensity, rfi_mask, scratch, stream);
 
     // Step 3, in place on st.var.
     const long nrows = wrms_R / nbeams;
@@ -391,42 +295,33 @@ void GpuStdDevClipper::time_selected()
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
 
-    // Random intensity, and a FRESH copy of unit weights for every timed launch. Step 3
+    // Random intensity, and a FRESH mask, with every sample good, for every timed launch. Step 3
     // fires on this data -- about 0.3% of rows per launch, as in noise -- and the clipper
-    // modifies its weights in place. Reusing one weights array would let killed rows pile up
-    // over the timing loop, and step 4 zeroes every row whose variance is zero on every
-    // launch, including rows killed on earlier launches, so in principle its measured cost
-    // would grow with the length of the loop. (On this data the difference turned out to be
-    // negligible, but it depends on how often step 3 fires, so the copies stay.)
+    // modifies its mask in place. With one mask, the killed rows would pile up over the timing
+    // loop, and the last launches would not do the same work as the first.
     Array<float> intensity({B, F, T}, af_gpu);
-    Array<float> weights({B, F, T}, af_gpu);
     {
         Array<float> hi({B, F, T}, af_uhost);
-        Array<float> hw({B, F, T}, af_uhost);
         hi.randomize();
-        for (long j = 0; j < B*F*T; j++)
-            hw.data[j] = 1.0f;
         intensity.fill(hi);
-        weights.fill(hw);
     }
 
-    // One pristine copy per timed launch (plus a margin for warmup), refilled before each
-    // warps_per_block setting.
-    vector<Array<float>> wcopies;
+    // One mask per timed launch (plus a margin for warmup), refilled before each warps_per_block
+    // setting.
+    vector<Array<uint>> masks;
     for (int i = 0; i < niter_timing + 4; i++)
-        wcopies.push_back(Array<float> ({B, F, T}, af_gpu));
+        masks.push_back(Array<uint> ({B, F, T/32}, af_gpu));
 
     for (ClipperAxis axis: axes) {
         const bool freq = (axis == ClipperAxis::FREQ);
         GpuStdDevClipper probe(B, F, T, T, axis, sigma, 1, 1, two_pass);
         Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
 
-        // Predicted global memory traffic, following plans/chimefrb_std_dev_clipper.md
-        // section 4: GpuWrmsKernel reads the (intensity, weights) pair once, the FREQ transpose
-        // reads and writes it once more, and steps 3-4 touch only the R-float variance
-        // array plus the killed rows' weights, which is negligible.
+        // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
+        // the FREQ transpose reads and writes them once more, and steps 3-4 touch only the
+        // R-float variance array plus the killed rows of the mask, which is negligible.
         const double full = 4.0 * B * F * T;
-        const double nbytes = freq ? (6.0 * full) : (2.0 * full);
+        const double nbytes = (freq ? 3.0 : 1.0) * full * (1.0 + 1.0/32.0);
 
         cout << "\nGpuStdDevClipper::time_selected()\n"
              << "    axis=" << axis_to_string(axis) << ", (Df,Dt)=(1,1), sigma=" << sigma
@@ -436,54 +331,18 @@ void GpuStdDevClipper::time_selected()
              << "    predicted traffic = " << (nbytes / 1.0e9) << " GB = "
              << (nbytes / full) << " full-resolution array passes" << endl;
 
-        // Steps 1-2 alone, as the base class runs them, so that the cost of steps 3-4 can be
-        // read off as the difference. (Built from the public sub-kernels rather than through
-        // GpuClipperBase, whose launch helper is protected.)
-        {
-            Array<float> t_i, t_w;
-            if (freq) {
-                t_i = Array<float> ({B, T, F}, af_gpu | af_zero);
-                t_w = Array<float> ({B, T, F}, af_gpu | af_zero);
-            }
-            Array<float> mean({probe.wrms_R}, af_gpu | af_zero);
-            Array<float> var({probe.wrms_R}, af_gpu | af_zero);
-            Array<float> empty;
-
-            GpuWiDownsamplingKernel tr(1, 1, true);
-            GpuWrmsKernel wrms(probe.wrms_L, 1, 0.0, two_pass);
-            KernelTimer kt(niter_timing, 1);
-            double dt = 0.0;
-
-            while (kt.next()) {
-                if (freq) {
-                    tr.launch(t_i, t_w, intensity, weights, kt.stream);
-                    wrms.launch(mean, var, t_i.reshape({probe.wrms_R, probe.wrms_L}),
-                                t_w.reshape({probe.wrms_R, probe.wrms_L}), empty, kt.stream);
-                }
-                else {
-                    wrms.launch(mean, var, intensity.reshape({probe.wrms_R, probe.wrms_L}),
-                                weights.reshape({probe.wrms_R, probe.wrms_L}), empty, kt.stream);
-                }
-                if (kt.warmed_up)
-                    dt = kt.dt;
-            }
-
-            cout << "    steps 1-2 only:       dt = " << (dt * 1.0e3) << " ms"
-                 << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
-        }
-
         for (long W: warp_counts) {
             GpuStdDevClipper sd(B, F, T, T, axis, sigma, 1, 1, two_pass, W);
-            for (Array<float> &wc: wcopies)
-                wc.fill(weights);
+            for (Array<uint> &m: masks)
+                CUDA_CALL(cudaMemset(m.data, 0xff, 4 * m.size));
 
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
             long icall = 0;
 
             while (kt.next()) {
-                Array<float> &wc = wcopies[(icall++) % long(wcopies.size())];
-                sd.launch(intensity, wc, scratch, kt.stream);
+                Array<uint> &m = masks[(icall++) % long(masks.size())];
+                sd.launch(intensity, m, scratch, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

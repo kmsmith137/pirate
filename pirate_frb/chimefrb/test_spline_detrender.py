@@ -3,20 +3,22 @@
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The GPU port is checked against ReferenceSplineDetrender, a numpy transcription of the
-old code's own reference, on the weight patterns the real pipeline produces -- and NOT
+old code's own reference, on the mask patterns the real pipeline produces -- and NOT
 on adversarially constructed masks. The goal is to reproduce the old estimator, not to
 characterize it (see the class comment in include/pirate/chimefrb/SplineDetrender.hpp),
 and the patterns below are the ones a CHIME RFI chain emits: clipper flagging, bad-channel
-runs, 16x-downsampled counts, and the degenerate columns those produce.
+runs, and the degenerate columns those produce. The port takes an RFI mask with nfreq_rfi
+channels, each covering r = nfreq/nfreq_rfi channels of the intensity (r is drawn from 1, 2,
+3 and 16), and the reference takes float32 weights: it gets weight 1 at a good sample and 0 at
+a masked one, repeated over the r channels.
 
 Beyond the float comparison, six properties hold BITWISE and are asserted as such: the
 result is reproducible run to run; the beam axis is a spectator; permuting the time
-columns permutes the output (no time sample influences another); NaN in a zero-weight
-channel leaves every weighted channel's output unchanged; a sample with no weight is
-left untouched; and scaling every weight by 4 changes nothing at all. The last is the
-estimator's exact invariance under w -> c*w -- data term and penalty both scale by c --
-and for a power of two every float32 product and sum scales exactly too, so it holds to
-the bit. It is the direct test that {0,1} weights and counts are one algorithm.
+columns permutes the output (no time sample influences another); the intensity at a masked
+sample (NaN, infinities, large numbers) leaves every good channel's output unchanged; a time
+sample that is masked in every channel is left untouched; and the r channels that share a
+mask channel are fit exactly as if each had a mask channel of its own (the same transform at
+r = 1 with the mask repeated). The mask is never modified.
 
 WHAT THIS FILE CANNOT ESTABLISH: a misreading of the old kernel would pass every check
 here, since the reference and the port were written from the same reading. The spot
@@ -28,18 +30,22 @@ import numpy as np
 from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
-from .testutils import (default_rng as _default_rng, draw_within_budget,
-                       random_weight_base)
+from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples,
+                        random_good_samples, random_weight_base)
+from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The two shapes the old search's production RFI chain runs the detrender at, as
-# (nfreq, nbins, epsilon, weight kind): the 16x-downsampled sub-pipelines see count-valued
-# weights, the full-band instance sees {0,1}. Drawn often, so a run spends its iterations
-# where the port will.
+# (nfreq, nbins, epsilon, weight kind): the 16x-downsampled sub-pipelines, where the old code
+# saw count-valued weights (the spot check draws those), and the full band. The port sees a
+# mask with 1024 channels in both. Drawn often, so a run spends its iterations where the port
+# will.
 PRODUCTION_CONFIGS = [(1024, 6, 3.0e-4, 'counts'), (16384, 6, 3.0e-4, 'binary')]
 
-# Per-column weight patterns; see random_weights().
+# Per-column weight patterns; see random_weights(). The GPU port is tested on the BINARY_KINDS
+# only, the patterns that an RFI mask can express.
 WEIGHT_KINDS = ['ones', 'binary', 'counts', 'continuous', 'dead_run', 'single', 'zero']
+BINARY_KINDS = ['ones', 'binary', 'dead_run', 'single', 'zero']
 
 # Tolerances for the float comparison, per (beam, time) sample, with 'scale' the larger
 # of max |intensity| and max |baseline| and the conditioning statistics from
@@ -88,6 +94,20 @@ def random_config(rng):
     return (nfreq, nbins, epsilon, None)
 
 
+def random_config_r(rng):
+    """Draw (nfreq, nfreq_rfi, nbins, epsilon, weight kind) for the GPU port, with a mask that
+    can express the weights: r = nfreq/nfreq_rfi is 1024 channels of the mask at a production
+    draw (random_config()), and otherwise 1, 2, 3 or 16. The kind is 'binary' at a production
+    draw, and otherwise None (a mix of BINARY_KINDS, see random_weights())."""
+    (nfreq, nbins, epsilon, kind) = random_config(rng)
+    if kind is not None:
+        return (nfreq, 1024, nbins, epsilon, 'binary')
+
+    r = int(rng.choice([1, 2, 3, 16]))
+    nfreq = r * random_nfreq(rng, 16384 // r, lo=(max(nbins, 8) + r - 1) // r)
+    return (nfreq, nfreq // r, nbins, epsilon, None)
+
+
 # A cap on nfreq*M*T, which is what one draw of this test costs: the reference evaluates
 # the basis over nfreq channels and solves an (M*T)-batch of dense systems, and the measured
 # runtime tracks that product at a correlation of 0.98. The cap is needed because nfreq is
@@ -113,13 +133,14 @@ def random_geometry(rng, nfreq):
     return draw_within_budget(rng, GEOMETRIES, lambda mt: nfreq * mt[0] * mt[1], COST_BUDGET)
 
 
-def _weight_column(rng, nfreq, nbins, edges, kind):
-    """One (nfreq,) float64 weight column of the given kind."""
+def _weight_column(rng, nfreq, nbins, edges, kind, binary=False):
+    """One (nfreq,) float64 weight column of the given kind. With 'binary', the weight of
+    'single' is 1, so that every weight is 0 or 1."""
     if kind == 'zero':
         return np.zeros(nfreq)
     if kind == 'single':
         c = np.zeros(nfreq)
-        c[rng.integers(nfreq)] = rng.uniform(0.5, 16.0)
+        c[rng.integers(nfreq)] = 1.0 if binary else rng.uniform(0.5, 16.0)
         return c
 
     # 'dead_run' is a run cut into otherwise unit weights; the rest name their own family.
@@ -142,11 +163,12 @@ def _weight_column(rng, nfreq, nbins, edges, kind):
     return c
 
 
-def random_weights(rng, M, nfreq, nbins, T, kind=None):
+def random_weights(rng, M, nfreq, nbins, T, kind=None, binary=False):
     """(M, nfreq, T) float32 weights, one pattern per (beam, time) column.
 
     kind=None mixes the families the pipeline produces; a fixed kind uses that family
-    only (the production draws). The families:
+    only (the production draws). With 'binary', every weight is 0 or 1, and the mix leaves out
+    'counts' and 'continuous'. The families:
 
       ones         every weight 1
       binary       Bernoulli {0,1} at a per-column rate (a clipper's output mask)
@@ -162,14 +184,17 @@ def random_weights(rng, M, nfreq, nbins, T, kind=None):
     edges = bin_edges(nfreq, nbins)
     probs = {'ones': 0.15, 'binary': 0.25, 'counts': 0.20, 'continuous': 0.10,
              'dead_run': 0.20, 'single': 0.05, 'zero': 0.05}
+    if binary:
+        probs = {k: p for (k, p) in probs.items() if (k in BINARY_KINDS)}
     kinds = list(probs.keys())
     pk = np.array(list(probs.values()))
+    pk = pk / pk.sum()
 
     w = np.empty((M, nfreq, T), dtype=np.float32)
     for m in range(M):
         for t in range(T):
             k = kind if (kind is not None) else kinds[rng.choice(len(kinds), p=pk)]
-            w[m, :, t] = _weight_column(rng, nfreq, nbins, edges, k)
+            w[m, :, t] = _weight_column(rng, nfreq, nbins, edges, k, binary)
     return w
 
 
@@ -194,12 +219,15 @@ def random_intensity(rng, M, nfreq, nbins, T):
     return (base + rng.standard_normal(base.shape)).astype(np.float32)
 
 
-def _run_gpu(cp, det, intensity, weights):
-    """Run one GpuSplineDetrender on numpy inputs; returns the detrended intensity (numpy)."""
+def _run_gpu(cp, det, intensity, good):
+    """Run one GpuSplineDetrender on numpy inputs, where 'good' is a bool mask with det.nfreq_rfi
+    channels; returns the detrended intensity (numpy), and checks that the mask is unchanged."""
     gi = cp.asarray(intensity)          # a copy: the kernel works in place
-    gw = cp.asarray(weights)
-    det.launch(gi, gw, None)
+    mask = pack_rfi_mask(good)
+    gm = cp.asarray(mask)
+    det.launch(gi, gm, None)
     cp.cuda.get_current_stream().synchronize()
+    assert np.array_equal(cp.asnumpy(gm), mask), 'GpuSplineDetrender modified the mask'
     return cp.asnumpy(gi)
 
 
@@ -215,22 +243,30 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
 
     rng = _default_rng(rng)
 
-    (nfreq, nbins, epsilon, kind) = random_config(rng)
+    (nfreq, nfreq_rfi, nbins, epsilon, kind) = random_config_r(rng)
+    r = nfreq // nfreq_rfi
     (M, T) = random_geometry(rng, nfreq)
-    weights = random_weights(rng, M, nfreq, nbins, T, kind)
-    intensity = random_intensity(rng, M, nfreq, nbins, T)
-    tag = f'(nfreq={nfreq}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
 
-    det = GpuSplineDetrender(M, nfreq, T, nbins, epsilon)
+    # The mask, from the reference's patterns at the mask's resolution, and half of the time
+    # mixed with testutils.random_good_samples().
+    good = random_weights(rng, M, nfreq_rfi, min(nbins, nfreq_rfi), T, kind, binary=True) > 0
+    if rng.uniform() < 0.5:
+        good &= random_good_samples(rng, M, nfreq_rfi, T) | (rng.uniform() < 0.5)
+    fine = np.repeat(good, r, axis=1)
+    weights = fine.astype(np.float32)
+    intensity = random_intensity(rng, M, nfreq, nbins, T)
+    tag = f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
+
+    det = GpuSplineDetrender(M, nfreq, nfreq_rfi, T, nbins, epsilon)
     ref = ReferenceSplineDetrender(nfreq, nbins, epsilon)
     assert list(det.bin_edges()) == list(ref.edges), f'bin edges differ {tag}'
 
-    gpu = _run_gpu(cp, det, intensity, weights)
+    gpu = _run_gpu(cp, det, intensity, good)
     assert np.isfinite(gpu).all(), f'non-finite output {tag}'
 
     # ---- Against the reference. Both subtract the baseline at every channel, so the
     # comparison covers every channel, with two bounds (see TOL_WEIGHTED / TOL_ALL above).
-    # A sample with no weight has r_min = l_min = 0 and is checked bitwise further down.
+    # A sample with no good channel has r_min = l_min = 0 and is checked bitwise further down.
     model = ref.fit(intensity, weights)
     resid = intensity.astype(np.float64) - model
     scale = max(float(np.abs(intensity).max()), float(np.abs(model).max()))
@@ -238,56 +274,56 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     eps32 = np.finfo(np.float32).eps
     diff = np.abs(gpu.astype(np.float64) - resid)
 
-    valid = (weights > 0)
     live = np.broadcast_to((rmin > 0)[:, None, :], diff.shape)
     err_w = diff / (eps32 * scale / np.where(rmin > 0, rmin, 1.0))[:, None, :]
     err_a = diff / (eps32 * scale / np.where(lmin > 0, lmin, 1.0))[:, None, :]
-    err_valid = float(err_w[valid & live].max()) if (valid & live).any() else 0.0
+    err_valid = float(err_w[fine & live].max()) if (fine & live).any() else 0.0
     err_all = float(err_a[live].max()) if live.any() else 0.0
-    assert err_valid <= TOL_WEIGHTED, f'weighted channels: {err_valid:.3g} x eps_mach*scale/r_min {tag}'
+    assert err_valid <= TOL_WEIGHTED, f'good channels: {err_valid:.3g} x eps_mach*scale/r_min {tag}'
     assert err_all <= TOL_ALL, f'all channels: {err_all:.3g} x eps_mach*scale/l_min {tag}'
 
     # ---- Run-to-run bit identity.
-    assert np.array_equal(_run_gpu(cp, det, intensity, weights), gpu), f'not reproducible {tag}'
+    assert np.array_equal(_run_gpu(cp, det, intensity, good), gpu), f'not reproducible {tag}'
+
+    # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
+    # of its own.
+    if r > 1:
+        det1 = GpuSplineDetrender(M, nfreq, nfreq, T, nbins, epsilon)
+        assert np.array_equal(_run_gpu(cp, det1, intensity, fine), gpu), \
+            f'the output at r={r} differs from r=1 with the mask repeated {tag}'
 
     # ---- The beam axis is a spectator (the old code ran one beam per pipeline, so this
     # axis is ours and nothing else checks it).
     if M > 1:
-        det1 = GpuSplineDetrender(1, nfreq, T, nbins, epsilon)
+        det_b = GpuSplineDetrender(1, nfreq, nfreq_rfi, T, nbins, epsilon)
         for m in range(M):
-            one = _run_gpu(cp, det1, intensity[m:m+1], weights[m:m+1])
+            one = _run_gpu(cp, det_b, intensity[m:m+1], good[m:m+1])
             assert np.array_equal(one[0], gpu[m]), f'beam {m} is not a spectator {tag}'
 
     # ---- Permuting the time columns permutes the output: no sample sees another, and
-    # the freq-range partition (part of the summation order) depends on T alone.
+    # the freq-range partition (part of the summation order) depends on T alone. The mask is
+    # permuted with the intensity, which is a test of its time axis.
     perm = rng.permutation(T)
     pg = _run_gpu(cp, det, np.ascontiguousarray(intensity[:, :, perm]),
-                  np.ascontiguousarray(weights[:, :, perm]))
+                  np.ascontiguousarray(good[:, :, perm]))
     assert np.array_equal(pg, gpu[:, :, perm]), f'time columns are not independent {tag}'
 
-    # ---- NaN in a zero-weight channel changes nothing at the weighted channels. This is
-    # the deliberate departure from the old code, which would propagate it.
-    if (~valid).any():
-        poisoned = intensity.copy()
-        poisoned[~valid] = np.nan
-        pn = _run_gpu(cp, det, poisoned, weights)
-        assert np.array_equal(pn[valid], gpu[valid]), f'NaN at a zero-weight channel leaked {tag}'
+    # ---- NaN, infinities or large numbers at the masked samples change nothing at the good
+    # channels. This is the deliberate departure from the old code, which would propagate a NaN.
+    if (~fine).any():
+        junk = fill_masked_samples(rng, intensity, fine)
+        pn = _run_gpu(cp, det, junk, good)
+        assert np.array_equal(pn[fine], gpu[fine]), f'the intensity at a masked sample leaked {tag}'
 
-    # ---- A sample with no weight is left untouched.
-    dead = (weights.sum(axis=1) == 0)                          # (M, T)
+    # ---- A time sample that is masked in every channel is left untouched.
+    dead = ~good.any(axis=1)                                     # (M, T)
     if dead.any():
         for (m, t) in zip(*np.nonzero(dead)):
             assert np.array_equal(gpu[m, :, t], intensity[m, :, t]), \
-                f'an all-zero-weight sample was modified {tag}'
-
-    # ---- Scaling every weight by a power of two is a bitwise no-op (see the module
-    # docstring). 4 rather than 2, so that counts of 16 become 64 and the total weight of
-    # a full 16384-channel column still sits far below float32 overflow.
-    assert np.array_equal(_run_gpu(cp, det, intensity, 4.0*weights), gpu), \
-        f'weight scaling by 4 changed the output {tag}'
+                f'a time sample masked in every channel was modified {tag}'
 
     if verbose:
-        atomic_print(f'    test_spline_detrender{tag}: err {err_valid:.3g} (weighted, /r_min) / '
+        atomic_print(f'    test_spline_detrender{tag}: err {err_valid:.3g} (good, /r_min) / '
                      f'{err_all:.3g} (all, /l_min) x eps_mach*scale; min r_min '
                      f'{float(rmin[rmin > 0].min()) if (rmin > 0).any() else 0:.3g}, min l_min '
                      f'{float(lmin[lmin > 0].min()) if (lmin > 0).any() else 0:.3g}; '

@@ -47,6 +47,7 @@ import harness
 
 from pirate_frb.chimefrb import ReferenceSplineDetrender
 from pirate_frb.chimefrb.test_spline_detrender import random_intensity, random_weights
+from pirate_frb.chimefrb.utils import pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -138,10 +139,11 @@ def main():
                          why="same estimator; rf_kernels sums and factors in float32 without"
                              " rescaling, the reference is float64")
 
-        if cp is not None:
-            det = GpuSplineDetrender(1, nfreq, NT, nbins, epsilon)
+        # The GPU takes an RFI mask, which can express weights 0 and 1 only.
+        if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
+            det = GpuSplineDetrender(1, nfreq, nfreq, NT, nbins, epsilon)
             gi = cp.asarray(x[0][None, :, :])
-            det.launch(gi, cp.asarray(x[1][None, :, :]), None)
+            det.launch(gi, cp.asarray(pack_rfi_mask(x[1][None, :, :] > 0)), None)
             cp.cuda.get_current_stream().synchronize()
             base_gpu = x[0].astype(np.float64) - cp.asnumpy(gi)[0]
 
