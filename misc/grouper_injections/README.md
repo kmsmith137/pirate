@@ -237,12 +237,12 @@ CuPy kernels compile on first use: tens of seconds with an empty cache), Footpri
 6.5-7 ms, mostly the copy of the chunk to the host.
 
 **Versions and seeds:** pirate branch `kms`: the cells were injected at `1aa5e8e3`, and the
-groupers were last run and scored at the commit after `2a94a9ec` (identical events to the
-`1aa5e8e3` run); ksgpu `5c81be2`, python 3.13, numpy
+groupers were last run and scored at `59561a48` plus the next commit (event file format 2;
+the events are identical to those of the `1aa5e8e3` run); ksgpu `5c81be2`, python 3.13, numpy
 2.5, cupy 14.1, scipy 1.16. The burst schedules are seeded (`SCHEDULE_SEEDS` in `common.py`,
 the December 2026 study's seeds, so the bursts are the same), and so is the noise
 (`NOISE_SEEDS`, through `ksgpu.seed_default_rng()`): two runs of `inject.py` give identical
-cells.
+cells. Each event file also records the code that wrote it (its `provenance` entry).
 
 ## Caveats
 

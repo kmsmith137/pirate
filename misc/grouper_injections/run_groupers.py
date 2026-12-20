@@ -6,8 +6,10 @@ Usage: python run_groupers.py DIR [-g GPU] [--rows PATTERN] [--streams A,B,...] 
 For each stream, row and threshold tau, writes DIR/events/NAME_tauT_STREAM.npz, an event file
 (pirate_frb.write_event_lists()): the FrbEventLists of every grouper call, in call order (one
 per chunk of data, then the flush calls). NAME is the row's name made safe for a filename (e.g.
-'fixed(16,2)' -> 'fixed_16_2'). The file's metadata holds the row's name ('row') and grouper
-block ('grouper_yaml'), 'stream', 'cells_file', 'snr_threshold', the number of data calls
+'fixed(16,2)' -> 'fixed_16_2'). The file's standard metadata entries are the dedispersion config
+(with the row's grouper block, at threshold tau), the cells' X-engine metadata, and
+ichunk_producer_start 0 (the injection starts at chunk 0). Its own metadata holds the row's name
+('row'), 'stream', 'cells_file', 'snr_threshold', the number of data calls
 ('ndata_calls'), 'flush_nchunks', the time of each data call ('call_times_s') and of the flush
 ('flush_time_s'), and for the GPU bowtie, 'events_dropped': the events that its per-chunk cap
 (max_events_per_beam) dropped (GpuBowtieGrouper.get_num_events_dropped()).
@@ -132,15 +134,17 @@ def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     ret = {}
     for job in jobs:
         (row, tau, g) = (job['row'], job['tau'], job['grouper'])
-        gc = row.grouper_config(tau)
-        metadata = dict(row=row.name, grouper_yaml=gc.to_yaml_string(), stream=stream,
+        config = plan.config.clone()
+        config.grouper = row.grouper_config(tau)
+        metadata = dict(row=row.name, stream=stream,
                         cells_file=os.path.abspath(cells_file), snr_threshold=float(tau), ndata_calls=nchunks,
                         flush_nchunks=int(g.flush_nchunks),
                         call_times_s=[float(x) for x in job['times']], flush_time_s=float(job['flush_time']))
         if row.type == 'bowtie':
             metadata['events_dropped'] = int(g.get_num_events_dropped())
         path = events_path(out_dir, row.name, tau, stream)
-        write_event_lists(path, job['lists'], metadata)
+        write_event_lists(path, job['lists'], metadata, config_yaml=config.to_yaml_string(),
+                          xengine_metadata_yaml=meta['xmd_yaml'], ichunk_producer_start=0)
         ret[(row.name, tau)] = (job['lists'], metadata)
         nev = sum(ev.size for ev in job['lists'])
         drops = f", {metadata['events_dropped']} dropped by the event cap" if (row.type == 'bowtie') else ''

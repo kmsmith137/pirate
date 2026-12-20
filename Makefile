@@ -432,6 +432,7 @@ PYFILES = \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
   pirate_frb/event_file.py \
+  pirate_frb/provenance.py \
   pirate_frb/ChordIncoherentFile.py \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \

@@ -7,19 +7,15 @@ large file incrementally, and does not align its blocks). The byte layout and th
 rules are in notes/snrmap_format.md, which must be kept in sync with this module.
 """
 
-import datetime
-import functools
 import hashlib
 import os
-import socket
 import struct
-import subprocess
-import sys
 
 import numpy as np
 import yaml
 
 from .pirate_pybind11 import DedispersionConfig, DedispersionPlan
+from .provenance import file_provenance
 
 
 _ASDF_HEADER = b'#ASDF 1.0.0\n#ASDF_STANDARD 1.6.0\n'
@@ -105,39 +101,6 @@ def _construct_tagged(loader, suffix, node):
 
 
 _Loader.add_multi_constructor(_TAG_PREFIX, _construct_tagged)
-
-
-@functools.lru_cache(maxsize=None)
-def _pirate_provenance():
-    """pirate_frb's version, git commit and dirty flag (None where unknown), and the host.
-    Cached: computed once per process."""
-    import importlib.metadata
-    try:
-        version = importlib.metadata.version('pirate_frb')
-    except importlib.metadata.PackageNotFoundError:
-        version = None
-    (commit, dirty) = (None, None)
-    try:
-        # The repo is found from this file's own path (pirate_frb/SnrMapFile.py; an editable
-        # install points into the source tree), not by importing pirate_frb, which may still
-        # be initializing when this runs.
-        repo = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-        # --no-optional-locks: 'git status' would otherwise refresh .git/index under a lock, which
-        # two writers starting together (e.g. run_acq on two GPUs) could contend for.
-        git = lambda *args: subprocess.run(['git', '--no-optional-locks', '-C', repo] + list(args),
-                                           capture_output=True, text=True, timeout=60)
-        top = git('rev-parse', '--show-toplevel')
-        # The toplevel check matters: a pirate tree that is not itself a git clone, inside one
-        # that is (e.g. the ch_top container repo), would otherwise report the outer commit.
-        if (top.returncode == 0) and (os.path.realpath(top.stdout.strip()) == repo):
-            head = git('rev-parse', 'HEAD')
-            st = git('status', '--porcelain', '--untracked-files=no')
-            if (head.returncode == 0) and (st.returncode == 0):
-                (commit, dirty) = (head.stdout.strip(), bool(st.stdout.strip()))
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return {'pirate_version': version, 'pirate_git_commit': commit, 'pirate_git_dirty': dirty,
-            'host': socket.gethostname()}
 
 
 def _pwrite_all(fd, buf, offset):
@@ -288,9 +251,7 @@ class SnrMapWriter:
                 self._chunk_nbytes.append(ndm * nt * dt.itemsize)
             trees.append(node)
 
-        prov = dict(_pirate_provenance())
-        prov['created_utc'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-        prov['command'] = [str(x) for x in sys.argv]
+        prov = file_provenance()
         prov['input_path'] = None if (input_path is None) else str(input_path)
 
         # The key order is the one notes/snrmap_format.md documents.
