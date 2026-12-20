@@ -94,6 +94,7 @@ protected:
     struct StatisticScratch {
         ksgpu::Array<float> cell_i, cell_w;   // (nbeams, F_ds, T_ds); empty unless (Df,Dt) != (1,1)
         ksgpu::Array<float> stat_i, stat_w;   // (nbeams, T_ds, F_ds); empty unless axis == FREQ
+        ksgpu::Array<uint> stat_mask;         // (nbeams, ntime, nfreq/32); the transposed RFI mask, see below
         ksgpu::Array<float> mean, var;        // (wrms_R,)
         ksgpu::Array<float> wrms;             // GpuWrmsKernel's own; empty on the shared-memory path
     };
@@ -116,6 +117,25 @@ protected:
                                        const ksgpu::Array<float> &weights,
                                        ksgpu::Array<float> &scratch,
                                        cudaStream_t stream) const;
+
+    // The statistic, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights. The
+    // mask has nfreq channels. The results are the same, bit for bit, as with weight 1 at good
+    // samples and 0 at masked ones.
+    //
+    // At (Df,Dt) == (1,1) the mask goes to GpuWrmsKernel as bits, and if axis == FREQ then it is
+    // transposed as bits ('stat_mask' in StatisticScratch, where 'stat_w' is then empty). At any
+    // other (Df,Dt), the downsampler turns it into float32 weights, the number of good samples in
+    // each cell, and the steps after that are those above.
+    StatisticScratch _carve_masked_statistic(ScratchLayout &lay) const;
+
+    StatisticOutputs _launch_masked_statistic(const ksgpu::Array<float> &intensity,
+                                              const ksgpu::Array<uint> &rfi_mask,
+                                              ksgpu::Array<float> &scratch,
+                                              cudaStream_t stream) const;
+
+public:
+    // INTERIM: see GpuTransform. Throws unless nfreq_rfi == nfreq.
+    long masked_scratch_nelts(long nfreq_rfi) const override;
 };
 
 

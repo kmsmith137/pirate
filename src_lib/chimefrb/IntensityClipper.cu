@@ -1,5 +1,6 @@
 #include "../../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../../include/pirate/chimefrb/WrmsKernel.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -92,6 +93,78 @@ intensity_clip_kernel(float *weights, const float *i_ds,
 
 
 // -------------------------------------------------------------------------------------------------
+//
+// The kernel, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights.
+//
+// A warp owns one (beam, f_ds) and 32 consecutive downsampled time samples, one per lane. At
+// full resolution that is Df channels and 32*Dt samples.
+//
+// Clearing bits is a read-modify-write of a mask word. This is safe without atomics, because no
+// two warps can touch the same word: the 32*Dt samples of a warp are exactly Dt whole words in
+// each of its Df channels, and the warps cover disjoint sets of (channel, sample). This holds for
+// any Df and Dt.
+//
+// A warp reads one cache line of intensity, and usually writes nothing. At (Df,Dt) == (1,1), a
+// warp whose 32 samples are all masked already returns without reading the intensity. (In the
+// production RFI chain, this is a third of the warps or more, since whole channels are masked.
+// At (2,16), the downsampled intensity is too small for this to matter.)
+//
+// The threads need no shared memory and no __syncthreads(), so the number of warps per block is
+// a runtime parameter (blockDim.y).
+
+
+__global__ void __launch_bounds__(1024)
+intensity_clip_masked_kernel(uint *rfi_mask, const float *i_ds,
+                             const float *mean, const float *var,
+                             float sigma, int Df, int Dt,
+                             long F_ds, long T_ds, long ntiles, int axis)
+{
+    const int lane = threadIdx.x;
+
+    // Decompose the flat strip index into (b, f_ds, t_tile). This is warp-uniform, so a whole
+    // warp returns together.
+    long g = long(blockIdx.x) * blockDim.y + threadIdx.y;
+
+    if (g >= ntiles)
+        return;
+
+    const long ntile_t = T_ds >> 5;
+    const long t_tile = g % ntile_t;  g /= ntile_t;
+    const long f_ds = g % F_ds;       g /= F_ds;
+    const long b = g;
+
+    const long t_ds = (t_tile << 5) + lane;
+
+    // Apply per-warp pointer offset, with nw = ntime/32.
+    //   before: shape (B, F_ds*Df, nw), contiguous
+    //   after: shape (Df, Dt), strides (nw, 1)
+    const long nw = ntile_t * Dt;
+    rfi_mask += (b*F_ds + f_ds)*Df*nw + t_tile*Dt;
+
+    if ((Df == 1) && (Dt == 1) && (rfi_mask[0] == 0))
+        return;
+
+    // The cell this lane owns. The warp reads exactly one 128-byte cache line. At (Df,Dt) ==
+    // (1,1) this is the full-resolution intensity, which can be NaN at a masked sample. The
+    // outcome of the test below does not matter there, since the bit is already clear.
+    const float ival = i_ds[(b*F_ds + f_ds)*T_ds + t_ds];
+
+    // The statistic of this cell's row. For FREQ, consecutive lanes have consecutive rows, and
+    // otherwise all lanes have the same row.
+    const long r = clipper_row(axis, b, f_ds, t_ds, F_ds, T_ds);
+
+    // Note sigma here, not iter_sigma: the statistic's refinements used a different threshold,
+    // and this is the final clip. Note also that var == 0 (a row with no usable statistic) gives
+    // thresh == 0, and wrms_survives()'s strict '<' then masks the whole row, as intended.
+    const float thresh = sigma * sqrtf(var[r]);
+    const uint clipped = __ballot_sync(0xffffffffU, !wrms_survives(ival - mean[r], thresh));
+
+    if (clipped != 0)
+        rfi_mask_clear_cells(rfi_mask, nw, clipped, Df, Dt);
+}
+
+
+// -------------------------------------------------------------------------------------------------
 
 
 static double _checked_sigma(double sigma)
@@ -144,6 +217,28 @@ void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<float> &
          int(Df), int(Dt), F_ds, T_ds, ntiles, int(axis));
 
     CUDA_PEEK("intensity_clip_kernel");
+}
+
+
+// INTERIM
+void GpuIntensityClipper::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                                Array<float> &scratch, cudaStream_t stream) const
+{
+    // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel).
+    StatisticOutputs st = _launch_masked_statistic(intensity, rfi_mask, scratch, stream);
+
+    // Step 3: the final clip. Note that this reads the UNTRANSPOSED downsampled intensity
+    // (st.cell_i): the statistic wants frequency contiguous, and the mask application
+    // wants time contiguous.
+    const long ntiles = nbeams * F_ds * (T_ds / 32);
+    const long nblocks = (ntiles + warps_per_block - 1) / warps_per_block;
+    const dim3 nthreads(32, warps_per_block);
+
+    intensity_clip_masked_kernel <<< nblocks, nthreads, 0, stream >>>
+        (rfi_mask.data, st.cell_i.data, st.mean.data, st.var.data, float(sigma),
+         int(Df), int(Dt), F_ds, T_ds, ntiles, int(axis));
+
+    CUDA_PEEK("intensity_clip_masked_kernel");
 }
 
 

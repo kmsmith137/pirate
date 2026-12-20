@@ -77,9 +77,11 @@ def random_config(rng):
         (axis, Df, Dt) = PRODUCTION_CONFIGS[int(rng.integers(len(PRODUCTION_CONFIGS)))]
     else:
         axis = ['freq', 'time', 'none'][int(rng.integers(3))]
-        # Nothing requires Df or Dt to be a power of two, so draw some that are not.
+        # Nothing requires Df or Dt to be a power of two, so draw some that are not. Dt = 3 and 5
+        # are drawn more often, since a cell can then cross a word boundary of a bit-packed RFI
+        # mask (32 samples per word).
         Df = int(rng.choice([1, 1, 2, 3, 4]))
-        Dt = int(rng.choice([1, 1, 2, 3, 8, 16]))
+        Dt = int(rng.choice([1, 1, 2, 3, 3, 5, 5, 8, 16]))
 
     # niter=1 is the base case, where the end-to-end comparison runs; 9 is production. The
     # small values in between keep the (Df,Dt) and axis plumbing honest at more than one

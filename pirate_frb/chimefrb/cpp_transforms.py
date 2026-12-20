@@ -108,6 +108,34 @@ class GpuTransformInjections:
 
         self._cpp_launch(intensity, weights, scratch, stream.ptr)
 
+    # INTERIM: launch_masked()
+    _cpp_launch_masked = GpuTransform.launch_masked
+
+    def launch_masked(self, intensity, rfi_mask, scratch, stream=None):
+        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async; does not
+        sync the stream). Only some transforms implement it, and the others raise.
+
+        Parameters
+        ----------
+        intensity : cupy.ndarray
+            As in :meth:`launch`, except that it can be anything, including NaN, where masked.
+        rfi_mask : cupy.ndarray
+            Shape (nbeams, nfreq_rfi, ntime//32), uint32, C-contiguous
+            (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Modified in place.
+        scratch : cupy.ndarray or None
+            As in :meth:`launch`, but with ``masked_scratch_nelts(nfreq_rfi)`` elements.
+        stream : cupy.cuda.Stream or None, optional
+            CUDA stream to use. If None, uses current cupy stream.
+        """
+        import cupy as cp
+
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        if scratch is None:
+            scratch = cp.empty(self.masked_scratch_nelts(rfi_mask.shape[1]), dtype=cp.float32)
+
+        self._cpp_launch_masked(intensity, rfi_mask, scratch, stream.ptr)
+
     def get_mask_extractor(self):
         """The :class:`RfiMaskExtractor` in this transform, if there is exactly one.
 

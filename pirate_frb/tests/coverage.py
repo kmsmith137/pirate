@@ -943,7 +943,7 @@ def _sec_chimefrb(rep, ndraw):
                 subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
                 consumer='test --cfrb: GpuIntensityClipper against ReferenceIntensityClipper')
 
-    production, downsampled, refined, global_path = 0, 0, 0, 0
+    production, downsampled, refined, global_path, split_word = 0, 0, 0, 0, 0
     ic_cost = []
     per_axis = {'freq': 0, 'time': 0, 'none': 0}
     any_clipped, any_dead, sigma_differs = 0, 0, 0
@@ -958,6 +958,7 @@ def _sec_chimefrb(rep, ndraw):
         production += (axis, Df, Dt) in ict.PRODUCTION_CONFIGS
         per_axis[axis] += 1
         downsampled += (Df, Dt) != (1, 1)
+        split_word += (32 % Dt) != 0
         refined += (niter > 1)
         sigma_differs += (abs(sigma - iter_sigma) > 0.5)
 
@@ -987,6 +988,8 @@ def _sec_chimefrb(rep, ndraw):
                  ' which arrays get materialized')
     rep.rate('(Df,Dt) != (1,1) (downsampler runs)', downsampled, ndraw, (30, 75),
              'test_intensity_clipper: the Df/Dt write loop and the cell-uniformity check')
+    rep.rate('a cell crosses a word boundary of an RFI mask', split_word, ndraw, (8, 40),
+             'only at Dt = 3 or 5: rfi_mask_clear_cells() must then mask it in two words')
     rep.rate('niter > 1 (refinements run)', refined, ndraw, (40, 80),
              'the GPU-supplied-(mean,var) comparison is the only one that runs here')
     rep.rate('GpuWrmsKernel global-memory path', global_path, ndraw, (3, 40),
@@ -1026,7 +1029,7 @@ def _sec_chimefrb(rep, ndraw):
                 subtitle=f'{ndraw} draws of random_config() + random_geometry() + random_arrays()',
                 consumer='test --cfrb: GpuStdDevClipper against ReferenceStdDevClipper')
 
-    production, per_axis, downsampled, twopass, low_sigma = 0, {}, 0, 0, 0
+    production, per_axis, downsampled, twopass, low_sigma, split_word = 0, {}, 0, 0, 0, 0
     sd_cost = []
     any_clipped, any_beam_killed, any_rejected, samuelson, illcond = 0, 0, 0, 0, 0
     clip_frac = []
@@ -1040,6 +1043,7 @@ def _sec_chimefrb(rep, ndraw):
         production += (axis, Df, Dt) in sdt.PRODUCTION_CONFIGS
         per_axis[axis] = per_axis.get(axis, 0) + 1
         downsampled += (Df, Dt) != (1, 1)
+        split_word += (32 % Dt) != 0
         twopass += bool(two_pass)
         low_sigma += (sigma < 2.5)
 
@@ -1068,6 +1072,8 @@ def _sec_chimefrb(rep, ndraw):
                  'both axes: they differ in the transpose and in which way rows are zeroed')
     rep.rate('(Df,Dt) != (1,1)', downsampled, ndraw, (15, 55),
              'the downsampler, and Df/Dt blocks in the apply')
+    rep.rate('a cell crosses a word boundary of an RFI mask', split_word, ndraw, (6, 35),
+             'only at Dt = 3 or 5: rfi_mask_clear_cells() must then mask it in two words')
     rep.rate('two_pass', twopass, ndraw, (30, 70), 'the stabler form of the stage-1 variance')
     rep.rate('sigma < 2.5', low_sigma, ndraw, (10, 35),
              'stage 2 clips a large fraction of rows, exercising the apply hard')

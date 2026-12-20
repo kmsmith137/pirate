@@ -101,6 +101,11 @@ struct GpuIntensityClipper : public GpuClipperBase
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
                         ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
 
+    // INTERIM: see GpuTransform::launch_masked(). The mask must have nfreq channels. A bit is
+    // cleared where launch_checked() would zero the weight.
+    void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                               ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the four configurations the old search's production RFI chain uses, at every
     // supported warps_per_block, and reports bandwidth against the traffic each one is

@@ -58,6 +58,10 @@ public:
     // the result is an EMPTY Array -- assign it, do not dereference it.
     ksgpu::Array<float> carve(std::initializer_list<long> shape);
 
+    // The same, for a sub-array of uint32 words, such as a bit-packed RFI mask (rfi_mask.hpp).
+    // A word takes the space of one float32 element.
+    ksgpu::Array<uint> carve_words(std::initializer_list<long> shape);
+
     // Float32 elements consumed so far, padding included. After the layout function has run
     // in sizing mode, this is the transform's scratch_nelts.
     long nelts() const { return _pos; }
@@ -145,6 +149,22 @@ struct GpuTransform
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
                                 ksgpu::Array<float> &scratch, cudaStream_t stream) const = 0;
 
+    // INTERIM: launch(), with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights, for
+    // the subclasses that define launch_masked_checked(). The others throw.
+    //
+    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32, fully contiguous, in GPU memory,
+    //              where nfreq_rfi is any divisor of nfreq that the subclass allows.
+    //
+    //   scratch    as in launch(), but with at least masked_scratch_nelts(nfreq_rfi) elements.
+    void launch_masked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                       ksgpu::Array<float> &scratch, cudaStream_t stream) const;
+
+    // INTERIM: the scratch_nelts of launch_masked(), for a mask with nfreq_rfi channels.
+    virtual long masked_scratch_nelts(long nfreq_rfi) const { return 0; }
+
+    // INTERIM: the launch_checked() of launch_masked().
+    virtual void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                       ksgpu::Array<float> &scratch, cudaStream_t stream) const;
 };
 
 

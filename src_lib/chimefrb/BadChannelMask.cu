@@ -1,4 +1,5 @@
 #include "../../include/pirate/chimefrb/BadChannelMask.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <cmath>
 #include <sstream>
@@ -52,6 +53,27 @@ badchannel_mask_kernel(float *weights, const uint8_t *keep, long F, long T, long
     // when the row is 128-byte aligned (T % 32 == 0, as in the chain), two otherwise.
     for (long t = threadIdx.x; t < T; t += 32)
         w[t] = 0.0f;
+}
+
+
+// The kernel, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights. One warp per
+// (beam, mask channel), which clears all 'nw' words of a channel with keep == 0, and otherwise
+// returns after reading one byte. So no two warps touch the same word, and the mask is never
+// read. The number of warps per block is a runtime parameter (blockDim.y).
+
+__global__ void __launch_bounds__(1024)
+badchannel_rfi_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_rfi, long nw, long nrows)
+{
+    // Rows of the (B, nfreq_rfi, nw) array are numbered row = b*nfreq_rfi + f.
+    const long row = long(blockIdx.x) * blockDim.y + threadIdx.y;
+
+    if ((row >= nrows) || keep[row % nfreq_rfi])
+        return;
+
+    // Apply per-warp pointer offset.
+    //   before: shape (B*nfreq_rfi, nw), contiguous
+    //   after: shape (nw,), contiguous
+    rfi_mask_clear_words(rfi_mask + row*nw, nw);
 }
 
 
@@ -208,6 +230,39 @@ void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<float> &we
         (weights.data, keep.data, nfreq, ntime, nrows);
 
     CUDA_PEEK("badchannel_mask_kernel");
+}
+
+
+// INTERIM
+void GpuBadChannelMask::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                              Array<float> &scratch, cudaStream_t stream) const
+{
+    const long nfreq_rfi = rfi_mask.shape[1];
+    Array<uint8_t> keep_rfi = keep;
+    long nmasked_rfi = nmasked;
+
+    if (nfreq_rfi != nfreq) {
+        Array<uint8_t> host_keep = _host_keep(mask_ranges, nfreq_rfi, freq_range);
+        nmasked_rfi = _count_masked(host_keep);
+        keep_rfi = host_keep.to_gpu();
+    }
+
+    // The kernel would do nothing, but it would still cost a launch.
+    if (nmasked_rfi == 0)
+        return;
+
+    const long nrows = nbeams * nfreq_rfi;
+    const long nblocks = (nrows + warps_per_block - 1) / warps_per_block;
+    const dim3 nthreads(32, warps_per_block);
+
+    badchannel_rfi_mask_kernel <<< nblocks, nthreads, 0, stream >>>
+        (rfi_mask.data, keep_rfi.data, nfreq_rfi, ntime/32, nrows);
+
+    CUDA_PEEK("badchannel_rfi_mask_kernel");
+
+    // The kernel must finish before 'keep_rfi' is freed.
+    if (nfreq_rfi != nfreq)
+        CUDA_CALL(cudaStreamSynchronize(stream));
 }
 
 

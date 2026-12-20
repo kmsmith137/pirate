@@ -1,6 +1,7 @@
 #include "../../include/pirate/chimefrb/StdDevClipper.hpp"
 #include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../../include/pirate/chimefrb/WrmsKernel.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -203,6 +204,75 @@ sd_apply_kernel(float *weights, const float *var, int Df, int Dt,
 
 
 // -------------------------------------------------------------------------------------------------
+//
+// Step 4, with a bit-packed RFI mask (rfi_mask.hpp) in place of the weights: mask every sample of
+// every killed row. There is one kernel for each axis. In both, the number of warps per block is
+// a runtime parameter (blockDim.y), since the warps are independent.
+
+
+// ClipperAxis::TIME: a killed row is Df whole channels. One warp per row of the statistic, which
+// clears all of the row's words. So no two warps touch the same word, and nothing is read back.
+
+__global__ void __launch_bounds__(1024)
+sd_mask_channels_kernel(uint *rfi_mask, const float *var, int Df, long nw, long nrows)
+{
+    const long row = long(blockIdx.x) * blockDim.y + threadIdx.y;
+
+    if ((row >= nrows) || (var[row] > 0.0f))
+        return;
+
+    // Apply per-warp pointer offset. Row (b*F_ds + f_ds) of the statistic is channels
+    // [f_ds*Df, (f_ds+1)*Df) of beam b, and nw = ntime/32.
+    //   before: shape (B*F_ds, Df*nw), contiguous
+    //   after: shape (Df*nw,), contiguous
+    rfi_mask_clear_words(rfi_mask + row*Df*nw, Df*nw);
+}
+
+
+// ClipperAxis::FREQ: a killed row is Dt consecutive time samples, in every channel.
+//
+// A warp owns a tile of 32 consecutive t_ds and 32 consecutive f_ds. It reads the 32 variances,
+// one per lane, with a single load, and is done if none of them was killed.
+//
+// Clearing bits is a read-modify-write of a mask word. This is safe without atomics, because no
+// two warps can touch the same word: the tile's 32*Dt samples are exactly Dt whole words in each
+// of its 32*Df channels, and the tiles are disjoint. This holds for any Df and Dt.
+
+__global__ void __launch_bounds__(1024)
+sd_mask_samples_kernel(uint *rfi_mask, const float *var, int Df, int Dt,
+                       long F_ds, long T_ds, long ntiles)
+{
+    // Decompose the flat tile index into (b, f_tile, t_tile). This is warp-uniform, so a whole
+    // warp returns together.
+    long g = long(blockIdx.x) * blockDim.y + threadIdx.y;
+
+    if (g >= ntiles)
+        return;
+
+    const long ntile_t = T_ds >> 5;
+    const long ntile_f = F_ds >> 5;
+    const long t_tile = g % ntile_t;  g /= ntile_t;
+    const long f_tile = g % ntile_f;  g /= ntile_f;
+    const long b = g;
+
+    const long t_ds = (t_tile << 5) + threadIdx.x;
+    const float v = var[clipper_row(int(ClipperAxis::FREQ), b, /*f_ds=*/0, t_ds, F_ds, T_ds)];
+    const uint killed = __ballot_sync(0xffffffffU, !(v > 0.0f));
+
+    if (killed == 0)
+        return;
+
+    // Apply per-warp pointer offset, with nw = ntime/32.
+    //   before: shape (B, F_ds*Df, nw), contiguous
+    //   after: shape (32*Df, Dt), strides (nw, 1)
+    const long nw = ntile_t * Dt;
+    rfi_mask += (b*F_ds + 32*f_tile)*Df*nw + t_tile*Dt;
+
+    rfi_mask_clear_cells(rfi_mask, nw, killed, 32*Df, Dt);
+}
+
+
+// -------------------------------------------------------------------------------------------------
 
 
 static ClipperAxis _checked_axis(ClipperAxis axis)
@@ -268,6 +338,39 @@ void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<float> &wei
     sd_apply_kernel <<< nblocks, nthreads, 0, stream >>>
         (weights.data, st.var.data, int(Df), int(Dt), F_ds, T_ds, ntiles, int(axis));
     CUDA_PEEK("sd_apply_kernel");
+}
+
+
+// INTERIM
+void GpuStdDevClipper::launch_masked_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                             Array<float> &scratch, cudaStream_t stream) const
+{
+    // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
+    // the mean is computed and discarded.
+    StatisticOutputs st = _launch_masked_statistic(intensity, rfi_mask, scratch, stream);
+
+    // Step 3, in place on st.var.
+    const long nrows = wrms_R / nbeams;
+    sd_clip_1d_kernel <<< nbeams, sd_clip_nthreads, 0, stream >>>
+        (st.var.data, nrows, float(sigma));
+    CUDA_PEEK("sd_clip_1d_kernel");
+
+    // Step 4.
+    const dim3 nthreads(32, warps_per_block);
+
+    if (axis == ClipperAxis::TIME) {
+        const long nblocks = (wrms_R + warps_per_block - 1) / warps_per_block;
+        sd_mask_channels_kernel <<< nblocks, nthreads, 0, stream >>>
+            (rfi_mask.data, st.var.data, int(Df), ntime/32, wrms_R);
+        CUDA_PEEK("sd_mask_channels_kernel");
+    }
+    else {
+        const long ntiles = nbeams * (F_ds / 32) * (T_ds / 32);
+        const long nblocks = (ntiles + warps_per_block - 1) / warps_per_block;
+        sd_mask_samples_kernel <<< nblocks, nthreads, 0, stream >>>
+            (rfi_mask.data, st.var.data, int(Df), int(Dt), F_ds, T_ds, ntiles);
+        CUDA_PEEK("sd_mask_samples_kernel");
+    }
 }
 
 

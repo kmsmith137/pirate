@@ -655,6 +655,21 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
             "The raw form of launch(): stream_ptr is an integer. Python callers use the injected\n"
             "launch(intensity, weights, scratch, stream=None), which wraps this.")
+
+        // INTERIM: launch_masked() and masked_scratch_nelts().
+        .def("launch_masked",
+            [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
+               Array<float> &scratch, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(intensity, rfi_mask, scratch, stream);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "The raw form of launch_masked(): stream_ptr is an integer.")
+
+        .def("masked_scratch_nelts", &GpuTransform::masked_scratch_nelts, py::arg("nfreq_rfi"),
+            "Float32 scratch elements that launch_masked() needs, for a mask with nfreq_rfi\n"
+            "channels.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and

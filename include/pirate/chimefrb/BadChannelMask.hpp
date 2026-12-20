@@ -87,6 +87,13 @@ struct GpuBadChannelMask : public GpuTransform
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<float> &weights,
                         ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
 
+    // INTERIM: see GpuTransform::launch_masked(). The mask can have any number of channels that
+    // divides nfreq. The MHz ranges are converted to channels of the mask, not of the intensity,
+    // so a mask channel which is only partly in a range is masked. If nfreq_rfi != nfreq, then
+    // the conversion is repeated in every launch, and the stream is synchronized.
+    void launch_masked_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                               ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the kernel at the production array size, for masks from one channel to all of
     // them, at every supported warps_per_block.

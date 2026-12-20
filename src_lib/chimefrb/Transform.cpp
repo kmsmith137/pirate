@@ -69,7 +69,8 @@ GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long 
 
 
 // An array's shape as python prints it: "(1, 64, 32)", "(4096,)".
-static string _shape_str(const Array<float> &a)
+template<typename T>
+static string _shape_str(const Array<T> &a)
 {
     stringstream ss;
     ss << "(";
@@ -82,29 +83,77 @@ static string _shape_str(const Array<float> &a)
 
 // True if the two arrays' byte ranges intersect. An empty array (data == nullptr, size 0)
 // intersects nothing.
-static bool _overlaps(const Array<float> &a, const Array<float> &b)
+template<typename T, typename U>
+static bool _overlaps(const Array<T> &a, const Array<U> &b)
 {
-    const uintptr_t a0 = reinterpret_cast<uintptr_t>(a.data), a1 = a0 + sizeof(float) * a.size;
-    const uintptr_t b0 = reinterpret_cast<uintptr_t>(b.data), b1 = b0 + sizeof(float) * b.size;
+    const uintptr_t a0 = reinterpret_cast<uintptr_t>(a.data), a1 = a0 + sizeof(T) * a.size;
+    const uintptr_t b0 = reinterpret_cast<uintptr_t>(b.data), b1 = b0 + sizeof(U) * b.size;
     return (a0 < b1) && (b0 < a1);
 }
 
 
-// The checks on 'intensity' and 'weights' ('what' names the argument in the message).
-static void _check_data_array(const string &name, const char *what, const Array<float> &a,
-                              long nbeams, long nfreq, long ntime)
+// In the helpers below, 'method' is the method whose arguments are being checked, and 'what' is
+// the name of the argument, for the message.
+
+static void _check_device(const string &name, const char *method, int cuda_device_id)
 {
-    if ((a.ndim != 3) || (a.shape[0] != nbeams) || (a.shape[1] != nfreq) || (a.shape[2] != ntime)) {
+    const int dev = _current_device();
+    if (dev != cuda_device_id) {
         stringstream ss;
-        ss << name << ".launch(): expected '" << what << "' of shape (" << nbeams << ", " << nfreq
-           << ", " << ntime << "), got " << _shape_str(a);
+        ss << name << "." << method << "(): the current CUDA device is " << dev << ", but the transform was"
+           << " constructed on device " << cuda_device_id << ", where its GPU memory is (in"
+           << " python, launch inside 'with cupy.cuda.Device(" << cuda_device_id << "):')";
+        throw runtime_error(ss.str());
+    }
+}
+
+
+// The checks on one of the data arrays, whose shape should be (n0, n1, n2).
+template<typename T>
+static void _check_data_array(const string &name, const char *method, const char *what,
+                              const Array<T> &a, long n0, long n1, long n2)
+{
+    if ((a.ndim != 3) || (a.shape[0] != n0) || (a.shape[1] != n1) || (a.shape[2] != n2)) {
+        stringstream ss;
+        ss << name << "." << method << "(): expected '" << what << "' of shape (" << n0 << ", " << n1
+           << ", " << n2 << "), got " << _shape_str(a);
         throw runtime_error(ss.str());
     }
     if (!a.is_fully_contiguous())
-        throw runtime_error(name + ".launch(): expected '" + what + "' to be C-contiguous");
+        throw runtime_error(name + "." + method + "(): expected '" + what + "' to be C-contiguous");
     if (!a.on_gpu())
-        throw runtime_error(name + ".launch(): expected '" + what + "' to be on the GPU (got a host"
+        throw runtime_error(name + "." + method + "(): expected '" + what + "' to be on the GPU (got a host"
                             " array; pass a cupy array)");
+}
+
+
+// The checks on 'scratch', which must have at least 'nelts' elements, and overlap neither
+// 'intensity' nor 'flags' (the weights or the RFI mask). Returns its first 'nelts' elements, so
+// that a subclass which carves its workspace out of the array is checked against its own declared
+// size, not against whatever the caller happened to pass.
+template<typename T>
+static Array<float> _checked_scratch(const string &name, const char *method, Array<float> &scratch, long nelts,
+                                     const Array<float> &intensity, const Array<T> &flags, const char *flags_name)
+{
+    // When nelts == 0 and the caller passed an empty array, there is nothing to check. Any
+    // other scratch must be a 1-d contiguous GPU array that does not alias the data, whatever
+    // nelts is.
+    if ((nelts > 0) || (scratch.size > 0)) {
+        auto fail = [&](const string &msg) { throw runtime_error(name + "." + method + "(): " + msg); };
+
+        if ((scratch.ndim != 1) || !scratch.is_fully_contiguous())
+            fail("expected 'scratch' to be a 1-d contiguous array, got shape " + _shape_str(scratch));
+        if (!scratch.on_gpu())
+            fail("expected 'scratch' to be on the GPU");
+        if (scratch.shape[0] < nelts)
+            fail("'scratch' has " + to_string(scratch.shape[0]) + " elements, need at least " + to_string(nelts));
+        if (_overlaps(scratch, intensity))
+            fail("'scratch' overlaps 'intensity'");
+        if (_overlaps(scratch, flags))
+            fail(string("'scratch' overlaps '") + flags_name + "'");
+    }
+
+    return (nelts > 0) ? scratch.slice(0, 0, nelts) : Array<float>();
 }
 
 
@@ -114,51 +163,60 @@ void GpuTransform::launch(Array<float> &intensity, Array<float> &weights,
     // Checked first: on the wrong device, the arrays below may well be wrong too, and the
     // device is the cause to report. Without this check, the symptom is an illegal memory
     // access, reported later and far from here.
-    const int dev = _current_device();
-    if (dev != cuda_device_id) {
-        stringstream ss;
-        ss << name << ".launch(): the current CUDA device is " << dev << ", but the transform was"
-           << " constructed on device " << cuda_device_id << ", where its GPU memory is (in"
-           << " python, launch inside 'with cupy.cuda.Device(" << cuda_device_id << "):')";
-        throw runtime_error(ss.str());
-    }
+    _check_device(name, "launch", cuda_device_id);
 
-    _check_data_array(name, "intensity", intensity, nbeams, nfreq, ntime);
-    _check_data_array(name, "weights", weights, nbeams, nfreq, ntime);
+    _check_data_array(name, "launch", "intensity", intensity, nbeams, nfreq, ntime);
+    _check_data_array(name, "launch", "weights", weights, nbeams, nfreq, ntime);
 
     if (intensity.data == weights.data)
         throw runtime_error(name + ".launch(): 'intensity' and 'weights' must be distinct arrays");
 
-    // When scratch_nelts == 0 and the caller passed an empty array, there is nothing to
-    // check. Any other scratch must be a 1-d contiguous GPU array that does not alias the
-    // data, whatever scratch_nelts is.
-    if ((scratch_nelts > 0) || (scratch.size > 0)) {
-        if ((scratch.ndim != 1) || !scratch.is_fully_contiguous()) {
-            stringstream ss;
-            ss << name << ".launch(): expected 'scratch' to be a 1-d contiguous array, got shape "
-               << _shape_str(scratch);
-            throw runtime_error(ss.str());
-        }
-        if (!scratch.on_gpu())
-            throw runtime_error(name + ".launch(): expected 'scratch' to be on the GPU");
-        if (scratch.shape[0] < scratch_nelts) {
-            stringstream ss;
-            ss << name << ".launch(): 'scratch' has " << scratch.shape[0] << " elements, need at least "
-               << scratch_nelts;
-            throw runtime_error(ss.str());
-        }
-        if (_overlaps(scratch, intensity))
-            throw runtime_error(name + ".launch(): 'scratch' overlaps 'intensity'");
-        if (_overlaps(scratch, weights))
-            throw runtime_error(name + ".launch(): 'scratch' overlaps 'weights'");
-    }
-
-    // launch_checked() sees exactly scratch_nelts elements, so that a subclass which carves
-    // its workspace out of the array is checked against its own declared size, not against
-    // whatever the caller happened to pass.
-    Array<float> s = (scratch_nelts > 0) ? scratch.slice(0, 0, scratch_nelts) : Array<float>();
+    Array<float> s = _checked_scratch(name, "launch", scratch, scratch_nelts, intensity, weights, "weights");
     launch_checked(intensity, weights, s, stream);
 }
+
+
+// INTERIM
+void GpuTransform::launch_masked(Array<float> &intensity, Array<uint> &rfi_mask,
+                                 Array<float> &scratch, cudaStream_t stream) const
+{
+    _check_device(name, "launch_masked", cuda_device_id);
+    _check_data_array(name, "launch_masked", "intensity", intensity, nbeams, nfreq, ntime);
+
+    if (ntime % 32) {
+        stringstream ss;
+        ss << name << ".launch_masked(): expected ntime to be a multiple of 32, got " << ntime;
+        throw runtime_error(ss.str());
+    }
+    if ((rfi_mask.ndim != 3) || (rfi_mask.shape[1] < 1) || (nfreq % rfi_mask.shape[1])) {
+        stringstream ss;
+        ss << name << ".launch_masked(): expected 'rfi_mask' of shape (" << nbeams << ", nfreq_rfi, "
+           << (ntime/32) << "), where nfreq_rfi divides nfreq=" << nfreq << ", got " << _shape_str(rfi_mask);
+        throw runtime_error(ss.str());
+    }
+
+    const long nfreq_rfi = rfi_mask.shape[1];
+    _check_data_array(name, "launch_masked", "rfi_mask", rfi_mask, nbeams, nfreq_rfi, ntime/32);
+
+    if (_overlaps(intensity, rfi_mask))
+        throw runtime_error(name + ".launch_masked(): 'rfi_mask' overlaps 'intensity'");
+
+    Array<float> s = _checked_scratch(name, "launch_masked", scratch, masked_scratch_nelts(nfreq_rfi),
+                                      intensity, rfi_mask, "rfi_mask");
+    launch_masked_checked(intensity, rfi_mask, s, stream);
+}
+
+
+// INTERIM
+void GpuTransform::launch_masked_checked(Array<float> &, Array<uint> &, Array<float> &, cudaStream_t) const
+{
+    throw runtime_error(name + ": launch_masked() is not implemented");
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// ScratchLayout
 
 
 ScratchLayout::ScratchLayout(Array<float> &scratch) :
@@ -181,6 +239,32 @@ Array<float> ScratchLayout::carve(initializer_list<long> shape)
     // Advance by the PADDED size, in both modes, so that the next sub-array starts
     // 128-byte-aligned and so that sizing and carving consume the same total.
     _pos += padded_scratch_nelts(n);
+    return ret;
+}
+
+
+Array<uint> ScratchLayout::carve_words(initializer_list<long> shape)
+{
+    static_assert(sizeof(uint) == sizeof(float));
+
+    const Array<float> a = carve(shape);
+    if (!_carving)
+        return Array<uint>();
+
+    // A view of the same memory with a different dtype. (Array::cast() does not allow this.)
+    Array<uint> ret;
+    ret.data = reinterpret_cast<uint *>(a.data);
+    ret.ndim = a.ndim;
+    ret.size = a.size;
+    ret.aflags = a.aflags;
+    ret.base = a.base;
+
+    for (int i = 0; i < a.ndim; i++) {
+        ret.shape[i] = a.shape[i];
+        ret.strides[i] = a.strides[i];
+    }
+
+    ret.check_invariants("ScratchLayout::carve_words()");
     return ret;
 }
 

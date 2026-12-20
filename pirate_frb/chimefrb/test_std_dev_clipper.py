@@ -160,9 +160,11 @@ def random_config(rng):
         (axis, Df, Dt) = PRODUCTION_CONFIGS[int(rng.integers(len(PRODUCTION_CONFIGS)))]
     else:
         axis = ['time', 'freq'][int(rng.integers(2))]
-        # Nothing requires powers of two.
+        # Nothing requires Df or Dt to be a power of two, so draw some that are not. Dt = 3 and 5
+        # are drawn more often, since a cell can then cross a word boundary of a bit-packed RFI
+        # mask (32 samples per word).
         Df = int(rng.choice([1, 1, 2, 3, 4]))
-        Dt = int(rng.choice([1, 1, 2, 3, 8, 16]))
+        Dt = int(rng.choice([1, 1, 2, 3, 3, 5, 5, 8, 16]))
 
     # Mostly near the production 3. Sometimes low (1.5-2.5), where stage 2 clips a large
     # fraction of rows and the apply is exercised hard; sometimes high (3.5-5).

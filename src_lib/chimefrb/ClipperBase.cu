@@ -1,10 +1,12 @@
 #include "../../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../../include/pirate/chimefrb/WrmsKernel.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 #include "../../include/pirate/inlines.hpp"   // xdiv()
 
 #include <sstream>
 #include <ksgpu/xassert.hpp>
+#include <ksgpu/cuda_utils.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -201,6 +203,201 @@ GpuClipperBase::_launch_statistic(const Array<float> &intensity, const Array<flo
                 stat_w.reshape({wrms_R, wrms_L}), s.wrms, stream);
 
     return out;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// transpose_masked_kernel: transposes an intensity array and its bit-packed RFI mask, from
+// (frequency, time) to (time, frequency). The output mask has one bit per frequency channel, 32
+// channels per word, so that GpuWrmsKernel::launch_masked() can read one time sample as a row.
+//
+// One block per 32-by-32 tile, with one warp per input channel, and then one warp per output
+// time sample. The tile goes through shared memory. Each warp writes one word of the output mask,
+// the bits of its 32 lanes, so no two warps write the same word.
+//
+// The intensity is copied as it is at masked samples too, NaN included.
+
+
+__global__ void __launch_bounds__(1024)
+transpose_masked_kernel(float *out_i, uint *out_mask, const float *in_i, const uint *in_mask,
+                        long F, long T)
+{
+    // The 33 avoids shared-memory bank conflicts, in the column-wise read below.
+    __shared__ float tile_i[32][33];
+    __shared__ uint tile_m[32];           // one word per input channel, one bit per time sample
+
+    const int lane = threadIdx.x;
+    const int warp = threadIdx.y;
+
+    const long t_tile = blockIdx.x;
+    const long f_tile = blockIdx.y;
+    const long b = blockIdx.z;
+    const long nwt = T / 32;              // words per channel of the input mask
+    const long nwf = F / 32;              // words per time sample of the output mask
+
+    // Apply per-block pointer offsets.
+    //   in_i:      (B, F, T) contiguous    ->  (32, 32), strides (T, 1)
+    //   in_mask:   (B, F, nwt) contiguous  ->  (32,), stride nwt
+    //   out_i:     (B, T, F) contiguous    ->  (32, 32), strides (F, 1)
+    //   out_mask:  (B, T, nwf) contiguous  ->  (32,), stride nwf
+    in_i += (b*F + 32*f_tile)*T + 32*t_tile;
+    in_mask += (b*F + 32*f_tile)*nwt + t_tile;
+    out_i += (b*T + 32*t_tile)*F + 32*f_tile;
+    out_mask += (b*T + 32*t_tile)*nwf + f_tile;
+
+    // Here, 'warp' is a channel, and 'lane' is a time sample.
+    tile_i[warp][lane] = in_i[warp*T + lane];
+
+    if (lane == 0)
+        tile_m[warp] = in_mask[warp*nwt];
+
+    __syncthreads();
+
+    // From here on, 'warp' is a time sample, and 'lane' is a channel.
+    out_i[warp*F + lane] = tile_i[lane][warp];
+
+    const uint bits = __ballot_sync(0xffffffffU, (tile_m[lane] >> warp) & 1U);
+
+    if (lane == 0)
+        out_mask[warp*nwf] = bits;
+}
+
+
+static void _launch_transpose_masked(Array<float> &out_i, Array<uint> &out_mask,
+                                     const Array<float> &in_i, const Array<uint> &in_mask,
+                                     cudaStream_t stream)
+{
+    xassert_eq(in_i.ndim, 3);
+
+    const long B = in_i.shape[0];
+    const long F = in_i.shape[1];
+    const long T = in_i.shape[2];
+
+    xassert_divisible(F, 32);
+    xassert_divisible(T, 32);
+    xassert_shape_eq(in_mask, ({B, F, T/32}));
+    xassert_shape_eq(out_i, ({B, T, F}));
+    xassert_shape_eq(out_mask, ({B, T, F/32}));
+
+    const dim3 nblocks(T/32, F/32, B);
+    const dim3 nthreads(32, 32);
+
+    transpose_masked_kernel <<< nblocks, nthreads, 0, stream >>>
+        (out_i.data, out_mask.data, in_i.data, in_mask.data, F, T);
+
+    CUDA_PEEK("transpose_masked_kernel");
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// The statistic, with an RFI mask.
+
+
+// The only description of the layout, as in _carve_statistic().
+GpuClipperBase::StatisticScratch GpuClipperBase::_carve_masked_statistic(ScratchLayout &lay) const
+{
+    const bool need_ds = (Df != 1) || (Dt != 1);
+    StatisticScratch s;
+
+    if (need_ds) {
+        s.cell_i = lay.carve({nbeams, F_ds, T_ds});
+        s.cell_w = lay.carve({nbeams, F_ds, T_ds});
+    }
+
+    if (axis == ClipperAxis::FREQ) {
+        s.stat_i = lay.carve({nbeams, T_ds, F_ds});
+        if (need_ds)
+            s.stat_w = lay.carve({nbeams, T_ds, F_ds});
+        else
+            s.stat_mask = lay.carve_words({nbeams, T_ds, F_ds/32});
+    }
+
+    s.mean = lay.carve({wrms_R});
+    s.var = lay.carve({wrms_R});
+
+    // GpuWrmsKernel's own scratch: zero on the shared-memory path, and then nothing is carved.
+    long nw = GpuWrmsKernel(wrms_L, niter, iter_sigma, two_pass).scratch_nelts(wrms_R);
+    if (nw > 0)
+        s.wrms = lay.carve({nw});
+
+    return s;
+}
+
+
+GpuClipperBase::StatisticOutputs
+GpuClipperBase::_launch_masked_statistic(const Array<float> &intensity, const Array<uint> &rfi_mask,
+                                         Array<float> &scratch, cudaStream_t stream) const
+{
+    const bool need_ds = (Df != 1) || (Dt != 1);
+    const bool need_transpose = (axis == ClipperAxis::FREQ);
+
+    ScratchLayout lay(scratch);
+    StatisticScratch s = _carve_masked_statistic(lay);
+    xassert_eq(lay.nelts(), masked_scratch_nelts(rfi_mask.shape[1]));
+
+    StatisticOutputs out;
+    out.mean = s.mean;
+    out.var = s.var;
+
+    GpuWrmsKernel wrms(wrms_L, niter, iter_sigma, two_pass);
+
+    // In both cases below, the last step reads its input as an (R, L) array, one row per output.
+    // This is a reshape, and no data moves: see step 2 in _launch_statistic(). At (Df,Dt) ==
+    // (1,1) the same holds for the mask, since L is a multiple of 32.
+
+    if (!need_ds) {
+        // The full-resolution arrays are used in place.
+        out.cell_i = intensity;
+        Array<float> stat_i = intensity;
+        Array<uint> stat_mask = rfi_mask;
+
+        if (need_transpose) {
+            stat_i = s.stat_i;
+            stat_mask = s.stat_mask;
+            _launch_transpose_masked(stat_i, stat_mask, intensity, rfi_mask, stream);
+        }
+
+        wrms.launch_masked(out.mean, out.var, stat_i.reshape({wrms_R, wrms_L}),
+                           stat_mask.reshape({wrms_R, wrms_L/32}), s.wrms, stream);
+    }
+    else {
+        out.cell_i = s.cell_i;
+        Array<float> stat_i = s.cell_i;
+        Array<float> stat_w = s.cell_w;
+
+        // After this, the weight of a cell is its number of good samples.
+        GpuWiDownsamplingKernel(Df, Dt, false).launch_masked(s.cell_i, s.cell_w, intensity, rfi_mask, stream);
+
+        // The downsampled arrays are transposed, rather than downsampling a second time with
+        // transpose=true, which would read the full-resolution intensity twice.
+        if (need_transpose) {
+            stat_i = s.stat_i;
+            stat_w = s.stat_w;
+            GpuWiDownsamplingKernel(1, 1, true).launch(stat_i, stat_w, s.cell_i, s.cell_w, stream);
+        }
+
+        wrms.launch(out.mean, out.var, stat_i.reshape({wrms_R, wrms_L}),
+                    stat_w.reshape({wrms_R, wrms_L}), s.wrms, stream);
+    }
+
+    return out;
+}
+
+
+// INTERIM
+long GpuClipperBase::masked_scratch_nelts(long nfreq_rfi) const
+{
+    if (nfreq_rfi != nfreq) {
+        stringstream ss;
+        ss << name << ": expected a mask with nfreq=" << nfreq << " channels, got " << nfreq_rfi;
+        throw runtime_error(ss.str());
+    }
+
+    ScratchLayout lay;
+    _carve_masked_statistic(lay);
+    return lay.nelts();
 }
 
 
