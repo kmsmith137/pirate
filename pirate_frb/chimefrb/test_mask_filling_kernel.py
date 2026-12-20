@@ -44,8 +44,8 @@ The sum is (N + 5/2) EPS * Wmax, so the tolerance TOL_W = 3 is a strict bound.
 The tolerance in 'out' follows from these: see _check_reference().
 
 MEASURED for the kernel, over 11000 draws of _check_random(): the largest error in (V, D, W, out)
-was (0.17, 0.16, 0.16, 0.16) of its tolerance, so the margin is a factor 6. The median over
-draws was 0.03 for each of the four.
+was (0.21, 0.16, 0.16, 0.16) of its tolerance, so the margin is a factor 5. The median over
+draws was 0.02 to 0.04 for each of the four.
 """
 
 import numpy as np

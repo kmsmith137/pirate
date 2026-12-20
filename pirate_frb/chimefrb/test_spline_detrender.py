@@ -64,17 +64,18 @@ BINARY_KINDS = ['ones', 'binary', 'dead_run', 'single', 'zero']
 # values are unused downstream (their weight is zero) and the old code's own float32
 # solve is inaccurate there too, but they are the same estimator and are checked as such.
 #
-# MEASURED over 400 random draws, production shapes included, in these units:
+# MEASURED over 21000 random draws, production shapes included, in these units:
 #
-#     weighted (/ r_min):   median 2.2   p90 4.7   max 17
-#     all      (/ l_min):   median 2.9   p90 6.8   max 27
+#     weighted (/ r_min):   median 2.0   p90 4.2   max 21
+#     all      (/ l_min):   median 2.9   p90 8.0   max 152
 #
-# with every tail case at epsilon ~ 1e-6, or a single-bin fit, or both -- the poorly
-# conditioned corner the 1/r_min and 1/l_min factors exist for. The tolerances sit 4-5x
-# above the observed maxima; an indexing, basis or regulator error shows up at 1e3 and
-# beyond, so the margin costs no detection power.
+# with the weighted tail at one or two bins over thousands of channels, and the all-channels
+# tail at epsilon below 3e-5 -- the poorly conditioned corner the 1/l_min factor exists for:
+# 43 draws above 64, 3 above 128, none above 256. At the production shapes the maxima were
+# 9 and 16. The tolerances sit 3x and 3.4x above the observed maxima; an indexing, basis or
+# regulator error shows up at 1e3 and beyond, so the margin costs no detection power.
 TOL_WEIGHTED = 64.0
-TOL_ALL = 128.0
+TOL_ALL = 512.0
 
 
 def random_config(rng):

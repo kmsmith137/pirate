@@ -1225,11 +1225,12 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.section('chimefrb.test_spline_detrender randomization',
                 subtitle=f'{ndraw} draws of random_config_r() + random_geometry()'
-                         f' + random_weights(binary=True) (8 columns each, at the mask\'s channels)',
+                         f' + random_weights(binary=True), ANDed with random_good_samples() as the test does,'
+                         f' at the mask\'s channels',
                 consumer='test --cfrb: GpuSplineDetrender against ReferenceSplineDetrender')
 
     rng = default_rng()
-    production, big, ncols, coarse, r16 = 0, 0, 0, 0, 0
+    production, big, ncols, coarse, r16, anded = 0, 0, 0, 0, 0, 0
     spd_cost = []
     zero, single, dead_bin, full = 0, 0, 0, 0
 
@@ -1242,19 +1243,26 @@ def _sec_chimefrb(rep, ndraw):
         r16 += (nfreq == 16 * nfreq_rfi)
         spd_cost.append(nfreq * M * T)
 
-        # Eight columns per draw, not a full (M, T) geometry: the column patterns are
-        # what matters here, and a 16384-channel draw at T = 128 would dominate the run.
+        # The mask, drawn as in test_spline_detrender(). Its 'random_good_samples(...) |
+        # (rng.uniform() < 0.5)' leaves the mask alone half of the time, so a quarter of the
+        # draws are ANDed.
         nb = min(nbins, nfreq_rfi)
-        w = spd.random_weights(rng, 1, nfreq_rfi, nb, 8, kind, binary=True)[0]
+        good = spd.random_weights(rng, M, nfreq_rfi, nb, T, kind, binary=True) > 0
+        if rng.uniform() < 0.5:
+            other = random_good_samples(rng, M, nfreq_rfi, T)
+            if not (rng.uniform() < 0.5):
+                good &= other
+                anded += 1
+
+        # The column patterns, over every (beam, time) column of the draw.
         edges = bin_edges(nfreq_rfi, nb)
-        for t in range(w.shape[1]):
-            c = w[:, t]
-            nz = int(np.count_nonzero(c))
-            ncols += 1
-            zero += (nz == 0)
-            single += (nz == 1)
-            full += (nz == nfreq_rfi)
-            dead_bin += (nz > 0) and any(not np.any(c[edges[b]:edges[b+1]]) for b in range(nb))
+        nz = good.sum(axis=1)                                            # (M, T)
+        bins = np.stack([good[:, edges[b]:edges[b+1]].any(axis=1) for b in range(nb)])
+        ncols += nz.size
+        zero += int(np.sum(nz == 0))
+        single += int(np.sum(nz == 1))
+        full += int(np.sum(nz == nfreq_rfi))
+        dead_bin += int(np.sum((nz > 0) & ~bins.all(axis=0)))
 
     rep.rate('config drawn from the production two', production, ndraw, (25, 50),
              'spends iterations at the shapes the port will run at')
@@ -1267,6 +1275,8 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (45, 85),
              'the mask\'s channel f/r, and the comparison with the same transform at r = 1')
     rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (15, 45), 'the production full-band instance, and more')
+    rep.rate('mask ANDed with random_good_samples()', anded, ndraw, (12, 40),
+             'scattered and time-run masking, which the column patterns alone do not make')
 
     # THE COST TRIPWIRE, and the reason random_geometry() takes nfreq at all: nfreq comes
     # from random_config_r() and (M, T) from random_geometry(), so their product is the one
@@ -1278,13 +1288,16 @@ def _sec_chimefrb(rep, ndraw):
 
     # The column patterns, each of which is a code path or a structural check in
     # test_spline_detrender(); a row collapsing to zero means that check has gone vacuous.
-    rep.rate('column: all masked', zero, ncols, (2, 15),
+    # The columns of a draw are correlated, so these rates scatter more than their counts
+    # suggest: MEASURED 13.1% and 12.5% (all masked, all good) over 2000 draws, and 10.9-17.7%
+    # and 9.6-14.3% at 200 draws over 40 seeds.
+    rep.rate('column: all masked', zero, ncols, (4, 25),
              'test_spline_detrender: the untouched-sample path')
     rep.rate('column: exactly one good mask channel', single, ncols, (1, 12),
              'the fit passes through few points; the regulator sets everything else')
     rep.rate('column: a whole bin masked (and not all of it)', dead_bin, ncols, (10, 50),
              'coefficients set by the regulator alone -- a bad-channel run covering a bin')
-    rep.rate('column: all good', full, ncols, (8, 45),
+    rep.rate('column: all good', full, ncols, (5, 45),
              'the ordinary case, which must stay common')
 
     # ---- GpuPolynomialDetrender
@@ -1294,32 +1307,47 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.section('chimefrb.test_polynomial_detrender randomization',
                 subtitle=f'{ndraw} draws of random_config(binary=True) + random_geometry_r()'
-                         f' + random_weights(binary=True) + random_noise_level() + inject_nans()'
-                         f' + epsilon_at_threshold()',
+                         f' + random_weights(binary=True), ANDed with random_good_samples() as the test does,'
+                         f' + epsilon_at_threshold() + random_noise_level() + inject_nans()',
                 consumer='test --cfrb: GpuPolynomialDetrender against ReferencePolynomialDetrender')
 
     production, deg4, deg0, deg6, multichunk, coarse, r16, nan_planted = 0, 0, 0, 0, 0, 0, 0, 0
-    nulling, at_threshold = 0, 0
+    nulling, at_threshold, anded = 0, 0, 0
     any_masked, any_singular, any_zero, any_full, prod_masked, nprod = 0, 0, 0, 0, 0, 0
     masked_frac, band_frac = [], []
 
     for _ in range(ndraw):
+        # The draws of test_polynomial_detrender(), in its order.
         (polydeg, epsilon, nt_chunk, kind, _W) = pdt.random_config(rng, binary=True)
         (M, nfreq, nfreq_rfi, nchunk) = pdt.random_geometry_r(rng)
         T = nchunk * nt_chunk
         ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
-        w = pdt.random_weights(rng, ref, (M, nfreq_rfi, T), kind, binary=True)
+        is_prod = (polydeg, epsilon, nt_chunk, kind) in pdt.PRODUCTION_CONFIGS
+
+        # The test's 'random_good_samples(...) | (rng.uniform() < 0.5)' leaves the mask alone
+        # half of the time, so a quarter of the draws are ANDed.
+        good = pdt.random_weights(rng, ref, (M, nfreq_rfi, T), kind, binary=True) > 0
+        if rng.uniform() < 0.5:
+            other = random_good_samples(rng, M, nfreq_rfi, T)
+            if not (rng.uniform() < 0.5):
+                good &= other
+                anded += 1
+
+        # Half of the time, epsilon is moved onto a row's pivot (when a row has one in range),
+        # and the gate is then decided at that epsilon.
+        if rng.uniform() < 0.5:
+            e = pdt.epsilon_at_threshold(rng, ref, good)
+            if e is not None:
+                at_threshold += 1
+                ref = ReferencePolynomialDetrender(polydeg, e, nt_chunk)
+                is_prod = False
+
         noise = pdt.random_noise_level(rng)
         intensity = pdt.random_intensity(rng, ref, (M, nfreq, T), noise)
-        fine = np.repeat(w > 0, nfreq // nfreq_rfi, axis=1)
+        fine = np.repeat(good, nfreq // nfreq_rfi, axis=1)
         (_, junk, rows_nan) = pdt.inject_nans(rng, ref, intensity, fine)
 
-        # The test sets epsilon at a row's pivot half of the time, when a row has one in range.
-        if (rng.uniform() < 0.5) and (pdt.epsilon_at_threshold(rng, ref, w > 0) is not None):
-            at_threshold += 1
-
-        is_prod = (polydeg, epsilon, nt_chunk, kind) in pdt.PRODUCTION_CONFIGS
-        production += is_prod
+        production += (kind is not None)
         deg4 += (polydeg == 4)
         deg0 += (polydeg == 0)
         deg6 += (polydeg >= 6)
@@ -1329,10 +1357,11 @@ def _sec_chimefrb(rep, ndraw):
         nan_planted += bool(junk.any() or rows_nan.any())
         nulling += (noise == 0.0)
 
-        # The gate decision and its roundoff band, from the reference; the row patterns
-        # that reach the kernels' branches.
+        # The gate decision and its roundoff band, from the reference, at the test's epsilon;
+        # the row patterns that reach the kernels' branches.
+        w = good.astype(np.float32)
         (surely_masked, _, band) = pdt.gate_bracket(ref, w)
-        nz = (w.reshape(M, nfreq_rfi, nchunk, nt_chunk) != 0).sum(axis=3)
+        nz = good.reshape(M, nfreq_rfi, nchunk, nt_chunk).sum(axis=3)
         any_masked += bool(surely_masked.any())
         masked_frac.append(float(surely_masked.mean()))
         band_frac.append(float(band.mean()))
@@ -1355,7 +1384,9 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (10, 40), 'the production full-band instance')
     rep.rate('NaN planted somewhere', nan_planted, ndraw, (35, 75),
              'junk under the mask (the select), and the all-NaN row')
-    rep.rate('epsilon at the pivot of a row', at_threshold, ndraw, (25, 55),
+    rep.rate('mask ANDed with random_good_samples()', anded, ndraw, (12, 40),
+             'scattered and time-run masking, which the row patterns alone do not make')
+    rep.rate('epsilon at the pivot of a row', at_threshold, ndraw, (25, 65),
              'a gate decided by float32 roundoff, where only the bitwise checks have teeth')
     # The nulling draw, at one in ten by construction. Reportable at all only because the
     # level is drawn by a named randomizer rather than inline in the test.
@@ -1367,19 +1398,20 @@ def _sec_chimefrb(rep, ndraw):
     # dead runs random_weights() cuts into production rows.
     rep.rate('>= 1 row masked by the gate', any_masked, ndraw, (60, 100),
              'test_polynomial_detrender: without this the gate sandwich is vacuous')
-    rep.rate('production draw with >= 1 masked row', prod_masked, max(nprod, 1), (70, 100),
+    rep.rate('production draw (epsilon 0.01) with >= 1 masked row', prod_masked, max(nprod, 1), (70, 100),
              'the gate at (degree 4, epsilon 0.01, 1024 samples): the dead-run rows')
     rep.rate('>= 1 exactly singular row (1..polydeg good samples)', any_singular, ndraw, (25, 70),
              'the sparse kind: the old test\'s only gate case')
-    rep.rate('>= 1 row with no good sample', any_zero, ndraw, (25, 75), 'pivot 0 fails; untouched')
+    rep.rate('>= 1 row with no good sample', any_zero, ndraw, (30, 85), 'pivot 0 fails; untouched')
     rep.rate('>= 1 row with every sample good', any_full, ndraw, (40, 100), 'the ordinary case, which must stay common')
     rep.dist('fraction of rows masked', masked_frac, ('p90', 0.01, 1.0),
              'test_polynomial_detrender', fmt='{:.3g}')
     # Rows inside the band are accepted either way, so the band must stay a small fraction
     # of rows for the sandwich to have teeth. It is not rare per DRAW: at small epsilon and
     # high degree float32 cannot decide many rows (see GATE_BAND), and those draws are meant
-    # to be drawn.
-    rep.dist('fraction of rows inside the gate band', band_frac, ('p90', 0.0, 0.25),
+    # to be drawn; and an epsilon moved onto a row's pivot puts the rows like it in the band.
+    # MEASURED p90 0.20 over 2000 draws, and up to 0.25 at 200 draws over 40 seeds.
+    rep.dist('fraction of rows inside the gate band', band_frac, ('p90', 0.0, 0.35),
              'test_polynomial_detrender: accepted either way (see GATE_BAND)', fmt='{:.3g}')
 
     # ---- GpuMaskFillingKernel

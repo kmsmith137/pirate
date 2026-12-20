@@ -34,17 +34,17 @@ coarse_snr and global_max() by default, and refuses it when snrmap.asdf or anoth
 every run has is missing, or once a weights file has the wrong shape.
 
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
-this test alone) that fail. Of the 20 draws, 12 have a prelude; 18 have nonzero weights in
-force within the run, and one more after its last update.
+this test alone) that fail. Of the 20 draws, 12 have a prelude, 11 of them of more than one
+file; 14 have nonzero weights in force within the run, and one more after its last update.
 
-  - The prelude's files in forward order (each still reversed): 12, every prelude (each has
-    more than one file): the prelude's mask counts, and the filler's state that the data
-    blocks start from, differ.
+  - The prelude's files in forward order (each still reversed): 11, every prelude of more
+    than one file: the prelude's mask counts, and the filler's state that the data blocks
+    start from, differ.
   - The estimator updated before the block is dedispersed (so from the previous block's acc):
     20, every draw.
-  - The new weights set one block late: 18, every draw with nonzero weights in force.
+  - The new weights set one block late: 14, every draw with nonzero weights in force.
   - The weights recorded for a block taken from its own update rather than the previous one:
-    19, the 18 and the one whose last update has nonzero weights.
+    15, the 14 and the one whose last update has nonzero weights.
 """
 
 import json

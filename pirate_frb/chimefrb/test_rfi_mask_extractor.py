@@ -6,8 +6,10 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 The oracle re-implements nothing: the extractor copies the RFI mask that it sees, and in a chain
 of toy transforms with a known effect, that mask is known. Every chain has a masking transform
 before the extractor and another one after it, so that the mask is the one AT the extractor's
-position, and not the chain's input or output. The chains are a plain Pipeline, and an
-RfiMaskPipeline, whose transforms work on the caller's mask, at the resolution of the mask.
+position, and not the chain's input or output. The chains are a plain Pipeline with one channel
+of intensity per mask channel, a plain Pipeline with several, and an RfiMaskPipeline, whose
+transforms work on the caller's mask, at the resolution of the mask. The expected bytes come
+from numpy's packbits(), not from utils.pack_rfi_mask().
 """
 
 import numpy as np
@@ -20,8 +22,8 @@ from .testutils import default_rng as _default_rng, random_good_samples
 
 
 class ToyClipper(GpuPythonTransform):
-    """Masks every sample whose intensity exceeds 'cutoff'. Leaves intensity alone. Needs
-    nfreq == nfreq_rfi.
+    """Masks a sample of a mask channel if the intensity of any of its r = nfreq/nfreq_rfi
+    channels exceeds 'cutoff' there. Leaves intensity alone.
 
     File-local on purpose. These tests need a transform that changes the mask in a way they
     can predict; they are not testing any particular RFI algorithm, so they should not be
@@ -34,11 +36,12 @@ class ToyClipper(GpuPythonTransform):
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, cutoff=130.0):
         super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
-        assert nfreq == nfreq_rfi
         self.cutoff = float(cutoff)
 
     def launch_checked(self, intensity, rfi_mask, scratch):
-        rfi_mask &= pack_rfi_mask(~(intensity > self.cutoff))
+        (B, C, T) = (self.nbeams, self.nfreq_rfi, self.ntime)
+        bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
+        rfi_mask &= pack_rfi_mask(~bad)
 
     def to_yaml_dict(self):
         return {'class_name': 'ToyClipper', 'cutoff': self.cutoff}
@@ -141,6 +144,47 @@ def _check_plain(cp, rng, verbose):
 
     if verbose:
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
+
+
+def _check_coarse(cp, rng, verbose):
+    """An extractor between a clipper and another masking transform, in a plain Pipeline whose
+    intensity has r = nfreq/nfreq_rfi > 1 channels per mask channel (r = 3 and 5 are not powers
+    of two). The chain is launched once for every window count m that divides the block, with
+    the destination replanted each time."""
+
+    B = int(rng.integers(1, 3))
+    C = int(rng.integers(1, 40))
+    r = int(rng.choice([2, 3, 5, 16]))
+    # Half of the time ntime is a multiple of 12 words, so that every window count is drawn.
+    T = 32 * (12 * int(rng.integers(1, 9)) if (rng.uniform() < 0.5) else int(rng.integers(1, 100)))
+    F = r * C
+
+    intensity = random_intensity(rng, (B, F, T))
+    good = random_good_samples(rng, B, C, T)
+    g = (B, F, C, T)
+    ext = RfiMaskExtractor(*g)
+    p = Pipeline([ToyClipper(*g), ext, ToyMaskEveryOther(*g)])
+    assert p.get_mask_extractor() is ext
+
+    # The mask at the extractor: a mask channel is clipped where any of its r channels is.
+    want_mask = good & ~(intensity > 130.0).reshape(B, C, r, T).any(axis=2)
+    want_out = want_mask.copy()
+    want_out[:, 1::2, :] = False
+
+    windows = [m for m in (1, 2, 3, 4, 6) if (T % (32 * m) == 0)]
+    for m in rng.permutation(windows):
+        m = int(m)
+        tag = f'coarse (B,F,nfreq_rfi,T)=({B},{F},{C},{T}) m={m}'
+        dst = _planted(cp, ext, m)
+        (gi, gg) = _run(cp, p, intensity, good)
+        assert np.array_equal(gi, intensity), f'{tag}: the chain modified the intensity'
+        assert np.array_equal(gg, want_out), f'{tag}: the chain\'s output mask is wrong'
+        bad = (cp.asnumpy(dst) != packed_reference(want_mask, m))
+        assert not bad.any(), f'{tag}: {int(bad.sum())} of {bad.size} mask bytes differ'
+
+    if verbose:
+        atomic_print(f'    test_rfi_mask_extractor: coarse (B,F,nfreq_rfi,T)=({B},{F},{C},{T})'
+                     f' m in {windows}: ok')
 
 
 def _check_sub_pipeline(cp, rng, verbose):
@@ -313,9 +357,10 @@ def _check_legacy_json():
 
 
 def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
-    """One extractor in a plain Pipeline and one inside an RfiMaskPipeline, both at random
-    geometry, against the known mask at their position; on iteration 0, also the planting rules,
-    get_mask_extractor(), the yaml form, and the legacy json rule."""
+    """An extractor in a plain Pipeline at nfreq = nfreq_rfi, one at nfreq > nfreq_rfi, and one
+    inside an RfiMaskPipeline, all at random geometry, against the known mask at their position;
+    on iteration 0, also the planting rules, get_mask_extractor(), the yaml form, and the legacy
+    json rule."""
 
     try:
         import cupy as cp
@@ -327,6 +372,7 @@ def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
 
     _check_plain(cp, rng, verbose)
+    _check_coarse(cp, rng, verbose)
     _check_sub_pipeline(cp, rng, verbose)
 
     if iteration == 0:

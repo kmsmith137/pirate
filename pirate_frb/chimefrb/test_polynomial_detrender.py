@@ -73,20 +73,21 @@ WARP_COUNTS = [4, 8, 16]
 # n = 1024 and epsilon = 0.01, an order of magnitude under the first term. And pivot j is
 # the Schur complement of A_j, whose sensitivity to roundoff in the matrix is 1/lambda_min(A_j)
 # (see gate_error_scales): after a run of small pivots it can be thousands of eps_mach,
-# however small epsilon is, so no relative band can cover it. MEASURED against a float32
-# emulation of the kernel over 10278 (row, pivot) pairs at degrees 4-8: error /
-# (eps_mach / lambda_min) has median 0.21, p99 1.4 and maximum 3.3, the same at every degree
-# (a sum-of-inverse-pivots form reached 176 at degree 8 and let a real failure through);
-# and against the GPU's own decisions on 2304 rows x 240 epsilons at degrees 1-8, where a
-# constant of 0.5 already leaves no violation -- the emulation is pessimistic, lacking the
-# kernel's fused multiply-adds. GATE_BAND_MACH = 16 is 5x above the emulation's maximum,
-# which is the margin the old code, float32 and unequilibrated, gets in the spot check. At
-# the production configuration the second term is ~1e-5
-# against a first term of 2e-4, so a row lands in the band only when a live run's length is
-# within a couple of samples of the crossing; at small epsilon and high degree, where
-# float32 cannot decide, half of a draw's rows can. The coverage report tracks the band
-# fraction. Same construction as stage2_bracket() in test_std_dev_clipper.py: a bracket,
-# because the old code is float32 too.
+# however small epsilon is, so no relative band can cover it. MEASURED against the kernel's
+# own gate, at the exact float32 epsilon where each row flips, on 7200 rows of the masks drawn
+# here (300 at each of degrees 1-8 and 64, 256 and 1024 samples, with the smallest pivot in
+# the range of epsilon drawn here): the error in the deciding pivot, in units of
+# eps_mach / lambda_min, has median 0.13, p99 1.9 and maximum 2.8, and no row violates the
+# bracket at a second-term constant of 2.8 with no first term, or of 0.14 with GATE_BAND as
+# set. (The form sum_{k<j} 1/pivot_k in place of 1/lambda_min(A_j) would need 41.)
+# GATE_BAND_MACH = 16 is 5.7x above the first of these; the spot check holds the old code,
+# float32 and unequilibrated, to the same bracket. At the production configuration, for the
+# deciding pivot of a live run near the crossing, the second term is 1e-4 to a few 1e-3
+# against a first term of 2e-4: a live run lands in the band when its length is within a few
+# samples of the crossing (a few tens for a run at an end of the chunk). At small epsilon and
+# high degree, where float32 cannot decide, half of a draw's rows can. The coverage report
+# tracks the band fraction. Same construction as stage2_bracket() in test_std_dev_clipper.py:
+# a bracket, because the old code is float32 too.
 GATE_BAND = 0.02
 GATE_BAND_MACH = 16.0
 
@@ -119,17 +120,19 @@ def gate_bracket(ref, weights):
 # polynomial is extrapolated across a gap or beyond a live run, in the directions the
 # pivots see least, where the coefficient error is of order eps_mach / lmin.
 #
-# MEASURED over 400 random draws, production configuration included, in these units:
+# MEASURED over 4000 random draws (3929 with a row to compare), production configuration
+# included, in these units:
 #
-#     weighted (/ rmin):   median 4.2   p90 8.1   max 26
-#     all      (/ lmin):   median 3.9   p90 6.3   max 12
+#     weighted (/ rmin):   median 4.6   p90 9.3   max 35
+#     all      (/ lmin):   median 3.5   p90 6.0   max 22
 #
-# with every weighted-sample tail case at degree 7 or 8, where the coefficient error
+# with the ten largest weighted-sample cases at degree 7 or 8, where the coefficient error
 # compounds through the small pivots exactly as the gate statistic does (see GATE_BAND) and
-# so outruns the single 1/rmin factor; at the production configuration the worst draw was
-# 9.6 on the all-samples bound and under 8 on the weighted one. The tolerances sit 5x above
-# the observed maxima; a basis, grid or gate error shows up at 1e3 and beyond, so the margin
-# costs no detection power.
+# so outruns the single 1/rmin factor, and the seven largest all-samples cases at degree 1;
+# at the production configuration the worst draw was 10 on the all-samples bound and 15 on
+# the weighted one (11 and 17 with epsilon moved to a pivot). The tolerances sit 3.7x and
+# 2.9x above the observed maxima; a basis, grid or gate error shows up at 1e3 and beyond, so
+# the margin costs no detection power.
 TOL_WEIGHTED = 128.0
 TOL_ALL = 64.0
 
