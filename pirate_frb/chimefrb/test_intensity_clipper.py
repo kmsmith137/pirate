@@ -114,8 +114,7 @@ def random_geometry(rng, axis, Df, Dt):
     GpuWrmsKernel's global-memory kernel at any geometry small enough to test, so 'none'
     draws sometimes put a*b either side of the threshold on purpose: a shared-memory
     budget that forgets an allocation fails to launch only in a narrow band, which a
-    uniform draw hides for a long time (that is not hypothetical -- it is what happened
-    to GpuWrmsKernel).
+    uniform draw hides for a long time.
     """
 
     B = int(rng.integers(1, 4))
@@ -309,7 +308,7 @@ def _check_axis_argument():
 
     # A typo, the old uppercase spelling, and a non-string. The message names the three
     # accepted values in every case: 'FREQ' is refused on purpose (one spelling, no case
-    # folding), and an integer no longer means anything (it used to be the enum's value).
+    # folding), and an integer is not an axis.
     for bad in ('freqq', 'FREQ', 'AXIS_FREQ', '', 1, None):
         try:
             GpuIntensityClipper(B, F, T, T, bad, 5.0, 1, 1, 1, 3.0, True)

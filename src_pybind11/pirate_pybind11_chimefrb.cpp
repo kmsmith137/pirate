@@ -527,7 +527,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "refinement at all; and var == 0 is the 'no usable statistic' signal, which a row\n"
         "gets when it has no weight or when its variance falls below the algorithm's\n"
         "float32 epsilon cutoffs. Once a row's variance is zero, every later refinement\n"
-        "leaves it zero. See plans/chimefrb_wrms.md section 2 for the full algorithm.")
+        "leaves it zero. The class comment in WrmsKernel.hpp states the full algorithm.")
 
         .def(py::init<long, long, double, bool, long>(),
             py::arg("L"), py::arg("niter"), py::arg("iter_sigma"), py::arg("two_pass"),

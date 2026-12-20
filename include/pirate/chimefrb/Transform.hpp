@@ -40,10 +40,9 @@ inline long padded_scratch_nelts(long nelts)
 //   ScratchLayout lay(scratch);         // CARVING: carve() returns views into 'scratch'.
 //   Scratch s = my_layout(lay);         //   Use it in launch_checked().
 //
-// Writing the layout twice -- once to add up a size, once to carve -- is what this replaces;
-// the two drifting apart was a standing hazard, and for a CONDITIONAL layout (GpuClipperBase,
-// whose pieces depend on axis and on (Df,Dt)) it meant writing the same conditionals twice in
-// two different forms.
+// Writing the layout once is the point: a size added up separately from the carving could
+// drift away from it, and a CONDITIONAL layout (GpuClipperBase, whose pieces depend on axis and
+// on (Df,Dt)) would need the same conditionals written twice, in two different forms.
 //
 // The layout function must be a function of the transform's const members only, or the two
 // passes can disagree; launch_checked() should assert nelts() == scratch_nelts to pin that.

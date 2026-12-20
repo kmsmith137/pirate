@@ -616,9 +616,9 @@ def _check_container_base(cp):
     The case that matters is a container defined OUTSIDE pirate_frb.chimefrb.
     chimefrb.utils decides whether to pass 'classes' down to a factory by testing
     issubclass(cls, GpuContainerBase), so such a container must have its own elements
-    resolved from the caller's list. When the two pipeline classes were hardcoded instead,
-    this raised "unknown transform class_name '_ToyAdd'" -- telling the caller to pass a
-    class they had already passed."""
+    resolved from the caller's list. Code that named the two pipeline classes instead would
+    raise "unknown transform class_name '_ToyAdd'" here -- telling the caller to pass a class
+    they had already passed."""
 
     (B, F, C, T) = (1, 64, 32, 64)
     p = Pipeline([_ToyContainer([_ToyAdd(B, F, C, T, 2.0), _ToyScale(B, F, C, T, 3.0)])])

@@ -487,7 +487,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     coarse channel, which is the chain's mask, and raises, rather than hanging, when they have one
     channel per fine channel.
 
-    The second case is the one that hung: the comparison (the consumer, on the calling thread)
+    The second case is the one that can hang: the comparison (the consumer, on the calling thread)
     raises on the first file, while the producer thread is blocked in put_chunk() waiting for
     masks that will never be taken, and only the consumer's cpd.stop() releases it. A watchdog
     turns a hang into a failure."""

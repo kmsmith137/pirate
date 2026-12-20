@@ -1168,9 +1168,9 @@ def _sec_chimefrb(rep, ndraw):
         per_r[r] = per_r.get(r, 0) + 1
 
     # 'all kept' and 'all masked' are drawn at 5% each, so 200 draws has a mean of 10 counts
-    # and an sd of 3.1. The (2, 10) band this used to carry -- 4 to 20 counts -- put its lower
-    # edge under 2 sd from the mean, and measured over 200 seeds it tripped on 1.0% ('all
-    # masked') and 1.5% ('all kept') of them by chance alone. (1, 12) still catches what the
+    # and an sd of 3.1. A band of (2, 10) -- 4 to 20 counts -- would put its lower edge under
+    # 2 sd from the mean: measured over 200 seeds, it trips on 1.0% ('all masked') and 1.5%
+    # ('all kept') of them by chance alone. (1, 12) still catches what the
     # row is for -- a kind that stops being drawn at all, 0 or 1 of 200 -- at a false-alarm
     # rate under 0.1%. Do not re-tighten it without re-measuring.
     for kind in ('all kept', 'all masked', 'independent', 'runs'):
@@ -1266,8 +1266,8 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.rate('config drawn from the production two', production, ndraw, (25, 50),
              'spends iterations at the shapes the port will run at')
-    # MEASURED at 29.0% +/- 0.3 over 20000 draws of random_config_r(), so the floor of 30 this
-    # row used to carry sat BELOW its own mean and the row read OUT about half the time. The
+    # MEASURED at 29.0% +/- 0.3 over 20000 draws of random_config_r(), so a floor of 30 would
+    # sit BELOW the mean, and the row would read OUT about half the time. The
     # band is a tripwire on the full-band corner becoming unreachable, not a claim about the
     # rate, so it belongs several sigma clear on both sides.
     rep.rate('nfreq >= 4096', big, ndraw, (15, 50),

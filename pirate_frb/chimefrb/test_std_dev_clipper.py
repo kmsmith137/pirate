@@ -30,8 +30,7 @@ def _beam_stats(row):
 def ill_conditioned(v):
     """Per beam: True if at least two variances are valid and all valid ones are EQUAL.
 
-    That is the corner of plans/chimefrb_std_dev_clipper.md 2.4 where the answer is decided
-    by float32 roundoff (s = 0 exactly, but a rounded mean usually is not), so no bracket can
+    In that corner, the answer is decided by float32 roundoff (s = 0 exactly, but a rounded mean usually is not), so no bracket can
     make a comparison meaningful. The randomized tests must not produce it.
     """
 
@@ -222,8 +221,8 @@ def random_arrays(rng, B, F, T, axis, Df, Dt):
         (testutils.plant_degenerate_rows());
       - a few percent of beams with at most one valid row, so the whole-beam branch runs.
 
-    Deliberately NOT produced: every valid variance in a beam bit-identical (ill-conditioned,
-    plans/chimefrb_std_dev_clipper.md 2.4), and rows placed at the stage-2 threshold.
+    Deliberately NOT produced: every valid variance in a beam bit-identical (see
+    ill_conditioned()), and rows placed at the stage-2 threshold.
     """
 
     x = random_wi_pair(rng, (B, F, T))
@@ -344,7 +343,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     v_gpu = _run_statistic(cp, sd, in_i, good)
 
     if ill_conditioned(v_gpu).any():
-        # The one corner no bracket can cover (plans/chimefrb_std_dev_clipper.md 2.4).
+        # The one corner no bracket can cover (see ill_conditioned()).
         # random_arrays() is designed never to produce it, and coverage reports how often it
         # does; skip rather than fail, since the kernel is not wrong there.
         atomic_print('    test_std_dev_clipper: ill-conditioned draw (all valid variances'

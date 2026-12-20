@@ -248,8 +248,9 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     r = nfreq // nfreq_rfi
     (M, T) = random_geometry(rng, nfreq)
 
-    # The mask, from the reference's patterns at the mask's resolution, and half of the time
-    # mixed with testutils.random_good_samples().
+    # The mask, from the reference's patterns at the mask's resolution. In a quarter of the draws,
+    # it is also ANDed with testutils.random_good_samples(): the first draw picks half of the
+    # draws, and in half of those the '| True' makes the AND a no-op.
     good = random_weights(rng, M, nfreq_rfi, min(nbins, nfreq_rfi), T, kind, binary=True) > 0
     if rng.uniform() < 0.5:
         good &= random_good_samples(rng, M, nfreq_rfi, T) | (rng.uniform() < 0.5)

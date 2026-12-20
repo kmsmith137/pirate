@@ -37,7 +37,8 @@ def clip_1d(v, sigma):
     That last point has an ill-conditioned corner. If every valid v is exactly equal, then
     s = 0 in exact arithmetic and everything is clipped, but a float32 mean of n copies of x
     usually does not come back to exactly x, and then nothing is. The old code, this function
-    and the GPU all round differently there; see plans/chimefrb_std_dev_clipper.md 2.4.
+    and the GPU all round differently there, so the tests avoid this corner
+    (test_std_dev_clipper.ill_conditioned()).
 
     Arithmetic follows the input dtype: float32 input gives float32 sums (in numpy's pairwise
     order, not the old sequential one), float64 gives float64.
@@ -101,7 +102,7 @@ class ReferenceStdDevClipper:
     'eps_multiplier' scales stage 1's variance-validity cutoffs, for the bracketing in the
     tests. Note that it does not bracket stage 2 monotonically -- a row that stage 1 admits
     changes the population stage 2 sees -- which is why the tests condition on the GPU's own
-    stage-1 decisions instead; see plans/chimefrb_std_dev_clipper.md 9.2(b).
+    stage-1 decisions instead (test_std_dev_clipper.end_to_end_bracket()).
     """
 
     def __init__(self, axis, sigma, Df, Dt, two_pass, nt_chunk=None, eps_multiplier=1.0):
