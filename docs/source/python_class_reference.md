@@ -64,5 +64,6 @@ classes/SnrMapFile
 classes/SnrMapWriter
 classes/ThreadAffinity
 classes/ToyGrouper
+classes/TwoStageGrouper
 classes/XEngineMetadata
 ```

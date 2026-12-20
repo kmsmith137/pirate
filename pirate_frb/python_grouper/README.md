@@ -11,6 +11,8 @@ simulator (`make_simulated_acq.py`) and a live demo (`Observation.py`,
 The code is kept as a reference for a future grouper. Nothing imports it, it is not in
 the Makefile's `PYFILES` (so not in wheels or sdists), and no test runs it.
 
+It now runs in pirate as `TwoStageGrouper`: see `pirate_frb/two_stage_grouper/`.
+
 It does not run against current pirate:
 
 - **Token layout:** each argmax token now records the Dcore of the kernel that wrote it,

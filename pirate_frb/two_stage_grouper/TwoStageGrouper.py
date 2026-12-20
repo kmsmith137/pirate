@@ -50,7 +50,10 @@ class TwoStageGrouper(PythonGrouper):
     If clustering passes its deadline, the window's events are lost (``discard``), or only its
     committed events are kept (``emit_partial``); either way the call returns one list.
 
-    His code JIT-compiles CUDA kernels on first use, so the first calls can take seconds.
+    His code JIT-compiles CUDA kernels on first use. With an empty CuPy kernel cache, the first
+    calls take tens of seconds (about 25 s on the toy config, where a live producer just waits).
+    CuPy keeps the compiled kernels on disk (``CUPY_CACHE_DIR``), so later runs start in well
+    under a second.
 
     Constructor::
 

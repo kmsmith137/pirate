@@ -25,10 +25,17 @@ The block lives in a dedispersion config (optional), or alone in a "grouper-only
    inside `pirate` (the search server).
 
  - Python groupers, which subclass `PythonGrouper` and implement one hook,
-   `_process_batch(batch)`, usually with `cupy`. The toy grouper (`ToyGrouper`, type `toy`)
-   is the example below. A python grouper runs in a separate grouper process
-   (`pirate_frb run grouper`), or offline on saved SNR maps
-   (`pirate_frb run offline_grouper`), but not inside `pirate`.
+   `_process_batch(batch)`, usually with `cupy`. A python grouper runs in a separate grouper
+   process (`pirate_frb run grouper`), or offline on saved SNR maps
+   (`pirate_frb run offline_grouper`), but not inside `pirate`. There are two:
+
+    - The toy grouper (`ToyGrouper`, type `toy`): one event per beam per chunk, at its best
+      cell. It is the example below.
+    - Matteo Trudu's two-stage grouper (`TwoStageGrouper`, type `two_stage`, e.g.
+      [`configs/grouper/two_stage.yml`](../configs/grouper/two_stage.yml)): bowtie peak
+      finding, then clustering of the peaks of all trees into events. It reports each chunk's
+      events one chunk late. Its code is in `pirate_frb/two_stage_grouper/`: lightly edited
+      copies of his modules (originals in `pirate_frb/python_grouper/`), and an adapter.
 
 We run one grouper per GPU, i.e. two groupers per search node.
 A grouper process exchanges data arrays with `pirate` via a shared
@@ -41,6 +48,7 @@ if possible, and process them with `cupy`.
  - `PythonGrouper`: the base class of a python grouper. Its docstring is the reference
    for the hook.
  - `ToyGrouper`: the toy grouper.
+ - `TwoStageGrouper`: Matteo Trudu's two-stage grouper.
  - `GrouperConfig`: a grouper's type and params (the `grouper:` block), and
    `make_grouper()`, which builds any grouper from its block.
  - `GpuGrouperBase`: the interface that every grouper implements (`process_batch()`,
