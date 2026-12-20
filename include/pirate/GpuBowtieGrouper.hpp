@@ -27,9 +27,17 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 
 
 // The bowtie grouper reduces the dedisperser's coarse SNR arrays to a short list of "events"
-// per beam. Its four params are DedispersionConfig::grouper_* (snr_threshold, dm_reach,
-// waist_bins and max_events_per_beam), so the grouping is determined by the DedispersionPlan
-// alone.
+// per beam. Its four params (snr_threshold, dm_reach, waist_bins and max_events_per_beam) are a
+// GrouperConfig of type 'bowtie' (GrouperConfig.hpp), by default the plan's
+// (DedispersionConfig::grouper), so the grouping is determined by the DedispersionPlan alone.
+// For example:
+//
+//   grouper:
+//       type: bowtie
+//       snr_threshold: 9.0
+//       dm_reach: 16           # R, in DM rows of each tree, 0 <= R <= constants::bowtie_max_dm_reach
+//       waist_bins: 2          # W, in time columns of each tree, 0 <= W <= constants::bowtie_max_waist_bins
+//       max_events_per_beam: 10    # K, per beam per chunk, 1 <= K <= constants::bowtie_max_events
 //
 // INPUT. For each beam and each dedispersion tree 'itree' (DedispersionPlan::trees), the
 // dedisperser produces one time chunk of two arrays with shape (ndm_out, nt_out): coarse_snr
@@ -120,6 +128,16 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // pure conversions, which don't check the stopped state.
 
 
+// The bowtie's params, as GpuBowtieGrouper::validate_config() returns them.
+struct BowtieGrouperParams
+{
+    double snr_threshold = 0;
+    long dm_reach = 0;              // R
+    long waist_bins = 0;            // W
+    long max_events_per_beam = 0;   // K
+};
+
+
 // One event, unpacked on the host.
 struct BowtieEvent
 {
@@ -134,10 +152,10 @@ struct BowtieEvent
 
 struct GpuBowtieGrouper : public GpuGrouperBase
 {
-    // The plan (params.plan) supplies the grouper params (plan->config.grouper_*), the tree
-    // geometry (plan->trees), the dtype of coarse_snr (plan->dtype) and the beam layout
-    // (beams_per_gpu, beams_per_batch). A "minimal" plan is enough
-    // (DedispersionPlan::Params::minimal()).
+    // The grouper params are params.grouper, or the plan's (plan->config.grouper) if that is
+    // empty. The plan (params.plan) also supplies the tree geometry (plan->trees), the dtype of
+    // coarse_snr (plan->dtype) and the beam layout (beams_per_gpu, beams_per_batch). A "minimal"
+    // plan is enough (DedispersionPlan::Params::minimal()).
     //
     // params.xmd may be empty if only the low-level call (process_batch_raw()) is used. The
     // pipeline calls (process_batch() and flush()) need it, to convert events to physical units.
@@ -146,11 +164,30 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // call, including those made by flush()). The default, 0, means 4 * nbatches (four chunks'
     // worth).
     //
-    // Throws if the config has no grouper (DedispersionConfig::has_grouper()). The grouper
-    // params are checked by DedispersionConfig::validate(), except for one limit of the GPU
-    // implementation, checked here: the GPU's sort key must have room for the config's time
-    // and DM ranges. (This only fails for configs far larger than CHORD.)
+    // Throws unless the grouper params pass validate_config() with the plan.
     static std::shared_ptr<GpuBowtieGrouper> create(const GpuGrouperBase::Params &params, long nevent_slots = 0);
+
+    // Checks a GrouperConfig of type 'bowtie', and returns its params. Always: the type, the
+    // keys (exactly dm_reach, waist_bins and max_events_per_beam, besides snr_threshold), and
+    // their ranges (see the example at the top of this file). If 'plan' is non-null, also the
+    // limits that depend on it: dm_reach <= max_dm_reach(*plan); dtype float16 or float32;
+    // beams_per_batch <= constants::cuda_max_y_blocks; ntrees <= constants::bowtie_max_trees;
+    // and room in the GPU's sort key for the plan's time and DM ranges (which only fails for
+    // configs far larger than CHORD). Called by GrouperConfig::validate() and by the
+    // constructors of both grouper classes. Throws on any failure.
+    static BowtieGrouperParams validate_config(const GrouperConfig &grouper_config, const DedispersionPlan *plan = nullptr);
+
+    // The largest dm_reach that the plan's DM seams allow: constants::bowtie_max_dm_reach, or less
+    // if the trees on either side of a seam are small. At a seam between trees (p,e) and (p+1,e),
+    // the finer tree needs at least fac*dm_reach rows and the coarser tree at least dm_reach, where
+    // fac = 1 or 2 is the ratio of their cell sizes (see "DM SEAMS" above).
+    static long max_dm_reach(const DedispersionPlan &plan);
+
+    // For tests: a random GrouperConfig of type 'bowtie', valid for 'plan'. If 'low_threshold'
+    // is true, snr_threshold is drawn from a low range, which a dedisperser's output crosses
+    // often when its input is noise, as in GpuDedisperser::test_random(). Otherwise it is drawn
+    // from a realistic range (mostly 7.5 to 10), which noise input rarely crosses.
+    static GrouperConfig make_random_config(const DedispersionPlan &plan, bool low_threshold = false);
 
     // Calls stop(), then joins the event thread. As for any grouper, the GPU work queued by
     // process_batch() must have finished first: its kernels write this object's GPU and host
@@ -215,12 +252,12 @@ struct GpuBowtieGrouper : public GpuGrouperBase
 
     // ------------------------  Members  ------------------------
 
-    // Members inherited from GpuGrouperBase: plan, cuda_device_id, initial_chunk, xmd,
-    // sifter_client, total_beams, beams_per_batch, nbatches, ntrees, flush_nchunks,
+    // Members inherited from GpuGrouperBase: plan, grouper_config, cuda_device_id, initial_chunk,
+    // xmd, sifter_client, total_beams, beams_per_batch, nbatches, ntrees, flush_nchunks,
     // zeroed_scratch_nelts, and resource_tracker (rates "per call to process_batch()").
 
-    long max_events_per_beam = 0;   // K = plan->config.grouper_max_events_per_beam
-    double snr_threshold = 0;       // = plan->config.grouper_snr_threshold
+    long max_events_per_beam = 0;   // K, from grouper_config
+    double snr_threshold = 0;       // from grouper_config
     ksgpu::Dtype dtype;             // = plan->dtype (float16 or float32)
     long nevent_slots = 0;          // slots in the host event ring
 
@@ -314,8 +351,9 @@ protected:
 // conversion is exact). Persistent state is allocated in the constructor.
 struct ReferenceBowtieGrouper
 {
-    // Same as the GpuBowtieGrouper constructor.
-    ReferenceBowtieGrouper(const std::shared_ptr<DedispersionPlan> &plan);
+    // As for GpuBowtieGrouper: the grouper params are 'grouper_config', or the plan's if that is
+    // empty.
+    ReferenceBowtieGrouper(const std::shared_ptr<DedispersionPlan> &plan, const GrouperConfig &grouper_config = GrouperConfig());
 
     // Inputs (host, length ntrees): coarse_snr[itree], argmax_token[itree] with shape
     // (beams_per_batch, ndm_out, nt_out). Returns EVERY event decided in this call (not
@@ -333,8 +371,8 @@ struct ReferenceBowtieGrouper
     // ------------------------  Members  ------------------------
 
     std::shared_ptr<DedispersionPlan> plan;
-    long max_events_per_beam = 0;   // = plan->config.grouper_max_events_per_beam
-    double snr_threshold = 0;       // = plan->config.grouper_snr_threshold
+    long max_events_per_beam = 0;   // K, from the grouper params
+    double snr_threshold = 0;       // from the grouper params
     long flush_nchunks = 0;         // same as GpuGrouperBase::flush_nchunks
     long ntrees = 0;
     long total_beams = 0;

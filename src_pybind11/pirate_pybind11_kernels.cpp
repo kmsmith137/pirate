@@ -6,6 +6,7 @@
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 
+#include <optional>
 #include <pybind11/stl.h>
 #include <ksgpu/pybind11.hpp>
 
@@ -1201,6 +1202,8 @@ void register_kernel_bindings(pybind11::module &m)
         "Attributes (read-only):\n\n"
         "- ``plan`` (DedispersionPlan) -- the beam layout and tree shapes that each batch must\n"
         "  have.\n"
+        "- ``grouper_config`` (GrouperConfig) -- the grouper's type and params: the constructor's\n"
+        "  ``grouper_config``, or the plan's (``plan.config.grouper``).\n"
         "- ``cuda_device_id`` (int) -- the grouper's GPU.\n"
         "- ``initial_chunk`` (int) -- the absolute index of chunk 0, i.e. each batch's\n"
         "  ``ichunk_fpga_based - ichunk_zero_based``.\n"
@@ -1211,6 +1214,7 @@ void register_kernel_bindings(pybind11::module &m)
         "  grouper that decides each chunk as it arrives).\n"
         "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.")
           .def_readonly("plan", &GpuGrouperBase::plan)
+          .def_readonly("grouper_config", &GpuGrouperBase::grouper_config)
           .def_readonly("cuda_device_id", &GpuGrouperBase::cuda_device_id)
           .def_readonly("initial_chunk", &GpuGrouperBase::initial_chunk)
           .def_readonly("xmd", &GpuGrouperBase::xmd)
@@ -1283,13 +1287,13 @@ void register_kernel_bindings(pybind11::module &m)
     // tests), get_num_events_dropped(), and the members other than those of GpuGrouperBase.
     py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
         "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
-        "that reduces the dedisperser's S/N maps to a short list of events per beam. The grouper\n"
-        "params come from the plan's config (``grouper_*``), which must have them. See\n"
-        "GpuGrouperBase for the interface and a usage example.\n\n"
+        "that reduces the dedisperser's S/N maps to a short list of events per beam. Its params\n"
+        "are a GrouperConfig of type 'bowtie' (``snr_threshold``, ``dm_reach``, ``waist_bins`` and\n"
+        "``max_events_per_beam``). See GpuGrouperBase for the interface and a usage example.\n\n"
         "Constructor: ``GpuBowtieGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None,\n"
-        "sifter_client=None)``.\n\n"
-        "- ``plan`` (DedispersionPlan) -- supplies the grouper params, the tree shapes and the\n"
-        "  beam layout. A minimal plan is enough.\n"
+        "sifter_client=None, grouper_config=None)``.\n\n"
+        "- ``plan`` (DedispersionPlan) -- supplies the tree shapes and the beam layout, and the\n"
+        "  grouper params if ``grouper_config`` is None. A minimal plan is enough.\n"
         "- ``initial_chunk`` (int) -- the absolute chunk index of the first chunk, i.e. each\n"
         "  batch's ``ichunk_fpga_based - ichunk_zero_based``.\n"
         "- ``xmd`` (XEngineMetadata) -- converts events to physical units, so\n"
@@ -1297,7 +1301,9 @@ void register_kernel_bindings(pybind11::module &m)
         "  ``plan.beams_per_gpu``, and its sample time must equal the plan's (to 1e-9). Only\n"
         "  the beam ids and the timing are read.\n"
         "- ``sifter_client`` (FrbSifterClient or None) -- if given, the grouper's event thread\n"
-        "  hands each list to ``sifter_client.send_events()``, and ``get_events()`` raises.\n\n"
+        "  hands each list to ``sifter_client.send_events()``, and ``get_events()`` raises.\n"
+        "- ``grouper_config`` (GrouperConfig or None) -- the grouper params, which must pass\n"
+        "  ``validate_config()`` with the plan. If None, the plan's (``plan.config.grouper``).\n\n"
         "``allocate()`` needs flags ``af_gpu | af_zero`` (GPU) and ``af_rhost`` (host: pinned\n"
         "memory, which the kernels write directly), and starts the event thread.\n"
         "``process_batch()`` queues two kernels on the stream and returns; it blocks only if the\n"
@@ -1305,23 +1311,53 @@ void register_kernel_bindings(pybind11::module &m)
         "finished that work.\n\n"
         "Each call's list holds the events that the call's data completes, which lie a few\n"
         "chunks earlier in time (see \"WHEN EVENTS ARE REPORTED\" in GpuBowtieGrouper.hpp),\n"
-        "sorted by beam, then best first, at most ``plan.config.grouper_max_events_per_beam`` per\n"
+        "sorted by beam, then best first, at most ``max_events_per_beam`` per\n"
         "beam. Its ``coarse_snr_max`` holds each beam's largest S/N over the cells that the call\n"
         "decided. ``flush_nchunks`` is the largest lag of a cell behind its chunk, in chunks.")
           .def(py::init([](std::shared_ptr<DedispersionPlan> plan, int cuda_device_id, long initial_chunk,
-                           std::shared_ptr<XEngineMetadata> xmd, std::shared_ptr<FrbSifterClient> sifter_client) {
+                           std::shared_ptr<XEngineMetadata> xmd, std::shared_ptr<FrbSifterClient> sifter_client,
+                           std::optional<GrouperConfig> grouper_config) {
                    GpuGrouperBase::Params params;
                    params.plan = plan;
                    params.cuda_device_id = cuda_device_id;
                    params.initial_chunk = initial_chunk;
                    params.xmd = xmd;
                    params.sifter_client = sifter_client;
+                   if (grouper_config)
+                       params.grouper = *grouper_config;
                    return GpuBowtieGrouper::create(params);
                }),
                py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
                py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
+               py::arg("grouper_config") = py::none(),
                py::call_guard<py::gil_scoped_release>())   // CUDA calls (kernel attributes, events)
+          .def_static("validate_config",
+               [](const GrouperConfig &grouper_config, std::shared_ptr<DedispersionPlan> plan) {
+                   BowtieGrouperParams bp = GpuBowtieGrouper::validate_config(grouper_config, plan.get());
+                   py::dict ret;
+                   ret["snr_threshold"] = bp.snr_threshold;
+                   ret["dm_reach"] = bp.dm_reach;
+                   ret["waist_bins"] = bp.waist_bins;
+                   ret["max_events_per_beam"] = bp.max_events_per_beam;
+                   return ret;
+               },
+               py::arg("grouper_config"), py::arg("plan") = py::none(),
+               "Check a GrouperConfig of type 'bowtie', and return its params as a dict\n"
+               "(``snr_threshold``, ``dm_reach``, ``waist_bins``, ``max_events_per_beam``). Always\n"
+               "checks the type, the keys and their ranges; with a plan, also the limits that depend\n"
+               "on it (``dm_reach <= max_dm_reach(plan)``, the dtype, ``beams_per_batch``, the number\n"
+               "of trees, and the GPU sort key). Raises on any failure.")
+          .def_static("max_dm_reach", &GpuBowtieGrouper::max_dm_reach, py::arg("plan"),
+               "The largest ``dm_reach`` that the plan's DM seams allow: the C++ constant\n"
+               "constants::bowtie_max_dm_reach (32), or less if the trees on either side of a DM\n"
+               "seam are small.")
+          .def_static("make_random_config", &GpuBowtieGrouper::make_random_config,
+               py::arg("plan"), py::arg("low_threshold") = false,
+               "For tests: a random GrouperConfig of type 'bowtie', valid for ``plan``. If\n"
+               "``low_threshold``, ``snr_threshold`` is drawn from a low range, which a dedisperser's\n"
+               "output crosses often on noise input; otherwise from a realistic range (mostly 7.5 to\n"
+               "10).")
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),
@@ -1351,11 +1387,15 @@ void register_kernel_bindings(pybind11::module &m)
     // process_batch() returns the events as numpy arrays (BowtieEvent isn't bound).
     py::class_<ReferenceBowtieGrouper, std::shared_ptr<ReferenceBowtieGrouper>>(m, "ReferenceBowtieGrouper",
         "CPU reference for GpuBowtieGrouper (include/pirate/GpuBowtieGrouper.hpp), for tests.\n"
-        "Constructed from a plan whose config has grouper params: ``ReferenceBowtieGrouper(plan)``.\n\n"
+        "Constructor: ``ReferenceBowtieGrouper(plan, grouper_config=None)``, where the grouper\n"
+        "params are ``grouper_config``, or the plan's if None (as for GpuBowtieGrouper).\n\n"
         "Attributes (read-only):\n\n"
         "- ``flush_nchunks`` (int) -- the chunks of zeros that end the stream (as in\n"
         "  GpuBowtieGrouper).")
-          .def(py::init<const std::shared_ptr<DedispersionPlan> &>(), py::arg("plan"))
+          .def(py::init([](const std::shared_ptr<DedispersionPlan> &plan, std::optional<GrouperConfig> grouper_config) {
+                   return std::make_shared<ReferenceBowtieGrouper> (plan, grouper_config ? *grouper_config : GrouperConfig());
+               }),
+               py::arg("plan"), py::arg("grouper_config") = py::none())
           .def_readonly("flush_nchunks", &ReferenceBowtieGrouper::flush_nchunks)
           .def("process_batch",
                [](ReferenceBowtieGrouper &self, const std::vector<Array<float>> &coarse_snr,
@@ -1392,7 +1432,7 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("ichunk"), py::arg("ibatch"),
                py::arg("out_coarse_snr_max"),
                "Process one batch, and return EVERY event it decides (not truncated to\n"
-               "``grouper_max_events_per_beam``), sorted by beam, then best first.\n\n"
+               "``max_events_per_beam``), sorted by beam, then best first.\n\n"
                "Calls must come in the order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ...\n"
                "To end the stream, process ``flush_nchunks`` more chunks of zeros.\n\n"
                "Parameters\n"

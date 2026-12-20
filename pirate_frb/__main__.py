@@ -406,6 +406,8 @@ def test(args):
             # ever exercised.
             tests.test_random_args_flags()
             for j in range(10):
+                tests.test_grouper_config()
+            for j in range(10):
                 c = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=4,
                                                    gpu_valid=bool(j % 2))
                 c.test()
@@ -2915,10 +2917,10 @@ def parse_run_grouper(subparsers):
     parser.add_argument('--toy', action='store_true',
                         help="Run the toy grouper (one event per beam per chunk, at its best candidate; "
                              "prints one line per chunk) instead of the bowtie grouper. The bowtie needs "
-                             "grouper params (grouper_*) in the server's dedispersion config.")
+                             "a bowtie 'grouper:' block in the server's dedispersion config.")
     parser.add_argument('-t', '--snr-threshold', type=float, default=None, metavar='SNR_THRESHOLD',
-                        help="Toy only: the S/N threshold of an event (default: the server's "
-                             "grouper_snr_threshold, or 10 if its config has no grouper params).")
+                        help="Toy only: the S/N threshold of an event (default: the snr_threshold of "
+                             "the server's grouper, or 10 if its config has no grouper).")
     parser.add_argument('-d', '--delay', type=float, default=0.0, metavar='SECONDS',
                         help="Toy only: artificial per-chunk delay (seconds) in the grouper, e.g. "
                              "-d 0.001 for a 1 ms delay (default: 0, no delay).")

@@ -37,11 +37,12 @@ import time
 import numpy as np
 
 from ..utils import atomic_print
-from .. import DedispersionConfig, DedispersionPlan, FrbEventList
+from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import XEngineMetadata
-from ..kernels import ReferenceBowtieGrouper
+from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
-from ..run_offline_grouper import GROUPER_PARAMS, open_inputs, run_segment, run_offline_grouper, make_bowtie, toy_factory
+from ..run_offline_grouper import (GROUPER_PARAMS, bowtie_param, open_inputs, run_segment, run_offline_grouper,
+                                   make_bowtie, toy_factory)
 from .test_decode_argmax import _token, _draw_dcores
 from .test_sifter_client import _CaptureFd
 
@@ -78,8 +79,8 @@ def _test_offline_grouper(iteration, tmpdir):
     assert got == want, f'segments: driver {got}, expected {want}'
     for s in segments:
         assert list(s.xmd.beam_ids) == [s.beam_id], (list(s.xmd.beam_ids), s.beam_id)
-    for (attr, _, _) in GROUPER_PARAMS:
-        assert getattr(plan.config, attr) == getattr(case.config, attr), (attr, getattr(plan.config, attr), getattr(case.config, attr))
+    (a, b) = (plan.config.grouper, case.config.grouper)
+    assert a.to_yaml_string() == b.to_yaml_string(), (a, b)
     assert (plan.beams_per_gpu, plan.beams_per_batch) == (1, 1)
 
     nevents = ndropped = 0
@@ -156,7 +157,7 @@ def _check_get_events_interruptible(tmpdir):
 
     import cupy as cp
 
-    config = DedispersionConfig.make_random(max_toplevel_rank=6, force_grouper=True, single_beam=True)
+    config = _random_bowtie_config(max_toplevel_rank=6, single_beam=True)
     config_path = os.path.join(tmpdir, 'interrupt_config.yml')
     with open(config_path, 'w') as f:
         f.write(config.to_yaml_string())
@@ -221,8 +222,7 @@ class _Case:
         # The config draw of GpuBowtieGrouper::test_random(), with a bound on the data size. One
         # YAML round trip, so that the test's config equals what the snrmap reader returns.
         while True:
-            config = DedispersionConfig.make_random(max_toplevel_rank=9, force_grouper=True,
-                                                    min_primary_trees=(2 if (rng.uniform() < 0.8) else 1))
+            config = _random_bowtie_config(max_toplevel_rank=9, min_primary_trees=(2 if (rng.uniform() < 0.8) else 1))
             plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
             if sum(t.ndm_out * t.nt_out for t in plan.trees) <= 40000:
                 break
@@ -245,13 +245,13 @@ class _Case:
         self.overrides = {}
         self.refuse_flags = None
         if self.toy:
-            self.toy_threshold = float(config.grouper_snr_threshold)
+            self.toy_threshold = float(config.grouper.snr_threshold)
             if u < 0.4:
                 self.override_mode = 'toy: from the files'
             elif u < 0.7:
                 self.toy_flag = self.toy_threshold
                 if rng.uniform() < 0.5:
-                    file_config.grouper_snr_threshold = _alternative_params(config, rng)['grouper_snr_threshold']
+                    file_config.grouper.snr_threshold = _alternative_params(config, rng)['snr_threshold']
                 else:
                     _clear_grouper_params(file_config)
                 self.override_mode = 'toy: from the flag'
@@ -265,15 +265,15 @@ class _Case:
             self.override_mode = 'none'
         elif u < 0.7:
             alts = _alternative_params(config, rng)
-            names = [attr for (attr, _, _) in GROUPER_PARAMS if attr in alts]
+            names = [key for (key, _, _) in GROUPER_PARAMS if key in alts]
             chosen = [a for a in names if rng.uniform() < 0.5] or names[:1]
-            for attr in chosen:
-                self.overrides[attr] = getattr(config, attr)
-                setattr(file_config, attr, alts[attr])
-            self.override_mode = '+'.join(a.replace('grouper_', '') for a in chosen)
+            for key in chosen:
+                self.overrides[key] = bowtie_param(config.grouper, key)
+                _set_bowtie_param(file_config, key, alts[key])
+            self.override_mode = '+'.join(chosen)
         else:
-            for (attr, _, _) in GROUPER_PARAMS:
-                self.overrides[attr] = getattr(config, attr)
+            for (key, _, _) in GROUPER_PARAMS:
+                self.overrides[key] = bowtie_param(config.grouper, key)
             _clear_grouper_params(file_config)
             self.override_mode = 'all (no grouper in the files)'
             if rng.uniform() < 0.3:
@@ -287,7 +287,7 @@ class _Case:
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False)
 
         # Data, and the files. Each beam: one or two files, the second abutting or after a gap.
-        tau = self.toy_threshold if self.toy else float(config.grouper_snr_threshold)
+        tau = self.toy_threshold if self.toy else float(config.grouper.snr_threshold)
         self.mode = rng.choice(['mixed'] * 13 + ['noise'] * 3 + ['levels', 'allequal', 'storm', 'empty'])
         self.xmd_mode = rng.choice(['stored', 'none', 'mixed'])
         self.beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=int(rng.integers(1, 4)), replace=False))
@@ -356,21 +356,41 @@ class _Case:
         return fn
 
 
+def _random_bowtie_config(**kwargs):
+    """A random config (DedispersionConfig.make_random(**kwargs)), with a random bowtie grouper."""
+    config = DedispersionConfig.make_random(**kwargs)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    config.grouper = GpuBowtieGrouper.make_random_config(plan)
+    return config
+
+
 def _clear_grouper_params(config):
-    """Removes the grouper params from 'config' (as in a config without a grouper)."""
-    for (attr, _, _) in GROUPER_PARAMS:
-        setattr(config, attr, 0)
+    """Removes the grouper from 'config' (as in a config without a grouper)."""
+    config.grouper = GrouperConfig()
+
+
+def _set_bowtie_param(config, key, value):
+    """Sets one of the bowtie params in GROUPER_PARAMS, in config.grouper."""
+    if key == 'snr_threshold':
+        config.grouper.snr_threshold = value
+    else:
+        params = config.grouper.params
+        params[key] = value
+        config.grouper.params = params
 
 
 def _alternative_params(config, rng):
     """For each grouper param, a valid value other than the config's (if there is one)."""
+    gc = config.grouper
+    gp = gc.params
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     ret = {}
-    ret['grouper_snr_threshold'] = float(config.grouper_snr_threshold) * float(rng.choice([0.5, 0.75, 1.5, 2.0]))
-    choices = [r for r in range(config._max_dm_reach() + 1) if r != config.grouper_dm_reach]
+    ret['snr_threshold'] = float(gc.snr_threshold) * float(rng.choice([0.5, 0.75, 1.5, 2.0]))
+    choices = [r for r in range(GpuBowtieGrouper.max_dm_reach(plan) + 1) if r != gp['dm_reach']]
     if choices:
-        ret['grouper_dm_reach'] = int(rng.choice(choices))
-    ret['grouper_waist_bins'] = int(rng.choice([w for w in range(7) if w != config.grouper_waist_bins]))
-    ret['grouper_max_events_per_beam'] = int(rng.choice([k for k in range(1, 11) if k != config.grouper_max_events_per_beam]))
+        ret['dm_reach'] = int(rng.choice(choices))
+    ret['waist_bins'] = int(rng.choice([w for w in range(7) if w != gp['waist_bins']]))
+    ret['max_events_per_beam'] = int(rng.choice([k for k in range(1, 11) if k != gp['max_events_per_beam']]))
     return ret
 
 
@@ -382,8 +402,11 @@ def _random_snr(plan, rng, nchunks, tau, mode):
     NaN, infinite or negative cells, which coarse_snr_max and the grouper must ignore."""
 
     dtype = np.dtype(plan.config.dtype)
-    R = plan.config.grouper_dm_reach
-    L = R + plan.config.grouper_waist_bins
+    # The bowtie's R and L, which place blobs near seams and chunk edges (0 if the plan has no
+    # bowtie grouper: the toy, with no grouper in the files).
+    gp = plan.config.grouper.params
+    R = gp.get('dm_reach', 0)
+    L = R + gp.get('waist_bins', 0)
     levels = tau * np.array([1.0, 1.0, 1.0 + 1/128, 1.0625, 1.25, 1.5, 2.0, 3.0])
     density = float(np.clip(rng.uniform(-0.15, 1.15), 0, 1)) ** 3 * 0.1
     p_special = float(rng.choice([0, 0, 0.003, 0.03]))
@@ -469,7 +492,7 @@ def _oracle(case, sp):
     of events beyond the first K)."""
 
     plan = case.plan
-    K = plan.config.grouper_max_events_per_beam
+    K = plan.config.grouper.params['max_events_per_beam']
     ref = ReferenceBowtieGrouper(plan)
 
     xmd = _oracle_xmd(case, sp)
@@ -561,7 +584,7 @@ def _check_incomplete_flags(case):
     except ValueError as e:
         m = re.search(r'missing: ([^.]*)\.', str(e))
         assert m, str(e)
-        want = [flag for (attr, flag, _) in GROUPER_PARAMS if attr not in case.refuse_flags]
+        want = [flag for (key, flag, _) in GROUPER_PARAMS if key not in case.refuse_flags]
         assert m.group(1).split(', ') == want, (m.group(1), want)
         return
     raise AssertionError('open_inputs() should have refused an incomplete set of override flags')
@@ -602,7 +625,7 @@ def _check_cli(case, oracle, flush_nchunks, verbose):
     if case.toy:
         kw = dict(snr_threshold=case.toy_flag, toy=True)
     else:
-        kw = {name: case.overrides.get(attr) for (attr, _, name) in GROUPER_PARAMS}
+        kw = {name: case.overrides.get(key) for (key, _, name) in GROUPER_PARAMS}
     with _CaptureFd(1) as cap:
         run_offline_grouper(case.paths, verbose=verbose, **kw)
     lines = cap.text.splitlines()
@@ -612,10 +635,10 @@ def _check_cli(case, oracle, flush_nchunks, verbose):
         source = case.override_mode.split(': ')[1]
         desc = f'toy, snr_threshold {case.toy_threshold} ({source})'
     else:
-        flagged = [name for (attr, _, name) in GROUPER_PARAMS if attr in case.overrides]
+        flagged = [name for (key, _, name) in GROUPER_PARAMS if key in case.overrides]
         source = ('from the files' if not flagged else 'from the flags' if (len(flagged) == 4)
                   else f"from the files, except {', '.join(flagged)} from the flags")
-        params = ', '.join(f'{name} {getattr(case.config, attr)}' for (attr, _, name) in GROUPER_PARAMS)
+        params = ', '.join(f'{name} {bowtie_param(case.config.grouper, key)}' for (key, _, name) in GROUPER_PARAMS)
         desc = f'{params} ({source})'
     assert lines[0].startswith('offline_grouper: ') and lines[0].endswith(f'grouper: {desc}'), lines[0]
 

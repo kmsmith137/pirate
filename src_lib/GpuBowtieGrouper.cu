@@ -53,8 +53,8 @@ static constexpr long bg_smem_bound(long TC, long R, long W)
     return (bg_cells_per_thread * (bg_nthreads / TC) + 2*R) * (TC + 2*(R+W)) * 8;
 }
 
-// Shared memory fits for every grouper_dm_reach and grouper_waist_bins that
-// DedispersionConfig::validate() allows (it grows with both).
+// Shared memory fits for every dm_reach and waist_bins that GpuBowtieGrouper::validate_config()
+// allows (it grows with both).
 static_assert(std::max(bg_smem_bound(16, constants::bowtie_max_dm_reach, constants::bowtie_max_waist_bins),
                        bg_smem_bound(32, constants::bowtie_max_dm_reach, constants::bowtie_max_waist_bins))
               + bg_static_shmem_bound <= constants::cuda_max_dynamic_shmem_bytes,
@@ -110,8 +110,9 @@ struct BowtieGrouperGeometry
     long flush_nchunks = 0;       // max over rows of ceil(lag / nt): see GpuGrouperBase::flush()
     vector<Tree> trees;
 
-    // R and W are the plan's grouper_dm_reach and grouper_waist_bins.
-    explicit BowtieGrouperGeometry(const DedispersionPlan &plan);
+    // R and W are the grouper's dm_reach and waist_bins, which the caller has checked
+    // (GpuBowtieGrouper::validate_config()).
+    BowtieGrouperGeometry(const DedispersionPlan &plan, long R, long W);
 
     // Lag of row 'idm' of tree 'itree', in columns of that tree.
     long lag(long itree, long idm) const
@@ -122,13 +123,13 @@ struct BowtieGrouperGeometry
 };
 
 
-BowtieGrouperGeometry::BowtieGrouperGeometry(const DedispersionPlan &plan)
+BowtieGrouperGeometry::BowtieGrouperGeometry(const DedispersionPlan &plan, long R_, long W_)
 {
-    xassert_ge(plan.config.grouper_dm_reach, 0);
-    xassert_ge(plan.config.grouper_waist_bins, 0);
+    xassert_ge(R_, 0);
+    xassert_ge(W_, 0);
 
-    this->R = plan.config.grouper_dm_reach;
-    this->W = plan.config.grouper_waist_bins;
+    this->R = R_;
+    this->W = W_;
     this->L = R + W;
     this->ntrees = plan.ntrees;
     this->nt_in = plan.config.time_samples_per_chunk;
@@ -175,7 +176,7 @@ BowtieGrouperGeometry::BowtieGrouperGeometry(const DedispersionPlan &plan)
 
             // Each footprint reaches across at most one seam: rule A's coarse-grid parents of
             // the finer tree's top fac*R rows lie in the coarser tree's bottom R rows, and vice
-            // versa. (DedispersionConfig::validate() checks this.)
+            // versa. (GpuBowtieGrouper::validate_config() checks this, with max_dm_reach().)
             xassert_ge(a.ndm, fac * R);
             xassert_ge(b.ndm, R);
 
@@ -433,7 +434,7 @@ BowtieGpuLayout::BowtieGpuLayout(const BowtieGrouperGeometry &g)
         stringstream ss;
         ss << "GpuBowtieGrouper: the GPU sort key needs " << tbits << " + " << ybits << " + " << ebits
            << " bits for (time, DM, early trigger level), but only " << bg_key_position_bits << " are available."
-           << " Try a smaller grouper_dm_reach or grouper_waist_bins (which set the history depth, and hence the"
+           << " Try a smaller dm_reach or waist_bins (which set the history depth, and hence the"
            << " range of the time field), or a smaller time_samples_per_chunk.";
         throw runtime_error(ss.str());
     }
@@ -478,31 +479,177 @@ BowtieGpuLayout::BowtieGpuLayout(const BowtieGrouperGeometry &g)
 
 // -------------------------------------------------------------------------------------------------
 //
-// check_grouper_plan()
+// GpuBowtieGrouper::validate_config(), max_dm_reach() and make_random_config()
 
 
-// Throws if the plan's config has no grouper, or if the GPU's sort key is too narrow (see
-// BowtieGpuLayout). The other limits on the grouper params are checked by
-// DedispersionConfig::validate(), and the asserts here check that it agrees with the plan.
-static void check_grouper_plan(const DedispersionPlan &plan)
+// Helper for validate_config(): throws if the GrouperConfig of a bowtie has bad keys.
+static void _check_bowtie_keys(const GrouperConfig &gc)
 {
-    if (!plan.config.has_grouper())
-        throw runtime_error("GpuBowtieGrouper: the DedispersionConfig has no grouper (its grouper_* params are all zero)");
+    static const char *keys[] = { "dm_reach", "waist_bins", "max_events_per_beam" };
 
-    // The geometry constructor asserts the DM-seam rule (tree sizes vs dm_reach).
-    BowtieGrouperGeometry g(plan);
+    for (const auto &kv: gc.params) {
+        bool known = false;
+        for (const char *k: keys)
+            known = known || (kv.first == k);
 
-    // DedispersionConfig::_max_dm_reach() repeats a few lines of the DedispersionPlan
-    // constructor. Check that it agrees with the plan's trees.
-    long rmax = constants::bowtie_max_dm_reach;
-    for (const BowtieGrouperGeometry::Tree &t: g.trees)
-        if (t.coarser >= 0)
-            rmax = std::min(rmax, std::min(t.ndm / t.fac_up, g.trees[t.coarser].ndm));
-    xassert_eq(rmax, plan.config._max_dm_reach());
+        if (!known) {
+            stringstream ss;
+            ss << "GpuBowtieGrouper: unexpected key '" << kv.first << "' in the grouper config (a bowtie's keys are"
+               << " type, snr_threshold, dm_reach, waist_bins and max_events_per_beam)";
+            throw runtime_error(ss.str());
+        }
+    }
 
-    // The layout constructor throws if the sort key is too narrow.
+    // Checks that each key is present, and parses (GrouperConfig::get_long() throws, naming the
+    // key). A duplicate key makes params longer than 3.
+    for (const char *k: keys)
+        gc.get_long(k);
+
+    if (gc.params.size() != 3)
+        throw runtime_error("GpuBowtieGrouper: duplicate key in the grouper config");
+}
+
+
+// static member function
+BowtieGrouperParams GpuBowtieGrouper::validate_config(const GrouperConfig &gc, const DedispersionPlan *plan)
+{
+    if (gc.type != "bowtie") {
+        stringstream ss;
+        if (gc.empty())
+            ss << "GpuBowtieGrouper: no grouper config (neither the constructor's nor the plan's config has a"
+               << " 'grouper:' block)";
+        else
+            ss << "GpuBowtieGrouper: expected a grouper config of type 'bowtie', got type '" << gc.type << "'";
+        throw runtime_error(ss.str());
+    }
+
+    _check_bowtie_keys(gc);
+
+    BowtieGrouperParams ret;
+    ret.snr_threshold = gc.snr_threshold;
+    ret.dm_reach = gc.get_long("dm_reach");
+    ret.waist_bins = gc.get_long("waist_bins");
+    ret.max_events_per_beam = gc.get_long("max_events_per_beam");
+
+    long R = ret.dm_reach;
+    long W = ret.waist_bins;
+    long K = ret.max_events_per_beam;
+    float tau = float(ret.snr_threshold);   // the grouper compares S/N in float32
+
+    bool in_range = std::isfinite(tau) && (tau > 0.0f)
+        && (R >= 0) && (R <= constants::bowtie_max_dm_reach)
+        && (W >= 0) && (W <= constants::bowtie_max_waist_bins)
+        && (K >= 1) && (K <= constants::bowtie_max_events);
+
+    if (!in_range) {
+        stringstream ss;
+        ss << "GpuBowtieGrouper: the grouper params must satisfy"
+           << " snr_threshold > 0 and finite in float32 (got " << ret.snr_threshold << "),"
+           << " 0 <= dm_reach <= " << constants::bowtie_max_dm_reach << " (got " << R << "),"
+           << " 0 <= waist_bins <= " << constants::bowtie_max_waist_bins << " (got " << W << "),"
+           << " 1 <= max_events_per_beam <= " << constants::bowtie_max_events << " (got " << K << ")";
+        throw runtime_error(ss.str());
+    }
+
+    if (!plan)
+        return ret;
+
+    long rmax = max_dm_reach(*plan);
+
+    if (R > rmax) {
+        stringstream ss;
+        ss << "GpuBowtieGrouper: dm_reach=" << R << " is too large for this config's DM seams"
+           << " (the largest allowed value is " << rmax << "). At a DM seam between trees"
+           << " (primary_tree_index, early_trigger_level) = (p,e) and (p+1,e), the finer tree needs at"
+           << " least fac*dm_reach rows, and the coarser tree at least dm_reach, where"
+           << " fac = 1 or 2 is the ratio of their cell sizes.";
+        throw runtime_error(ss.str());
+    }
+
+    Dtype f16 = Dtype::from_str("float16");
+    Dtype f32 = Dtype::from_str("float32");
+
+    if ((plan->dtype != f16) && (plan->dtype != f32))
+        throw runtime_error("GpuBowtieGrouper: the bowtie grouper needs dtype float16 or float32");
+
+    if (plan->beams_per_batch > constants::cuda_max_y_blocks) {
+        stringstream ss;
+        ss << "GpuBowtieGrouper: the bowtie grouper needs beams_per_batch <= " << constants::cuda_max_y_blocks
+           << " (got " << plan->beams_per_batch << ")";
+        throw runtime_error(ss.str());
+    }
+
+    if (plan->ntrees > constants::bowtie_max_trees) {
+        stringstream ss;
+        ss << "GpuBowtieGrouper: the bowtie grouper supports at most " << constants::bowtie_max_trees
+           << " dedispersion trees (got " << plan->ntrees << ")";
+        throw runtime_error(ss.str());
+    }
+
+    // The geometry constructor asserts the DM-seam rule (checked just above), and the layout
+    // constructor throws if the sort key is too narrow.
+    BowtieGrouperGeometry g(*plan, R, W);
     BowtieGpuLayout layout(g);
     xassert_le(layout.smem_nbytes + bg_static_shmem_bound, constants::cuda_max_dynamic_shmem_bytes);
+
+    return ret;
+}
+
+
+// static member function
+long GpuBowtieGrouper::max_dm_reach(const DedispersionPlan &plan)
+{
+    long ret = constants::bowtie_max_dm_reach;
+
+    // A DM seam joins trees (p,e) and (p+1,e). The cell side of a tree is 2^p * time_downsampling,
+    // in native samples (as in BowtieGrouperGeometry).
+    for (const DedispersionTree &a: plan.trees) {
+        for (const DedispersionTree &b: plan.trees) {
+            if ((a.early_trigger_level != b.early_trigger_level) || (b.primary_tree_index != a.primary_tree_index + 1))
+                continue;
+
+            long sa = pow2(a.primary_tree_index) * a.time_downsampling;
+            long sb = pow2(b.primary_tree_index) * b.time_downsampling;
+            long fac = xdiv(sb, sa);   // ratio of cell sides, 1 or 2
+            ret = std::min(ret, std::min(a.ndm_out / fac, b.ndm_out));
+        }
+    }
+
+    return ret;
+}
+
+
+// static member function
+GrouperConfig GpuBowtieGrouper::make_random_config(const DedispersionPlan &plan, bool low_threshold)
+{
+    GrouperConfig ret;
+    ret.type = "bowtie";
+
+    // Realistic range: a threshold on a float16-representable value makes exact ties at the
+    // threshold possible (GpuBowtieGrouper::test_random() draws S/N values on discrete levels,
+    // starting at the threshold).
+    //
+    // Low range: on the noise input of GpuDedisperser::test_one(), about half of the
+    // dedisperser's output cells reach 0.75, and about 0.1% reach 2 (the largest value in a
+    // run is typically 2.5 to 3).
+    if (low_threshold)
+        ret.snr_threshold = rand_uniform(0.75, 2.0);
+    else
+        ret.snr_threshold = rand_element({ 8.0, 8.0, 7.5, 8.0078125, 10.0, 0.25, rand_uniform(0.5, 20.0) });
+
+    long K = rand_int(1, constants::bowtie_max_events + 1);
+
+    // waist_bins: usually small (the cost of GpuBowtieGrouper::test_random() grows with it), and
+    // sometimes up to the cap.
+    long wmax = rand_bool(0.8) ? 6 : constants::bowtie_max_waist_bins;
+    long W = rand_int(0, wmax+1);
+
+    // dm_reach: uniform up to the largest value that the DM seams allow.
+    long R = rand_int(0, max_dm_reach(plan) + 1);
+
+    ret.params = { { "dm_reach", to_string(R) }, { "waist_bins", to_string(W) }, { "max_events_per_beam", to_string(K) } };
+    ret.validate(&plan);
+    return ret;
 }
 
 
@@ -678,19 +825,20 @@ static void append_sorted(const BowtieGrouperGeometry &g, vector<BowtieEvent> &e
 }
 
 
-ReferenceBowtieGrouper::ReferenceBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_) :
+ReferenceBowtieGrouper::ReferenceBowtieGrouper(const shared_ptr<DedispersionPlan> &plan_, const GrouperConfig &grouper_config) :
     plan(plan_)
 {
     xassert(plan);
-    check_grouper_plan(*plan);
+    const GrouperConfig &gc = grouper_config.empty() ? plan->config.grouper : grouper_config;
+    BowtieGrouperParams bp = GpuBowtieGrouper::validate_config(gc, plan.get());
 
-    this->max_events_per_beam = plan->config.grouper_max_events_per_beam;
-    this->snr_threshold = plan->config.grouper_snr_threshold;
+    this->max_events_per_beam = bp.max_events_per_beam;
+    this->snr_threshold = bp.snr_threshold;
     this->ntrees = plan->ntrees;
     this->total_beams = plan->beams_per_gpu;
     this->beams_per_batch = plan->beams_per_batch;
     this->nbatches = xdiv(total_beams, beams_per_batch);
-    this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
+    this->geometry = make_shared<BowtieGrouperGeometry> (*plan, bp.dm_reach, bp.waist_bins);
     this->flush_nchunks = geometry->flush_nchunks;
 
     // History depth. A call for chunk s decides columns >= s*nt - lag, with lag <= fac_up*L <= 2L.
@@ -1559,19 +1707,19 @@ GpuBowtieGrouper::GpuBowtieGrouper(const GpuGrouperBase::Params &params, long ne
     GpuGrouperBase(params)
 {
     // The base class constructor has checked the plan pointer, cuda_device_id and the metadata
-    // (if any), and set ntrees and the beam layout.
-    check_grouper_plan(*plan);
+    // (if any), and set grouper_config, ntrees and the beam layout.
+    BowtieGrouperParams bp = validate_config(grouper_config, plan.get());
     xassert_ge(nevent_slots_, 0L);
 
     // cudaFuncSetAttribute() below, and the CUDA events that CudaEventRingbuf creates (at the
     // end of this constructor), apply to the current device.
     ksgpu::CudaSetDevice set_device(cuda_device_id);
 
-    this->max_events_per_beam = plan->config.grouper_max_events_per_beam;
-    this->snr_threshold = plan->config.grouper_snr_threshold;
+    this->max_events_per_beam = bp.max_events_per_beam;
+    this->snr_threshold = bp.snr_threshold;
     this->dtype = plan->dtype;
     this->nevent_slots = (nevent_slots_ > 0) ? nevent_slots_ : (4 * nbatches);
-    this->geometry = make_shared<BowtieGrouperGeometry> (*plan);
+    this->geometry = make_shared<BowtieGrouperGeometry> (*plan, bp.dm_reach, bp.waist_bins);
     this->layout = make_shared<BowtieGpuLayout> (*geometry);
     build_gpu_tables(*geometry, *layout);
     this->flush_nchunks = geometry->flush_nchunks;
@@ -2115,7 +2263,8 @@ namespace {
 
 struct BowtieTestInstance
 {
-    shared_ptr<DedispersionPlan> plan;   // a "minimal" plan, whose config has a grouper
+    shared_ptr<DedispersionPlan> plan;   // a "minimal" plan, whose config has a bowtie grouper
+    BowtieGrouperParams bp;              // its params
     long nchunks = 0;
     long nstreams = 0;
 
@@ -2247,7 +2396,7 @@ static void add_random_pairs(BowtieTestInstance &ti, const BowtieGrouperGeometry
 static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry &g, long total_beams, bool fp16)
 {
     std::mt19937 &rng = default_rng();
-    float tau = float(ti.plan->config.grouper_snr_threshold);
+    float tau = float(ti.bp.snr_threshold);
 
     double u = rand_uniform();
     ti.mode = (u < 0.7) ? "mixed" : (u < 0.8) ? "allequal" : (u < 0.9) ? "twolevel" : "storm";
@@ -2356,15 +2505,13 @@ BowtieTestInstance BowtieTestInstance::make_random()
     for (;;) {
         BowtieTestInstance ti;
 
-        // Config, with grouper params (drawn by DedispersionConfig::make_random()).
-        // Usually 2 or more primary trees, so that DM seams appear (factor-1 seams need an odd
-        // toplevel_tree_rank, which max_toplevel_rank=9 makes common). Note that
+        // Config. Usually 2 or more primary trees, so that DM seams appear (factor-1 seams need
+        // an odd toplevel_tree_rank, which max_toplevel_rank=9 makes common). Note that
         // 'pirate_frb dev coverage --config' reports seam rates for these args, and must be
         // kept in sync.
         DedispersionConfig::RandomArgs args;
         args.max_toplevel_rank = 9;
         args.min_primary_trees = rand_bool(0.8) ? 2 : 1;
-        args.force_grouper = true;
         DedispersionConfig config = DedispersionConfig::make_random(args);
 
         // 1-4 beams in total, 1-2 beams per batch.
@@ -2373,8 +2520,13 @@ BowtieTestInstance BowtieTestInstance::make_random()
         config.num_active_batches = 1;
         config.validate();
 
+        // Grouper params, drawn last, since their limits depend on the tree geometry.
+        DedispersionPlan plan0(config, DedispersionPlan::Params::minimal());
+        config.grouper = GpuBowtieGrouper::make_random_config(plan0);
+
         ti.plan = make_shared<DedispersionPlan> (config, DedispersionPlan::Params::minimal());
-        BowtieGrouperGeometry g(*ti.plan);
+        ti.bp = GpuBowtieGrouper::validate_config(config.grouper, ti.plan.get());
+        BowtieGrouperGeometry g(*ti.plan, ti.bp.dm_reach, ti.bp.waist_bins);
         BowtieGpuLayout layout(g);
         ti.nchunks = layout.Hc + rand_int(1,5);   // so that every ring band wraps around
 
@@ -2390,13 +2542,12 @@ BowtieTestInstance BowtieTestInstance::make_random()
 
 void BowtieTestInstance::print(ostream &os) const
 {
-    const DedispersionConfig &config = plan->config;
-    BowtieGrouperGeometry g(*plan);
+    BowtieGrouperGeometry g(*plan, bp.dm_reach, bp.waist_bins);
 
     os << "GpuBowtieGrouper::test_random(): dtype=" << plan->dtype
-       << ", dm_reach=" << config.grouper_dm_reach << ", waist_bins=" << config.grouper_waist_bins
-       << ", max_events_per_beam=" << config.grouper_max_events_per_beam
-       << ", snr_threshold=" << config.grouper_snr_threshold
+       << ", dm_reach=" << bp.dm_reach << ", waist_bins=" << bp.waist_bins
+       << ", max_events_per_beam=" << bp.max_events_per_beam
+       << ", snr_threshold=" << bp.snr_threshold
        << ", total_beams=" << plan->beams_per_gpu << ", beams_per_batch=" << plan->beams_per_batch
        << ", nchunks=" << nchunks << ", flush_nchunks=" << g.flush_nchunks << ", nstreams=" << nstreams
        << ", data=" << mode << "\n";
@@ -2588,9 +2739,9 @@ void GpuBowtieGrouper::test_random()
     long total_beams = plan.beams_per_gpu;
     long bpb = plan.beams_per_batch;
     long nbatches = xdiv(total_beams, bpb);
-    float tau = float(plan.config.grouper_snr_threshold);
+    float tau = float(ti.bp.snr_threshold);
 
-    BowtieGrouperGeometry g(plan);
+    BowtieGrouperGeometry g(plan, ti.bp.dm_reach, ti.bp.waist_bins);
     BowtieGpuLayout layout(g);
     bool ring_checked = check_ring_depths(g, layout);
 
@@ -2705,7 +2856,7 @@ void GpuBowtieGrouper::test_random()
     // calls can be checked after one synchronization. The output arrays are either on the GPU, or
     // in pinned host memory, which the kernel writes directly. The flush_nchunks chunks of zeros
     // at the end all read one zeroed GPU batch.
-    long K = plan.config.grouper_max_events_per_beam;
+    long K = ti.bp.max_events_per_beam;
 
     // No metadata: the low-level calls don't convert events. The device is the current one
     // (which 'python -m pirate_frb test -g' selects), not device 0.
@@ -2807,8 +2958,8 @@ void GpuBowtieGrouper::test_random()
 namespace {
 
 // CHORD config, with the same fields as configs/dedispersion/chord_sb2_et.yml, except dtype and
-// beams_per_batch (which are arguments), and grouper_snr_threshold (8 instead of 9, which the
-// timing inputs in fill_timing_input() assume).
+// beams_per_batch (which are arguments), and the grouper's snr_threshold (8 instead of 9, which
+// the timing inputs in fill_timing_input() assume).
 //
 // FIXME: find a way to remove this?
 // (Eg 'pirate_frb time_grouper <dedispersion_config.yml> <grouper_config.yml>')
@@ -2835,10 +2986,9 @@ static DedispersionConfig make_chord_sb2_et(Dtype dtype, long beams_per_batch)
         { 3,  4, 64, 64 }
     };
 
-    ret.grouper_snr_threshold = 8.0;
-    ret.grouper_dm_reach = 16;
-    ret.grouper_waist_bins = 2;
-    ret.grouper_max_events_per_beam = 10;
+    ret.grouper.type = "bowtie";
+    ret.grouper.snr_threshold = 8.0;
+    ret.grouper.params = { { "dm_reach", "16" }, { "waist_bins", "2" }, { "max_events_per_beam", "10" } };
 
     ret.validate();
     return ret;

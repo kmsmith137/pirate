@@ -1,4 +1,5 @@
 #include "../include/pirate/GpuGrouperBase.hpp"
+#include "../include/pirate/GpuBowtieGrouper.hpp"   // make_cpp_grouper()
 #include "../include/pirate/DedispersionPlan.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
@@ -24,6 +25,7 @@ namespace pirate {
 
 GpuGrouperBase::GpuGrouperBase(const Params &params) :
     plan(params.plan),
+    grouper_config((params.grouper.empty() && params.plan) ? params.plan->config.grouper : params.grouper),
     cuda_device_id(params.cuda_device_id),
     initial_chunk(params.initial_chunk),
     xmd(params.xmd),
@@ -344,6 +346,28 @@ bool GpuGrouperBase::try_get_events(long timeout_ms, std::optional<FrbEventList>
         stop(std::current_exception());
         throw;
     }
+}
+
+
+// -------------------------------------------------------------------------------------------------
+
+
+shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params, long nevent_slots)
+{
+    xassert(params.plan);
+    const GrouperConfig &gc = params.grouper.empty() ? params.plan->config.grouper : params.grouper;
+
+    // The C++ groupers. (Keep in sync with GrouperConfig::is_cpp_type().)
+    if (gc.type == "bowtie")
+        return GpuBowtieGrouper::create(params, nevent_slots);
+
+    stringstream ss;
+    if (gc.empty())
+        ss << "make_cpp_grouper(): no grouper (neither Params::grouper nor the plan's config has a 'grouper:' block)";
+    else
+        ss << "make_cpp_grouper(): '" << gc.type << "' is not a C++ grouper; python groupers run in a grouper"
+           << " process (pirate_frb run grouper, fed by 'run server -e'), or offline";
+    throw runtime_error(ss.str());
 }
 
 

@@ -185,3 +185,126 @@ def test_random_args_flags(ndraw=4):
 
     atomic_print(f'test_random_args_flags: {2*ndraw} draws, all float32 with'
                  ' max_gpu_clag=10000')
+
+
+####################################################################################################
+#
+# test_grouper_config(): the 'grouper:' block (GrouperConfig).
+
+
+def _render_block(items, indent='    '):
+    """A 'grouper:' block, as yaml text, from a list of (key, yaml text) pairs (so that a test can
+    write duplicate keys, or values that aren't scalars)."""
+    return 'grouper:\n' + ''.join(f'{indent}{k}: {v}\n' for (k, v) in items)
+
+
+def _block_items(gc):
+    """The (key, yaml text) pairs of a GrouperConfig, in the order to_yaml_string() emits them."""
+    return [('type', gc.type), ('snr_threshold', repr(float(gc.snr_threshold)))] + sorted(gc._params)
+
+
+def _raises(f, what, words=()):
+    """Checks that f() raises an exception whose text contains every string in 'words'."""
+    try:
+        f()
+    except Exception as e:
+        for w in words:
+            assert w in str(e), f'test_grouper_config: {what}: the exception should name {w!r}, got: {e}'
+        return
+    raise AssertionError(f'test_grouper_config: {what}: should have raised')
+
+
+def test_grouper_config():
+    """The 'grouper:' block (GrouperConfig): round trips, grouper-only files, and single mutations
+    that must raise. This is the half for C++ grouper types (the bowtie)."""
+
+    import os
+    import tempfile
+
+    from ..pirate_pybind11 import DedispersionPlan
+    from ..GrouperConfig import GrouperConfig
+    from ..kernels import GpuBowtieGrouper
+
+    # A random config, with no grouper (1 in 4) or a random bowtie block.
+    config = DedispersionConfig.make_random(max_toplevel_rank=8, gpu_valid=False)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    if np.random.uniform() < 0.75:
+        config.grouper = GpuBowtieGrouper.make_random_config(plan, low_threshold=bool(np.random.randint(2)))
+
+    # Round trip: yaml -> config -> yaml.
+    s = config.to_yaml_string()
+    c2 = DedispersionConfig.from_yaml_string(s)
+    assert c2.to_yaml_string() == s
+    assert c2.grouper.to_yaml_string() == config.grouper.to_yaml_string()
+    assert c2.has_grouper() == config.has_grouper() == (not config.grouper.empty())
+
+    base = config.clone()
+    base.grouper = GrouperConfig()
+    base_yaml = base.to_yaml_string() + '\n'    # (to_yaml_string() has no final newline)
+    assert 'grouper' not in base_yaml
+
+    with tempfile.TemporaryDirectory(prefix='pirate_test_grouper_config_') as tmpdir:
+        fn = os.path.join(tmpdir, 'x.yml')
+
+        def from_file(text):
+            with open(fn, 'w') as f:
+                f.write(text)
+            return GrouperConfig.from_yaml_file(fn)
+
+        if not config.has_grouper():
+            _raises(lambda: from_file(base_yaml), 'a file with no grouper block', ['grouper'])
+            return
+
+        gc = config.grouper
+        items = _block_items(gc)
+
+        # The same block from a grouper-only file (with unrelated keys, which are ignored), and
+        # from a full config.
+        extra = 'notes: [1, 2, {a: b}]\n' if (np.random.uniform() < 0.5) else ''
+        assert from_file(extra + _render_block(items)).to_yaml_string() == gc.to_yaml_string()
+        assert from_file(s).to_yaml_string() == gc.to_yaml_string()
+
+        # Single mutations of the block, which must raise when the config is read.
+        R = int(gc.params['dm_reach'])
+        rmax = GpuBowtieGrouper.max_dm_reach(plan)
+        drop = lambda k: [(a, b) for (a, b) in items if a != k]
+        swap = lambda k, v: [(a, (v if (a == k) else b)) for (a, b) in items]
+
+        mutations = [
+            ('missing type', drop('type'), ['type']),
+            ('missing snr_threshold', drop('snr_threshold'), ['snr_threshold']),
+            ('zero threshold', swap('snr_threshold', '0'), ['snr_threshold']),
+            ('negative threshold', swap('snr_threshold', str(-np.random.uniform(0.1, 10))), ['snr_threshold']),
+            ('infinite threshold', swap('snr_threshold', np.random.choice(['.inf', '-.inf', '.nan'])), ['snr_threshold']),
+            ('duplicate key', items + [items[np.random.randint(len(items))]], ['duplicate']),
+            ('non-scalar param', swap('waist_bins', np.random.choice(['[1, 2]', '{a: 1}'])), ['waist_bins']),
+            ('missing bowtie key', drop(np.random.choice(['dm_reach', 'waist_bins', 'max_events_per_beam'])), []),
+            ('unknown key', items + [('dm_range', '3')], ['dm_range']),
+            ('float bowtie key', swap('waist_bins', '1.5'), ['waist_bins']),
+            ('boolean bowtie key', swap('max_events_per_beam', 'true'), ['max_events_per_beam']),
+            ('dm_reach out of range', swap('dm_reach', str(np.random.choice([-1, 33, 100]))), ['dm_reach']),
+            ('waist_bins out of range', swap('waist_bins', str(np.random.choice([-1, 17]))), ['waist_bins']),
+            ('max_events_per_beam out of range', swap('max_events_per_beam', str(np.random.choice([0, 33]))), ['max_events_per_beam']),
+            ('threshold that overflows float32', swap('snr_threshold', '1.0e+39'), ['snr_threshold']),
+            ('bad type', swap('type', np.random.choice(['"two stage"', '"3d"', '"bow-tie"'])), ['type']),
+        ]
+
+        for (what, mitems, words) in mutations:
+            text = base_yaml + _render_block(mitems)
+            _raises(lambda: DedispersionConfig.from_yaml_string(text), what, words)
+            _raises(lambda: from_file(text), what + ' (grouper-only file)', words)
+
+        # The old flat keys get a targeted error.
+        k = np.random.choice(['grouper_snr_threshold', 'grouper_dm_reach', 'grouper_waist_bins', 'grouper_max_events_per_beam'])
+        _raises(lambda: DedispersionConfig.from_yaml_string(s + f'\n{k}: 3\n'), 'an old flat key', [k, 'grouper:'])
+
+        # A dm_reach over the seam limit passes the plan-free checks, and fails with the plan.
+        if rmax < 32:
+            r = int(np.random.randint(rmax + 1, 33))
+            c3 = DedispersionConfig.from_yaml_string(base_yaml + _render_block(swap('dm_reach', str(r))))
+            _raises(lambda: DedispersionPlan(c3, mega_ringbuf=False, gpu_kernels=False), 'dm_reach over the seam limit',
+                    ['dm_reach'])
+            _raises(lambda: c3.grouper.validate(plan), 'dm_reach over the seam limit (validate)', ['dm_reach'])
+            c3.grouper.validate()    # plan-free: passes
+        else:
+            assert R <= rmax

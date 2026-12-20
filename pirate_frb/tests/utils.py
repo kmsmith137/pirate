@@ -11,7 +11,7 @@ from ..pirate_pybind11 import DedispersionConfig
 from ..rpc.grpc import frb_sifter_pb2, frb_sifter_pb2_grpc
 
 
-def make_random_subscale_config(force_grouper=False, grouper_low_threshold=False):
+def make_random_subscale_config(bowtie=False, low_threshold=False):
     """Return one random "subscale" DedispersionConfig for the loopback tests.
 
     "Subscale" is a size cap plus two protocol constraints, and this is the one
@@ -36,14 +36,20 @@ def make_random_subscale_config(force_grouper=False, grouper_low_threshold=False
     overwrites with XMD-derived values land on values matching the random config
     -- so config_postfilled.validate() trivially succeeds.
 
-    'force_grouper' and 'grouper_low_threshold' are passed through to
-    DedispersionConfig.make_random() (test --serv sets both in its bowtie mode).
+    If 'bowtie' is True, the config gets a random bowtie grouper
+    (GpuBowtieGrouper.make_random_config(), with 'low_threshold'), drawn once the
+    trees are known. test --serv sets both in its bowtie mode.
     """
-    return DedispersionConfig.make_random(max_toplevel_rank     = 6,
-                                          tspc_multiple         = 256,
-                                          max_beams_per_gpu     = 8,
-                                          force_grouper         = force_grouper,
-                                          grouper_low_threshold = grouper_low_threshold)
+    from ..pirate_pybind11 import DedispersionPlan
+    from ..kernels import GpuBowtieGrouper
+
+    config = DedispersionConfig.make_random(max_toplevel_rank = 6,
+                                            tspc_multiple     = 256,
+                                            max_beams_per_gpu = 8)
+    if bowtie:
+        plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+        config.grouper = GpuBowtieGrouper.make_random_config(plan, low_threshold)
+    return config
 
 
 def pick_receiver_worker_counts(total_nfreq):

@@ -21,7 +21,7 @@ of the FrbServer's two grouper modes, with equal odds:
     beam's events), and shutdown. Events aren't compared against a reference: the
     reference dedisperser matches the GPU only within a tolerance, so events near
     threshold could legitimately differ. 'test --gbg' and 'test --dd' cover the
-    bowtie itself. The config has a low grouper_snr_threshold, so that the noise
+    bowtie itself. The grouper has a low snr_threshold, so that the noise
     produces events.
 
 Process layout (external mode): CUDA IPC does not allow opening a memory handle in the process
@@ -254,7 +254,9 @@ class ServerTester:
         """
         mode = random.choice(['external', 'bowtie'])
         bowtie = (mode == 'bowtie')
-        config = make_random_subscale_config(force_grouper=bowtie, grouper_low_threshold=bowtie)
+        # In external mode, the config has a bowtie grouper half the time, so that the handshake
+        # carries a 'grouper:' block (which the grouper process doesn't use here).
+        config = make_random_subscale_config(bowtie=(bowtie or (random.random() < 0.5)), low_threshold=bowtie)
         total_nfreq = sum(config.zone_nfreq)
         num_receivers, nworkers = pick_receiver_worker_counts(total_nfreq)
         nab = config.num_active_batches
@@ -730,9 +732,7 @@ class ServerTester:
         assert len(c.dedispersion_plan_yaml) > 0
 
         cfg, sent = p['config'], DedispersionConfig.from_yaml_string(c.pirate_yaml)
-        for k in ('grouper_dm_reach', 'grouper_waist_bins', 'grouper_max_events_per_beam'):
-            assert getattr(sent, k) == getattr(cfg, k), k
-        assert np.isclose(sent.grouper_snr_threshold, cfg.grouper_snr_threshold, rtol=1e-12, atol=0)
+        assert sent.grouper.to_yaml_string() == cfg.grouper.to_yaml_string(), (sent.grouper, cfg.grouper)
 
     def _wait_for_sifter_message(self, z, timeout=180.0):
         """Bowtie mode: wait for the sifter's message z (zero-based), and return it.
@@ -767,10 +767,10 @@ class ServerTester:
         assert not msg.from_simulator
 
         # The bowtie compares S/N in float32.
-        threshold = float(np.float32(cfg.grouper_snr_threshold))
+        threshold = float(np.float32(cfg.grouper.snr_threshold))
         per_beam = Counter(e.beam_id for e in msg.events)
         assert set(per_beam) <= set(self.xmd.beam_ids), set(per_beam)
-        assert max(per_beam.values(), default=0) <= cfg.grouper_max_events_per_beam
+        assert max(per_beam.values(), default=0) <= cfg.grouper.params['max_events_per_beam']
         for e in msg.events:
             assert e.snr >= threshold, (e.snr, threshold)
 

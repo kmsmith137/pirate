@@ -181,6 +181,11 @@ DedispersionPlan::DedispersionPlan(const DedispersionConfig &config_, const Para
 
     this->ntrees = trees.size();
 
+    // The grouper's checks that need the trees (e.g. GpuBowtieGrouper's dm_reach against the DM
+    // seams). Done here, before any large allocation, so that every kind of plan (minimal or not)
+    // makes them. (config.validate() above made the checks that need no plan.)
+    config.grouper.validate(this);
+
     if (!params.mega_ringbuf)
         return;
 

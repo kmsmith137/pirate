@@ -335,6 +335,7 @@ LIB_SRCFILES = \
   src_lib/GpuDequantizationKernel.cu \
   src_lib/GpuExternalGrouper.cpp \
   src_lib/GpuGrouperBase.cpp \
+  src_lib/GrouperConfig.cpp \
   src_lib/GpuLaggedDownsamplingKernel.cu \
   src_lib/LaggedDownsamplingKernelParams.cpp \
   src_lib/MegaRingbuf.cpp \
@@ -418,6 +419,7 @@ PYFILES = \
   pirate_frb/run_offline_grouper.py \
   pirate_frb/run_toy_sifter.py \
   pirate_frb/ToyGrouper.py \
+  pirate_frb/GrouperConfig.py \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
@@ -629,6 +631,7 @@ HFILES = \
   include/pirate/GpuDequantizationKernel.hpp \
   include/pirate/GpuExternalGrouper.hpp \
   include/pirate/GpuGrouperBase.hpp \
+  include/pirate/GrouperConfig.hpp \
   include/pirate/inlines.hpp \
   include/pirate/KernelRegistry.hpp \
   include/pirate/LaggedDownsamplingKernel.hpp \

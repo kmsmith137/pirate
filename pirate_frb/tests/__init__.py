@@ -8,7 +8,7 @@ from .test_assembled_frame_asdf import test_assembled_frame_asdf
 from .test_atomic_out import test_atomic_out
 from .test_chord_incoherent_file import test_chord_incoherent_file
 from .test_decode_argmax import test_decode_argmax
-from .test_dedispersion_config import test_primary_tree_chains, test_random_args_flags
+from .test_dedispersion_config import test_primary_tree_chains, test_random_args_flags, test_grouper_config
 from .test_gpu_pf_kernel_bindings import test_gpu_pf_kernel_bindings
 from .test_network import test_network, test_slow_subscriber
 from .test_offline_grouper import test_offline_grouper

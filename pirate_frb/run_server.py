@@ -390,9 +390,9 @@ class RunServerHelper:
             if 'sifter_ip_addr' not in self.config:
                 raise RuntimeError(f"{server_yml}: the in-process bowtie grouper (the default) needs "
                                    f"'sifter_ip_addr'. Use -e for an external grouper, or -G for no grouper.")
-            if not self.dedisp_config.has_grouper():
-                raise RuntimeError(f"{dd_yml}: the bowtie grouper (the default) needs the grouper_* "
-                                   f"params. Use -e or -G.")
+            if self.dedisp_config.grouper.type != 'bowtie':
+                raise RuntimeError(f"{dd_yml}: the in-process bowtie grouper (the default) needs a bowtie "
+                                   f"'grouper:' block. Use -e or -G.")
 
         return grouper
 
@@ -759,8 +759,8 @@ def run_server(server_config_filename, dedispersion_config_filename,
     grouper (default 'bowtie'): the grouper mode, one of
 
       - 'bowtie': each server runs the bowtie grouper in-process, and sends its
-        events to the sifter at the server config's 'sifter_ip_addr'. Needs the
-        grouper_* params in the dedispersion config.
+        events to the sifter at the server config's 'sifter_ip_addr'. Needs a
+        bowtie 'grouper:' block in the dedispersion config.
       - 'external': each server feeds an external grouper process (e.g.
         'pirate_frb run grouper --toy') at the server config's 'grouper_ip_addrs'.
       - 'none': no grouper.

@@ -178,7 +178,9 @@ enum ProtocolVersion {
   // its own Dcore.
   // Bumped to 5 when the ArrayDescriptor names "out_max", "out_argmax" became
   // "coarse_snr", "argmax_token".
-  PROTOCOL_VERSION_CURRENT = 5;
+  // Bumped to 6 when the grouper params in dedispersion_config_yaml moved from four
+  // top-level 'grouper_*' keys to a 'grouper:' block (GrouperConfig.hpp).
+  PROTOCOL_VERSION_CURRENT = 6;
 }
 
 // First producer -> consumer message. Conveys everything the consumer needs to

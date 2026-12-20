@@ -1687,8 +1687,10 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
         gp.initial_chunk = initial_chunk;
         gp.xmd = xmd;
 
+        // make_cpp_grouper() builds the config's grouper, which this test draws as a bowtie.
         long nevent_slots = ksgpu::rand_element({ 1L, 2L, nbatches, 0L });
-        grouper = GpuBowtieGrouper::create(gp, nevent_slots);
+        grouper = dynamic_pointer_cast<GpuBowtieGrouper> (make_cpp_grouper(gp, nevent_slots));
+        xassert(grouper);
         ref_grouper = make_shared<ReferenceBowtieGrouper> (plan);
 
         cout << "    // grouper: nevent_slots = " << nevent_slots << " (" << grouper->nevent_slots << " slots), flush_nchunks = " << grouper->flush_nchunks
@@ -2105,8 +2107,8 @@ void GpuDedisperser::test_one(const DedispersionConfig &config, long nchunks, lo
 static double grouper_test_cost(const DedispersionConfig &config, long nchunks)
 {
     DedispersionPlan plan(config, DedispersionPlan::Params::minimal());
-    long R = config.grouper_dm_reach;
-    long W = config.grouper_waist_bins;
+    long R = config.grouper.get_long("dm_reach");
+    long W = config.grouper.get_long("waist_bins");
 
     double ret = 0;
     for (const DedispersionTree &t: plan.trees) {
@@ -2120,12 +2122,18 @@ static double grouper_test_cost(const DedispersionConfig &config, long nchunks)
 // Static member function.
 void GpuDedisperser::test_random()
 {
-    // On half the draws, a grouper (if one is drawn) gets a threshold that this test's noise
-    // input crosses often. A realistic threshold (mostly 7.5 to 10) almost never fires here,
-    // so the grouper check below would compare zero events against zero.
-    DedispersionConfig::RandomArgs args;
-    args.grouper_low_threshold = ksgpu::rand_bool();
-    auto config = DedispersionConfig::make_random(args);
+    auto config = DedispersionConfig::make_random();
+
+    // Half the time, a bowtie grouper. Its params are drawn once the trees are known (their limits
+    // depend on the tree geometry). On half the draws, it gets a threshold that this test's noise
+    // input crosses often. A realistic threshold (mostly 7.5 to 10) almost never fires here, so
+    // the grouper check below would compare zero events against zero.
+    if (ksgpu::rand_bool()) {
+        bool low_threshold = ksgpu::rand_bool();
+        DedispersionPlan plan0(config, DedispersionPlan::Params::minimal());
+        config.grouper = GpuBowtieGrouper::make_random_config(plan0, low_threshold);
+    }
+
     config.validate();
     
     long ntree = pow2(config.toplevel_tree_rank);
@@ -2175,8 +2183,8 @@ void GpuDedisperser::test_random()
     // is not mistaken for tested when a second consumer arrives.
     long num_consumers = ksgpu::rand_int(0, 4);
 
-    // use_grouper: whenever the config has a grouper (make_random() gives one about half the
-    // time), unless the CPU reference would be slow. The bound is pessimistic (see
+    // use_grouper: whenever the config has a grouper (drawn above, half the time), unless the CPU
+    // reference would be slow. The bound is pessimistic (see
     // grouper_test_cost()): a test at the bound takes about a second, and a typical one much less.
     static constexpr double grouper_cost_budget = 1.0e9;
     bool use_grouper = config.has_grouper() && (grouper_test_cost(config, nchunks) <= grouper_cost_budget);

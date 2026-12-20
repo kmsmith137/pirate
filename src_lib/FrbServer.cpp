@@ -223,9 +223,23 @@ FrbServer::FrbServer(const Params &p) : params(p)
     if (params.grouper_client && params.sifter_client)
         throw runtime_error("FrbServer: at most one of Params::grouper_client and Params::sifter_client may be set");
 
+    // The grouper's config, against a minimal plan of config_prefilled (whose constructor
+    // validates the grouper with the plan's trees). The real plan is built only once X-engine
+    // metadata arrives (processing_thread_main()), but the DM rows that the grouper's checks
+    // read don't depend on what the metadata changes. Without this, a bad grouper config would
+    // fail only on the processing thread, after data arrives.
+    DedispersionPlan prefilled_plan(params.config_prefilled, DedispersionPlan::Params::minimal());
+
     if (params.sifter_client && !params.config_prefilled.has_grouper()) {
-        throw runtime_error("FrbServer: Params::sifter_client is set (the in-process bowtie grouper), but the"
-                            " dedispersion config has no grouper (the grouper_* params are missing)");
+        throw runtime_error("FrbServer: Params::sifter_client is set (the in-process grouper), but the"
+                            " dedispersion config has no grouper (no 'grouper:' block)");
+    }
+
+    if (params.sifter_client && !params.config_prefilled.grouper.is_cpp_type()) {
+        throw runtime_error("FrbServer: Params::sifter_client is set (the in-process grouper), but the"
+                            " dedispersion config's grouper ('" + params.config_prefilled.grouper.type + "')"
+                            " is not a C++ grouper. Python groupers run in a grouper process: use an external"
+                            " grouper (Params::grouper_client; 'run server -e').");
     }
 
     if (params.grouper_client) {
@@ -950,8 +964,9 @@ void FrbServer::_processing_thread_main()
     //     the FrbServer's canonical metadata 'm', which is frequency-scrubbed (see the
     //     xengine_metadata_yaml comment in frb_grouper.proto).
     //
-    //   - GpuBowtieGrouper: converts its events to physical units with the same scrubbed
-    //     metadata, which has everything it needs. Params::xmd is non-const, hence the copy.
+    //   - An in-process C++ grouper (make_cpp_grouper(): the config's grouper, e.g. GpuBowtieGrouper):
+    //     converts its events to physical units with the same scrubbed metadata, which has
+    //     everything it needs. Params::xmd is non-const, hence the copy.
     if (params.grouper_client || params.sifter_client) {
         GpuGrouperBase::Params gp;
         gp.plan = plan_p;
@@ -963,7 +978,7 @@ void FrbServer::_processing_thread_main()
         else {
             gp.xmd = make_shared<XEngineMetadata> (*m);
             gp.sifter_client = params.sifter_client;
-            dd_params.grouper = GpuBowtieGrouper::create(gp);
+            dd_params.grouper = make_cpp_grouper(gp);
         }
     }
 

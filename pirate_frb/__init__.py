@@ -54,6 +54,7 @@ from .ToyGrouper import ToyGrouper
 # module (which applies the injections and re-exports the class); the rest are
 # plain re-exports of the pybind11 classes.
 from .GpuDedisperser import GpuDedisperser
+from .GrouperConfig import GrouperConfig
 from .core import FrbSnrMap
 from .rpc import FrbEventList, FrbSifterClient
 from .pirate_pybind11 import (

@@ -62,7 +62,8 @@ struct FrbSifterClient;   // FrbSifterClient.hpp
 // the GpuDedisperser, which owns it and drives it (see
 // GpuDedisperser::Params::grouper). There are three modes:
 //
-//   - params.sifter_client set: a GpuBowtieGrouper, which runs in this
+//   - params.sifter_client set: the config's grouper, which must be a C++
+//     grouper (make_cpp_grouper(), e.g. a GpuBowtieGrouper). It runs in this
 //     process, and sends its events to the sifter through the client.
 //   - params.grouper_client set: a GpuExternalGrouper, which forwards each
 //     output batch to a grouper process, on its own threads.
@@ -141,8 +142,9 @@ struct FrbServer
         // set.
         std::shared_ptr<FrbGrouperClient> grouper_client;
 
-        // If set, the processing thread builds a GpuBowtieGrouper (in this process), whose events
-        // go to this sifter client. Requires config_prefilled.has_grouper(). At most one of
+        // If set, the processing thread builds the config's grouper in this process
+        // (make_cpp_grouper(), e.g. a GpuBowtieGrouper), whose events go to this sifter client.
+        // Requires a C++ grouper in config_prefilled (GrouperConfig::is_cpp_type()). At most one of
         // grouper_client and sifter_client may be set. The caller owns the client, and close()s it
         // after FrbServer::stop(), which delivers any messages still queued. FrbServer calls
         // send_configuration() once the plan exists, and stops the client only on an error stop.

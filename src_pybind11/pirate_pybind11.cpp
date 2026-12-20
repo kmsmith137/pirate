@@ -183,6 +183,39 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
 
     // Main dedispersion classes defined here
 
+    // GrouperConfig (GrouperConfig.hpp): a grouper's type and params, i.e. the 'grouper:' block of
+    // a yaml file. Bound before DedispersionConfig, whose 'grouper' member has this type.
+    //
+    // No class docstring here: it lives in the python injector (pirate_frb/GrouperConfig.py),
+    // with the 'params' property it documents (option 2 in notes/docstrings.md). Injections:
+    // __init__(type, snr_threshold, params), the 'params' property (a dict of python values,
+    // converted to and from '_params', the C++ list of (key, yaml text) pairs), validate(plan)
+    // (which calls _cpp_validate()), and __repr__.
+    //
+    // Skipped: from_yaml() and to_yaml() (YamlFile and YAML::Emitter arguments; from_yaml_file()
+    // and to_yaml_string() cover them), get_long() and get_double() (for C++ groupers).
+    py::class_<GrouperConfig>(m, "GrouperConfig")
+          .def(py::init<>())
+          .def_readwrite("type", &GrouperConfig::type)
+          .def_readwrite("snr_threshold", &GrouperConfig::snr_threshold)
+          .def_readwrite("_params", &GrouperConfig::params)
+          .def("empty", &GrouperConfig::empty, "True if this is no grouper (an empty ``type``).")
+          .def("is_cpp_type", &GrouperConfig::is_cpp_type,
+               "True if ``type`` names a grouper written in C++ (today 'bowtie'), which can run inside\n"
+               "FrbServer. Other groupers are python groupers, which run in a grouper process or offline.")
+          .def("clone", &GrouperConfig::clone, "Return a copy.")
+          .def("_cpp_validate",
+               [](const GrouperConfig &self, const std::shared_ptr<DedispersionPlan> &plan) { self.validate(plan.get()); },
+               py::arg("plan"))
+          .def_static("from_yaml_file", &GrouperConfig::from_yaml_file, py::arg("filename"),
+               "Read the ``grouper:`` block of a yaml file: a dedispersion config, or a grouper-only file\n"
+               "(e.g. ``configs/grouper/toy.yml``). The rest of the file is ignored. Raises if there is no\n"
+               "block, or if it fails the checks that need no plan.")
+          .def("to_yaml_string", &GrouperConfig::to_yaml_string,
+               "The block as a yaml map (without the ``grouper:`` key): type, snr_threshold, then the\n"
+               "params sorted by key, so that equal configs give equal strings.")
+    ;
+
     py::class_<DedispersionConfig>(m, "DedispersionConfig",
         "Configuration for dedispersion processing.\n\n"
         "Specifies frequency channels, time samples, dedispersion tree parameters,\n"
@@ -216,8 +249,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
           .def_static("make_random",
                [](int max_toplevel_rank, int max_early_triggers, int min_primary_trees,
                   bool single_beam, long tspc_multiple, long max_beams_per_gpu,
-                  bool force_grouper, bool grouper_low_threshold, bool gpu_valid, bool verbose,
-                  bool force_float32, bool no_host_mega_ringbuf) {
+                  bool gpu_valid, bool verbose, bool force_float32, bool no_host_mega_ringbuf) {
                    DedispersionConfig::RandomArgs args;
                    args.max_toplevel_rank = max_toplevel_rank;
                    args.max_early_triggers = max_early_triggers;
@@ -225,8 +257,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                    args.single_beam = single_beam;
                    args.tspc_multiple = tspc_multiple;
                    args.max_beams_per_gpu = max_beams_per_gpu;
-                   args.force_grouper = force_grouper;
-                   args.grouper_low_threshold = grouper_low_threshold;
                    args.gpu_valid = gpu_valid;
                    args.verbose = verbose;
                    args.force_float32 = force_float32;
@@ -239,13 +269,12 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                py::arg("single_beam") = false,
                py::arg("tspc_multiple") = 1,
                py::arg("max_beams_per_gpu") = 0,
-               py::arg("force_grouper") = false,
-               py::arg("grouper_low_threshold") = false,
                py::arg("gpu_valid") = true,
                py::arg("verbose") = false,
                py::arg("force_float32") = false,
                py::arg("no_host_mega_ringbuf") = false,
-               "Generate a random DedispersionConfig for testing.\n\n"
+               "Generate a random DedispersionConfig for testing. It has no grouper: draw one once\n"
+               "there is a plan, e.g. with GpuBowtieGrouper.make_random_config(plan).\n\n"
                "Args:\n"
                "    max_toplevel_rank: Bounds toplevel_tree_rank (default=10)\n"
                "    max_early_triggers: Max number of early triggers (0 to disable, default=5)\n"
@@ -264,13 +293,6 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "        The last two are honoured BY CONSTRUCTION. Ask for them rather than\n"
                "        drawing and retrying: both correlate with num_primary_trees and\n"
                "        dtype, so filtering afterwards reshapes the population under test.\n"
-               "    force_grouper: Always give the config grouper params (default=False, in\n"
-               "        which case it has them half the time). They are accepted by the bowtie\n"
-               "        grouper for the config as drawn.\n"
-               "    grouper_low_threshold: Draw grouper_snr_threshold from a low range, which\n"
-               "        a dedisperser's output crosses often on noise input (default=False:\n"
-               "        a realistic range, mostly 7.5 to 10). Only matters if grouper params\n"
-               "        are drawn.\n"
                "    gpu_valid: Generate GPU-valid configuration (default=True)\n"
                "    verbose: Print debug info (default=False)\n"
                "    force_float32: Draw only float32 configs (default=False)\n"
@@ -390,21 +412,12 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Number of active batches")
           .def_readwrite("future_write_max_samples", &DedispersionConfig::future_write_max_samples,
                "Max time samples a WriteFiles RPC may extend into the future (0 = no future writes)")
-          // Bowtie grouper params (all zero = no grouper)
-          .def_readwrite("grouper_snr_threshold", &DedispersionConfig::grouper_snr_threshold,
-               "Bowtie grouper: S/N threshold for events (0 = no grouper)")
-          .def_readwrite("grouper_dm_reach", &DedispersionConfig::grouper_dm_reach,
-               "Bowtie grouper: bowtie reach, in DM rows of each tree")
-          .def_readwrite("grouper_waist_bins", &DedispersionConfig::grouper_waist_bins,
-               "Bowtie grouper: bowtie waist, in time columns of each tree")
-          .def_readwrite("grouper_max_events_per_beam", &DedispersionConfig::grouper_max_events_per_beam,
-               "Bowtie grouper: events kept per beam per chunk (0 = no grouper)")
+          // The grouper (an empty GrouperConfig = no grouper)
+          .def_readwrite("grouper", &DedispersionConfig::grouper,
+               "The grouper (a GrouperConfig), from the config's optional ``grouper:`` block. Empty\n"
+               "(``grouper.empty()``) if the config has no grouper.")
           .def("has_grouper", &DedispersionConfig::has_grouper,
-               "True if the grouper_* params are nonzero (i.e. the config specifies a grouper)")
-          .def("_max_dm_reach", &DedispersionConfig::_max_dm_reach,
-               "The largest grouper_dm_reach that validate() accepts: the C++ constant\n"
-               "constants::bowtie_max_dm_reach (32), or less if the trees on either side of a DM\n"
-               "seam are small. (Mainly for testing.)")
+               "True if the config has a grouper (a ``grouper:`` block).")
           // Testing parameter
           .def_readwrite("max_gpu_clag", &DedispersionConfig::max_gpu_clag,
                "Testing parameter: limit on-GPU ring buffer clag (default=10000)")

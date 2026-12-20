@@ -15,7 +15,7 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
     Blocks until the producer (an FrbServer started with 'run server -e') connects, then builds
     the grouper from the handshake (the producer's plan, GPU, initial chunk and X-engine
     metadata), and feeds it the producer's batches (FrbGrouper.run()). The grouper is the
-    bowtie (GpuBowtieGrouper), which needs grouper params in the producer's dedispersion
+    bowtie (GpuBowtieGrouper), which needs a bowtie grouper in the producer's dedispersion
     config, or with toy=True the toy (ToyGrouper), which prints one line per chunk.
 
     'sifter_addr' is the sifter's 'ip:port', or None to run without a sifter (the events are
@@ -23,8 +23,8 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
 
     The other arguments are toy-only (they raise without toy=True):
 
-    - 'snr_threshold' (float or None): the toy's S/N threshold. If None, the producer's
-      grouper_snr_threshold, or 10 if its config has no grouper params.
+    - 'snr_threshold' (float or None): the toy's S/N threshold. If None, the snr_threshold of
+      the producer's grouper, or 10 if its config has no grouper.
     - 'delay' (seconds): an artificial per-chunk slowdown (ToyGrouper's 'delay').
     - 'histogram_stem' (str or None): on exit, write histograms of the steady-state coarse_snr
       values to '<histogram_stem>.pkl', and a plot to '<histogram_stem>.pdf' (see
@@ -69,7 +69,7 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
                 if snr_threshold is not None:
                     (threshold, source) = (float(snr_threshold), 'from the flag')
                 elif config.has_grouper():
-                    (threshold, source) = (float(config.grouper_snr_threshold), "from the producer's config")
+                    (threshold, source) = (float(config.grouper.snr_threshold), "from the producer's config")
                 else:
                     (threshold, source) = (10.0, 'default')
                 grouper = ToyGrouper(*args, snr_threshold=threshold, print_chunks=True, delay=delay,
@@ -77,12 +77,13 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
                 desc = f'toy grouper, snr_threshold {threshold} ({source})'
                 grouper_yaml = {'toy_grouper': True}
             else:
-                if not config.has_grouper():
-                    raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no grouper params"
-                                       f" (grouper_*), which the bowtie grouper needs. Use --toy for the toy grouper.")
+                if config.grouper.type != 'bowtie':
+                    raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no bowtie grouper,"
+                                       f" which the bowtie grouper needs. Use --toy for the toy grouper.")
                 grouper = GpuBowtieGrouper(*args)
-                desc = (f'bowtie grouper, snr_threshold {config.grouper_snr_threshold}, dm_reach {config.grouper_dm_reach},'
-                        f' waist_bins {config.grouper_waist_bins}, max_events {config.grouper_max_events_per_beam}')
+                gp = config.grouper.params
+                desc = (f"bowtie grouper, snr_threshold {config.grouper.snr_threshold}, dm_reach {gp['dm_reach']},"
+                        f" waist_bins {gp['waist_bins']}, max_events {gp['max_events_per_beam']}")
                 grouper_yaml = {'bowtie_grouper': True}
 
             grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))

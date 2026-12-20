@@ -3,6 +3,7 @@
 
 #include "FrbSnrMap.hpp"
 #include "FrbEventList.hpp"       // by-value members (the event queue), and get_events()
+#include "GrouperConfig.hpp"      // by-value members
 #include "ResourceTracker.hpp"
 
 #include <condition_variable>
@@ -98,8 +99,12 @@ struct GpuGrouperBase
     // Subclasses take any further arguments as constructor arguments.
     struct Params {
         // The plan supplies the beam layout and tree shapes that process_batch() checks its
-        // input against. (Only GpuBowtieGrouper reads the plan's grouper_* params.)
+        // input against.
         std::shared_ptr<DedispersionPlan> plan;
+
+        // The grouper's config (its type and params), which the subclass checks with its own
+        // validate_config(). If empty, the plan's (plan->config.grouper).
+        GrouperConfig grouper;
 
         int cuda_device_id = -1;                          // required
         long initial_chunk = 0;                           // = GpuDedisperser::Params::initial_chunk
@@ -123,6 +128,7 @@ struct GpuGrouperBase
 
     // From Params, immutable.
     std::shared_ptr<DedispersionPlan> plan;
+    GrouperConfig grouper_config;   // Params::grouper, or the plan's if that is empty
     int cuda_device_id = -1;
     long initial_chunk = 0;
     std::shared_ptr<XEngineMetadata> xmd;
@@ -269,6 +275,13 @@ protected:
     void _flush(const FrbSnrMap &scratch_batch, const ksgpu::Array<ulong> &zeroed_scratch,
                 cudaStream_t stream);
 };
+
+
+// Builds the C++ grouper that 'params.grouper' names (or the plan's grouper, if that is empty):
+// today only GpuBowtieGrouper ('bowtie'), with GpuBowtieGrouper::create(params, nevent_slots).
+// Throws for a python grouper type: python groupers run in a grouper process
+// ('pirate_frb run grouper', fed by 'run server -e'), or offline.
+std::shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params, long nevent_slots = 0);
 
 
 }  // namespace pirate

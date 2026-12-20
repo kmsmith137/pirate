@@ -40,13 +40,18 @@ import os
 from .utils import atomic_print
 
 
-# The four bowtie grouper params: (DedispersionConfig attribute, command-line flag, name in the output).
+# The four bowtie grouper params: (GrouperConfig key, command-line flag, name in the output).
 GROUPER_PARAMS = (
-    ('grouper_snr_threshold', '--snr-threshold', 'snr_threshold'),
-    ('grouper_dm_reach', '--dm-reach', 'dm_reach'),
-    ('grouper_waist_bins', '--waist-bins', 'waist_bins'),
-    ('grouper_max_events_per_beam', '--max-events', 'max_events'),
+    ('snr_threshold', '--snr-threshold', 'snr_threshold'),
+    ('dm_reach', '--dm-reach', 'dm_reach'),
+    ('waist_bins', '--waist-bins', 'waist_bins'),
+    ('max_events_per_beam', '--max-events', 'max_events'),
 )
+
+
+def bowtie_param(grouper_config, key):
+    """The value of one of the bowtie params in GROUPER_PARAMS, from a GrouperConfig."""
+    return grouper_config.snr_threshold if (key == 'snr_threshold') else grouper_config.params[key]
 
 _TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')
 
@@ -94,22 +99,33 @@ def find_snrmap_files(paths):
 
 
 def grouper_config(file_config, overrides, need_grouper_params=True):
-    """Returns a copy of 'file_config' with the grouper params of 'overrides' (a dict
-    {config attribute: value}, see GROUPER_PARAMS) applied. If 'need_grouper_params' is True
-    (the bowtie), raises ValueError if the result has no grouper params, naming the missing
-    flags."""
+    """Returns a copy of 'file_config'. If 'need_grouper_params' is True (the bowtie), its grouper
+    is a bowtie, with the files' bowtie params (if any) replaced by 'overrides' (a dict
+    {GrouperConfig key: value}, see GROUPER_PARAMS). Raises ValueError if the files have a
+    grouper of another type, or if they have none and 'overrides' doesn't give all four params
+    (naming the missing flags). If 'need_grouper_params' is False (the toy), the config is
+    unchanged."""
+
+    from .GrouperConfig import GrouperConfig
 
     config = file_config.clone()
-    for (attr, value) in overrides.items():
-        setattr(config, attr, value)
+    if not need_grouper_params:
+        return config
 
-    if need_grouper_params and not file_config.has_grouper():
-        missing = [flag for (attr, flag, _) in GROUPER_PARAMS if attr not in overrides]
+    fg = file_config.grouper
+    if fg.empty():
+        missing = [flag for (key, flag, _) in GROUPER_PARAMS if key not in overrides]
         if missing:
             raise ValueError(f"offline_grouper: the snrmap files' config has no grouper params, so all four flags"
                              f" are needed; missing: {', '.join(missing)}. For example,"
                              f" configs/dedispersion/chord_sb2_et.yml has --snr-threshold 9.0 --dm-reach 16"
                              f" --waist-bins 2 --max-events 10")
+    elif fg.type != 'bowtie':
+        raise ValueError(f"offline_grouper: the snrmap files' grouper has type {fg.type!r}, not 'bowtie'")
+
+    params = {key: (overrides[key] if (key in overrides) else bowtie_param(fg, key)) for (key, _, _) in GROUPER_PARAMS}
+    threshold = params.pop('snr_threshold')
+    config.grouper = GrouperConfig('bowtie', float(threshold), params)
     return config
 
 
@@ -169,7 +185,7 @@ def open_inputs(paths, overrides, need_grouper_params=True):
     """Opens and checks the snrmap files named by 'paths' (see find_snrmap_files()), before any
     GPU work.
 
-    'overrides' is a dict {config attribute: value} of grouper params (see GROUPER_PARAMS), which
+    'overrides' is a dict {GrouperConfig key: value} of bowtie params (see GROUPER_PARAMS), which
     replace the files' own. Unless 'need_grouper_params' is False (the toy, which doesn't read
     them), the result must have grouper params (see grouper_config()). Every file must have the
     same config (after the overrides) and the same timing, and two files of one beam must not
@@ -333,7 +349,7 @@ def run_offline_grouper(paths, verbose=False, snr_threshold=None, dm_reach=None,
         params, all four are required.
     toy : bool
         If True, the grouper is the toy (ToyGrouper), whose only param is 'snr_threshold': if
-        None, the files' grouper_snr_threshold, or 10 if the files have no grouper params. The
+        None, the snr_threshold of the files' grouper, or 10 if the files have no grouper. The
         other three params must be None.
     """
 
@@ -348,21 +364,21 @@ def run_offline_grouper(paths, verbose=False, snr_threshold=None, dm_reach=None,
         if snr_threshold is not None:
             (toy_threshold, source) = (float(snr_threshold), 'from the flag')
         elif config.has_grouper():
-            (toy_threshold, source) = (float(config.grouper_snr_threshold), 'from the files')
+            (toy_threshold, source) = (float(config.grouper.snr_threshold), 'from the files')
         else:
             (toy_threshold, source) = (10.0, 'default')
         make_grouper = toy_factory(toy_threshold)
         grouper_desc = f'toy, snr_threshold {toy_threshold} ({source})'
     else:
         overrides = {}
-        for ((attr, _, _), value) in zip(GROUPER_PARAMS, (snr_threshold, dm_reach, waist_bins, max_events)):
+        for ((key, _, _), value) in zip(GROUPER_PARAMS, (snr_threshold, dm_reach, waist_bins, max_events)):
             if value is not None:
-                overrides[attr] = value
+                overrides[key] = value
 
         segments, plan, config = open_inputs(paths, overrides)
         make_grouper = make_bowtie
-        params = ', '.join(f'{name} {getattr(config, attr)}' for (attr, _, name) in GROUPER_PARAMS)
-        flagged = [name for (attr, _, name) in GROUPER_PARAMS if attr in overrides]
+        params = ', '.join(f'{name} {bowtie_param(config.grouper, key)}' for (key, _, name) in GROUPER_PARAMS)
+        flagged = [name for (key, _, name) in GROUPER_PARAMS if key in overrides]
         source = ('from the files' if not flagged else 'from the flags' if (len(flagged) == len(GROUPER_PARAMS))
                   else f"from the files, except {', '.join(flagged)} from the flags")
         grouper_desc = f'{params} ({source})'

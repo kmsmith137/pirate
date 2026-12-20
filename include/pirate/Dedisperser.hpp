@@ -213,7 +213,7 @@ struct GpuDedisperser
 
     // Static member function: do one test run with specified configuration.
     // nbatches_out=0 defaults to nstreams; nbatches_wt=0 defaults to nbatches_out.
-    // If use_grouper is true, the config must have a grouper (DedispersionConfig::has_grouper()),
+    // If use_grouper is true, the config must have a bowtie grouper (DedispersionConfig::grouper),
     // and host_only must be false: the test attaches a GpuBowtieGrouper, and checks its event
     // lists (GpuGrouperBase::get_events()) against ReferenceBowtieGrouper.
     static void test_one(const DedispersionConfig &config, long nchunks,
