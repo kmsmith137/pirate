@@ -420,6 +420,7 @@ PYFILES = \
   pirate_frb/run_toy_sifter.py \
   pirate_frb/ToyGrouper.py \
   pirate_frb/GrouperConfig.py \
+  pirate_frb/make_grouper.py \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \

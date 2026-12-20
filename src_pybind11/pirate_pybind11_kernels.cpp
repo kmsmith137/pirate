@@ -69,12 +69,13 @@ struct PyPythonGrouper : public PythonGrouper, public py::trampoline_self_life_s
 {
     PyPythonGrouper(const std::shared_ptr<DedispersionPlan> &plan, int cuda_device_id, long initial_chunk,
                     const std::shared_ptr<XEngineMetadata> &xmd, const std::shared_ptr<FrbSifterClient> &sifter_client,
-                    long flush_nchunks) :
-        PythonGrouper(_params(plan, cuda_device_id, initial_chunk, xmd, sifter_client), flush_nchunks)
+                    long flush_nchunks, const std::optional<GrouperConfig> &grouper_config) :
+        PythonGrouper(_params(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config), flush_nchunks)
     { }
 
     static GpuGrouperBase::Params _params(const std::shared_ptr<DedispersionPlan> &plan, int cuda_device_id, long initial_chunk,
-                                          const std::shared_ptr<XEngineMetadata> &xmd, const std::shared_ptr<FrbSifterClient> &sifter_client)
+                                          const std::shared_ptr<XEngineMetadata> &xmd, const std::shared_ptr<FrbSifterClient> &sifter_client,
+                                          const std::optional<GrouperConfig> &grouper_config)
     {
         GpuGrouperBase::Params params;
         params.plan = plan;
@@ -82,6 +83,8 @@ struct PyPythonGrouper : public PythonGrouper, public py::trampoline_self_life_s
         params.initial_chunk = initial_chunk;
         params.xmd = xmd;
         params.sifter_client = sifter_client;
+        if (grouper_config)
+            params.grouper = *grouper_config;
         return params;
     }
 
@@ -1375,11 +1378,12 @@ void register_kernel_bindings(pybind11::module &m)
     // _process_batch() hook, create_events(), steady_state_mask() and full_steady_ichunk.
     py::class_<PythonGrouper, GpuGrouperBase, PyPythonGrouper, py::smart_holder>(m, "PythonGrouper", py::dynamic_attr())
           .def(py::init<const std::shared_ptr<DedispersionPlan> &, int, long, const std::shared_ptr<XEngineMetadata> &,
-                        const std::shared_ptr<FrbSifterClient> &, long>(),
+                        const std::shared_ptr<FrbSifterClient> &, long, const std::optional<GrouperConfig> &>(),
                py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
                py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
-               py::arg("flush_nchunks") = 0)
+               py::arg("flush_nchunks") = 0,
+               py::arg("grouper_config") = py::none())
     ;
 
     // ReferenceBowtieGrouper: the CPU reference for GpuBowtieGrouper, bound as the oracle of a

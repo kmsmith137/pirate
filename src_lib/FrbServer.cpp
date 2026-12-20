@@ -907,15 +907,15 @@ void FrbServer::_processing_thread_main()
 
     _check_stopped("FrbServer::processing_thread_main");
 
-    // Bowtie mode: send the sifter its configuration now, before the slow GpuDedisperser
+    // In-process grouper: send the sifter its configuration now, before the slow GpuDedisperser
     // create/allocate below, so that an unreachable or rejecting sifter fails early. The two
-    // yaml strings are the ones the external grouper's handshake sends (see
-    // GpuExternalGrouper.cpp). The grouper yaml is a placeholder, since the bowtie's params are
-    // in the config yaml. search_ip_addr is our RPC address, at which the sifter can call back.
+    // config yaml strings are the ones the external grouper's handshake sends (see
+    // GpuExternalGrouper.cpp), and the grouper yaml is the grouper's block (GrouperConfig).
+    // search_ip_addr is our RPC address, at which the sifter can call back.
     if (params.sifter_client) {
         params.sifter_client->send_configuration(*m, plan_p->config.time_samples_per_chunk,
                                                  plan_p->config.to_yaml_string(), plan_p->to_yaml_string(),
-                                                 "bowtie_grouper: true\n", params.rpc_server_address);
+                                                 plan_p->config.grouper.to_yaml_string(), params.rpc_server_address);
         AtomicPrint() << "FrbServer: the sifter at " << params.sifter_client->params.sifter_ip_addr
                       << " accepted the configuration";
         _check_stopped("FrbServer::processing_thread_main");

@@ -1,0 +1,19 @@
+# bowtie.yml: the bowtie grouper (GpuBowtieGrouper), with the CHORD values of
+# configs/dedispersion/chord_sb2_et.yml.
+#
+# A "grouper-only" file: any yaml file with a top-level 'grouper:' block names a grouper
+# (see include/pirate/GrouperConfig.hpp), so this block could also live in a dedispersion
+# config. Use it with 'pirate_frb run offline_grouper -c' or 'pirate_frb run grouper -c'.
+#
+# A cell of a tree's coarse SNR array is an event if its S/N is at least snr_threshold, and
+# it beats every cell in a "bowtie" around it. The bowtie spans dm_reach DM rows above and
+# below the cell, and in the cell's own row it spans waist_bins time columns on either side.
+# Both are in units of each tree's own output cells. Each chunk reports at most
+# max_events_per_beam events per beam (the best ones). See include/pirate/GpuBowtieGrouper.hpp.
+
+grouper:
+    type: bowtie
+    snr_threshold: 9.0
+    dm_reach: 16
+    waist_bins: 2
+    max_events_per_beam: 10

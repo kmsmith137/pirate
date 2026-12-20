@@ -216,7 +216,79 @@ def _raises(f, what, words=()):
 
 def test_grouper_config():
     """The 'grouper:' block (GrouperConfig): round trips, grouper-only files, and single mutations
-    that must raise. This is the half for C++ grouper types (the bowtie)."""
+    that must raise, for C++ grouper types (the bowtie, _test_cpp_grouper_config()) and python
+    grouper types (_test_python_grouper_config())."""
+
+    _test_cpp_grouper_config()
+    _test_python_grouper_config()
+
+
+def _random_param_value():
+    """A random python scalar for a grouper param: an int, a float, a bool, or a string (some of
+    which read back as another type unless quoted, e.g. '16' or 'true')."""
+    u = np.random.uniform()
+    if u < 0.3:
+        return int(np.random.randint(-1000, 1000))
+    if u < 0.55:
+        return float(np.random.choice([np.random.uniform(-10, 10), 10.0 ** np.random.uniform(-30, 30), 0.5, 1e20]))
+    if u < 0.65:
+        return bool(np.random.randint(2))
+    return str(np.random.choice(['discard', 'emit_partial', '16', '1.5', 'true', 'null', 'a b', '', 'x:y']))
+
+
+def _test_python_grouper_config():
+    """The half for python grouper types: blocks that C++ doesn't interpret round-trip
+    unchanged, and python's GrouperConfig.validate() checks them."""
+
+    import os
+    import tempfile
+
+    from ..pirate_pybind11 import DedispersionPlan
+    from ..GrouperConfig import GrouperConfig
+    from ..make_grouper import GROUPER_CLASSES
+
+    config = DedispersionConfig.make_random(max_toplevel_rank=8, gpu_valid=False)
+    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
+    thr = float(np.random.choice([9.0, np.random.uniform(0.1, 50)]))
+
+    # A random python type: the toy, or an unregistered type with random params.
+    if np.random.uniform() < 0.3:
+        gc = GrouperConfig('toy', thr)
+    else:
+        name = 'pyg_' + ''.join(np.random.choice(list('abcxyz019_'), size=np.random.randint(1, 8)))
+        params = {f'k{i}_' + str(np.random.randint(100)): _random_param_value() for i in range(np.random.randint(0, 7))}
+        gc = GrouperConfig(name, thr, params)
+
+    # Round trip through C++: config -> yaml -> config, and a grouper-only file.
+    config.grouper = gc
+    s = config.to_yaml_string()
+    c2 = DedispersionConfig.from_yaml_string(s)
+    assert c2.to_yaml_string() == s
+    assert c2.grouper.to_yaml_string() == gc.to_yaml_string()
+    assert c2.grouper.params == gc.params, (c2.grouper.params, gc.params)
+    assert (c2.grouper.type, c2.grouper.snr_threshold) == (gc.type, gc.snr_threshold)
+
+    with tempfile.TemporaryDirectory(prefix='pirate_test_grouper_config_') as tmpdir:
+        fn = os.path.join(tmpdir, 'g.yml')
+        with open(fn, 'w') as f:
+            f.write('grouper:\n' + ''.join(f'    {line}\n' for line in gc.to_yaml_string().splitlines()))
+        g3 = GrouperConfig.from_yaml_file(fn)
+        assert g3.to_yaml_string() == gc.to_yaml_string()
+        assert g3.params == gc.params
+
+    # Python's validate(): the toy passes (and a toy with any other key fails); an unknown type
+    # fails, naming the known types. Neither depends on the plan.
+    p = plan if (np.random.uniform() < 0.5) else None
+    if gc.type == 'toy':
+        gc.validate(p)
+        k = 'k' + str(np.random.randint(100))
+        _raises(lambda: GrouperConfig('toy', thr, {k: 1}).validate(p), 'a toy key', [k])
+    else:
+        _raises(lambda: gc.validate(p), 'an unknown type', [gc.type] + sorted(GROUPER_CLASSES))
+
+
+def _test_cpp_grouper_config():
+    """The half for C++ grouper types (the bowtie)."""
 
     import os
     import tempfile

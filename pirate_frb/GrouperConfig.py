@@ -68,11 +68,23 @@ class GrouperConfigInjections:
         """Check the block. Raises on any failure.
 
         The generic checks (``type`` is an identifier, ``snr_threshold`` is finite and > 0,
-        the keys are distinct), then the grouper class's own checks: for a C++ grouper
-        (``is_cpp_type()``), its ``validate_config()``. If ``plan`` is None, only the checks
-        that need no plan. An empty config (no grouper) passes.
+        the keys are distinct), then the grouper class's own checks: its
+        ``validate_config(self, plan)``, for any type in ``make_grouper.GROUPER_CLASSES``. An
+        unknown type raises, listing the known ones. If ``plan`` is None, only the checks that
+        need no plan. An empty config (no grouper) passes.
+
+        (C++ callers, e.g. ``DedispersionConfig.validate()``, reach only the C++ groupers'
+        checks. Python drivers call this method before any GPU work, so that python groupers'
+        configs are checked too.)
         """
+        # The generic checks, and the C++ groupers' validate_config().
         self._cpp_validate(plan)
+
+        if self.empty() or self.is_cpp_type():
+            return
+
+        from .make_grouper import grouper_class
+        grouper_class(self.type).validate_config(self, plan)
 
     def __repr__(self):
         return f'GrouperConfig({self.type!r}, {self.snr_threshold!r}, {self.params!r})'

@@ -1,0 +1,12 @@
+# toy.yml: the toy grouper (ToyGrouper, pirate_frb/ToyGrouper.py).
+#
+# A "grouper-only" file: any yaml file with a top-level 'grouper:' block names a grouper
+# (see include/pirate/GrouperConfig.hpp), so this block could also live in a dedispersion
+# config. Use it with 'pirate_frb run offline_grouper -c' or 'pirate_frb run grouper -c'.
+#
+# For each chunk and beam, the toy makes at most one event, at the beam's best cell over all
+# trees, DMs and times, if its S/N is at least snr_threshold. It has no other params.
+
+grouper:
+    type: toy
+    snr_threshold: 9.0

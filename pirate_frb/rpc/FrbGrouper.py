@@ -33,8 +33,8 @@ class FrbGrouperInjections:
     Usage::
 
         with pirate_frb.rpc.FrbGrouper('127.0.0.1:7000', restore_cuda_device=False) as g:
-            grouper = ToyGrouper(g.dedispersion_plan, g.cuda_device_id, g.initial_chunk,
-                                 g.xengine_metadata, sifter_client, snr_threshold=9.0)
+            grouper = make_grouper(GrouperConfig('toy', 9.0), g.dedispersion_plan, g.cuda_device_id,
+                                   g.initial_chunk, g.xengine_metadata, sifter_client)
             n = g.run(grouper)     # returns when the producer disconnects
 
     The context manager blocks until the producer connects and its handshake is processed,

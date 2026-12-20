@@ -76,7 +76,6 @@ from ..pirate_pybind11 import (
     DedispersionPlan,
     FrbServer,
     FrbGrouperClient,
-    GpuBowtieGrouper,
     GpuDedisperser,
     ReferenceDedisperser,
     ReferenceDequantizationKernel,
@@ -85,6 +84,7 @@ from ..pirate_pybind11 import (
 )
 from ..Hardware import Hardware
 from ..kernels import PythonGrouper
+from ..make_grouper import make_grouper
 from ..rpc import FrbEventList, FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
@@ -426,7 +426,7 @@ class ServerTester:
         dev = ksgpu.get_cuda_device()
         plan_tmp = DedispersionPlan(config)
         sp_tmp = CudaStreamPool(nab)
-        grouper_tmp = GpuBowtieGrouper(plan_tmp, cuda_device_id=dev) if (self.mode == 'bowtie') else None
+        grouper_tmp = make_grouper(config.grouper, plan_tmp, dev) if (self.mode == 'bowtie') else None
         dd_tmp = GpuDedisperser(plan_tmp, sp_tmp, cuda_device_id=dev, num_consumers=1,
                                 nbatches_out=2*nab, nbatches_wt=self.nbw, grouper=grouper_tmp)
         gmem = dd_tmp.resource_tracker.get_gmem_footprint()
@@ -731,8 +731,10 @@ class ServerTester:
         assert c.search_ip_addr == f"127.0.0.1:{p['rpc_port']}", c.search_ip_addr
         assert len(c.dedispersion_plan_yaml) > 0
 
+        # The grouper yaml is the block in use, which is the config's.
         cfg, sent = p['config'], DedispersionConfig.from_yaml_string(c.pirate_yaml)
         assert sent.grouper.to_yaml_string() == cfg.grouper.to_yaml_string(), (sent.grouper, cfg.grouper)
+        assert c.grouper_yaml == cfg.grouper.to_yaml_string(), (c.grouper_yaml, cfg.grouper)
 
     def _wait_for_sifter_message(self, z, timeout=180.0):
         """Bowtie mode: wait for the sifter's message z (zero-based), and return it.

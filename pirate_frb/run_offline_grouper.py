@@ -253,10 +253,11 @@ def make_bowtie(plan, cuda_device_id, initial_chunk, xmd):
 
 def toy_factory(snr_threshold):
     """Returns a grouper factory for run_segment(): the toy, with the given S/N threshold."""
+    from .GrouperConfig import GrouperConfig
     from .ToyGrouper import ToyGrouper
 
     def make_toy(plan, cuda_device_id, initial_chunk, xmd):
-        return ToyGrouper(plan, cuda_device_id, initial_chunk, xmd, snr_threshold=snr_threshold)
+        return ToyGrouper(plan, cuda_device_id, initial_chunk, xmd, grouper_config=GrouperConfig('toy', snr_threshold))
 
     return make_toy
 

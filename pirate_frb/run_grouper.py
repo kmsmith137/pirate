@@ -33,9 +33,9 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
 
     # Imported here (not at module top) so 'import pirate_frb' stays light.
     from .core import BumpAllocator
-    from .kernels import GpuBowtieGrouper
+    from .GrouperConfig import GrouperConfig
+    from .make_grouper import make_grouper
     from .rpc import FrbGrouper, FrbSifterClient
-    from .ToyGrouper import ToyGrouper
 
     if not toy:
         given = [name for (name, given) in (('snr_threshold', snr_threshold is not None), ('delay', delay != 0),
@@ -72,20 +72,19 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
                     (threshold, source) = (float(config.grouper.snr_threshold), "from the producer's config")
                 else:
                     (threshold, source) = (10.0, 'default')
-                grouper = ToyGrouper(*args, snr_threshold=threshold, print_chunks=True, delay=delay,
-                                     histogram=(histogram_stem is not None))
+                gc = GrouperConfig('toy', threshold)
+                options = dict(print_chunks=True, delay=delay, histogram=(histogram_stem is not None))
                 desc = f'toy grouper, snr_threshold {threshold} ({source})'
-                grouper_yaml = {'toy_grouper': True}
             else:
                 if config.grouper.type != 'bowtie':
                     raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no bowtie grouper,"
                                        f" which the bowtie grouper needs. Use --toy for the toy grouper.")
-                grouper = GpuBowtieGrouper(*args)
+                (gc, options) = (config.grouper, {})
                 gp = config.grouper.params
                 desc = (f"bowtie grouper, snr_threshold {config.grouper.snr_threshold}, dm_reach {gp['dm_reach']},"
                         f" waist_bins {gp['waist_bins']}, max_events {gp['max_events_per_beam']}")
-                grouper_yaml = {'bowtie_grouper': True}
 
+            grouper = make_grouper(gc, *args, **options)
             grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
 
             if sifter is not None:
@@ -93,7 +92,8 @@ def run_grouper(grouper_addr, toy=False, sifter_addr=None, snr_threshold=None, d
                 sifter.send_configuration(fg.xengine_metadata, fg.nt_in,
                                           pirate_yaml=fg.dedispersion_config_yaml_string,
                                           dedispersion_plan_yaml=fg.dedispersion_plan_yaml_string,
-                                          grouper_yaml=grouper_yaml, search_ip_addr=fg.search_ip_addr)
+                                          grouper_yaml=grouper.grouper_config.to_yaml_string(),
+                                          search_ip_addr=fg.search_ip_addr)
                 atomic_print(f'{grouper_addr}: connected to sifter at {sifter.sifter_ip_addr}, sent ConfigMessage')
 
             atomic_print(f'{grouper_addr}: running the {desc}')

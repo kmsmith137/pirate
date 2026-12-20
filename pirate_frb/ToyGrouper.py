@@ -22,7 +22,8 @@ class ToyGrouper(PythonGrouper):
     For each chunk and beam, it makes at most one event, at the beam's best candidate over all
     trees, DMs and times. A cell is a candidate if its S/N is finite and ``>= snr_threshold``
     (compared in float32), and its argmax token was written by a peak-finder (nonzero Dcore
-    field): the bowtie grouper's rule. The best candidate has the largest S/N; ties go to the
+    field): the bowtie grouper's rule. Its config is a GrouperConfig of type 'toy', whose only
+    param is ``snr_threshold`` (e.g. configs/grouper/toy.yml). The best candidate has the largest S/N; ties go to the
     lowest tree, then to the first cell in (DM, time) order. Each beam's ``coarse_snr_max`` is
     its largest finite positive S/N in the chunk (0 if none), whatever the threshold.
 
@@ -30,13 +31,13 @@ class ToyGrouper(PythonGrouper):
 
     Constructor::
 
-        ToyGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, *,
-                   snr_threshold, print_chunks=False, delay=0.0, histogram=False)
+        ToyGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
+                   grouper_config=None, *, print_chunks=False, delay=0.0, histogram=False)
 
-    The positional arguments are PythonGrouper's (``xmd`` is required). The keyword-only
-    arguments:
+    The positional arguments are PythonGrouper's (``xmd`` is required), and
+    ``grouper_config=None`` means the plan's (``plan.config.grouper``). The keyword-only
+    arguments are runtime options, not config params:
 
-    - ``snr_threshold`` (float) -- the candidate threshold (see above).
     - ``print_chunks`` (bool) -- if True, print one line per chunk, after the chunk's last
       batch: ``toy_grouper: beamset=B, ichunk=I, fpga=[F0:F1], coarse_snr_max=X, nevents=N``,
       where I is the zero-based chunk, [F0:F1] its FPGA counts, X the largest
@@ -46,21 +47,22 @@ class ToyGrouper(PythonGrouper):
     - ``histogram`` (bool) -- if True, accumulate S/N histograms of the steady-state coarse_snr
       values (a GpuGrouperHistogram), which ``write_histogram()`` writes.
 
-    Attributes (read-only): those of PythonGrouper, plus ``snr_threshold``, ``print_chunks``
-    and ``delay``.
+    Attributes (read-only): those of PythonGrouper, plus ``snr_threshold`` (from the config),
+    ``print_chunks`` and ``delay``.
     """
 
-    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, *,
-                 snr_threshold, print_chunks=False, delay=0.0, histogram=False):
+    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None, *,
+                 print_chunks=False, delay=0.0, histogram=False):
 
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0)
+        # The last positional argument is flush_nchunks: 0, since the toy decides each chunk as it
+        # arrives.
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
+        self.validate_config(self.grouper_config, plan)
 
-        if not np.isfinite(snr_threshold):
-            raise ValueError(f'ToyGrouper: snr_threshold must be finite, got {snr_threshold}')
         if not (delay >= 0):
             raise ValueError(f'ToyGrouper: delay must be >= 0, got {delay}')
 
-        self.snr_threshold = float(snr_threshold)
+        self.snr_threshold = float(self.grouper_config.snr_threshold)
         self.print_chunks = bool(print_chunks)
         self.delay = float(delay)
 
@@ -74,6 +76,20 @@ class ToyGrouper(PythonGrouper):
         # so far, and the event count.
         self._chunk_snr_max = 0.0
         self._chunk_nevents = 0
+
+    @classmethod
+    def validate_config(cls, grouper_config, plan=None):
+        """Check a GrouperConfig of type 'toy': its only param is ``snr_threshold``, finite and
+        > 0. Raises ValueError. ``plan`` adds no checks."""
+
+        gc = grouper_config
+        if gc.type != 'toy':
+            raise ValueError(f"ToyGrouper: expected a grouper config of type 'toy', got {gc.type!r}")
+        if gc.params:
+            raise ValueError(f"ToyGrouper: unexpected key(s) {', '.join(gc.params)} in the grouper config"
+                             f" (a toy's keys are type and snr_threshold)")
+        if not (np.isfinite(gc.snr_threshold) and (gc.snr_threshold > 0)):
+            raise ValueError(f'ToyGrouper: snr_threshold must be finite and > 0, got {gc.snr_threshold}')
 
     def _process_batch(self, batch):
         # The hook: see the PythonGrouper docstring. Everything runs on the GPU, on the current
