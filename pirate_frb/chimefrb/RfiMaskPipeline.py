@@ -54,7 +54,7 @@ class RfiMaskPipeline(GpuContainerBase):
             be a multiple of 32 (the output tile of GpuWiDownsamplingKernel).
         nfreq : int
             The channels of the full-resolution intensity: a multiple of ``nfreq_rfi``, and
-            not equal to it. (With nothing to downsample, the bracket would only copy the
+            not equal to it. (With nothing to downsample, the pipeline would only copy the
             intensity, and discard the transforms' changes to it; a Pipeline is what to use.)
         """
         (transforms, (nbeams, nfreq_in, nfreq_rfi, ntime)) = self.check_transforms(transforms)

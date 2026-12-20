@@ -249,8 +249,8 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). A CONTAINER -- a
     transform that runs other transforms, i.e. a :class:`GpuContainerBase` -- is the only
     kind whose ``from_yaml_dict`` takes ``classes``, and it is passed only to those, so that
-    a leaf transform's factory keeps the plain four-argument signature. A container needs it
-    in order to resolve its own elements, at any depth.
+    a leaf transform's factory keeps the plain signature (d, nbeams, nfreq, nfreq_rfi, ntime). A
+    container needs it in order to resolve its own elements, at any depth.
     """
 
     from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle

@@ -71,7 +71,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     // 8. 'warps_per_block' is a performance knob that must not change the result (the unit
     // test asserts bitwise agreement across settings); 32 is not offered because the fit's
     // registers would not fit a 1024-thread block. On an L40S at 16384 channels, the three
-    // settings are within 1% of each other, see time_selected().
+    // settings are within 3% of each other, see time_selected().
     GpuPolynomialDetrender(long nbeams, long nfreq, long nfreq_rfi, long ntime, long polydeg,
                            double epsilon, long nt_chunk, long warps_per_block = 16);
 

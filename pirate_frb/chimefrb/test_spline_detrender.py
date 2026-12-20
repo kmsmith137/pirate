@@ -32,7 +32,7 @@ from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples,
                         random_good_samples, random_weight_base)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .utils import pack_rfi_mask
 
 
 # The two shapes the old search's production RFI chain runs the detrender at, as
@@ -96,8 +96,8 @@ def random_config(rng):
 
 def random_config_r(rng):
     """Draw (nfreq, nfreq_rfi, nbins, epsilon, weight kind) for the GPU port, with a mask that
-    can express the weights: r = nfreq/nfreq_rfi is 1024 channels of the mask at a production
-    draw (random_config()), and otherwise 1, 2, 3 or 16. The kind is 'binary' at a production
+    can express the weights: nfreq_rfi = 1024 at a production draw (random_config()), so that
+    r = nfreq/nfreq_rfi is 1 or 16, and otherwise r is 1, 2, 3 or 16. The kind is 'binary' at a production
     draw, and otherwise None (a mix of BINARY_KINDS, see random_weights())."""
     (nfreq, nbins, epsilon, kind) = random_config(rng)
     if kind is not None:
@@ -173,7 +173,7 @@ def random_weights(rng, M, nfreq, nbins, T, kind=None, binary=False):
       ones         every weight 1
       binary       Bernoulli {0,1} at a per-column rate (a clipper's output mask)
       counts       integers 0..16, Binomial(16, p) (16x-downsampled clipper output)
-      continuous   uniform in [0, 2] (nothing in the pipeline makes these; the kernel
+      continuous   uniform in [0, 2] (nothing in the pipeline makes these; the reference
                    accepts them, and they are what pins the weighted fit)
       dead_run     ones with one contiguous zero run, often covering whole bins
       single       one nonzero channel: the fit passes through it exactly

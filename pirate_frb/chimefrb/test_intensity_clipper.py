@@ -143,7 +143,7 @@ def random_arrays(rng, B, F, T):
       - whole bad channels and whole bad time samples, which are the two RFI shapes
         'time' and 'freq' respectively exist to catch, plus isolated spikes for
         'none'. Without them a 2-6 sigma clip on clean Gaussian data masks nothing and
-        the whole test is a comparison of two untouched weight arrays;
+        the whole test is a comparison of two untouched masks;
       - a few percent of channels fully masked, constant, or near-constant at a large
         mean, which are the three ways to land on a variance-validity cutoff
         (testutils.plant_degenerate_rows()).
@@ -373,8 +373,8 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
     # Structural check 1: 'freq' equals 'time' on the transposed input, BITWISE.
     # The FREQ path transposes and then reduces rows, which is the same kernel on the same
     # values in the same order as the TIME path on pre-transposed input, so there is no
-    # roundoff to allow for -- provided GpuWiDownsamplingKernel's (1,1) transpose copies the
-    # intensity through exactly, which it does. This is the cheapest strong check on the
+    # roundoff to allow for -- provided the clipper's own transpose (clipper_transpose_kernel)
+    # copies the intensity and the mask bits through exactly, which it does. This is the cheapest strong check on the
     # transpose plumbing, and it needs no reference at all.
     if (Df == 1) and (Dt == 1) and (axis == 'freq'):
         ic_t = GpuIntensityClipper(B, T, F, F, 'time', sigma, 1, 1, niter,

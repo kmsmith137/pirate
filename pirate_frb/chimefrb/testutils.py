@@ -84,7 +84,7 @@ def plant_degenerate_rows(rng, draw, nrows, sel, rate=0.05):
     probability 'rate' per row.
 
     THESE THREE AND NO OTHERS, because they are the three ways a weighted variance comes
-    out INVALID, and a transform that rejects a row's variance zeroes every weight in that
+    out INVALID, and a transform that rejects a row's variance masks every sample in that
     row -- a decision with a blast radius no tolerance can absorb, so a test that never
     reaches it is not testing the branch that matters most:
 
@@ -121,7 +121,7 @@ def random_weight_base(rng, n, kind):
       binary       Bernoulli {0,1} at a per-vector rate p in [0.3, 1] -- a clipper's mask
       counts       integers 0..16, Binomial(16, p) -- 16x-downsampled clipper output
       continuous   uniform in [0, 2] -- nothing in the pipeline makes these, but the
-                   kernels accept them, and they are what pins the WEIGHTED fit down
+                   references accept them, and they are what pins the WEIGHTED fit down
 
     'p' is drawn only for the families that use it.
     """

@@ -107,8 +107,9 @@ struct GpuWrmsKernel
     // default and is not an oversight. Each step here ends in a block-wide reduction
     // whose cost grows with the warp count, while the work per block is fixed by L, so a
     // big block does more synchronizing and less summing: at (L, niter) = (1024, 9),
-    // 1024 threads measures 9x slower than 128. See time_selected(); 128 is best or
-    // within 2% of best at every configuration the RFI chain uses.
+    // 1024 threads measures 9x slower than 128 in launch(), and 11x in launch_masked().
+    // See time_selected(); 128 is best or within 4% of best at every configuration the RFI
+    // chain uses.
     GpuWrmsKernel(long L, long niter, double iter_sigma, bool two_pass,
                   long threads_per_block = 128);
 

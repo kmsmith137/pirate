@@ -55,9 +55,10 @@ struct GpuBadChannelMask : public GpuTransform
     //
     // The default is the smallest. A warp owns one channel, and masked channels usually come
     // in contiguous runs, so a large block piles a whole run's work onto a few SMs. On an
-    // L40S, 4 measures fastest on a contiguous run and on an all-channel mask, and within 5%
-    // of the fastest on the others, while 16 and 32 cost 20-25% on the contiguous run. Run
-    // time_selected() on a new GPU before assuming it still holds.
+    // L40S, at 8 beams of 1024 channels, every setting takes 3.3 to 4.1 us on each mask that
+    // time_selected() tries, little more than a cudaMemset of the whole mask (3.6 us), so the
+    // choice hardly matters there. Run time_selected() on a new GPU before assuming it still
+    // holds.
     GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long ntime,
                       const std::vector<std::pair<double,double>> &mask_ranges,
                       std::pair<double,double> freq_range,

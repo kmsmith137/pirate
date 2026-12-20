@@ -91,8 +91,8 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
 
 def random_coarse_geometry(rng):
     """Draw (nfreq_coarse, nupfreq) for a chain that random_chain() can build: with one fine channel
-    per coarse channel, any number of coarse channels; otherwise a multiple of 32 (an
-    RfiMaskPipeline's rule)."""
+    per coarse channel, 2, 4 or 32 coarse channels; otherwise 32 (an RfiMaskPipeline needs a
+    multiple of 32)."""
     nupfreq = int(rng.choice([1, 2, 16]))
     nfreq_coarse = int(rng.choice([2, 4, 32])) if (nupfreq == 1) else 32
     return (nfreq_coarse, nupfreq)

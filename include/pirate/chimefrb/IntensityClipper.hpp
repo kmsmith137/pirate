@@ -69,8 +69,8 @@ struct GpuIntensityClipper : public GpuClipperBase
     //
     // The default is 16, which is the MIDDLE of the menu -- GpuWiDownsamplingKernel wants 32 and
     // GpuWrmsKernel wants the smallest block on its own menu, and this kernel wants neither.
-    // 16 measures best or within 0.2% of best at every configuration the RFI chain uses,
-    // while 32 costs up to 7% of the whole transform. Three kernels in one port, three
+    // 16 measures within 1.3% of best at every configuration the RFI chain uses, while 32
+    // costs up to 26% of the whole transform. Three kernels in one port, three
     // different answers: run time_selected() on a new GPU rather than assuming any of
     // them carries over.
     GpuIntensityClipper(long nbeams, long nfreq, long ntime, long nt_chunk, ClipperAxis axis,

@@ -123,7 +123,8 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
     'ones' and 'binary', so that many 32-sample blocks have no masked sample, as in real data.
     Otherwise half of the channels are rescaled, and a few percent of the weights are set to
     exactly float32(w_cutoff), or to one of its two neighbors: 'w > w_cutoff' is the only sharp
-    decision that the mask filler makes.
+    decision that ReferenceMaskFillingKernel makes. (The unit tests use binary=True, since
+    GpuMaskFillingKernel takes a mask; the spot check rfi_mask_fill uses both.)
     """
     w = np.empty((nfreq, nt), dtype=np.float32)
     names = list(WEIGHT_PATTERNS)

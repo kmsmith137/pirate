@@ -64,7 +64,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     //
     // 'warps_per_block' is a performance knob for step 4's kernel only: it must not change
     // the result. Must be 4, 8, 16 or 32. Measured on an L40S at both production
-    // configurations, 4, 8 and 16 are within 0.1% of each other and 32 is about 0.5%
+    // configurations, 4, 8 and 16 are within 0.3% of each other and 32 is up to 0.5%
     // slower, so the default is 16. Do not assume a setting carries over from another
     // chimefrb kernel: the ones built so far have each wanted a different one.
     GpuStdDevClipper(long nbeams, long nfreq, long ntime, long nt_chunk, ClipperAxis axis,

@@ -177,10 +177,11 @@ class MyTransform(GpuPythonTransform):
 ```
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, ntime//32)`, one bit per sample,
-a set bit meaning good data. `unpack_rfi_mask(rfi_mask)` (in `pirate_frb.chimefrb.utils`) turns
-it into a bool array, and `rfi_mask &= pack_rfi_mask(keep)` masks the samples where `keep` is
-False. The intensity at a masked sample can be NaN, so select it out (`cp.where(good, intensity,
-0)`) rather than multiply it by zero.
+a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.chimefrb.utils`)
+turns it into a bool array of the intensity's shape, and `rfi_mask &= pack_rfi_mask(keep)` masks
+the samples where `keep` is False, with `keep` at the mask's resolution,
+`(nbeams, nfreq_rfi, ntime)`. The intensity at a masked sample can be NaN, so select it out
+(`cp.where(good, intensity, 0)`) rather than multiply it by zero.
 
 `ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`
 docstring states the contract (`launch_checked()` gets checked cupy arrays, views of the

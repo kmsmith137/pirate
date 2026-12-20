@@ -27,14 +27,15 @@ class ChimePreDedisperser:
     one chunk's ``nt`` samples. Inside, ``chunks_per_block = pipeline.ntime // nt`` consecutive
     chunks are decoded into one GPU block of intensity and RFI mask, the chain runs on it, and
     the extractor copies each chunk's window of the block's mask into its own slice of one GPU
-    array, from which :meth:`get_rfimask` copies. The RFI mask has one channel per coarse
-    channel of the chunks (``nfreq_coarse``), which must be the chain's ``nfreq_rfi``, and a
-    coarse channel is masked at a time sample if any of its fine channels is missing there
-    (see :class:`ChimeDequantizationKernel`). So chunks must arrive in time order, without gaps, and by
-    default the first chunk of every block must be aligned the way the CHIME L1 server aligned
-    its 4096-sample blocks (``ichunk % chunks_per_block == 0``, with ``ichunk = fpga_begin //
-    (fpga_counts_per_sample * nt)``) -- all of which is checked, so that a mistake is an
-    exception rather than a silently shifted mask.
+    array, from which :meth:`get_rfimask` copies. So chunks must arrive in time order, without
+    gaps, and by default the first chunk of every block must be aligned the way the CHIME L1
+    server aligned its 4096-sample blocks (``ichunk % chunks_per_block == 0``, with ``ichunk =
+    fpga_begin // (fpga_counts_per_sample * nt)``) -- all of which is checked, so that a
+    mistake is an exception rather than a silently shifted mask.
+
+    The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which
+    must be the chain's ``nfreq_rfi``, and a coarse channel is masked at a time sample if any
+    of its fine channels is missing there (see :class:`ChimeDequantizationKernel`).
 
     Meant for one producer thread calling ``put_chunk()`` and one consumer thread calling
     ``get_rfimask()``. The two alternate block by block: the ``put_chunk()`` call that

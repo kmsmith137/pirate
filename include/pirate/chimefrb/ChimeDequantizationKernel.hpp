@@ -30,12 +30,14 @@ namespace chimefrb {
 // channels of a coarse channel are missing together.) The intensity does not depend on this: every
 // sample gets its decoded value, missing or not.
 //
-// This is the GPU version of AssembledChunk::decode_intensity() and decode_weights(), with
-// apply_rfimask=false, whose header comment is the reference for the semantics (e.g. the
-// frequency ordering). The intensity agrees BIT FOR BIT, since it is one fused multiply-add on
-// both sides. The kernel does not use the RFI mask that is saved in a data file. A caller who
-// wants it can AND it with the output, since the two have the same layout. Note the class name:
-// pirate::GpuDequantizationKernel is a different operation on a different data format.
+// This is the GPU version of AssembledChunk::decode_intensity() with apply_rfimask=false, whose
+// header comment is the reference for the semantics (e.g. the frequency ordering). The
+// intensity agrees BIT FOR BIT, since it is one fused multiply-add on both sides. The mask is
+// AssembledChunk::decode_weights(apply_rfimask=false), reduced to the coarse channels as above.
+// The kernel does not use the RFI mask that is saved in a data file. A caller who wants it can
+// AND it with the output, since the two have the same layout when the file's nrfifreq equals
+// nfreq_coarse (as in every file we have). Note the class name: pirate::GpuDequantizationKernel
+// is a different operation on a different data format.
 //
 // The kernel does NOT copy anything to the GPU. Its inputs are GPU arrays; getting a chunk
 // there is the caller's job.

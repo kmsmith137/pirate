@@ -14,8 +14,10 @@ namespace chimefrb {
 // modify it. (The python side is pack_rfi_mask() and unpack_rfi_mask(), in
 // pirate_frb/chimefrb/utils.py.)
 //
-// An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). It is a uint32
-// array of shape (nbeams, nfreq_rfi, ntime/32), C-contiguous, where ntime is a multiple of 32.
+// An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a GpuTransform,
+// it is a uint32 array of shape (nbeams, nfreq_rfi, ntime/32), C-contiguous, where ntime is a
+// multiple of 32. Some kernels take a 2-d piece of one (one beam, or the rows of a statistic),
+// with the same layout along time.
 //
 //   - Time sample t is bit (t & 31) of word (t >> 5), where bit 0 is the least significant.
 //

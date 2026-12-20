@@ -281,7 +281,9 @@ masked if {\em any} of its 16 channels has $w_{ft} = 0$. This mask stays at 1K a
 the mask filler (\S\ref{sec:cf_rfi}--\S\ref{sec:cf_mask_filler}). On real data it loses nothing,
 since the 16 channels of a coarse channel are always missing together: none of 1266 files,
 sampled from 85 directories of saved data, has a coarse sample with only some of its channels
-masked. The masked 16K intensities keep their decoded values, as in the old code.
+masked, and neither has any of the 2639 blocks (10556 files) of two acquisitions, all 12
+beams of B0458+46 and one beam of B0037+56. The masked 16K intensities keep their decoded
+values, as in the old code.
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -686,8 +688,8 @@ variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
 from zero (the prelude of \S\ref{sec:cf_offline}).
-\item {\bf The mask.} Pirate's filler reads the 1K mask of \S\ref{sec:cf_decode}, and keeps its
-state per 16K channel: $w_{ft}$ in Eqs.~(\ref{eq:cf_mf_x})--(\ref{eq:cf_mf_V}) is the bit of
+\item {\bf The mask.} Pirate's filler reads the 1K mask that leaves \S\ref{sec:cf_16k}, and keeps
+its state per 16K channel: $w_{ft}$ in Eqs.~(\ref{eq:cf_mf_x})--(\ref{eq:cf_mf_V}) is the bit of
 channel $f$'s coarse channel, and the threshold $1/2$ has nothing left to decide. On real data
 this is the old filler's input.
 \end{itemize}

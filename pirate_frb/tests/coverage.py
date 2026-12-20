@@ -1258,7 +1258,7 @@ def _sec_chimefrb(rep, ndraw):
 
     rep.rate('config drawn from the production two', production, ndraw, (25, 50),
              'spends iterations at the shapes the port will run at')
-    # MEASURED at 29.8% +/- 0.3 over 20000 draws of random_config(), so the floor of 30 this
+    # MEASURED at 29.0% +/- 0.3 over 20000 draws of random_config_r(), so the floor of 30 this
     # row used to carry sat BELOW its own mean and the row read OUT about half the time. The
     # band is a tripwire on the full-band corner becoming unreachable, not a claim about the
     # rate, so it belongs several sigma clear on both sides.

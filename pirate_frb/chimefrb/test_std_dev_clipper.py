@@ -377,8 +377,8 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
 
     # Structural check 1: 'freq' equals 'time' on the transposed input, BITWISE, at
     # (1,1): the FREQ path transposes and reduces rows, then stage 2 sees the same values in
-    # the same order. That needs GpuWiDownsamplingKernel's (1,1) transpose to copy the intensity
-    # through exactly; (w*i)/w would move the variances by roundoff, and a stage-2 decision
+    # the same order. That needs the clipper's own transpose (clipper_transpose_kernel) to copy
+    # the intensity through exactly; (w*i)/w would move the variances by roundoff, and a stage-2 decision
     # within roundoff of its threshold would then flip.
     if (Df, Dt) == (1, 1) and (axis == 'freq'):
         sd_t = GpuStdDevClipper(B, T, F, F, 'time', sigma, 1, 1, two_pass, warps)
@@ -409,7 +409,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     assert np.array_equal(beam_zero, nvalid <= 1), 'a beam was zeroed whole iff n <= 1 failed'
 
     # Structural check 4: warps_per_block is a performance knob. Bitwise, because it touches
-    # only sd_apply, which involves no statistic.
+    # only the step-4 kernels (StdDevClipper.hpp), which involve no statistic.
     for w2 in WARP_COUNTS:
         if w2 != warps:
             sd2 = GpuStdDevClipper(B, F, T, T, axis, sigma, Df, Dt, two_pass, w2)

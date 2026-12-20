@@ -4,8 +4,8 @@ The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybin
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
 needs, with ksgpu.inject_methods, and re-exports them. Three kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
-default on the two compute kernels' launch(), and the yaml / legacy-json methods of the five
-ported RFI transforms.
+default on the two compute kernels' launch() and launch_masked(), and the yaml / legacy-json
+methods of the five ported RFI transforms.
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -161,9 +161,9 @@ class GpuTransformInjections:
 # The two compute kernels. Unlike everything else in this file these are NOT transforms:
 # they do not subclass GpuTransform and a Pipeline cannot run them. They are the pieces the
 # clippers are built from, exposed to python because the unit tests rebuild a clipper out of
-# them and compare. Each injection does one thing -- give launch() and launch_masked() a
-# stream=None default meaning "the current cupy stream", since the C++ signature takes a raw
-# stream pointer -- and allows None for an array that the caller does not need to supply.
+# them and compare. Each injection gives launch() and launch_masked() a stream=None default
+# meaning "the current cupy stream", since the C++ signature takes a raw stream pointer, and
+# lets the caller pass None for an array that it does not need (out_w, scratch).
 
 
 @ksgpu.inject_methods(GpuWiDownsamplingKernel)

@@ -2,8 +2,9 @@
 """Spot test: the frequency-direction spline detrender, pirate vs rf_kernels.
 
 Compares pirate_frb.chimefrb.ReferenceSplineDetrender -- and GpuSplineDetrender, when
-cupy is available -- against rf_kernels::spline_detrender, at the two shapes the old
-search's production RFI chain runs it at.
+cupy is available, on weights 0 and 1 (the 16K shape only), which its RFI mask can
+express -- against rf_kernels::spline_detrender, at the two shapes the old search's
+production RFI chain runs it at.
 
 WHY THIS TEST EXISTS. The routine unit test ('pirate_frb test --cfrb') compares the CUDA
 kernel against the numpy reference, so it establishes that the two pirate

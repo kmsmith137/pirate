@@ -21,14 +21,13 @@ namespace chimefrb {
 //
 // Time is processed in order, in blocks of 32 samples. Each channel has a state, with three
 // numbers: V (running variance), D (the denominator of the running variance), and W (running
-// weight), all zero at the start of a stream. For a block with intensities I_t, where the sums
-// run over the good samples:
+// weight), all zero at the start of a stream. For a block with intensities I_t:
 //
 //     wbar = (number of good samples) / 32
 //     a = (1 - var_weight) * D
 //     b = var_weight * wbar
 //
-//     V <- (a*V + b*v) / (a+b),  where v = (mean of I_t^2)    [unless b=0]
+//     V <- (a*V + b*v) / (a+b),  where v = (mean of I_t^2 over the good samples)    [unless b=0]
 //     D <- a+b
 //     W <- wbar, but changing by at most w_clamp
 //
@@ -57,8 +56,9 @@ namespace chimefrb {
 // equal to NaN, and it stays NaN.
 //
 // PERFORMANCE. The kernel is limited by global memory bandwidth. On an L40S, it takes 0.9 ms
-// to process one beam at (nfreq, nt) = (16384, 4096), and less if many samples are masked, since
-// their intensity is not read. See time_selected().
+// to process one beam at (nfreq, nt) = (16384, 4096), and less if many samples are masked in
+// contiguous runs, as in real data, since their intensity is not read: 0.74 ms on a block of
+// CHIME data with 47% of its samples masked. See time_selected().
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 

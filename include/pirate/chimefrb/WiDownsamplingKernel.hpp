@@ -64,10 +64,10 @@ struct GpuWiDownsamplingKernel
     // so each thread handles (32 / warps_per_block) cells. Must be 4, 8, 16 or 32, and
     // must not change the result.
     //
-    // The default is the largest value because that is what measures fastest on an
-    // L40S, at every configuration the old RFI chain uses -- by 1% where the block
-    // count is already large, and by 5% on the pure transpose. Run time_selected() on
-    // a new GPU before assuming it still holds.
+    // The default is the largest value because that is what measures fastest, or within
+    // 1.2% of fastest, on an L40S at every configuration the old RFI chain uses, in both
+    // launch() and launch_masked() -- and fastest by 5% on the pure transpose. Run
+    // time_selected() on a new GPU before assuming it still holds.
     GpuWiDownsamplingKernel(long Df, long Dt, bool transpose, long warps_per_block = 32);
 
     const long Df;                // frequency downsampling factor

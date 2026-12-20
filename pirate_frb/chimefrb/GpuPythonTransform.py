@@ -51,8 +51,10 @@ class GpuPythonTransform(GpuTransform):
     - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, ntime), and ``rfi_mask`` a
       cupy uint32 array of shape (nbeams, nfreq_rfi, ntime//32), one bit per sample, a set bit
       meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
-      neither). :func:`~pirate_frb.chimefrb.utils.unpack_rfi_mask` turns the mask into a bool
-      array, and ``rfi_mask &= pack_rfi_mask(keep)`` masks the samples where ``keep`` is False.
+      neither). ``unpack_rfi_mask(rfi_mask, nfreq)``
+      (:func:`~pirate_frb.chimefrb.utils.unpack_rfi_mask`) turns the mask into a bool array of
+      the intensity's shape, and ``rfi_mask &= pack_rfi_mask(keep)`` masks the samples where
+      ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_rfi, ntime).
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
       ``cp.where(good, intensity, 0)``, never multiply -- and a row with no good samples must not
       divide by zero.
