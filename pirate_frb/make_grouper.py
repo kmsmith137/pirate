@@ -2,6 +2,7 @@
 
 from .kernels import GpuBowtieGrouper
 from .ToyGrouper import ToyGrouper
+from .two_stage_grouper import TwoStageGrouper
 
 
 # Every grouper type, and its class. Each class takes the same constructor arguments,
@@ -17,6 +18,7 @@ from .ToyGrouper import ToyGrouper
 GROUPER_CLASSES = {
     'bowtie': GpuBowtieGrouper,
     'toy': ToyGrouper,
+    'two_stage': TwoStageGrouper,
 }
 
 

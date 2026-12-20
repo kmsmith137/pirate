@@ -49,6 +49,7 @@ from .ChordIncoherentFile import ChordIncoherentFile
 from .run_offline_dedisperser import run_offline_dedisperser
 from .run_offline_grouper import run_offline_grouper
 from .ToyGrouper import ToyGrouper
+from .two_stage_grouper import TwoStageGrouper
 from .make_grouper import make_grouper
 
 # GpuDedisperser carries method injections, so it is imported from its per-class

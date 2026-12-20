@@ -47,7 +47,7 @@ from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
-from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
+from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper, coarse_snr_max
 from .test_decode_argmax import _token, _draw_dcores
 from .test_sifter_client import _CaptureFd
 
@@ -57,6 +57,9 @@ from .test_sifter_client import _CaptureFd
 _EXAMPLE_BLOCKS = {
     'bowtie': lambda plan: GpuBowtieGrouper.make_random_config(plan),
     'toy': lambda plan: GrouperConfig('toy', float(np.random.choice([7.5, 9.0, 10.0]))),
+    'two_stage': lambda plan: GrouperConfig('two_stage', 10.0, dict(dm_reach=8, waist_bins=1, halo_size=2, dm_tolerance=1.5,
+                                                                    time_tolerance=1.5, timeout_ms=400,
+                                                                    timeout_policy='discard')),
 }
 
 
@@ -185,7 +188,7 @@ def _test_offline_grouper(iteration, tmpdir):
         x = np.concatenate([a.astype(np.float32).ravel() for a in sp.snr])
         x = x[np.isfinite(x) & (x > 0)]
         want_max = float(x.max()) if (x.size > 0) else 0.0
-        got_max = max(float(ev.coarse_snr_max[0]) for ev in lists)
+        got_max = max((x for x in map(coarse_snr_max, lists) if (x is not None)), default=0.0)
         assert got_max == want_max, f'beam {sp.beam_id}: max coarse_snr_max {got_max}, expected {want_max}'
 
     interrupt = 'not run'
@@ -705,23 +708,25 @@ def _check_cli(case, oracle, flush_nchunks, verbose):
     by_chunk = {}
     for (sp, lists) in zip(case.segments, oracle):
         for (k, ev) in enumerate(lists):
-            by_chunk.setdefault(ev.ichunk, []).append((sp.beam_id, k >= sp.nchunks, float(ev.coarse_snr_max[0]), ev))
+            by_chunk.setdefault(ev.ichunk, []).append((sp.beam_id, k >= sp.nchunks, coarse_snr_max(ev), ev))
 
     pos = 1
     for ichunk in sorted(by_chunk):
         calls = sorted(by_chunk[ichunk], key=lambda r: (r[0], r[1]))
-        cg = max(r[2] for r in calls)
+        present = [r[2] for r in calls if (r[2] is not None)]
+        cg = max(present) if present else None
+        fmt = lambda x: ' none' if (x is None) else f'{x:5.2f}'      # an empty coarse_snr_max prints as 'none'
         m = re.fullmatch(r'chunk (\d+)  beams (\d+)  max coarse_snr_max +(\S+) \(beam (\d+)\)  events (\d+)', lines[pos])
         assert m, lines[pos]
         assert int(m.group(1)) == ichunk, (lines[pos], ichunk)
         assert int(m.group(2)) == len(set(r[0] for r in calls)), lines[pos]
-        assert m.group(3) == f'{cg:.2f}', (lines[pos], cg)
+        assert m.group(3) == fmt(cg).strip(), (lines[pos], cg)
         assert int(m.group(4)) in [r[0] for r in calls if r[2] == cg], lines[pos]
         assert int(m.group(5)) == sum(r[3].size for r in calls), lines[pos]
         pos += 1
         if verbose:
             for (beam_id, is_flush, x, ev) in calls:
-                want = f'    beam {beam_id}  coarse_snr_max {x:5.2f}  events {ev.size}' + (' (flush)' if is_flush else '')
+                want = f'    beam {beam_id}  coarse_snr_max {fmt(x)}  events {ev.size}' + (' (flush)' if is_flush else '')
                 assert lines[pos] == want, (lines[pos], want)
                 pos += 1
                 for i in range(ev.size):

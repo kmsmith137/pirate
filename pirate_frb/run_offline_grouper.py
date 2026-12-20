@@ -281,6 +281,16 @@ def run_segment(segment, plan):
     return lists
 
 
+def coarse_snr_max(events):
+    """The coarse_snr_max of a one-beam FrbEventList (a float), or None if it has none (e.g. the
+    first call of the two-stage grouper, which reports one chunk late)."""
+    return float(events.coarse_snr_max[0]) if (events.coarse_snr_max.size > 0) else None
+
+
+def _fmt_cg(x):
+    return ' none' if (x is None) else f'{x:5.2f}'
+
+
 def _plural(n, noun):
     return f'{n} {noun}' + ('' if (n == 1) else 's')
 
@@ -361,17 +371,17 @@ def run_offline_grouper(paths, config_file=None, snr_threshold=None, verbose=Fal
     nflush_chunks = 0
     for ichunk in sorted(by_chunk):
         calls = sorted(by_chunk[ichunk], key=lambda r: (r[1], r[2]))
-        cg = [float(r[3].coarse_snr_max[0]) for r in calls]
-        ibest = max(range(len(calls)), key=lambda i: cg[i])
+        cg = [coarse_snr_max(r[3]) for r in calls]
+        ibest = max(range(len(calls)), key=lambda i: -float('inf') if (cg[i] is None) else cg[i])
         nbeams = len(set(r[1] for r in calls))
         nevents = sum(r[3].size for r in calls)
         nflush_chunks += all(r[2] for r in calls)
 
-        lines = [f'chunk {ichunk}  beams {nbeams}  max coarse_snr_max {cg[ibest]:5.2f} (beam {calls[ibest][1]})'
+        lines = [f'chunk {ichunk}  beams {nbeams}  max coarse_snr_max {_fmt_cg(cg[ibest])} (beam {calls[ibest][1]})'
                  f'  events {nevents}']
         if verbose:
             for (r, x) in zip(calls, cg):
-                lines.append(f'    beam {r[1]}  coarse_snr_max {x:5.2f}  events {r[3].size}' + (' (flush)' if r[2] else ''))
+                lines.append(f'    beam {r[1]}  coarse_snr_max {_fmt_cg(x)}  events {r[3].size}' + (' (flush)' if r[2] else ''))
                 lines += [f'        {_event_line(r[3], i, timing)}' for i in range(r[3].size)]
         atomic_print('\n'.join(lines))
 

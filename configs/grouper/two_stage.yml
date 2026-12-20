@@ -1,0 +1,32 @@
+# two_stage.yml: Matteo Trudu's two-stage grouper (TwoStageGrouper,
+# pirate_frb/two_stage_grouper/), with the values of his example config
+# (misc/python_grouper/grouper_example.yml).
+#
+# A "grouper-only" file: any yaml file with a top-level 'grouper:' block names a grouper
+# (see include/pirate/GrouperConfig.hpp), so this block could also live in a dedispersion
+# config. It is a python grouper: it runs in a grouper process ('pirate_frb run grouper',
+# fed by 'run server -e') or offline ('pirate_frb run offline_grouper -c'), not inside
+# 'run server'.
+#
+# Stage 1 finds peaks in each tree's S/N map: a cell whose S/N is at least snr_threshold, and
+# which beats every cell of a "bowtie" footprint around it (dm_reach DM rows on either side,
+# and a time range from the full-band residual dispersion, widened by waist_bins). Stage 2
+# clusters the peaks of all trees into events: same beam, DM within dm_tolerance DM steps,
+# and arrival time within the residual-dispersion range padded by time_tolerance time steps
+# (the coarser of the two candidates' steps, in each case). halo_size (>= 2) is the context
+# kept from the next chunk, in units of each tree's footprint time radius. If clustering
+# takes longer than timeout_ms (0: no limit), the chunk's events are discarded, or with
+# timeout_policy emit_partial, only its completed events are kept.
+#
+# Events are reported one chunk late.
+
+grouper:
+    type: two_stage
+    snr_threshold: 10.0
+    dm_reach: 8
+    waist_bins: 1
+    halo_size: 2
+    dm_tolerance: 1.5
+    time_tolerance: 1.5
+    timeout_ms: 400
+    timeout_policy: discard

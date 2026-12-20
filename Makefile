@@ -427,6 +427,7 @@ PYFILES = \
   pirate_frb/two_stage_grouper/GpuArgmaxDecoder.py \
   pirate_frb/two_stage_grouper/GrouperConfig.py \
   pirate_frb/two_stage_grouper/GrouperPipeline.py \
+  pirate_frb/two_stage_grouper/TwoStageGrouper.py \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
