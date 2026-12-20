@@ -79,10 +79,11 @@ late (the largest $R + W$ that any cell can have, rounded up to whole chunks), a
 candidate that could be a neighbour, so its events are exactly those of the rule applied to the
 whole stream at once.
 
-**Which rows run where.** The GPU rows are pirate's groupers, unchanged, built by
-`pirate_frb.make_grouper()` from a `grouper:` block. The adaptive family has no GPU
+**Which rows run where.** Every row is built by `pirate_frb.make_grouper()` from a `grouper:`
+block. The GPU rows are pirate's groupers, unchanged. The adaptive family has no GPU
 implementation, so FootprintGrouper runs it on the CPU (a PythonGrouper that copies each chunk
-to the host). FootprintGrouper's `fixed` rule is the CPU twin of the GPU bowtie, except at DM
+to the host); `footprint_grouper.py` registers its type, `footprint`, with
+`pirate_frb.register_grouper_class()`. FootprintGrouper's `fixed` rule is the CPU twin of the GPU bowtie, except at DM
 seams; it is not a row, but the consistency check below uses it. The 13 rows are the `ROWS`
 table in `common.py`.
 
@@ -211,9 +212,10 @@ only on the cells at or above its threshold, and token 0 (Dcore 0) is never a ca
 - **False events:** events in the noise streams after the 260-chunk warm-up (by arrival time),
   per beam-hour (2 beam-hours).
 
-**The GPU bowtie's event cap** is `max_events_per_beam: 32`, the maximum. A call that reaches
-it may lose events; `run_groupers.py` counts such calls (`calls_at_cap` in each event file's
-metadata, and a table in `tables.md`). One call reached it (above).
+**The GPU bowtie's event cap** is `max_events_per_beam: 32`, the maximum. `run_groupers.py`
+records the events that it dropped (`GpuBowtieGrouper.get_num_events_dropped()`, as
+`events_dropped` in each event file's metadata, and a table in `tables.md`): 14, all in one call
+(above).
 
 **two_stage** runs with `timeout_ms: 0`, so that a loaded machine can't change its events (with
 a deadline, a slow clustering step discards its chunk's events).
@@ -229,12 +231,14 @@ python score.py $DIR
 ```
 
 **Run times** (2026-12-20, on cf05, one L40S): injection 4.3 min wall (the noise streams take
-4.3 min each, A and B 1.8 min); the groupers 6.1 min wall (6 min for each noise stream); scoring
-6 s. Per call (median, $\tau$ = 8): the GPU bowtie 0.2-0.3 ms, two_stage 18 ms (its CuPy
-kernels compile on first use: tens of seconds with an empty cache), FootprintGrouper 7-9 ms,
-mostly the copy of the chunk to the host.
+4.3 min each, A and B 1.8 min); the groupers 5.2 min wall (5.2 min for each noise stream);
+scoring 6 s. Per call (median, $\tau$ = 8): the GPU bowtie 0.2-0.3 ms, two_stage 16 ms (its
+CuPy kernels compile on first use: tens of seconds with an empty cache), FootprintGrouper
+6.5-7 ms, mostly the copy of the chunk to the host.
 
-**Versions and seeds:** pirate `1aa5e8e3` (branch `kms`), ksgpu `5c81be2`, python 3.13, numpy
+**Versions and seeds:** pirate branch `kms`: the cells were injected at `1aa5e8e3`, and the
+groupers were last run and scored at the commit after `2a94a9ec` (identical events to the
+`1aa5e8e3` run); ksgpu `5c81be2`, python 3.13, numpy
 2.5, cupy 14.1, scipy 1.16. The burst schedules are seeded (`SCHEDULE_SEEDS` in `common.py`,
 the December 2026 study's seeds, so the bursts are the same), and so is the noise
 (`NOISE_SEEDS`, through `ksgpu.seed_default_rng()`): two runs of `inject.py` give identical

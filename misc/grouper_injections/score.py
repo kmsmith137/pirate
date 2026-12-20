@@ -324,11 +324,11 @@ def main():
     streams = BURST_STREAMS + ('pairs',) + common.NOISE_STREAMS
     brows = [r for r in rows if r.type == 'bowtie']
     if brows:
-        out += ['## The GPU bowtie\'s event cap: calls in which a beam reached max_events_per_beam (so may have lost events)', '',
+        out += ['## The GPU bowtie\'s event cap: events dropped by max_events_per_beam (get_num_events_dropped())', '',
                 '| rule | ' + ' | '.join(f'{s}, tau = {t:g}' for t in TAUS for s in streams) + ' |',
                 '|---' * (len(TAUS) * len(streams) + 1) + '|']
         for r in brows:
-            out.append(f'| {r.name} | ' + ' | '.join(str(MD[(r.name, t, s)]['calls_at_cap']) for t in TAUS for s in streams) + ' |')
+            out.append(f'| {r.name} | ' + ' | '.join(str(MD[(r.name, t, s)]['events_dropped']) for t in TAUS for s in streams) + ' |')
         out.append('')
 
     # Run times.

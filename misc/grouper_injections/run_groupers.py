@@ -9,13 +9,15 @@ per chunk of data, then the flush calls). NAME is the row's name made safe for a
 'fixed(16,2)' -> 'fixed_16_2'). The file's metadata holds the row's name ('row') and grouper
 block ('grouper_yaml'), 'stream', 'cells_file', 'snr_threshold', the number of data calls
 ('ndata_calls'), 'flush_nchunks', the time of each data call ('call_times_s') and of the flush
-('flush_time_s'), and for the GPU bowtie, 'calls_at_cap': the number of calls in which a beam
-reached max_events_per_beam, and so may have lost events to the cap.
+('flush_time_s'), and for the GPU bowtie, 'events_dropped': the events that its per-chunk cap
+(max_events_per_beam) dropped (GpuBowtieGrouper.get_num_events_dropped()).
 
 PATTERN is a comma-separated list of shell-style patterns matched against row names (e.g.
 'fixed*,two_stage'). The defaults are every row, every stream, and tau = 8 and 10.
 
-The replay drives each grouper as pirate_frb.run_offline_grouper.run_segment() does: one call
+Every grouper is built by pirate_frb.make_grouper() from its row's 'grouper:' block (importing
+footprint_grouper registers the type 'footprint'). The replay drives each grouper as
+pirate_frb.run_offline_grouper.run_segment() does: one call
 per chunk (process_batch(), then get_events()), then flush(). Each chunk's maps are rebuilt on
 the GPU from the cells: the S/N and token of each saved cell, and S/N 0 and token 0 elsewhere.
 This is exact for every grouper here at tau >= tau_save: their events depend only on cells at or
@@ -34,6 +36,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
+import footprint_grouper   # noqa: F401  (registers the grouper type 'footprint')
 
 
 def file_stem(name):
@@ -45,37 +48,13 @@ def events_path(dirname, row_name, tau, stream):
     return os.path.join(dirname, 'events', f'{file_stem(row_name)}_tau{tau:g}_{stream}.npz')
 
 
-def make_row_grouper(row, tau, plan, gpu, xmd):
-    """The grouper of one row at threshold tau: FootprintGrouper for type 'footprint' (which
-    pirate's make_grouper() doesn't know), else make_grouper()."""
-    from pirate_frb import make_grouper
-    from footprint_grouper import FootprintGrouper
-
-    gc = row.grouper_config(tau)
-    if row.type == 'footprint':
-        FootprintGrouper.validate_config(gc, plan)
-        return FootprintGrouper(plan, gpu, 0, xmd, None, gc)
-    return make_grouper(gc, plan, gpu, 0, xmd)
-
-
-def _calls_at_cap(lists, K):
-    # The bowtie's lists hold at most K events per beam, so a beam with fewer than K events in a
-    # call lost none to the cap. This counts the calls in which some beam has exactly K events,
-    # i.e. may have lost some. (GpuBowtieGrouper.get_num_events_dropped() isn't bound in python.)
-    n = 0
-    for ev in lists:
-        if ev.size > 0:
-            n += int(np.bincount(np.unique(ev.beam_ids, return_inverse=True)[1]).max() >= K)
-    return n
-
-
 def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     """Replays one cells file through every (row, tau), on GPU 'gpu' (which must be the current
     cupy device), and writes one event file per (row, tau) to out_dir/events/. Returns a dict
     (row name, tau) -> (lists, metadata), as written."""
 
     import cupy as cp
-    from pirate_frb import FrbSnrMap, write_event_lists
+    from pirate_frb import FrbSnrMap, make_grouper, write_event_lists
     from pirate_frb.core import BumpAllocator, XEngineMetadata
 
     (cells, truth, meta) = common.load_cells(cells_file)
@@ -94,7 +73,7 @@ def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
     jobs = []
     for row in rows:
         for tau in taus:
-            g = make_row_grouper(row, tau, plan, gpu, xmd)
+            g = make_grouper(row.grouper_config(tau), plan, gpu, 0, xmd)
             g.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
             jobs.append(dict(row=row, tau=tau, grouper=g, lists=[], times=[],
                              zeroed=cp.zeros(g.zeroed_scratch_nelts, dtype=cp.uint64)))
@@ -159,12 +138,12 @@ def run_stream(cells_file, rows, taus, out_dir, gpu, log=print):
                         flush_nchunks=int(g.flush_nchunks),
                         call_times_s=[float(x) for x in job['times']], flush_time_s=float(job['flush_time']))
         if row.type == 'bowtie':
-            metadata['calls_at_cap'] = _calls_at_cap(job['lists'], int(gc.params['max_events_per_beam']))
+            metadata['events_dropped'] = int(g.get_num_events_dropped())
         path = events_path(out_dir, row.name, tau, stream)
         write_event_lists(path, job['lists'], metadata)
         ret[(row.name, tau)] = (job['lists'], metadata)
         nev = sum(ev.size for ev in job['lists'])
-        drops = f", {metadata['calls_at_cap']} calls at the event cap" if (row.type == 'bowtie') else ''
+        drops = f", {metadata['events_dropped']} dropped by the event cap" if (row.type == 'bowtie') else ''
         log(f'[{stream}] {row.name} tau={tau:g}: {nev} events{drops}, {sum(job["times"]):.1f} s in calls -> {path}')
 
     return ret

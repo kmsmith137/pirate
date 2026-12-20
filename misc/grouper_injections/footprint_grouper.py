@@ -1,5 +1,8 @@
 """FootprintGrouper: the CPU reference implementation of the study's footprint rules, as a
 PythonGrouper. See README.md in this directory for the rules and the results.
+
+Importing this module registers the grouper type 'footprint' (pirate_frb.register_grouper_class()),
+so that pirate_frb.make_grouper() builds a FootprintGrouper from a 'footprint' block.
 """
 
 import collections
@@ -7,7 +10,7 @@ import math
 
 import numpy as np
 
-from pirate_frb import FrbEventList
+from pirate_frb import FrbEventList, register_grouper_class
 from pirate_frb.kernels import PythonGrouper
 
 
@@ -262,26 +265,28 @@ class FootprintGrouper(PythonGrouper):
                          grouper_config=None)
 
     The arguments are PythonGrouper's (``xmd`` is required); ``grouper_config=None`` means the
-    plan's. The type 'footprint' is not in pirate's GROUPER_CLASSES, so construct it directly.
+    plan's. Or build it with pirate_frb.make_grouper(), which knows the type 'footprint' once this
+    module is imported.
 
     Attributes (read-only): those of PythonGrouper, plus ``rule`` (a FootprintRule), ``geom`` (a
     TreeGeometry), ``snr_threshold``, ``lag_ms`` (L) and ``nlag``.
     """
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
-        gc = grouper_config if (grouper_config is not None) else plan.config.grouper
-        rule = type(self).validate_config(gc, plan)
+        # flush_nchunks depends on the config, so it is set below, once the config is known.
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
+
+        rule = self.validate_config(self.grouper_config, plan)
         geom = TreeGeometry(plan)
         lag_ms = max(max_time_reach(rule, geom, e) for e in geom.groups)
 
         # A neighbour's t differs by at most R + W (plus twice BOWTIE_EPS) from the cell's.
         nlag = int(math.ceil((lag_ms + 2 * BOWTIE_EPS) / geom.chunk_ms))
-
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, nlag, grouper_config=grouper_config)
+        self.flush_nchunks = nlag
 
         self.rule = rule
         self.geom = geom
-        self.snr_threshold = float(gc.snr_threshold)
+        self.snr_threshold = float(self.grouper_config.snr_threshold)
         self.lag_ms = lag_ms
         self.nlag = nlag
 
@@ -369,8 +374,6 @@ class FootprintGrouper(PythonGrouper):
 
     def _process_batch(self, batch):
         # The hook: see the PythonGrouper docstring.
-        import cupy as cp
-
         bpb = self.beams_per_batch
         ichunk = batch.ichunk_zero_based
         idecide = ichunk - self.nlag      # the chunk that this call decides
@@ -414,6 +417,8 @@ class FootprintGrouper(PythonGrouper):
         if not ev['tree']:
             return FrbEventList(), coarse_snr_max
 
-        # create_events() takes GPU arrays (it copies them back to the host).
-        (tree, ibeam, row, col, snr, token) = (cp.asarray(np.concatenate(ev[k])) for k in ('tree', 'ibeam', 'row', 'col', 'snr', 'token'))
+        (tree, ibeam, row, col, snr, token) = (np.concatenate(ev[k]) for k in ('tree', 'ibeam', 'row', 'col', 'snr', 'token'))
         return self.create_events(idecide, tree, ibeam, row, col, snr, token), coarse_snr_max
+
+
+register_grouper_class('footprint', FootprintGrouper)

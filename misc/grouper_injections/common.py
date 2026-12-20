@@ -48,9 +48,9 @@ TAU_SAVE_NOISE = 5.5
 ####################################################################################################
 #
 # The groupers (rows of the tables). Each row is a 'grouper:' block without its snr_threshold,
-# which is the analysis threshold (8 or 10). Type 'footprint' is FootprintGrouper
-# (footprint_grouper.py), which the driver builds directly; the others are pirate's own groupers,
-# built by pirate_frb.make_grouper().
+# which is the analysis threshold (8 or 10). pirate_frb.make_grouper() builds every row: type
+# 'footprint' is FootprintGrouper (footprint_grouper.py, which registers the type when imported),
+# and the others are pirate's own groupers.
 
 
 class Row:
