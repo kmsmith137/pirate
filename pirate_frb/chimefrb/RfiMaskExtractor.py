@@ -25,7 +25,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     monitoring statistics (see ``pirate_frb.chimefrb.utils``).
 
     WHERE THE MASK GOES. A transform's ``launch()`` carries only (intensity, rfi_mask, scratch,
-    stream), so the destination is PLANTED beforehand with :meth:`set_rfi_mask`: a cupy uint8
+    stream), so the destination is PLANTED beforehand with :meth:`set_dst_rfi_mask`: a cupy uint8
     array of shape ``(m, nbeams, nfreq_rfi, ntime // (8*m))``, C-contiguous. A launch copies
     window ``i`` of the block's time axis, ``ntime/m`` samples wide, into slice ``i``, so that a
     driver feeding the chain from 1024-sample chunks plants ``m = ntime/1024`` and gets one
@@ -43,7 +43,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, from the constructor.
     - ``scratch_nelts`` -- always 0.
-    - ``rfi_mask`` -- the planted destination, or None.
+    - ``dst_rfi_mask`` -- the planted destination, or None.
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, ntime):
@@ -55,65 +55,65 @@ class RfiMaskExtractor(GpuPythonTransform):
             The geometry at this transform's position in the chain (see :class:`GpuTransform`).
         """
         super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
-        self._rfi_mask = None      # the planted destination (see the class docstring)
+        self._dst_rfi_mask = None      # the planted destination (see the class docstring)
 
     @property
-    def rfi_mask(self):
-        """The planted destination (see :meth:`set_rfi_mask`), or None."""
-        return self._rfi_mask
+    def dst_rfi_mask(self):
+        """The planted destination (see :meth:`set_dst_rfi_mask`), or None."""
+        return self._dst_rfi_mask
 
-    def set_rfi_mask(self, rfi_mask):
+    def set_dst_rfi_mask(self, dst_rfi_mask):
         """Plant the array that later launches copy the mask into, or unplant with None.
 
         Parameters
         ----------
-        rfi_mask : cupy.ndarray or None
+        dst_rfi_mask : cupy.ndarray or None
             uint8, C-contiguous, on the GPU, of shape ``(m, nbeams, nfreq_rfi, ntime // (8*m))``
             for some ``m >= 1`` dividing ``ntime`` into windows that are multiples of 32
-            samples. Window ``i`` of the time axis is copied into ``rfi_mask[i]``. None
+            samples. Window ``i`` of the time axis is copied into ``dst_rfi_mask[i]``. None
             unplants, after which a launch raises.
 
         Raises
         ------
         TypeError
-            If ``rfi_mask`` is not a cupy uint8 array.
+            If ``dst_rfi_mask`` is not a cupy uint8 array.
         ValueError
             If its shape, contiguity or window width is wrong.
         """
-        if rfi_mask is None:
-            self._rfi_mask = None
+        if dst_rfi_mask is None:
+            self._dst_rfi_mask = None
             return
 
         import cupy as cp
 
-        who = 'RfiMaskExtractor.set_rfi_mask()'
-        if not isinstance(rfi_mask, cp.ndarray):
-            raise TypeError(f'{who}: expected a cupy array (on the GPU), got {type(rfi_mask).__name__}')
-        if rfi_mask.dtype != cp.uint8:
-            raise TypeError(f'{who}: expected dtype uint8, got {rfi_mask.dtype}')
-        if rfi_mask.ndim != 4:
+        who = 'RfiMaskExtractor.set_dst_rfi_mask()'
+        if not isinstance(dst_rfi_mask, cp.ndarray):
+            raise TypeError(f'{who}: expected a cupy array (on the GPU), got {type(dst_rfi_mask).__name__}')
+        if dst_rfi_mask.dtype != cp.uint8:
+            raise TypeError(f'{who}: expected dtype uint8, got {dst_rfi_mask.dtype}')
+        if dst_rfi_mask.ndim != 4:
             raise ValueError(f'{who}: expected a 4-d array (m, nbeams, nfreq_rfi, ntime//(8*m)),'
-                             f' got shape {rfi_mask.shape}')
+                             f' got shape {dst_rfi_mask.shape}')
 
-        m = int(rfi_mask.shape[0])
+        m = int(dst_rfi_mask.shape[0])
         if (m < 1) or (self.ntime % m != 0) or ((self.ntime // m) % 32 != 0):
             raise ValueError(f'{who}: the leading axis ({m}) must divide ntime={self.ntime} into'
                              f' windows that are multiples of 32 samples')
 
         w = self.ntime // m
         want = (m, self.nbeams, self.nfreq_rfi, w // 8)
-        if tuple(rfi_mask.shape) != want:
+        if tuple(dst_rfi_mask.shape) != want:
             raise ValueError(f'{who}: expected shape {want} for {m} window(s) of {w} samples,'
-                             f' got {tuple(rfi_mask.shape)}')
-        if not rfi_mask.flags.c_contiguous:
+                             f' got {tuple(dst_rfi_mask.shape)}')
+        if not dst_rfi_mask.flags.c_contiguous:
             raise ValueError(f'{who}: expected a C-contiguous array')
 
-        self._rfi_mask = rfi_mask
+        self._dst_rfi_mask = dst_rfi_mask
 
     def launch_checked(self, intensity, rfi_mask, scratch):
-        dst = self._rfi_mask
+        dst = self._dst_rfi_mask
         if dst is None:
-            raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_rfi_mask()'
+            raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_dst_rfi_mask()'
                                ' before launching a chain that contains an RfiMaskExtractor')
 
         # One copy: the mask, viewed as bytes (nbeams, nfreq_rfi, ntime/8), is split into m
@@ -148,6 +148,6 @@ class RfiMaskExtractor(GpuPythonTransform):
         return cls(nbeams, nfreq, nfreq_rfi, ntime)
 
     def __repr__(self):
-        planted = '' if (self._rfi_mask is None) else f', {self._rfi_mask.shape[0]} window(s) planted'
+        planted = '' if (self._dst_rfi_mask is None) else f', {self._dst_rfi_mask.shape[0]} window(s) planted'
         return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
                 f' ntime={self.ntime}{planted})')

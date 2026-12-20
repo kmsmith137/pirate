@@ -145,7 +145,7 @@ def expected_block(cp, pipeline, chunks, prescale):
     (intensity, good) = decode_block(chunks, prescale)
 
     dst = cp.full((cpb, 1, ext.nfreq_rfi, nt // 8), 0xAA, dtype=cp.uint8)
-    ext.set_rfi_mask(dst)
+    ext.set_dst_rfi_mask(dst)
     (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
     p2.launch(gi, gm, None)
     cp.cuda.get_current_stream().synchronize()

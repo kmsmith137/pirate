@@ -184,7 +184,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, nfreq_rfi, ntime)
     ext = p2.get_mask_extractor()
     gmask = cp.zeros((cpb, 1, ext.nfreq_rfi, ext.ntime // cpb // 8), dtype=cp.uint8)
-    ext.set_rfi_mask(gmask)
+    ext.set_dst_rfi_mask(gmask)
     filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
                                                   BONSAI_VARIANCE_TIMESCALE, tau, seed)
     state = filler.make_state()

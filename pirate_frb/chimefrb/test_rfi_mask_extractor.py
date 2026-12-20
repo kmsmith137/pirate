@@ -105,7 +105,7 @@ def _run(cp, pipeline, intensity, good):
 def _planted(cp, ext, m):
     """A destination for 'm' windows, prefilled so that an unwritten byte is visible."""
     dst = cp.full((m, ext.nbeams, ext.nfreq_rfi, ext.ntime // (8 * m)), 0xAA, dtype=cp.uint8)
-    ext.set_rfi_mask(dst)
+    ext.set_dst_rfi_mask(dst)
     return dst
 
 
@@ -140,7 +140,7 @@ def _check_plain(cp, rng, verbose):
     got = cp.asnumpy(dst)
     bad = (got != packed_reference(want_mask, m))
     assert not bad.any(), f'{tag}: {int(bad.sum())} of {bad.size} mask bytes differ'
-    assert ext.rfi_mask is dst
+    assert ext.dst_rfi_mask is dst
 
     if verbose:
         atomic_print(f'    test_rfi_mask_extractor: {tag}: ok')
@@ -236,18 +236,18 @@ def _check_arguments(cp, rng):
     rfi_mask = cp.asarray(pack_rfi_mask(good))
 
     _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, None)              # nothing planted
-    assert ext.rfi_mask is None
+    assert ext.dst_rfi_mask is None
 
     ok = lambda shape: cp.zeros(shape, dtype=cp.uint8)
-    _expect_raise(TypeError, ext.set_rfi_mask, np.zeros((1, B, C, T // 8), dtype=np.uint8))   # host
-    _expect_raise(TypeError, ext.set_rfi_mask, cp.zeros((1, B, C, T // 8), dtype=cp.int8))    # dtype
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((B, C, T // 8)))                            # 3-d
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((1, B, C, T // 8 + 1)))                     # shape
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((1, B, F, T // 8)))                         # nfreq, not nfreq_rfi
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((5, B, C, T // 40)))                        # 192 % 5
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((12, B, C, T // 96)))                       # 16-sample windows
-    _expect_raise(ValueError, ext.set_rfi_mask, ok((1, B, C, T // 4))[:, :, :, ::2])           # not contiguous
-    assert ext.rfi_mask is None
+    _expect_raise(TypeError, ext.set_dst_rfi_mask, np.zeros((1, B, C, T // 8), dtype=np.uint8))   # host
+    _expect_raise(TypeError, ext.set_dst_rfi_mask, cp.zeros((1, B, C, T // 8), dtype=cp.int8))    # dtype
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((B, C, T // 8)))                            # 3-d
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((1, B, C, T // 8 + 1)))                     # shape
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((1, B, F, T // 8)))                         # nfreq, not nfreq_rfi
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((5, B, C, T // 40)))                        # 192 % 5
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((12, B, C, T // 96)))                       # 16-sample windows
+    _expect_raise(ValueError, ext.set_dst_rfi_mask, ok((1, B, C, T // 4))[:, :, :, ::2])           # not contiguous
+    assert ext.dst_rfi_mask is None
 
     # Plant one window, launch; replant as three windows, launch: same bytes, rearranged.
     d1 = _planted(cp, ext, 1)
@@ -258,8 +258,8 @@ def _check_arguments(cp, rng):
     assert np.array_equal(cp.asnumpy(d1), packed_reference(good, 1))
     assert np.array_equal(cp.asnumpy(d3), packed_reference(good, 3))
 
-    ext.set_rfi_mask(None)
-    assert ext.rfi_mask is None
+    ext.set_dst_rfi_mask(None)
+    assert ext.dst_rfi_mask is None
     _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, None)
 
 

@@ -301,7 +301,7 @@ class ChimePreDedisperser:
             self._g_data = cp.empty((self.nfreq, nt), dtype=cp.uint8)
             self._g_extracted = cp.empty((cpb, 1, self.nfreq_rfi, nt // 8), dtype=cp.uint8)
 
-        self.extractor.set_rfi_mask(self._g_extracted)
+        self.extractor.set_dst_rfi_mask(self._g_extracted)
         self.nt = nt
         self.chunks_per_block = cpb
         self.beam_id = chunk.beam_id

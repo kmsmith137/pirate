@@ -324,7 +324,7 @@ chain and used the others for statistics, so the legacy-json reader
 (`chimefrb.utils.legacy_chain_from_json`, behind `Pipeline.read_json_file` and `cfrb
 json2yaml`) turns that one into an extractor and skips the rest. Since `launch()` carries only
 (intensity, rfi_mask, scratch, stream), the extractor's destination is PLANTED before a launch
-with `set_rfi_mask()`, and every transform has `get_mask_extractor()` (None for a leaf, the
+with `set_dst_rfi_mask()`, and every transform has `get_mask_extractor()` (None for a leaf, the
 unique one for a container) so that a driver can find it. That driver is `ChimePreDedisperser`
 (`pirate_frb/chimefrb/ChimePreDedisperser.py`, python): chunks in, one mask per chunk out, the
 decode, the chain and the copies in between, on one stream with no ring buffers. The chain's
