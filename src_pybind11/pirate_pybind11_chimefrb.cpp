@@ -5,8 +5,10 @@
 // The method injections of the transforms and kernels all live in one file,
 // pirate_frb/chimefrb/cpp_transforms.py, which applies them and re-exports the classes:
 //   - AssembledChunk, GpuClipperBase: none
-//   - GpuWiDownsamplingKernel: launch() converts stream=None to the current cupy stream
-//   - GpuWrmsKernel: same, and lets the caller omit the scratch array
+//   - GpuWiDownsamplingKernel: launch() and launch_masked() convert stream=None to the current
+//     cupy stream, and launch_masked() converts out_w=None to an empty array
+//   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
+//     stream, and let the caller omit the scratch array
 //   - GpuWtUpsamplingKernel: launch() converts stream=None to the current cupy stream
 //   - GpuTransform: the python side shared by every transform, C++ or python -- launch()
 //     with stream=None and scratch=None handling, the check_yaml_keys() classmethod,
@@ -406,7 +408,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // GpuWiDownsamplingKernel: Python injections in cpp_transforms.py:
-    //   - launch: converts stream=None to current cupy stream
+    //   - launch, launch_masked: convert stream=None to current cupy stream
+    //   - launch_masked: also converts out_w=None to an empty array
     py::class_<GpuWiDownsamplingKernel>(m, "GpuWiDownsamplingKernel",
         "Reduces an (intensity, weights) pair by a factor Df in frequency and Dt in time,\n"
         "using the normalization of the old CHIME FRB search::\n"
@@ -424,6 +427,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "One thing the old kernel does not have: 'transpose' writes the output with\n"
         "frequency as the fastest-varying axis. The clippers want the downsampled data in\n"
         "both layouts, so a caller may run this twice on the same source arrays.\n"
+        "\n"
+        "The weights are a float32 array in :meth:`launch`, and a bit-packed RFI mask in\n"
+        ":meth:`launch_masked`, where a good sample has weight 1 and a masked sample has\n"
+        "weight 0. The results are the same, bit for bit.\n"
         "\n"
         "(Df, Dt) and the array shapes are runtime, so there is no table of supported\n"
         "configurations; see :meth:`launch` for the divisibility rules.")
@@ -480,10 +487,31 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Raises:\n"
             "    RuntimeError: unless F is divisible by 32*Df and T by 32*Dt (the 32 is the\n"
             "        output tile size, and the kernel has no edge predication).")
+
+        .def("launch_masked",
+            [](const GpuWiDownsamplingKernel &self, Array<float> &out_i, Array<float> &out_w,
+               const Array<float> &in_i, const Array<uint> &rfi_mask, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(out_i, out_w, in_i, rfi_mask, stream);
+            },
+            py::arg("out_i"), py::arg("out_w"), py::arg("in_i"), py::arg("rfi_mask"),
+            py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "launch(), with a bit-packed RFI mask in place of the weights (async, does not\n"
+            "sync stream). Not implemented for transpose=True.\n"
+            "\n"
+            "Args:\n"
+            "    out_i: as in launch().\n"
+            "    out_w: shape (B, F_ds, T_ds), float32. The number of good samples in each\n"
+            "        cell. Can be an empty array, if not wanted.\n"
+            "    in_i: as in launch(), but can be anything, including NaN, where masked.\n"
+            "    rfi_mask: shape (B, nfreq_rfi, T/32), uint32, where nfreq_rfi divides F.\n"
+            "        Read only.\n"
+            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
 
     // GpuWrmsKernel: Python injections in cpp_transforms.py:
-    //   - launch: converts stream=None to current cupy stream, allocates scratch=None
+    //   - launch, launch_masked: convert stream=None to current cupy stream, allocate scratch=None
     py::class_<GpuWrmsKernel>(m, "GpuWrmsKernel",
         "The weighted mean and variance of each row of an (R, L) array, refined by\n"
         "iterated sigma clipping. A port of rf_kernels::weighted_mean_rms, and the\n"
@@ -496,6 +524,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "array, so this class knows nothing about frequencies, times or axes: the caller\n"
         "views GpuWiDownsamplingKernel's output as (R, L), and the whole-plane case is the same\n"
         "thing with one long row.\n"
+        "\n"
+        "The weights are a float32 array in :meth:`launch`, and a bit-packed RFI mask in\n"
+        ":meth:`launch_masked`, where a good sample has weight 1 and a masked sample has\n"
+        "weight 0. The results are the same, bit for bit.\n"
         "\n"
         "Two things are easy to misread: 'niter' counts TOTAL passes, so niter=1 means no\n"
         "refinement at all; and var == 0 is the 'no usable statistic' signal, which a row\n"
@@ -541,11 +573,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_static("max_shared_L", &GpuWrmsKernel::max_shared_L,
             "The largest L that uses the shared-memory kernel. One source of truth for\n"
             "the threshold, so that a test drawing L either side of it cannot drift from\n"
-            "the kernel's own idea of where it is.")
+            "the kernel's own idea of where it is. The same for launch() and launch_masked().")
 
         .def("scratch_nelts", &GpuWrmsKernel::scratch_nelts, py::arg("R"),
-            "Number of float32 scratch elements launch() needs for R rows. Zero on the\n"
-            "shared-memory path.")
+            "Number of float32 scratch elements launch() and launch_masked() need for R\n"
+            "rows. Zero on the shared-memory path.")
 
         .def_static("time_selected", &GpuWrmsKernel::time_selected,
             py::call_guard<py::gil_scoped_release>(),
@@ -574,6 +606,25 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    in_i: shape (R, L). Intensity. Read only.\n"
             "    in_w: shape (R, L). Weights, which must be >= 0. Read only.\n"
             "    scratch: shape (scratch_nelts(R),), or empty when that is zero.\n"
+            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+
+        .def("launch_masked",
+            [](const GpuWrmsKernel &self, Array<float> &mean, Array<float> &var,
+               const Array<float> &in_i, const Array<uint> &rfi_mask,
+               Array<float> &scratch, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_masked(mean, var, in_i, rfi_mask, scratch, stream);
+            },
+            py::arg("mean"), py::arg("var"), py::arg("in_i"), py::arg("rfi_mask"),
+            py::arg("scratch"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
+            "launch(), with a bit-packed RFI mask in place of the weights (async, does not\n"
+            "sync stream). L must be a multiple of 32.\n"
+            "\n"
+            "Args:\n"
+            "    mean, var, scratch: as in launch().\n"
+            "    in_i: as in launch(), but can be anything, including NaN, where masked.\n"
+            "    rfi_mask: shape (R, L/32), uint32, fully contiguous. Read only.\n"
             "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
 

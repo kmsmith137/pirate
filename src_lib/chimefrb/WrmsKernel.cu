@@ -1,4 +1,5 @@
 #include "../../include/pirate/chimefrb/WrmsKernel.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -31,6 +32,9 @@ namespace chimefrb {
 //
 // Opting in would raise the ceiling on L from ~6000 to about 12000, which no caller in
 // the RFI chain needs: its largest per-row case is L = 4096.
+//
+// The budget is for launch(), whose row is two floats per sample. launch_masked() needs about
+// half of that, but the path must be the same in both: see max_shared_L().
 static constexpr long smem_reduction_bytes = 3 * 32 * long(sizeof(float));
 static constexpr long smem_budget = 48*1024 - smem_reduction_bytes;
 
@@ -142,34 +146,86 @@ __device__ __forceinline__ void _apply_step(int kind, float wsum, float wisum, f
 
 // -------------------------------------------------------------------------------------------------
 //
+// The two ways to read a weight. Each kernel below is templated on one of these, so that the
+// algorithm is written once, and launch() and launch_masked() sum in the same order.
+//
+// load() reads sample j of one row, as an (intensity, weight) pair. The row is in global
+// memory, or staged in shared memory, with the same layout in either case. The weights of a
+// length-L row are L/samples_per_elt elements of type 'elt'.
+
+
+struct FloatWeights
+{
+    using elt = float;
+    static constexpr int samples_per_elt = 1;
+
+    __device__ static __forceinline__ void load(const float *row_i, const float *row_w, long j,
+                                                float &iv, float &wv)
+    {
+        wv = row_w[j];
+        iv = row_i[j];
+    }
+};
+
+
+struct MaskWeights
+{
+    using elt = uint;
+    static constexpr int samples_per_elt = 32;
+
+    // The intensity of a masked sample is replaced by zero, rather than relying on the zero
+    // weight to remove it, since it can be NaN.
+    __device__ static __forceinline__ void load(const float *row_i, const uint *row_w, long j,
+                                                float &iv, float &wv)
+    {
+        const bool good = rfi_mask_good(row_w, j);
+        wv = good ? 1.0f : 0.0f;
+        iv = good ? row_i[j] : 0.0f;
+    }
+};
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // Shared-memory kernel: one threadblock per row, row staged in shared memory once.
 //
 // The whole point is that the global array is read exactly once no matter how many
 // refinements run. Everything after the staging loop is on-chip.
 
 
-template<int NTHREADS>
+template<int NTHREADS, class Weights>
 __global__ void __launch_bounds__(NTHREADS)
 wrms_smem_kernel(float *mean_out, float *var_out,
-                 const float *in_i, const float *in_w,
+                 const float *in_i, const typename Weights::elt *in_w,
                  int L, int niter, float iter_sigma, bool two_pass)
 {
-    extern __shared__ float smem[];       // 2*L floats: intensity, then weights
+    using Wt = typename Weights::elt;
+
+    extern __shared__ float smem[];       // L floats of intensity, then Lw weight elements
     __shared__ float red[3 * (NTHREADS/32)];
 
+    const int Lw = L / Weights::samples_per_elt;
     float *si = smem;
-    float *sw = smem + L;
+    Wt *sw = reinterpret_cast<Wt *> (smem + L);
 
-    // Apply per-block (= per-row) pointer offset.
-    //   before: shape (R, L), contiguous
-    //   after: shape (L,), contiguous
+    // Apply per-block (= per-row) pointer offsets.
+    //   before: shapes (R, L) and (R, Lw), contiguous
+    //   after: shapes (L,) and (Lw,), contiguous
     in_i += long(blockIdx.x) * L;
-    in_w += long(blockIdx.x) * L;
+    in_w += long(blockIdx.x) * Lw;
 
-    // Stage. The strided loop is coalesced, and needs no tail predicate for any L.
-    for (int j = threadIdx.x; j < L; j += NTHREADS) {
-        si[j] = in_i[j];
-        sw[j] = in_w[j];
+    // Stage. The strided loops are coalesced, and need no tail predicate for any L.
+    if constexpr (Weights::samples_per_elt == 1) {
+        for (int j = threadIdx.x; j < L; j += NTHREADS) {
+            si[j] = in_i[j];
+            sw[j] = in_w[j];
+        }
+    }
+    else {
+        for (int j = threadIdx.x; j < L; j += NTHREADS)
+            si[j] = in_i[j];
+        for (int j = threadIdx.x; j < Lw; j += NTHREADS)
+            sw[j] = in_w[j];
     }
 
     __syncthreads();
@@ -183,8 +239,8 @@ wrms_smem_kernel(float *mean_out, float *var_out,
     // production chain's first detrender iteration asks for.
     wsum = wisum = wiisum = 0.0f;
     for (int j = threadIdx.x; j < L; j += NTHREADS) {
-        float wv = sw[j];
-        float iv = si[j];
+        float iv, wv;
+        Weights::load(si, sw, j, iv, wv);
         wsum += wv;
         wisum += wv * iv;
         wiisum += wv * iv * iv;
@@ -196,8 +252,9 @@ wrms_smem_kernel(float *mean_out, float *var_out,
 
         wsum = wisum = wiisum = 0.0f;
         for (int j = threadIdx.x; j < L; j += NTHREADS) {
-            float wv = sw[j];
-            float dv = si[j] - mean;
+            float iv, wv;
+            Weights::load(si, sw, j, iv, wv);
+            float dv = iv - mean;
             wsum += wv;
             wiisum += wv * dv * dv;
         }
@@ -214,10 +271,12 @@ wrms_smem_kernel(float *mean_out, float *var_out,
 
         wsum = wisum = wiisum = 0.0f;
         for (int j = threadIdx.x; j < L; j += NTHREADS) {
-            float dv = si[j] - mean;
+            float iv, wv;
+            Weights::load(si, sw, j, iv, wv);
+            float dv = iv - mean;
             // Note: the weight is zeroed rather than the sample skipped, which is what
             // makes a fully-clipped row come out with wsum = 0 rather than undefined.
-            float wv = wrms_survives(dv, thresh) ? sw[j] : 0.0f;
+            wv = wrms_survives(dv, thresh) ? wv : 0.0f;
             wsum += wv;
             wisum += wv * dv;
             wiisum += wv * dv * dv;
@@ -242,10 +301,10 @@ wrms_smem_kernel(float *mean_out, float *var_out,
 // of rows there, so the work has to be spread along the row rather than across rows.
 
 
-template<int NTHREADS>
+template<int NTHREADS, class Weights>
 __global__ void __launch_bounds__(NTHREADS)
 wrms_partial_kernel(float *scratch, const float *mean, const float *var,
-                    const float *in_i, const float *in_w,
+                    const float *in_i, const typename Weights::elt *in_w,
                     long L, int nchunk, float iter_sigma, bool do_clip)
 {
     __shared__ float red[3 * (NTHREADS/32)];
@@ -253,11 +312,11 @@ wrms_partial_kernel(float *scratch, const float *mean, const float *var,
     const int c = blockIdx.x;
     const long r = blockIdx.y;
 
-    // Apply per-block pointer offset.
-    //   before: shape (R, L), contiguous
-    //   after: shape (L,), contiguous
+    // Apply per-block pointer offsets, with Lw = L / samples_per_elt.
+    //   before: shapes (R, L) and (R, Lw), contiguous
+    //   after: shapes (L,) and (Lw,), contiguous
     in_i += r * L;
-    in_w += r * L;
+    in_w += r * (L / Weights::samples_per_elt);
 
     const long chunk = (L + nchunk - 1) / nchunk;
     const long j0 = long(c) * chunk;
@@ -269,8 +328,9 @@ wrms_partial_kernel(float *scratch, const float *mean, const float *var,
     float wsum = 0.0f, wisum = 0.0f, wiisum = 0.0f;
 
     for (long j = j0 + threadIdx.x; j < j1; j += NTHREADS) {
-        float dv = in_i[j] - m;
-        float wv = in_w[j];
+        float iv, wv;
+        Weights::load(in_i, in_w, j, iv, wv);
+        float dv = iv - m;
         if (do_clip && !wrms_survives(dv, thresh))
             wv = 0.0f;
         wsum += wv;
@@ -372,22 +432,25 @@ long GpuWrmsKernel::scratch_nelts(long R) const
 }
 
 
-template<int NTHREADS>
-static void _launch_smem(float *mean, float *var, const float *in_i, const float *in_w,
+template<int NTHREADS, class Weights>
+static void _launch_smem(float *mean, float *var,
+                         const float *in_i, const typename Weights::elt *in_w,
                          long R, long L, long niter, double iter_sigma, bool two_pass,
                          cudaStream_t stream)
 {
-    int nbytes = int(2 * L * sizeof(float));
+    int nbytes = int(L * sizeof(float)
+                     + (L / Weights::samples_per_elt) * sizeof(typename Weights::elt));
 
-    wrms_smem_kernel<NTHREADS> <<< R, NTHREADS, nbytes, stream >>>
+    wrms_smem_kernel<NTHREADS, Weights> <<< R, NTHREADS, nbytes, stream >>>
         (mean, var, in_i, in_w, int(L), int(niter), float(iter_sigma), two_pass);
 
     CUDA_PEEK("wrms_smem_kernel");
 }
 
 
-template<int NTHREADS>
-static void _launch_global(float *mean, float *var, const float *in_i, const float *in_w,
+template<int NTHREADS, class Weights>
+static void _launch_global(float *mean, float *var,
+                           const float *in_i, const typename Weights::elt *in_w,
                            float *scratch, long R, long L, long niter, double iter_sigma,
                            bool two_pass, cudaStream_t stream)
 {
@@ -401,7 +464,7 @@ static void _launch_global(float *mean, float *var, const float *in_i, const flo
     CUDA_CALL(cudaMemsetAsync(var, 0, R * sizeof(float), stream));
 
     auto step = [&](int kind, bool do_clip) {
-        wrms_partial_kernel<NTHREADS> <<< pgrid, NTHREADS, 0, stream >>>
+        wrms_partial_kernel<NTHREADS, Weights> <<< pgrid, NTHREADS, 0, stream >>>
             (scratch, mean, var, in_i, in_w, L, int(nchunk), float(iter_sigma), do_clip);
         CUDA_PEEK("wrms_partial_kernel");
 
@@ -422,35 +485,41 @@ static void _launch_global(float *mean, float *var, const float *in_i, const flo
 }
 
 
-void GpuWrmsKernel::launch(Array<float> &mean, Array<float> &var,
-                           const Array<float> &in_i, const Array<float> &in_w,
-                           Array<float> &scratch, cudaStream_t stream) const
+// The body of launch() and launch_masked(), which differ only in the type of the weights.
+template<class Weights>
+static void _launch(const GpuWrmsKernel &self, Array<float> &mean, Array<float> &var,
+                    const Array<float> &in_i, const Array<typename Weights::elt> &in_w,
+                    Array<float> &scratch, cudaStream_t stream)
 {
+    const long L = self.L;
+
     xassert_eq(in_i.ndim, 2);
     xassert_eq(in_i.shape[1], L);
 
     long R = in_i.shape[0];
     xassert_gt(R, 0);
 
-    xassert_shape_eq(in_w, ({R, L}));
+    xassert_divisible(L, Weights::samples_per_elt);
+    xassert_shape_eq(in_w, ({R, L / Weights::samples_per_elt}));
     xassert_shape_eq(mean, ({R}));
     xassert_shape_eq(var, ({R}));
 
-    const std::initializer_list<const Array<float> *> arrays =
-        { &mean, &var, &in_i, &in_w };
-
-    for (const Array<float> *a: arrays) {
+    for (const Array<float> *a: std::initializer_list<const Array<float> *> { &mean, &var, &in_i }) {
         xassert(a->is_fully_contiguous());
         xassert(a->on_gpu());
     }
 
+    xassert(in_w.is_fully_contiguous());
+    xassert(in_w.on_gpu());
+
+    const void *wp = in_w.data;
     xassert(mean.data != in_i.data);
-    xassert(mean.data != in_w.data);
+    xassert(mean.data != wp);
     xassert(var.data != in_i.data);
-    xassert(var.data != in_w.data);
+    xassert(var.data != wp);
     xassert(mean.data != var.data);
 
-    long ns = scratch_nelts(R);
+    long ns = self.scratch_nelts(R);
     float *sp = nullptr;
 
     if (ns > 0) {
@@ -461,24 +530,51 @@ void GpuWrmsKernel::launch(Array<float> &mean, Array<float> &var,
         sp = scratch.data;
     }
 
-    if (is_shared_memory_path()) {
-        switch (threads_per_block) {
-            case 128:  _launch_smem<128>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 256:  _launch_smem<256>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 512:  _launch_smem<512>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 1024: _launch_smem<1024> (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
+    const long niter = self.niter;
+    const double iter_sigma = self.iter_sigma;
+    const bool two_pass = self.two_pass;
+
+    if (self.is_shared_memory_path()) {
+        switch (self.threads_per_block) {
+            case 128:  _launch_smem<128, Weights>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 256:  _launch_smem<256, Weights>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 512:  _launch_smem<512, Weights>  (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 1024: _launch_smem<1024, Weights> (mean.data, var.data, in_i.data, in_w.data, R, L, niter, iter_sigma, two_pass, stream); return;
         }
     }
     else {
-        switch (threads_per_block) {
-            case 128:  _launch_global<128>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 256:  _launch_global<256>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 512:  _launch_global<512>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
-            case 1024: _launch_global<1024> (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
+        switch (self.threads_per_block) {
+            case 128:  _launch_global<128, Weights>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 256:  _launch_global<256, Weights>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 512:  _launch_global<512, Weights>  (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
+            case 1024: _launch_global<1024, Weights> (mean.data, var.data, in_i.data, in_w.data, sp, R, L, niter, iter_sigma, two_pass, stream); return;
         }
     }
 
-    throw runtime_error("GpuWrmsKernel::launch(): internal error, unhandled threads_per_block");
+    throw runtime_error("GpuWrmsKernel: internal error, unhandled threads_per_block");
+}
+
+
+void GpuWrmsKernel::launch(Array<float> &mean, Array<float> &var,
+                           const Array<float> &in_i, const Array<float> &in_w,
+                           Array<float> &scratch, cudaStream_t stream) const
+{
+    _launch<FloatWeights> (*this, mean, var, in_i, in_w, scratch, stream);
+}
+
+
+void GpuWrmsKernel::launch_masked(Array<float> &mean, Array<float> &var,
+                                  const Array<float> &in_i, const Array<uint> &rfi_mask,
+                                  Array<float> &scratch, cudaStream_t stream) const
+{
+    if (L % 32) {
+        stringstream ss;
+        ss << "GpuWrmsKernel::launch_masked(): expected L to be a multiple of 32 (the number of"
+           << " samples per mask word), got L=" << L;
+        throw runtime_error(ss.str());
+    }
+
+    _launch<MaskWeights> (*this, mean, var, in_i, rfi_mask, scratch, stream);
 }
 
 
@@ -529,43 +625,54 @@ void GpuWrmsKernel::time_selected()
             in_w.fill(ones);
         }
 
+        // The same weights, for launch_masked().
+        Array<uint> rfi_mask({c.R, c.L/32}, af_gpu);
+        CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, rfi_mask.size * sizeof(uint)));
+
         GpuWrmsKernel probe(c.L, c.niter, c.iter_sigma, true);
         bool shared = probe.is_shared_memory_path();
 
-        // Global memory traffic. On the shared-memory path each input array is read
-        // exactly once however many refinements run; on the global path, once per step.
-        //
-        // Two numbers, because on the global path they differ by a factor of nsteps and
-        // only one of them is DRAM traffic: the re-reads hit L2 when the arrays fit in
-        // it, which is why that path can report a "bandwidth" above the hardware's peak.
-        // The unique footprint is what says whether that is happening.
-        long nsteps = shared ? 1 : (2 + c.niter - 1);
-        double unique_bytes = 2.0 * c.R * c.L * 4.0;
-        double nbytes = unique_bytes * double(nsteps);
-
         cout << "\nGpuWrmsKernel::time_selected()\n"
              << "    (L, R, niter) = (" << c.L << ", " << c.R << ", " << c.niter << "):  "
-             << c.what << "\n"
-             << "    path = " << (shared ? "shared memory" : "global memory")
-             << ", " << nsteps << " pass(es) over a " << (unique_bytes / 1.0e6)
-             << " MB footprint = " << (nbytes / 1.0e9) << " GB requested" << endl;
+             << c.what << endl;
 
-        for (long tpb: tpb_values) {
-            GpuWrmsKernel wrms(c.L, c.niter, c.iter_sigma, true, tpb);
-            Array<float> scratch({max(1L, wrms.scratch_nelts(c.R))}, af_gpu | af_zero);
+        for (bool masked: { false, true }) {
+            // Global memory traffic. On the shared-memory path each input array is read
+            // exactly once however many refinements run; on the global path, once per step.
+            //
+            // Two numbers, because on the global path they differ by a factor of nsteps and
+            // only one of them is DRAM traffic: the re-reads hit L2 when the arrays fit in
+            // it, which is why that path can report a "bandwidth" above the hardware's peak.
+            // The unique footprint is what says whether that is happening.
+            long nsteps = shared ? 1 : (2 + c.niter - 1);
+            double unique_bytes = (masked ? (4.0 + 1.0/8.0) : 8.0) * c.R * c.L;
+            double nbytes = unique_bytes * double(nsteps);
 
-            KernelTimer kt(niter_timing, 1);
-            double dt = 0.0;
+            cout << "    " << (masked ? "launch_masked()" : "launch()")
+                 << ": path = " << (shared ? "shared memory" : "global memory")
+                 << ", " << nsteps << " pass(es) over a " << (unique_bytes / 1.0e6)
+                 << " MB footprint = " << (nbytes / 1.0e9) << " GB requested" << endl;
 
-            while (kt.next()) {
-                wrms.launch(mean, var, in_i, in_w, scratch, kt.stream);
-                if (kt.warmed_up)
-                    dt = kt.dt;
+            for (long tpb: tpb_values) {
+                GpuWrmsKernel wrms(c.L, c.niter, c.iter_sigma, true, tpb);
+                Array<float> scratch({max(1L, wrms.scratch_nelts(c.R))}, af_gpu | af_zero);
+
+                KernelTimer kt(niter_timing, 1);
+                double dt = 0.0;
+
+                while (kt.next()) {
+                    if (masked)
+                        wrms.launch_masked(mean, var, in_i, rfi_mask, scratch, kt.stream);
+                    else
+                        wrms.launch(mean, var, in_i, in_w, scratch, kt.stream);
+                    if (kt.warmed_up)
+                        dt = kt.dt;
+                }
+
+                cout << "        threads_per_block = " << tpb
+                     << ":  dt = " << (dt * 1.0e3) << " ms"
+                     << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
             }
-
-            cout << "    threads_per_block = " << tpb
-                 << ":  dt = " << (dt * 1.0e3) << " ms"
-                 << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
         }
     }
 }

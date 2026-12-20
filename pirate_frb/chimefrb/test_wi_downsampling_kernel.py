@@ -1,6 +1,9 @@
 """Randomized unit tests for GpuWiDownsamplingKernel.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --cfrb``. There are two tests:
+test_wi_downsampling_kernel() compares launch() with the numpy reference, and
+test_wi_downsampling_kernel_masked() compares launch_masked() with launch(), bit for bit.
+Everything below is about the first one.
 
 The GPU kernel is checked against ReferenceWiDownsamplingKernel, a numpy transcription of the
 old code's own scalar reference. There are no sharp thresholds anywhere in this kernel --
@@ -18,7 +21,10 @@ import numpy as np
 
 from . import GpuWiDownsamplingKernel, ReferenceWiDownsamplingKernel
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng
+from .test_assembled_chunk import _expect_raise
+from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
+                        random_good_samples)
+from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # The (Df, Dt, transpose) configurations used by the old search's production RFI config.
@@ -194,3 +200,107 @@ def test_wi_downsampling_kernel(iteration=0, rng=None, verbose=False):
         atomic_print(f'    test_wi_downsampling_kernel(Df={Df}, Dt={Dt}, transpose={transpose},'
                      f' warps_per_block={W}, B={B}, F={F}, T={T}):'
                      f' max rel err {max(err_i, err_w):.3e}')
+
+
+def random_masked_config(rng):
+    """Draw (Df, Dt, B, F, T, nfreq_rfi) for launch_masked(), which does not transpose.
+
+    nfreq_rfi is drawn as r = F / nfreq_rfi, the number of intensity channels per mask channel.
+    Half of the time it is 1 or Df, as in the production chain, where a cell has whole mask
+    channels. Otherwise it is any divisor of F, so that r is often not a power of two, and a
+    cell can contain parts of several mask channels.
+    """
+
+    (Df, Dt, _) = random_config(rng)
+    if (Df, Dt) == (1, 1):
+        (Df, Dt) = (16, 1)       # (1,1) is only for transposing
+
+    (B, F, T) = random_geometry(rng, Df, Dt)
+
+    u = rng.uniform()
+    if u < 0.25:
+        r = 1
+    elif u < 0.5:
+        r = Df
+    else:
+        r = int(rng.choice([d for d in range(1, F+1) if (F % d) == 0]))
+
+    return (Df, Dt, B, F, T, F // r)
+
+
+def _check_masked_arguments(cp):
+    """Argument errors of launch_masked(). Runs on iteration 0 only."""
+
+    (B, F, T) = (2, 64, 64)
+    out_i = cp.zeros((B, F//2, T), dtype=cp.float32)
+    out_w = cp.zeros((B, F//2, T), dtype=cp.float32)
+    in_i = cp.zeros((B, F, T), dtype=cp.float32)
+    mask = cp.zeros((B, F, T//32), dtype=cp.uint32)
+    ds = GpuWiDownsamplingKernel(2, 1, False)
+
+    ds.launch_masked(out_i, out_w, in_i, mask)    # these arguments are fine
+
+    def launch_mask(m):
+        return lambda: ds.launch_masked(out_i, out_w, in_i, m)
+
+    _expect_raise('transpose=True', lambda: GpuWiDownsamplingKernel(2, 1, True).launch_masked(
+        cp.zeros((B, T, F//2), dtype=cp.float32), None, in_i, mask))
+    _expect_raise('number of mask channels does not divide F', launch_mask(
+        cp.zeros((B, 48, T//32), dtype=cp.uint32)))
+    _expect_raise('mask with the wrong number of words', launch_mask(
+        cp.zeros((B, F, T//32 + 1), dtype=cp.uint32)))
+    _expect_raise('mask with the wrong number of beams', launch_mask(
+        cp.zeros((B+1, F, T//32), dtype=cp.uint32)))
+    _expect_raise('mask not contiguous', launch_mask(
+        cp.zeros((B, 2*F, T//32), dtype=cp.uint32)[:, ::2]))
+    _expect_raise('mask on the host', launch_mask(
+        np.zeros((B, F, T//32), dtype=np.uint32)))
+    _expect_raise('weights output with the wrong shape', lambda: ds.launch_masked(
+        out_i, cp.zeros((B, F, T), dtype=cp.float32), in_i, mask))
+
+
+def test_wi_downsampling_kernel_masked(iteration=0, rng=None, verbose=False):
+    """One randomized comparison of GpuWiDownsamplingKernel.launch_masked() with launch() on
+    {0,1} weights, bit for bit, at every warps_per_block, with and without the weights output.
+
+    The masked samples hold NaN, infinities and large numbers in launch_masked()'s input, and
+    ordinary values in launch()'s, which multiplies them by zero.
+    """
+
+    import cupy as cp
+
+    rng = _default_rng(rng)
+
+    if iteration == 0:
+        _check_masked_arguments(cp)
+
+    (Df, Dt, B, F, T, nfreq_rfi) = random_masked_config(rng)
+    (in_i, _) = random_arrays(rng, B, F, T)
+    rfi_mask = pack_rfi_mask(random_good_samples(rng, B, nfreq_rfi, T))
+    good = unpack_rfi_mask(rfi_mask, F)           # shape (B, F, T)
+
+    g_i = cp.asarray(in_i)
+    g_w = cp.asarray(good.astype(np.float32))
+    g_junk = cp.asarray(fill_masked_samples(rng, in_i, good))
+    g_mask = cp.asarray(rfi_mask)
+
+    def blank():
+        # NaN, so that an element that is not written shows up.
+        return cp.full((B, F//Df, T//Dt), cp.nan, dtype=cp.float32)
+
+    for W in WARP_COUNTS:
+        ds = GpuWiDownsamplingKernel(Df, Dt, False, W)
+        (i0, w0, i1, w1, i2) = (blank() for _ in range(5))
+
+        ds.launch(i0, w0, g_i, g_w)
+        ds.launch_masked(i1, w1, g_junk, g_mask)
+        ds.launch_masked(i2, None, g_junk, g_mask)
+
+        tag = f'Df={Df} Dt={Dt} B={B} F={F} T={T} nfreq_rfi={nfreq_rfi} W={W}'
+        assert bool(cp.isfinite(i0).all() & cp.isfinite(w0).all()), f'launch() output not finite [{tag}]'
+        assert_same_bits(cp.asnumpy(i1), cp.asnumpy(i0), f'launch_masked() out_i [{tag}]')
+        assert_same_bits(cp.asnumpy(w1), cp.asnumpy(w0), f'launch_masked() out_w [{tag}]')
+        assert_same_bits(cp.asnumpy(i2), cp.asnumpy(i0), f'launch_masked() out_i, with no out_w [{tag}]')
+
+    if verbose:
+        atomic_print(f'    test_wi_downsampling_kernel_masked: {tag}: {good.mean():.3f} of samples good')

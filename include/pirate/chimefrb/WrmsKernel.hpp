@@ -51,6 +51,10 @@ __device__ __forceinline__ bool wrms_survives(float d, float thresh)
 // threshold to the weights -- that is a separate kernel -- and its only outputs are, per
 // row, a mean and a variance.
 //
+// There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
+// takes a bit-packed RFI mask (rfi_mask.hpp), where a good sample has weight 1 and a masked
+// sample has weight 0. The results are the same, bit for bit.
+//
 // The three clipper axes all arrive here as row reductions of a contiguous 2-D array, so
 // this class knows nothing about frequencies, times or axes: GpuWiDownsamplingKernel has already
 // produced either a plain (B, F_ds, T_ds) array or a transposed (B, T_ds, F_ds) one, and
@@ -121,10 +125,14 @@ struct GpuWrmsKernel
     // The largest L that uses the shared-memory kernel. One source of truth for the
     // threshold: a test that wants to draw L either side of it should ask, rather than
     // recompute it from the shared-memory budget and drift.
+    //
+    // The same for launch() and launch_masked(). A mask needs less shared memory than float32
+    // weights, but the two paths sum in different orders, so launch_masked() equals launch()
+    // only if a given L takes the same path in both.
     static long max_shared_L();
 
-    // Number of float32 scratch elements launch() needs for R rows. Zero on the
-    // shared-memory path, in which case 'scratch' may be an empty array.
+    // Number of float32 scratch elements launch() and launch_masked() need for R rows. Zero
+    // on the shared-memory path, in which case 'scratch' may be an empty array.
     long scratch_nelts(long R) const;
 
     // launch(): asynchronously launch the kernel(s), and return without synchronizing the
@@ -161,10 +169,26 @@ struct GpuWrmsKernel
                 ksgpu::Array<float> &scratch,
                 cudaStream_t stream) const;
 
+    // launch_masked(): launch(), with a bit-packed RFI mask in place of the weights. Equal to
+    // launch() with weight 1 at good samples and 0 at masked ones, bit for bit, except that the
+    // intensity at a masked sample can be anything, including NaN.
+    //
+    //   rfi_mask   shape (R, L/32), uint32, fully contiguous, in GPU memory. The format is in
+    //              rfi_mask.hpp, with one row of the statistic in place of one (beam, channel).
+    //              Read only.
+    //
+    // The other arguments are those of launch(). Throws unless L is a multiple of 32.
+    void launch_masked(ksgpu::Array<float> &mean,
+                       ksgpu::Array<float> &var,
+                       const ksgpu::Array<float> &in_i,
+                       const ksgpu::Array<uint> &rfi_mask,
+                       ksgpu::Array<float> &scratch,
+                       cudaStream_t stream) const;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
-    // Times the configurations the old search's production RFI chain uses, on both
-    // paths, at every supported threads_per_block. Reports the memory bandwidth
-    // achieved against the traffic a perfect implementation would move.
+    // Times launch() and launch_masked() in the configurations the old search's production
+    // RFI chain uses, on both paths, at every supported threads_per_block. Reports the
+    // memory bandwidth achieved against the traffic a perfect implementation would move.
     static void time_selected();
 };
 

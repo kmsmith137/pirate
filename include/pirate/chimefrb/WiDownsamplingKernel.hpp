@@ -44,6 +44,10 @@ namespace chimefrb {
 // ClipperAxis::TIME statistic
 // sees on pre-transposed input.
 //
+// There are two ways to pass the weights: launch() takes a float32 array, and launch_masked()
+// takes a bit-packed RFI mask (rfi_mask.hpp), where a good sample has weight 1 and a masked
+// sample has weight 0. The results are the same, bit for bit.
+//
 // (Df, Dt) and the array shapes are runtime, so there is no table of supported
 // configurations: the constructor just checks the divisibility rules in launch().
 //
@@ -102,8 +106,28 @@ struct GpuWiDownsamplingKernel
                 const ksgpu::Array<float> &in_w,
                 cudaStream_t stream) const;
 
+    // launch_masked(): launch(), with a bit-packed RFI mask in place of the weights. Equal to
+    // launch() with weight 1 at good samples and 0 at masked ones, bit for bit, except that the
+    // intensity at a masked sample can be anything, including NaN. Throws if 'transpose' is
+    // true: that case is not implemented.
+    //
+    //   out_w      shape (B, F_ds, T_ds), float32. The number of good samples in each cell. Can
+    //              be an empty array, if the caller does not need it.
+    //
+    //   rfi_mask   shape (B, nfreq_rfi, T/32), uint32, fully contiguous, in GPU memory. The
+    //              format is in rfi_mask.hpp. Any nfreq_rfi that divides F is allowed, and it
+    //              need not be related to Df. Read only.
+    //
+    // The other arguments, and the rules for F and T, are those of launch().
+    void launch_masked(ksgpu::Array<float> &out_i,
+                       ksgpu::Array<float> &out_w,
+                       const ksgpu::Array<float> &in_i,
+                       const ksgpu::Array<uint> &rfi_mask,
+                       cudaStream_t stream) const;
+
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
-    // Times the (Df, Dt, transpose) configurations used by the old search's production
+    // Times launch(), and launch_masked() where it is implemented, for the
+    // (Df, Dt, transpose) configurations used by the old search's production
     // RFI chain, at every supported warps_per_block, and reports the memory bandwidth
     // achieved. Every byte of every array is touched exactly once, so the reported
     // bandwidth is directly comparable to the GPU's peak.

@@ -491,6 +491,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_pipeline.py \
+  pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pre_dedisperser.py \
   pirate_frb/chimefrb/test_polynomial_detrender.py \
@@ -682,6 +683,7 @@ HFILES = \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
   include/pirate/chimefrb/WtUpsamplingKernel.hpp \
+  include/pirate/chimefrb/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \
   include/pirate/loose_ends/DownsampleKernel.hpp \

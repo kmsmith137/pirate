@@ -1,6 +1,8 @@
 """Randomized unit tests for GpuWrmsKernel.
 
-Dispatched from ``python -m pirate_frb test --cfrb``.
+Dispatched from ``python -m pirate_frb test --cfrb``. There are two tests: test_wrms_kernel()
+compares launch() with the numpy reference, and test_wrms_kernel_masked() compares
+launch_masked() with launch(), bit for bit. Everything below is about the first one.
 
 Two things make this more than a call and an allclose, and both are borrowed from the old
 code's own unit test (rf_kernels/test-intensity-clipper.cpp) rather than invented.
@@ -42,7 +44,8 @@ variance sits within roundoff of a validity cutoff lands on either side dependin
 block size, and requiring them to agree is requiring something no two correct
 implementations must satisfy. Every such comparison goes through the bracket instead.
 (Bitwise comparisons are fine where nothing sharp is involved -- determinism, row
-independence, and the masked-data check below are all bitwise.)
+independence, and the masked-data check below are all bitwise. So is the comparison of
+launch_masked() with launch(), which sum in the same order at equal block size.)
 
 WHAT THIS FILE CANNOT ESTABLISH: the numpy reference is a transcription, so a shared
 misreading would pass everything here. That is what the spot check is for.
@@ -53,7 +56,10 @@ import numpy as np
 from . import GpuWrmsKernel, ReferenceWrmsKernel
 from .ReferenceWrmsKernel import wrms_iterate, iclip
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, plant_degenerate_rows, random_wi_pair
+from .test_assembled_chunk import _expect_raise
+from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
+                        plant_degenerate_rows, random_good_samples, random_wi_pair)
+from .utils import pack_rfi_mask
 
 
 THREAD_COUNTS = [128, 256, 512, 1024]
@@ -331,3 +337,85 @@ def test_wrms_kernel(iteration=0, rng=None, verbose=False):
         atomic_print(f'    test_wrms_kernel(L={L}, R={R}, niter={niter}, two_pass={two_pass},'
                      f' tpb={tpb}, {path}): {nboth} rows compared,'
                      f' mean {rm:.2f}x budget, rms {rr:.2f}x budget')
+
+
+def random_masked_config(rng):
+    """random_config(), with L rounded to a multiple of 32, which launch_masked() needs, and
+    with fewer rows, since the test runs at every threads_per_block. (L is rounded to nearest,
+    so that the draws at the shared-memory threshold stay on both sides.)"""
+
+    (L, R, niter, iter_sigma, two_pass, tpb) = random_config(rng)
+    L = 32 * max(1, (L + 16) // 32)
+    R = min(R, max(1, 300_000 // L))
+    return (L, R, niter, iter_sigma, two_pass, tpb)
+
+
+def _check_masked_arguments(cp):
+    """Argument errors of launch_masked(). Runs on iteration 0 only."""
+
+    (R, L) = (3, 64)
+    mean, var = cp.zeros(R, dtype=cp.float32), cp.zeros(R, dtype=cp.float32)
+    in_i = cp.zeros((R, L), dtype=cp.float32)
+    mask = cp.zeros((R, L//32), dtype=cp.uint32)
+    wrms = GpuWrmsKernel(L, 1, 3.0, True)
+
+    wrms.launch_masked(mean, var, in_i, mask)     # these arguments are fine
+
+    _expect_raise('L not a multiple of 32', lambda: GpuWrmsKernel(L+16, 1, 3.0, True).launch_masked(
+        mean, var, cp.zeros((R, L+16), dtype=cp.float32), mask))
+    _expect_raise('mask with the wrong number of words', lambda: wrms.launch_masked(
+        mean, var, in_i, cp.zeros((R, L//32 + 1), dtype=cp.uint32)))
+    _expect_raise('mask with the wrong number of rows', lambda: wrms.launch_masked(
+        mean, var, in_i, cp.zeros((R+1, L//32), dtype=cp.uint32)))
+    _expect_raise('mask on the host', lambda: wrms.launch_masked(
+        mean, var, in_i, np.zeros((R, L//32), dtype=np.uint32)))
+    _expect_raise('mask not contiguous', lambda: wrms.launch_masked(
+        mean, var, in_i, cp.zeros((R, 2*(L//32)), dtype=cp.uint32)[:, ::2]))
+
+
+def test_wrms_kernel_masked(iteration=0, rng=None, verbose=False):
+    """One randomized comparison of GpuWrmsKernel.launch_masked() with launch() on {0,1}
+    weights, bit for bit, at every threads_per_block.
+
+    The whole refinement chain is compared, with no bracketing: at equal threads_per_block, the
+    two sum in the same order, so every decision must be the same.
+
+    The masked samples hold NaN, infinities and large numbers in launch_masked()'s input, and
+    ordinary values in launch()'s, which multiplies them by zero.
+    """
+
+    import cupy as cp
+
+    rng = _default_rng(rng)
+
+    if iteration == 0:
+        _check_masked_arguments(cp)
+
+    (L, R, niter, iter_sigma, two_pass, _) = random_masked_config(rng)
+    (in_i, _) = random_arrays(rng, R, L)
+    good = random_good_samples(rng, 1, R, L)[0]
+
+    g_i = cp.asarray(in_i)
+    g_w = cp.asarray(good.astype(np.float32))
+    g_junk = cp.asarray(fill_masked_samples(rng, in_i, good))
+    g_mask = cp.asarray(pack_rfi_mask(good))
+
+    for tpb in THREAD_COUNTS:
+        wrms = GpuWrmsKernel(L, niter, iter_sigma, two_pass, tpb)
+
+        # Everything that the kernels write starts as NaN, so that an element that is not
+        # written, or scratch that is read before it is written, shows up.
+        (mean0, var0, mean1, var1) = (cp.full(R, cp.nan, dtype=cp.float32) for _ in range(4))
+        (scratch0, scratch1) = (cp.full(wrms.scratch_nelts(R), cp.nan, dtype=cp.float32) for _ in range(2))
+
+        wrms.launch(mean0, var0, g_i, g_w, scratch0)
+        wrms.launch_masked(mean1, var1, g_junk, g_mask, scratch1)
+
+        tag = (f'L={L} R={R} niter={niter} iter_sigma={iter_sigma:.3f} two_pass={two_pass}'
+               f' tpb={tpb} shared={wrms.is_shared_memory_path}')
+        assert bool(cp.isfinite(mean0).all() & cp.isfinite(var0).all()), f'launch() output not finite [{tag}]'
+        assert_same_bits(cp.asnumpy(mean1), cp.asnumpy(mean0), f'launch_masked() mean [{tag}]')
+        assert_same_bits(cp.asnumpy(var1), cp.asnumpy(var0), f'launch_masked() variance [{tag}]')
+
+    if verbose:
+        atomic_print(f'    test_wrms_kernel_masked: {tag}: {int(cp.count_nonzero(var0))} valid rows')

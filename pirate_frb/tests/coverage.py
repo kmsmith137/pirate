@@ -865,6 +865,74 @@ def _sec_chimefrb(rep, ndraw):
     rep.dist('fraction of rows with no statistic', dead_frac, ('p90', 0.001, 1.0),
              'test_wrms_kernel', fmt='{:.3g}')
 
+    # ---- The random RFI mask, and the configs of the two launch_masked() tests
+
+    from ..chimefrb.testutils import random_good_samples
+
+    rep.section('chimefrb.testutils.random_good_samples()',
+                subtitle=f'{ndraw} draws of random_good_samples() at a random shape, and of the two'
+                         ' random_masked_config() functions',
+                consumer='test --cfrb: every test of a kernel that takes a bit-packed RFI mask')
+
+    rng = default_rng()
+    array_good, array_masked, time_masked, chan_masked = 0, 0, 0, 0
+    row_good, row_masked, row_sparse, word_mixed, nrows, nwords = 0, 0, 0, 0, 0, 0
+    odd_r, split_mask, split_word, shared, at_threshold = 0, 0, 0, 0, 0
+
+    for _ in range(ndraw):
+        shape = (int(rng.integers(1, 4)), int(rng.integers(4, 65)), 32 * int(rng.integers(1, 33)))
+        good = random_good_samples(rng, *shape)
+        array_good += good.all()
+        array_masked += not good.any()
+
+        ngood = good.sum(axis=2)                     # shape (nbeams, nfreq_rfi)
+        nrows += ngood.size
+        row_good += int(np.sum(ngood == shape[2]))
+        row_masked += int(np.sum(ngood == 0))
+        row_sparse += int(np.sum((ngood > 0) & (ngood <= 4)))
+
+        wgood = good.reshape(shape[:2] + (-1, 32)).sum(axis=3)
+        nwords += wgood.size
+        word_mixed += int(np.sum((wgood > 0) & (wgood < 32)))
+
+        dead_t = ~good.any(axis=1)                   # shape (nbeams, ntime)
+        time_masked += bool(np.any(dead_t.any(axis=1) & ~dead_t.all(axis=1)))
+        dead_f = (ngood == 0)
+        pairs = dead_f[:, 1:] & dead_f[:, :-1]
+        chan_masked += bool(np.any(pairs.any(axis=1) & ~dead_f.all(axis=1)))
+
+        (Df, Dt, _, F, _, nfreq_rfi) = wd.random_masked_config(rng)
+        r = F // nfreq_rfi
+        odd_r += (r & (r - 1)) != 0
+        split_mask += (r % Df) != 0                  # some cell has several mask channels
+        split_word += (32 % Dt) != 0                 # some cell crosses a word boundary
+
+        L = wr.random_masked_config(rng)[0]
+        shared += (L <= wr.L_SHARED_MAX)
+        at_threshold += (abs(L - wr.L_SHARED_MAX) < 32)
+
+    rep.rate('every sample good', array_good, ndraw, (0.4, 10), 'the kernel must then change nothing')
+    rep.rate('every sample masked', array_masked, ndraw, (0.4, 10), 'no statistic anywhere')
+    rep.rate('rows with every sample good', row_good, nrows, (10, 35), 'the most common row in real data')
+    rep.rate('rows with every sample masked', row_masked, nrows, (10, 35), 'rows with no statistic')
+    rep.rate('rows with 1 to 4 good samples', row_sparse, nrows, (1, 15),
+             'rows with too little data to fit, or with a zero variance')
+    rep.rate('words with both good and masked samples', word_mixed, nwords, (15, 60),
+             'the order of the bits in a word')
+    rep.rate('some time sample masked in every channel', time_masked, ndraw, (25, 70),
+             'a statistic along frequency with no data')
+    rep.rate('two or more consecutive channels masked', chan_masked, ndraw, (30, 85),
+             'a frequency range with no data, as a bad-channel mask makes')
+    rep.rate('downsampler: r not a power of two', odd_r, ndraw, (4, 40),
+             'r = F/nfreq_rfi is any divisor of F')
+    rep.rate('downsampler: a cell covers several mask channels', split_mask, ndraw, (15, 60),
+             'the mask channel then changes inside the loop over a cell')
+    rep.rate('downsampler: a cell crosses a word boundary', split_word, ndraw, (4, 30),
+             'only at Dt = 3 or 5, which is only drawn off the production menu')
+    rep.rate('wrms: shared-memory path', shared, ndraw, (45, 85), 'both paths of GpuWrmsKernel')
+    rep.rate('wrms: L next to the shared-memory threshold', at_threshold, ndraw, (3, 20),
+             'both values of L, on the two sides of it')
+
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict

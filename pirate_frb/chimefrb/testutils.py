@@ -135,3 +135,89 @@ def random_weight_base(rng, n, kind):
     if kind == 'continuous':
         return rng.uniform(0.0, 2.0, size=n)
     raise ValueError(f'random_weight_base: unknown kind {kind!r}')
+
+
+def _random_run(rng, n):
+    """A random nonempty range [i, j) in [0, n), with a log-uniform length: often one element,
+    sometimes all n."""
+    length = min(n, int((n + 1) ** rng.uniform()))
+    i = int(rng.integers(0, n - length + 1))
+    return (i, i + length)
+
+
+def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
+    """A random RFI mask, as a bool array of shape (nbeams, nfreq_rfi, ntime) where True means
+    good data. utils.pack_rfi_mask() turns it into the bit-packed array that a kernel takes.
+
+    Designed for code that works on words of 32 time samples, and has special cases for rows
+    with no good data, or little:
+
+      - Each (beam, channel) row is all good, all masked, masked at random, or made of
+        alternating good and masked runs. The random rate is anything from 1/1000 to 999/1000,
+        and the mean run length anything from one sample to the whole row, with no alignment
+        relative to the words.
+
+      - In some beams, a few runs of consecutive channels are then masked, at all times or in a
+        window of times. In some beams, a few time samples, or runs of them, are masked in
+        every channel.
+
+      - A few percent of arrays are all good, and a few percent all masked.
+
+    'pirate_frb dev coverage --cfrb' reports how often each case is drawn.
+    """
+
+    shape = (nbeams, nfreq_rfi, ntime)
+    rows = (nbeams, nfreq_rfi, 1)
+
+    u = rng.uniform()
+    if u < 0.06:
+        return np.full(shape, u < 0.03)
+
+    # Rows masked at random. The rate is log-uniform in [0.001, 0.5], or one minus that.
+    rate = 0.5 * 500.0 ** (-rng.uniform(size=rows))
+    rate = np.where(rng.uniform(size=rows) < 0.5, rate, 1.0 - rate)
+    scattered = (rng.uniform(size=shape) >= rate)
+
+    # Rows made of runs: the state flips at each sample with probability 1/(mean run length).
+    mean_run = ntime ** rng.uniform(size=rows)
+    flips = (rng.uniform(size=shape) < 1.0 / mean_run)
+    runs = (np.cumsum(flips, axis=-1) + rng.integers(0, 2, size=rows)) % 2 == 1
+
+    kind = rng.choice(4, size=rows, p=[0.25, 0.1, 0.35, 0.3])
+    good = np.select([kind == 0, kind == 1, kind == 2], [True, False, scattered], default=runs)
+
+    for b in range(nbeams):
+        if rng.uniform() < 0.3:
+            for _ in range(rng.integers(1, 4)):
+                (f0, f1) = _random_run(rng, nfreq_rfi)
+                (t0, t1) = (0, ntime) if (rng.uniform() < 0.5) else _random_run(rng, ntime)
+                good[b, f0:f1, t0:t1] = False
+
+        if rng.uniform() < 0.3:
+            for _ in range(rng.integers(1, 4)):
+                (t0, t1) = _random_run(rng, ntime)
+                good[b, :, t0:t1] = False
+
+    return good
+
+
+def fill_masked_samples(rng, intensity, good):
+    """A copy of the float32 array 'intensity', with the samples where 'good' is False replaced
+    by values that must not reach any output: NaN, infinities, and large numbers."""
+    junk = np.array([np.nan, np.inf, -np.inf, 1.0e30, -1.0e30], dtype=np.float32)
+    return np.where(good, intensity, junk[rng.integers(0, len(junk), size=good.shape)])
+
+
+def assert_same_bits(got, want, what):
+    """Assert that two float32 arrays have the same shape and are equal bit for bit. (So
+    +0.0 and -0.0 differ, and a NaN equals itself.)"""
+
+    (got, want) = (np.ascontiguousarray(got), np.ascontiguousarray(want))
+    assert got.dtype == want.dtype == np.float32, f'{what}: dtypes {got.dtype}, {want.dtype}'
+    assert got.shape == want.shape, f'{what}: shapes {got.shape}, {want.shape}'
+
+    bad = np.argwhere(got.view(np.uint32) != want.view(np.uint32))
+    if len(bad) > 0:
+        i = tuple(int(x) for x in bad[0])
+        raise AssertionError(f'{what}: {len(bad)} of {got.size} elements differ, first at {i}:'
+                             f' got {got[i]!r}, want {want[i]!r}')

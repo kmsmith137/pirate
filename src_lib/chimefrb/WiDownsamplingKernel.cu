@@ -1,4 +1,5 @@
 #include "../../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
+#include "../../include/pirate/chimefrb/rfi_mask.hpp"
 
 #include <sstream>
 #include <iostream>
@@ -159,6 +160,91 @@ wi_downsample_kernel(float *out_i, float *out_w,
 
 
 // -------------------------------------------------------------------------------------------------
+//
+// The kernel for launch_masked(). The same tiles, warps and cells as wi_downsample_kernel<false>
+// above, with the weights in a bit mask.
+//
+// Each cell is summed in the order of _reduce_cell() (frequency outer, time inner), and both
+// sums start from zero. That is what makes the result equal to launch()'s bit for bit, so if one
+// order changes, then the other must too.
+//
+// A masked sample is skipped, so its intensity is never read. This is not only for speed: the
+// intensity can be NaN there, and multiplying by a zero weight would not remove it.
+//
+// 'out_w' is a null pointer if the caller does not want the weights.
+
+
+__global__ void __launch_bounds__(1024)
+wi_downsample_masked_kernel(float *out_i, float *out_w,
+                            const float *in_i, const uint *rfi_mask,
+                            int Df, int Dt, long F, long T, long F_ds, long T_ds,
+                            long nfreq_rfi)
+{
+    const int tx = threadIdx.x;
+    const int ty = threadIdx.y;
+    const int W = blockDim.y;
+
+    const long f0 = long(blockIdx.y) * 32;   // tile origin, in output cells
+    const long t0 = long(blockIdx.x) * 32;
+    const long b = blockIdx.z;
+
+    const long r = F / nfreq_rfi;            // intensity channels per mask channel
+    const long nw = T / 32;                  // mask words per mask channel
+    const long t_in = (t0 + tx) * Dt;        // first input sample of this thread's cells
+
+    // Apply per-beam pointer offsets.
+    //   in_i:       (B, F, T) contiguous          ->  (F, T), strides (T, 1)
+    //   rfi_mask:   (B, nfreq_rfi, nw) contiguous ->  (nfreq_rfi, nw), strides (nw, 1)
+    //   out_i:      (B, F_ds, T_ds) contiguous    ->  (F_ds, T_ds), strides (T_ds, 1)
+    in_i += b*F*T;
+    rfi_mask += b*nfreq_rfi*nw;
+    out_i += b*F_ds*T_ds;
+
+    for (int f_local = ty; f_local < 32; f_local += W) {
+        const long f_ds = f0 + f_local;
+        const long f_in = f_ds * Df;         // first input channel of this cell
+
+        // Input channel (f_in + df) is in mask channel (f_in + df) / r. The loop keeps the
+        // quotient (in 'mp') and the remainder (in 's') up to date, with no more divisions.
+        const long g = f_in / r;
+        long s = f_in - g*r;
+
+        // Apply per-cell pointer offsets.
+        //   ip: (F, T)          -> (Df, Dt), strides (T, 1)
+        //   mp: (nfreq_rfi, nw) -> (nw,), the mask channel of the current input channel
+        const float *ip = in_i + f_in*T + t_in;
+        const uint *mp = rfi_mask + g*nw;
+
+        int count = 0;
+        float isum = 0.0f;
+
+        for (int df = 0; df < Df; df++) {
+            for (int dt = 0; dt < Dt; dt++) {
+                if (rfi_mask_good(mp, t_in + dt)) {
+                    count++;
+                    isum += ip[dt];
+                }
+            }
+
+            ip += T;
+            s++;
+
+            if (s == r) {
+                s = 0;
+                mp += nw;
+            }
+        }
+
+        const float wsum = float(count);
+        out_i[f_ds*T_ds + t0 + tx] = (count > 0) ? (isum / wsum) : 0.0f;
+
+        if (out_w)
+            out_w[b*F_ds*T_ds + f_ds*T_ds + t0 + tx] = wsum;
+    }
+}
+
+
+// -------------------------------------------------------------------------------------------------
 
 
 GpuWiDownsamplingKernel::GpuWiDownsamplingKernel(long Df_, long Dt_, bool transpose_,
@@ -202,6 +288,20 @@ static void _launch(float *out_i, float *out_w, const float *in_i, const float *
 }
 
 
+// The 32 is the output tile size: one threadblock produces a 32-by-32 tile of output cells, and
+// the kernels have no edge predication.
+static void _check_divisibility(const char *name, long F, long T, long Df, long Dt)
+{
+    if ((F % (32*Df)) || (T % (32*Dt))) {
+        stringstream ss;
+        ss << "GpuWiDownsamplingKernel::" << name << "(): expected F divisible by 32*Df and T"
+           << " divisible by 32*Dt, got (F,T)=(" << F << "," << T << ") with (Df,Dt)=("
+           << Df << "," << Dt << ")";
+        throw runtime_error(ss.str());
+    }
+}
+
+
 void GpuWiDownsamplingKernel::launch(Array<float> &out_i, Array<float> &out_w,
                                      const Array<float> &in_i, const Array<float> &in_w,
                                      cudaStream_t stream) const
@@ -215,15 +315,7 @@ void GpuWiDownsamplingKernel::launch(Array<float> &out_i, Array<float> &out_w,
     xassert_gt(B, 0);
     xassert_shape_eq(in_w, ({B, F, T}));
 
-    // The 32 is the output tile size: one threadblock produces a 32-by-32 tile of output
-    // cells, and the kernel has no edge predication.
-    if ((F % (32*Df)) || (T % (32*Dt))) {
-        stringstream ss;
-        ss << "GpuWiDownsamplingKernel::launch(): expected F divisible by 32*Df and T divisible"
-           << " by 32*Dt, got (F,T)=(" << F << "," << T << ") with (Df,Dt)=("
-           << Df << "," << Dt << ")";
-        throw runtime_error(ss.str());
-    }
+    _check_divisibility("launch", F, T, Df, Dt);
 
     long F_ds = F / Df;
     long T_ds = T / Dt;
@@ -258,6 +350,73 @@ void GpuWiDownsamplingKernel::launch(Array<float> &out_i, Array<float> &out_w,
         _launch<true> (out_i.data, out_w.data, in_i.data, in_w.data, Df, Dt, B, F, T, warps_per_block, stream);
     else
         _launch<false> (out_i.data, out_w.data, in_i.data, in_w.data, Df, Dt, B, F, T, warps_per_block, stream);
+}
+
+
+void GpuWiDownsamplingKernel::launch_masked(Array<float> &out_i, Array<float> &out_w,
+                                            const Array<float> &in_i, const Array<uint> &rfi_mask,
+                                            cudaStream_t stream) const
+{
+    if (transpose)
+        throw runtime_error("GpuWiDownsamplingKernel::launch_masked(): not implemented for"
+                            " transpose=true");
+
+    xassert_eq(in_i.ndim, 3);
+
+    long B = in_i.shape[0];
+    long F = in_i.shape[1];
+    long T = in_i.shape[2];
+
+    xassert_gt(B, 0);
+    _check_divisibility("launch_masked", F, T, Df, Dt);
+
+    long F_ds = F / Df;
+    long T_ds = T / Dt;
+
+    xassert_eq(rfi_mask.ndim, 3);
+    long nfreq_rfi = rfi_mask.shape[1];
+
+    if ((nfreq_rfi < 1) || (F % nfreq_rfi)) {
+        stringstream ss;
+        ss << "GpuWiDownsamplingKernel::launch_masked(): expected the number of mask channels to"
+           << " divide the number of intensity channels, got rfi_mask.shape[1]=" << nfreq_rfi
+           << " and F=" << F;
+        throw runtime_error(ss.str());
+    }
+
+    // T is a multiple of 32, since it is a multiple of 32*Dt.
+    xassert_shape_eq(rfi_mask, ({B, nfreq_rfi, T/32}));
+    xassert(rfi_mask.is_fully_contiguous());
+    xassert(rfi_mask.on_gpu());
+
+    xassert(in_i.is_fully_contiguous());
+    xassert(in_i.on_gpu());
+
+    // The outputs must not overlap the inputs, for the reason given in launch().
+    auto check_output = [&](const Array<float> &out) {
+        xassert_shape_eq(out, ({B, F_ds, T_ds}));
+        xassert(out.is_fully_contiguous());
+        xassert(out.on_gpu());
+        xassert(out.data != in_i.data);
+        xassert((const void *) out.data != (const void *) rfi_mask.data);
+    };
+
+    const bool want_w = (out_w.size > 0);
+    check_output(out_i);
+
+    if (want_w) {
+        check_output(out_w);
+        xassert(out_w.data != out_i.data);
+    }
+
+    dim3 nblocks(T_ds/32, F_ds/32, B);
+    dim3 nthreads(32, warps_per_block);
+
+    wi_downsample_masked_kernel <<< nblocks, nthreads, 0, stream >>>
+        (out_i.data, (want_w ? out_w.data : nullptr), in_i.data, rfi_mask.data,
+         int(Df), int(Dt), F, T, F_ds, T_ds, nfreq_rfi);
+
+    CUDA_PEEK("wi_downsample_masked_kernel");
 }
 
 
@@ -320,34 +479,56 @@ void GpuWiDownsamplingKernel::time_selected()
         Array<float> out_i(oshape, af_gpu | af_zero);
         Array<float> out_w(oshape, af_gpu | af_zero);
 
-        // Global memory traffic: both inputs are read once and both outputs are written
-        // once, so this is also the DRAM traffic of an ideal implementation, and
-        // (time -> bandwidth) is the figure of merit.
-        double nbytes = 4.0 * (2.0*c.B*c.F*c.T + 2.0*c.B*F_ds*T_ds);
+        // For launch_masked(): a mask with every sample good, at the resolution of the
+        // production chain, which is 1024 channels in every configuration. No weights output
+        // at (16,1), since the sub-pipeline has no use for it.
+        const long nfreq_rfi = 1024;
+        const bool want_w = (c.Df != 16);
+        Array<uint> rfi_mask({c.B, nfreq_rfi, c.T/32}, af_gpu);
+        CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, rfi_mask.size * sizeof(uint)));
+        Array<float> no_w;
 
         cout << "\nGpuWiDownsamplingKernel::time_selected()\n"
              << "    (Df, Dt, transpose) = (" << c.Df << ", " << c.Dt << ", "
              << (c.transpose ? "true" : "false") << "):  " << c.what << "\n"
              << "    (B, F, T) = (" << c.B << ", " << c.F << ", " << c.T << ")"
              << " -> (" << c.B << ", " << (c.transpose ? T_ds : F_ds) << ", "
-             << (c.transpose ? F_ds : T_ds) << ")\n"
-             << "    global memory traffic per launch = " << (nbytes / 1.0e9) << " GB"
-             << endl;
+             << (c.transpose ? F_ds : T_ds) << ")" << endl;
 
-        for (long W: warp_counts) {
-            GpuWiDownsamplingKernel ds(c.Df, c.Dt, c.transpose, W);
-            KernelTimer kt(niter, 1);
-            double dt = 0.0;
+        for (bool masked: { false, true }) {
+            if (masked && c.transpose)
+                continue;   // not implemented
 
-            while (kt.next()) {
-                ds.launch(out_i, out_w, in_i, in_w, kt.stream);
-                if (kt.warmed_up)
-                    dt = kt.dt;
+            // Global memory traffic: every input is read once and every output is written
+            // once, so this is also the DRAM traffic of an ideal implementation, and
+            // (time -> bandwidth) is the figure of merit.
+            double nin = double(c.B*c.F*c.T);
+            double nout = double(c.B*F_ds*T_ds);
+            double nbytes = masked ? (4.0*nin + 4.0*rfi_mask.size + (want_w ? 8.0 : 4.0)*nout)
+                                   : (8.0*nin + 8.0*nout);
+
+            cout << "    " << (masked ? "launch_masked()" : "launch()")
+                 << (masked && !want_w ? ", no weights output" : "")
+                 << ": global memory traffic per launch = " << (nbytes / 1.0e9) << " GB" << endl;
+
+            for (long W: warp_counts) {
+                GpuWiDownsamplingKernel ds(c.Df, c.Dt, c.transpose, W);
+                KernelTimer kt(niter, 1);
+                double dt = 0.0;
+
+                while (kt.next()) {
+                    if (masked)
+                        ds.launch_masked(out_i, want_w ? out_w : no_w, in_i, rfi_mask, kt.stream);
+                    else
+                        ds.launch(out_i, out_w, in_i, in_w, kt.stream);
+                    if (kt.warmed_up)
+                        dt = kt.dt;
+                }
+
+                cout << "        warps_per_block = " << W
+                     << ":  dt = " << (dt * 1.0e3) << " ms"
+                     << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
             }
-
-            cout << "    warps_per_block = " << W
-                 << ":  dt = " << (dt * 1.0e3) << " ms"
-                 << ",  bandwidth = " << (nbytes / dt / 1.0e9) << " GB/s" << endl;
         }
     }
 }

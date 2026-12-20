@@ -1,5 +1,6 @@
 """The interface every chimefrb transform follows, and the helpers behind it: turning a yaml
 or legacy-json ``class_name`` into a class, the axis strings, and the yaml/json file functions.
+Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Five are C++ (GpuBadChannelMask,
@@ -71,7 +72,9 @@ class names first.
 
 import copy
 import json
+import sys
 
+import numpy as np
 import yaml
 
 from ..utils import atomic_print
@@ -96,6 +99,96 @@ def padded_scratch_nelts(nelts):
     ``scratch_nelts``, so the two cannot drift apart. The C++ twin is
     ``padded_scratch_nelts()`` in include/pirate/chimefrb/Transform.hpp."""
     return ((nelts + SCRATCH_ALIGN - 1) // SCRATCH_ALIGN) * SCRATCH_ALIGN
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# The bit-packed RFI mask. The format is stated in include/pirate/chimefrb/rfi_mask.hpp.
+
+
+def _array_module(x, name):
+    """cupy if ``x`` is a cupy array, numpy if it is a numpy array, else an exception."""
+    cp = sys.modules.get('cupy')       # a cupy array cannot exist unless cupy was imported
+    if (cp is not None) and isinstance(x, cp.ndarray):
+        return cp
+    if isinstance(x, np.ndarray):
+        return np
+    raise TypeError(f'expected {name} to be a numpy or cupy array, got {type(x).__name__}')
+
+
+def pack_rfi_mask(good):
+    """Pack a boolean array (True = good data) into an RFI mask, the array that a kernel takes
+    as ``rfi_mask``. The inverse is :func:`unpack_rfi_mask`.
+
+    The mask has one bit per time sample, and a set bit means good data. Time sample ``t`` is
+    bit ``t % 32`` (least significant first) of word ``t // 32``.
+
+    Parameters
+    ----------
+    good : numpy.ndarray or cupy.ndarray
+        Bool array of shape (nbeams, nfreq_rfi, ntime), where ntime is a multiple of 32. Any
+        other number of leading axes is also allowed.
+
+    Returns
+    -------
+    numpy.ndarray or cupy.ndarray
+        The same kind of array as ``good``: uint32, C-contiguous, shape
+        (nbeams, nfreq_rfi, ntime//32).
+    """
+
+    xp = _array_module(good, 'good')
+
+    if good.dtype != bool:
+        raise TypeError(f'pack_rfi_mask: expected a bool array, got dtype {good.dtype}')
+    if (good.ndim < 1) or (good.shape[-1] % 32):
+        raise ValueError(f'pack_rfi_mask: expected the last axis (time) to have a multiple of 32'
+                         f' samples, got shape {good.shape}')
+
+    # Packing the flattened array is the same as packing each row, since a row is a whole
+    # number of bytes. (cupy.packbits() has no 'axis' argument.)
+    packed = xp.packbits(good.ravel(), bitorder='little')
+    return packed.view(np.uint32).reshape(good.shape[:-1] + (good.shape[-1] // 32,))
+
+
+def unpack_rfi_mask(rfi_mask, nfreq=None):
+    """Unpack an RFI mask into a boolean array (True = good data). The inverse of
+    :func:`pack_rfi_mask`, which describes the format.
+
+    Parameters
+    ----------
+    rfi_mask : numpy.ndarray or cupy.ndarray
+        Uint32 array of shape (nbeams, nfreq_rfi, ntime//32). Any other number of leading axes
+        is also allowed.
+    nfreq : int or None, optional
+        If given, a multiple of nfreq_rfi: the number of frequency channels of an intensity
+        array that the mask describes. Each mask channel is then repeated nfreq/nfreq_rfi
+        times, so that the result has the shape of the intensity.
+
+    Returns
+    -------
+    numpy.ndarray or cupy.ndarray
+        The same kind of array as ``rfi_mask``: a new bool array of shape
+        (nbeams, nfreq_rfi, ntime), or (nbeams, nfreq, ntime) if ``nfreq`` is given.
+    """
+
+    xp = _array_module(rfi_mask, 'rfi_mask')
+
+    if rfi_mask.dtype != np.uint32:
+        raise TypeError(f'unpack_rfi_mask: expected a uint32 array, got dtype {rfi_mask.dtype}')
+    if rfi_mask.ndim < 1:
+        raise ValueError('unpack_rfi_mask: expected an array with at least one axis')
+
+    bits = xp.unpackbits(rfi_mask.ravel().view(np.uint8), bitorder='little')
+    good = bits.astype(bool).reshape(rfi_mask.shape[:-1] + (32 * rfi_mask.shape[-1],))
+
+    if nfreq is None:
+        return good
+
+    if (rfi_mask.ndim < 2) or (rfi_mask.shape[-2] < 1) or (nfreq < 1) or (nfreq % rfi_mask.shape[-2]):
+        raise ValueError(f'unpack_rfi_mask: expected nfreq to be a multiple of the number of mask'
+                         f' channels, got nfreq={nfreq} and rfi_mask.shape={rfi_mask.shape}')
+
+    return xp.repeat(good, nfreq // rfi_mask.shape[-2], axis=-2)
 
 
 # -------------------------------------------------------------------------------------------------
