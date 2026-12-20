@@ -53,8 +53,10 @@ ERR_SKIP_RE = re.compile(r'errored = 0|errored=0|error-check|no error')
 
 # "FrbServer: beamset=0, ichunk=10, fpga=[3993600:4392960], Gbps=11.54, ..."
 RE_SERVER = re.compile(r'FrbServer: beamset=(\d+), ichunk=(\d+), fpga=\[(\d+):(\d+)\]')
-# "toy_grouper: beamset=0, ichunk=9, fpga=[..], coarse_snr_max=6.805, nevents=0"
-RE_GROUPER = re.compile(r'coarse_snr_max=([\d.eE+-]+), nevents=(\d+)')
+# The chunk line of any grouper ('run grouper' turns on GpuGrouperBase's print_chunks):
+# "beamset 0  chunk 1046  coarse_snr_max  31.20  events 2  best: snr 30.95  dm 1310.4  ..."
+# coarse_snr_max is 'none' when the grouper reported none (the two-stage grouper's first chunk).
+RE_GROUPER = re.compile(r'  chunk \d+  coarse_snr_max +(\S+)  events (\d+)')
 # "    injected FRB: beam_id=100, dm=1310, fpga_timestamp=..., snr=30"
 RE_INJECT = re.compile(
     r'injected FRB: beam_id=(\d+), dm=([\d.eE+-]+),\s*fpga_timestamp=(\d+).*?snr=([\d.eE+-]+)')
@@ -94,8 +96,8 @@ MIN_CASCADE_LINES = 60
 MAX_TRAILING_PROGRESS = 10
 
 # Minimum nevents=0 chunks before the grouper baseline is worth reporting.
-# coarse_snr_max is a max over ALL beams (of each beam's coarse_snr_max, in
-# pirate_frb/ToyGrouper.py), and nevents counts the beams that detected something,
+# coarse_snr_max is a max over ALL of the grouper's beams (the chunk line of
+# GpuGrouperBase), and nevents counts the chunk's events in every beam,
 # so a chunk is "quiet" only when NO beam detected anything -- a population
 # that shrinks as beam count grows. A toy run (16 beams) leaves thousands of
 # quiet chunks; a production run (120 beams) left 2 out of 2122. Below this
@@ -165,13 +167,15 @@ def check_grouper(lines, r):
         m = RE_GROUPER.search(ln)
         if not m:
             continue
+        if m.group(1) == 'none':
+            continue
         snr, nev = float(m.group(1)), int(m.group(2))
         if nev == 0:
             base.append(snr)
         else:
             spikes += 1
     if not base and not spikes:
-        r.fail("no 'coarse_snr_max=..., nevents=...' lines -- format changed?")
+        r.fail("no '... chunk C  coarse_snr_max X  events N' lines -- format changed?")
         return
     if len(base) >= MIN_BASELINE_CHUNKS:
         r.ok(f"baseline (nevents=0): {len(base)} chunks, "

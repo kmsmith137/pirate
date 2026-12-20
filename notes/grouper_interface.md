@@ -160,16 +160,33 @@ To run it:
    pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
    ```
    Without `-c`, `run grouper` runs the search's grouper (the `grouper:` block of the
-   dedispersion config that `run server -e` was started with), whatever its type.
+   dedispersion config that `run server -e` was started with), whatever its type. It prints one
+   line per chunk (see "Chunk lines" below).
+
+ - Offline, on an acquisition directory: `pirate_frb run offline_dedisperser ACQDIR CONFIG`
+   dedisperses each beam and runs CONFIG's grouper on it (`-c configs/grouper/toy.yml` runs
+   another one).
 
  - Offline, on SNR maps saved by `pirate_frb run offline_dedisperser --snrmap-dir` or by a
-   CHIME run: `pirate_frb run offline_grouper -c configs/grouper/toy.yml PATH`. This prints
-   what the grouper would have sent to the sifter, per chunk. Without `-c`, it runs the
-   grouper that the files' config names.
+   CHIME run: `pirate_frb run offline_grouper -c configs/grouper/toy.yml PATH`. Without `-c`,
+   it runs the grouper that the files' config names.
+
+   Both offline commands print the grouper's chunk lines, one per beam and chunk, and with
+   `-e FILE.npz` save every event list in an event file (`pirate_frb.event_file`).
 
  - From python, on your own arrays: construct the grouper, call `process_batch()` once per
    batch (an `FrbSnrMap`, e.g. from `FrbSnrMap.from_arrays()`), and read each call's event
    list with `get_events()` (see the `GpuGrouperBase` docstring).
+
+Chunk lines. With `print_chunks` set (`grouper.print_chunks = True`, before the first
+`process_batch()`), any grouper prints one line per chunk, after the chunk's last batch:
+```
+beam 100  chunk 46  coarse_snr_max  31.20  events 1  best: snr 31.20  dm 1310.4  width 3.99 ms  band 400.0-800.0 MHz
+```
+That is: the chunk (absolute), the largest `coarse_snr_max` over the beams, the event count,
+and the strongest event (with its beam id, for a grouper with several beams, whose lines start
+with `beamset <b>`). The events of chunk C's line can come from earlier chunks (e.g. the
+bowtie's are a few columns late). `run grouper` and the offline commands turn it on.
 
 `pirate_frb run grouper` and `pirate_frb run offline_grouper` run any registered grouper type,
 selected by its config. To add a python grouper:

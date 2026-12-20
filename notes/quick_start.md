@@ -145,15 +145,17 @@ pirate_frb run offline_dedisperser \
     /mnt/cs00/data/kmsmith/prod_stream_26_07_07_155938 \
     configs/dedispersion/chord_sb2.yml
 ```
-Currently, the results are difficult to interpret!
-The offline dedisperser doesn't do real peak-finding -- it just prints the max snr in
-each time-chunk of data. With this placeholder peak-finding, each injected pulse
-shows up in multiple time-chunks.
+The offline dedisperser runs the config's grouper (the bowtie, in these configs) on each
+beam, and prints one line per beam and time-chunk: the largest `coarse_snr_max`, the number
+of events, and the strongest event (snr, dm, width, frequency band). Add `-v` for one line
+per event, `-e events.npz` to save the events in an event file (`pirate_frb.event_file`),
+and `-c configs/grouper/toy.yml` to run another grouper. With `-G` (no grouper), it just
+prints the max snr in each time-chunk of data, and each injected pulse shows up in multiple
+time-chunks.
 Additionally, there may be boundary effects near the beginning of the acquisition.
 
-The offline dedisperser isn't really useful yet, but should be a useful starting point
-for further development, and as a way of establishing interfaces (`class Acquisition`,
-`class OfflineDedisperser`).
+The offline dedisperser should be a useful starting point for further development, and a
+way of establishing interfaces (`class Acquisition`, `class OfflineDedisperser`).
 Eventually, we'd like the entire real-time pipeline to be runnable in
 an offline mode (for visualization, debugging, or developing RFI-flagging
 logic).

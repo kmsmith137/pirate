@@ -47,7 +47,8 @@ documentation snapshots (do not edit them by hand; regenerate by running
     -- run GPU timing benchmarks.
 
   They are also the second positional argument to `pirate_frb run server` (see below), and
-  are consumed by `pirate_frb run offline_dedisperser` and `pirate_frb varmap bf/mc`.
+  are consumed by `pirate_frb run offline_dedisperser` (which also runs the config's
+  `grouper:` block) and `pirate_frb varmap bf/mc`.
 
   `toy.yml` is a subscale config for quick testing; the remaining files are
   production-scale configs for CHIME and CHORD (with subband/early-trigger variants).
@@ -61,6 +62,7 @@ documentation snapshots (do not edit them by hand; regenerate by running
   in a dedispersion config (as in `dedispersion/*.yml`). Used by:
 
   ```
+  pirate_frb run offline_dedisperser -c configs/grouper/toy.yml ACQDIR CONFIG   # dedisperse an acqdir
   pirate_frb run offline_grouper -c configs/grouper/toy.yml PATH         # replay snrmap files
   pirate_frb run grouper -c configs/grouper/toy.yml -S 127.0.0.1:7000    # a grouper process
   ```

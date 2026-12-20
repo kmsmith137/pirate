@@ -3,7 +3,8 @@
 
 Every FRB the fake X-engine injected into the streamed beam, inside the
 acquired chunk range, should produce an SNR spike in the offline dedisperser's
-output. This does the bookkeeping the /ch-test command describes in prose:
+output: 'pirate_frb run offline_dedisperser -G' (no grouper), which prints each
+chunk's largest S/N. This does the bookkeeping the /ch-test command describes in prose:
 parse both logs, convert each truth event's fpga_timestamp to a time-chunk
 index, and look for a spike inside a per-event window.
 
@@ -18,8 +19,8 @@ end of the pulse's dispersion sweep,
 (k_dm = 4.148808e6 ms MHz^2, pirate::constants::k_dm). A high-DM pulse sweeps
 many chunks, so its spike can land far after the truth tci; --window-before
 covers the other direction, where early-trigger trees fire before it. Adjacent
-chunks also echo, because the offline dedisperser's peak-finding is a
-placeholder that just reports each chunk's max.
+chunks also echo, because with -G the offline dedisperser just reports each
+chunk's max.
 
 A chunk counts as a spike when its snr_max clears
 
@@ -48,9 +49,8 @@ import sys
 
 K_DM_MS = 4.148808e6   # pirate::constants::k_dm, in ms MHz^2
 
-# "  beam 100  chunk   0 (tci= 45):  snr_max=  5.434"
-RE_CHUNK = re.compile(
-    r'beam\s+(\d+)\s+chunk\s+(\d+)\s+\(tci=\s*(\d+)\):\s+snr_max=\s*([\d.eE+-]+)')
+# "beam 100  chunk 45  snr_max   5.43" (run offline_dedisperser -G; the chunk is the tci)
+RE_CHUNK = re.compile(r'^beam (\d+)  chunk (\d+)  snr_max +(\S+)$')
 # "  nfreq=28160, nt_in=2048, ntrees=4, dtype=float16, time_sample_ms=0.9984"
 RE_DEDISP_HDR = re.compile(r'nt_in=(\d+).*?time_sample_ms=([\d.eE+-]+)')
 # "    injected FRB: beam_id=100, dm=1310, fpga_timestamp=52428800, ..."
@@ -96,11 +96,11 @@ def parse_dedisp(path, beam):
                 b = int(m.group(1))
                 beams_seen.add(b)
                 if b == beam:
-                    per[int(m.group(3))] = float(m.group(4))
+                    per[int(m.group(2))] = float(m.group(3))
     if not per:
         die(f"no 'snr_max' chunk lines for beam {beam} in {path}"
             + (f" (beams present: {sorted(beams_seen)})" if beams_seen else
-               " -- no chunk lines at all; has the output format changed?"))
+               " -- no chunk lines at all; was offline_dedisperser run with -G?"))
     if nt_in is None:
         die(f"could not find the 'nt_in=..., time_sample_ms=...' header in {path}")
     return sorted(per), per, nt_in, dt_ms

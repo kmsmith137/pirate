@@ -72,7 +72,7 @@ misc/ch_test/launch-pipeline.sh $S/toy.plan $S/logs &      # blocks; run in back
 
 misc/ch_test/check-cascade.sh $S/logs sifter
 misc/ch_test/check-logs.py --logdir $S/logs --cascade --acqdir toy_stream_...
-pirate_frb run offline_dedisperser ~/pirate_toy/toy_stream_... configs/dedispersion/toy.yml > $S/dedisp.log
+pirate_frb run offline_dedisperser -G ~/pirate_toy/toy_stream_... configs/dedispersion/toy.yml > $S/dedisp.log
 misc/ch_test/check-truth.py --xengine-log $S/logs/xengine.log --dedisp-log $S/dedisp.log \
                             --beam 10 --freq-lo 400 --freq-hi 800
 ```
@@ -138,8 +138,8 @@ together. The formats currently parsed:
 | Producer | Format |
 |----------|--------|
 | `FrbServer.cpp` | `FrbServer: beamset=B, ichunk=N, fpga=[a:b], ...` |
-| `ToyGrouper.py` | `toy_grouper: ... coarse_snr_max=X, nevents=N` |
+| `GpuGrouperBase.cpp` (`run grouper`) | `beamset B  chunk C  coarse_snr_max X  events N[  best: ...]` (X may be `none`) |
 | `run_toy_sifter.py` | `toy_sifter [FROM_SIMULATOR ]beamset=B ...` + indented event lines |
 | `run_fake_xengine.py` | `injected FRB: beam_id=B, dm=D, fpga_timestamp=T, ..., snr=S`, and the startup `time_samples_per_chunk` / `seq_per_frb_time_sample` lines |
 | `run_rpc_status.py` | `[addr] connections=N, rb=[...]` and `[addr] FILE received` |
-| `run_offline_dedisperser.py` | `beam B chunk N (tci=T): snr_max=S` and the `nt_in=..., time_sample_ms=...` header |
+| `run_offline_dedisperser.py` (with `-G`) | `beam B  chunk T  snr_max S` and the `nt_in=..., time_sample_ms=...` header |
