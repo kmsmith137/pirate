@@ -34,7 +34,9 @@ class PythonGrouperInjections:
     - ``sifter_client`` (FrbSifterClient or None) -- if given, each list goes to
       ``sifter_client.send_events()``, and ``get_events()`` raises.
     - ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes: 0 for a
-      grouper that decides each chunk as it arrives, more for one that holds events back.
+      grouper that decides each chunk as it arrives, more for one that holds events back. A
+      subclass whose ``flush_nchunks`` depends on its config can pass 0, and assign
+      ``self.flush_nchunks`` later in its own constructor (see the attributes below).
     - ``grouper_config`` (GrouperConfig or None) -- the grouper's type and params, available
       as ``self.grouper_config``; None means the plan's (``plan.config.grouper``).
 
@@ -44,7 +46,8 @@ class PythonGrouperInjections:
     sifter_client=None, grouper_config=None)``, plus keyword-only runtime options if any, and
     it has a classmethod ``validate_config(grouper_config, plan=None)``, which checks a block of
     its type and raises if anything is wrong. Its type goes in ``GROUPER_CLASSES``
-    (pirate_frb/make_grouper.py). ToyGrouper is the example.
+    (pirate_frb/make_grouper.py), or, for a class outside pirate_frb, is registered at runtime
+    with ``register_grouper_class()``. ToyGrouper is the example.
 
     The hook, ``_process_batch(self, batch)``:
 
@@ -87,6 +90,11 @@ class PythonGrouperInjections:
 
     - ``full_steady_ichunk`` (int) -- the smallest zero-based chunk from which every element
       of every tree is steady-state (see ``steady_state_mask()``).
+
+    One attribute is writable, until the first ``process_batch()`` or ``flush()`` (later
+    assignments raise):
+
+    - ``flush_nchunks`` (int, >= 0) -- see the constructor.
     """
     # This class docstring (above) is the PythonGrouper docstring: the pybind11 binding sets
     # none (option 2 in notes/docstrings.md), since the class's interface is the python hook.
@@ -143,7 +151,7 @@ class PythonGrouperInjections:
         return events
 
     def create_events(self, ichunk, itrees, ibeams, idm, itime, snr, argmax_token):
-        """Build an FrbEventList from GPU arrays of (tree, beam, dm, time, argmax token) data.
+        """Build an FrbEventList from arrays of (tree, beam, dm, time, argmax token) data.
 
         A grouper finds peaks at index quadruples (itree, ibeam, idm, itime), and needs to
         translate them into physical quantities (DM, time, etc.) before sending events to the
@@ -158,10 +166,11 @@ class PythonGrouperInjections:
         see notes/grouper_interface.md, and/or the dedispersion tex notes.
 
         The per-event arrays (itrees, ibeams, idm, itime, snr, argmax_token) must all be 1-d
-        cupy arrays of the same length -- one event per element. The 'argmax_token' values are
-        the argmax tokens of the selected peaks, which the caller gathers on the GPU from the
-        batch, during the hook. Indices and tokens are bounds-checked on the host as a side
-        effect of decoding. The arrays are copied to the host on the current cupy stream.
+        arrays of the same length -- one event per element. Each may be a cupy array (copied to
+        the host on the current cupy stream) or a numpy array (e.g. from a grouper that works on
+        the CPU). The 'argmax_token' values are the argmax tokens of the selected peaks, which
+        the caller gathers from the batch during the hook. Indices and tokens are bounds-checked
+        on the host as a side effect of decoding.
 
         Parameters
         ----------
@@ -169,17 +178,17 @@ class PythonGrouperInjections:
             Zero-based time-chunk index of the events' data (``batch.ichunk_zero_based`` for
             events from the current batch). create_events() adds ``initial_chunk`` when it
             computes the arrival time.
-        itrees : cupy.ndarray
+        itrees : numpy.ndarray or cupy.ndarray
             Per-event dedispersion-tree index.
-        ibeams : cupy.ndarray
+        ibeams : numpy.ndarray or cupy.ndarray
             Per-event global beam index (``batch.ibeam`` + the index within the batch).
-        idm : cupy.ndarray
+        idm : numpy.ndarray or cupy.ndarray
             Per-event index along the selected tree's output DM axis.
-        itime : cupy.ndarray
+        itime : numpy.ndarray or cupy.ndarray
             Per-event index along the selected tree's output time axis.
-        snr : cupy.ndarray
+        snr : numpy.ndarray or cupy.ndarray
             Per-event SNR.
-        argmax_token : cupy.ndarray
+        argmax_token : numpy.ndarray or cupy.ndarray
             Per-event argmax token (uint32), gathered by the caller from
             batch.argmax_token[itree][ibeam - batch.ibeam, idm, itime] during the hook.
 
@@ -204,8 +213,8 @@ class PythonGrouperInjections:
 
         named = dict(itrees=itrees, ibeams=ibeams, idm=idm, itime=itime, snr=snr, argmax_token=argmax_token)
         for name, a in named.items():
-            if not isinstance(a, cp.ndarray):
-                raise TypeError(f'{cname}: {name!r} must be a cupy array, got {type(a).__name__}')
+            if not isinstance(a, (np.ndarray, cp.ndarray)):
+                raise TypeError(f'{cname}: {name!r} must be a numpy or cupy array, got {type(a).__name__}')
             if a.ndim != 1:
                 raise ValueError(f'{cname}: {name!r} must be 1-d (one event per element), got shape {a.shape}')
         shapes = {name: a.shape for name, a in named.items()}
@@ -213,12 +222,12 @@ class PythonGrouperInjections:
             raise ValueError(f'{cname}: itrees/ibeams/idm/itime/snr/argmax_token must all have the same'
                              f' shape, got {shapes}')
 
-        # Copy the (tiny) per-event arrays to the host in one stacked device->host copy, plus
-        # snr. The conversion runs on the CPU: for these tiny arrays, a GPU kernel launch would
-        # cost more than the CPU compute.
+        # The conversion runs on the CPU (for these tiny arrays, a GPU kernel launch would cost
+        # more than the CPU compute), so the cupy arrays are copied to the host first.
+        # cp.asnumpy() passes numpy arrays through.
         itree_h, ibeam_h, idm_h, itime_h, argmax_token_h = \
-            cp.stack([itrees, ibeams, idm, itime, argmax_token.astype(cp.int64)]).get().astype(np.int64)
-        snr_h = snr.get().astype(np.float64)
+            (cp.asnumpy(a).astype(np.int64) for a in (itrees, ibeams, idm, itime, argmax_token))
+        snr_h = cp.asnumpy(snr).astype(np.float64)
 
         # Global time column of each event (from_dedisperser_output() splits it back into
         # chunk and column).

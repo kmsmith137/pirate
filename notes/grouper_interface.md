@@ -184,6 +184,11 @@ selected by its config. To add a python grouper:
    of that type selects it, in a dedispersion config (for `run server -e` and `run grouper`)
    or in a grouper-only file (`-c`), and `GrouperConfig.validate()` checks its blocks.
 
+ - Or, for a class that lives outside pirate_frb (e.g. in a script), register it at runtime
+   with `register_grouper_class(type, cls)`. Then `make_grouper()` and
+   `GrouperConfig.validate()` know its type in that process, but the CLI commands, which run in
+   their own processes, don't.
+
 ## The hook
 
 The `PythonGrouper` docstring has the full contract. In short:

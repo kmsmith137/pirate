@@ -19,6 +19,9 @@ grouper or (one time in three) the toy grouper (ToyGrouper), and checks:
     toy's rule (_toy_oracle()).
   - per segment, independently of the oracle: the largest coarse_snr_max over the calls equals
     the largest finite positive S/N in the segment's arrays (every cell is decided exactly once).
+  - for the bowtie, on the first segment: GpuBowtieGrouper.get_num_events_dropped() equals the
+    oracle's count of events beyond the first K, on a replay that the test drives itself
+    (run_segment() doesn't return its grouper), whose lists must also equal run_segment()'s.
 
 Sometimes it also runs the CLI function (run_offline_grouper(), with and without verbose), and
 checks every line it prints against the oracle; and checks refusals (no grouper anywhere, an
@@ -45,7 +48,7 @@ import numpy as np
 from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import XEngineMetadata
-from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
+from ..kernels import GpuBowtieGrouper, PythonGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper, coarse_snr_max
 from .test_decode_argmax import _token, _draw_dcores
@@ -66,7 +69,8 @@ _EXAMPLE_BLOCKS = {
 def test_grouper_selection():
     """Choosing a grouper, outside the replay: make_grouper() builds every registered type with its
     config, and refuses unknown types and foreign options; 'run server' refuses a python grouper
-    in-process (unless -e or -G); 'run grouper' refuses the toy-only options for another grouper."""
+    in-process (unless -e or -G); 'run grouper' refuses the toy-only options for another grouper;
+    and register_grouper_class() adds a python grouper type at runtime (_check_registration())."""
 
     import cupy as cp
     from ..make_grouper import GROUPER_CLASSES, make_grouper
@@ -115,9 +119,60 @@ def test_grouper_selection():
                 _expect_raise(lambda: resolve_grouper_config(gc, **kw), list(kw))
 
     _expect_raise(lambda: make_grouper(GrouperConfig('nope', 9.0), plan, dev, 0, xmd), ['nope'] + sorted(GROUPER_CLASSES))
+    _check_registration(plan, dev, xmd)
     c = config.clone()
     c.grouper = GrouperConfig()
     _expect_raise(lambda: check_grouper_mode('in_process', {'sifter_ip_addr': '127.0.0.1:1'}, c), ['grouper:'])
+
+
+class _RegisteredGrouper(PythonGrouper):
+    """A minimal python grouper (no events), registered at runtime by _check_registration(). Its
+    blocks take no params besides snr_threshold."""
+
+    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
+        self.validate_config(self.grouper_config, plan)
+
+    @classmethod
+    def validate_config(cls, grouper_config, plan=None):
+        if grouper_config.params:
+            raise ValueError(f"_RegisteredGrouper: unexpected key(s) {', '.join(grouper_config.params)}")
+
+    def _process_batch(self, batch):
+        return FrbEventList(), None
+
+
+def _check_registration(plan, dev, xmd):
+    """register_grouper_class(): a registered type is built by make_grouper() and checked by
+    GrouperConfig.validate(); registering it again is a no-op; bad names, classes, and names that
+    are taken are refused. The registry is restored afterwards."""
+
+    from ..make_grouper import GROUPER_CLASSES, make_grouper, register_grouper_class
+
+    t = 'test_registered_grouper'
+    gc = GrouperConfig(t, 9.0)
+    assert t not in GROUPER_CLASSES
+    _expect_raise(lambda: gc.validate(plan), [t])
+
+    try:
+        register_grouper_class(t, _RegisteredGrouper)
+        register_grouper_class(t, _RegisteredGrouper)     # the same class again: a no-op
+        gc.validate(plan)
+        g = make_grouper(gc, plan, dev, 0, xmd)
+        assert type(g) is _RegisteredGrouper, type(g)
+        _expect_raise(lambda: GrouperConfig(t, 9.0, dict(x=1)).validate(plan), ['unexpected', 'x'])
+
+        class Other(_RegisteredGrouper):
+            pass
+
+        _expect_raise(lambda: register_grouper_class(t, Other), [t, '_RegisteredGrouper'])
+        _expect_raise(lambda: register_grouper_class('bowtie', Other), ['bowtie', 'GpuBowtieGrouper'])
+        _expect_raise(lambda: register_grouper_class('1abc', Other), ['identifier'])
+        _expect_raise(lambda: register_grouper_class('other', GpuBowtieGrouper), ['PythonGrouper subclass'])
+        _expect_raise(lambda: register_grouper_class('other', int), ['PythonGrouper subclass'])
+    finally:
+        # Registration lasts for the process: undo it, so that later iterations start clean.
+        GROUPER_CLASSES.pop(t, None)
 
 
 def _expect_raise(f, words):
@@ -166,8 +221,9 @@ def _test_offline_grouper(iteration, tmpdir):
     assert (plan.beams_per_gpu, plan.beams_per_batch) == (1, 1)
 
     nevents = ndropped = 0
+    dropped_check = 'not run'
     oracle = []      # per segment, the oracle's lists
-    for (s, sp) in zip(segments, case.segments):
+    for (iseg, (s, sp)) in enumerate(zip(segments, case.segments)):
         lists = run_segment(s, plan)
         (ref_lists, nd) = _toy_oracle(case, sp) if case.toy else _oracle(case, sp)
         oracle.append(ref_lists)
@@ -182,6 +238,10 @@ def _test_offline_grouper(iteration, tmpdir):
                                      f' the driver\'s event list differs from the reference\'s\n  driver:\n{a}\n'
                                      f'  reference ({ref}):\n{b}')
             nevents += a.size
+
+        if (iseg == 0) and not case.toy:
+            _check_dropped_count(s, sp, plan, lists, nd)
+            dropped_check = f'ok ({nd})'
 
         # Every cell is decided by exactly one call, so the largest coarse_snr_max over the calls is
         # the largest finite positive S/N in the segment (0 if there is none).
@@ -206,7 +266,7 @@ def _test_offline_grouper(iteration, tmpdir):
                  f' dtype={np.dtype(case.config.dtype).name}, ntrees={plan.ntrees},'
                  f' beams={len(case.beam_ids)}, segments={len(segments)}, chunks={sum(sp.nchunks for sp in case.segments)},'
                  f' flush_nchunks={flush_nchunks}, data={case.mode}, events={nevents} (+{ndropped} beyond K),'
-                 f' xmd={case.xmd_mode}, grouper from {case.source_mode}, cli={cli},'
+                 f' xmd={case.xmd_mode}, grouper from {case.source_mode}, cli={cli}, dropped count={dropped_check},'
                  f" refusals={'+'.join(refusals) or 'none'}, ctrl-c={interrupt}")
 
 
@@ -589,6 +649,40 @@ def _oracle(case, sp):
         lists.append(ev)
 
     return (lists, ndropped)
+
+
+def _check_dropped_count(s, sp, plan, lists, ndropped):
+    """Replays segment 's' (with arrays 'sp') through a GpuBowtieGrouper that this function drives,
+    as run_segment() does, and checks its lists against run_segment()'s ('lists'), and
+    get_num_events_dropped() against the oracle's count ('ndropped')."""
+
+    import cupy as cp
+    from .. import FrbSnrMap
+    from ..core import BumpAllocator
+
+    g = GpuBowtieGrouper(plan, cp.cuda.runtime.getDevice(), s.ichunk_first, s.xmd)
+    g.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
+    zeroed_scratch = cp.zeros(g.zeroed_scratch_nelts, dtype=cp.uint64)
+    assert g.get_num_events_dropped() == 0
+
+    got = []
+    for k in range(sp.nchunks):
+        batch = FrbSnrMap.from_arrays([cp.asarray(a[k:k+1]) for a in sp.snr], [cp.asarray(a[k:k+1]) for a in sp.tok],
+                                      k, s.ichunk_first + k, 0)
+        g.process_batch(batch, zeroed_scratch)
+        got.append(g.get_events())
+
+    shapes = [(1, t.ndm_out, t.nt_out) for t in plan.trees]
+    scratch = FrbSnrMap.from_arrays([cp.empty(x, dtype=np.dtype(plan.config.dtype)) for x in shapes],
+                                    [cp.empty(x, dtype=cp.uint32) for x in shapes], 0, s.ichunk_first, 0)
+    g.flush(scratch, zeroed_scratch)
+    while (ev := g.get_events()) is not None:
+        got.append(ev)
+    cp.cuda.Stream.null.synchronize()
+
+    assert got == lists, f'beam {sp.beam_id}: the test\'s own replay differs from run_segment()\'s'
+    n = g.get_num_events_dropped()
+    assert n == ndropped, f'beam {sp.beam_id}: get_num_events_dropped() is {n}, expected {ndropped}'
 
 
 def _toy_oracle(case, sp):

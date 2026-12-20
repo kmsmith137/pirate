@@ -1294,7 +1294,7 @@ void register_kernel_bindings(pybind11::module &m)
     // Holder: see GpuGrouperBase above.
     //
     // Skipped: process_batch_raw(), unpack_events() and to_event_list() (low-level, for the C++
-    // tests), get_num_events_dropped(), and the members other than those of GpuGrouperBase.
+    // tests), and the members other than those of GpuGrouperBase.
     py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
         "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
         "that reduces the dedisperser's S/N maps to a short list of events per beam. Its params\n"
@@ -1342,6 +1342,11 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
                py::arg("grouper_config") = py::none(),
                py::call_guard<py::gil_scoped_release>())   // CUDA calls (kernel attributes, events)
+          .def("get_num_events_dropped", &GpuBowtieGrouper::get_num_events_dropped,
+               "The number of events dropped so far by the ``max_events_per_beam`` cap: in each\n"
+               "call, a beam's events beyond its best ``max_events_per_beam``. Counts the calls\n"
+               "whose lists are ready (so, after ``get_events()`` has returned a call's list, that\n"
+               "call is counted). Works after the grouper has stopped.")
           .def_static("validate_config",
                [](const GrouperConfig &grouper_config, std::shared_ptr<DedispersionPlan> plan) {
                    BowtieGrouperParams bp = GpuBowtieGrouper::validate_config(grouper_config, plan.get());
@@ -1391,6 +1396,12 @@ void register_kernel_bindings(pybind11::module &m)
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
                py::arg("flush_nchunks") = 0,
                py::arg("grouper_config") = py::none())
+          // Writable here (read-only in GpuGrouperBase), until the first process_batch() or
+          // flush(): see the PythonGrouper docstring. No lock for the read: the value changes
+          // only before the first call.
+          .def_property("flush_nchunks",
+               [](const PythonGrouper &self) { return self.flush_nchunks; },
+               &PythonGrouper::set_flush_nchunks)
     ;
 
     // ReferenceBowtieGrouper: the CPU reference for GpuBowtieGrouper, bound as the oracle of a

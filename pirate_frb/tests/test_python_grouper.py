@@ -3,7 +3,7 @@ run by 'test --pyg'.
 
 Each iteration draws a small random plan (a few beams, in one or more batches), X-engine metadata
 with the plan's sample time, an initial chunk, and a recording PythonGrouper subclass with
-flush_nchunks in 0..2. It feeds a few chunks of random data with process_batch(), then flush(),
+flush_nchunks in 0..2 (passed to the constructor, or assigned afterwards). It feeds a few chunks of random data with process_batch(), then flush(),
 on a random stream (an explicit one, a current one, or the default one), and reads each call's
 list with get_events() right away. It checks:
 
@@ -11,7 +11,9 @@ list with get_events() right away. It checks:
     the current cupy stream and device inside the hook equal to the caller's;
   - one list per call (flush calls included), with the call's coverage and coarse_snr_max, and
     events equal to FrbEventList.from_dedisperser_output() on the cells that the hook picked (so
-    create_events() is checked too); then None at the end of the stream;
+    create_events() is checked too, with its inputs as cupy arrays, numpy arrays or a mix); then
+    None at the end of the stream;
+  - that flush_nchunks can't be assigned a negative value, or after the first call;
   - steady_state_mask() and full_steady_ichunk, against the plan's compute_steady_state_it0().
 
 In about half of the iterations (and always in the first), a fault at a random call: the hook
@@ -56,17 +58,24 @@ def test_python_grouper(iteration):
 
     atomic_print(f'test_python_grouper({iteration}): dtype={np.dtype(t.plan.config.dtype).name}, ntrees={t.plan.ntrees},'
                  f' beams={t.plan.beams_per_gpu} ({t.plan.beams_per_batch} per batch), chunks={t.nchunks},'
-                 f' flush_nchunks={t.flush_nchunks}, calls={t.ncalls}, stream={t.stream_mode}, csm={t.csm_mode},'
+                 f' flush_nchunks={t.flush_nchunks} ({t.flush_mode}), calls={t.ncalls}, stream={t.stream_mode},'
+                 f' csm={t.csm_mode}, create_events from {t.events_mode},'
                  f' events={t.nevents}, fault={t.fault or "none"}')
 
 
 class _RecordingGrouper(PythonGrouper):
     """Records each hook call, picks one cell per beam (see _pick_cells()), and returns its events, with
-    a coarse_snr_max in the form 'csm_mode' says. At call 'fault_call', it misbehaves as 'fault' says."""
+    a coarse_snr_max in the form 'csm_mode' says. At call 'fault_call', it misbehaves as 'fault' says.
+    'flush_mode' says whether flush_nchunks goes to the constructor or is assigned afterwards, and
+    'events_mode' whether create_events() gets cupy arrays, numpy arrays, or a mix."""
 
-    def __init__(self, plan, cuda_device_id, initial_chunk, xmd, flush_nchunks, csm_mode, fault, fault_call):
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, None, flush_nchunks)
+    def __init__(self, plan, cuda_device_id, initial_chunk, xmd, flush_nchunks, flush_mode, csm_mode, events_mode,
+                 fault, fault_call):
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, None, flush_nchunks if (flush_mode == 'constructor') else 0)
+        if flush_mode == 'assign':
+            self.flush_nchunks = flush_nchunks
         self.csm_mode = csm_mode
+        self.events_mode = events_mode
         self.fault = fault
         self.fault_call = fault_call
         self.calls = []
@@ -92,6 +101,9 @@ class _RecordingGrouper(PythonGrouper):
             raise exc(f'planted test error at call {k}')
 
         cells = _pick_cells(batch.coarse_snr, batch.argmax_token, batch.ichunk_zero_based, batch.ibeam, self.ntrees, cp)
+        if self.events_mode != 'cupy':
+            # 'mixed': every other array on the host.
+            cells = tuple((cp.asnumpy(c) if ((self.events_mode == 'numpy') or (i % 2)) else c) for (i, c) in enumerate(cells))
         events = self.create_events(batch.ichunk_zero_based, *cells)
 
         bpb = self.beams_per_batch
@@ -109,6 +121,15 @@ class _RecordingGrouper(PythonGrouper):
         if fault == 'snr_len':
             csm = np.zeros(bpb + 1, dtype=np.float32)
         return (events, csm)
+
+
+def _expect_assignment_refused(g, value, words):
+    try:
+        g.flush_nchunks = value
+    except RuntimeError as e:
+        assert words in str(e), (words, str(e))
+    else:
+        raise AssertionError(f'assigning flush_nchunks={value} should have raised')
 
 
 def _pick_cells(coarse_snr, argmax_token, ichunk, ibeam0, ntrees, xp):
@@ -161,6 +182,8 @@ class _Case:
         self.ncalls = (self.nchunks + self.flush_nchunks) * self.nbatches
         self.stream_mode = str(rng.choice(['explicit', 'current', 'default']))
         self.csm_mode = str(rng.choice(['none', 'numpy', 'cupy32', 'cupy64']))
+        self.flush_mode = str(rng.choice(['constructor', 'assign']))
+        self.events_mode = str(rng.choice(['cupy', 'numpy', 'mixed']))
         self.nevents = 0
 
         self.fault = None
@@ -172,8 +195,10 @@ class _Case:
     def run(self):
         plan = self.plan
         dev = cp.cuda.runtime.getDevice()
-        g = _RecordingGrouper(plan, dev, self.initial_chunk, self.xmd, self.flush_nchunks, self.csm_mode,
-                              self.fault, self.fault_call)
+        g = _RecordingGrouper(plan, dev, self.initial_chunk, self.xmd, self.flush_nchunks, self.flush_mode, self.csm_mode,
+                              self.events_mode, self.fault, self.fault_call)
+        if self.rng.uniform() < 0.2:
+            _expect_assignment_refused(g, -1, 'flush_nchunks')
 
         assert (g.flush_nchunks, g.zeroed_scratch_nelts, g.nbatches) == (self.flush_nchunks, 0, self.nbatches)
         if self.rng.uniform() < 0.5:
@@ -237,6 +262,8 @@ class _Case:
 
         if self.fault is None:
             assert error is None
+            # After the first call (here, after the whole stream), flush_nchunks is fixed.
+            _expect_assignment_refused(g, self.flush_nchunks, 'before the first')
             return
 
         # The fault: the right exception, from the faulty call.
