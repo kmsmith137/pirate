@@ -6,12 +6,15 @@ One call of test_event_file() is one random case: a random sequence of FrbEventL
 of random sizes including 0, with and without coverage), random metadata, and each of the
 optional standard entries (config_yaml, xengine_metadata_yaml, ichunk_producer_start) or not,
 written with write_event_lists() and read back with read_event_lists(), which must return equal
-lists, the metadata plus the standard entries, and a provenance dict. It also checks that
-event_file._EVENT_MEMBERS lists every per-event member of FrbEventList; that the writer refuses
-bad standard entries (a metadata key that is a standard one, a config or X-engine metadata that
-doesn't parse, X-engine metadata that doesn't cover the lists' beams, a bad
-ichunk_producer_start); and that a damaged file (a wrong format_version, inconsistent lengths, a
-missing array) raises ValueError.
+lists, the metadata plus the standard entries, and a provenance dict. The coverage_beam_ids and
+timing entries are given directly, or come from the X-engine metadata (or both, agreeing). It also
+checks that event_file._EVENT_MEMBERS lists every per-event member of FrbEventList; that the
+writer refuses bad standard entries (a metadata key that is a standard one, a config or X-engine
+metadata that doesn't parse, beams that don't cover the lists, coverage_beam_ids or timing that
+disagree with the X-engine metadata, a bad timing dict, repeated beam ids, a bad
+ichunk_producer_start); that a version 2 file (no coverage_beam_ids or timing arrays) still reads,
+with the two entries from its X-engine metadata; and that a damaged file (a wrong format_version,
+inconsistent lengths, a missing array) raises ValueError.
 """
 
 import os
@@ -105,14 +108,26 @@ def test_event_file():
     lists = [_random_list() for _ in range(random.randint(0, 5))]
     metadata = random.choice([None, {}, {f'key{i}': _random_value() for i in range(random.randint(1, 6))}])
 
-    # The optional standard entries, each present or not. The X-engine metadata has the beam ids of
-    # _random_list() (7, 8, 9), and enough beams for its coverage (ibeam_end <= 10).
+    # The optional standard entries, each present or not. The beams have the beam ids of
+    # _random_list() (7, 8, 9), and enough beams for its coverage (ibeam_end <= 10). The beams and
+    # the timing come from the X-engine metadata, or are given directly, or both (agreeing).
     std = {}
     if random.random() < 0.5:
         std['config_yaml'] = DedispersionConfig.make_random(max_toplevel_rank=6).to_yaml_string()
+    beam_ids = [7, 8, 9] + random.sample(range(100, 200), random.randint(7, 10))
+    random.shuffle(beam_ids)
+    timing = {'seq_per_frb_time_sample': random.randint(1, 512), 'dt_ns_per_seq': random.randint(1000, 10000),
+              'unix_ns_at_seq_0': random.choice([1, random.randint(1, 2 * 10**18)])}
+    xmd = None
     if random.random() < 0.5:
-        others = random.sample(range(100, 200), random.randint(7, 10))
-        std['xengine_metadata_yaml'] = _random_xmd(sorted([7, 8, 9] + others)).to_yaml_string()
+        xmd = _random_xmd(beam_ids)
+        for (k, v) in timing.items():
+            setattr(xmd, k, v)
+        std['xengine_metadata_yaml'] = xmd.to_yaml_string()
+    if random.random() < 0.5:
+        std['coverage_beam_ids'] = random.choice([list(beam_ids), np.array(beam_ids, dtype=random.choice([np.int64, np.int32]))])
+    if random.random() < 0.5:
+        std['timing'] = dict(timing)
     if random.random() < 0.5:
         std['ichunk_producer_start'] = random.choice([0, random.randint(1, 10**9)])
 
@@ -131,7 +146,12 @@ def test_event_file():
         assert set(prov) == {'pirate_version', 'pirate_git_commit', 'pirate_git_dirty', 'host', 'created_utc', 'command'}, prov
         want = dict(metadata if (metadata is not None) else {})
         want.update({k: std.get(k) for k in ('config_yaml', 'xengine_metadata_yaml', 'ichunk_producer_start')})
+        have_beams = ('xengine_metadata_yaml' in std) or ('coverage_beam_ids' in std)
+        have_timing = ('xengine_metadata_yaml' in std) or ('timing' in std)
+        want['coverage_beam_ids'] = list(beam_ids) if have_beams else None
+        want['timing'] = timing if have_timing else None
         assert metadata2 == want, (want, metadata2)
+        assert all(type(b) is int for b in (metadata2['coverage_beam_ids'] or [])), metadata2['coverage_beam_ids']
 
         # Refusals by the writer.
         refused = os.path.join(tmpdir, 'refused.npz')
@@ -151,14 +171,49 @@ def test_event_file():
         ev = _random_events([7, 8, 9], random.randint(1, 5))
         xmd_other = _random_xmd([100, 101]).to_yaml_string()
         _check_write_refused(refused, [ev], ValueError, 'beam id', xengine_metadata_yaml=xmd_other)
+        _check_write_refused(refused, [ev], ValueError, 'beam id', coverage_beam_ids=[100, 101])
+        ev = FrbEventList(0)
+        ev.set_coverage(0, 0, 4, None)
+        _check_write_refused(refused, [ev], ValueError, '3 beams', coverage_beam_ids=[7, 8, 9])
+
+        # Beams and timing that disagree with the X-engine metadata, or are bad on their own.
+        xmd9 = _random_xmd([7, 8, 9])
+        _check_write_refused(refused, [], ValueError, 'coverage_beam_ids', xengine_metadata_yaml=xmd9.to_yaml_string(),
+                             coverage_beam_ids=random.choice([[7, 9, 8], [7, 8], [7, 8, 9, 10]]))
+        t = {k: int(getattr(xmd9, k)) for k in event_file._TIMING_KEYS}
+        t[random.choice(event_file._TIMING_KEYS)] += 1
+        _check_write_refused(refused, [], ValueError, 'timing', xengine_metadata_yaml=xmd9.to_yaml_string(), timing=t)
+        _check_write_refused(refused, [], ValueError, 'repeated', coverage_beam_ids=[7, 8, 7])
+        _check_write_refused(refused, [], TypeError, 'coverage_beam_ids', coverage_beam_ids=random.choice([[], [7.0, 8.0], 7]))
+        bad_timing = random.choice([
+            {k: v for (k, v) in timing.items() if (k != 'dt_ns_per_seq')},          # a missing key
+            dict(timing, extra=1),                                                  # an extra key
+            dict(timing, seq_per_frb_time_sample=0),                                # a value out of range
+            dict(timing, unix_ns_at_seq_0=random.choice([0, -1]))])
+        _check_write_refused(refused, [], ValueError, 'timing', timing=bad_timing)
+        _check_write_refused(refused, [], TypeError, 'timing', timing=dict(timing, dt_ns_per_seq=random.choice([1.0e3, True, '1000'])))
 
         # Damaged files. Each starts from the arrays of the good file.
         with np.load(path, allow_pickle=False) as d:
             good = {k: d[k] for k in d.files}
         bad_path = os.path.join(tmpdir, 'bad.npz')
 
+        # A version 2 file: no coverage_beam_ids or timing arrays. The reader takes both from the
+        # X-engine metadata, if any.
         a = dict(good)
-        a['format_version'] = np.int64(random.choice([0, 1, 99]))
+        a['format_version'] = np.int64(2)
+        del a['coverage_beam_ids'], a['timing_yaml']
+        v2_path = os.path.join(tmpdir, 'v2.npz')
+        with open(v2_path, 'wb') as f:
+            np.savez(f, **a)
+        (lists3, metadata3) = read_event_lists(v2_path)
+        assert all((x == y) for (x, y) in zip(lists, lists3)) and (len(lists3) == len(lists))
+        metadata3.pop('provenance')
+        want3 = dict(want, coverage_beam_ids=(list(beam_ids) if (xmd is not None) else None), timing=(timing if (xmd is not None) else None))
+        assert metadata3 == want3, (want3, metadata3)
+
+        a = dict(good)
+        a['format_version'] = np.int64(random.choice([0, 1, 4, 99]))
         _check_raises(bad_path, a, 'format_version')
 
         a = dict(good)
