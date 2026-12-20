@@ -16,7 +16,7 @@
 #
 #   include/pirate/.*hpp            -> add to HFILES below (only needed for pip/pypi)
 #   src_lib/*.cu                    -> add to LIB_SRCFILES below
-#   pirate_frb/*.py                 -> add to PYFILES below (only needed for pip/pypi)
+#   pirate_frb/*.py                 -> add to PYFILES below (for pip/pypi, and the configs/ snapshots)
 #   pirate_frb/cuda_generator/*.py  -> add to CUDAGEN_PYFILES below
 #
 # The build fails if a git-tracked pirate_frb/**/*.py is in neither list (see 'check_pyfiles' below).
@@ -756,14 +756,20 @@ lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/examp
 build_wheel: check_pyfiles wheel_files.txt $(PIRATE_LIB) $(PIRATE_PYEXT)
 build_sdist: check_pyfiles sdist_files.txt
 
+# The three configs/ snapshots below are written by python code (pirate_frb's command line),
+# running on the compiled library. So they depend on both, and a python-only edit regenerates
+# them too. Note that regenerating them needs a visible GPU (all three allocate GPU or pinned
+# memory), so 'make' does too.
+SNAPSHOT_DEPS = $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES) $(PYFILES)
+
 # Auto-generated snapshot of the verbose ASDF YAML header emitted by
 # AssembledFrame::write_asdf(). Checked into git and included in the Sphinx docs.
-configs/example_asdf_header.yml: configs/xengine_metadata.yml $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES)
+configs/example_asdf_header.yml: configs/xengine_metadata.yml $(SNAPSHOT_DEPS)
 	$(PYTHON) -m pirate_frb show file_format $< > $@
 
 # Auto-generated snapshot of 'show dedisperser -v' run on a representative
 # dedispersion config. Checked into git and included in the Sphinx docs.
-configs/example_dedispersion_plan.yml: configs/dedispersion/chord_sb2_et.yml $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES)
+configs/example_dedispersion_plan.yml: configs/dedispersion/chord_sb2_et.yml $(SNAPSHOT_DEPS)
 	$(PYTHON) -m pirate_frb show dedisperser -v $< > $@
 
 # Auto-generated conversion of the old CHIME FRB search's production RFI chain (the json
@@ -771,7 +777,7 @@ configs/example_dedispersion_plan.yml: configs/dedispersion/chord_sb2_et.yml $(P
 # Checked into git and included in the Sphinx docs. The conversion prints notes to stderr
 # (elements skipped because they have no pirate counterpart, the CHIME band assumed for
 # badchannel_mask); they are left visible, since they say what the conversion dropped.
-configs/chimefrb/rfi_21_03_07.yml: misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES)
+configs/chimefrb/rfi_21_03_07.yml: misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json $(SNAPSHOT_DEPS)
 	@mkdir -p $(@D)
 	$(PYTHON) -m pirate_frb cfrb json2yaml -w 130 $< > $@
 
