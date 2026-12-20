@@ -659,7 +659,7 @@ def _check_driver(rng, stream):
 
         (segments, seg_plan, _) = open_inputs([tmpdir])
         assert len(segments) == 1
-        got = run_segment(segments[0], seg_plan)
+        got = run_segment(segments[0], seg_plan).lists
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

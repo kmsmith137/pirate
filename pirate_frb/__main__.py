@@ -165,7 +165,7 @@ def parse_test(subparsers):
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
-    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, and the bowtie\'s get_num_events_dropped()), and the grouper choice (make_grouper(), register_grouper_class(), and the checks of \'run server\' and \'run grouper\')')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie\'s get_num_events_dropped(), the chunk lines and the -e event file), a test of \'run offline_dedisperser\' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by \'run offline_grouper\': the same chunk lines and event file; and -G), and the grouper choice (make_grouper(), register_grouper_class(), and the checks of \'run server\' and \'run grouper\')')
     parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events() with numpy or cupy inputs, assigning flush_nchunks, the chunk lines of print_chunks, the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
     parser.add_argument('--tsg', action='store_true', help='Runs the TwoStageGrouper tests (Matteo Trudu\'s two-stage grouper: random streams with planted peaks through process_batch() and flush(), and sometimes run_segment(), against a reference built from his pieces; his clustering kernel against his serial oracle; his updated argmax decoder against the C++ one; the timeout policies; and validate_config())')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
@@ -311,6 +311,7 @@ def test(args):
         if run_all_tests or args.gbg:
             kernels.GpuBowtieGrouper.test_random()
             tests.test_offline_grouper(i)
+            tests.test_offline_dedisperser(i)
             tests.test_grouper_selection()
 
         if run_all_tests or args.pyg:
@@ -2994,54 +2995,76 @@ def run_grouper_command(args):
 
 
 def parse_run_offline_dedisperser(subparsers):
-    help_text = "Toy offline dedispersion: per-chunk peak SNR over an acqdir of .asdf frames"
+    help_text = ("Offline dedispersion of an acqdir of .asdf frames, beam by beam, followed by a grouper (the"
+                 " config's, or with -c another one): one line per beam and chunk, with the largest"
+                 " coarse_snr_max, the event count and the strongest event")
     parser = subparsers.add_parser("offline_dedisperser", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_dedisperser_command)
     parser.add_argument("acqdir",
                         help="acqdir of frame_b(BEAM)_t(CHUNK).asdf files")
     parser.add_argument("config",
                         help="dedispersion config yaml")
+    grouper_group = parser.add_mutually_exclusive_group()
+    grouper_group.add_argument("-c", "--config", dest="grouper_config", metavar="YAML",
+                               help="the grouper to run: any yaml file with a 'grouper:' block, e.g."
+                                    " configs/grouper/two_stage.yml (default: the 'grouper:' block of CONFIG)")
+    grouper_group.add_argument("-G", "--no-grouper", action="store_true",
+                               help="run no grouper: print each chunk's largest coarse_snr ('snr_max') instead")
+    parser.add_argument("-t", "--snr-threshold", type=float, default=None, metavar="X",
+                        help="override the grouper's S/N threshold (any grouper)")
+    parser.add_argument("-e", "--event-file", default=None, metavar="NPZ",
+                        help="write every grouper event list to this event file (pirate_frb.event_file), at"
+                             " the end. It must not exist, nor be inside ACQDIR")
+    parser.add_argument("-v", "--verbose", action="store_true",
+                        help="also print one line per event, after each chunk line")
     parser.add_argument("--max-chunks", type=int, default=None,
                         help="only process the first N chunks of each beam (default: all)")
     parser.add_argument("--snrmap-dir", default=None, metavar="DIR",
                         help="also write each beam's SNR maps to DIR/snrmap_beam<BEAM>_chunk<FIRST>.asdf"
                              " (format: notes/snrmap_format.md). DIR is created if needed; it must not"
                              " be ACQDIR or inside it")
+    parser.add_argument("-g", "--gpu", type=int, default=0, help="GPU to use (default 0)")
 
 
 def run_offline_dedisperser_command(args):
     from .run_offline_dedisperser import run_offline_dedisperser
-    run_offline_dedisperser(args.acqdir, args.config, max_chunks=args.max_chunks,
-                            snrmap_dir=args.snrmap_dir)
+    ksgpu.set_cuda_device(args.gpu)
+    run_offline_dedisperser(args.acqdir, args.config, max_chunks=args.max_chunks, snrmap_dir=args.snrmap_dir,
+                            config_file=args.grouper_config, snr_threshold=args.snr_threshold,
+                            no_grouper=args.no_grouper, event_file=args.event_file, verbose=args.verbose)
 
 
 ######################################  run offline_grouper command  #####################################
 
 
 def parse_run_offline_grouper(subparsers):
-    help_text = ("Replay snrmap files through a grouper (the files' own, or with -c another one): per chunk,"
-                 " the max coarse_snr_max (the sifter's coarsegrain_snr) over beams, and the events")
+    help_text = ("Replay snrmap files through a grouper (the files' own, or with -c another one): one line per"
+                 " beam and chunk, with the largest coarse_snr_max (the sifter's coarsegrain_snr), the event"
+                 " count and the strongest event")
     parser = subparsers.add_parser("offline_grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_grouper_command)
     parser.add_argument("paths", nargs="+", metavar="PATH",
                         help="a snrmap file, or a directory searched recursively for snrmap*.asdf"
                              " (e.g. a --snrmap-dir of 'run offline_dedisperser', or a CHIME run)")
     parser.add_argument("-v", "--verbose", action="store_true",
-                        help="also print each beam's coarse_snr_max, and one line per event")
+                        help="also print one line per event, after each chunk line")
     parser.add_argument("-g", "--gpu", type=int, default=0, help="GPU to use (default 0)")
     parser.add_argument("-c", "--config", metavar="YAML",
                         help="the grouper to run: any yaml file with a 'grouper:' block, e.g."
                              " configs/grouper/bowtie.yml or configs/grouper/toy.yml (default: the files'"
                              " own grouper; an error if they have none, as CHIME runs don't)")
-    parser.add_argument("--snr-threshold", type=float, default=None, metavar="X",
+    parser.add_argument("-t", "--snr-threshold", type=float, default=None, metavar="X",
                         help="override the grouper's S/N threshold (any grouper)")
+    parser.add_argument("-e", "--event-file", default=None, metavar="NPZ",
+                        help="write every grouper event list to this event file (pirate_frb.event_file), at"
+                             " the end. It must not exist")
 
 
 def run_offline_grouper_command(args):
     from .run_offline_grouper import run_offline_grouper
     ksgpu.set_cuda_device(args.gpu)
     run_offline_grouper(args.paths, config_file=args.config, snr_threshold=args.snr_threshold,
-                        verbose=args.verbose)
+                        verbose=args.verbose, event_file=args.event_file)
 
 
 ######################################  run toy_sifter command  #####################################
