@@ -118,9 +118,8 @@ class ClusteringConfig:
 
 @dataclass(frozen=True)
 class ExecutionConfig:
-    """Beam batching and bounded-wait behavior."""
+    """Bounded-wait behavior."""
 
-    beam_batch_size: int
     timeout_ms: int
     timeout_policy: str
 
@@ -185,7 +184,7 @@ class GrouperConfig:
         execution = _mapping(root["execution"], "execution")
         _exact_keys(
             execution,
-            ("beam_batch_size", "timeout_ms", "timeout_policy"),
+            ("timeout_ms", "timeout_policy"),
             "execution",
         )
         timeout_policy = execution["timeout_policy"]
@@ -195,11 +194,6 @@ class GrouperConfig:
                 "'emit_partial'"
             )
         execution_config = ExecutionConfig(
-            beam_batch_size=_integer(
-                execution["beam_batch_size"],
-                "execution.beam_batch_size",
-                minimum=1,
-            ),
             timeout_ms=_integer(
                 execution["timeout_ms"], "execution.timeout_ms", minimum=0
             ),

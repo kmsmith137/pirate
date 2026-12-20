@@ -200,7 +200,7 @@ class PeakFinderGeometry:
     steady_state_it0: Any
 
     @classmethod
-    def from_plan(cls, plan, tree, *, dcore, dm_reach=8, waist_bins=1):
+    def from_plan(cls, plan, tree, *, dm_reach=8, waist_bins=1):
         """Derive and upload the static search setup for one producer tree.
 
         Parameters
@@ -211,9 +211,6 @@ class PeakFinderGeometry:
             band, and steady-state table define the consumer geometry.
         tree : int
             Zero-based tree index.
-        dcore : int
-            Time granularity supplied by the producer for this tree.
-            It is separate from the plan in PIRATE 1.5.
         dm_reach : int, optional
             Number of native DM rows searched on either side of a centre.
         waist_bins : int, optional
@@ -306,13 +303,11 @@ class PeakFinderGeometry:
         if nt_ds <= 0 or nt_ds % ntime:
             raise ValueError("producer tree has inconsistent time dimensions")
         dout = nt_ds // ntime
-        dcore = _integer(dcore, "dcore")
         nprofiles = int(plan_tree.nprofiles)
         nmultiplets = int(plan_tree.frequency_subbands.M)
         coarse_nfreq = 1 << int(plan_tree.frequency_subbands.pf_rank)
         nextra_dm, remainder = divmod(int(plan_tree.dm_downsampling), coarse_nfreq)
-        if (not 0 < dout <= 256 or not 0 < dcore <= dout
-                or dcore & (dcore - 1) or dout % dcore
+        if (not 0 < dout <= 256
                 or not 0 < nprofiles <= 256
                 or not 0 < nmultiplets <= 256
                 or remainder or not 0 < nextra_dm <= 256
@@ -321,7 +316,7 @@ class PeakFinderGeometry:
         profile_dt = []
         for profile in range(nprofiles):
             lpf = (profile - 1) // 3 if profile else 0
-            profile_dt.append(min(dcore, 1 << lpf))
+            profile_dt.append(1 << lpf)
 
         # This plan method is the authoritative producer calculation.  Retain
         # its per-DM values even though they will annotate rather than veto
@@ -495,10 +490,14 @@ def _token_validity(argmax_map, geometry):
     """Return a GPU mask for tokens safe to decode and use as competitors.
 
     ``argmax_map`` has shape ``(beam, ndm, ntime)`` and dtype ``uint32``.
-    From low to high, the four bytes store fine time, profile, frequency
-    multiplet, and extra DM. ``0xffffffff`` is the producer's invalid
-    sentinel. Besides range-checking the four fields independently, a
-    fine-time value must be aligned to the profile's integration stride from
+    From low to high, the token stores fine time (bits 0-7), profile (bits
+    8-12), the code ``c`` of the writing kernel's Dcore (bits 13-15,
+    ``Dcore = 2**(c-1)``), frequency multiplet (bits 16-23), and extra DM
+    (bits 24-31). ``0xffffffff`` is the producer's invalid sentinel. A token
+    with ``c == 0`` (no peak-finder wrote it), or whose Dcore doesn't divide
+    the tree's output downsampling, is invalid. Besides range-checking the
+    fields independently, a fine-time value must be aligned to the profile's
+    integration stride: the smaller of the token's Dcore and
     ``geometry.profile_dt``.
 
     The returned Boolean CuPy array has the input shape and remains on GPU.
@@ -509,7 +508,8 @@ def _token_validity(argmax_map, geometry):
 
     token = argmax_map
     fine_time = token & cp.uint32(0xff)
-    profile = (token >> cp.uint32(8)) & cp.uint32(0xff)
+    profile = (token >> cp.uint32(8)) & cp.uint32(0x1f)
+    dcore_code = (token >> cp.uint32(13)) & cp.uint32(0x7)
     multiplet = (token >> cp.uint32(16)) & cp.uint32(0xff)
     extra_dm = token >> cp.uint32(24)
     # Clamp only for safe lookup.  The explicit profile-range predicate below
@@ -517,9 +517,14 @@ def _token_validity(argmax_map, geometry):
     safe_profile = cp.minimum(
         profile.astype(cp.int64), geometry.token_profiles - 1
     )
-    dt = geometry.profile_dt[safe_profile]
+    # Dcore = 2**(c-1).  The clamp makes c == 0 safe here; the predicate
+    # below marks it invalid.
+    dcore = cp.int64(1) << cp.maximum(dcore_code.astype(cp.int64) - 1, 0)
+    dt = cp.minimum(dcore, geometry.profile_dt[safe_profile])
     return (
         (token != cp.uint32(0xffffffff))
+        & (dcore_code != 0)
+        & ((geometry.token_dout % dcore) == 0)
         & (multiplet < geometry.token_multiplets)
         & (extra_dm < geometry.token_extra_dm)
         & (profile < geometry.token_profiles)

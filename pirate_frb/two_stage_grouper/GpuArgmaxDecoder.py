@@ -5,15 +5,16 @@ token.  The token identifies the winning point in the finer trial space that
 was reduced into that map cell::
 
     bits  0..7   fine time ``t`` within the coarse output-time cell
-    bits  8..15  peak-finding profile ``p`` (the temporal matched filter)
+    bits  8..12  peak-finding profile ``p`` (the temporal matched filter)
+    bits 13..15  code ``c`` of the writing kernel's time granularity,
+                 ``Dcore = 2**(c-1)`` (``c == 0``: no peak-finder wrote it)
     bits 16..23  multiplet ``m`` (frequency subband plus fine-DM trial)
     bits 24..31  extra-DM index ``mu`` within the coarse output-DM cell
 
 The token alone is not a physical event.  Decoding also needs the coarse
 ``(tree, idm, itime)`` coordinates and the *exact* producer
-``DedispersionPlan`` and explicit per-tree ``dcores``: dimensions, subband
-mappings, and producer kernel time granularity determine which bit patterns are
-legal.
+``DedispersionPlan``: dimensions, subband mappings, and the token's recorded
+kernel time granularity determine which bit patterns are legal.
 
 There are deliberately two conceptual decoding stages.  Integer decoding first
 recovers the winning top-level frequency-channel bounds, the exclusive trailing
@@ -37,13 +38,15 @@ from typing import Any
 
 import numpy as np
 import cupy as cp
+
+from .. import constants
 class ArgmaxDecodeStatus(IntEnum):
     """Validation result for one raw candidate, stored as ``uint8``.
 
     A row can violate several constraints (the all-ones sentinel is also an
     invalid profile and multiplet, for example).  Validation is therefore
     ordered, and the first failing check performed by :meth:`decode` wins.  The
-    check order is tree, sentinel, coarse DM, coarse time, multiplet, extra DM, profile,
+    check order is tree, sentinel, Dcore, coarse DM, coarse time, multiplet, extra DM, profile,
     fine time, fine-time granularity, and absolute-chunk multiplication.  The
     numeric enum value is a stable diagnostic code, not a severity ordering.
     """
@@ -53,12 +56,13 @@ class ArgmaxDecodeStatus(IntEnum):
     INVALID_COARSE_DM = 2         # ``idm`` is outside this tree's map rows.
     INVALID_COARSE_TIME = 3       # ``itime`` is outside this tree's map columns.
     INVALID_MULTIPLET = 4         # Token bits 16..23 do not name a tree multiplet.
-    INVALID_PROFILE = 5           # Token bits 8..15 do not name a tree profile.
+    INVALID_PROFILE = 5           # Token bits 8..12 do not name a tree profile.
     INVALID_FINE_TIME = 6         # Token bits 0..7 exceed the coarse time cell.
     INVALID_TIME_GRANULARITY = 7  # Fine time violates this profile's ``Dcore`` grid.
     INVALID_SENTINEL = 9          # Producer's ``0xffffffff`` no-winner sentinel.
     ABSOLUTE_TIME_OVERFLOW = 10   # ``source_chunk * plan.nt_in`` overflows int64.
     INVALID_EXTRA_DM = 11        # Token bits 24..31 exceed this tree's DM sub-bins.
+    INVALID_DCORE = 12            # Token bits 13..15 are zero, or their Dcore doesn't divide Dout.
 
 
 class GpuArgmaxDecodeError(ValueError):
@@ -215,14 +219,9 @@ class GpuArgmaxDecoder:
     ----------
     plan
         The exact producer ``DedispersionPlan``, normally reconstructed from the
-        config and plan YAML saved beside the S/N maps.  Reconstructing a fresh
-        plan from config alone is insufficient: compiled kernels may have used a
-        different per-tree ``Dcore``, which controls legal fine-time tokens.
-    dcores : sequence of int
-        Required per-tree time granularities from the actual producer
-        (``GpuDedisperser.Dcores`` or the grouper handshake). PIRATE 1.5
-        no longer stores these in the plan. Never infer them from a
-        consumer's compiled kernels.
+        config and plan YAML saved beside the S/N maps.  Each token records the
+        ``Dcore`` of the kernel that wrote it, which controls legal fine-time
+        tokens, so the plan alone suffices.
     cuda_device_id : int or None
         Device that owns input/output candidate arrays.  ``None`` captures the
         currently active CUDA device at construction.
@@ -247,7 +246,7 @@ class GpuArgmaxDecoder:
         "edge_flags": np.dtype(np.uint8),
     }
 
-    def __init__(self, plan, cuda_device_id=None, *, dcores):
+    def __init__(self, plan, cuda_device_id=None):
         """Validate one producer plan and upload reusable decoder tables.
 
         Parameters
@@ -257,9 +256,6 @@ class GpuArgmaxDecoder:
             configuration and plan YAML.  Per-tree token limits, subbands,
             profiles, frequency conversion, and chunk length are inspected on
             CPU.
-        dcores : sequence of int
-            Producer time granularity for each tree, carried separately
-            from the plan YAML. Required even for an empty candidate batch.
         cuda_device_id : int or None, optional
             CUDA device that will own the lookup tables and every input/output
             candidate batch.  ``None`` records the currently active device.
@@ -276,7 +272,7 @@ class GpuArgmaxDecoder:
         if cuda_device_id is None:
             cuda_device_id = cp.cuda.runtime.getDevice()
         self.cuda_device_id = int(cuda_device_id)
-        host = self._make_host_tables(plan, dcores)
+        host = self._make_host_tables(plan)
         self.ntrees = host.pop("ntrees")
         self.ntree = host.pop("ntree")
         self.nt_in = host.pop("nt_in")
@@ -286,7 +282,7 @@ class GpuArgmaxDecoder:
             self._tables = {name: cp.asarray(value) for name, value in host.items()}
 
     @staticmethod
-    def _make_host_tables(plan, dcores):
+    def _make_host_tables(plan):
         """Validate producer metadata and build CPU-side decoder lookup tables.
 
         The returned mapping contains Python scalar acquisition constants plus
@@ -298,9 +294,8 @@ class GpuArgmaxDecoder:
 
         Validation deliberately precedes GPU work.  It checks that dimensions
         fit token fields/candidate coordinate dtypes, time/frequency ranks agree,
-        ``Dcore`` gives the producer's legal token granularity, subbands are
-        dyadic and in range, and all physical conversions are finite.  A
-        ``ValueError`` identifies the first inconsistent plan field.
+        subbands are dyadic and in range, and all physical conversions are
+        finite.  A ``ValueError`` identifies the first inconsistent plan field.
         """
 
         # These acquisition-wide values define the coordinate system shared by
@@ -314,12 +309,6 @@ class GpuArgmaxDecoder:
             config.toplevel_tree_rank, "config.toplevel_tree_rank")
         if ntrees <= 0 or ntrees != len(trees):
             raise ValueError("plan.ntrees disagrees with plan.trees")
-        dcores = tuple(
-            _plan_integer(value, f"dcores[{i}]")
-            for i, value in enumerate(dcores)
-        )
-        if len(dcores) != ntrees:
-            raise ValueError("dcores must contain one producer value per tree")
         if not 0 < top_rank <= 16:
             raise ValueError("config.toplevel_tree_rank must be in [1, 16]")
         if nt_in <= 0 or nt_in > np.iinfo(np.int64).max:
@@ -329,6 +318,9 @@ class GpuArgmaxDecoder:
                 "config.time_samples_per_chunk") != nt_in:
             raise ValueError("config time_samples_per_chunk disagrees with plan.nt_in")
         ntree = 1 << top_rank
+        # The pre-upsampled area of the q=2 profile, as in the C++ decoder: a float32
+        # constant, widened exactly.
+        pf_xi3 = float(constants.pf_xi3)
         dm_per_unit_delay = float(config.dm_per_unit_delay())
         time_sample_ms = float(config.time_sample_ms)
         frequency_edges = tuple(float(x) for x in config.zone_freq_edges)
@@ -357,7 +349,6 @@ class GpuArgmaxDecoder:
             ndm_out = _plan_integer(tree.ndm_out, f"{label}.ndm_out")
             nt_out = _plan_integer(tree.nt_out, f"{label}.nt_out")
             nprofiles = _plan_integer(tree.nprofiles, f"{label}.nprofiles")
-            Dcore = dcores[itree]
             max_width = _plan_integer(
                 tree.primary_tree.max_width, f"{label}.primary_tree.max_width")
             fs = tree.frequency_subbands
@@ -372,8 +363,6 @@ class GpuArgmaxDecoder:
             Dout = nt_ds // nt_out
             if not 0 < Dout <= 256:
                 raise ValueError(f"{label} Dout does not fit the token fine-time field")
-            if not _power_of_two(Dcore) or Dcore > Dout or Dout % Dcore:
-                raise ValueError(f"{label} has invalid producer Dcore")
             if not 0 < ndm_out <= np.iinfo(np.int32).max:
                 raise ValueError(f"{label}.ndm_out does not fit candidate coordinates")
             if not 0 < nt_out <= np.iinfo(np.int32).max:
@@ -434,11 +423,12 @@ class GpuArgmaxDecoder:
             for p in range(nprofiles):
                 # Profile zero is the native one-bin boxcar.  Each later
                 # peak-finding level contributes a boxcar, triangular, and
-                # trapezoidal profile.  ``profile_dt`` is the legal token-time
-                # quantum; width and centre shift use full-resolution samples.
+                # trapezoidal profile.  The legal token-time quantum is the
+                # smaller of ``profile_dt`` and the token's own Dcore; width and
+                # centre shift use full-resolution samples.
                 pdiv, pmod = divmod(p, 3)
                 lpf = (p - 1) // 3 if p else 0
-                profile_dt.append(min(Dcore, 1 << lpf))
+                profile_dt.append(1 << lpf)
                 if p == 0:
                     scale = 1 << ipri
                     width, shift = float(scale), 0.5 * scale
@@ -447,7 +437,7 @@ class GpuArgmaxDecoder:
                     width, shift = float(scale), 0.5 * scale
                 elif pmod == 2:
                     scale = 1 << (ipri + pdiv)
-                    width, shift = 2.0 * scale, 1.5 * scale
+                    width, shift = (1.0 + 2.0 * pf_xi3) * scale, 1.5 * scale
                 else:
                     scale = 1 << (ipri + pdiv - 1)
                     width, shift = 3.0 * scale, 2.0 * scale
@@ -616,10 +606,12 @@ class GpuArgmaxDecoder:
             itime = raw_fields["itime"].astype(cp.int64)
             source_chunk = raw_fields["source_chunk_index"]
             token = raw_fields["argmax_token"]
-            # PIRATE 1.5 packs four independent bytes: t, p, m, mu.
-            # Coarse DM/time and tree indices are separate raw columns.
+            # The token packs t (8 bits), p (5 bits), the Dcore code c (3 bits),
+            # m (8 bits) and mu (8 bits).  Coarse DM/time and tree indices are
+            # separate raw columns.
             fine_time = (token & cp.uint32(0xff)).astype(cp.int64)
-            profile = ((token >> cp.uint32(8)) & cp.uint32(0xff)).astype(cp.int64)
+            profile = ((token >> cp.uint32(8)) & cp.uint32(0x1f)).astype(cp.int64)
+            dcore_code = ((token >> cp.uint32(13)) & cp.uint32(0x7)).astype(cp.int64)
             multiplet = ((token >> cp.uint32(16)) & cp.uint32(0xff)).astype(cp.int64)
             extra_dm = (token >> cp.uint32(24)).astype(cp.int64)
             tree_ok = (tree >= 0) & (tree < self.ntrees)
@@ -644,7 +636,11 @@ class GpuArgmaxDecoder:
             p_ok = profile < nprofiles
             safe_profile = cp.minimum(profile, nprofiles - 1)
             flat_profile = t["tree_profile_offset"][safe_tree] + safe_profile
-            dt = t["profile_dt"][flat_profile]
+            # Dcore = 2**(c-1).  The clamp only makes c == 0 safe to evaluate;
+            # such rows fail the Dcore check below.
+            dcore = cp.int64(1) << cp.maximum(dcore_code - 1, 0)
+            dcore_ok = (dcore_code != 0) & ((Dout % dcore) == 0)
+            dt = cp.minimum(dcore, t["profile_dt"][flat_profile])
             # Check the integer chunk-start multiplication before performing it.
             # Relative decoded times are small float64 offsets and may validly
             # fall outside their source chunk.
@@ -665,6 +661,8 @@ class GpuArgmaxDecoder:
             status = self._set_first_status(
                 cp, status, token == cp.uint32(0xffffffff),
                 ArgmaxDecodeStatus.INVALID_SENTINEL)
+            status = self._set_first_status(
+                cp, status, ~dcore_ok, ArgmaxDecodeStatus.INVALID_DCORE)
             status = self._set_first_status(
                 cp, status, (idm < 0) | (idm >= ndm_out),
                 ArgmaxDecodeStatus.INVALID_COARSE_DM)
@@ -722,7 +720,7 @@ class GpuArgmaxDecoder:
             # make both the DM and final arrival coordinate fractional.
             dslope = (
                 (thi - tlo).astype(cp.float64)
-                / (fmax - fmin).astype(cp.float64)
+                / (fmax + 1 - fmin).astype(cp.float64)
             )
             dm = dslope * float(self.ntree) * self.dm_per_unit_delay
             # Profile tables convert the winning temporal filter to its nominal
@@ -733,7 +731,7 @@ class GpuArgmaxDecoder:
             pf_shift = t["profile_shift"][flat_profile]
 
             # Extrapolate from the trailing edge at the winning subband's low
-            # frequency (tree coordinate fmax + 0.5) to tree coordinate ntree,
+            # frequency (tree coordinate fmax + 1) to tree coordinate ntree,
             # the complete band's lowest-frequency edge, then subtract the
             # profile centre shift.  The result is chunk-relative and may lie
             # before or after the chunk; adding its signed absolute chunk start
@@ -744,7 +742,7 @@ class GpuArgmaxDecoder:
             # separate multiply and add operations.  CPU/GPU parity tests allow
             # an absolute tolerance of 1e-9 full-resolution samples for the
             # resulting harmless last-bit difference.
-            extrapolation = float(self.ntree) - 0.5 - fmax.astype(cp.float64)
+            extrapolation = float(self.ntree) - 1.0 - fmax.astype(cp.float64)
             relative_toa = (
                 dslope * extrapolation + thi.astype(cp.float64) - pf_shift
             )

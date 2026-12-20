@@ -31,11 +31,6 @@ from .BowtiePeakfinding import (
     concatenate_raw_candidates,
     make_startup_valid_mask,
 )
-from .TriggerCatalog import (
-    catalog_batch_from_grouping_result,
-    make_catalog_metadata,
-    write_trigger_catalog,
-)
 
 
 @dataclass(frozen=True)
@@ -430,21 +425,17 @@ class StreamingGrouper:
 class GrouperSetup:
     """Common geometry and decoder constructed on the selected producer device."""
 
-    def __init__(self, plan, dcores, configuration, *, cuda_device_id):
-        from .ArgmaxMetadata import ARGMAX_ENCODING, read_argmax_metadata
+    def __init__(self, plan, configuration, *, cuda_device_id):
         self.plan = plan
         self.configuration = configuration
-        self.dcores = read_argmax_metadata(
-            dict(argmax_encoding=ARGMAX_ENCODING, dcores=dcores), ntrees=plan.ntrees,
-            douts=[int(t.nt_ds) // int(t.nt_out) for t in plan.trees])
         self.geometries = tuple(PeakFinderGeometry.from_plan(
-            plan, tree, dcore=self.dcores[tree],
+            plan, tree,
             dm_reach=configuration.peakfinding.dm_reach,
             waist_bins=configuration.peakfinding.waist_bins,
         ) for tree in range(plan.ntrees))
         self.halo_columns = _effective_grouping_halo_columns(
             self.geometries, configuration.grouping.halo_size)
-        self.decoder = GpuArgmaxDecoder(plan, cuda_device_id=cuda_device_id, dcores=self.dcores)
+        self.decoder = GpuArgmaxDecoder(plan, cuda_device_id=cuda_device_id)
         self.grouping_geometry = ClusteringGeometry.from_plan(plan)
         self.grouping_config = ClusteringTolerances(
             dm_tolerance_bins=configuration.grouping.dm_tolerance,
@@ -460,61 +451,3 @@ class GrouperSetup:
             grouping_config=self.grouping_config, consume_window=consume_window,
             assume_steady_state=assume_steady_state,
             grouping_halo_columns_by_tree=self.halo_columns)
-
-
-class CatalogRecorder:
-    """Common host reporting boundary for shared processor windows."""
-
-    def __init__(self, setup, *, config_yaml, plan_yaml, argmax_encoding, pipeline="offline"):
-        self.setup = setup
-        self.config_yaml = config_yaml
-        self.plan_yaml = plan_yaml
-        self.argmax_encoding = argmax_encoding
-        self.pipeline = pipeline
-        self.batches = []
-        self.windows = []
-        self.event_offset = 0
-        self.candidate_offset = 0
-
-    def consume(self, beam_ids, window):
-        batch = catalog_batch_from_grouping_result(
-            window.grouped, event_id_offset=self.event_offset,
-            candidate_id_offset=self.candidate_offset, grouping_window_id=len(self.windows),
-            grouping_timed_out=window.grouped.timed_out)
-        self.batches.append(batch)
-        self.windows.append(dict(
-            grouping_window_id=len(self.windows), beam_ids=list(beam_ids),
-            owner_source_chunk_index=window.owner_source_chunk_index,
-            timed_out=window.grouped.timed_out, output_status=window.output_status))
-        self.event_offset += len(window.grouped.events)
-        self.candidate_offset += len(window.grouped.candidates)
-        return batch
-
-    def write(self, path, processors, *, complete):
-        cfg = self.setup.configuration
-        geometries = self.setup.geometries
-        startup, coverage = [], []
-        for processor in processors:
-            coverage.extend(processor.coverage)
-            for beam in processor.beam_ids:
-                record = dict(beam_id=beam, status=processor.startup_status)
-                if not processor.assumed:
-                    record["producer_start_chunk_index"] = processor.producer_start_chunk
-                startup.append(record)
-        metadata = make_catalog_metadata(
-            config_yaml=self.config_yaml, plan_yaml=self.plan_yaml,
-            dcores=self.setup.dcores, argmax_encoding=self.argmax_encoding,
-            snr_threshold=cfg.peakfinding.snr_threshold,
-            dm_reach_by_tree=tuple(g.dm_radius for g in geometries),
-            waist_bins_by_tree=tuple(g.waist_bins for g in geometries),
-            time_radius_by_tree=tuple(g.time_radius for g in geometries),
-            requested_time_radius_by_tree=tuple(g.requested_time_radius for g in geometries),
-            halo_size=cfg.grouping.halo_size,
-            effective_grouping_halo_columns_by_tree=self.setup.halo_columns,
-            dm_tolerance=cfg.grouping.dm_tolerance,
-            time_tolerance=cfg.grouping.time_tolerance,
-            beam_batch_size=cfg.execution.beam_batch_size,
-            timeout_ms=cfg.execution.timeout_ms, timeout_policy=cfg.execution.timeout_policy,
-            grouping_windows=self.windows, startup_by_beam=startup, complete=complete,
-            pipeline=self.pipeline)
-        return write_trigger_catalog(path, self.batches, coverage=coverage, metadata=metadata)
