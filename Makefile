@@ -431,6 +431,7 @@ PYFILES = \
   pirate_frb/Acquisition.py \
   pirate_frb/OfflineDedisperser.py \
   pirate_frb/SnrMapFile.py \
+  pirate_frb/event_file.py \
   pirate_frb/ChordIncoherentFile.py \
   pirate_frb/yaml_utils.py \
   pirate_frb/chime/__init__.py \
@@ -566,6 +567,7 @@ PYFILES = \
   pirate_frb/tests/test_atomic_out.py \
   pirate_frb/tests/test_chord_incoherent_file.py \
   pirate_frb/tests/test_decode_argmax.py \
+  pirate_frb/tests/test_event_file.py \
   pirate_frb/tests/test_dedispersion_config.py \
   pirate_frb/tests/test_gpu_pf_kernel_bindings.py \
   pirate_frb/tests/test_network.py \

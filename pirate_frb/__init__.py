@@ -45,6 +45,7 @@ from .run_grouper import run_grouper
 from .Acquisition import Acquisition
 from .OfflineDedisperser import OfflineDedisperser
 from .SnrMapFile import SnrMapFile, SnrMapWriter
+from .event_file import write_event_lists, read_event_lists
 from .ChordIncoherentFile import ChordIncoherentFile
 from .run_offline_dedisperser import run_offline_dedisperser
 from .run_offline_grouper import run_offline_grouper

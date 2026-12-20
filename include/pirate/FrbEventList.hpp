@@ -26,6 +26,9 @@ struct XEngineMetadata;    // defined in XEngineMetadata.hpp
 // complete set of events for. FrbSifterClient::send_events() requires it.
 //
 // Copying an FrbEventList is shallow: the copy shares its arrays with the original.
+//
+// Event files (pirate_frb/event_file.py) save every per-event member below, by name. A new
+// per-event member must also be added to _EVENT_MEMBERS there (its test fails otherwise).
 
 struct FrbEventList
 {
