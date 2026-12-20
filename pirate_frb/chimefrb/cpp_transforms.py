@@ -4,7 +4,7 @@ The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybin
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
 needs, with ksgpu.inject_methods, and re-exports them. Three kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
-default on the three compute kernels' launch(), and the yaml / legacy-json methods of the five
+default on the two compute kernels' launch(), and the yaml / legacy-json methods of the five
 ported RFI transforms.
 
 The injections are small and all follow one pattern, so they live together here rather than
@@ -27,7 +27,7 @@ import ksgpu
 
 from ..pirate_pybind11 import (GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
                                GpuSplineDetrender, GpuStdDevClipper, GpuTransform,
-                               GpuWiDownsamplingKernel, GpuWrmsKernel, GpuWtUpsamplingKernel)
+                               GpuWiDownsamplingKernel, GpuWrmsKernel)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -158,7 +158,7 @@ class GpuTransformInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# The three compute kernels. Unlike everything else in this file these are NOT transforms:
+# The two compute kernels. Unlike everything else in this file these are NOT transforms:
 # they do not subclass GpuTransform and a Pipeline cannot run them. They are the pieces the
 # clippers are built from, exposed to python because the unit tests rebuild a clipper out of
 # them and compare. Each injection does one thing -- give launch() and launch_masked() a
@@ -298,40 +298,6 @@ class GpuWrmsKernelInjections:
             scratch = cp.empty(self.scratch_nelts(in_i.shape[0]), dtype=cp.float32)
 
         self._cpp_launch_masked(mean, var, in_i, rfi_mask, scratch, stream.ptr)
-
-
-@ksgpu.inject_methods(GpuWtUpsamplingKernel)
-class GpuWtUpsamplingKernelInjections:
-    # No class docstring here: GpuWtUpsamplingKernel's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md); this injector adds a stream argument for launch().
-
-    # Save reference to C++ method
-    _cpp_launch = GpuWtUpsamplingKernel.launch
-
-    def launch(self, w_hires, w_lores, stream=None):
-        """GPU kernel launch (async, does not sync stream).
-
-        Note the order: the array that is modified comes first, as in the old code. At
-        ``(Df, Dt) = (1, 1)`` the two shapes agree, so a swapped call is not caught.
-
-        Parameters
-        ----------
-        w_hires : cupy.ndarray
-            Shape ``(B, F_lo*Df, T_lo*Dt)``, float32, fully contiguous, on GPU. MODIFIED IN
-            PLACE: every weight in a masked cell becomes +0.0, and every other weight is
-            left bit-identical. Never read.
-        w_lores : cupy.ndarray
-            Shape ``(B, F_lo, T_lo)``, float32, fully contiguous, on GPU, with any ``B``,
-            ``F_lo`` and ``T_lo``. Read only. Must not be the same array as ``w_hires``.
-        stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
-        """
-        import cupy as cp
-
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-
-        self._cpp_launch(w_hires, w_lores, stream.ptr)
 
 
 # -------------------------------------------------------------------------------------------------

@@ -369,13 +369,11 @@ LIB_SRCFILES = \
   src_lib/chimefrb/IntensityClipper.cu \
   src_lib/chimefrb/MaskFillingKernel.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
-  src_lib/chimefrb/RfiMaskPackingKernel.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
   src_lib/chimefrb/Transform.cpp \
   src_lib/chimefrb/WiDownsamplingKernel.cu \
   src_lib/chimefrb/WrmsKernel.cu \
-  src_lib/chimefrb/WtUpsamplingKernel.cu \
   src_lib/loose_ends/cpu_downsample.cpp \
   src_lib/loose_ends/gpu_downsample.cu \
   src_lib/loose_ends/gpu_transpose.cu \
@@ -440,7 +438,6 @@ PYFILES = \
   pirate_frb/chimefrb/AssembledChunkReader.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/GpuMaskFillingKernel.py \
-  pirate_frb/chimefrb/RfiMaskPackingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceMaskFillingKernel.py \
@@ -449,7 +446,6 @@ PYFILES = \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
   pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
   pirate_frb/chimefrb/ReferenceWrmsKernel.py \
-  pirate_frb/chimefrb/ReferenceWtUpsamplingKernel.py \
   pirate_frb/chimefrb/GpuContainerBase.py \
   pirate_frb/chimefrb/GpuPythonTransform.py \
   pirate_frb/chimefrb/cpp_transforms.py \
@@ -495,13 +491,11 @@ PYFILES = \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pre_dedisperser.py \
   pirate_frb/chimefrb/test_polynomial_detrender.py \
-  pirate_frb/chimefrb/test_rfi_mask_packing_kernel.py \
   pirate_frb/chimefrb/test_show_run.py \
   pirate_frb/chimefrb/test_spline_detrender.py \
   pirate_frb/chimefrb/test_std_dev_clipper.py \
   pirate_frb/chimefrb/test_wi_downsampling_kernel.py \
   pirate_frb/chimefrb/test_wrms_kernel.py \
-  pirate_frb/chimefrb/test_wt_upsampling_kernel.py \
   pirate_frb/chimefrb/testutils.py \
   pirate_frb/casm/__init__.py \
   pirate_frb/casm/CasmBeamformer.py \
@@ -676,13 +670,11 @@ HFILES = \
   include/pirate/chimefrb/IntensityClipper.hpp \
   include/pirate/chimefrb/MaskFillingKernel.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
-  include/pirate/chimefrb/RfiMaskPackingKernel.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
   include/pirate/chimefrb/Transform.hpp \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
-  include/pirate/chimefrb/WtUpsamplingKernel.hpp \
   include/pirate/chimefrb/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \

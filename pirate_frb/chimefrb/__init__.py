@@ -36,17 +36,15 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             GpuWiDownsamplingKernel, GpuWrmsKernel, GpuWtUpsamplingKernel)
+                             GpuWiDownsamplingKernel, GpuWrmsKernel)
 
-# Four more classes with injections in files of their own, none of them part of the transform
+# Three more classes with injections in files of their own, none of them part of the transform
 # interface: they are the steps that surround a chain rather than links in it. The reader
 # (iteration, the context manager), the kernel that turns a chunk into the (intensity,
-# rfi_mask) pair a chain runs on, the kernel that packs float32 weights into a file's RFI mask,
-# and the kernel that fills the masked samples with noise, and makes the one array that is
-# dedispersed.
+# rfi_mask) pair a chain runs on, and the kernel that fills the masked samples with noise, and
+# makes the one array that is dedispersed.
 from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from .RfiMaskPackingKernel import RfiMaskPackingKernel
 from .GpuMaskFillingKernel import GpuMaskFillingKernel
 
 # GpuPythonTransform, the base class of a transform written in python, is plain python on
@@ -59,7 +57,6 @@ from .GpuPythonTransform import GpuPythonTransform
 # clip_1d'. They are pieces of the ports, each validated on its own by a spot check, rather
 # than part of the transform interface.
 from .ReferenceWiDownsamplingKernel import ReferenceWiDownsamplingKernel
-from .ReferenceWtUpsamplingKernel import ReferenceWtUpsamplingKernel
 from .ReferenceWrmsKernel import ReferenceWrmsKernel
 from .ReferenceIntensityClipper import ReferenceIntensityClipper
 from .ReferenceStdDevClipper import ReferenceStdDevClipper

@@ -77,16 +77,12 @@ Each transform works in place on an (intensity, weights) block of shape `(nbeams
   - *Subclass.* A worked example in forty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); packs the mask at that point.
-* - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPackingKernel`](RfiMaskPackingKernel.md)
-  - *Helper.* Packs the weights into the bit-packed RFI mask format of the data files.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole RFI chain is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
   - *Subclass.* Runs a list of transforms on a downsampled copy, then upsamples the mask and applies it. Port of `rf_pipelines::wi_sub_pipeline`.
-* - &emsp;&emsp;&emsp;&emsp;&#8627;&nbsp;[`GpuWtUpsamplingKernel`](GpuWtUpsamplingKernel.md)
-  - *Helper.* Zeroes the full-resolution weights under masked low-resolution cells (the downsampling is `GpuWiDownsamplingKernel`). Port of `rf_kernels::weight_upsampler`.
 ```
 
 ## Dedisperser (GPU)
@@ -226,10 +222,8 @@ GpuStdDevClipper
 GpuTransform
 GpuWiDownsamplingKernel
 GpuWrmsKernel
-GpuWtUpsamplingKernel
 Pipeline
 RfiMaskExtractor
-RfiMaskPackingKernel
 RfiMaskPipeline
 TreeGeometry
 ```

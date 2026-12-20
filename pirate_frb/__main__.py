@@ -37,9 +37,7 @@ from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
 from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
 from .chimefrb import test_spline_detrender as chimefrb_spd_tests
 from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
-from .chimefrb import test_wt_upsampling_kernel as chimefrb_wt_tests
 from .chimefrb import test_chime_dequantization_kernel as chimefrb_cdq_tests
-from .chimefrb import test_rfi_mask_packing_kernel as chimefrb_rmp_tests
 from .chimefrb import test_rfi_mask as chimefrb_rm_tests
 from .chimefrb import test_mask_filling_kernel as chimefrb_mf_tests
 from .chimefrb import test_acquisition as chimefrb_acq_tests
@@ -363,7 +361,6 @@ def test(args):
             chimefrb_acr_tests.test_assembled_chunk_reader(i)
             chimefrb_acq_tests.test_acquisition(i)
             chimefrb_cdq_tests.test_chime_dequantization_kernel(i)
-            chimefrb_rmp_tests.test_rfi_mask_packing_kernel(i)
             chimefrb_rm_tests.test_rfi_mask(i)
             chimefrb_mf_tests.test_mask_filling_kernel(i)
             chimefrb_wi_tests.test_wi_downsampling_kernel(i)
@@ -375,7 +372,6 @@ def test(args):
             chimefrb_bcm_tests.test_badchannel_mask(i)
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)
-            chimefrb_wt_tests.test_wt_upsampling_kernel(i)
             chimefrb_pipe_tests.test_pipeline(i)
             chimefrb_rme_tests.test_rfi_mask_extractor(i)
             chimefrb_cpd_tests.test_chime_pre_dedisperser(i)
@@ -831,7 +827,7 @@ def parse_time(subparsers):
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
     parser.add_argument('--dtl1', action='store_true', help='Runs GpuDetrenderLps1d.time_selected() (1-d local-polynomial detrender kernel)')
     parser.add_argument('--dtl2', action='store_true', help='Runs GpuDetrenderLps2d.time_selected() (2-d spline detrender kernel)')
-    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, GpuWtUpsamplingKernel, ChimeDequantizationKernel, RfiMaskPackingKernel, GpuMaskFillingKernel)')
+    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, ChimeDequantizationKernel, GpuMaskFillingKernel)')
 
 def time_command(args):
     timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim', 'dtl1', 'dtl2' ]
@@ -876,9 +872,7 @@ def time_command(args):
         chimefrb_bcm_tests.GpuBadChannelMask.time_selected()
         chimefrb_spd_tests.GpuSplineDetrender.time_selected()
         chimefrb_pd_tests.GpuPolynomialDetrender.time_selected()
-        chimefrb_wt_tests.GpuWtUpsamplingKernel.time_selected()
         chimefrb_cdq_tests.ChimeDequantizationKernel.time_selected()
-        chimefrb_rmp_tests.RfiMaskPackingKernel.time_selected()
         chimefrb_mf_tests.GpuMaskFillingKernel.time_selected()
     if run_all_timings or args.dtl1:
         kernels.GpuDetrenderLps1d.time_selected()

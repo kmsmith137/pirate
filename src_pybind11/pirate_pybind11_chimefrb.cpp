@@ -9,7 +9,6 @@
 //     cupy stream, and launch_masked() converts out_w=None to an empty array
 //   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
 //     stream, and let the caller omit the scratch array
-//   - GpuWtUpsamplingKernel: launch() converts stream=None to the current cupy stream
 //   - GpuTransform: the python side shared by every transform, C++ or python -- launch()
 //     with stream=None and scratch=None handling, the check_yaml_keys() classmethod,
 //     __repr__. The python side specific to transforms WRITTEN in python (the constructor,
@@ -21,7 +20,7 @@
 //     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
 //     its range arguments to python floats.
 //
-// Four classes are the exception, none of them part of the transform interface -- they are
+// Three classes are the exception, none of them part of the transform interface -- they are
 // the steps that surround a chain rather than links in it -- and each with its injections in
 // a file of its own:
 //
@@ -32,9 +31,7 @@
 //   - ChimeDequantizationKernel (pirate_frb/chimefrb/ChimeDequantizationKernel.py), the step
 //     BEFORE a chain: launch() converts stream=None to the current cupy stream. Its class
 //     docstring is here (option 1), like the other kernels'.
-//   - RfiMaskPackingKernel (pirate_frb/chimefrb/RfiMaskPackingKernel.py), the step AFTER
-//     a chain: launch() converts stream=None to the current cupy stream.
-//   - GpuMaskFillingKernel (pirate_frb/chimefrb/GpuMaskFillingKernel.py), another step AFTER
+//   - GpuMaskFillingKernel (pirate_frb/chimefrb/GpuMaskFillingKernel.py), the step AFTER
 //     a chain: launch() converts stream=None to the current cupy stream, and the methods
 //     make_state() and from_timescales() are added.
 //
@@ -54,7 +51,6 @@
 #include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
-#include "../include/pirate/chimefrb/RfiMaskPackingKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
@@ -63,7 +59,6 @@
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
 #include "../include/pirate/chimefrb/Transform.hpp"
-#include "../include/pirate/chimefrb/WtUpsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WrmsKernel.hpp"
 #include "../include/pirate/SlabAllocator.hpp"
@@ -1120,85 +1115,6 @@ void register_chimefrb_bindings(pybind11::module &m)
             "'stream'.")
         ;
 
-    // RfiMaskPackingKernel: Python injections in RfiMaskPackingKernel.py:
-    //   - launch: converts stream=None to the current cupy stream
-    py::class_<RfiMaskPackingKernel>(m, "RfiMaskPackingKernel",
-        "Turns the weights an RFI chain leaves behind into the bit-packed RFI mask that a\n"
-        "chimefrb data file carries, on the GPU::\n"
-        "\n"
-        "    rfi_mask[f, t/8] bit (t%8) = 1  if  weights[f,t] > 0,  else 0\n"
-        "\n"
-        "A SET bit means GOOD data, and the packing is LSB-FIRST: bit i of byte j is time\n"
-        "sample 8*j+i. That convention is not a choice -- it is the one\n"
-        "``rf_kernels::mask_counter_data`` used, and rf_pipelines pointed that kernel's output\n"
-        "straight at a live assembled_chunk, so it is the code that packed every mask in every\n"
-        "file :class:`AssembledChunk` reads.\n"
-        "\n"
-        "Together with :class:`ChimeDequantizationKernel` this pair brackets a ported chain:\n"
-        "that one consumes a packed mask and produces (intensity, weights), this one consumes\n"
-        "the weights and produces a packed mask. Neither is a :class:`GpuTransform`, and\n"
-        "neither appears in a chain.\n"
-        "\n"
-        "The threshold is STRICTLY > 0, which makes NaN and -0.0 masked. Packing is a\n"
-        "comparison, not arithmetic, so the result agrees with the CPU bit for bit -- except\n"
-        "for a positive DENORMAL weight (below 1.18e-38), which the GPU comparison flushes to\n"
-        "zero and calls bad. Chain weights are 0, 1, or averages of those, so this cannot\n"
-        "arise in practice.\n"
-        "\n"
-        "The kernel does NOT copy anything to the GPU -- its arrays are cupy arrays.")
-
-        .def(py::init<long, long, long>(),
-            py::arg("nfreq"), py::arg("nt"), py::arg("warps_per_block") = 32,
-            "Create a RfiMaskPackingKernel.\n"
-            "\n"
-            "Args:\n"
-            "    nfreq: frequency channels. The mask has nfreq rows too -- this kernel does\n"
-            "        no frequency downsampling, as the old one did not.\n"
-            "    nt: time samples, which must be a multiple of 1024\n"
-            "    warps_per_block: performance knob, 4/8/16/32. Must not change the result.\n"
-            "        See time_selected().\n"
-            "\n"
-            "The multiple-of-1024 rule is the kernel's tiling, not a property of the data:\n"
-            "one warp packs 1024 time samples into the 128 bytes that are exactly one cache\n"
-            "line. Every chimefrb config runs the mask counter at nt_chunk = 1024.\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on non-positive geometry, nt not a multiple of 1024, or an\n"
-            "        unsupported warps_per_block.")
-
-        .def_readonly("nfreq", &RfiMaskPackingKernel::nfreq,
-            "Frequency channels (the mask has nfreq rows too)")
-        .def_readonly("nt", &RfiMaskPackingKernel::nt, "Time samples, a multiple of 1024")
-        .def_readonly("warps_per_block", &RfiMaskPackingKernel::warps_per_block,
-            "Performance knob for the kernel (4, 8, 16 or 32)")
-
-        .def_static("time_selected", &RfiMaskPackingKernel::time_selected,
-            py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks at the production CHIME geometry and two larger ones,\n"
-            "against a read-only ceiling (called via 'python -m pirate_frb time --cfrb')")
-
-        .def("launch",
-            [](const RfiMaskPackingKernel &self, Array<uint8_t> &rfi_mask,
-               const Array<float> &weights, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(rfi_mask, weights, stream);
-            },
-            py::arg("rfi_mask"), py::arg("weights"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "GPU kernel launch (async, does not sync stream).\n"
-            "\n"
-            "Args:\n"
-            "    rfi_mask: cupy uint8 array, shape (nfreq, nt/8), FULLY CONTIGUOUS, on GPU.\n"
-            "        Fully overwritten. The contiguity is what makes each row start on a\n"
-            "        128-byte boundary, which is what lets a warp store its whole tile in one\n"
-            "        aligned instruction; a chunk's mask buffer is contiguous anyway.\n"
-            "    weights: cupy float32 array, shape (nfreq, nt), on GPU. Read only, and must\n"
-            "        not be the same array as 'rfi_mask'. PARTIALLY CONTIGUOUS: the time\n"
-            "        stride must be 1, but the frequency stride is free (>= nt), so this may\n"
-            "        be a column slice of a larger block.\n"
-            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
-        ;
-
     // GpuMaskFillingKernel: Python injections in GpuMaskFillingKernel.py:
     //   - launch: converts stream=None to the current cupy stream
     //   - make_state: allocates a zeroed state array
@@ -1294,75 +1210,6 @@ void register_chimefrb_bindings(pybind11::module &m)
             "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
             "GpuMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
             "'stream'.")
-        ;
-
-    // GpuWtUpsamplingKernel: Python injections in cpp_transforms.py:
-    //   - launch: converts stream=None to current cupy stream
-    py::class_<GpuWtUpsamplingKernel>(m, "GpuWtUpsamplingKernel",
-        "Pushes a low-resolution weight mask back up to full resolution. A port of\n"
-        "rf_kernels::weight_upsampler, which rf_pipelines::wi_sub_pipeline runs after its\n"
-        "sub-pipeline: every full-resolution weight whose (Df x Dt) cell has a low-resolution\n"
-        "weight ``w_lo <= w_cutoff`` is set to +0.0, and every other weight is left\n"
-        "bit-identical.\n"
-        "\n"
-        "The comparison is the old code's exactly: strict (a weight equal to the cutoff is\n"
-        "masked), in float32 against ``float32(w_cutoff)``, and false for NaN, so a NaN\n"
-        "low-resolution weight masks its cell. Denormal weights are not supported: they may\n"
-        "compare as zero on the GPU.\n"
-        "\n"
-        "The kernel writes only the zeros and never reads the full-resolution weights, so its\n"
-        "cost is one read of the low-resolution array plus the masked cells. There is no\n"
-        "chunking rule, and no shape needs to be a multiple of anything.")
-
-        .def(py::init<long, long, double, long>(),
-            py::arg("Df"), py::arg("Dt"), py::arg("w_cutoff") = 0.0,
-            py::arg("warps_per_block") = 32,
-            "Create a GpuWtUpsamplingKernel.\n"
-            "\n"
-            "Args:\n"
-            "    Df: frequency upsampling factor, >= 1\n"
-            "    Dt: time upsampling factor, >= 1\n"
-            "    w_cutoff: a cell is kept iff its low-resolution weight exceeds this. The\n"
-            "        production chain uses 0.\n"
-            "    warps_per_block: performance knob, 4/8/16/32. Must not change the result.\n"
-            "        See time_selected().\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on Df < 1, Dt < 1, w_cutoff < 0 or NaN, or an unsupported\n"
-            "        warps_per_block.")
-
-        .def_readonly("Df", &GpuWtUpsamplingKernel::Df, "Frequency upsampling factor")
-        .def_readonly("Dt", &GpuWtUpsamplingKernel::Dt, "Time upsampling factor")
-        .def_readonly("w_cutoff", &GpuWtUpsamplingKernel::w_cutoff,
-            "A cell is kept iff its low-resolution weight exceeds ``float32(w_cutoff)``")
-        .def_readonly("warps_per_block", &GpuWtUpsamplingKernel::warps_per_block,
-            "Performance knob for the kernel (4, 8, 16 or 32)")
-
-        .def_static("time_selected", &GpuWtUpsamplingKernel::time_selected,
-            py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks at the production configuration, for masks from nothing to\n"
-            "everything (called via 'python -m pirate_frb time --cfrb')")
-
-        .def("launch",
-            [](const GpuWtUpsamplingKernel &self, Array<float> &w_hires,
-               const Array<float> &w_lores, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(w_hires, w_lores, stream);
-            },
-            py::arg("w_hires"), py::arg("w_lores"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
-            "GPU kernel launch (async, does not sync stream).\n"
-            "\n"
-            "Note the order: the array that is modified comes first, as in the old code. At\n"
-            "(Df, Dt) = (1, 1) the two shapes agree, so a swapped call is not caught.\n"
-            "\n"
-            "Args:\n"
-            "    w_hires: cupy float32 array, shape (B, F_lo*Df, T_lo*Dt), fully contiguous, on\n"
-            "        GPU. MODIFIED IN PLACE: every weight in a masked cell becomes +0.0, and\n"
-            "        every other weight is left bit-identical. Never read.\n"
-            "    w_lores: cupy float32 array, shape (B, F_lo, T_lo), fully contiguous, on GPU,\n"
-            "        with any B, F_lo, T_lo. Read only. Must not be the same array as w_hires.\n"
-            "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
 }
 

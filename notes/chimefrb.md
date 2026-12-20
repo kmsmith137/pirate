@@ -108,17 +108,15 @@ into the (intensity, weights) pair a transform runs on, writing into a column wi
 pipeline block so that several chunks can fill one block's time axis. It agrees with the CPU
 decode bit for bit, which is what its unit test asserts.
 
-The mirror image, at the far end of the chain, is `RfiMaskPackingKernel`
-(`include/pirate/chimefrb/RfiMaskPackingKernel.hpp`): it packs the weights a chain leaves
-behind into the bit-packed RFI mask a data file carries, which is what
-`ChimeDequantizationKernel` consumes on the way back in. It is the port of
-`rf_kernels::mask_counter_data` -- the code that `rf_pipelines::mask_counter_transform`
-pointed straight at a live `assembled_chunk`, so it packed every mask in every file we read.
-We do NOT port that kernel's other output, the per-frequency and total counts of unmasked
-samples: their consumers were CHIME L1 infrastructure (the mask_measurements ring buffer, the
-web viewer) that pirate has no counterpart for, which is also why `mask_counter` is listed in
-`IGNORED_JSON_CLASSES` in `pirate_frb/chimefrb/utils.py`. Neither kernel of the pair is a
-`GpuTransform`, and neither appears in a chain.
+A chain's RFI mask has the bytes of the mask that a data file carries
+(`include/pirate/chimefrb/rfi_mask.hpp` states the format), so nothing has to pack it after the
+chain. The format is the one that `rf_kernels::mask_counter_data` wrote: the code that
+`rf_pipelines::mask_counter_transform` pointed straight at a live `assembled_chunk`, so it
+packed every mask in every file we read. The spot check `rfi_mask_bitorder` compares
+`pack_rfi_mask()` (`pirate_frb/chimefrb/utils.py`) with it. We do NOT port that kernel's other
+output, the per-frequency and total counts of unmasked samples: their consumers were CHIME L1
+infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
+counterpart for.
 
 The other step after a chain is `GpuMaskFillingKernel`
 (`include/pirate/chimefrb/MaskFillingKernel.hpp`), the port of `rf_kernels::online_mask_filler`
@@ -283,8 +281,8 @@ frequency bins in which half the channels are masked; a converged Omega does not
 it tends to E[m]^(-1/2) whatever the (constant) record.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
-(`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing and packs the weights
-it sees, at its own resolution, with `RfiMaskPackingKernel`. It is the old `mask_counter` in
+(`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
+it sees into an array that the driver supplies. It is the old `mask_counter` in
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
 chain and used the others for statistics, so the legacy-json reader
 (`chimefrb.utils.legacy_chain_from_json`, behind `Pipeline.read_json_file` and `cfrb
