@@ -46,7 +46,7 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain &rarr; mask filler &rar
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, ntime)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml, whose root records `nt_unpadded` and `nt_postpadding`. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -54,7 +54,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 :class: chimefrb-classes
 
 * - [`GpuTransform`](GpuTransform.md)
-  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, ntime), a checked `launch()`, and reading/writing its yaml form.
+  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the scratch and persistent-state sizes, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -150,10 +150,15 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
-`(nbeams, nfreq, ntime)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
+`(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
 `launch(intensity, rfi_mask, scratch, pstate=None, stream=None)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
-writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms
+writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
+samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
+transform normally treats them all alike. A transform that keeps state from one block to the
+next passes its size, `pstate_nelts`, to the base class, and keeps the state in `pstate`, which
+the caller owns (zeroed at the start of a stream of blocks); the `GpuPythonTransform`
+docstring says how. The five ported transforms
 are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `launch_checked(intensity, rfi_mask, scratch, pstate)` that does the work in cupy, in place, and a
@@ -177,11 +182,11 @@ class MyTransform(GpuPythonTransform):
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
 ```
 
-The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, ntime//32)`, one bit per sample,
+The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, nt_padded//32)`, one bit per sample,
 a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.chimefrb.utils`)
 turns it into a bool array of the intensity's shape, and `rfi_mask &= pack_rfi_mask(keep)` masks
 the samples where `keep` is False, with `keep` at the mask's resolution,
-`(nbeams, nfreq_rfi, ntime)`. The intensity at a masked sample can be NaN, so select it out
+`(nbeams, nfreq_rfi, nt_padded)`. The intensity at a masked sample can be NaN, so select it out
 (`cp.where(good, intensity, 0)`) rather than multiply it by zero.
 
 `ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`

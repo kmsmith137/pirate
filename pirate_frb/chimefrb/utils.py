@@ -164,14 +164,14 @@ def pack_rfi_mask(good):
     Parameters
     ----------
     good : numpy.ndarray or cupy.ndarray
-        Bool array of shape (nbeams, nfreq_rfi, ntime), where ntime is a multiple of 32. Any
-        other number of leading axes is also allowed.
+        Bool array of shape (nbeams, nfreq_rfi, nt), where nt (``nt_padded`` for a transform's
+        mask) is a multiple of 32. Any other number of leading axes is also allowed.
 
     Returns
     -------
     numpy.ndarray or cupy.ndarray
         The same kind of array as ``good``: uint32, C-contiguous, shape
-        (nbeams, nfreq_rfi, ntime//32).
+        (nbeams, nfreq_rfi, nt//32).
     """
 
     xp = _array_module(good, 'good')
@@ -195,7 +195,7 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
     Parameters
     ----------
     rfi_mask : numpy.ndarray or cupy.ndarray
-        Uint32 array of shape (nbeams, nfreq_rfi, ntime//32). Any other number of leading axes
+        Uint32 array of shape (nbeams, nfreq_rfi, nt//32). Any other number of leading axes
         is also allowed.
     nfreq : int or None, optional
         If given, a multiple of nfreq_rfi: the number of frequency channels of an intensity
@@ -206,7 +206,7 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
     -------
     numpy.ndarray or cupy.ndarray
         The same kind of array as ``rfi_mask``: a new bool array of shape
-        (nbeams, nfreq_rfi, ntime), or (nbeams, nfreq, ntime) if ``nfreq`` is given.
+        (nbeams, nfreq_rfi, nt), or (nbeams, nfreq, nt) if ``nfreq`` is given.
     """
 
     xp = _array_module(rfi_mask, 'rfi_mask')

@@ -273,7 +273,10 @@ sample is a multiple of 4096, and a reprocessing must do the same in order to re
 {\tt ChimeDequantizationKernel} implements Eq.~(\ref{eq:cf_decode}) on the GPU, with the same
 prescale, and its intensity agrees with the old code bit for bit. Blocks start at the same
 files, and pirate checks that they do. ({\tt AssembledChunk} and {\tt AssembledChunkReader} read
-the files.)
+the files.) Pirate can also show the RFI chain each block followed by the samples after it, a
+{\em postpadding} of whole files, as context; the masks it keeps are those of the block itself.
+Its blocks then overlap, and a run on saved data searches all but the last block, which has no
+data after it. The old pipeline had no postpadding, and the production chain runs without it.
 
 One difference: pirate has no 16K weights. In place of $w_{ft}$, the decoder writes a mask at
 1K, one bit per $(k, t)$ in the format of the file's {\tt rfi\_mask}, and a coarse sample is
@@ -1309,8 +1312,9 @@ the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm rw
 (at most 800 s), played backwards (the files in reverse order, each reversed in time), with
 timestamps that end where the data begin. The mask filler, whose rules work the same either way
 in time, starts from zero at the beginning of the prelude, and has settled by the time the data
-start; the RFI chain, which keeps no state between blocks and works on aligned windows, makes
-the same decisions on the reversed data, up to a few near a threshold (on B0458+46, the masks
+start; the production RFI chain, which keeps no state between blocks, has no postpadding, and
+works on aligned windows, makes the same decisions on the reversed data, up to a few near a
+threshold (on B0458+46, the masks
 differ from the saved ones in 42 of 2340 prelude blocks and 43 data blocks, 38 of them mirror
 images of each other). Only the running estimator's own startup then remains
 (\S\ref{sec:cf_normalization}). The search finds the pulsar in

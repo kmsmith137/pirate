@@ -18,7 +18,7 @@ namespace chimefrb {
 // The numeric values deliberately match rf_kernels::axis_type (core.hpp). A spot-check
 // driver casts an integer straight to the old enum, so the two must not drift apart.
 //
-// Note the values are NOT array axis indices: for a (nbeams, nfreq, ntime) array, frequency
+// Note the values are NOT array axis indices: for a (nbeams, nfreq, nt_padded) array, frequency
 // is axis 1 and time is axis 2, whereas FREQ is 0 and TIME is 1. Nothing should index an
 // array with a ClipperAxis.
 

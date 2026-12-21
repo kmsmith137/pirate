@@ -85,8 +85,11 @@ class ChimeOfflineDedisperser:
     begin. The front end sees one continuous stream, the mirror image of the data's
     beginning and then the data, so the filler reaches its steady state by the time the data
     start. The filler's rules work the same way in either direction of time, and so does the
-    RFI chain of configs/, which has no state between blocks and works on aligned windows (up to
-    a few decisions near a clipper's threshold, which roundoff can flip). The prelude flows
+    RFI chain of configs/, which has no state between blocks, no postpadding, and works on
+    aligned windows (up to a few decisions near a clipper's threshold, which roundoff can flip).
+    A chain with postpadding or persistent state sees its context on the other side of a block
+    in the prelude, so its decisions there are not those it makes on the same data played
+    forwards; the prelude only has to settle the filler. The prelude flows
     straight into the data, as one stream of chunks: with postpadding, the last prelude block's
     postpadding is the data's first chunks. The prelude is only run through the front end: it is
     not dedispersed, and the dedisperser starts at the first data block with an empty memory

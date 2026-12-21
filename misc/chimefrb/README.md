@@ -227,7 +227,10 @@ million): the same kind of threshold decisions, mostly whole time samples across
 coarse channels.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
-`pirate_frb cfrb reproduce_rfimask`, with the same file rules and the same report.
+`pirate_frb cfrb reproduce_rfimask`, with the same file rules and the same report.  If the
+chain has postpadding (the yml root key `nt_postpadding`, or `--nt-postpadding`), each block
+is run with the data after it as context, so the last block, which has none, is not processed:
+its files are listed, and not compared.
 
 ## Running the old pipeline offline
 
@@ -271,8 +274,9 @@ The differences from L1:
 **Files.**  The largest valid subacquisition (`pirate_frb.chimefrb.acquisition.check_acq()`),
 trimmed to whole 4096-sample chunks aligned like L1's (ichunk % 4 == 0).  The rule is
 `pirate_frb.chimefrb.acquisition.select_files()`, which `pirate_frb cfrb run_acq`
-uses too, so the two run on exactly the same chunks.  The manifest lists the files used, and
-the files dropped and why.
+uses too, so the two run on exactly the same chunks (pirate with postpadding searches all of
+them but the last: see the next section).  The manifest lists the files used, and the files
+dropped and why.
 
 **Outputs**, for each 4096-sample chunk c of bonsai:
 
@@ -331,7 +335,8 @@ every block, with its trigger mask), into one run directory per beam that `Chime
 reads:
 
     python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]
-            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
+            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--nt-postpadding P]
+            [--no-rfimask] [-g GPU] [-v]
 
     # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude:
     #   python -m pirate_frb cfrb run_acq /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
@@ -345,17 +350,22 @@ production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's produ
 filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
 min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
 data start; `--no-prelude` starts the whole search from zero at the first data block, as
-bonsai did.  The run directory keeps `coarse_snr` unmasked, with the argmax tokens, in
-`snrmap.asdf` (pirate's snrmap file, `notes/snrmap_format.md`), and adds the trigger mask and the
-estimator's state per block (`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the
-percentage of trigger cells the mask zeroes after the burn-in
-(`ChimeRunReader.trigger_mask_percentage()`, also printed in the summary line).  Every run also
-saves the RFI chain's mask of each data file, `rfimask.npy`, bit-packed as in the files and as
-in the old pipeline's `rfimask.npy`, so the two chains' masks compare byte for byte
-(`ChimeRunReader.rfimask()`; 100 MB per beam; `--no-rfimask` leaves it out; runs made before
-2026-12-13 do not have it).  The class docstrings have the details.  A beam takes about 22 s
-without subbands and 27 s with them (8 s of it the prelude), and 7 GB of GPU memory (8 GB with
-subbands), and writes 1.36 GB (1.44 GB with subbands), almost all of it triggers.
+bonsai did.  With postpadding (`--nt-postpadding P`, or the chain file's root key
+`nt_postpadding`), the RFI chain sees each block followed by the P samples after it, so the
+last block, which has none, is not searched: the run has one chunk fewer than the old
+pipeline's, its `files.txt` and `rfimask.npy` cover the searched blocks, and the manifest lists
+the last block's files (`inputs.files_without_postpadding`).  The run directory keeps
+`coarse_snr` unmasked, with the argmax tokens, in `snrmap.asdf` (pirate's snrmap file,
+`notes/snrmap_format.md`), and adds the trigger mask and the estimator's state per block
+(`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the percentage of trigger
+cells the mask zeroes after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, also
+printed in the summary line).  Every run also saves the RFI chain's mask of each data file,
+`rfimask.npy`, bit-packed as in the files and as in the old pipeline's `rfimask.npy`, so the two
+chains' masks compare byte for byte (`ChimeRunReader.rfimask()`; 100 MB per beam; `--no-rfimask`
+leaves it out; runs made before 2026-12-13 do not have it).  The class docstrings have the
+details.  A beam takes about 22 s without subbands and 27 s with them (8 s of it the prelude),
+and 7 GB of GPU memory (8 GB with subbands), and writes 1.36 GB (1.44 GB with subbands), almost
+all of it triggers.
 
 **Regenerating runs.** `ChimeRunReader` refuses a run directory written in another format, as
 recorded in the manifest's `format_version`, or with per-tree files of the wrong shape. Such
@@ -443,9 +453,11 @@ record), when each run starts searching at each DM, the triggers cell by cell an
 (with a cause for every event that only one run has), the peak finder's weights, the trigger
 mask, and optionally a pulsar's pulses. Differences are information, not failures: the exit
 status is 1 only if the two runs cannot be compared (not of the same files, or trees that do not
-fit a common grid). Two pirate runs of the same config, flags, seed and files are identical
-(apart from the snrmap file's provenance); the report then says IDENTICAL and stops, which makes
-the command a regression check too.
+fit a common grid). A run whose files are the first files of the other's (pirate with
+postpadding against the old pipeline, or against pirate without) is compared over the chunks
+both have, and the report says how many were left out. Two pirate runs of the same config,
+flags, seed and files are identical (apart from the snrmap file's provenance); the report then
+says IDENTICAL and stops, which makes the command a regression check too.
 `--help` defines every statistic; the code is `pirate_frb/chimefrb/compare_runs.py`.
 
     R=/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56
@@ -508,9 +520,10 @@ spectral-index trials; `nosb` beside it):
     dumped to disk (chunks 0 and 5 of beam 0121, 0, 97 and 194 of beam 2121): the weights
     identical, nothing non-finite, the intensity within 1.3e-5 of the data's level (1.1e-4 of the
     channel's rms), 0.05 of the detrender spot checks' tolerances.
-- The prelude (`running/nosb` against `running_noprelude/nosb`): the RFI masks are identical (the
-  chain keeps no state between blocks). The filler's W is never bit-identical (one run starts
-  warm, the other cold), and V agrees to 5e-4 after 6 to 20 chunks (83 in beam 1123).
+- The prelude (`running/nosb` against `running_noprelude/nosb`): the RFI masks are identical
+  (the production chain keeps no state between blocks, and has no postpadding). The filler's W
+  is never bit-identical (one run starts warm, the other cold), and V agrees to 5e-4 after 6 to
+  20 chunks (83 in beam 1123).
 - The floors, on B0458+46. Two runs of one code differ by 5-9% rms in the grid cells (old
   pipeline; pirate 6-10%), correlation 0.79-0.88, and match only 74-88% of their events: an
   event near the threshold in one run is often just below it in the other. The 95th percentile

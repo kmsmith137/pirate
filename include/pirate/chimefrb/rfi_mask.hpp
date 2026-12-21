@@ -15,9 +15,9 @@ namespace chimefrb {
 // pirate_frb/chimefrb/utils.py.)
 //
 // An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a GpuTransform,
-// it is a uint32 array of shape (nbeams, nfreq_rfi, ntime/32), C-contiguous, where ntime is a
-// multiple of 32. Some kernels take a 2-d piece of one (one beam, or the rows of a statistic),
-// with the same layout along time.
+// it is a uint32 array of shape (nbeams, nfreq_rfi, nt/32), C-contiguous, where nt is the
+// block's time length (GpuTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
+// of one (one beam, or the rows of a statistic), with the same layout along time.
 //
 //   - Time sample t is bit (t & 31) of word (t >> 5), where bit 0 is the least significant.
 //
@@ -32,12 +32,13 @@ namespace chimefrb {
 //     multiply it by a zero weight. It must select, or skip the sample.
 //
 // On a little-endian machine, the bytes of one mask channel are the bytes of one row of
-// AssembledChunk::rfi_mask, the mask in CHIME's data files (uint8, ntime/8 bytes per row).
+// AssembledChunk::rfi_mask, the mask in CHIME's data files (uint8, nt/8 bytes per row, for a
+// file of nt samples).
 
 
 #ifdef __CUDACC__
 
-// rfi_mask_good(): is time sample 't' good? 'row' points to the (ntime/32) words of one
+// rfi_mask_good(): is time sample 't' good? 'row' points to the (nt/32) words of one
 // (beam, mask channel).
 __device__ __forceinline__ bool rfi_mask_good(const uint *row, long t)
 {
@@ -92,7 +93,7 @@ __device__ __forceinline__ uint rfi_mask_expand_cells(uint cells, int Dt, int k)
 // time samples, in 'nrows' consecutive mask channels.
 //
 //   words   array of shape (nrows, Dt), strides (nw, 1): the words that hold the 32 cells.
-//   nw      words per mask channel in the full array (ntime/32).
+//   nw      words per mask channel in the full array (nt/32).
 //   cells   if bit c is set, then cell c is masked.
 __device__ __forceinline__ void rfi_mask_clear_cells(uint *words, long nw, uint cells, int nrows, int Dt)
 {
