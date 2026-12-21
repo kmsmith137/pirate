@@ -180,7 +180,8 @@ enum ProtocolVersion {
   // "coarse_snr", "argmax_token".
   // Bumped to 6 when the grouper params in dedispersion_config_yaml moved from four
   // top-level 'grouper_*' keys to a 'grouper:' block (GrouperConfig.hpp).
-  PROTOCOL_VERSION_CURRENT = 6;
+  // Bumped to 7 when Handshake.argmax_token_encoding was added.
+  PROTOCOL_VERSION_CURRENT = 7;
 }
 
 // First producer -> consumer message. Conveys everything the consumer needs to
@@ -273,6 +274,12 @@ message Handshake {
 
   // DedispersionPlan::to_yaml_string()
   string dedispersion_plan_yaml = 13;
+
+  // The producer's DedispersionPlan::argmax_token_encoding: the version of the argmax token
+  // layout that its kernels write. The consumer REJECTS the handshake unless it decodes the
+  // same encoding. (The two processes may run different pirate builds, and protocol_version
+  // doesn't cover the token layout.) A uint32, as protocol_version is.
+  uint32 argmax_token_encoding = 14;
 }
 
 // First consumer -> producer message, sent in response to the Handshake.

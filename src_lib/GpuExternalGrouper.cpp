@@ -347,6 +347,7 @@ void GpuExternalGrouper::_fill_handshake(fg::Handshake *hs) const
     hs->set_xengine_metadata_yaml(xengine_metadata_yaml);
     hs->set_dedispersion_config_yaml(plan->config.to_yaml_string());
     hs->set_dedispersion_plan_yaml(plan->to_yaml_string());
+    hs->set_argmax_token_encoding(DedispersionPlan::argmax_token_encoding);
 }
 
 

@@ -188,11 +188,84 @@ void FrbGrouperClient::cancel()
 
 // -------------------------------------------------------------------------------------------------
 //
-// Helper: build a strided Array<void> view from an ArrayDescriptor. ksgpu's
-// default ctor + manual field init + check_invariants() is the documented way
-// to wrap externally-owned (here, IPC-mapped) memory.
+// Helpers for the Handshake's ArrayDescriptors.
 
 
+// Checks one ArrayDescriptor, before anything is mapped: its name and tree, its dtype, its shape
+// against the geometry from the run-context yamls, and that every byte of the view lies inside
+// the shared region [0, base_nbytes), at an aligned offset. A view that reached outside the IPC
+// mapping would kill this process's CUDA context on first use, and a wrong dtype or shape would
+// misread the data. 'seen' (length 2*ntrees, all false at first) catches a duplicated
+// (name, tree), which would otherwise leave another array undescribed.
+static void _check_descriptor(const fg::ArrayDescriptor &ad, long base_nbytes, long ring_nbeams,
+                              const vector<long> &ndm_out, const vector<long> &nt_out,
+                              const Dtype &snr_dtype, vector<bool> &seen)
+{
+    long ntrees = ndm_out.size();
+    long t = ad.tree_index();
+    bool is_token = (ad.name() == "argmax_token");
+
+    if (!is_token && (ad.name() != "coarse_snr"))
+        throw runtime_error("FrbGrouper: the handshake describes an unknown array '" + ad.name() + "'");
+    if ((t < 0) || (t >= ntrees)) {
+        stringstream ss;
+        ss << "FrbGrouper: the handshake describes a " << ad.name() << " array of tree " << t
+           << ", but the plan has " << ntrees << " trees";
+        throw runtime_error(ss.str());
+    }
+
+    stringstream who;
+    who << "FrbGrouper: the handshake's " << ad.name() << " array of tree " << t;
+
+    long islot = 2*t + (is_token ? 1 : 0);
+    if (seen[islot])
+        throw runtime_error(who.str() + " is described twice");
+    seen[islot] = true;
+
+    Dtype dt = Dtype::from_str(ad.dtype(), /*throw_exception_on_failure=*/ false);
+    Dtype want_dt = is_token ? Dtype::native<uint>() : snr_dtype;
+    if (dt != want_dt)
+        throw runtime_error(who.str() + " has dtype '" + ad.dtype() + "', expected " + want_dt.str());
+
+    long want_shape[3] = { ring_nbeams, ndm_out.at(t), nt_out.at(t) };
+    bool shape_ok = (ad.shape_size() == 3) && (ad.strides_size() == 3);
+    for (int i = 0; shape_ok && (i < 3); i++)
+        shape_ok = (ad.shape(i) == want_shape[i]);
+    if (!shape_ok) {
+        stringstream ss;
+        ss << who.str() << " has shape (";
+        for (int i = 0; i < ad.shape_size(); i++)
+            ss << (i ? ", " : "") << ad.shape(i);
+        ss << ") and " << ad.strides_size() << " strides, expected shape (" << want_shape[0] << ", "
+           << want_shape[1] << ", " << want_shape[2] << ") and 3 strides";
+        throw runtime_error(ss.str());
+    }
+
+    // The bytes [lo, hi) that the view covers. Strides are in elements, and may be negative.
+    // In __int128, since the wire values are unchecked, and their products could overflow a long.
+    long itemsize = dt.nbits / 8;
+    __int128 lo = ad.byte_offset();
+    __int128 hi = __int128(ad.byte_offset()) + itemsize;
+    for (int i = 0; i < 3; i++) {
+        __int128 d = __int128(want_shape[i] - 1) * ad.strides(i) * itemsize;
+        if (d < 0) lo += d;
+        else hi += d;
+    }
+
+    if ((ad.byte_offset() % itemsize) != 0 || (lo < 0) || (hi > base_nbytes)) {
+        stringstream ss;
+        ss << who.str() << " (byte_offset " << ad.byte_offset() << ", strides (" << ad.strides(0) << ", "
+           << ad.strides(1) << ", " << ad.strides(2) << "), itemsize " << itemsize << ") "
+           << (((ad.byte_offset() % itemsize) != 0) ? "is misaligned" : "reaches outside the shared region")
+           << " (base_nbytes " << base_nbytes << ")";
+        throw runtime_error(ss.str());
+    }
+}
+
+
+// Builds the strided view that an ArrayDescriptor describes, inside the IPC-mapped region at
+// 'base'. The caller has checked the descriptor (_check_descriptor()). ksgpu's default ctor +
+// manual field init + check_invariants() is the documented way to wrap externally-owned memory.
 static Array<void> _array_from_descriptor(const fg::ArrayDescriptor &ad,
                                           void *base,
                                           const shared_ptr<void> &base_sp)
@@ -200,8 +273,7 @@ static Array<void> _array_from_descriptor(const fg::ArrayDescriptor &ad,
     Array<void> a;                            // default ctor
     a.dtype = Dtype::from_str(ad.dtype());    // canonical ksgpu dtype string
 
-    // Defensive: shape[]/strides[] are fixed-size long[ksgpu::ArrayMaxDim], so
-    // validate the wire dims before indexing into them.
+    // shape[]/strides[] are fixed-size long[ksgpu::ArrayMaxDim].
     xassert_eq(ad.shape_size(), ad.strides_size());
     xassert((ad.shape_size() >= 1) && (ad.shape_size() <= ArrayMaxDim));
 
@@ -214,8 +286,6 @@ static Array<void> _array_from_descriptor(const fg::ArrayDescriptor &ad,
     a.data = static_cast<void*>(static_cast<char*>(base) + ad.byte_offset());
     a.base = base_sp;                         // keep the IPC mapping alive
     a.check_invariants();
-    // (The shape cross-check against (ring_nbeams, ndm_out[t], nt_out[t]) lives
-    // in the caller _process_handshake, which has those geometry members.)
     return a;
 }
 
@@ -556,6 +626,16 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
         throw runtime_error(ss.str());
     }
 
+    // Reject a producer whose kernels write another token layout (see the argmax_token_encoding
+    // comment in frb_grouper.proto): its tokens would be decoded wrongly, without any error.
+    if (long(hs.argmax_token_encoding()) != DedispersionPlan::argmax_token_encoding) {
+        stringstream ss;
+        ss << "FrbGrouper: argmax token encoding mismatch: producer sent "
+           << hs.argmax_token_encoding() << ", this consumer decodes "
+           << DedispersionPlan::argmax_token_encoding;
+        throw runtime_error(ss.str());
+    }
+
     // Capture device.
     cuda_device_id = hs.cuda_device_id();
     CUDA_CALL(cudaSetDevice(cuda_device_id));
@@ -613,7 +693,21 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // acquire_output() rebuilds the chunk and beam range from seq_id, not from
     // the ring slot.
     long ring_nbeams = num_batch_slots * beams_per_batch;
-    xassert_eq(hs.arrays_size(), int(2 * ntrees));   // coarse_snr + argmax_token per tree
+
+    // Check every ArrayDescriptor before the IPC handle is opened (see _check_descriptor()).
+    // With 2*ntrees descriptors and no duplicates, each (name, tree) is described exactly once.
+    if (hs.arrays_size() != 2 * ntrees) {
+        stringstream ss;
+        ss << "FrbGrouper: the handshake describes " << hs.arrays_size() << " arrays, expected "
+           << (2 * ntrees) << " (coarse_snr and argmax_token for each of " << ntrees << " trees)";
+        throw runtime_error(ss.str());
+    }
+    long base_nbytes = hs.base_nbytes();
+    if (base_nbytes <= 0)
+        throw runtime_error("FrbGrouper: the handshake's base_nbytes is " + to_string(base_nbytes) + ", expected > 0");
+    vector<bool> seen(2 * ntrees, false);
+    for (const fg::ArrayDescriptor &ad : hs.arrays())
+        _check_descriptor(ad, base_nbytes, ring_nbeams, ndm_out, nt_out, dtype, seen);
 
     // Open the IPC handle ONCE; wrap as a shared_ptr<void> whose deleter closes
     // it (with the device set), so it outlives all Array views via refcount.
@@ -650,22 +744,15 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     snrmap_ringbuf.coarse_snr.assign(ntrees, Array<void>());
     snrmap_ringbuf.argmax_token.assign(ntrees, Array<uint>());
 
+    // (The descriptors' names, trees, dtypes and shapes were checked above. The leading axis is
+    // ring_nbeams, i.e. num_batch_slots * beams_per_batch, NOT total_beams.)
     for (const fg::ArrayDescriptor &ad : hs.arrays()) {
         Array<void> arr = _array_from_descriptor(ad, base, ipc_base);
         long t = ad.tree_index();
-        xassert((t >= 0) && (t < ntrees));
-
-        // Cross-check the reconstructed view's shape against the geometry we
-        // derived from the run-context YAML. The leading axis is ring_nbeams
-        // (num_batch_slots * beams_per_batch), NOT total_beams.
-        xassert_eq(arr.ndim, 3);
-        xassert_eq(arr.shape[0], ring_nbeams);
-        xassert_eq(arr.shape[1], ndm_out.at(t));
-        xassert_eq(arr.shape[2], nt_out.at(t));
-
-        if (ad.name() == "coarse_snr")        snrmap_ringbuf.coarse_snr[t] = arr;
-        else if (ad.name() == "argmax_token") snrmap_ringbuf.argmax_token[t] = arr.cast<uint>("FrbGrouper");
-        else throw runtime_error("FrbGrouper: unknown array name '" + ad.name() + "'");
+        if (ad.name() == "coarse_snr")
+            snrmap_ringbuf.coarse_snr.at(t) = arr;
+        else
+            snrmap_ringbuf.argmax_token.at(t) = arr.cast<uint>("FrbGrouper");
     }
 }
 
