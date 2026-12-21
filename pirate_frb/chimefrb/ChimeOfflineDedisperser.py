@@ -67,6 +67,15 @@ class ChimeOfflineDedisperser:
     counterpart of misc/chimefrb/02-run-oldpipe.py, which runs the old search on the same
     files, and both choose them with :func:`select_files`.
 
+    POSTPADDING. With a chain whose ``nt_postpadding`` is not 0, every block is processed with
+    the data after it as context (see :class:`ChimePreDedisperser`), so the run's last block,
+    which has none, is not processed: of N selected blocks, N-1 are searched. The run directory
+    covers those: ``files.txt``, ``rfimask.npy`` and the manifest's ``nchunks`` describe the
+    processed blocks only, while ``inputs.nfiles``, ``first_file`` and ``last_file`` keep
+    describing the selected files. The manifest records ``nt_postpadding``, and the last block's
+    files as ``inputs.files_without_postpadding`` (distinct from ``inputs.files_dropped``, the
+    files that :func:`select_files` left out).
+
     THE PRELUDE. The mask filler starts from a zero state, and its weight W_f then takes up to
     the reweighting timescale (400 s) to settle, during which the variance of the
     dedisperser's input grows, and the running estimator's stability test fails. So before the
@@ -76,18 +85,20 @@ class ChimeOfflineDedisperser:
     begin. The front end sees one continuous stream, the mirror image of the data's
     beginning and then the data, so the filler reaches its steady state by the time the data
     start. The filler's rules work the same way in either direction of time, and so does the
-    RFI chain, which has no state between blocks and works on aligned windows (up to a few
-    decisions near a clipper's threshold, which roundoff can flip). The prelude is only run
-    through the front end: it is not dedispersed, and the dedisperser starts at the first data
-    block with an empty memory (outputs whose sweeps reach back before the data are not
-    steady: :meth:`ChimeRunReader.steady`).
+    RFI chain of configs/, which has no state between blocks and works on aligned windows (up to
+    a few decisions near a clipper's threshold, which roundoff can flip). The prelude flows
+    straight into the data, as one stream of chunks: with postpadding, the last prelude block's
+    postpadding is the data's first chunks. The prelude is only run through the front end: it is
+    not dedispersed, and the dedisperser starts at the first data block with an empty memory
+    (outputs whose sweeps reach back before the data are not steady:
+    :meth:`ChimeRunReader.steady`).
 
-    - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks, where T is the data's
-      length and tau the reweighting timescale. Data shorter than tau raise ValueError, since
-      W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
-      within tau, except in a channel that is fully masked in a large fraction of its 32-sample
-      segments, where it drifts more slowly and can take several tau (see notes/chimefrb.tex,
-      "The mask filler").
+    - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks, where T is the length of
+      the selected data (all N blocks, also with postpadding) and tau the reweighting
+      timescale. Data shorter than tau raise ValueError, since W_f could not settle. Longer
+      than 2 tau would only cost time: W_f forgets its start within tau, except in a channel
+      that is fully masked in a large fraction of its 32-sample segments, where it drifts more
+      slowly and can take several tau (see notes/chimefrb.tex, "The mask filler").
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
@@ -119,7 +130,8 @@ class ChimeOfflineDedisperser:
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
     - ``nfreq``, ``nfreq_rfi``, ``ntime`` (int) -- channels of the intensity and of the RFI
-      mask, and samples per block.
+      mask, and samples per block (the chain's ``nt_unpadded``, the dedisperser's chunk).
+    - ``nt_postpadding`` (int) -- the chain's: the samples after each block that it sees.
     - ``prelude`` (bool).
     - ``nthreads`` (int), ``verbose`` (bool).
     - ``cuda_device_id`` (int) -- the GPU the run uses: the one the chain was built on.
@@ -138,8 +150,9 @@ class ChimeOfflineDedisperser:
         rfi_chain : GpuTransform
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
             with ``nbeams = 1``, the config's channels, ``nt_unpadded`` equal to the config's
-            ``time_samples_per_chunk`` (one block), ``nt_postpadding = 0``, and the data files'
-            coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
+            ``time_samples_per_chunk`` (one block), ``nt_postpadding`` at most that and a
+            multiple of the files' length (see POSTPADDING in the class docstring), and the data
+            files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
             The run uses the GPU the chain was built on (its ``cuda_device_id``): a transform
             keeps its GPU memory there.
         seed : int, optional
@@ -182,6 +195,9 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser: the chain has (nbeams, nfreq, nt_unpadded) ='
                              f' ({rfi_chain.nbeams}, {rfi_chain.nfreq}, {rfi_chain.nt_unpadded}), and the'
                              f' dedisperser needs (1, {nfreq}, {ntime})')
+        if rfi_chain.nt_postpadding > ntime:
+            raise ValueError(f'ChimeOfflineDedisperser: the chain has nt_postpadding={rfi_chain.nt_postpadding},'
+                             f' more than one block ({ntime}), which ChimePreDedisperser does not support')
 
         (dt_sample, variance_timescale, reweighting_timescale) = \
             (float(dt_sample), float(variance_timescale), float(reweighting_timescale))
@@ -206,6 +222,7 @@ class ChimeOfflineDedisperser:
         self.nfreq = nfreq
         self.nfreq_rfi = int(rfi_chain.nfreq_rfi)
         self.ntime = ntime
+        self.nt_postpadding = int(rfi_chain.nt_postpadding)
         self.nthreads = int(nthreads)
         self.cuda_device_id = rfi_chain.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
         if self.cuda_device_id != rfi_chain.cuda_device_id:
@@ -236,7 +253,8 @@ class ChimeOfflineDedisperser:
             a list of paths. Blocks start at the first file, so the first file must be aligned
             (``ichunk % files_per_block == 0``, which ChimePreDedisperser checks, and its
             ``fpga_begin`` a multiple of a block's FPGA counts, which this checks), and the
-            count must be a whole number of blocks.
+            count must be a whole number of blocks: two at least with postpadding, since the last
+            one is not processed then.
         rundir : str
             The run directory to write. It must not exist, or be empty.
 
@@ -263,7 +281,19 @@ class ChimeOfflineDedisperser:
         if len(paths) % cpb:
             raise ValueError(f'ChimeOfflineDedisperser.run(): {len(paths)} files are not a whole number of'
                              f' blocks of {cpb} files')
+        if self.nt_postpadding % first.nt:
+            raise ValueError(f'ChimeOfflineDedisperser.run(): the chain\'s nt_postpadding ({self.nt_postpadding}) is'
+                             f' not a whole number of files of {first.nt}')
         nblocks = len(paths) // cpb
+        # The blocks processed (searched): all but the last if there is postpadding, since the
+        # last block's postpadding would be the data after the last file.
+        nproc = nblocks - (1 if (self.nt_postpadding > 0) else 0)
+        if nproc < 1:
+            raise ValueError(f'ChimeOfflineDedisperser.run(): {len(paths)} files are {nblocks} block(s); with'
+                             f' nt_postpadding={self.nt_postpadding}, the last block is not processed, so at'
+                             f' least 2 are needed')
+        # The prelude's length is computed from the selected blocks, not the processed ones, so
+        # that runs of the same files with and without postpadding have the same prelude.
         nprelude = self.prelude_blocks(nblocks) if self.prelude else 0
 
         # The prelude's files are the data's first n, played backwards, and its timestamps end
@@ -294,7 +324,7 @@ class ChimeOfflineDedisperser:
             # run on it, since each is made or called inside this block.
             with cp.cuda.Stream(non_blocking=True):
                 try:
-                    m = self._run(paths, rundir, cpb, nblocks, nprelude, b0, span, first)
+                    m = self._run(paths, rundir, cpb, nblocks, nproc, nprelude, b0, span, first)
                 finally:
                     cp.get_default_memory_pool().free_all_blocks()
 
@@ -305,6 +335,7 @@ class ChimeOfflineDedisperser:
             'first_file': os.path.basename(paths[0]),
             'last_file': os.path.basename(paths[-1]),
             'files_dropped': (selection.dropped if (selection is not None) else None),
+            'files_without_postpadding': [os.path.basename(p) for p in paths[nproc * cpb:]],
             'check_acq_report': (selection.report if (selection is not None) else None),
             'dd_config_yaml': self.config.to_yaml_string(),
             'rfi_chain': self.rfi_chain.to_yaml_dict(),
@@ -324,15 +355,24 @@ class ChimeOfflineDedisperser:
         lives = [_live_rows(masks[i], load('weights', i), t['ndm_out']) for (i, t) in enumerate(m['trees'])]
         m['trigger_mask_percentage'] = _trigger_mask_percentage(masks, lives)
 
+        # The processed data files only (see POSTPADDING in the class docstring).
         with open(os.path.join(rundir, 'files.txt'), 'w') as f:
-            f.write(''.join(p + '\n' for p in paths))
+            f.write(''.join(p + '\n' for p in paths[:nproc * cpb]))
         with open(os.path.join(rundir, 'manifest.json'), 'w') as f:
             json.dump(m, f, indent=2)
             f.write('\n')
         return m
 
-    def _run(self, paths, rundir, cpb, nblocks, nprelude, b0, span, first):
-        """The GPU part of run(), on the current device and stream. Returns the manifest so far."""
+    def _run(self, paths, rundir, cpb, nblocks, nproc, nprelude, b0, span, first):
+        """The GPU part of run(), on the current device and stream. Returns the manifest so far.
+
+        The front end sees ONE stream of chunks: the prelude's, then the data's. Each
+        put_chunk() that launches a block is followed by that block's handling, in the stream's
+        order: block g < nprelude is a prelude block (its masks are compared with the saved
+        ones), and block g >= nprelude is data block k = g - nprelude (dedispersed and
+        written). With postpadding, a block is launched by the first chunks of the next one, so
+        the last prelude block is handled during the data's first chunks, and the last data
+        block is never launched (cpd.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
         from . import AssembledChunkReader, ChimePreDedisperser, GpuMaskFillingKernel
         from .ChimeDedisperser import ChimeDedisperser
@@ -358,26 +398,66 @@ class ChimeOfflineDedisperser:
             new = [cpd.get_rfimask(out=mask_out[j]) for j in range(cpb)]
             return _count_mask_differences(new, saved)
 
+        saved = []               # the saved masks of the chunks put whose block is not handled yet, in order
+        nhandled = 0             # blocks handled so far, prelude first
+        prelude_mask_diff = []
+        data_mask_diff = []
+        t_est = 0.0
+        rfimask = None           # rfimask.npy, made after the first data block (the masks' shape is known then)
+
+        def put(chunk, saved_mask):
+            """put_chunk(), then the handling of the block it launched, if any (see above). The
+            data blocks need 'writer', 'rw' and the rest, which exist before the first data chunk."""
+            nonlocal nhandled, weights, t_est, rfimask
+
+            saved.append(saved_mask)
+            if not cpd.put_chunk(chunk):
+                return
+            (g, block_saved) = (nhandled, saved[:cpb])
+            del saved[:cpb]
+            nhandled += 1
+
+            if g < nprelude:
+                prelude_mask_diff.append(take_masks(block_saved))
+                if self.verbose and ((g + 1) % 50 == 0):
+                    atomic_print(f'    prelude: {g+1} / {nprelude} blocks, {time.time() - t_start:.1f} s')
+                return
+
+            k = g - nprelude
+            if cpd.block_t0 != b0 // fpc + k * self.ntime:
+                raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
+                                   f' expected {b0 // fpc + k * self.ntime}')
+            cd.process_chunk(cpd.x)
+            state = cpd.state.get()
+            data_filler[k] = (state[2], state[0])
+            record[k] = variance_record_from_state(state, self.nfreq_bins)
+            t1 = time.time()
+            rw.update(record[k], cd.acc)
+            t_est += time.time() - t1
+            writer.write_chunk(k, cd, weights, rw=rw)
+            weights = rw.weights
+            for (itree, wt) in enumerate(weights):
+                cd.set_weights(itree, wt)
+            data_mask_diff.append(take_masks(block_saved))
+            if self.save_rfimask:
+                if rfimask is None:
+                    from numpy.lib.format import open_memmap
+                    rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
+                                          shape=(nproc * cpb,) + mask_out[0].shape)
+                rfimask[k*cpb:(k+1)*cpb] = mask_out       # take_masks() just filled mask_out
+            if self.verbose and ((k + 1) % 50 == 0):
+                atomic_print(f'    data: {k+1} / {nproc} blocks, {time.time() - t_start:.1f} s')
+
         # The prelude: files n-1, ..., 0, each reversed, the i-th starting at b0 - (n-i)*span.
         # After each block, the masks are compared with the files' saved masks, reversed with
         # them.
-        t0 = time.time()
-        prelude_mask_diff = []
-        saved = []
+        t0 = t_start = time.time()
         if nprelude > 0:
             with AssembledChunkReader(paths[:n][::-1], self.nthreads) as reader:
                 for (i, chunk) in enumerate(reader):
                     rc = chunk.time_reversed(b0 - (n - i) * span)
                     del chunk
-                    cpd.put_chunk(rc)
-                    saved.append(rc.rfi_mask)
-                    if len(saved) < cpb:
-                        continue
-                    k = i // cpb
-                    prelude_mask_diff.append(take_masks(saved))
-                    saved = []
-                    if self.verbose and ((k + 1) % 50 == 0):
-                        atomic_print(f'    prelude: {k+1} / {nprelude} blocks, {time.time() - t0:.1f} s')
+                    put(rc, rc.rfi_mask)
         t_prelude = time.time() - t0
 
         # The weights for the first data block: the running estimator's zeros.
@@ -392,55 +472,26 @@ class ChimeOfflineDedisperser:
         # writer, block by block. Block k is dedispersed with the weights from block k-1's
         # update ('weights'), and its own update gives its trigger mask and the weights for
         # block k+1.
-        t0 = time.time()
-        t_est = 0.0
+        t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, cd, nblocks, rw=rw, beam_id=int(first.beam_id),
+        writer = ChimeRunWriter(rundir, cd, nproc, rw=rw, beam_id=int(first.beam_id),
                                 ichunk_first=b0 // (fpc * self.ntime), seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
-        data_filler = np.zeros((nblocks, 2, nfreq), dtype=np.float32)        # W, V
-        record = np.zeros((nblocks, self.nfreq_bins))
-        data_mask_diff = []
-        saved = []
-        rfimask = None        # rfimask.npy, made after the first data block (the masks' shape is known then)
+        data_filler = np.zeros((nproc, 2, nfreq), dtype=np.float32)        # W, V
+        record = np.zeros((nproc, self.nfreq_bins))
         # On any exception (KeyboardInterrupt included), snrmap.asdf.tmp is deleted, so that no
         # unfinished snrmap file is left in the run directory.
         try:
             with AssembledChunkReader(paths, self.nthreads) as reader:
-                for (i, chunk) in enumerate(reader):
-                    cpd.put_chunk(chunk)
-                    saved.append(chunk.rfi_mask)
+                for chunk in reader:
+                    put(chunk, chunk.rfi_mask)
                     del chunk
-                    if len(saved) < cpb:
-                        continue
-                    k = i // cpb
-                    if cpd.block_t0 != b0 // fpc + k * self.ntime:
-                        raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
-                                           f' expected {b0 // fpc + k * self.ntime}')
-                    cd.process_chunk(cpd.x)
-                    state = cpd.state.get()
-                    data_filler[k] = (state[2], state[0])
-                    record[k] = variance_record_from_state(state, self.nfreq_bins)
-                    t1 = time.time()
-                    rw.update(record[k], cd.acc)
-                    t_est += time.time() - t1
-                    writer.write_chunk(k, cd, weights, rw=rw)
-                    weights = rw.weights
-                    for (itree, wt) in enumerate(weights):
-                        cd.set_weights(itree, wt)
-                    data_mask_diff.append(take_masks(saved))
-                    saved = []
-                    if self.save_rfimask:
-                        if rfimask is None:
-                            from numpy.lib.format import open_memmap
-                            rfimask = open_memmap(os.path.join(rundir, 'rfimask.npy'), mode='w+', dtype=np.uint8,
-                                                  shape=(len(paths),) + mask_out[0].shape)
-                        rfimask[k*cpb:(k+1)*cpb] = mask_out       # take_masks() just filled mask_out
-                    if self.verbose and ((k + 1) % 50 == 0):
-                        atomic_print(f'    data: {k+1} / {nblocks} blocks, {time.time() - t0:.1f} s')
             cpd.finish()
+            if (nhandled, cpd.nchunks_dropped) != (nprelude + nproc, (nblocks - nproc) * cpb):
+                raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} blocks handled and {cpd.nchunks_dropped}'
+                                   f' chunks dropped, expected {nprelude + nproc} and {(nblocks - nproc) * cpb}')
         except BaseException:
             writer.abort()
             raise
@@ -466,8 +517,9 @@ class ChimeOfflineDedisperser:
         return {
             'kind': 'ChimeOfflineDedisperser',
             'format_version': ChimeRunWriter.FORMAT_VERSION,
-            'nchunks': nblocks,
+            'nchunks': nproc,
             'nt_chunk': self.ntime,
+            'nt_postpadding': self.nt_postpadding,
             'nfreq': nfreq,
             'files_per_chunk': cpb,
             'dt_sample': self.dt_sample,
@@ -483,11 +535,11 @@ class ChimeOfflineDedisperser:
                          'wall_time': t_prelude, 'seconds_per_block': t_prelude / nprelude}
                         if (nprelude > 0) else None),
             'data': {'mask_mismatch_samples': data_mask_diff,
-                     'wall_time': t_data, 'seconds_per_block': t_data / nblocks},
+                     'wall_time': t_data, 'seconds_per_block': t_data / nproc},
             'estimator': {'nfreq_bins': rw.nfreq_bins, 'nbins': rw.nbins, 'nclip': rw.adapter.nclip,
                           'nt_min': rw.estimators[0].nt_min, 'nt_max': rw.estimators[0].nt_max,
                           'stability_threshold': rw.estimators[0].stability_threshold,
-                          'setup_time': t_weights, 'seconds_per_block': t_est / nblocks},
+                          'setup_time': t_weights, 'seconds_per_block': t_est / nproc},
             'gpu_memory_gb': (free0 - free1) / 1.0e9,
             'disk_bytes': nbytes,
         }

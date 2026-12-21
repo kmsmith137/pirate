@@ -2,19 +2,23 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
-A random small config, a random chain (test_chime_pre_dedisperser.random_chain()), and a few
-blocks of random chunks (its make_chunk_sequence()) go through ChimeOfflineDedisperser.run(),
-with a reweighting timescale of a few blocks, so that the prelude is sometimes the whole of the
-data and sometimes capped at twice the timescale. Half the draws have the prelude, and half
-start from zero without it. The run directory is then compared, BIT FOR BIT, with the same
-pieces run by hand, which share nothing with the driver but the kernels and ChimeRunningWeights
-(tested on its own):
+A random small config, a random chain (test_chime_pre_dedisperser.random_chain(), with a
+random postpadding of p chunks, 0 half of the time), and a few blocks of random chunks (its
+make_chunk_sequence()) go through ChimeOfflineDedisperser.run(), with a reweighting timescale of
+a few blocks, so that the prelude is sometimes the whole of the data and sometimes capped at
+twice the timescale. Half the draws have the prelude, and half start from zero without it. The
+run directory is then compared, BIT FOR BIT, with the same pieces run by hand, which share
+nothing with the driver but the kernels and ChimeRunningWeights (tested on its own). By hand,
+the prelude and the data are ONE sequence of chunks, block g being the chunks cpb*g ... cpb*g +
+cpb + p - 1 of it, so that with postpadding the last prelude block's postpadding is the data's
+first chunks, and the last data block, which has no postpadding, is not processed (N-1 of the N
+data blocks are):
 
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
     AssembledChunk.time_reversed()), through a second copy of the chain (with one pstate, which
-    the data blocks continue from too) and a second GpuMaskFillingKernel, with one state (which
-    the data blocks then continue from);
+    the data blocks continue from too) and a second GpuMaskFillingKernel on each block's
+    unpadded part, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
     second ChimeRunningWeights, updated after every block from the record entry and acc, its
@@ -28,8 +32,10 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
     live_triggers(), winner()), against the by-hand arrays and decode().
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
-blocks, and data shorter than tau raise before anything is written; without the prelude, data
-shorter than tau run. The metadata of snrmap.asdf (SnrMapFile, md5s verified) against the
+blocks (T the selected data, all N blocks, whatever the postpadding), and data shorter than tau
+raise before anything is written; without the prelude, data shorter than tau run. With
+postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
+manifest's nchunks), and the manifest records nt_postpadding and the last block's files. The metadata of snrmap.asdf (SnrMapFile, md5s verified) against the
 chunks and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
 coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
 every run has is missing, or once a weights file has the wrong shape.
@@ -69,7 +75,8 @@ def _draw_case(rng):
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
-    from .test_chime_pre_dedisperser import make_chunk_sequence, random_chain, random_coarse_geometry
+    from .test_chime_pre_dedisperser import (make_chunk_sequence, random_chain, random_coarse_geometry,
+                                             random_postpadding_chunks)
 
     for _ in range(200):
         (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
@@ -108,7 +115,7 @@ def _draw_case(rng):
     beam_id = int(rng.integers(0, 1 << 31))
     ichunk0 = cpb * int(rng.integers(nblocks, 1000))      # the prelude's timestamps stay >= 0
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
-    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt, 0)
+    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt, nt * random_postpadding_chunks(rng, cpb))
 
     # Stationary statistics, so that the record is stable enough for the estimator: each
     # channel keeps one scale and offset in every chunk (make_chunk_sequence() draws them per
@@ -169,7 +176,8 @@ def _bitwise_equal(a, b, what):
 
 def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale, seed, nfreq_bins):
     """The run done by hand (module docstring), with a prelude of 'nprelude' blocks (0 for
-    none). Returns a dict of what the run directory should hold."""
+    none), on data of 'nblocks' blocks, of which all but the last are processed if the chain
+    has postpadding. Returns a dict of what the run directory should hold."""
 
     from . import AssembledChunk, ChimeRunningWeights, GpuMaskFillingKernel
     from .ChimeDedisperser import ChimeDedisperser
@@ -185,23 +193,31 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     t_prelude = t_data - n * nt                           # the prelude's
 
     nfreq_rfi = chain.nfreq_rfi
+    p = chain.nt_postpadding // nt
+    nproc = nblocks - (1 if (p > 0) else 0)
     # One copy of the chain for the whole sequence, prelude and data: its pstate carries over.
     oracle = OracleChain(cp, chain, cpb)
     filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
                                                   BONSAI_VARIANCE_TIMESCALE, tau, seed)
     state = filler.make_state()
 
-    def front_end(block, reverse, t0):
-        (masks, gi, gm) = oracle.launch(*decode_block(block, prescale, reverse))
-        x = cp.empty_like(gi)
-        filler.launch(x[0], state, gi[0], gm[0], beam_id, t0)
-        return (x, masks, cp.asnumpy(state))
+    # The sequence: the prelude's files (the first n, in reverse order, each reversed in time),
+    # then the data's, as (chunk, reversed) pairs. Block g of it starts at sample t_prelude +
+    # g * ntime.
+    seq = [(c, True) for c in chunks[:n][::-1]] + [(c, False) for c in chunks]
+
+    def front_end(g):
+        """Block g of the sequence, postpadding included, through the chain, and the filler on
+        its unpadded part. Returns (x, masks, state, its unpadded chunks)."""
+        cs = seq[cpb*g : cpb*g + cpb + p]
+        (masks, gi, gm) = oracle.launch(*decode_block([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]))
+        x = cp.empty((1, nfreq, ntime), dtype=cp.float32)
+        filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t_prelude + g * ntime)
+        return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:cpb]])
 
     ret = {'prelude_masks': []}
-    order = chunks[:n][::-1]                              # the prelude's files
-    for j in range(nprelude):
-        block = order[j*cpb:(j+1)*cpb]
-        (_, masks, _) = front_end(block, True, t_prelude + j * ntime)
+    for g in range(nprelude):
+        (_, masks, _, block) = front_end(g)
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], True))
 
     rw = ChimeRunningWeights(config, nfreq_bins=nfreq_bins)
@@ -214,9 +230,8 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
     ret.update({key: [[] for _ in weights] for key in keys})
     ret.update(filler=[], record=[], masks=[], rfimask=[])
-    for k in range(nblocks):
-        block = chunks[k*cpb:(k+1)*cpb]
-        (x, masks, state_h) = front_end(block, False, t_data + k * ntime)
+    for k in range(nproc):
+        (x, masks, state_h, block) = front_end(nprelude + k)
         cd.process_chunk(x)
         vbar = variance_record_from_state(state_h, nfreq_bins)
         rw.update(vbar, cd.acc)
@@ -256,8 +271,8 @@ def _check_common_accessors(rng, run, want, tag):
         # Every tree searches the full band, as one of its subbands.
         assert sum(1 for b in g.bands if np.allclose(b, run.freq_range())) == 1, (t, g.bands)
 
-        mask = np.stack(want['mask'][itree])                          # (nblocks, ndm_out)
-        w = np.stack(want['weights'][itree])                          # (nblocks, ndm_wt, N, P)
+        mask = np.stack(want['mask'][itree])                          # (nchunks, ndm_out)
+        w = np.stack(want['weights'][itree])                          # (nchunks, ndm_wt, N, P)
         ndm_wt = w.shape[1]
 
         # A trial is live in a row: the row is not masked, and the trial's weight in force in
@@ -311,6 +326,8 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     (nt, ntime) = (chunks[0].nt, chain.nt_unpadded)
     cpb = ntime // nt
+    p = chain.nt_postpadding // nt
+    nproc = nblocks - (1 if (p > 0) else 0)              # the blocks processed: not the last with postpadding
     # In two thirds of the draws, tau of at most 2 blocks: the filler then settles within the
     # run (or the prelude), the record becomes stable, and the estimator's weights become
     # nonzero. Otherwise up to the data's length, so that the prelude is often capped at 2 tau,
@@ -334,7 +351,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     if prelude and (nshort >= 1):
         _expect_raise(ValueError, s.prelude_blocks, nshort)
 
-    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={chain.nfreq} nt={nt} cpb={cpb}'
+    tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={chain.nfreq} nt={nt} cpb={cpb} p={p}'
            f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks prescale={prescale:g}'
            f' ntrees={config.num_primary_trees}+et subbands={list(config.frequency_subband_counts)}')
 
@@ -355,7 +372,15 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
-        assert (run.nchunks, run.has_prelude) == (nblocks, prelude), tag
+        assert (run.nchunks, run.has_prelude) == (nproc, prelude), tag
+
+        # The run covers the processed blocks; the manifest still describes the selected files,
+        # and lists the last block's when it was not processed.
+        paths = [os.path.abspath(fn) for fn in filenames]
+        assert run.files() == paths[:nproc * cpb], tag
+        assert (m['nt_postpadding'], m['inputs']['nfiles'], m['inputs']['last_file']) == \
+            (p * nt, len(paths), os.path.basename(paths[-1])), tag
+        assert m['inputs']['files_without_postpadding'] == [os.path.basename(x) for x in paths[nproc * cpb:]], tag
 
         # snrmap.asdf's metadata: the run's chunk 0 is absolute chunk fpga_begin / (fpc * ntime),
         # where the dedisperser starts. (Its arrays are run.coarse_snr() and run.argmax_token(),
@@ -364,7 +389,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         fpc = int(chunks[0].fpga_counts_per_sample)
         ichunk_first = int(chunks[0].fpga_begin) // (fpc * ntime)
         assert (f.beam_id, f.ichunk_first, f.nchunks, f.ichunk_producer_start) == \
-            (int(chunks[0].beam_id), ichunk_first, nblocks, ichunk_first), tag
+            (int(chunks[0].beam_id), ichunk_first, nproc, ichunk_first), tag
         assert f.timing == {'seq_per_frb_time_sample': fpc, 'dt_ns_per_seq': 2560,
                             'unix_ns_at_seq_0': int(chunks[0].frame0_nano)}, (tag, f.timing)
         assert f.xengine_metadata_yaml is None, tag
@@ -414,12 +439,12 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         lives = []
         for itree in range(run.ntrees):
             mask = np.stack(want['mask'][itree])
-            w = np.stack(want['weights'][itree])                       # (nblocks, ndm_wt, N, P)
+            w = np.stack(want['weights'][itree])                       # (nproc, ndm_wt, N, P)
             (ndm_out, ndm_wt) = (mask.shape[1], w.shape[1])
             live = np.zeros(mask.shape, dtype=bool)
             for row in range(ndm_out):
                 cell = (row * ndm_wt) // ndm_out
-                live[:, row] = ~mask[:, row] & np.array([bool(np.all(w[c, cell] > 0)) for c in range(nblocks)])
+                live[:, row] = ~mask[:, row] & np.array([bool(np.all(w[c, cell] > 0)) for c in range(nproc)])
             _bitwise_equal(run.live(itree), live, f'{tag}: tree {itree}: live rows')
             lives.append(live)
         _check_common_accessors(rng, run, want, tag)
@@ -446,7 +471,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert m['trigger_mask_percentage'] == want_pct, (tag, m['trigger_mask_percentage'], want_pct)
         assert run.manifest['trigger_mask_percentage'] == want_pct, tag
         t_chunk = run.nt_chunk * run.dt_sample
-        for c_min in (0, 2, nblocks + 1):
+        for c_min in (0, 2, nproc + 1):
             got = run.trigger_mask_percentage(tmin=c_min * t_chunk)
             assert got == by_hand(c_min), (tag, c_min, got, by_hand(c_min))
 
@@ -501,6 +526,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         shutil.rmtree(rundir, ignore_errors=True)
 
     if verbose:
-        short = (not prelude) and (nblocks * t_block < tau)
+        short = (not prelude) and (nproc * t_block < tau)
         atomic_print(f'    test_chime_offline_dedisperser: {tag}: ok'
                      + f'; {nonzero} nonzero weights' + ('; shorter than tau' if short else ''))

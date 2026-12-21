@@ -6,7 +6,9 @@ The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the sam
 old code, and whose file rules and report format this follows so that the two read side by
 side: the files must be consecutive, they are trimmed at either end to whole blocks aligned
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
-of the four (saved, new) x (masked, unmasked) combinations.
+of the four (saved, new) x (masked, unmasked) combinations. With a chain whose nt_postpadding is
+not 0, the last block has no postpadding and is not processed (see ChimePreDedisperser): its
+files are listed, and not compared.
 """
 
 import os
@@ -86,7 +88,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
                       nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different). The chain's time
     geometry is the file's (its root keys), with 'nt_unpadded' and 'nt_postpadding' overriding it
-    if not None."""
+    if not None. The files of the last block are not compared if the chain has postpadding."""
 
     from . import AssembledChunk, AssembledChunkReader, ChimePreDedisperser, Pipeline
     from ..core import SlabAllocator
@@ -121,6 +123,9 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1,'
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {chunks_per_block}'
                  f' chunks of {md.nt} samples per block')
+    if nt_postpadding > 0:
+        atomic_print(f'Each block is processed with the {nt_postpadding} samples after it, so the last block'
+                     f' ({chunks_per_block} files) is not processed')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's
@@ -195,12 +200,18 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
 
     if producer_error:
         raise producer_error[0]
-    if nfiles_done != len(names):
-        raise RuntimeError(f'got {nfiles_done} masks for {len(names)} files')
+    # The files whose block was not processed (the last block, with postpadding) have no mask.
+    ndropped = cpd.nchunks_dropped
+    if nfiles_done + ndropped != len(names):
+        raise RuntimeError(f'got {nfiles_done} masks for {len(names)} files, of which {ndropped} were dropped')
+    ncompared = len(names) - ndropped
 
     total = float(counts.sum())
-    lines = [f'Compared {len(names)} files ({len(names) // chunks_per_block} blocks), {int(total)} mask'
+    lines = [f'Compared {ncompared} files ({ncompared // chunks_per_block} blocks), {int(total)} mask'
              f' samples, run time {run_time:.0f} s']
+    if ndropped:
+        lines.append(f'  Not compared: the last {ndropped} file(s), whose block has no postpadding: '
+                     + ' '.join(names[ncompared:]))
     for (label, c) in (('Unmasked in both saved files and new run  ', counts[1, 1]),
                        ('Masked in both saved files and new run    ', counts[0, 0]),
                        ('Unmasked in saved files, masked in new run', counts[1, 0]),
@@ -210,7 +221,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     if not disagreements:
         lines.append('  The masks are identical.')
     else:
-        lines.append(f'  The masks differ in {len(disagreements)} of {len(names)} files.')
+        lines.append(f'  The masks differ in {len(disagreements)} of {ncompared} files.')
         listed = disagreements if len(disagreements) <= 10 else sorted(disagreements, key=lambda x: -x[1])[:10]
         for (name, nsamples, nrows) in listed:
             lines.append(f'    {name}: {nsamples} samples, of which {nrows * md.nt} whole {md.nt}-sample rows')

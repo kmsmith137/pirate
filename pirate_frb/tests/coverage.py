@@ -1518,6 +1518,45 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
              '(U, P) against (U+P, 0) with a postpadding longer than the block')
 
+    # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
+
+    from ..chimefrb import test_chime_pre_dedisperser as cpdt
+
+    rep.section('chimefrb ChimePreDedisperser test draws',
+                subtitle=f'{ndraw} draws each of test_chime_pre_dedisperser.random_run_geometry() and'
+                         f' random_chain_layout() (with and without a sub-pipeline)',
+                consumer='test --cfrb: test_chime_pre_dedisperser, test_chime_offline_dedisperser (P only),'
+                         ' test_compare_runs, test_show_run (through _draw_case)')
+
+    (p0, pmid, pfull, partial, none) = (0, 0, 0, 0, 0)
+    for _ in range(ndraw):
+        (_, cpb, p, nchunks) = cpdt.random_run_geometry(rng)
+        p0 += (p == 0)
+        pmid += (0 < p < cpb)
+        pfull += (p == cpb) and (p > 0)
+        partial += (nchunks % cpb != 0)
+        none += ((nchunks - p) // cpb <= 0)
+    rep.rate('random_run_geometry: P = 0', p0, ndraw, (35, 65), 'the plain block')
+    rep.rate('random_run_geometry: 0 < P < U', pmid, ndraw, (10, 40), 'overlapping blocks, a partial overlap')
+    rep.rate('random_run_geometry: P = U', pfull, ndraw, (15, 45),
+             'the longest postpadding the driver allows: every chunk is decoded twice')
+    rep.rate('random_run_geometry: a partial block at the end', partial, ndraw, (20, 55),
+             'finish() drops more than the last block')
+    rep.rate('random_run_geometry: no block processed', none, ndraw, (1, 20),
+             'too few chunks for one block and its postpadding: no mask at all')
+
+    (none_, outer, inner) = (0, 0, 0)
+    for _ in range(ndraw):
+        (toy, _) = cpdt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
+        none_ += (toy is None)
+        outer += (toy == 'outer')
+        inner += (toy == 'inner')
+    rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as in configs/')
+    rep.rate('random_chain_layout: stateful toy in the Pipeline', outer, ndraw, (30, 70),
+             'it changes the full-resolution intensity and the mask, postpadding included')
+    rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
+             'its pstate slice nested two containers deep')
+
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).

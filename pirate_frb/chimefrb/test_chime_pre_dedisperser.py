@@ -2,20 +2,28 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The oracle is the same chain run WITHOUT the driver: every chunk of a block decoded on the
-CPU (with the same prescale, and the RFI mask from the CPU's weights, a coarse channel masked
-wherever any of its fine channels has weight 0), concatenated along time, run through a second
-copy of the pipeline, built once for the whole sequence and launched block by block with a
-pstate of its own (the chain sometimes holds a ToyStatefulTransform, which keeps state between
-blocks), with its extractor planted on an array of its own, and sliced per chunk. With a mask
-filler, the same kernel then runs on the oracle chain's output, block by block, with one state
-for the whole sequence, and with the beam id and the block's absolute time taken from the
-test's own draw rather than from the chunks. What the driver adds on top of that -- the staged
-copies, the decode into a column window of the intensity and of the mask, the block-by-block
-handshake, the per-chunk copy out, the chain's pstate, the filler's arguments -- must change
-nothing, so every comparison is BITWISE: the masks, and the chain's output, the filler's output
-and its state after every block. Those GPU arrays are copied right after the block's last put_chunk(), on the CURRENT
-stream, with no 'with cpd.stream:', and compared at the end. That is how the class's stream
+The chain has a random postpadding of p chunks (0 half of the time, up to the block's
+chunks_per_block = cpb), so block k is the chunks cpb*k ... cpb*k + cpb + p - 1, and the stream
+has a random number of chunks: whole blocks, or a partial block at the end, or too few for any
+block. The oracle is the same chain run WITHOUT the driver: the chunks of each processed block,
+its postpadding included, decoded on the CPU (with the same prescale, and the RFI mask from the
+CPU's weights, a coarse channel masked wherever any of its fine channels has weight 0),
+concatenated along time, run through a second copy of the pipeline, built once for the whole
+sequence and launched block by block with a pstate of its own (the chain sometimes holds a
+ToyStatefulTransform, which keeps state between blocks and changes the intensity and the mask on
+every sample, the postpadding included), with its extractor planted on an array of its own, and
+sliced per chunk of the unpadded part. With a mask filler, the same kernel then runs on the
+unpadded part of the oracle chain's output, block by block, with one state for the whole
+sequence, and with the beam id and the block's absolute time taken from the test's own draw
+rather than from the chunks. What the driver adds on top of that -- the staged copies, the
+decode into a column window of the intensity and of the mask, the decode of the postpadding a
+second time into the next block, the block-by-block handshake, the per-chunk copy out, the
+chain's pstate, the filler's arguments, the blocks dropped at the end -- must change nothing, so
+every comparison is BITWISE: the masks, and the chain's output, the filler's output and its
+state after every block. Those GPU arrays are copied right after the put_chunk() that launched
+the block (the one that returned True), on the CURRENT stream, with no 'with cpd.stream:', and
+compared at the end; the next put_chunk(), which assembles the next block in the same arrays,
+must not have touched them by then. That is how the class's stream
 rule says a consumer should use it, in one of three ways drawn at random: a stream passed to
 the constructor and made current around the loop; no stream passed, the class built inside
 'with s:'; or no stream at all (the default stream). A race between the class and its consumer
@@ -90,6 +98,30 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
                             frame0_nano=123456789, nrfifreq=nfreq_coarse, has_rfi_mask=True,
                             scales=scales, offsets=offsets, data=data, rfi_mask=rfi_mask))
     return chunks
+
+
+def random_postpadding_chunks(rng, cpb):
+    """A random postpadding for a ChimePreDedisperser test, in chunks: 0 half of the time, the
+    plain block that every chain in configs/ runs at, and otherwise uniform in 1..cpb, so that a
+    postpadding as long as the block (the most the driver allows) is drawn too."""
+    if rng.uniform() < 0.5:
+        return 0
+    return int(rng.integers(1, cpb + 1))
+
+
+def random_run_geometry(rng):
+    """A random stream for check_run(): (nt_coarse, cpb, p, nchunks), with chunks of nt =
+    16*nt_coarse = 1024 or 2048 samples, cpb chunks per block (1..4), p chunks of postpadding
+    (random_postpadding_chunks()), and nchunks chunks in all: 1 to 3 whole blocks, plus, half of
+    the time, a partial block of 1 to cpb+p-1 chunks (which may complete a postpadding, or not).
+    The blocks processed are the first (nchunks - p) // cpb, which is 0 in some draws."""
+    nt_coarse = 64 * int(rng.integers(1, 3))
+    cpb = int(rng.integers(1, 5))
+    p = random_postpadding_chunks(rng, cpb)
+    nchunks = cpb * int(rng.integers(1, 4))
+    if (rng.uniform() < 0.5) and (cpb + p > 1):
+        nchunks += int(rng.integers(1, cpb + p))
+    return (nt_coarse, cpb, p, nchunks)
 
 
 def random_coarse_geometry(rng):
@@ -222,10 +254,10 @@ def _compare_gpu(cp, got, want, tag):
 
 
 def snapshot(cp, cpd):
-    """What a consumer sees after a block's last put_chunk(): (block_t0, beam_id, intensity,
-    rfi_mask, x, state), the arrays copied on the current stream and not synchronized (x and
-    state are None without a filler). The current stream must be the driver's, which is the
-    caller's job (see the module docstring)."""
+    """What a consumer sees after the put_chunk() that launched a block: (block_t0, beam_id,
+    intensity, rfi_mask, x, state), the arrays copied on the current stream and not
+    synchronized (x and state are None without a filler). The current stream must be the
+    driver's, which is the caller's job (see the module docstring)."""
     assert cp.cuda.get_current_stream().ptr == cpd.stream.ptr, 'snapshot() off the driver\'s stream'
     copy = lambda a: None if (a is None) else a.copy()
     return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.rfi_mask),
@@ -233,36 +265,38 @@ def snapshot(cp, cpd):
 
 
 def run_single_threaded(cp, cpd, filenames, verbose, tag):
-    """put a block, snapshot it, get its masks, repeat; then finish() and the two trailing
-    Nones. Returns (masks, snapshots)."""
+    """The protocol of the class docstring: put chunks until put_chunk() returns True (it
+    launched a block), snapshot the block, get its masks, repeat; then finish() and the two
+    trailing Nones. Returns (masks, snapshots, launches), 'launches' the indices of the chunks
+    whose put_chunk() returned True."""
 
-    cpb = None
     got = []
     snaps = []
-    i = 0
-    for fn in filenames:
-        cpd.put_chunk(AssembledChunk.from_msgpack(fn))
-        i += 1
-        cpb = cpd.chunks_per_block
-        if i % cpb == 0:
+    launches = []
+    for (i, fn) in enumerate(filenames):
+        launched = cpd.put_chunk(AssembledChunk.from_msgpack(fn))
+        assert isinstance(launched, bool), f'{tag}: put_chunk() returned {launched!r}'
+        if launched:
+            launches.append(i)
             snaps.append(snapshot(cp, cpd))
-            for _ in range(cpb):
+            for _ in range(cpd.chunks_per_block):
                 got.append(cpd.get_rfimask())
     cpd.finish()
     assert cpd.get_rfimask() is None and cpd.get_rfimask() is None, f'{tag}: expected None after finish()'
-    assert (cpd.nchunks_put, cpd.nchunks_got) == (len(filenames), len(filenames))
-    return (got, snaps)
+    return (got, snaps, launches)
 
 
 def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, verbose, tag):
     """A producer thread feeding from an AssembledChunkReader, and taking a snapshot after each
-    block's last put_chunk() (the producer thread is where the class's stream rule puts that),
-    inside 'stream_context' (cupy's current stream is per thread); the caller's thread
-    consumes the masks, alternating between a caller-supplied 'out' and the pinned default.
-    Returns (masks, snapshots)."""
+    put_chunk() that launched a block (the producer thread is where the class's stream rule
+    puts that), inside 'stream_context' (cupy's current stream is per thread); the caller's
+    thread consumes the masks, alternating between a caller-supplied 'out' and the pinned
+    default, until get_rfimask() returns None. Returns (masks, snapshots, launches), as
+    run_single_threaded()."""
 
     failure = []
     snaps = []
+    launches = []
 
     # The current CUDA device is per thread, and a new thread starts on device 0, so the
     # producer selects the test's device before entering a stream that may live on it.
@@ -272,8 +306,8 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
         try:
             with cp.cuda.Device(device), stream_context(), AssembledChunkReader(filenames, nthreads, allocator) as reader:
                 for (i, chunk) in enumerate(reader):
-                    cpd.put_chunk(chunk)
-                    if (i + 1) % cpd.chunks_per_block == 0:
+                    if cpd.put_chunk(chunk):
+                        launches.append(i)
                         snaps.append(snapshot(cp, cpd))
             cpd.finish()
         except BaseException as e:
@@ -298,8 +332,7 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
         got.append(m)
     t.join()
     assert not failure, f'{tag}: the producer raised {failure[0]!r}'
-    assert len(got) == len(filenames), f'{tag}: got {len(got)} masks for {len(filenames)} files'
-    return (got, snaps)
+    return (got, snaps, launches)
 
 
 def random_filler(rng, nfreq, nfreq_rfi, nt_unpadded):
@@ -318,10 +351,10 @@ def check_run(cp, rng, verbose):
 
     (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
     nfreq = nfreq_coarse * nupfreq
-    nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
+    (nt_coarse, cpb, p, nchunks) = random_run_geometry(rng)
     nt = 16 * nt_coarse
-    cpb = int(rng.integers(1, 5))
-    nblocks = int(rng.integers(1, 4))
+    (U, P) = (cpb * nt, p * nt)
+    nproc = max(0, (nchunks - p) // cpb)                # the blocks with their whole postpadding
     ichunk0 = cpb * int(rng.integers(0, 1000))
     prescale = float(rng.choice([1.0, 1.0e-4, rng.uniform(0.01, 100.0)]))
     two_threads = bool(rng.uniform() < 0.5)
@@ -334,10 +367,10 @@ def check_run(cp, rng, verbose):
     s = cp.cuda.Stream(non_blocking=True) if (stream_mode != 'default') else None
     stream_context = (lambda: s) if (s is not None) else contextlib.nullcontext
 
-    pipeline = random_chain(rng, nfreq, nfreq_coarse, cpb * nt, 0)
-    filler = random_filler(rng, nfreq, nfreq_coarse, cpb * nt) if (rng.uniform() < 0.5) else None
-    chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
-    tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} nblocks={nblocks} prescale={prescale:g}'
+    pipeline = random_chain(rng, nfreq, nfreq_coarse, U, P)
+    filler = random_filler(rng, nfreq, nfreq_coarse, U) if (rng.uniform() < 0.5) else None
+    chunks = make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
+    tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} p={p} nchunks={nchunks} nproc={nproc} prescale={prescale:g}'
            f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
            f' filler={filler is not None} chain={pipeline!r}')
 
@@ -349,27 +382,34 @@ def check_run(cp, rng, verbose):
                 cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert cpd.cuda_device_id == cp.cuda.Device().id, tag
-        assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt, cpd.chunks_per_block) == (nfreq, nfreq_coarse, cpb * nt, None, None)
+        assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt_postpadding, cpd.nt, cpd.chunks_per_block) == \
+            (nfreq, nfreq_coarse, U, P, None, None), tag
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
         assert (cpd.x is None) == (cpd.state is None) == (filler is None)
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
-            (got, snaps) = run_two_threads(cp, cpd, filenames, int(rng.integers(1, 4)), allocator,
-                                           stream_context, verbose, tag)
+            (got, snaps, launches) = run_two_threads(cp, cpd, filenames, int(rng.integers(1, 4)), allocator,
+                                                     stream_context, verbose, tag)
         else:
             with stream_context():
-                (got, snaps) = run_single_threaded(cp, cpd, filenames, verbose, tag)
+                (got, snaps, launches) = run_single_threaded(cp, cpd, filenames, verbose, tag)
 
-        assert (cpd.nt, cpd.chunks_per_block) == (nt, cpb), tag
-        assert len(snaps) == nblocks, tag
+        # Block k is launched by its last postpadding chunk; the chunks after the last
+        # processed block are dropped.
+        assert (cpd.nt, cpd.chunks_per_block, cpd.chunks_postpadding) == (nt, cpb, p), tag
+        assert launches == [cpb * k + cpb + p - 1 for k in range(nproc)], f'{tag}: blocks launched at chunks {launches}'
+        assert (cpd.nchunks_put, cpd.nchunks_got, cpd.nblocks_launched, cpd.nchunks_dropped) == \
+            (nchunks, nproc * cpb, nproc, nchunks - nproc * cpb), \
+            f'{tag}: (put, got, launched, dropped) = {(cpd.nchunks_put, cpd.nchunks_got, cpd.nblocks_launched, cpd.nchunks_dropped)}'
+        assert len(got) == nproc * cpb, f'{tag}: got {len(got)} masks'
         cpd.stream.synchronize()
 
         # The oracle's filler state: one for the whole sequence, starting at zero.
         state = filler.make_state() if (filler is not None) else None
         oracle = OracleChain(cp, pipeline, cpb)
-        for k in range(nblocks):
-            block = [AssembledChunk.from_msgpack(fn) for fn in filenames[k*cpb:(k+1)*cpb]]
+        for k in range(nproc):
+            block = [AssembledChunk.from_msgpack(fn) for fn in filenames[cpb*k : cpb*k + cpb + p]]
             (masks, intensity, rfi_mask) = oracle.launch(*decode_block(block, prescale))
             for (j, want) in enumerate(masks):
                 _compare(got[k*cpb + j], want, f'{tag} block {k} chunk {j}')
@@ -381,8 +421,8 @@ def check_run(cp, rng, verbose):
             _compare_gpu(cp, s_mask, rfi_mask, f'{tag} block {k} rfi_mask')
 
             if filler is not None:
-                x = cp.empty_like(intensity)
-                filler.launch(x[0], state, intensity[0], rfi_mask[0], beam_id, t0)
+                x = cp.empty((1, nfreq, U), dtype=cp.float32)
+                filler.launch(x[0], state, intensity[0, :, :U], rfi_mask[0, :, :U//32], beam_id, t0)
                 _compare_gpu(cp, s_x, x, f'{tag} block {k} x')
                 _compare_gpu(cp, s_state, state, f'{tag} block {k} state')
 
@@ -391,7 +431,8 @@ def check_run(cp, rng, verbose):
 
 
 def check_errors(cp, rng):
-    """Construction errors, the chunk checks, the partial block, the latch, and stop()."""
+    """Construction errors, the chunk checks, the partial block (dropped by finish()), the
+    latch, and stop()."""
 
     (nfreq_coarse, nupfreq, nt_coarse, cpb) = (2, 2, 64, 2)
     nfreq = nfreq_coarse * nupfreq
@@ -401,7 +442,7 @@ def check_errors(cp, rng):
     # Construction.
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)  # no extractor
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt, 0)]), 1.0)     # nbeams
-    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, nt)]), 1.0)    # postpadding
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, cpb * nt + nt)]), 1.0)  # P > U
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePreDedisperser, 'not a chain', 1.0)
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, stream='not a stream')
@@ -457,8 +498,11 @@ def check_errors(cp, rng):
         cpd.put_chunk(read(2))
         assert cpd.get_rfimask().shape == (nfreq_coarse, nt // 8)
 
-        # A chain whose mask does not have one channel per coarse channel.
+        # A chain whose mask does not have one channel per coarse channel; one whose postpadding
+        # is not a whole number of chunks.
         cpd = ChimePreDedisperser(Pipeline([RfiMaskExtractor(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)
+        _expect_raise(ValueError, cpd.put_chunk, read(0))
+        cpd = ChimePreDedisperser(Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 32)]), 1.0)
         _expect_raise(ValueError, cpd.put_chunk, read(0))
 
         # Another beam; other parameters; the wrong channel count; metadata only; a partial block.
@@ -468,15 +512,18 @@ def check_errors(cp, rng):
         _expect_raise(ValueError, cpd.put_chunk, read(len(chunks)))          # beam 8 where 7 is expected
         cpd = ChimePreDedisperser(chain(), 1.0)
         _expect_raise(ValueError, cpd.put_chunk, AssembledChunk.from_msgpack(names[0], metadata_only=True))
+        # A partial block is dropped by finish(), not an error; put_chunk() after finish() is.
         cpd = ChimePreDedisperser(chain(), 1.0)
-        cpd.put_chunk(read(0))
-        _expect_raise(ValueError, cpd.finish)
-        _expect_raise(RuntimeError, cpd.get_rfimask)                          # latched
+        assert cpd.put_chunk(read(0)) is False
+        assert cpd.nchunks_dropped == 0
+        cpd.finish()
+        assert (cpd.nchunks_dropped, cpd.get_rfimask(), cpd.is_stopped) == (1, None, False)
+        _expect_raise(RuntimeError, cpd.put_chunk, read(1))
 
         # A bad 'out'.
         cpd = ChimePreDedisperser(chain(), 1.0)
-        cpd.put_chunk(read(0))
-        cpd.put_chunk(read(1))
+        assert cpd.put_chunk(read(0)) is False
+        assert cpd.put_chunk(read(1)) is True
         _expect_raise(ValueError, cpd.get_rfimask, out=np.zeros((nfreq_coarse, nt // 8 + 1), dtype=np.uint8))
         _expect_raise(RuntimeError, cpd.get_rfimask)                          # latched by the bad out
 
@@ -553,22 +600,26 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     from .reproduce_rfimask import reproduce_rfimask
     from .test_assembled_chunk import _SCRATCH_DIR
 
-    # An RfiMaskPipeline, with 32 coarse channels (its rule) of 16 fine channels.
+    # An RfiMaskPipeline, with 32 coarse channels (its rule) of 16 fine channels, and a random
+    # postpadding of p chunks.
     rng = _default_rng(rng)
     (nfreq_coarse, nupfreq) = (32, 16)
     nfreq = nfreq_coarse * nupfreq
     (nt, cpb) = (1024, int(rng.integers(1, 4)))
     nt_coarse = nt // 16
+    p = random_postpadding_chunks(rng, cpb)
     # Enough blocks that the producer blocks in the case that raises. There the consumer takes
-    # one mask of block 0 and raises, and put_chunk() waits, at the last chunk of block k, until
+    # one mask of block 0 and raises, and the put_chunk() that launches block k waits until
     # every mask of block k-1 is taken: it waits forever at block 1 if a block has two chunks or
-    # more, and at block 2 if it has one.
-    nblocks = int(rng.integers(2 if (cpb > 1) else 3, 4))
-    nt_unpadded = cpb * nt
+    # more, and at block 2 if it has one. With postpadding, block k is launched by block k+1's
+    # chunks, and the last block not at all: one block more.
+    nlo = (2 if (cpb > 1) else 3) + (1 if (p > 0) else 0)
+    nblocks = int(rng.integers(nlo, nlo + 2))
+    (nt_unpadded, nt_postpadding) = (cpb * nt, p * nt)
     ichunk0 = cpb * int(rng.integers(0, 1000))
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
-    g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, 0)
+    g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     chain = Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
@@ -581,13 +632,16 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
                 with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
                     f.write(c.to_msgpack(rng=rng))
 
+            # The file's root keys carry the chain's time geometry; half of the time the
+            # arguments repeat it.
             path = os.path.join(d, 'chain.yml')
             chain.write_yaml_file(path)
+            geometry = dict(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding) if (rng.uniform() < 0.5) else {}
             out = []
 
             def target():
                 try:
-                    out.append(reproduce_rfimask(d, path, nt_unpadded=nt_unpadded, nthreads=nthreads, gpu=gpu))
+                    out.append(reproduce_rfimask(d, path, nthreads=nthreads, gpu=gpu, **geometry))
                 except BaseException as e:
                     out.append(e)
 
@@ -616,4 +670,4 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         shutil.rmtree(d, ignore_errors=True)
 
     if verbose:
-        atomic_print(f'    test_reproduce_rfimask: nfreq={nfreq} nt={nt} cpb={cpb} nblocks={nblocks}: ok')
+        atomic_print(f'    test_reproduce_rfimask: nfreq={nfreq} nt={nt} cpb={cpb} p={p} nblocks={nblocks}: ok')

@@ -2123,7 +2123,13 @@ def parse_cfrb_run_acq(subparsers):
                         help='start the front end from zero at the first data block, as bonsai did, instead of'
                              ' after the time-reversed prelude')
     parser.add_argument('--max-blocks', type=int, default=0, metavar='N',
-                        help='use only the first N blocks of 4096 samples (default: all)')
+                        help="use only the first N blocks, of the config's time_samples_per_chunk (the chain's"
+                             " nt_unpadded; 4096 for CHIME) samples each (default: all)")
+    parser.add_argument('--nt-postpadding', type=int, default=None, metavar='P',
+                        help='the samples after each block that the chain also sees, overriding the root key'
+                             ' nt_postpadding of the RFI chain file (a multiple of the files\' 1024 samples, at'
+                             ' most one block). With P > 0 the last block, which has no postpadding, is not'
+                             ' processed (see ChimeOfflineDedisperser)')
     parser.add_argument('--no-rfimask', action='store_true',
                         help='do not save the RFI chain\'s mask of every file (rfimask.npy, about 100 MB for a'
                              ' 13-minute beam)')
@@ -2147,7 +2153,8 @@ def cfrb_run_acq(args):
         # The chain's transforms keep GPU memory from their construction, on the current
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
-            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI)
+            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
+                                            nt_postpadding=args.nt_postpadding)
         # The block length is the dedisperser's chunk; the chain file must have been written for it.
         if chain.nt_unpadded != ntime:
             raise ValueError(f'{args.rfi} has nt_unpadded={chain.nt_unpadded}, but {args.config} has'
@@ -2187,7 +2194,9 @@ def cfrb_run_acq(args):
                     f" t = {g['time'] - run.t0:.3f} s, width {1000 * g['width']:.1f} ms")
         tmp = m.get('trigger_mask_percentage')
         tm = '' if (tmp is None) else ('; trigger mask after the burn-in: ' + ('no live rows' if tmp['all'] is None else f"{tmp['all']:.3f}%"))
-        atomic_print(f"{name}: {m['nchunks']} blocks after a prelude of {p['nblocks']},"
+        nw = len(m['inputs'].get('files_without_postpadding') or [])
+        dropped = f" (and {nw} files without postpadding, not processed)" if nw else ''
+        atomic_print(f"{name}: {m['nchunks']} blocks{dropped} after a prelude of {p['nblocks']},"
                      f" {p['wall_time']:.1f} + {m['data']['wall_time']:.1f} s; masks differ from"
                      f" the saved ones in {nbad(pm)} prelude and {nbad(dm)} data blocks"
                      + (f" ({nnone} blocks had no saved masks to compare);" if nnone else ";")
