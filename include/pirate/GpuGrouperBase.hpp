@@ -73,6 +73,8 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //     events come from earlier data (as the bowtie's do). _put_events() checks this, and a
 //     missing, extra or out-of-order list stops the grouper. FrbSifterClient requires this
 //     order. (GpuExternalGrouper makes no lists: the grouper process makes the events.)
+//   - A chunk's lists all have a coarse_snr_max, or none does (FrbSifterClient requires this
+//     too). _put_events() checks it, so that a grouper that breaks it fails offline as well.
 //   - With a sifter client (Params::sifter_client), each list goes to
 //     FrbSifterClient::send_events(), which doesn't block, and copies its input. Its errors
 //     (e.g. a full queue) stop the grouper, and the next process_batch() rethrows them.
@@ -292,6 +294,7 @@ protected:
 
     long next_seq_id = 0;       // the seq_id that process_batch() expects next; protected by 'mutex'
     long next_put_seq_id = 0;   // the seq_id whose list _put_events() expects next; protected by 'mutex'
+    bool chunk_has_csm = false; // whether the current chunk's first list had coarse_snr_max; protected by 'mutex'
     bool flushed = false;       // set by flush(); protected by 'mutex'
     long flush_seq_id = -1;     // seq_id of flush()'s first call (-1 before flush()); protected by 'mutex'
 

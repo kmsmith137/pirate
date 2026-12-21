@@ -22,8 +22,9 @@ list with get_events() right away. It checks:
 
 In about half of the iterations (and always in the first), a fault at a random call: the hook
 returns a bad value (no tuple, no FrbEventList, a list with coverage, a coarse_snr_max of the
-wrong length), raises a test exception or KeyboardInterrupt, or delivers a list for the wrong
-call (bypassing the hook's checks, which GpuGrouperBase::_put_events() then catches). The error
+wrong length), raises a test exception or KeyboardInterrupt, delivers a list for the wrong call
+(bypassing the hook's checks, which GpuGrouperBase::_put_events() then catches), or returns a
+coarse_snr_max for some of a chunk's batches but not for others (which _put_events() catches too). The error
 comes out of that process_batch() or flush() with its own type, and the grouper is stopped: every
 later call raises RuntimeError with the error's text.
 
@@ -61,6 +62,7 @@ _FAULTS = {
     'raise':         (None, 'planted test error'),          # None: _PlantedError
     'kbint':         (KeyboardInterrupt, 'planted test error'),
     'order':         (RuntimeError, 'exactly one list per call'),
+    'mixed_csm':     (RuntimeError, "for all of a chunk's lists, or for none"),
 }
 
 
@@ -139,6 +141,9 @@ class _RecordingGrouper(PythonGrouper):
             events.set_coverage(batch.ichunk_fpga_based, batch.ibeam, batch.ibeam + bpb, None)
         if fault == 'snr_len':
             csm = np.zeros(bpb + 1, dtype=np.float32)
+        if fault == 'mixed_csm':
+            # Not the chunk's first batch (see _Case): the opposite of the chunk's other batches.
+            csm = np.zeros(bpb, dtype=np.float32) if (csm is None) else None
         return (events, csm)
 
 
@@ -211,6 +216,13 @@ class _Case:
         if force_order_fault or (rng.uniform() < 0.5):
             self.fault = 'order' if force_order_fault else str(rng.choice(list(_FAULTS)))
             self.fault_call = int(rng.integers(0, self.ncalls))
+            if self.fault == 'mixed_csm':
+                # Needs a batch after a chunk's first one: with one batch per chunk, a planted
+                # exception instead.
+                if self.nbatches == 1:
+                    self.fault = 'raise'
+                elif self.fault_call % self.nbatches == 0:
+                    self.fault_call += int(rng.integers(1, self.nbatches))
 
         # Chunk lines: print_chunks set before or after allocate(), or not at all. (Not with a
         # fault, which ends the stream mid-chunk.)

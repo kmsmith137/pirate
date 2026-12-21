@@ -256,6 +256,20 @@ void GpuGrouperBase::_put_events(const FrbEventList &events)
             throw runtime_error(ss.str());
         }
 
+        // coarse_snr_max is given for all of a chunk's lists, or for none: FrbSifterClient
+        // requires it, and checking it here also catches a grouper that breaks it offline.
+        bool has_csm = (events.coarse_snr_max.size > 0);
+        if (seq_id % nbatches == 0)
+            chunk_has_csm = has_csm;
+        else if (has_csm != chunk_has_csm) {
+            stringstream ss;
+            ss << "GpuGrouperBase::_put_events(): the list of process_batch() call seq_id=" << seq_id
+               << " (chunk " << ichunk << ", beams [" << b0 << "," << b1 << ")) " << (has_csm ? "has" : "has no")
+               << " coarse_snr_max, but the chunk's first list " << (chunk_has_csm ? "has one" : "has none")
+               << ". coarse_snr_max must be given for all of a chunk's lists, or for none.";
+            throw runtime_error(ss.str());
+        }
+
         next_put_seq_id++;
 
         // Printed before the list is handed off (see "Chunk lines" in GpuGrouperBase.hpp), and

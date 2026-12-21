@@ -63,6 +63,8 @@ class PythonGrouperInjections:
       FrbEventList without coverage (e.g. from ``self.create_events()``, or
       ``FrbEventList()`` for none). ``coarse_snr_max`` is None, or a float array (numpy or
       cupy) of length ``beams_per_batch``: each beam's largest S/N, which the sifter receives.
+      It must be None for all of a chunk's calls, or for none of them (a mix stops the
+      grouper, since the sifter needs a value for every beam of a chunk, or for none).
       PythonGrouper sets the coverage: the call's absolute chunk, and the batch's beams.
     - A grouper that reports an event in a later call than its data's (e.g. once it has seen
       the next chunk) sets ``flush_nchunks``, so that ``flush()`` reports the rest.

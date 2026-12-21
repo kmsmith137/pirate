@@ -12,9 +12,11 @@ The metadata has six standard entries, besides the caller's own dict:
   what each ``tree_indices`` value means.
 - ``xengine_metadata_yaml`` (optional) -- the XEngineMetadata (``to_yaml_string()``), if there
   is one (CHIME data has none).
-- ``coverage_beam_ids`` (optional) -- the beams that a list's coverage refers to: coverage holds
-  beam *indices*, and index ``k`` is beam id ``coverage_beam_ids[k]``. Every event's beam id is
-  one of them. With X-engine metadata, it is the metadata's ``beam_ids``.
+- ``coverage_beam_ids`` (optional, but present if any list has coverage) -- the beams that a
+  list's coverage refers to: coverage holds beam *indices*, and index ``k`` is beam id
+  ``coverage_beam_ids[k]``. Every event's beam id is one of its list's covered beams (or, in a
+  list without coverage, one of these). With X-engine metadata, it is the metadata's
+  ``beam_ids``.
 - ``timing`` (optional) -- a dict with the ints ``seq_per_frb_time_sample``, ``dt_ns_per_seq`` and
   ``unix_ns_at_seq_0``, which convert ``fpga_timestamps`` to times (as in snrmap files). With
   X-engine metadata, it is the metadata's.
@@ -54,6 +56,7 @@ member array. Version 2 files (without ``coverage_beam_ids`` and ``timing_yaml``
 read: the two entries come from their X-engine metadata, if any.
 """
 
+import contextlib
 import operator
 import os
 
@@ -94,7 +97,7 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
 
     Parameters
     ----------
-    filename : str
+    filename : str or path-like
         The file to write (overwritten if it exists).
     lists : sequence of FrbEventList
         The lists, in order. Each must pass ``check()``. Lists without coverage are allowed.
@@ -110,16 +113,20 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
         supplies ``coverage_beam_ids`` and ``timing`` (which, if also given, must agree with it).
     coverage_beam_ids : sequence of int, or None
         The beam ids that coverage indices refer to (distinct). Each list's coverage must lie
-        within it, and each event's beam id must be in it.
+        within it, and each event's beam id must be in it (for a list with coverage, in the
+        list's own range). Required (or ``xengine_metadata_yaml``, which supplies it) if any list
+        has coverage.
     timing : dict or None
         ``seq_per_frb_time_sample``, ``dt_ns_per_seq`` and ``unix_ns_at_seq_0`` (ints > 0, as in
         XEngineMetadata).
     ichunk_producer_start : int or None
         The absolute chunk at which the dedisperser started (>= 0).
 
-    The writer adds the ``provenance`` entry itself.
+    The writer adds the ``provenance`` entry itself. If the write fails (or is interrupted),
+    ``filename + '.tmp'`` is deleted.
     """
 
+    filename = os.fspath(filename)
     lists = list(lists)
     for (i, ev) in enumerate(lists):
         if not isinstance(ev, FrbEventList):
@@ -158,6 +165,10 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
 
     if coverage_beam_ids is not None:
         _check_lists_against_beams(lists, coverage_beam_ids, lambda msg: ValueError(f'{who}: {msg}'))
+    elif any(ev.has_coverage() for ev in lists):
+        # Coverage holds beam indices, which mean nothing without the beam ids.
+        raise ValueError(f'{who}: some lists have coverage, which needs the beam ids that it refers to'
+                         f' (coverage_beam_ids or xengine_metadata_yaml)')
 
     if ichunk_producer_start is not None:
         if isinstance(ichunk_producer_start, (bool, np.bool_)):
@@ -192,10 +203,17 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
     arrays['provenance_yaml'] = np.array(yaml.safe_dump(file_provenance()))
 
     # np.savez() appends '.npz' to a filename that lacks it, but not when given a file object.
+    # A leftover '.tmp' would make the offline tools refuse the same name next time (see
+    # run_offline_grouper.check_event_file_path()), so it is deleted on any failure.
     tmp = filename + '.tmp'
-    with open(tmp, 'wb') as f:
-        np.savez(f, **arrays)
-    os.replace(tmp, filename)
+    try:
+        with open(tmp, 'wb') as f:
+            np.savez(f, **arrays)
+        os.replace(tmp, filename)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def read_event_lists(filename):
@@ -211,6 +229,8 @@ def read_event_lists(filename):
     unknown ``format_version``, array lengths that don't add up, a wrong dtype, or invalid
     coverage).
     """
+
+    filename = os.fspath(filename)
 
     def bad(msg):
         return ValueError(f'read_event_lists({filename!r}): {msg}')
@@ -409,12 +429,15 @@ def _check_timing(who, timing):
 
 def _check_lists_against_beams(lists, beam_ids, error):
     # Checks that every list's coverage lies within 'beam_ids' (an int64 array), and that every
-    # event's beam id is in it. 'error(msg)' makes the exception to raise.
+    # event's beam id is one of the beam ids of its list's coverage (as FrbSifterClient requires),
+    # or, for a list without coverage, one of 'beam_ids'. 'error(msg)' makes the exception to raise.
     for (i, ev) in enumerate(lists):
         if ev.has_coverage() and (ev.ibeam_end > beam_ids.size):
             raise error(f'lists[{i}] covers beams [{ev.ibeam_start}, {ev.ibeam_end}), but there are'
                         f' {beam_ids.size} beams (coverage_beam_ids)')
-        bad = ~np.isin(ev.beam_ids, beam_ids)
+        allowed = beam_ids[ev.ibeam_start:ev.ibeam_end] if ev.has_coverage() else beam_ids
+        bad = ~np.isin(ev.beam_ids, allowed)
         if np.any(bad):
-            raise error(f'lists[{i}] has beam id {int(ev.beam_ids[bad][0])}, which is not one of the'
-                        f' coverage_beam_ids')
+            where = (f"its coverage's beams [{ev.ibeam_start}, {ev.ibeam_end})" if ev.has_coverage()
+                     else 'the coverage_beam_ids')
+            raise error(f'lists[{i}] has beam id {int(ev.beam_ids[bad][0])}, which is not one of {where}')
