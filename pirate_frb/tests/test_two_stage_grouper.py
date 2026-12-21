@@ -2,22 +2,22 @@
 
 The package holds lightly edited copies of Matteo Trudu's grouper modules, and a new adapter
 (TwoStageGrouper.py). These tests check the adapter and the edits (and his kernel), against
-references built from his own pieces where the plan says so:
+references built from his own pieces:
 
-  - test_streaming() (T-B1): random maps with planted peaks, streamed through process_batch()
+  - test_streaming(): random maps with planted peaks, streamed through process_batch()
     and flush(), against a reference: one-shot peak finding over the whole stream (his
     invariant: streamed equals one-shot), each peak's emitting call, the window bookkeeping,
     his decoder, and his serial clustering oracle. The FrbEventLists must be identical, call by
     call. About one iteration in four also replays one beam through 'run offline_grouper's
     run_segment(), from snrmap files.
-  - test_clustering_kernel() (T-B2): his GPU clustering kernel against his serial oracle, on
+  - test_clustering_kernel(): his GPU clustering kernel against his serial oracle, on
     random decoded tables with exact ties and tolerance boundaries.
-  - test_decoder() (T-B3): his CuPy argmax decoder (updated for pirate's token layout and
+  - test_decoder(): his CuPy argmax decoder (updated for pirate's token layout and
     decoder formulas) against the C++ batch decoder, on random valid tokens, and the statuses
     of invalid tokens.
-  - test_timeout() (T-B4): the clustering timeout policies, forced deterministically with his
+  - test_timeout(): the clustering timeout policies, forced deterministically with his
     kernel's test counters.
-  - test_validate_config() (T-B5): random valid 'two_stage' blocks pass, and single mutations
+  - test_validate_config(): random valid 'two_stage' blocks pass, and single mutations
     raise, naming the field.
 
 His code rejects some random plans that pirate accepts (for example, a primary_tree_index
@@ -135,7 +135,7 @@ def _raises(f, words, what):
 
 ####################################################################################################
 #
-# T-B5: validate_config()
+# validate_config()
 
 
 def test_validate_config():
@@ -189,7 +189,7 @@ def test_validate_config():
 
 ####################################################################################################
 #
-# T-B3: the decoder
+# The decoder
 
 
 def test_decoder(ntokens=300):
@@ -268,7 +268,7 @@ def _raw(itree, idm, itime, tok, chunk, snr=None, beam=None):
 
 ####################################################################################################
 #
-# T-B2: the clustering kernel against the serial oracle
+# The clustering kernel against the serial oracle
 
 
 def _random_decoded_table(rng, plan, geometry, nbeams, ncand_per_beam):
@@ -347,7 +347,7 @@ def test_clustering_kernel():
 
 ####################################################################################################
 #
-# Streams of maps, and running the grouper on them (T-B1, T-B4)
+# Streams of maps, and running the grouper on them
 
 
 class _Stream:
@@ -482,7 +482,7 @@ def _compare_lists(got, want, what):
 
 ####################################################################################################
 #
-# T-B1: streamed, against the reference
+# Streamed, against the reference
 
 
 def _max_filter(x, footprint):
@@ -592,7 +592,7 @@ def _reference(stream, ibatch, setup):
 
 
 def test_streaming(iteration=0):
-    """T-B1: a random stream (several beams per batch, several batches) through process_batch()
+    """A random stream (several beams per batch, several batches) through process_batch()
     and flush(), against _reference(), with the timeout off. About one iteration in four, one
     beam also goes through 'run offline_grouper's run_segment(), from snrmap files."""
 
@@ -689,7 +689,7 @@ class _OneBeam:
 
 ####################################################################################################
 #
-# T-B4: timeout policies
+# Timeout policies
 
 
 def test_timeout():

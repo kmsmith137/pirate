@@ -676,7 +676,7 @@ class ServerTester:
         # weight layout stores fp16, while the reference uses fp32 -- rounding
         # here makes both sides use bit-identical weight values. (Harmless for
         # fp32 configs: both sides then use the same fp32 values either way.)
-        rng = np.random.default_rng()
+        rng = np.random.default_rng(np.random.randint(1 << 31))   # from the master seed, so that a failure replays
         self.wt = []
         for t, tree in enumerate(trees):
             shape = (self.nbw, self.B, tree.ndm_wt, tree.nt_wt,

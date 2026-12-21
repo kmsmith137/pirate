@@ -92,7 +92,8 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
     """Write a sequence of FrbEventLists to an event file (see the module docstring).
 
     The file is written under a temporary name (``filename + '.tmp'``), then renamed, so a crash
-    never leaves a half-written file under ``filename``. The name is used as given (numpy's
+    never leaves a half-written file under ``filename``. If the write fails or is interrupted, the
+    temporary file is deleted. The name is used as given (numpy's
     ``.npz`` suffix is not added).
 
     Parameters
@@ -122,8 +123,7 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
     ichunk_producer_start : int or None
         The absolute chunk at which the dedisperser started (>= 0).
 
-    The writer adds the ``provenance`` entry itself. If the write fails (or is interrupted),
-    ``filename + '.tmp'`` is deleted.
+    The writer adds the ``provenance`` entry itself.
     """
 
     filename = os.fspath(filename)

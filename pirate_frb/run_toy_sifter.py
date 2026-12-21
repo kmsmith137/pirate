@@ -68,9 +68,8 @@ class ToyFrbSifterServicer(frb_sifter_pb2_grpc.FrbSifterServicer):
         return frb_sifter_pb2.ConfigReply(ok=True)
 
     def FrbEvents(self, request, context):
-        # The message covers the FPGA window [chunk_fpga_start, chunk_fpga_end]: one
-        # time chunk for a per-event grouper message, possibly several chunks for a
-        # coarse-grain-only message. A header line, then one line per event (4-space
+        # The message covers one time chunk, the FPGA window [chunk_fpga_start,
+        # chunk_fpga_end). A header line, then one line per event (4-space
         # indented, formatted like run_fake_xengine's FRB log). Built as a single
         # string and printed once, so the multi-line output can't interleave with a
         # concurrent worker thread's.

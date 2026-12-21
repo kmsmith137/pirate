@@ -27,7 +27,8 @@ The block lives in a dedispersion config (optional), or alone in a "grouper-only
  - Python groupers, which subclass `PythonGrouper` and implement one hook,
    `_process_batch(batch)`, usually with `cupy`. A python grouper runs in a separate grouper
    process (`pirate_frb run grouper`), or offline on saved SNR maps
-   (`pirate_frb run offline_grouper`), but not inside `pirate`. There are two:
+   (`pirate_frb run offline_grouper`) or after offline dedispersion
+   (`pirate_frb run offline_dedisperser`), but not inside `pirate`. There are two:
 
     - The toy grouper (`ToyGrouper`, type `toy`): one event per beam per chunk, at its best
       cell. It is the example below.
@@ -62,8 +63,8 @@ if possible, and process them with `cupy`.
 
 ## Example code
 
-From `pirate_frb/ToyGrouper.py` (slightly streamlined; optional features
-such as per-chunk printing and `--histogram` are deliberately omitted here):
+From `pirate_frb/ToyGrouper.py` (slightly streamlined; the optional `delay` and
+`histogram` features are deliberately omitted here):
 ```py
 class ToyGrouper(PythonGrouper):
     # The toy grouper does minimal thresholding (no real peak-finding or classification):
@@ -188,8 +189,8 @@ and the strongest event (with its beam id, for a grouper with several beams, who
 with `beamset <b>`). The events of chunk C's line can come from earlier chunks (e.g. the
 bowtie's are a few columns late). `run grouper` and the offline commands turn it on.
 
-`pirate_frb run grouper` and `pirate_frb run offline_grouper` run any registered grouper type,
-selected by its config. To add a python grouper:
+`pirate_frb run grouper`, `pirate_frb run offline_grouper` and `pirate_frb run offline_dedisperser`
+run any registered grouper type, selected by its config. To add a python grouper:
 
  - Write a `PythonGrouper` subclass whose constructor takes the arguments that every grouper
    takes, `(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
@@ -257,6 +258,10 @@ with FrbSifterClient(sifter_addr) as sifter, \
     # GrouperConfig.from_yaml_file('configs/grouper/toy.yml').
     grouper = make_grouper(fg.dedispersion_config.grouper, fg.dedispersion_plan,
                            fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata, sifter)
+
+    # Allocate its memory (BumpAllocator is in pirate_frb.core; capacity -1 is its "dummy" mode,
+    # which allocates each array separately).
+    grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
 
     # Send the ConfigMessage to the sifter (this is only done once).
     sifter.send_configuration(fg.xengine_metadata, fg.nt_in,
@@ -399,7 +404,7 @@ Here are some details that are not obvious from the example code:
    plan -- the `Dcore` of the peak-finding kernel that wrote a token, which sets the
    time granularity of its fine arrival time -- is recorded in each token.
 
-The `FrbGrouper`, `PythonGrouper` and `FrbSifterClient` classes aren't well-optimized at all.
+The `FrbGrouper` and `PythonGrouper` classes aren't well-optimized at all.
 On the toy config, a grouper process running the toy grouper keeps up with the search at
 about 10 times real time (a few milliseconds per batch).
 If this becomes a problem in the future, then here are some optimization ideas (just want to
