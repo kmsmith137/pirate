@@ -174,7 +174,7 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
                                      pair<double,double> freq_range_, long warps_per_block_,
                                      const Array<uint8_t> &host_keep) :
     GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0),
+                 /*scratch_nelts=*/0, /*pstate_nelts=*/0),
     mask_ranges(mask_ranges_),
     freq_range(freq_range_),
     warps_per_block(_checked_warps(warps_per_block_)),
@@ -184,7 +184,7 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
 
 
 void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                       Array<float> &scratch, cudaStream_t stream) const
+                                       Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)
@@ -254,6 +254,7 @@ void GpuBadChannelMask::time_selected()
     Array<float> intensity({B, F, T}, af_gpu | af_zero);
     Array<uint> rfi_mask({B, F, T/32}, af_gpu | af_zero);
     Array<float> scratch({1}, af_gpu | af_zero);
+    Array<float> pstate;     // empty: pstate_nelts == 0
     const double full = 4.0 * rfi_mask.size;
 
     for (int which = 0; which < 4; which++) {
@@ -275,7 +276,7 @@ void GpuBadChannelMask::time_selected()
             double dt = 0.0;
 
             while (kt.next()) {
-                bcm.launch(intensity, rfi_mask, scratch, kt.stream);
+                bcm.launch(intensity, rfi_mask, scratch, pstate, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

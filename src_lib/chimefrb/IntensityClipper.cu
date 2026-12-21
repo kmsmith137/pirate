@@ -127,7 +127,7 @@ GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpa
 
 
 void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                         Array<float> &scratch, cudaStream_t stream) const
+                                         Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel).
     StatisticOutputs st = _launch_statistic(intensity, rfi_mask, scratch, stream);
@@ -220,6 +220,7 @@ void GpuIntensityClipper::time_selected()
         nbytes += pair * double(nsteps) + dsize + (need_ds ? 0.0 : mask);
 
         Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
+        Array<float> pstate;     // empty: pstate_nelts == 0
 
         cout << "\nGpuIntensityClipper::time_selected()\n"
              << "    axis=" << axis_to_string(c.axis) << ", (Df,Dt)=(" << c.Df << "," << c.Dt
@@ -242,7 +243,7 @@ void GpuIntensityClipper::time_selected()
                 // Safe to reuse 'rfi_mask' across iterations: the clipper modifies it in
                 // place, but on this data the clip fires on nothing, so it comes back
                 // unchanged.
-                ic.launch(intensity, rfi_mask, scratch, kt.stream);
+                ic.launch(intensity, rfi_mask, scratch, pstate, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

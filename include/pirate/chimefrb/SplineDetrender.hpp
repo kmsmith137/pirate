@@ -57,7 +57,7 @@ namespace chimefrb {
 // workspace is carved from the caller's scratch array, so one instance may be used from any
 // number of streams at once (with one scratch per stream).
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, scratch, stream); see
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, scratch, pstate, stream); see
 // GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting rules this class follows.
 
 struct GpuSplineDetrender : public GpuTransform
@@ -103,8 +103,11 @@ struct GpuSplineDetrender : public GpuTransform
     //
     //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
     //              on exit are garbage.
+    //
+    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &scratch, cudaStream_t stream) const override;
+                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // two shapes the old search's production RFI chain uses this detrender at, and

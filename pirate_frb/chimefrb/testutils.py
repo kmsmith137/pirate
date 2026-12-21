@@ -5,6 +5,9 @@ import collections
 
 import numpy as np
 
+from .GpuPythonTransform import GpuPythonTransform
+from .utils import pack_rfi_mask, unpack_rfi_mask
+
 
 def default_rng(rng=None):
     """A fresh numpy Generator for one test, seeded from the master --seed; or 'rng' itself,
@@ -245,3 +248,63 @@ def assert_same_bits(got, want, what):
         i = tuple(int(x) for x in bad[0])
         raise AssertionError(f'{what}: {len(bad)} of {got.size} elements differ, first at {i}:'
                              f' got {got[i]!r}, want {want[i]!r}')
+
+
+class ToyStatefulTransform(GpuPythonTransform):
+    """A deterministic transform that keeps state between blocks (pstate), for the tests of the
+    code that carries that state: the containers (test_pipeline.py) and the drivers
+    (test_chime_pre_dedisperser.py, test_chime_offline_dedisperser.py). It is not an RFI
+    algorithm.
+
+    The state is one float32 number s per (beam, channel) row, zero at the start of a stream.
+    A launch:
+
+      1. adds s to the intensity of its row, at all nt_padded samples (masked ones included);
+      2. masks the samples at times t (counted from the start of the block, postpadding
+         included) where (t + phase) % period == 0, per (beam, mask channel), with phase =
+         floor(|s|) % period, s taken at the mask channel's first row;
+      3. sets s to half the mean of the (shifted) intensity at the good samples among the last
+         32 samples of the UNPADDED part, the samples just before the next block's start, or to
+         s/2 in a row with none.
+
+    So it changes both arrays on every sample of the block, the postpadding included, as a
+    function of its state, and the state carries the block's data to the next block. A driver
+    that reuses the chain's output on the postpadding instead of the original data, launches
+    with fresh state, or gives two transforms one state, changes the result. Every operation is
+    deterministic, so two runs of the same chain on the same blocks agree bit for bit, which is
+    what the tests compare.
+
+    Not part of pirate_frb.chimefrb, so a yaml reader needs ``classes=[ToyStatefulTransform]``.
+    """
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, period):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, pstate_nelts=nbeams * nfreq)
+        if not (int(period) >= 1):
+            raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
+        self.period = int(period)
+
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+        import cupy as cp
+
+        (B, F, C, T, U) = (self.nbeams, self.nfreq, self.nfreq_rfi, self.nt_padded, self.nt_unpadded)
+        s = pstate.reshape(B, F)
+
+        intensity += s[:, :, None]
+
+        sr = s[:, ::F // C]
+        phase = cp.where(cp.isfinite(sr), cp.fmod(cp.floor(cp.abs(sr)), self.period), 0).astype(cp.int64)
+        t = cp.arange(T, dtype=cp.int64)
+        rfi_mask &= pack_rfi_mask(((t[None, None, :] + phase[:, :, None]) % self.period) != 0)
+
+        good = unpack_rfi_mask(rfi_mask, F)[:, :, U-32:U]
+        n = good.sum(axis=2)
+        x = cp.where(good, intensity[:, :, U-32:U], cp.float32(0)).sum(axis=2)
+        s[...] = cp.where(n > 0, cp.float32(0.5) * x / cp.maximum(n, 1).astype(cp.float32), cp.float32(0.5) * s)
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToyStatefulTransform', 'period': self.period}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        cls.check_yaml_keys(d, ['period'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['period'])

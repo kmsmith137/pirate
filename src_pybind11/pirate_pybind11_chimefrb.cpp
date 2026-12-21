@@ -10,7 +10,7 @@
 //   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
 //     stream, and let the caller omit the scratch array
 //   - GpuTransform: the python side shared by every transform, C++ or python -- launch()
-//     with stream=None and scratch=None handling, the check_yaml_keys() classmethod,
+//     with stream=None, scratch=None and pstate=None handling, the check_yaml_keys() classmethod,
 //     __repr__. The python side specific to transforms WRITTEN in python (the constructor,
 //     the launch_checked() and yaml stubs, the hook the trampoline below calls) is the
 //     plain python class GpuPythonTransform, not an injection.
@@ -141,19 +141,21 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 // reaches the python subclass. It hands everything to ONE python method,
 // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
 // which makes the stream current and calls the subclass's launch_checked(intensity,
-// rfi_mask, scratch). Keeping the stream and scratch handling in python keeps it readable
-// from python. A python class that subclasses GpuTransform directly, rather than
+// rfi_mask, scratch, pstate). Keeping the stream, scratch and pstate handling in python keeps
+// it readable from python. A python class that subclasses GpuTransform directly, rather than
 // GpuPythonTransform, has no such method, and its first launch() is refused here.
 //
-// The three arrays reach python as new cupy objects on the caller's memory (the ksgpu
+// The four arrays reach python as new cupy objects on the caller's memory (the ksgpu
 // caster's DLPack export), so in-place writes in launch_checked() land in the caller's
-// arrays. 'scratch' is passed as None when scratch_nelts == 0.
+// arrays. 'scratch' is passed as None when scratch_nelts == 0, and 'pstate' when
+// pstate_nelts == 0. The argument order below must match _dispatch_launch_checked()'s:
+// scratch and pstate are both float32 arrays, so a swap would not be caught by any type.
 struct PyGpuTransform : public GpuTransform
 {
     using GpuTransform::GpuTransform;
 
     void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                        Array<float> &scratch, cudaStream_t stream) const override
+                        Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
 
@@ -165,7 +167,8 @@ struct PyGpuTransform : public GpuTransform
                                      " GpuTransform directly; see GpuPythonTransform.py");
 
         py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
-        f(intensity, rfi_mask, s, reinterpret_cast<uintptr_t>(stream));
+        py::object p = (pstate_nelts > 0) ? py::cast(pstate) : py::object(py::none());
+        f(intensity, rfi_mask, s, p, reinterpret_cast<uintptr_t>(stream));
     }
 };
 
@@ -624,13 +627,14 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuTransform: the base class of every transform. Python injections in
     // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
-    // (option 2 in notes/docstrings.md): launch() with stream=None and scratch=None
-    // handling, the check_yaml_keys() classmethod, and __repr__. The python-only side is
+    // (option 2 in notes/docstrings.md): launch() with stream=None, scratch=None and
+    // pstate=None handling, the check_yaml_keys() classmethod, and __repr__. The python-only side is
     // GpuPythonTransform (see the trampoline above).
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        .def(py::init<const std::string &, long, long, long, long, long, long>(),
+        .def(py::init<const std::string &, long, long, long, long, long, long, long>(),
             py::arg("name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
             py::arg("nt_unpadded"), py::arg("nt_postpadding"), py::arg("scratch_nelts"),
+            py::arg("pstate_nelts"),
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
             "name. Not for direct use: a bare GpuTransform has no computation to launch.")
 
@@ -642,17 +646,22 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
         .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
+        .def_readonly("pstate_nelts", &GpuTransform::pstate_nelts)
 
+        // 'pstate' None is an empty array here, so that the injected launch() need not
+        // allocate one per launch of a stateless transform (most of a chain).
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               Array<float> &scratch, uintptr_t stream_ptr) {
+               Array<float> &scratch, optional<Array<float>> &pstate, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(intensity, rfi_mask, scratch, stream);
+                Array<float> p = pstate ? *pstate : Array<float>();
+                self.launch(intensity, rfi_mask, scratch, p, stream);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("pstate"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
-            "The raw form of launch(): stream_ptr is an integer. Python callers use the injected\n"
-            "launch(intensity, rfi_mask, scratch, stream=None), which wraps this.")
+            "The raw form of launch(): stream_ptr is an integer, and pstate may be None (an empty\n"
+            "array). Python callers use the injected launch(intensity, rfi_mask, scratch, pstate=None,\n"
+            "stream=None), which wraps this.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
@@ -688,7 +697,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nbins``,\n"
         "  ``epsilon`` -- the constructor arguments; ``nt_padded`` -- the arrays' time length.\n"
-        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs.\n"
+        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs; ``pstate_nelts``\n"
+        "  (int) -- always 0: no state between blocks.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
         "- ``nfrange``, ``channels_per_range``, ``solve_threads`` -- launch geometry, derived\n"
         "  in the constructor; of interest to timing runs only.\n")
@@ -762,7 +772,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``polydeg``,\n"
         "  ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments;\n"
         "  ``nt_padded`` -- the arrays' time length.\n"
-        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs.\n")
+        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs; ``pstate_nelts``\n"
+        "  (int) -- always 0: no state between blocks.\n")
 
         .def(py::init<long, long, long, long, long, long, double, long, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
@@ -1003,7 +1014,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  ``nt_padded`` -- the arrays' time length.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask.\n"
         "- ``keep`` (cupy uint8 array, shape (nfreq_rfi,)) -- 1 = keep, 0 = mask.\n"
-        "- ``scratch_nelts`` (int) -- always 0: launch() needs no scratch.\n")
+        "- ``scratch_nelts`` (int) -- always 0: launch() needs no scratch; ``pstate_nelts``\n"
+        "  (int) -- always 0: no state between blocks.\n")
 
         .def(py::init<long, long, long, long, long, const std::vector<std::pair<double,double>> &,
                       std::pair<double,double>, long>(),

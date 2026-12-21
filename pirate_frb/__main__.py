@@ -2017,13 +2017,16 @@ def cfrb_time_pipeline(args):
         intensity = cp.empty(shape, dtype=cp.float32)
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
         scratch = cp.empty(int(chain.scratch_nelts), dtype=cp.float32)
+        # Every launch is given the same pstate, as a stream of blocks would be. The blocks here
+        # are unrelated, so a stateful transform's history means nothing, but costs the same.
+        pstate = cp.zeros(int(chain.pstate_nelts), dtype=cp.float32)
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
                                         intensity0.nbytes, d2d, stream.ptr)
             cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
                                         rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, scratch, stream)
+            chain.launch(intensity, rfi_mask, scratch, pstate, stream=stream)
 
         one_chunk()
         stream.synchronize()
@@ -2038,7 +2041,7 @@ def cfrb_time_pipeline(args):
         print(f'{nbeams:7d} {scratch.nbytes/2**20:9.1f}M {dt:8.3f}s'
               f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
 
-        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, chain
+        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 

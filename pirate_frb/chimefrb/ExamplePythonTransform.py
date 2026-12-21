@@ -25,7 +25,8 @@ class ExamplePythonTransform(GpuPythonTransform):
     in cupy, not as something to run.
 
     Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``,
-    ``nt_postpadding``, ``nt_padded``, ``scratch_nelts`` (always 0), and ``sigma``.
+    ``nt_postpadding``, ``nt_padded``, ``scratch_nelts`` and ``pstate_nelts`` (always 0), and
+    ``sigma``.
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
@@ -39,7 +40,7 @@ class ExamplePythonTransform(GpuPythonTransform):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
         import cupy as cp
 
         good = unpack_rfi_mask(rfi_mask)                                   # bool, like 'intensity'

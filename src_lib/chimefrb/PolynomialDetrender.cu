@@ -427,7 +427,8 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long n
                                                long nt_chunk_, long warps_per_block_) :
     GpuTransform("GpuPolynomialDetrender", nbeams_, nfreq_, nfreq_rfi_,
                  _checked_nt_unpadded(nt_unpadded_, nt_postpadding_, nt_chunk_), nt_postpadding_,
-                 /*scratch_nelts=*/0),      // set in the body: the layout needs the members below
+                 /*scratch_nelts=*/0,       // set in the body: the layout needs the members below
+                 /*pstate_nelts=*/0),
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
     nt_chunk(_checked_nt_chunk(nt_chunk_)),
@@ -465,7 +466,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 
 
 void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                            Array<float> &scratch, cudaStream_t stream) const
+                                            Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     // The fit kernel loads and stores float2, so the base pointer must be 8-byte aligned. A
     // cudaMalloc'ed array always is; a contiguous view starting at an odd element offset
@@ -552,11 +553,12 @@ void GpuPolynomialDetrender::time_selected()
             GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, polydeg, epsilon,
                                        nt_chunk, W);
             Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
+            Array<float> pstate;     // empty: pstate_nelts == 0
 
             KernelTimer kt(niter, 1);
             double dt = 0.0;
             while (kt.next()) {
-                det.launch(intensity, rfi_mask, scratch, kt.stream);
+                det.launch(intensity, rfi_mask, scratch, pstate, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

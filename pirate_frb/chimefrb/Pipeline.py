@@ -24,13 +24,16 @@ class Pipeline(GpuContainerBase):
     One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling that
     block from the data source (four 1024-sample AssembledChunks for the production chain, whose
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
-    of chunks. Because every transform is stateless across blocks, running the pipeline block
-    by block reproduces the old streaming pipeline exactly, provided ``nt_postpadding`` is 0 and
-    ``nt_unpadded`` is the old clippers' ``nt_chunk`` (a clipper's chunk is the block) and a
-    multiple of the polynomial detrenders'.
+    of chunks. A chain of stateless transforms (``pstate_nelts == 0``, as in every chain in
+    configs/) run block by block reproduces the old streaming pipeline exactly, provided
+    ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers' ``nt_chunk`` (a clipper's
+    chunk is the block) and a multiple of the polynomial detrenders'.
 
-    A Pipeline holds no per-launch state, so one instance may be launched on several
-    streams at once, provided each stream has its own scratch array.
+    A transform that keeps state between blocks keeps it in the caller's ``pstate`` (see
+    :class:`GpuTransform`); the pipeline's ``pstate`` holds each element's, in a slice of its own
+    (see :class:`GpuContainerBase`). The instance itself holds no per-launch state, so one
+    instance may be launched on several streams at once, provided each stream has its own
+    scratch and pstate arrays.
 
     Attributes (read-only):
 
@@ -39,6 +42,8 @@ class Pipeline(GpuContainerBase):
       the geometry, shared by every transform.
     - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the largest of
       the transforms', since they run in sequence and share one array.
+    - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
+      SUM of the transforms', each padded to 128 bytes, since each keeps its own.
     """
 
     def __init__(self, transforms):
@@ -52,13 +57,15 @@ class Pipeline(GpuContainerBase):
         """
         (transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                         scratch_nelts=self.max_scratch_nelts(transforms))
+                         scratch_nelts=self.max_scratch_nelts(transforms),
+                         pstate_nelts=self.pstate_layout(transforms)[1])
         self.transforms = transforms
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
-        # 'scratch' is the largest any of them needs, and the pipeline's stream is current
-        # (GpuTransform.launch() made it so), which each transform's launch() defaults to.
-        self.launch_transforms(intensity, rfi_mask, scratch)
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+        # 'scratch' is the largest any of them needs, 'pstate' holds every one's state, and
+        # the pipeline's stream is current (GpuTransform.launch() made it so), which each
+        # transform's launch() defaults to.
+        self.launch_transforms(intensity, rfi_mask, scratch, pstate)
 
     def to_yaml_dict(self):
         """``{'class_name': 'Pipeline', 'transforms': [...]}``, each element its own

@@ -30,7 +30,7 @@ class GpuPythonTransform(GpuTransform):
                 super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                 self.sigma = float(sigma)
 
-            def launch_checked(self, intensity, rfi_mask, scratch):
+            def launch_checked(self, intensity, rfi_mask, scratch, pstate):
                 ...   # cupy code, in place on 'intensity' and 'rfi_mask'
 
             def to_yaml_dict(self):
@@ -69,6 +69,14 @@ class GpuPythonTransform(GpuTransform):
       transform that calls a raw kernel needing a workspace, or that must not allocate; such
       a transform passes its ``scratch_nelts`` to this constructor (by keyword) and carves
       what it needs out of the array it is handed.
+    - ``pstate`` is a 1-d cupy float32 array of exactly ``pstate_nelts`` elements: the
+      transform's persistent state, which it reads and updates in place, and which is all
+      zeros at the start of a stream of blocks ("no history"). The caller passes the same array
+      to every launch of one stream, in order, so what a launch writes there is what the next
+      launch reads. A transform with state between blocks passes its ``pstate_nelts`` to this
+      constructor (by keyword); everything else leaves it at 0 and gets an empty array. Since
+      the state lives in the caller's array, not in the transform, one instance can still run
+      several streams, each with its own ``pstate``.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
 
@@ -100,11 +108,13 @@ class GpuPythonTransform(GpuTransform):
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
       from the constructor; ``nt_padded`` -- their sum, the arrays' time length.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
+    - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
+      constructor.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0, pstate_nelts=0):
         """Create the base of a transform. A subclass's ``__init__`` calls this first.
 
         Parameters
@@ -118,36 +128,44 @@ class GpuPythonTransform(GpuTransform):
             ``nt_postpadding``.
         scratch_nelts : int, optional, keyword-only
             Float32 scratch elements ``launch_checked()`` needs; 0 for most transforms.
+        pstate_nelts : int, optional, keyword-only
+            Float32 elements of persistent state ``launch_checked()`` needs (see the class
+            docstring); 0 for a transform with no state between blocks.
 
         Raises
         ------
         RuntimeError
-            On a geometry that breaks those rules, or a negative ``scratch_nelts``.
+            On a geometry that breaks those rules, or a negative ``scratch_nelts`` or
+            ``pstate_nelts``.
         """
         # The C++ base class also takes the class name, which prefixes its messages. Everything
-        # after nfreq_rfi goes by keyword: three adjacent integers are easy to swap.
+        # after nfreq_rfi goes by keyword: four adjacent integers are easy to swap.
         super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts)
+                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts, pstate_nelts=pstate_nelts)
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
         """The computation, defined by the subclass. Called by :meth:`launch` after the
-        arguments have been validated, with the pipeline's stream made current and
-        ``scratch`` cut to exactly ``scratch_nelts`` elements. See the class docstring for the
-        contract."""
+        arguments have been validated, with the pipeline's stream made current, ``scratch``
+        cut to exactly ``scratch_nelts`` elements and ``pstate`` to exactly ``pstate_nelts``.
+        See the class docstring for the contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
 
-    def _dispatch_launch_checked(self, intensity, rfi_mask, scratch, stream_ptr):
+    def _dispatch_launch_checked(self, intensity, rfi_mask, scratch, pstate, stream_ptr):
         # Called from C++ -- GpuTransform::launch(), through the pybind11 trampoline in
         # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked.
-        # 'scratch' is None when scratch_nelts is 0. Making the stream current is what lets
-        # cupy code in launch_checked() run in order with the rest of the chain.
+        # 'scratch' is None when scratch_nelts is 0, and 'pstate' when pstate_nelts is 0. The
+        # argument order must match the trampoline's call: both are float32 arrays, so a swap
+        # would pass every type check. Making the stream current is what lets cupy code in
+        # launch_checked() run in order with the rest of the chain.
         import cupy as cp
 
         if scratch is None:
             scratch = cp.empty(0, dtype=cp.float32)
+        if pstate is None:
+            pstate = cp.empty(0, dtype=cp.float32)
 
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(intensity, rfi_mask, scratch)
+            self.launch_checked(intensity, rfi_mask, scratch, pstate)
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.

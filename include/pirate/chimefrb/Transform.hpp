@@ -88,16 +88,22 @@ private:
 // rfi_mask.hpp. It has nfreq_rfi channels, which can be fewer than nfreq. Each mask channel
 // then covers nfreq/nfreq_rfi consecutive channels of the intensity.
 //
+// A transform may keep state from one block to the next ("persistent state", pstate): a float32
+// array of pstate_nelts elements that the CALLER owns and passes to every launch, the same array
+// for every block of one stream of blocks, zeroed at the start of the stream (all zeros means "no
+// history"). Launches that share a pstate must run in order, on one stream. A transform with
+// pstate_nelts == 0 is stateless across blocks; every C++ transform here is.
+//
 // The base class owns the part of the interface that is the same for every transform: the
-// array geometry, the scratch size, and launch(), which checks its arguments and then calls
-// the virtual launch_checked(). A C++ subclass overrides launch_checked() in C++ (the five
+// array geometry, the scratch and pstate sizes, and launch(), which checks its arguments and
+// then calls the virtual launch_checked(). A C++ subclass overrides launch_checked() in C++ (the five
 // ported RFI transforms); a python subclass overrides it in python, through a pybind11
 // trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
 // ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
 // modifies is the transform's business, stated in its docstring.
 //
 // The python side of the interface is in two python files: what every transform shares
-// (the stream=None / scratch=None conventions of launch(), the yaml key check, __repr__)
+// (the stream=None / scratch=None / pstate=None conventions of launch(), the yaml key check, __repr__)
 // is injected onto this class from pirate_frb/chimefrb/cpp_transforms.py; what a
 // transform WRITTEN in python needs (its constructor, the methods it defines, the hook the
 // trampoline calls) is the plain python subclass GpuPythonTransform in
@@ -111,9 +117,10 @@ struct GpuTransform
     // its own name; the python side passes type(self).__name__.
     //
     // Throws std::runtime_error on nbeams, nfreq or nfreq_rfi < 1, if nfreq is not a multiple
-    // of nfreq_rfi, on scratch_nelts < 0, and on whatever checked_nt_padded() below throws on.
+    // of nfreq_rfi, on scratch_nelts < 0 or pstate_nelts < 0, and on whatever
+    // checked_nt_padded() below throws on.
     GpuTransform(const std::string &name, long nbeams, long nfreq, long nfreq_rfi,
-                 long nt_unpadded, long nt_postpadding, long scratch_nelts);
+                 long nt_unpadded, long nt_postpadding, long scratch_nelts, long pstate_nelts);
     virtual ~GpuTransform() = default;
 
     const std::string name;
@@ -143,6 +150,10 @@ struct GpuTransform
     // assigning it in its body bypasses the constructor's "scratch_nelts >= 0" check, which
     // is harmless: ScratchLayout::nelts() cannot be negative.
     long scratch_nelts;
+    // Float32 elements of persistent state launch() needs (see the class comment); 0 for a
+    // transform that is stateless across blocks. NOT const, with the same rule as
+    // scratch_nelts: set by the constructor, or in a subclass's body, and never changed after.
+    long pstate_nelts;
 
     // launch(): check that the current device is cuda_device_id, and the arguments, then call
     // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. Note: stream=NULL is
@@ -161,19 +172,27 @@ struct GpuTransform
     //              sub-arrays a transform carves out of it are aligned relative to its base, so a
     //              misaligned base misaligns them all.
     //
+    //   pstate     1-d, fully contiguous, in GPU memory, with at least pstate_nelts elements:
+    //              the transform's persistent state (see the class comment). Read and updated
+    //              in place. May be any array, even an empty one, when pstate_nelts == 0. The
+    //              caller passes the same array, zeroed at the start of a stream, to every
+    //              launch of that stream, in order; the same 128-byte alignment rule as scratch.
+    //
     //   stream     CUDA stream.
     //
-    // No two of the three arrays may overlap. The intensity and the mask may both be modified
+    // No two of the four arrays may overlap. The intensity and the mask may both be modified
     // in place, as the subclass sees fit. A failed check throws std::runtime_error with a
     // message that names the transform and says what was expected and what was received.
     void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                ksgpu::Array<float> &scratch, cudaStream_t stream) const;
+                ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate, cudaStream_t stream) const;
 
     // launch_checked(): the computation. Called by launch() after the checks above, with
-    // 'scratch' cut to exactly scratch_nelts elements (an empty array when that is 0). May
-    // assume everything launch() checked, and must launch asynchronously on 'stream'.
+    // 'scratch' cut to exactly scratch_nelts elements and 'pstate' to exactly pstate_nelts
+    // (each an empty array when its size is 0). May assume everything launch() checked, and
+    // must launch asynchronously on 'stream'.
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                ksgpu::Array<float> &scratch, cudaStream_t stream) const = 0;
+                                ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                                cudaStream_t stream) const = 0;
 };
 
 

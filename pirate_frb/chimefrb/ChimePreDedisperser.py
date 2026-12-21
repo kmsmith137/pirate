@@ -87,7 +87,8 @@ class ChimePreDedisperser:
     out: ``get_rfimask(out=None)`` returns a pinned array (``cupyx.empty_pinned``), and a
     caller allocating its own ``out`` can do the same. Neither is required.
 
-    On the GPU: one (1, nfreq, nt_unpadded) block of intensity and its RFI mask, the chain's scratch,
+    On the GPU: one (1, nfreq, nt_unpadded) block of intensity and its RFI mask, the chain's scratch
+    and its persistent state (``pstate``, zeroed at construction and carried from block to block),
     staging arrays for one chunk, and the extractor's array; with a filler, ``x`` (one more
     block) and ``state``. Nothing is ring-buffered, which is what the block-by-block alternation above
     buys.
@@ -263,6 +264,10 @@ class ChimePreDedisperser:
             self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_unpadded // 32), dtype=cp.uint32)
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
             self.x = self.state = None
+            # The chain's persistent state, zeroed (no history) on the class's stream, and passed
+            # to every launch: one array for the whole stream of blocks.
+            with self.stream:
+                self._pstate = cp.zeros(int(pipeline.pstate_nelts), dtype=cp.float32)
             if filler is not None:
                 self.x = cp.empty((1, self.nfreq, self.nt_unpadded), dtype=cp.float32)
                 # Zeroed on the class's stream, which need not be the current one.
@@ -467,7 +472,7 @@ class ChimePreDedisperser:
                         while self._blocks_consumed < k:
                             self._raise_if_unusable('put_chunk')
                             self._cond.wait()
-                    self.pipeline.launch(self.intensity, self.rfi_mask, self._scratch, s)
+                    self.pipeline.launch(self.intensity, self.rfi_mask, self._scratch, self._pstate, stream=s)
                     self._event.record(s)       # before the filler: get_rfimask() needs only the chain
                     if self.filler is not None:
                         self.filler.launch(self.x[0], self.state, self.intensity[0], self.rfi_mask[0],

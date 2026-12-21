@@ -151,29 +151,30 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
 `(nbeams, nfreq, ntime)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
-`launch(intensity, rfi_mask, scratch, stream=None)`, which the base class supplies and which
+`launch(intensity, rfi_mask, scratch, pstate=None, stream=None)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The five ported transforms
 are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
-`super().__init__(nbeams, nfreq, nfreq_rfi, ntime)`, a `launch_checked(intensity, rfi_mask, scratch)`
-that does the work in cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
+`super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
+`launch_checked(intensity, rfi_mask, scratch, pstate)` that does the work in cupy, in place, and a
+`to_yaml_dict()` / `from_yaml_dict()` pair:
 
 ```python
 class MyTransform(GpuPythonTransform):
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, sigma=3.0):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
         ...   # cupy code, in place; the pipeline's stream is current
 
     def to_yaml_dict(self):
         return {'class_name': 'MyTransform', 'sigma': self.sigma}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, sigma=d['sigma'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
 ```
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, ntime//32)`, one bit per sample,

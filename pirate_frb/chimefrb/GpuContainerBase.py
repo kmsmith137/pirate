@@ -6,8 +6,8 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform
-from .utils import (chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header, read_json,
-                    read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml,
+from .utils import (chain_yaml_file_dict, legacy_chain_from_json, padded_scratch_nelts, pipeline_yaml_header,
+                    read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml,
                     yaml_root_geometry)
 
 
@@ -22,10 +22,20 @@ class GpuContainerBase(GpuPythonTransform):
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__()``, then sets ``self.transforms``), its ``launch_checked()``, and
-    its yaml and legacy-json methods. This class supplies the pieces those share: the
-    validation, the sequential launch, the yaml list of elements, the two element-building
-    helpers, and the three file methods.
+    ``super().__init__()``, passing ``scratch_nelts`` and ``pstate_nelts`` for its elements, then
+    sets ``self.transforms``), its ``launch_checked()``, and its yaml and legacy-json methods.
+    This class supplies the pieces those share: the validation, the sizes, the sequential
+    launch, the yaml list of elements, the two element-building helpers, and the three file
+    methods.
+
+    SCRATCH AND PSTATE. The elements run one after another, so they share one scratch array,
+    and a container needs the largest of their ``scratch_nelts`` (:meth:`max_scratch_nelts`),
+    plus whatever it needs itself. Persistent state is different: each element keeps its own
+    from block to block, so each gets a slice of the container's ``pstate`` of its own, at a
+    fixed offset, in element order, each slice starting on a 128-byte boundary, and the
+    container's ``pstate_nelts`` is the SUM (:meth:`pstate_layout`). Two elements never share
+    state, and an element with ``pstate_nelts == 0`` gets None. Setting ``self.transforms`` lays
+    the slices out, and refuses a container whose ``pstate_nelts`` is too small for them.
 
     WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
     ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
@@ -49,7 +59,7 @@ class GpuContainerBase(GpuPythonTransform):
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
       container runs them. Set by the subclass's ``__init__``.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,
-      ``scratch_nelts`` -- as for any transform.
+      ``scratch_nelts``, ``pstate_nelts`` -- as for any transform.
     """
 
     # ---------------------------------------------------------------------------------
@@ -113,19 +123,60 @@ class GpuContainerBase(GpuPythonTransform):
         them, since they run one after another and share one scratch array."""
         return max(t.scratch_nelts for t in transforms)
 
+    @staticmethod
+    def pstate_layout(transforms):
+        """Where each of ``transforms`` keeps its persistent state in a container's ``pstate``
+        (see the class docstring): returns ``(offsets, pstate_nelts)``, a tuple of one offset
+        per element, in order, and the total the container needs. Each element's slice starts
+        on a 128-byte boundary (``chimefrb.utils.padded_scratch_nelts``), so the total is the
+        SUM of the padded sizes, never a max: elements must not share state."""
+        offsets = []
+        pos = 0
+        for t in transforms:
+            offsets.append(pos)
+            pos += padded_scratch_nelts(t.pstate_nelts)
+        return (tuple(offsets), pos)
+
+    @property
+    def transforms(self):
+        """The elements, in launch order, as a tuple (see the class docstring)."""
+        return self._transforms
+
+    @transforms.setter
+    def transforms(self, transforms):
+        # The pstate slices are laid out here, once, rather than in launch_transforms(): the
+        # elements' pstate_nelts never change, and a launch should not pay for this.
+        transforms = tuple(transforms)
+        (offsets, nelts) = self.pstate_layout(transforms)
+        if self.pstate_nelts < nelts:
+            raise ValueError(f'{type(self).__name__}: pstate_nelts={self.pstate_nelts}, but its transforms need'
+                             f' {nelts} (GpuContainerBase.pstate_layout()); pass that as pstate_nelts to'
+                             f' super().__init__()')
+        self._transforms = transforms
+        self._pstate_slices = tuple((o, t.pstate_nelts) for (o, t) in zip(offsets, transforms))
+
     # ---------------------------------------------------------------------------------
     #
     # Launching
 
-    def launch_transforms(self, intensity, rfi_mask, scratch):
-        """Launch every element of ``self.transforms``, in order, on the current stream.
+    def element_pstates(self, pstate):
+        """The slice of the container's ``pstate`` that each element of ``self.transforms``
+        gets (see the class docstring), in order: a view of ``pstate``, or None for an element
+        with ``pstate_nelts == 0``. For code that launches the elements one by one, the way
+        :meth:`launch_transforms` does, e.g. to look at the data between them."""
+        return [(pstate[o:o+n] if n else None) for (o, n) in self._pstate_slices]
+
+    def launch_transforms(self, intensity, rfi_mask, scratch, pstate):
+        """Launch every element of ``self.transforms``, in order, on the current stream, each
+        with the whole of ``scratch`` and its own slice of ``pstate`` (see the class
+        docstring).
 
         Called from a subclass's ``launch_checked()``, so the stream is already current.
         Each element checks its own arguments, which is why a container does not check them
         again: a too-small scratch or a wrong-shaped array is reported by the first element,
         naming that element."""
-        for t in self.transforms:
-            t.launch(intensity, rfi_mask, scratch)
+        for (t, p) in zip(self._transforms, self.element_pstates(pstate)):
+            t.launch(intensity, rfi_mask, scratch, p)
 
     def get_mask_extractor(self):
         """The unique :class:`RfiMaskExtractor` among this container's elements, at any depth,

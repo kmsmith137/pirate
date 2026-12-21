@@ -32,9 +32,10 @@ class RfiMaskPipeline(GpuContainerBase):
     intensity covers all ``nt_padded`` samples.
 
     An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally
-    one element of a :class:`Pipeline`. Like a Pipeline it holds no per-launch state, so one
-    instance may be launched on several streams at once with one scratch per stream; and one
-    ``launch()`` processes exactly one block, which the caller assembles.
+    one element of a :class:`Pipeline`. Like a Pipeline it holds no per-launch state (its
+    transforms' persistent state is in the caller's ``pstate``, one slice each), so one
+    instance may be launched on several streams at once with one scratch and one pstate per
+    stream; and one ``launch()`` processes exactly one block, which the caller assembles.
 
     Attributes (read-only):
 
@@ -43,6 +44,8 @@ class RfiMaskPipeline(GpuContainerBase):
       the FULL-RESOLUTION geometry.
     - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the downsampled
       intensity plus what the transforms need.
+    - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
+      sum of the transforms' (see :class:`GpuContainerBase`); the pipeline keeps none of its own.
     """
 
     def __init__(self, transforms, nfreq):
@@ -85,7 +88,8 @@ class RfiMaskPipeline(GpuContainerBase):
         ds_nelts = nbeams * nfreq_rfi * nt_padded
         sub_offset = padded_scratch_nelts(ds_nelts)
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                         scratch_nelts=sub_offset + self.max_scratch_nelts(transforms))
+                         scratch_nelts=sub_offset + self.max_scratch_nelts(transforms),
+                         pstate_nelts=self.pstate_layout(transforms)[1])
 
         self.transforms = transforms
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_rfi, 1, False)
@@ -93,14 +97,14 @@ class RfiMaskPipeline(GpuContainerBase):
         self._ds_nelts = ds_nelts
         self._sub_offset = sub_offset
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
         # Steps 1-2 of the class docstring. The pipeline's stream is current
         # (GpuTransform.launch() made it so), and every launch below defaults to it.
         i_ds = scratch[:self._ds_nelts].reshape(self._ds_shape)
         sub = scratch[self._sub_offset:]
 
         self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
-        self.launch_transforms(i_ds, rfi_mask, sub)
+        self.launch_transforms(i_ds, rfi_mask, sub, pstate)
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""

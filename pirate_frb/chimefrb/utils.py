@@ -20,8 +20,11 @@ dispatcher below forwards to a container and not to a leaf. Every transform has:
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq
     scratch_nelts            int: float32 scratch elements launch() needs; may be 0
+    pstate_nelts             int: float32 elements of persistent state launch() needs;
+                             0 for a transform with no state between blocks
 
-    launch(intensity, rfi_mask, scratch, stream=None)       inherited from GpuTransform
+    launch(intensity, rfi_mask, scratch, pstate=None, stream=None)
+                                                           inherited from GpuTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                                                            classmethod -> instance
@@ -56,12 +59,22 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
   0), or the literal ``None``, which allocates one. There is deliberately no default, so
   that a caller who wants the allocation says ``scratch=None`` and can see it in the call.
   Contents on entry are ignored and on exit are garbage; a transform uses a prefix of it.
-  No two of the three arrays may overlap. One call processes exactly one block. The caller is
-  responsible for passing a 128-byte-aligned array, which is not checked (a cupy allocation
-  always is): the sub-arrays a transform carves out are aligned relative to the base, so a
-  misaligned base misaligns all of them.
-- ``stream`` is a cupy stream, or None for the current cupy stream. The launch is
-  asynchronous on that stream; nothing synchronizes.
+  One call processes exactly one block. The caller is responsible for passing a
+  128-byte-aligned array, which is not checked (a cupy allocation always is): the sub-arrays a
+  transform carves out are aligned relative to the base, so a misaligned base misaligns all of
+  them.
+- ``pstate`` is the transform's PERSISTENT STATE, what it keeps from one block to the next: a
+  1-d C-contiguous cupy float32 array with at least ``pstate_nelts`` elements, read and updated
+  in place, with the alignment rule of ``scratch``. The caller owns it: one array per stream of
+  blocks (one beam's consecutive blocks, say), zeroed at the start of the stream (all zeros
+  means "no history"), and passed to every launch of that stream, in order. None is allowed
+  only when ``pstate_nelts`` is 0, and is never a fresh array: a stateful transform given None
+  raises. A container holds its elements' state in slices of its own ``pstate``
+  (:class:`GpuContainerBase`).
+- No two of the four arrays may overlap.
+- ``stream`` is a cupy stream, or None for the current cupy stream, passed BY KEYWORD (in the
+  fourth position it would be ``pstate``, and raises TypeError). The launch is asynchronous on
+  that stream; nothing synchronizes.
 
 SERIALIZATION.
 

@@ -247,7 +247,7 @@ GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long nt_unpadded_,
 
 
 void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                      Array<float> &scratch, cudaStream_t stream) const
+                                      Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
     // the mean is computed and discarded.
@@ -316,6 +316,7 @@ void GpuStdDevClipper::time_selected()
         const bool freq = (axis == ClipperAxis::FREQ);
         GpuStdDevClipper probe(B, F, T, /*nt_postpadding=*/0, axis, sigma, 1, 1, two_pass);
         Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
+        Array<float> pstate;     // empty: pstate_nelts == 0
 
         // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
         // the FREQ transpose reads and writes them once more, and steps 3-4 touch only the
@@ -342,7 +343,7 @@ void GpuStdDevClipper::time_selected()
 
             while (kt.next()) {
                 Array<uint> &m = masks[(icall++) % long(masks.size())];
-                sd.launch(intensity, m, scratch, kt.stream);
+                sd.launch(intensity, m, scratch, pstate, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

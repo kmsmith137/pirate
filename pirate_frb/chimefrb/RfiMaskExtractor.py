@@ -25,8 +25,8 @@ class RfiMaskExtractor(GpuPythonTransform):
     monitoring statistics (see ``pirate_frb.chimefrb.utils``).
 
     WHERE THE MASK GOES. A transform's ``launch()`` carries only (intensity, rfi_mask, scratch,
-    stream), so the destination is PLANTED beforehand with :meth:`set_dst_rfi_mask`: a cupy uint8
-    array of shape ``(m, nbeams, nfreq_rfi, nt_unpadded // (8*m))``, C-contiguous. A launch copies
+    pstate, stream), so the destination is PLANTED beforehand with :meth:`set_dst_rfi_mask`: a
+    cupy uint8 array of shape ``(m, nbeams, nfreq_rfi, nt_unpadded // (8*m))``, C-contiguous. A launch copies
     window ``i`` of the UNPADDED part of the block's time axis, ``nt_unpadded/m`` samples wide,
     into slice ``i``, so that a driver feeding the chain from 1024-sample chunks plants ``m =
     nt_unpadded/1024`` and gets one contiguous mask per chunk without this transform knowing what
@@ -45,7 +45,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, from the constructor.
-    - ``scratch_nelts`` -- always 0.
+    - ``scratch_nelts``, ``pstate_nelts`` -- always 0.
     - ``dst_rfi_mask`` -- the planted destination, or None.
     """
 
@@ -113,7 +113,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
         self._dst_rfi_mask = dst_rfi_mask
 
-    def launch_checked(self, intensity, rfi_mask, scratch):
+    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
         dst = self._dst_rfi_mask
         if dst is None:
             raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_dst_rfi_mask()'

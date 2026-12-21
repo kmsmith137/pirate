@@ -12,8 +12,9 @@ pieces run by hand, which share nothing with the driver but the kernels and Chim
 
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
-    AssembledChunk.time_reversed()), through a second copy of the chain and a second
-    GpuMaskFillingKernel, with one state (which the data blocks then continue from);
+    AssembledChunk.time_reversed()), through a second copy of the chain (with one pstate, which
+    the data blocks continue from too) and a second GpuMaskFillingKernel, with one state (which
+    the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
     second ChimeRunningWeights, updated after every block from the record entry and acc, its
@@ -55,7 +56,6 @@ import numpy as np
 
 from ..utils import atomic_print
 from .testutils import default_rng as _default_rng
-from .utils import pack_rfi_mask
 
 
 def _draw_case(rng):
@@ -108,7 +108,7 @@ def _draw_case(rng):
     beam_id = int(rng.integers(0, 1 << 31))
     ichunk0 = cpb * int(rng.integers(nblocks, 1000))      # the prelude's timestamps stay >= 0
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
-    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt)
+    chain = random_chain(rng, nfreq, nfreq_coarse, cpb * nt, 0)
 
     # Stationary statistics, so that the record is stable enough for the estimator: each
     # channel keeps one scale and offset in every chunk (make_chunk_sequence() draws them per
@@ -171,11 +171,11 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     """The run done by hand (module docstring), with a prelude of 'nprelude' blocks (0 for
     none). Returns a dict of what the run directory should hold."""
 
-    from . import AssembledChunk, ChimeRunningWeights, GpuMaskFillingKernel, Pipeline
+    from . import AssembledChunk, ChimeRunningWeights, GpuMaskFillingKernel
     from .ChimeDedisperser import ChimeDedisperser
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, BONSAI_VARIANCE_TIMESCALE
     from .ChimeVarianceRingbuf import variance_record_from_state
-    from .test_chime_pre_dedisperser import decode_block
+    from .test_chime_pre_dedisperser import OracleChain, decode_block
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
     (nfreq, ntime) = (chain.nfreq, chain.nt_unpadded)
@@ -185,21 +185,16 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     t_prelude = t_data - n * nt                           # the prelude's
 
     nfreq_rfi = chain.nfreq_rfi
-    p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, nfreq_rfi, ntime, 0)
-    ext = p2.get_mask_extractor()
-    gmask = cp.zeros((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), dtype=cp.uint8)
-    ext.set_dst_rfi_mask(gmask)
+    # One copy of the chain for the whole sequence, prelude and data: its pstate carries over.
+    oracle = OracleChain(cp, chain, cpb)
     filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
                                                   BONSAI_VARIANCE_TIMESCALE, tau, seed)
     state = filler.make_state()
 
     def front_end(block, reverse, t0):
-        (i, good) = decode_block(block, prescale, reverse)
-        (gi, gm) = (cp.asarray(i), cp.asarray(pack_rfi_mask(good)))
-        p2.launch(gi, gm, None)
+        (masks, gi, gm) = oracle.launch(*decode_block(block, prescale, reverse))
         x = cp.empty_like(gi)
         filler.launch(x[0], state, gi[0], gm[0], beam_id, t0)
-        masks = [cp.asnumpy(gmask[j, 0]) for j in range(cpb)]
         return (x, masks, cp.asnumpy(state))
 
     ret = {'prelude_masks': []}

@@ -63,14 +63,15 @@ long GpuTransform::checked_nt_padded(const string &name, long nt_unpadded, long 
 }
 
 
-static long _checked_scratch_nelts(const string &name, long scratch_nelts)
+// For scratch_nelts and pstate_nelts ('what').
+static long _checked_nelts(const string &name, const char *what, long nelts)
 {
-    if (scratch_nelts < 0) {
+    if (nelts < 0) {
         stringstream ss;
-        ss << name << ": expected scratch_nelts >= 0, got " << scratch_nelts;
+        ss << name << ": expected " << what << " >= 0, got " << nelts;
         throw runtime_error(ss.str());
     }
-    return scratch_nelts;
+    return nelts;
 }
 
 
@@ -83,7 +84,7 @@ static int _current_device()
 
 
 GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long nfreq_rfi_,
-                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_) :
+                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_) :
     name(name_),
     nbeams(_checked_positive(name_, "nbeams", nbeams_)),
     nfreq(_checked_positive(name_, "nfreq", nfreq_)),
@@ -92,7 +93,8 @@ GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long 
     nt_postpadding(nt_postpadding_),
     nt_padded(checked_nt_padded(name_, nt_unpadded_, nt_postpadding_)),
     cuda_device_id(_current_device()),
-    scratch_nelts(_checked_scratch_nelts(name_, scratch_nelts_))
+    scratch_nelts(_checked_nelts(name_, "scratch_nelts", scratch_nelts_)),
+    pstate_nelts(_checked_nelts(name_, "pstate_nelts", pstate_nelts_))
 { }
 
 
@@ -145,8 +147,27 @@ static void _check_data_array(const string &name, const char *what, const Array<
 }
 
 
+// The checks on 'scratch' or 'pstate' ('what'), which must have at least 'nelts' elements.
+// When nelts == 0 and the caller passed an empty array, there is nothing to check. Any other
+// array must be a 1-d contiguous GPU array with enough elements, whatever nelts is. (Overlaps
+// are checked by the caller.)
+static void _check_work_array(const string &name, const char *what, const Array<float> &a, long nelts)
+{
+    auto fail = [&name](const string &msg) { throw runtime_error(name + ".launch(): " + msg); };
+
+    if ((nelts == 0) && (a.size == 0))
+        return;
+    if ((a.ndim != 1) || !a.is_fully_contiguous())
+        fail(string("expected '") + what + "' to be a 1-d contiguous array, got shape " + _shape_str(a));
+    if (!a.on_gpu())
+        fail(string("expected '") + what + "' to be on the GPU");
+    if (a.shape[0] < nelts)
+        fail(string("'") + what + "' has " + to_string(a.shape[0]) + " elements, need at least " + to_string(nelts));
+}
+
+
 void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask,
-                          Array<float> &scratch, cudaStream_t stream) const
+                          Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(name + ".launch(): " + msg); };
 
@@ -168,27 +189,28 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask,
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
 
-    // When scratch_nelts == 0 and the caller passed an empty array, there is nothing to
-    // check. Any other scratch must be a 1-d contiguous GPU array that does not alias the
-    // data, whatever scratch_nelts is.
-    if ((scratch_nelts > 0) || (scratch.size > 0)) {
-        if ((scratch.ndim != 1) || !scratch.is_fully_contiguous())
-            fail("expected 'scratch' to be a 1-d contiguous array, got shape " + _shape_str(scratch));
-        if (!scratch.on_gpu())
-            fail("expected 'scratch' to be on the GPU");
-        if (scratch.shape[0] < scratch_nelts)
-            fail("'scratch' has " + to_string(scratch.shape[0]) + " elements, need at least " + to_string(scratch_nelts));
-        if (_overlaps(scratch, intensity))
-            fail("'scratch' overlaps 'intensity'");
-        if (_overlaps(scratch, rfi_mask))
-            fail("'scratch' overlaps 'rfi_mask'");
-    }
+    // An empty array overlaps nothing (see _overlaps()), so the overlap checks need no
+    // special case for a transform that uses no scratch or no pstate.
+    _check_work_array(name, "scratch", scratch, scratch_nelts);
+    _check_work_array(name, "pstate", pstate, pstate_nelts);
 
-    // Hand the subclass exactly scratch_nelts elements, so that a subclass which carves its
-    // workspace out of the array is checked against its own declared size, not against
-    // whatever the caller happened to pass.
+    if (_overlaps(scratch, intensity))
+        fail("'scratch' overlaps 'intensity'");
+    if (_overlaps(scratch, rfi_mask))
+        fail("'scratch' overlaps 'rfi_mask'");
+    if (_overlaps(pstate, intensity))
+        fail("'pstate' overlaps 'intensity'");
+    if (_overlaps(pstate, rfi_mask))
+        fail("'pstate' overlaps 'rfi_mask'");
+    if (_overlaps(pstate, scratch))
+        fail("'pstate' overlaps 'scratch'");
+
+    // Hand the subclass exactly scratch_nelts and pstate_nelts elements, so that a subclass
+    // which carves its workspace or its state out of the arrays is checked against its own
+    // declared sizes, not against whatever the caller happened to pass.
     Array<float> s = (scratch_nelts > 0) ? scratch.slice(0, 0, scratch_nelts) : Array<float>();
-    launch_checked(intensity, rfi_mask, s, stream);
+    Array<float> p = (pstate_nelts > 0) ? pstate.slice(0, 0, pstate_nelts) : Array<float>();
+    launch_checked(intensity, rfi_mask, s, p, stream);
 }
 
 

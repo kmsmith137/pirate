@@ -94,7 +94,8 @@ GpuClipperBase::GpuClipperBase(const char *name_, long nbeams_, long nfreq_, lon
                  _checked_nt_unpadded(name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
                                       niter_, iter_sigma_),
                  nt_postpadding_,
-                 /*scratch_nelts=*/0),      // set in the body: the layout needs the members below
+                 /*scratch_nelts=*/0,       // set in the body: the layout needs the members below
+                 /*pstate_nelts=*/0),
     axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
     F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_padded, Dt_)),

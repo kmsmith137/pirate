@@ -191,7 +191,7 @@ GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi
                                        long nt_postpadding_, long nbins_, double epsilon_,
                                        const Geometry &g) :
     GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0),
+                 /*scratch_nelts=*/0, /*pstate_nelts=*/0),
     nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
     N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
     ncomp(g.ncomp), _bin_edges(g.bin_edges)
@@ -304,7 +304,7 @@ vector<long> GpuSplineDetrender::bin_edges() const
 
 
 void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                        Array<float> &scratch, cudaStream_t stream) const
+                                        Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     using In = CoarseBitMaskInput;
     const In::arg_t mask = { rfi_mask.data, int(nfreq / nfreq_rfi) };
@@ -385,6 +385,7 @@ void GpuSplineDetrender::time_selected()
     for (const TimingConfig &c: configs) {
         GpuSplineDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, c.nbins, epsilon);
         Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
+        Array<float> pstate;     // empty: pstate_nelts == 0
 
         // Random intensity, and a mask with every sample good. The work does not depend on the
         // data or on the mask.
@@ -414,7 +415,7 @@ void GpuSplineDetrender::time_selected()
         KernelTimer kt(niter, 1);
         double dt = 0.0;
         while (kt.next()) {
-            det.launch(intensity, rfi_mask, scratch, kt.stream);
+            det.launch(intensity, rfi_mask, scratch, pstate, kt.stream);
             if (kt.warmed_up)
                 dt = kt.dt;
         }

@@ -12,9 +12,10 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
    meant: a word count, a scratch array, a kernel grid, a statistic's row length.
 
 2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword with distinct
-   U and P, and its geometry attributes read back. A pybind11 ``py::arg`` name is free text: a
-   list whose names do not match the constructor's slots compiles, and a caller writing that
-   keyword would set the wrong number. The python base class GpuPythonTransform is included.
+   U and P (and the base classes with distinct scratch_nelts and pstate_nelts), and its
+   attributes read back. A pybind11 ``py::arg`` name is free text: a list whose names do not
+   match the constructor's slots compiles, and a caller writing that keyword would set the wrong
+   number. The python base class GpuPythonTransform is included.
 
 3. THE CONSTRUCTORS' GEOMETRY CHECKS, at iteration 0: nt_unpadded a positive multiple of 32,
    nt_postpadding a multiple of 32 (0 accepted), no default for nt_postpadding, and a call in
@@ -170,8 +171,8 @@ def _check_keyword_construction(rng):
 
     common = dict(nbeams=B, nfreq=C, nt_unpadded=U, nt_postpadding=P)
     made = [
-        GpuTransform('Bare', nfreq_rfi=C, scratch_nelts=7, **common),
-        GpuPythonTransform(nfreq_rfi=C, scratch_nelts=7, **common),
+        GpuTransform('Bare', nfreq_rfi=C, scratch_nelts=7, pstate_nelts=11, **common),
+        GpuPythonTransform(nfreq_rfi=C, scratch_nelts=7, pstate_nelts=11, **common),
         GpuBadChannelMask(nfreq_rfi=C, mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
@@ -182,6 +183,8 @@ def _check_keyword_construction(rng):
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
     assert (made[0].scratch_nelts, made[1].scratch_nelts) == (7, 7)
+    assert (made[0].pstate_nelts, made[1].pstate_nelts) == (11, 11)
+    assert all(t.pstate_nelts == 0 for t in made[2:]), 'every transform here keeps no state between blocks'
     assert made[5].nt_chunk == 64
 
 
@@ -193,7 +196,7 @@ def _check_constructor_args():
     (B, C) = (1, 64)
     ranges = [(500.0, 520.0)]
     makers = {
-        'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g, 0),
+        'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g, 0, 0),
         'GpuPythonTransform': lambda *g: GpuPythonTransform(B, C, C, *g),
         'GpuBadChannelMask': lambda *g: GpuBadChannelMask(B, C, C, *g, ranges, (400.0, 800.0)),
         'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, 'time', 3.0, 1, 1, 2, 3.0, True),
@@ -225,6 +228,7 @@ def _check_constructor_args():
     _expect_raise(TypeError, GpuSplineDetrender, B, C, C, 64, 3, 3.0e-4)
     _expect_raise(TypeError, ExamplePythonTransform, B, C, C, 64)
     _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64, 0, 16)    # scratch_nelts is keyword-only
+    _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64, 0, 16, 16)    # and pstate_nelts
 
     # The clippers take no nt_chunk: a call that passes one lands it in the axis slot, which
     # refuses an integer. (Note that a call with the block length in the nt_postpadding slot,

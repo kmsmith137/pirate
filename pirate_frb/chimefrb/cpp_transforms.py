@@ -57,6 +57,13 @@ class GpuTransformInjections:
     blocks keeps the chain's output on the unpadded part only. Most transforms treat all
     ``nt_padded`` samples alike. With ``nt_postpadding = 0`` the two lengths are the same.
 
+    A transform may keep state from one block to the next, its "persistent state", in a float32
+    array ``pstate`` of ``pstate_nelts`` elements that the CALLER owns: it allocates one per
+    stream of blocks (one beam's consecutive blocks, say), zeroes it at the start of the stream
+    (all zeros means "no history"), and passes that same array to every launch of the stream,
+    in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as every C++
+    transform is.
+
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
     channels, a divisor of ``nfreq``, and each mask channel covers ``nfreq/nfreq_rfi``
@@ -76,6 +83,8 @@ class GpuTransformInjections:
       multiple of 32, and ``nt_postpadding`` a multiple of 32 (0 allowed).
     - ``nt_padded`` -- ``nt_unpadded + nt_postpadding``, the arrays' time length.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
+    - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
+      constructor; 0 for a stateless transform.
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
@@ -84,7 +93,7 @@ class GpuTransformInjections:
     # Save reference to C++ method
     _cpp_launch = GpuTransform.launch
 
-    def launch(self, intensity, rfi_mask, scratch, stream=None):
+    def launch(self, intensity, rfi_mask, scratch, pstate=None, stream=None):
         """Run the transform on one block (async; does not sync the stream).
 
         Checks the arguments (see the class docstring for what must hold), then runs the
@@ -105,26 +114,43 @@ class GpuTransformInjections:
             point of the argument is to share one allocation across a whole chain. The caller
             is responsible for 128-byte alignment, which is not checked (a cupy allocation
             always is): a transform's internal sub-arrays are aligned relative to the base.
+        pstate : cupy.ndarray or None, optional
+            The transform's persistent state (see the class docstring): 1-d float32 with at
+            least ``pstate_nelts`` elements, read and updated in place. The same array for every
+            launch of one stream of blocks, zeroed at its start; the same alignment rule as
+            ``scratch``. None is allowed only when ``pstate_nelts == 0``: a stateful transform
+            given None raises, rather than silently starting from no history every time.
         stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream.
+            CUDA stream to use. If None, uses current cupy stream. Pass it by keyword: in the
+            fourth position it would be taken for ``pstate`` (which raises TypeError).
 
         Raises
         ------
         RuntimeError
             If the current CUDA device is not ``cuda_device_id``; if an argument has the wrong
-            shape, is not C-contiguous, is not on the GPU, or overlaps another; or if
-            ``scratch`` is too small.
+            shape, is not C-contiguous, is not on the GPU, or overlaps another; if ``scratch``
+            or ``pstate`` is too small; or if ``pstate`` is None and ``pstate_nelts > 0``.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.
         """
         import cupy as cp
 
+        if pstate is None:
+            if self.pstate_nelts > 0:
+                raise RuntimeError(f'{type(self).__name__}.launch(): pstate=None, but this transform keeps'
+                                   f' {self.pstate_nelts} elements of state between blocks; pass the same'
+                                   f' float32 array of at least that many elements, zeroed at the start of'
+                                   f' the stream, to every launch')
+        elif not isinstance(pstate, cp.ndarray):
+            raise TypeError(f'{type(self).__name__}.launch(): expected \'pstate\' to be a cupy array (or None'
+                            f' when pstate_nelts == 0), got {type(pstate).__name__}; note that the stream is'
+                            f' passed by keyword, stream=...')
         if stream is None:
             stream = cp.cuda.get_current_stream()
         if scratch is None:
             scratch = cp.empty(self.scratch_nelts, dtype=cp.float32)
 
-        self._cpp_launch(intensity, rfi_mask, scratch, stream.ptr)
+        self._cpp_launch(intensity, rfi_mask, scratch, pstate, stream.ptr)
 
     def get_mask_extractor(self):
         """The :class:`RfiMaskExtractor` in this transform, if there is exactly one.
