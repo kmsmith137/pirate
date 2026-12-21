@@ -415,6 +415,7 @@ PYFILES = \
   pirate_frb/run_grouper.py \
   pirate_frb/run_offline_dedisperser.py \
   pirate_frb/run_offline_grouper.py \
+  pirate_frb/offline_grouping.py \
   pirate_frb/run_toy_sifter.py \
   pirate_frb/ToyGrouper.py \
   pirate_frb/GrouperConfig.py \

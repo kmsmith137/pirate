@@ -36,7 +36,6 @@ waits (in a subprocess, which gets the SIGINT).
 """
 
 import os
-import re
 import shutil
 import signal
 import subprocess
@@ -51,10 +50,16 @@ from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
-from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper, coarse_snr_max
+from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
 from .test_decode_argmax import _token, _draw_dcores
 from .test_sifter_client import _CaptureFd
 
+
+
+def _coarse_snr_max(events):
+    """The coarse_snr_max of a one-beam FrbEventList (a float), or None if it has none (e.g. the
+    first call of the two-stage grouper, which reports one chunk late)."""
+    return float(events.coarse_snr_max[0]) if (events.coarse_snr_max.size > 0) else None
 
 def _expect_raise(f, words):
     try:
@@ -131,7 +136,7 @@ def _test_offline_grouper(iteration, tmpdir):
         x = np.concatenate([a.astype(np.float32).ravel() for a in sp.snr])
         x = x[np.isfinite(x) & (x > 0)]
         want_max = float(x.max()) if (x.size > 0) else 0.0
-        got_max = max((x for x in map(coarse_snr_max, lists) if (x is not None)), default=0.0)
+        got_max = max((x for x in map(_coarse_snr_max, lists) if (x is not None)), default=0.0)
         assert got_max == want_max, f'beam {sp.beam_id}: max coarse_snr_max {got_max}, expected {want_max}'
 
     interrupt = 'not run'

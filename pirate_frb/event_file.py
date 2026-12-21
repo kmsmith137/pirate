@@ -204,7 +204,7 @@ def write_event_lists(filename, lists, metadata=None, *, config_yaml=None, xengi
 
     # np.savez() appends '.npz' to a filename that lacks it, but not when given a file object.
     # A leftover '.tmp' would make the offline tools refuse the same name next time (see
-    # run_offline_grouper.check_event_file_path()), so it is deleted on any failure.
+    # offline_grouping.check_event_file_path()), so it is deleted on any failure.
     tmp = filename + '.tmp'
     try:
         with open(tmp, 'wb') as f:

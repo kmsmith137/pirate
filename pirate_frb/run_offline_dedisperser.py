@@ -11,7 +11,7 @@ the driver:
   2. dequantizes it to the config's float dtype (float16 or float32),
   3. tree-dedisperses it on the GPU,
   4. runs a grouper on the chunk's S/N maps (a new grouper per beam, flushed after the beam's
-     last chunk; see run_offline_grouper.OfflineGrouperDriver).
+     last chunk; see offline_grouping.OfflineGrouperDriver).
 
 The grouper is the config's (its 'grouper:' block), or the one in a yaml file given with -c, or
 none (-G). The output is that of 'run offline_grouper': a header, then per beam a line, followed
@@ -58,13 +58,11 @@ def _prepare_snrmap_dir(snrmap_dir, acqdir, acq, max_chunks):
     Raises ValueError if 'snrmap_dir' is 'acqdir' or inside it, and FileExistsError if a beam's
     snrmap file, or its unfinished '.tmp', already exists (SnrMapWriter never overwrites one).
     """
+    from .offline_grouping import check_new_file, check_outside
+
     # Acquisition() raises on any entry of an acqdir that is not a frame file, so a snrmap file
     # (or a subdirectory) there would break the next read of the acquisition.
-    real_snrmap_dir = os.path.realpath(snrmap_dir)
-    real_acqdir = os.path.realpath(acqdir)
-    if os.path.commonpath([real_snrmap_dir, real_acqdir]) == real_acqdir:
-        raise ValueError(f"run_offline_dedisperser: snrmap_dir {snrmap_dir!r} must not be the acqdir "
-                         f"{acqdir!r} or inside it")
+    check_outside(snrmap_dir, acqdir, 'run_offline_dedisperser: snrmap_dir')
 
     os.makedirs(snrmap_dir, exist_ok=True)
 
@@ -72,9 +70,7 @@ def _prepare_snrmap_dir(snrmap_dir, acqdir, acq, max_chunks):
         if not _beam_files(acq, beam_id, max_chunks):
             continue
         filename = _snrmap_filename(snrmap_dir, beam_id, acq.per_beam_chunk_indices[beam_id][0])
-        for f in (filename, filename + ".tmp"):
-            if os.path.lexists(f):
-                raise FileExistsError(f"run_offline_dedisperser: {f} exists")
+        check_new_file(filename, 'run_offline_dedisperser')
 
 
 def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None, verbose=False):
@@ -97,7 +93,7 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
     from .core import AssembledFrame
     from .OfflineDedisperser import OfflineDedisperser
     from .SnrMapFile import SnrMapWriter
-    from .run_offline_grouper import OfflineGrouperDriver
+    from .offline_grouping import OfflineGrouperDriver
 
     # FIXME: there is currently no way to reset an OfflineDedisperser, so we
     # construct a new one from scratch for every beam.
@@ -220,7 +216,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
         'config_file', 'snr_threshold' or 'event_file'.
     event_file : str or None
         If given, write every grouper list to this event file, after the last beam (see
-        run_offline_grouper.write_offline_event_file()). Checked before any GPU work: it must not
+        offline_grouping.write_offline_event_file()). Checked before any GPU work: it must not
         exist, nor be inside 'acqdir'.
     verbose : bool
         If True, print one line per event after each chunk line.
@@ -230,7 +226,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     """
     from . import Acquisition, DedispersionConfig
     from .make_grouper import grouper_description
-    from .run_offline_grouper import check_event_file_path, totals_line, write_offline_event_file
+    from .offline_grouping import check_event_file_path, totals_line, write_offline_event_file
 
     acq = Acquisition(acqdir)
     config = DedispersionConfig.from_yaml(config_filename)
