@@ -1,4 +1,4 @@
-// CUDA kernels of CudaJointDetrender (JointDetrender.hpp). They are a port of the GPU proof of
+// CUDA kernels of GpuJointDetrender (JointDetrender.hpp). They are a port of the GPU proof of
 // concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
 // tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback taken
 // from summaries in pstate, and the output written on the whole block.

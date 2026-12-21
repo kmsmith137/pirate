@@ -81,7 +81,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 static long _checked_nt_node(long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
                              long nt_node, long nfreq_intervals, long maxiter)
 {
-    const char *name = "CudaJointDetrender";
+    const char *name = "GpuJointDetrender";
     const long nt_padded = GpuTransform::checked_nt_padded(name, nt_unpadded, nt_postpadding);
     stringstream ss;
     ss << name << ": ";
@@ -101,8 +101,8 @@ static long _checked_nt_node(long nfreq, long nfreq_rfi, long nt_unpadded, long 
         ss << "the window (nt_node + nt_padded = " << (nt_node + nt_padded) << " samples) has "
            << ((nt_node + nt_padded) / nt_node) << " time intervals of nt_node=" << nt_node << ", at most "
            << jd_nit_max << " are compiled";
-    else if ((maxiter < 1) || (maxiter > CudaJointDetrender::max_iterations))
-        ss << "expected 1 <= maxiter <= " << CudaJointDetrender::max_iterations << ", got maxiter=" << maxiter;
+    else if ((maxiter < 1) || (maxiter > GpuJointDetrender::max_iterations))
+        ss << "expected 1 <= maxiter <= " << GpuJointDetrender::max_iterations << ", got maxiter=" << maxiter;
     else
         return nt_node;
 
@@ -126,9 +126,9 @@ static long _pstate_stride(long nfreq, long nfreq_rfi, long nt_node)
 }
 
 
-CudaJointDetrender::CudaJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
+GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
                                        long nt_node_, long nfreq_intervals_, bool mask_if_unconverged_, long maxiter_) :
-    GpuTransform("CudaJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, 0, 0),
+    GpuTransform("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, 0, 0),
     nt_node(_checked_nt_node(nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_, maxiter_)),
     nfreq_intervals(nfreq_intervals_),
     mask_if_unconverged(mask_if_unconverged_),
@@ -245,12 +245,12 @@ CudaJointDetrender::CudaJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi
 }
 
 
-CudaJointDetrender::~CudaJointDetrender() { }
+GpuJointDetrender::~GpuJointDetrender() { }
 
 
 // The per-launch workspace (see JdArgs in JointDetrenderKernels.hpp for the arrays). In sizing mode
 // (a == nullptr) only the sizes count.
-void CudaJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
+void GpuJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
 {
     const long B = nbeams, F = nfreq, FR = nfreq_rfi, nrs = nrow_stride;
     const long ntw = nt_window, ntws = nt_window/16, nww = nt_window/32, nit = nint_t, nn = nint_t + 1;
@@ -321,7 +321,7 @@ void CudaJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
 }
 
 
-void CudaJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask,
+void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask,
                                     Array<float> &scratch, Array<float> &pstate) const
 {
     a.nbeams = int(nbeams);
@@ -376,7 +376,7 @@ void CudaJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<ui
 
 // The stages, in order; 'events' (if not null) has stage_names().size() + 1 entries, recorded
 // before the first stage and after each.
-void CudaJointDetrender::_launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *events) const
+void GpuJointDetrender::_launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *events) const
 {
     const int rf = int(nfreq / nfreq_rfi);
     int ie = 0;
@@ -403,13 +403,13 @@ void CudaJointDetrender::_launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *ev
 }
 
 
-vector<string> CudaJointDetrender::stage_names()
+vector<string> GpuJointDetrender::stage_names()
 {
     return { "prologue", "setup", "factor", "pass1", "solve", "pass2", "epilogue" };
 }
 
 
-void CudaJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
+void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
                                         Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     JdArgs a;
@@ -418,7 +418,7 @@ void CudaJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rf
 }
 
 
-vector<double> CudaJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask,
+vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask,
                                                 Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
 {
     // launch() is the normal entry point; this one is for timing runs, and checks only what the
@@ -457,7 +457,7 @@ vector<double> CudaJointDetrender::launch_timed(Array<float> &intensity, Array<u
 // -------------------------------------------------------------------------------------------------
 
 
-void CudaJointDetrender::time_selected()
+void GpuJointDetrender::time_selected()
 {
     // The two positions of the joint detrender in rfi_21_03_07b.yml: the top level (16384 channels,
     // 1024 mask channels) and inside the RfiMaskPipeline (1024 channels, one per mask channel). One
@@ -474,7 +474,7 @@ void CudaJointDetrender::time_selected()
 
     for (const TimingConfig &c: configs) {
         for (int imask = 0; imask < 2; imask++) {
-            CudaJointDetrender det(B, c.nfreq, c.nfreq_rfi, U, P, HT, NIF, false);
+            GpuJointDetrender det(B, c.nfreq, c.nfreq_rfi, U, P, HT, NIF, false);
             const long T = U + P;
             Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
             Array<float> pstate({det.pstate_nelts}, af_gpu | af_zero);
@@ -518,7 +518,7 @@ void CudaJointDetrender::time_selected()
                 ss << "  " << names[s] << " " << (tot[s] / nt);
                 sum += tot[s] / nt;
             }
-            cout << "\nCudaJointDetrender::time_selected(): " << c.what << "\n"
+            cout << "\nGpuJointDetrender::time_selected(): " << c.what << "\n"
                  << "    (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = ("
                  << c.nfreq << ", " << c.nfreq_rfi << ", " << U << ", " << P << ", " << HT << ", " << NIF << "), "
                  << B << " beam, mask: " << ((imask == 0) ? "all valid" : "synthetic, 90% valid") << "\n"

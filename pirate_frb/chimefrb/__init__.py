@@ -36,7 +36,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             GpuWiDownsamplingKernel, GpuWrmsKernel, CudaJointDetrender)
+                             GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender)
 
 # Three more classes with injections in files of their own, none of them part of the transform
 # interface: they are the steps that surround a chain rather than links in it. The reader
@@ -73,10 +73,6 @@ from .ReferenceJointDetrender import ReferenceJointDetrender
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
 from .RfiMaskExtractor import RfiMaskExtractor
-
-# The joint time + frequency spline detrender (python, on GpuPythonTransform; for now computed by
-# a temporary float64 cupy solver, FastPythonJointDetrender, which is not re-exported).
-from .GpuJointDetrender import GpuJointDetrender
 
 # The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
 # (read_yaml, transform_from_yaml_dict, YAML_WIDTH, ...): import from pirate_frb.chimefrb.utils.

@@ -441,7 +441,6 @@ PYFILES = \
   pirate_frb/chimefrb/AssembledChunkReader.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/FastPythonJointDetrender.py \
-  pirate_frb/chimefrb/GpuJointDetrender.py \
   pirate_frb/chimefrb/GpuMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \

@@ -1,7 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
 #define _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
 
-// Internal interface between CudaJointDetrender (JointDetrender.cu, host code) and its CUDA
+// Internal interface between GpuJointDetrender (JointDetrender.cu, host code) and its CUDA
 // kernels (JointDetrenderKernels.cu). Nothing outside those two files should include this.
 
 #include <cuda_runtime.h>
@@ -14,7 +14,7 @@ namespace chimefrb {
 
 
 // Compile-time sizes of the kernels. The runtime sizes (nfreq, nfreq_intervals, nt_node, the
-// number of time intervals, ...) must stay within these; CudaJointDetrender's constructor checks.
+// number of time intervals, ...) must stay within these; GpuJointDetrender's constructor checks.
 static constexpr int jd_nif_max = 7;     // frequency intervals
 static constexpr int jd_pf = 16;         // per-sample stride of frequency coefficients: 2*(jd_nif_max+1)
 static constexpr int jd_nit_max = 15;    // time intervals of the window (2*(15+1) = 32 time coefficients)

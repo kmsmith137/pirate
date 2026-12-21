@@ -30,7 +30,7 @@ yaml round trip and the keys it refuses, the constructor's checks, a forced conv
 RfiMaskPipeline. GpuJointDetrender is never put in the random chains of the container and driver
 tests (test_pipeline, test_chime_pre_dedisperser), whose comparisons are bitwise.
 
-``test_joint_detrender_kernels()`` checks the CUDA kernels, CudaJointDetrender, against the
+``test_joint_detrender_kernels()`` checks GpuJointDetrender's CUDA kernels against the
 reference: random chains of blocks with the kernels' pstate carried, compared block by block
 with the projection on the explicit window, within a tolerance derived from the kernels'
 stopping rule and float32 rounding (kernel_tolerance()); and, on hard masks where the kernels drop
@@ -378,14 +378,16 @@ def test_reference_joint_detrender(iteration=0, rng=None):
 def random_gpu_geometry(rng):
     """(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) for the
     GpuJointDetrender tests: small, valid, with at least 2 beams and 32 mask channels (so that a
-    beam with a random mask needs several solver iterations)."""
+    beam with a random mask needs several solver iterations). Within the sizes the kernels are
+    compiled for (nfreq/nfreq_rfi 16 or 1), and with nfreq_rfi >= 16 nfreq_intervals, so that the
+    class also runs at nfreq_rfi channels (inside an RfiMaskPipeline)."""
     nbeams = int(rng.integers(2, 4))
     nfreq_rfi = int(rng.choice([32, 64]))
-    nfreq = nfreq_rfi * int(rng.choice([1, 2, 4]))
+    nfreq = nfreq_rfi * int(rng.choice([1, 16]))
     nt_node = 32 * int(rng.integers(1, 3))
     nt_unpadded = nt_node * int(rng.integers(1, 4))
     nt_postpadding = nt_node * int(rng.integers(1, 3))
-    nfreq_intervals = int(rng.integers(1, 7))
+    nfreq_intervals = int(rng.integers(1, nfreq_rfi // 16 + 1))
     return (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
 
 
@@ -537,7 +539,7 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 
 # ------------------------------------------------------------------------------------------------
 #
-# CudaJointDetrender (the CUDA kernels) against the reference, and its properties where the
+# GpuJointDetrender's CUDA kernels against the reference, and their properties where the
 # reference is not the oracle.
 #
 # check_kernels_against_reference() runs a random chain of blocks (random_kernel_problem())
@@ -565,9 +567,6 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # variance per sample, over beams of white noise, is not above 1 (Monte Carlo, with a bound for
 # the number of beams); the detrender applied twice changes little (idempotence). For every
 # beam: finite output, 0 at masked samples, mask_if_unconverged as above.
-#
-# CudaJointDetrender is never put in the random chains of the container and driver tests,
-# whose comparisons are bitwise.
 
 
 # The kernels' constants that the tolerances below derive from (JointDetrender.cu). Keep in sync.
@@ -612,7 +611,7 @@ MUST_CONVERGE_F32 = 10.0
 
 def _kernel_shapes():
     """Every (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams) the
-    CudaJointDetrender tests draw from: both compiled mask tiles (rf = nfreq/nfreq_rfi, 16 or
+    GpuJointDetrender tests draw from: both compiled mask tiles (rf = nfreq/nfreq_rfi, 16 or
     1), nt_node 32 or 64 with windows of 3 to 6 time intervals, up to 128 channels (64 with
     rf = 1), up to 7 frequency intervals (and nfreq >= 16 nfreq_intervals), 1 to 3 beams; and
     nt_node 128, the kernels' path for production's node spacings (multiples of 128), in the
@@ -711,7 +710,7 @@ def _kernel_mask(rng, kind, nfreq_rfi, nt):
 
 
 def random_kernel_problem(rng):
-    """A random chain of KERNEL_NBLOCKS blocks for CudaJointDetrender: a dict with the geometry
+    """A random chain of KERNEL_NBLOCKS blocks for GpuJointDetrender: a dict with the geometry
     (``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_node``, ``nt_unpadded``, ``nt_postpadding``,
     ``nfreq_intervals``), ``kinds`` (each beam's mask family, from KERNEL_MASK_KINDS),
     ``mask_if_unconverged``, and ``blocks``, a list of (intensity, good) per block: float32
@@ -757,15 +756,14 @@ def _launch_counted(t, x, m, scratch, pstate):
 
 
 def run_kernel_chain(prob, mask_if_unconverged):
-    """Launch a fresh CudaJointDetrender on the problem's blocks in order, carrying one pstate.
+    """Launch a fresh GpuJointDetrender on the problem's blocks in order, carrying one pstate.
     Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations),
     numpy arrays, the last two per beam."""
     import cupy as cp
-    from . import CudaJointDetrender
 
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
-    t = CudaJointDetrender(B, F, C, U, P, h, nf, mask_if_unconverged)
+    t = GpuJointDetrender(B, F, C, U, P, h, nf, mask_if_unconverged)
     scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
     pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
     res = []
@@ -911,7 +909,7 @@ def kernel_must_converge(w):
 
 
 def check_kernels_against_reference(prob, measure=None):
-    """Run one random_kernel_problem() through CudaJointDetrender twice (two instances), and check
+    """Run one random_kernel_problem() through GpuJointDetrender twice (two instances), and check
     every block and beam (see the section comment). With ``measure`` (a list), append a record
     per (block, beam) instead of asserting the tolerances: how the constants were calibrated."""
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
@@ -936,11 +934,11 @@ def check_kernels_against_reference(prob, measure=None):
 
         for b in range(B):
             where = f'block {k}, beam {b} ({prob["kinds"][b]}) {tag}'
-            assert np.isfinite(out[b]).all(), f'CudaJointDetrender: non-finite output, {where}'
-            assert (out[b][~fine[b]] == 0).all(), f'CudaJointDetrender: nonzero output at a masked sample, {where}'
+            assert np.isfinite(out[b]).all(), f'GpuJointDetrender: non-finite output, {where}'
+            assert (out[b][~fine[b]] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample, {where}'
             cleared = bool(miu and flags[b])
             want = np.zeros_like(good[b]) if cleared else good[b]
-            assert np.array_equal(mask[b], want), f'CudaJointDetrender: mask (flag {flags[b]}), {where}'
+            assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask (flag {flags[b]}), {where}'
 
             # The explicit window: the lookback, then the block.
             dw = np.concatenate([look[b][0], np.where(fine[b], intensity[b], 0.0)], axis=1)
@@ -962,13 +960,13 @@ def check_kernels_against_reference(prob, measure=None):
                 rec.update(err=e, err_max=float(np.abs(err).max()), run2=e2, tol=tol, rz0=w.rz0, vv=w.vv, mu=w.mu,
                            lam_min=w.lam_min, must_converge=bool(must))
                 if measure is None:
-                    assert not (must and flags[b]), (f'CudaJointDetrender: flagged a window that converges in a few'
+                    assert not (must and flags[b]), (f'GpuJointDetrender: flagged a window that converges in a few'
                                                      f' iterations ({iters[b]} done), {where}')
-                    assert e <= tol, (f'CudaJointDetrender: output differs from the reference by {e:.3g} (2-norm;'
+                    assert e <= tol, (f'GpuJointDetrender: output differs from the reference by {e:.3g} (2-norm;'
                                       f' max {rec["err_max"]:.3g}) > tolerance {tol:.3g} (flag {flags[b]},'
                                       f' {iters[b]} iterations), {where}')
                     assert (e2 <= 2 * tol) or not same_flags[b], \
-                        f'CudaJointDetrender: two runs differ by {e2:.3g} (2-norm) > {2*tol:.3g}, {where}'
+                        f'GpuJointDetrender: two runs differ by {e2:.3g} (2-norm) > {2*tol:.3g}, {where}'
             if measure is not None:
                 measure.append(rec)
 
@@ -1038,7 +1036,6 @@ def check_kernel_properties(rng, measure=None):
     (zero pstate) whose mask, one of EDGE_MASK_KINDS, is shared by every beam (see the section
     comment). With ``measure`` (a list), append a record instead of asserting the bounds."""
     import cupy as cp
-    from . import CudaJointDetrender
 
     shape = random_kernel_shape(rng)
     (rf, h, U, P, F, nf, _) = shape
@@ -1062,7 +1059,7 @@ def check_kernel_properties(rng, measure=None):
     d = np.concatenate([base, rng.normal(size=(NN, F, T))]).astype(np.float32)
     d_in = d.astype(np.float64)
 
-    t = CudaJointDetrender(B, F, C, U, P, h, nf, miu)
+    t = GpuJointDetrender(B, F, C, U, P, h, nf, miu)
     scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
     pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
     mbits = pack_rfi_mask(np.broadcast_to(good, (B, C, T)))
@@ -1076,11 +1073,11 @@ def check_kernel_properties(rng, measure=None):
     (flags2, _) = _launch_counted(t, x, cp.asarray(mbits), scratch, pstate)
     out2 = cp.asnumpy(x).astype(np.float64)
 
-    assert np.isfinite(out).all() and np.isfinite(out2).all(), f'CudaJointDetrender: non-finite output {tag}'
-    assert (out[:, ~fine] == 0).all(), f'CudaJointDetrender: nonzero output at a masked sample {tag}'
+    assert np.isfinite(out).all() and np.isfinite(out2).all(), f'GpuJointDetrender: non-finite output {tag}'
+    assert (out[:, ~fine] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample {tag}'
     for b in range(B):
         want = np.zeros_like(good) if (miu and flags[b]) else good
-        assert np.array_equal(mask[b], want), f'CudaJointDetrender: mask of beam {b} (flag {flags[b]}) {tag}'
+        assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask of beam {b} (flag {flags[b]}) {tag}'
 
     def norm(a):
         return np.sqrt((a[..., fine]**2).sum(axis=-1)) if fine.any() else np.zeros(a.shape[:-2])
@@ -1106,21 +1103,21 @@ def check_kernel_properties(rng, measure=None):
     if unflagged.any():
         i = int(np.argmax(np.where(unflagged, leak, 0.0)))
         assert leak[i] <= LEAK_CONVERGED, \
-            f'CudaJointDetrender: beam {i} leaks {leak[i]:.3g} of an in-model baseline {tag}'
+            f'GpuJointDetrender: beam {i} leaks {leak[i]:.3g} of an in-model baseline {tag}'
     i = int(np.argmax(np.where(flags == 0, expand, 0.0)))
     assert expand[i] <= NONEXPANSIVE_TOL, \
-        f'CudaJointDetrender: unflagged beam {i}\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
+        f'GpuJointDetrender: unflagged beam {i}\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
     if conv.any():
         i = int(np.argmax(np.where(conv, idem, 0.0)))
         assert idem[i] <= IDEMPOTENCE_TOL, \
-            f'CudaJointDetrender: applied twice, a noise beam changes by {idem[i]:.3g} of its norm {tag}'
+            f'GpuJointDetrender: applied twice, a noise beam changes by {idem[i]:.3g} of its norm {tag}'
     if var.size:
-        assert var.max() <= var_bound, (f'CudaJointDetrender: output variance {var.max():.3g} > {var_bound:.3g}'
+        assert var.max() <= var_bound, (f'GpuJointDetrender: output variance {var.max():.3g} > {var_bound:.3g}'
                                         f' at a sample, over {conv.sum()} beams of white noise {tag}')
 
 
 def test_joint_detrender_kernels(iteration=0, rng=None):
-    """One random chain of blocks through CudaJointDetrender, against the reference, and one
+    """One random chain of blocks through GpuJointDetrender, against the reference, and one
     random window with a hard mask through the property checks (see the section comment)."""
     rng = _default_rng(rng)
     check_kernels_against_reference(random_kernel_problem(rng))
@@ -1149,14 +1146,16 @@ def random_joint_chain_case(rng):
     d_out (None if it must raise); fault (None, a name from _JOINT_FAULTS, or 'no pair');
     npairs; deep (a pair inside a nested container)."""
 
-    # A geometry that GpuJointDetrender and the leaves accept; nfreq > nfreq_rfi so that an
-    # RfiMaskPipeline can downsample.
-    nfreq_rfi = 32
-    nfreq = nfreq_rfi * int(rng.choice([2, 4]))
+    # A geometry that GpuJointDetrender and the leaves accept at both levels, nfreq and (inside an
+    # RfiMaskPipeline, which downsamples) nfreq_rfi: nfreq/nfreq_rfi = 16, one of the kernels'
+    # compiled ratios, and nfreq_rfi >= 16 nfreq_intervals.
+    nfreq_rfi = int(rng.choice([32, 64]))
+    nfreq = 16 * nfreq_rfi
     nbeams = int(rng.integers(1, 3))
     nt_node = 32 * int(rng.integers(1, 3))
     nt_unpadded = nt_node * int(rng.integers(1, 4))
-    params = (nt_node * int(rng.integers(1, 3)), nt_node, int(rng.integers(1, 7)), bool(rng.uniform() < 0.5))
+    params = (nt_node * int(rng.integers(1, 3)), nt_node, int(rng.integers(1, nfreq_rfi // 16 + 1)),
+              bool(rng.uniform() < 0.5))
 
     JOINT = object()   # the placeholder
 

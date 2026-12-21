@@ -61,6 +61,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; masks poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
+* - &emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
+  - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection, CUDA kernels), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -75,8 +77,6 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
-* - &emsp;&emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
-  - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)

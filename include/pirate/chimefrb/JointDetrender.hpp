@@ -17,10 +17,10 @@ namespace chimefrb {
 struct JdArgs;   // defined in JointDetrenderKernels.hpp
 
 
-// CudaJointDetrender: the CUDA kernels of the joint time + frequency spline detrender, as a
-// chimefrb transform. This is the class that will run behind the yaml name GpuJointDetrender
-// (pirate_frb/chimefrb/GpuJointDetrender.py, whose docstring describes the operator for users);
-// the operator itself is defined by the numpy reference pirate_frb.chimefrb.ReferenceJointDetrender.
+// GpuJointDetrender: the joint time + frequency spline detrender, as a chimefrb transform, computed
+// by CUDA kernels. Its python side (argument checks, the yaml methods) is in
+// pirate_frb/chimefrb/cpp_transforms.py, and its docstring for users in the pybind11 binding; the
+// operator itself is defined by the numpy reference pirate_frb.chimefrb.ReferenceJointDetrender.
 //
 // Per beam, the detrender fits a WINDOW of nt_node + nt_padded samples -- the nt_node samples
 // before the block (the "lookback", summarized in pstate by the previous launch), then the whole
@@ -64,7 +64,7 @@ struct JdArgs;   // defined in JointDetrenderKernels.hpp
 // GpuTransform in Transform.hpp. The kernels are a port of the GPU proof of concept of the joint
 // detrender (2026-12-19); see JointDetrenderKernels.cu.
 
-struct CudaJointDetrender : public GpuTransform
+struct GpuJointDetrender : public GpuTransform
 {
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry of the arrays launch()
     // will be given, as in GpuTransform. nt_node: the time node spacing. nfreq_intervals: equal
@@ -73,10 +73,10 @@ struct CudaJointDetrender : public GpuTransform
     // flag on a mask that needs iterations).
     //
     // Throws on whatever GpuTransform throws on, and on the geometry rules in the class comment.
-    CudaJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+    GpuJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
                        long nt_node, long nfreq_intervals, bool mask_if_unconverged, long maxiter = max_iterations);
 
-    ~CudaJointDetrender();
+    ~GpuJointDetrender();
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_padded,
     // scratch_nelts, pstate_nelts, launch().

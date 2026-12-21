@@ -1,11 +1,11 @@
-"""FastPythonJointDetrender: the TEMPORARY float64 cupy solver behind GpuJointDetrender, until
-GpuJointDetrender's CUDA kernels replace it. It computes the operator that ReferenceJointDetrender
-defines (see its class docstring), on one explicit window, fast enough for whole CHIME blocks
-(about a second per beam at 16384 channels), and reports whether its iterative solve converged.
+"""FastPythonJointDetrender: a TEMPORARY float64 cupy solver of the joint detrender, for
+comparing GpuJointDetrender's CUDA kernels with a float64 computation on real data. It computes
+the operator that ReferenceJointDetrender defines (see its class docstring), on one explicit
+window, fast enough for whole CHIME blocks (about a second per beam at 16384 channels), and
+reports whether its iterative solve converged.
 
-It synchronizes (part of each solve runs on the CPU), so a chain that contains it does not run
-asynchronously. It is a solver, not a transform: GpuJointDetrender assembles the windows and
-keeps the lookback.
+It synchronizes (part of each solve runs on the CPU). It is a solver, not a transform: the
+caller assembles the window (the lookback, then the block).
 """
 
 import numpy as np
@@ -109,7 +109,7 @@ class _Window:
 
 
 class FastPythonJointDetrender:
-    """TEMPORARY float64 cupy solver for GpuJointDetrender (see the module docstring): the
+    """TEMPORARY float64 cupy solver of the joint detrender (see the module docstring): the
     projection of ReferenceJointDetrender on one explicit window, by an iterative method.
 
     The method (adapted from the float64 reference of the detrender's GPU proof of concept):

@@ -2,11 +2,11 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. Three kinds of injection appear below,
+needs, with ksgpu.inject_methods, and re-exports them. Four kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
-default on the two compute kernels' launch() and launch_masked(), and the yaml / legacy-json
-methods of the five ported RFI transforms. CudaJointDetrender has no injections of its own (it
-inherits GpuTransform's) and is only re-exported here.
+default on the two compute kernels' launch() and launch_masked(), the yaml / legacy-json
+methods of the five ported RFI transforms, and the constructor checks and yaml methods of
+GpuJointDetrender (which is not a port, and has no legacy json form).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -26,7 +26,7 @@ than part of the transform interface.
 
 import ksgpu
 
-from ..pirate_pybind11 import (CudaJointDetrender, GpuBadChannelMask, GpuIntensityClipper,
+from ..pirate_pybind11 import (GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
                                GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel)
 
@@ -63,8 +63,7 @@ class GpuTransformInjections:
     stream of blocks (one beam's consecutive blocks, say), zeroes it at the start of the stream
     (all zeros means "no history"), and passes that same array to every launch of the stream,
     in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as the five
-    ported RFI transforms are; :class:`GpuJointDetrender` and the C++ ``CudaJointDetrender``
-    keep a lookback there.
+    ported RFI transforms are; :class:`GpuJointDetrender` keeps a lookback there.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
@@ -74,9 +73,9 @@ class GpuTransformInjections:
 
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
-    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), ``CudaJointDetrender`` (the
-    CUDA joint detrender, not yet behind a yaml name), and :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform,
-    not this class; its docstring is the how-to.
+    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuJointDetrender`,
+    and :class:`GpuPythonTransform`. To write a transform in python, subclass
+    GpuPythonTransform, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -628,3 +627,91 @@ class GpuSplineDetrenderInjections:
         if d['nt_chunk'] < 0:
             raise ValueError(f"GpuSplineDetrender.from_json_dict: nt_chunk={d['nt_chunk']} < 0")
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nbins'], d['epsilon'])
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# GpuJointDetrender: the CUDA joint detrender. Not a port (it has no legacy json form): its
+# injection checks the constructor's arguments, as the python-facing rules of the class (the C++
+# constructor checks the rest), and adds the yaml pair.
+
+
+# The yaml keys of GpuJointDetrender, which are also its constructor's argument names after the
+# geometry.
+JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'mask_if_unconverged')
+
+
+def _is_int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
+@ksgpu.inject_methods(GpuJointDetrender)
+class GpuJointDetrenderInjections:
+    # No class docstring here: GpuJointDetrender's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this
+    # injector checks the constructor's arguments and adds the yaml methods (utils.py).
+
+    # Save reference to C++ method
+    _cpp_init = GpuJointDetrender.__init__
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
+                 mask_if_unconverged, *, maxiter=None):
+        """Create a GpuJointDetrender.
+
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
+        nt_node : int
+            The time node spacing: 32, 64 or a multiple of 128.
+        nfreq_intervals : int
+            The number of equal frequency intervals, 1 to 7.
+        mask_if_unconverged : bool
+            If True, a beam whose solve does not converge has its mask cleared for the block.
+        maxiter : int or None, optional, keyword-only
+            FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16, the
+            kernels' cap); ``maxiter=1`` forces a flag on a mask that needs iterations. Not in
+            the yaml.
+
+        Raises
+        ------
+        ValueError
+            If nt_node is not a positive multiple of 32, nt_unpadded or nt_postpadding not a
+            multiple of it, nt_postpadding < nt_node, nfreq_intervals not an integer >= 1,
+            mask_if_unconverged not a bool, or maxiter not None or an integer >= 1.
+        RuntimeError
+            On the other geometry rules of the class docstring (checked by the C++ constructor).
+        """
+        if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
+            raise ValueError(f'GpuJointDetrender: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
+        if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
+            raise ValueError(f'GpuJointDetrender: expected nt_unpadded and nt_postpadding to be multiples of'
+                             f' nt_node={nt_node}, with nt_postpadding >= nt_node, got nt_unpadded={nt_unpadded},'
+                             f' nt_postpadding={nt_postpadding}')
+        if not (_is_int(nfreq_intervals) and (nfreq_intervals >= 1)):
+            raise ValueError(f'GpuJointDetrender: expected nfreq_intervals to be an integer >= 1, got {nfreq_intervals!r}')
+        if not isinstance(mask_if_unconverged, bool):
+            raise ValueError(f'GpuJointDetrender: expected mask_if_unconverged to be a bool, got {mask_if_unconverged!r}')
+        if not ((maxiter is None) or (_is_int(maxiter) and (maxiter >= 1))):
+            raise ValueError(f'GpuJointDetrender: expected maxiter to be None or an integer >= 1, got {maxiter!r}')
+
+        args = (int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
+                nfreq_intervals, mask_if_unconverged)
+        if maxiter is None:
+            self._cpp_init(*args)     # the C++ default: the kernels' cap
+        else:
+            self._cpp_init(*args, maxiter=maxiter)
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name, ``nt_node``,
+        ``nfreq_intervals`` and ``mask_if_unconverged``. (``maxiter`` is for tests and not in
+        the yaml.)"""
+        return {'class_name': 'GpuJointDetrender', 'nt_node': int(self.nt_node),
+                'nfreq_intervals': int(self.nfreq_intervals), 'mask_if_unconverged': bool(self.mask_if_unconverged)}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry. All three keys are required."""
+        cls.check_yaml_keys(d, JOINT_DETRENDER_YAML_KEYS)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'],
+                   d['mask_if_unconverged'])
