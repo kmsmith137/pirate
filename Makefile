@@ -762,13 +762,13 @@ WHEEL_FILES := $(PYFILES) $(CUDAGEN_PYFILES) $(GRPC_PYFILES) $(PIRATE_PYEXT) pir
 WHEEL_FILES += $(HFILES:%=pirate_frb/%)
 
 # Phony targets. The special targets 'build_wheel' and 'build_sdist' are needed by pip/pipmake.
-lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml
+lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml configs/chimefrb/rfi_21_03_07b.yml
 build_wheel: check_pyfiles wheel_files.txt $(PIRATE_LIB) $(PIRATE_PYEXT)
 build_sdist: check_pyfiles sdist_files.txt
 
-# The three configs/ snapshots below are written by python code (pirate_frb's command line),
+# The four configs/ snapshots below are written by python code (pirate_frb's command line),
 # running on the compiled library. So they depend on both, and a python-only edit regenerates
-# them too. Note that regenerating them needs a visible GPU (all three allocate GPU or pinned
+# them too. Note that regenerating them needs a visible GPU (all four allocate GPU or pinned
 # memory), so 'make' does too.
 SNAPSHOT_DEPS = $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES) $(PYFILES)
 
@@ -790,6 +790,15 @@ configs/example_dedispersion_plan.yml: configs/dedispersion/chord_sb2_et.yml $(S
 configs/chimefrb/rfi_21_03_07.yml: misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json $(SNAPSHOT_DEPS)
 	@mkdir -p $(@D)
 	$(PYTHON) -m pirate_frb cfrb json2yaml -w 130 $< > $@
+
+# Auto-generated from the chain above: the same chain with each of its two (GpuPolynomialDetrender,
+# GpuSplineDetrender) pairs replaced by one GpuJointDetrender, whose parameters are chosen to
+# match the pair (the time nodes' spacing gives the polynomial detrender's half-power frequency,
+# and the frequency intervals are the spline detrender's bins). Checked into git. The flags
+# below are the only place these parameters are set.
+configs/chimefrb/rfi_21_03_07b.yml: configs/chimefrb/rfi_21_03_07.yml $(SNAPSHOT_DEPS)
+	$(PYTHON) -m pirate_frb cfrb joint_chain --nt-postpadding 1024 --nt-node 512 --nfreq-intervals 6 \
+	    --mask-if-unconverged false -w 130 $< > $@
 
 # Symlink {include,lib} into python directory 'pirate_frb'.
 pirate_frb/include:

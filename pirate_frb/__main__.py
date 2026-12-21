@@ -179,7 +179,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, the Pipeline/RfiMaskPipeline containers, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, the conversion of a chain\'s detrender pairs to GpuJointDetrender (cfrb joint_chain), the Pipeline/RfiMaskPipeline containers and the committed chains in configs/chimefrb/, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
@@ -378,6 +378,7 @@ def test(args):
             chimefrb_pd_tests.test_polynomial_detrender(i)
             chimefrb_jd_tests.test_reference_joint_detrender(i)
             chimefrb_jd_tests.test_gpu_joint_detrender(i)
+            chimefrb_jd_tests.test_joint_chain(i)
             chimefrb_pipe_tests.test_pipeline(i)
             chimefrb_rme_tests.test_rfi_mask_extractor(i)
             chimefrb_geom_tests.test_transform_geometry(i)
@@ -1767,14 +1768,15 @@ def parse_cfrb(subparsers):
     """The 'cfrb' group: the CHIME FRB port (pirate_frb.chimefrb).
 
     Tools for the ported RFI chain itself -- converting the old rf_pipelines json configs,
-    timing a chain on the GPU, and surveying a directory of old data files. The port's unit
-    tests are 'pirate_frb test --cfrb' and its per-kernel timings are 'pirate_frb time
-    --cfrb'; neither belongs here.
+    deriving the chain with the joint detrender from one, timing a chain on the GPU, and
+    surveying a directory of old data files. The port's unit tests are 'pirate_frb test
+    --cfrb' and its per-kernel timings are 'pirate_frb time --cfrb'; neither belongs here.
     """
     help_text = "Subcommand for the chimefrb port: check an acqdir, time a chain, reproduce a saved RFI mask, etc. (see cfrb --help)"
     sub = _add_group(subparsers, "cfrb", help_text)
     parse_cfrb_check_acq(sub)
     parse_cfrb_json2yaml(sub)
+    parse_cfrb_joint_chain(sub)
     parse_cfrb_time_pipeline(sub)
     parse_cfrb_reproduce_rfimask(sub)
     parse_cfrb_run_acq(sub)
@@ -1933,6 +1935,75 @@ def cfrb_json2yaml(args):
                f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding} -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
               + pipeline_yaml_header(type(chain).__name__, from_json=True))
+    sys.stdout.write(yaml_string(chain_yaml_file_dict(chain), header=header, width=args.width))
+
+
+####################################   cfrb joint_chain command  ####################################
+
+
+def parse_cfrb_joint_chain(subparsers):
+    from .chimefrb.utils import YAML_WIDTH
+
+    help_text = ("Derive a chimefrb yaml chain in which each (GpuPolynomialDetrender, GpuSplineDetrender) pair"
+                 " is replaced by one GpuJointDetrender (on stdout)")
+    parser = subparsers.add_parser("joint_chain", help=help_text, description=help_text)
+    parser.set_defaults(func=cfrb_joint_chain)
+    parser.add_argument('yaml_file', metavar='PIPELINE_YML',
+                        help='a chain in the chimefrb yaml format (e.g. configs/chimefrb/rfi_21_03_07.yml)')
+    parser.add_argument('--nt-postpadding', type=int, required=True, metavar='P',
+                        help='the root key nt_postpadding of the output: the samples after each block that the'
+                             ' chain also sees (GpuJointDetrender needs at least --nt-node)')
+    parser.add_argument('--nt-node', type=int, required=True, metavar='N',
+                        help="GpuJointDetrender's time node spacing, in samples")
+    parser.add_argument('--nfreq-intervals', type=int, required=True, metavar='N',
+                        help="GpuJointDetrender's number of equal frequency intervals")
+    parser.add_argument('--mask-if-unconverged', required=True, choices=['true', 'false'],
+                        help="GpuJointDetrender's mask_if_unconverged (clear a beam's mask for the block if its"
+                             " solve does not converge)")
+    parser.add_argument('--nbeams', type=int, default=1, help='beams the output chain is BUILT at, to validate it (default 1)')
+    parser.add_argument('--nfreq', type=int, default=16384,
+                        help='channels the output chain is BUILT at (default 16384, the full CHIME band)')
+    parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
+                        help=f'channels of the RFI mask the output chain is BUILT at (default {CHIME_NFREQ_RFI})')
+    parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
+                        help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH}; see json2yaml)")
+
+
+def cfrb_joint_chain(args):
+    """A chain file -> the same chain with GpuJointDetrender, written to stdout.
+
+    chimefrb.utils.joint_chain_file_dict() does the conversion: each adjacent pair
+    (GpuPolynomialDetrender axis time, GpuSplineDetrender axis freq), at any depth, becomes one
+    GpuJointDetrender with the given parameters, a detrender in no such pair is refused, and
+    the root's nt_postpadding is set. The block length nt_unpadded is the input file's. The
+    result is then BUILT, at the geometry flags and the file's time geometry, so that a chain
+    that GpuJointDetrender's rules refuse (e.g. nt_postpadding < nt_node) never gets written;
+    and what is written is the built chain's own yaml, as in json2yaml.
+    """
+    from .chimefrb.utils import (chain_yaml_file_dict, joint_chain_file_dict, pipeline_yaml_header, read_yaml,
+                                 transform_from_yaml_dict, yaml_root_geometry, yaml_string)
+
+    if args.width < 40:
+        sys.exit(f'pirate_frb cfrb joint_chain: expected -w/--width >= 40, got {args.width} (see json2yaml)')
+    mask_if_unconverged = (args.mask_if_unconverged == 'true')
+
+    try:
+        d = joint_chain_file_dict(read_yaml(args.yaml_file), args.nt_postpadding, args.nt_node, args.nfreq_intervals,
+                                  mask_if_unconverged)
+        (d, nt_unpadded, nt_postpadding) = yaml_root_geometry(d, where=args.yaml_file)
+        chain = transform_from_yaml_dict(d, args.nbeams, args.nfreq, args.nfreq_rfi, nt_unpadded, nt_postpadding)
+    except (ValueError, RuntimeError) as e:
+        sys.exit(f'pirate_frb cfrb joint_chain: {args.yaml_file}: {e}')
+
+    # As in json2yaml: the first header line regenerates the file, every flag with the value used.
+    cmdline = (f'pirate_frb cfrb joint_chain {shlex.quote(args.yaml_file)}'
+               f' --nt-postpadding {args.nt_postpadding} --nt-node {args.nt_node}'
+               f' --nfreq-intervals {args.nfreq_intervals} --mask-if-unconverged {args.mask_if_unconverged}'
+               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi} -w {args.width}')
+    derived = (f'# Derived from {args.yaml_file}: the same chain, with each adjacent (GpuPolynomialDetrender'
+               f' axis time,\n# GpuSplineDetrender axis freq) pair replaced by one GpuJointDetrender, and'
+               f' nt_postpadding {args.nt_postpadding}.\n\n')
+    header = f'# Created with: {cmdline}\n\n' + derived + pipeline_yaml_header(type(chain).__name__)
     sys.stdout.write(yaml_string(chain_yaml_file_dict(chain), header=header, width=args.width))
 
 
@@ -2103,7 +2174,8 @@ def cfrb_reproduce_rfimask(args):
 def _chimefrb_config_path(name):
     """configs/chimefrb/<name> in the source tree (configs/ is not packaged, but the install is
     editable)."""
-    return os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'configs', 'chimefrb', name)
+    from .chimefrb.utils import source_configs_dir
+    return os.path.join(source_configs_dir(), name)
 
 
 def parse_cfrb_run_acq(subparsers):

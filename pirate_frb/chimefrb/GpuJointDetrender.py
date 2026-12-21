@@ -46,7 +46,9 @@ class GpuJointDetrender(GpuPythonTransform):
     one second per beam and launch at 16384 channels. It runs its small eigendecompositions in
     numpy on the CPU, so set OMP_NUM_THREADS / OPENBLAS_NUM_THREADS on a shared machine.
 
-    The yaml form has the three parameters, all required::
+    ``configs/chimefrb/rfi_21_03_07b.yml`` is the old CHIME chain with its two detrender pairs
+    (GpuPolynomialDetrender, GpuSplineDetrender) replaced by this class (``pirate_frb cfrb
+    joint_chain``). The yaml form has the three parameters, all required::
 
         class_name: GpuJointDetrender
         nt_node: 512

@@ -94,7 +94,10 @@ ported transform should follow it (constructor: geometry first, then the semanti
 parameters in the old code's order, then performance knobs; the class name passed to the
 base is what prefixes its error messages), and only transforms
 with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts an
-old json chain to the yaml form, and `pirate_frb cfrb time_pipeline` times one on the GPU.
+old json chain to the yaml form, `pirate_frb cfrb joint_chain` derives from a yaml chain the same
+chain with each (`GpuPolynomialDetrender`, `GpuSplineDetrender`) pair replaced by one
+`GpuJointDetrender` (that is how `configs/chimefrb/rfi_21_03_07b.yml` is made), and `pirate_frb
+cfrb time_pipeline` times a chain on the GPU.
 A chain's yaml file records its time geometry, as two keys at the root (after `class_name`):
 `nt_unpadded`, and `nt_postpadding` (0 if absent). Only the root carries them. It does not
 record the channel counts, so its readers take those

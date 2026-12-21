@@ -1506,7 +1506,7 @@ def _sec_chimefrb(rep, ndraw):
         (_, _, _, U, P) = tgt.random_geometry(rng)
         geom_long += (P > U)
 
-    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as every chain in configs/ runs')
+    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as rfi_21_03_07.yml runs')
     rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
              "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
     # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
@@ -1598,6 +1598,22 @@ def _sec_chimefrb(rep, ndraw):
              'the comparisons are held to 1e-10')
     rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
              'the cutoff of the pseudo-inverse acts on a real direction')
+
+    # ---- joint_chain_file_dict()'s cases
+
+    rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',
+                consumer='test --cfrb: test_joint_chain')
+
+    cases = [jdt.random_joint_chain_case(rng) for _ in range(ndraw)]
+    rep.rate('converted (no fault)', sum(c['fault'] is None for c in cases), ndraw, (45, 80),
+             'the expected dict, and the result builds')
+    rep.rate('converted, 2 or more pairs', sum((c['fault'] is None) and (c['npairs'] >= 2) for c in cases), ndraw,
+             (20, 60), 'several pairs, as in the production chain')
+    rep.rate('converted, a pair inside a nested container', sum((c['fault'] is None) and c['deep'] for c in cases),
+             ndraw, (15, 55), 'a pair at depth, as inside the production chain\'s RfiMaskPipeline')
+    rep.rate('no pair at all', sum(c['fault'] == 'no pair' for c in cases), ndraw, (1, 12), 'refused')
+    for f in jdt._JOINT_FAULTS:
+        rep.rate(f'refused: {f}', sum(c['fault'] == f for c in cases), ndraw, (1, 15), 'a broken pair')
 
 
 def report_coverage(select=(), scale=1.0):

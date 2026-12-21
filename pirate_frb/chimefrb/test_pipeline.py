@@ -25,7 +25,8 @@ holding an RfiMaskPipeline and two leaves, in a random order -- launches it, che
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
 only: a hardcoded legacy json (the old rf_pipelines format) exercising every branch of the
 reader, and the legacy chains it must refuse, with their messages; the root keys of a chain file
-(nt_unpadded, nt_postpadding) and the legacy json's block length; a list of arguments that
+(nt_unpadded, nt_postpadding) and the legacy json's block length; every committed yaml file in
+configs/chimefrb/ (each chain builds and writes back its own dict); a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
 launch_checked() receives, the stream, the error messages); one smoke launch of a chain of the
 REAL transforms (which catches a scratch accounting error, since the C++ transforms assert
@@ -1009,11 +1010,58 @@ def _check_example_transform(cp, rng):
 # -------------------------------------------------------------------------------------------------
 
 
+# The channel counts of CHIME's data, at which the committed chains are meant to run: one beam,
+# 16384 channels, a mask of 1024 coarse channels (the defaults of pirate_frb cfrb json2yaml,
+# joint_chain and time_pipeline). A chain file records only its time geometry.
+_CHIME_CHANNELS = dict(nbeams=1, nfreq=16384, nfreq_rfi=1024)
+
+
+def _check_config_files(verbose=False):
+    """Every yaml file in configs/chimefrb/ is readable as what it is. A chain file (one with a
+    root ``class_name``) must build at CHIME's channel counts and at its own time geometry (its
+    root keys), and write back exactly the dict in the file: so a committed chain that 'make' was
+    not rerun on after a change of the format, or of a transform's yaml keys, fails here. Any
+    other file there is a dedispersion config (ChimeDedisperser's), which must parse.
+
+    The directory is in the source tree, which a non-editable install does not have: then this
+    says so (with ``verbose``) and checks nothing."""
+
+    import glob
+    from ..pirate_pybind11 import DedispersionConfig
+    from .utils import chain_yaml_file_dict, read_yaml, source_configs_dir, yaml_root_geometry
+
+    paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
+    if not paths:
+        if verbose:
+            atomic_print(f'    test_pipeline: no yaml files in {source_configs_dir()} (not an editable install?),'
+                         f' the committed configs were not checked')
+        return
+
+    nchains = 0
+    for path in paths:
+        d = read_yaml(path)
+        if isinstance(d, dict) and ('class_name' in d):
+            (d2, nt_unpadded, nt_postpadding) = yaml_root_geometry(d, where=path)
+            chain = transform_from_yaml_dict(d2, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                                             **_CHIME_CHANNELS)
+            assert chain_yaml_file_dict(chain) == d, \
+                f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
+            nchains += 1
+            del chain
+        else:
+            DedispersionConfig.from_yaml(path)
+
+    # The two committed chains at least (rfi_21_03_07.yml, rfi_21_03_07b.yml), so that the check
+    # cannot become vacuous unnoticed (e.g. if the chain files stopped being recognized above).
+    assert nchains >= 2, f'expected at least 2 chain files in {source_configs_dir()}, found {nchains}'
+
+
 def test_pipeline(iteration=0, rng=None, verbose=False):
     """One random pipeline of toy transforms, launched and checked against its closed-form
     result, then round-tripped through yaml; on iteration 0, also the legacy json reader, the
-    refused arguments, GpuPythonTransform's contract for a python transform, the device rules, a
-    smoke launch of the real transforms, and ExamplePythonTransform."""
+    committed configs/chimefrb/ files, the refused arguments, GpuPythonTransform's contract for a
+    python transform, the device rules, a smoke launch of the real transforms, and
+    ExamplePythonTransform."""
 
     try:
         import cupy as cp
@@ -1061,6 +1109,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     if iteration == 0:
         _check_legacy_json()
         _check_root_keys()
+        _check_config_files(verbose)
         _check_arguments()
         _check_base_class(cp)
         _check_container_base(cp)

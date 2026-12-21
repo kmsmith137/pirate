@@ -36,6 +36,18 @@ documentation snapshots (do not edit them by hand; regenerate by running
   pirate_frb cfrb time_pipeline configs/chimefrb/rfi_21_03_07.yml --nbeams 1 8
   ```
 
+  `rfi_21_03_07b.yml` is auto-generated from `rfi_21_03_07.yml` by the Makefile (`pirate_frb
+  cfrb joint_chain`) and checked into git (do not edit it by hand either). It is the same chain
+  with each of its two detrender pairs (`GpuPolynomialDetrender` in time, then
+  `GpuSplineDetrender` in frequency) replaced by one `GpuJointDetrender`, and a postpadding of
+  1024 samples, which the joint detrender needs. Its parameters are set in the Makefile rule
+  only: time nodes every 512 samples (the polynomial detrender's half-power frequency) and 6
+  frequency intervals (the spline detrender's bins), and no masking of unconverged beams.
+
+  `python -m pirate_frb test --cfrb` builds every chain here at CHIME's channel counts and checks
+  that it writes back the file's own contents, which fails if `make` was not rerun after a
+  change of the format.
+
   `dedisperser_nosb.yml` and `dedisperser_sb.yml` are dedispersion configs (the format of
   `dedispersion/` below) for `ChimeDedisperser`, which dedisperses one beam of CHIME data
   with pirate's kernels. Their trees are those of `dedispersion/chime.yml`, in float32, at

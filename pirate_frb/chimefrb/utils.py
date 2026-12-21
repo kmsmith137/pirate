@@ -96,6 +96,8 @@ SERIALIZATION.
   time_pipeline``, through :func:`yaml_root_geometry`) take them off; arguments of the same
   names override them. A ``from_yaml_dict()`` never sees them, so a nested container that
   carries them, or a root dict handed to ``from_yaml_dict()`` directly, is refused.
+  ``pirate_frb cfrb joint_chain`` derives a chain file from another, with its detrender pairs
+  replaced by GpuJointDetrender (:func:`joint_chain_file_dict`).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
   through :func:`legacy_chain_from_json`, not ``from_json_dict`` directly, because of the
@@ -110,6 +112,7 @@ class names first.
 
 import copy
 import json
+import os
 import sys
 
 import numpy as np
@@ -125,6 +128,14 @@ CHIME_FREQ_RANGE = (400.0, 800.0)
 
 # float32 elements per 128-byte GPU cache line (constants::bytes_per_gpu_cache_line in C++).
 SCRATCH_ALIGN = 32
+
+
+def source_configs_dir():
+    """``configs/chimefrb/`` in pirate's source tree: the committed RFI chains and CHIME
+    dedispersion configs. ``configs/`` is not packaged, so the directory exists only in an
+    editable install (as in a development workspace); a caller that may run elsewhere checks."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                        'configs', 'chimefrb')
 
 
 def padded_scratch_nelts(nelts):
@@ -576,6 +587,89 @@ def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, where='yaml fil
         nt_postpadding = found.get('nt_postpadding', 0)
 
     return (d, int(nt_unpadded), int(nt_postpadding))
+
+
+# The pair of detrenders that joint_chain_file_dict() replaces, as (class_name, axis): the old
+# chain's time detrender immediately followed by its frequency detrender, which is how both
+# detrender positions of rfi_21_03_07.yml look.
+JOINT_CHAIN_PAIR = (('GpuPolynomialDetrender', 'time'), ('GpuSplineDetrender', 'freq'))
+
+
+def joint_chain_file_dict(d, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged):
+    """A chain file's dict with its detrenders replaced by :class:`GpuJointDetrender`: the
+    conversion that ``pirate_frb cfrb joint_chain`` writes out (``configs/chimefrb/rfi_21_03_07b.yml``
+    is made from ``rfi_21_03_07.yml`` this way).
+
+    ``d`` is the dict of a chain FILE, root keys included (``read_yaml()`` of the file). The
+    result is a new dict holding the same chain, except that
+
+    - every ADJACENT pair of a ``GpuPolynomialDetrender`` with ``axis: time`` followed by a
+      ``GpuSplineDetrender`` with ``axis: freq``, in any ``transforms`` list at any depth, is
+      replaced by one ``GpuJointDetrender`` with the given ``nt_node``, ``nfreq_intervals`` and
+      ``mask_if_unconverged``. The pair's own parameters are dropped: matching the joint
+      detrender to them is the caller's business;
+    - the root key ``nt_postpadding`` is set to the argument (GpuJointDetrender needs a
+      postpadding of at least ``nt_node``).
+
+    Raises ValueError, naming the element, if a polynomial or spline detrender is not part of such
+    a pair (alone, with another axis, or in the other order), so that a chain is never half
+    converted; and if the chain has no pair at all. ``d`` is not modified, and nothing is built
+    here: the caller builds the result to validate it, which is where GpuJointDetrender's
+    geometry rules are checked.
+    """
+
+    if not isinstance(d, dict):
+        raise ValueError(f'joint_chain_file_dict: expected the dict of a chain file, got {type(d).__name__}')
+
+    detrenders = [name for (name, _) in JOINT_CHAIN_PAIR]
+    joint = {'class_name': 'GpuJointDetrender', 'nt_node': nt_node, 'nfreq_intervals': nfreq_intervals,
+             'mask_if_unconverged': mask_if_unconverged}
+    npairs = 0
+
+    def class_and_axis(t):
+        return (t.get('class_name'), t.get('axis')) if isinstance(t, dict) else (None, None)
+
+    def refuse(where, t):
+        (name, axis) = class_and_axis(t)
+        raise ValueError(f'joint_chain_file_dict: {where} is a {name} with axis {axis!r} that is not part of an'
+                         f' adjacent pair ({JOINT_CHAIN_PAIR[0][0]} with axis {JOINT_CHAIN_PAIR[0][1]!r}, then'
+                         f' {JOINT_CHAIN_PAIR[1][0]} with axis {JOINT_CHAIN_PAIR[1][1]!r}): only such pairs are'
+                         f' replaced, and converting the rest would leave the chain half converted')
+
+    def convert(node, where):
+        # A leaf (no 'transforms' list) is copied as it is; a container gets its list converted.
+        nonlocal npairs
+        if not (isinstance(node, dict) and isinstance(node.get('transforms'), list)):
+            return copy.deepcopy(node)
+
+        (ts, out, i) = (node['transforms'], [], 0)
+        while i < len(ts):
+            here = f'{where}transforms[{i}]'
+            if class_and_axis(ts[i])[0] in detrenders:
+                nxt = ts[i+1] if (i + 1 < len(ts)) else None
+                if (class_and_axis(ts[i]), class_and_axis(nxt)) != JOINT_CHAIN_PAIR:
+                    refuse(here, ts[i])
+                out.append(dict(joint))
+                npairs += 1
+                i += 2
+            else:
+                out.append(convert(ts[i], f'{here}.'))
+                i += 1
+
+        return {k: (out if (k == 'transforms') else copy.deepcopy(v)) for (k, v) in node.items()}
+
+    if class_and_axis(d)[0] in detrenders:
+        refuse('the root', d)
+    out = convert(d, '')
+    if npairs == 0:
+        raise ValueError(f'joint_chain_file_dict: the chain has no adjacent ({JOINT_CHAIN_PAIR[0][0]},'
+                         f' {JOINT_CHAIN_PAIR[1][0]}) pair to replace')
+
+    # The root keys in their usual order (chain_yaml_file_dict): class_name, nt_unpadded, nt_postpadding.
+    root = {k: out[k] for k in ('class_name', 'nt_unpadded') if k in out}
+    root['nt_postpadding'] = nt_postpadding
+    root.update((k, v) for (k, v) in out.items() if k not in root)
+    return root
 
 
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml
