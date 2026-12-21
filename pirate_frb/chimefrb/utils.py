@@ -76,10 +76,17 @@ SERIALIZATION.
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
+- A chain FILE (``write_yaml_file()``, ``pirate_frb cfrb json2yaml``) is the root transform's
+  dict with two more keys after ``class_name``: ``nt_unpadded`` and ``nt_postpadding``, the
+  time geometry the chain is meant to run at (:func:`chain_yaml_file_dict`). Only the root of
+  a file carries them, and only the file readers (``read_yaml_file()``, ``pirate_frb cfrb
+  time_pipeline``, through :func:`yaml_root_geometry`) take them off; arguments of the same
+  names override them. A ``from_yaml_dict()`` never sees them, so a nested container that
+  carries them, or a root dict handed to ``from_yaml_dict()`` directly, is refused.
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
   through :func:`legacy_chain_from_json`, not ``from_json_dict`` directly, because of the
-  ``mask_counter`` rule described there.
+  ``mask_counter`` rule and the block length described there.
 
 HOW A class_name BECOMES A CLASS. :func:`resolve_class` looks the name up first among the
 ``classes`` the caller passed in (matched by ``__name__``; this is how a transform you wrote
@@ -360,10 +367,34 @@ def _legacy_leaves(d):
         yield d
 
 
-def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+def legacy_clipper_nt_chunk(d):
+    """The ``nt_chunk`` that the clippers (``intensity_clipper``, ``std_dev_clipper``) of a
+    legacy json tree agree on, ignoring the ones with 0 (which meant "the whole block"); None if
+    every clipper has 0, or there is none. Raises ValueError if two clippers disagree: in
+    pirate a clipper's chunk is the block, so such a chain has no single block length."""
+    values = {}
+    for e in _legacy_leaves(d):
+        if isinstance(e, dict) and (e.get('class_name') in ('intensity_clipper', 'std_dev_clipper')):
+            n = int(e.get('nt_chunk', 0))
+            if n != 0:
+                values.setdefault(n, e['class_name'])
+    if len(values) > 1:
+        raise ValueError(f'the legacy clippers disagree on nt_chunk ({sorted(values)}); pirate runs every'
+                         f' clipper on the whole block, so they must all have the same nt_chunk (or 0)')
+    return next(iter(values)) if values else None
+
+
+def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
     """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given
     geometry: the entry point for a legacy file (``Pipeline.read_json_file`` and
     ``pirate_frb cfrb json2yaml`` both come here).
+
+    THE BLOCK LENGTH. A legacy chain has no geometry of its own, but its clippers carry an
+    ``nt_chunk``, and a pirate clipper's chunk is the whole block. So the clippers must agree
+    on it (:func:`legacy_clipper_nt_chunk`; 0 is a wildcard), and ``nt_unpadded=None`` means
+    that common value -- which is then required: a chain whose clippers all have 0, or that
+    has none, needs ``nt_unpadded`` given. A given ``nt_unpadded`` must equal it.
+    ``nt_postpadding=None`` means 0: the old code had no postpadding.
 
     THE LAST ``mask_counter`` IS THE EXTRACTION POINT. The old CHIME L1 server saved the RFI
     mask at the last ``mask_counter`` of its chain, in document order, and used the others
@@ -400,6 +431,19 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadd
                          f" mask_counter ({clippers_after}). The old L1 server refused such a"
                          f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
                          fd=2)
+
+    common = legacy_clipper_nt_chunk(d)
+    if nt_unpadded is None:
+        if common is None:
+            raise ValueError('legacy_chain_from_json: the chain has no clipper with a nonzero nt_chunk,'
+                             ' so the block length must be given (nt_unpadded=..., or --nt-unpadded)')
+        nt_unpadded = common
+    elif (common is not None) and (common != nt_unpadded):
+        raise ValueError(f'legacy_chain_from_json: the clippers have nt_chunk={common}, but'
+                         f' nt_unpadded={nt_unpadded} was given; a clipper\'s chunk is the block, so'
+                         f' the two must agree')
+    if nt_postpadding is None:
+        nt_postpadding = 0
 
     chain = transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
@@ -466,9 +510,59 @@ def pipeline_yaml_header(class_name, from_json=False):
 
     lines += ['To read it:',
               f'  pipeline = pirate_frb.chimefrb.{class_name}.read_yaml_file'
-              '(filename, nbeams=..., nfreq=..., nfreq_rfi=..., ntime=...)']
+              '(filename, nbeams=..., nfreq=..., nfreq_rfi=...)']
 
     return ''.join(f'# {line}\n' for line in lines) + '\n'
+
+
+# The keys that the root of a chain FILE carries besides the root transform's own (the module
+# docstring, SERIALIZATION): the time geometry the chain is meant to run at, in this order.
+YAML_ROOT_KEYS = ('nt_unpadded', 'nt_postpadding')
+
+
+def chain_yaml_file_dict(chain):
+    """What a chain FILE holds: ``chain.to_yaml_dict()`` with the root keys ``nt_unpadded``
+    and ``nt_postpadding`` (the chain's own) inserted after ``class_name``."""
+    d = chain.to_yaml_dict()
+    root = {'class_name': d['class_name'], 'nt_unpadded': int(chain.nt_unpadded),
+            'nt_postpadding': int(chain.nt_postpadding)}
+    root.update((k, v) for (k, v) in d.items() if k != 'class_name')
+    return root
+
+
+def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, where='yaml file'):
+    """The inverse of :func:`chain_yaml_file_dict`, for the readers of a chain file: returns
+    ``(d2, nt_unpadded, nt_postpadding)``, where ``d2`` is a copy of the root dict ``d`` without
+    the root keys, ready for the root transform's ``from_yaml_dict()``.
+
+    An argument that is not None overrides the file's value. ``nt_unpadded`` is required, from
+    the file or the argument; ``nt_postpadding`` defaults to 0. ``where`` (the file name, say)
+    starts the messages. Raises ValueError if ``d`` is not a dict, a root key is not an
+    integer, or ``nt_unpadded`` is in neither place. The values themselves are checked when
+    the transforms are built (:class:`GpuTransform`)."""
+
+    if not isinstance(d, dict):
+        raise ValueError(f'{where}: expected a yaml mapping at the root, got {type(d).__name__}')
+
+    d = dict(d)
+    found = {}
+    for k in YAML_ROOT_KEYS:
+        if k in d:
+            v = d.pop(k)
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ValueError(f'{where}: the root key {k!r} must be an integer, got {v!r}')
+            found[k] = v
+
+    if nt_unpadded is None:
+        nt_unpadded = found.get('nt_unpadded')
+        if nt_unpadded is None:
+            raise ValueError(f"{where}: no 'nt_unpadded' at the root of the file, and none given (the"
+                             f" nt_unpadded= argument, or --nt-unpadded): the block length the chain runs"
+                             f" at must come from one of the two")
+    if nt_postpadding is None:
+        nt_postpadding = found.get('nt_postpadding', 0)
+
+    return (d, int(nt_unpadded), int(nt_postpadding))
 
 
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml
@@ -486,7 +580,7 @@ class _YamlDumper(yaml.SafeDumper):
     a list (``freq_range: [400.0, 800.0]``, one ``[lo, hi]`` per mask range), and a mapping,
     which is how a transform's parameters end up on one line
 
-        - {class_name: GpuStdDevClipper, nt_chunk: 4096, axis: freq, sigma: 3.0, Df: 1, ...}
+        - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
 
     rather than nine. Anything holding a list or another mapping -- the two pipeline classes,
     and GpuBadChannelMask with its list of mask ranges -- stays in block style, so the

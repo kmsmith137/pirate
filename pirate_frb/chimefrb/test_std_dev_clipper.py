@@ -337,7 +337,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     in_w = good.astype(np.float32)
     W64 = in_w.astype(np.float64)
 
-    sd = GpuStdDevClipper(B, F, T, 0, T, axis, sigma, Df, Dt, two_pass, warps)
+    sd = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
     assert (sd.nfreq_rfi == F) and (sd.scratch_nelts > 0)
     w_gpu = _run_gpu(cp, sd, in_i, good)
     v_gpu = _run_statistic(cp, sd, in_i, good)
@@ -380,7 +380,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # the intensity through exactly; (w*i)/w would move the variances by roundoff, and a stage-2 decision
     # within roundoff of its threshold would then flip.
     if (Df, Dt) == (1, 1) and (axis == 'freq'):
-        sd_t = GpuStdDevClipper(B, T, F, 0, F, 'time', sigma, 1, 1, two_pass, warps)
+        sd_t = GpuStdDevClipper(B, T, F, 0, 'time', sigma, 1, 1, two_pass, warps)
         w_t = _run_gpu(cp, sd_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
                        np.ascontiguousarray(np.swapaxes(good, 1, 2)))
         assert np.array_equal(np.swapaxes(w_t, 1, 2), w_gpu), \
@@ -411,7 +411,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # only the step-4 kernels (StdDevClipper.hpp), which involve no statistic.
     for w2 in WARP_COUNTS:
         if w2 != warps:
-            sd2 = GpuStdDevClipper(B, F, T, 0, T, axis, sigma, Df, Dt, two_pass, w2)
+            sd2 = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, w2)
             assert np.array_equal(_run_gpu(cp, sd2, in_i, good), w_gpu), \
                 f'warps_per_block {warps} vs {w2}: different result'
 
@@ -428,7 +428,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
 
     # Structural check 8: B is a spectator.
     if B > 1:
-        sd1 = GpuStdDevClipper(1, F, T, 0, T, axis, sigma, Df, Dt, two_pass, warps)
+        sd1 = GpuStdDevClipper(1, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
         for b in range(B):
             assert np.array_equal(_run_gpu(cp, sd1, in_i[b:b+1], good[b:b+1])[0], w_gpu[b]), \
                 f'beam {b} depends on the other beams'

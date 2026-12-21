@@ -1875,7 +1875,13 @@ def parse_cfrb_json2yaml(subparsers):
     parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
                         help=f'channels of the RFI mask the chain is BUILT at (default {CHIME_NFREQ_RFI}, the coarse'
                              f' channels of CHIME\'s data)')
-    parser.add_argument('--ntime', type=int, default=4096, help='time samples the chain is BUILT at (default 4096)')
+    parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
+                        help='the block length the chain is BUILT at, and the root key nt_unpadded of the yaml'
+                             ' (default: the nt_chunk the legacy clippers agree on; required if they all have 0;'
+                             ' if given, it must equal theirs)')
+    parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
+                        help='the samples after each block that the chain also sees, the root key nt_postpadding'
+                             ' of the yaml (default 0, as in the old code)')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH});"
                              f" a soft target, since the break falls at the last comma that fits, and a"
@@ -1886,15 +1892,18 @@ def cfrb_json2yaml(args):
     """A legacy rf_pipelines json chain -> chimefrb yaml, written to stdout.
 
     The geometry flags are needed to BUILD the chain -- every transform is constructed for a
-    block shape -- but the yaml records no geometry, and can be read back at any shape the
-    transforms accept. The chain's last mask_counter becomes an RfiMaskExtractor and the
+    block shape. The yaml records the time geometry (the root keys nt_unpadded and
+    nt_postpadding, which the readers can override) but not the channel counts, and can be read
+    back at any channel count the transforms accept. The block length defaults to the legacy
+    clippers' common nt_chunk (chimefrb.utils.legacy_chain_from_json, which also refuses
+    clippers that disagree). The chain's last mask_counter becomes an RfiMaskExtractor and the
     others are skipped (chimefrb.utils.legacy_chain_from_json). Notes from the conversion
     (elements skipped because they have no pirate counterpart, the CHIME band assumed for
     badchannel_mask, a clipper after the extraction point) go to stderr, so that stdout is
     clean yaml.
     """
-    from .chimefrb.utils import (legacy_chain_from_json, pipeline_yaml_header, read_json,
-                                 yaml_string)
+    from .chimefrb.utils import (chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header,
+                                 read_json, yaml_string)
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -1904,7 +1913,7 @@ def cfrb_json2yaml(args):
 
     try:
         chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi,
-                                       nt_unpadded=args.ntime, nt_postpadding=0)
+                                       nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
     if chain is None:
@@ -1912,15 +1921,16 @@ def cfrb_json2yaml(args):
 
     # First header line: a command line that regenerates this file, so that a reader knows
     # the geometry the chain was built at and can reproduce the layout. Built from the parsed
-    # arguments rather than sys.argv, so that every flag appears with the value used even when
-    # it was left at its default. The 'pirate_frb' prefix is literal (argv[0] is the
-    # __main__.py path under 'python -m pirate_frb').
+    # arguments and the chain rather than sys.argv, so that every flag appears with the value
+    # used even when it was left at its default (the block length then comes from the
+    # clippers). The 'pirate_frb' prefix is literal (argv[0] is the __main__.py path under
+    # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
-               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi} --ntime {args.ntime}'
-               f' -w {args.width}')
+               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi}'
+               f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding} -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
               + pipeline_yaml_header(type(chain).__name__, from_json=True))
-    sys.stdout.write(yaml_string(chain.to_yaml_dict(), header=header, width=args.width))
+    sys.stdout.write(yaml_string(chain_yaml_file_dict(chain), header=header, width=args.width))
 
 
 ####################################   cfrb time_pipeline command  ##################################
@@ -1943,7 +1953,11 @@ def parse_cfrb_time_pipeline(subparsers):
     parser.add_argument('--nfreq', type=int, default=16384, help='channels (default 16384, the full CHIME band)')
     parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
                         help=f'channels of the RFI mask (default {CHIME_NFREQ_RFI}, the coarse channels of CHIME\'s data)')
-    parser.add_argument('--ntime', type=int, default=4096, help='time samples per chunk (default 4096)')
+    parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
+                        help='time samples per chunk, overriding the root key nt_unpadded of the file')
+    parser.add_argument('--nt-postpadding', type=int, default=None, metavar='P',
+                        help='samples after each chunk that the chain also sees, overriding the root key'
+                             ' nt_postpadding of the file (0 if the file has none)')
     parser.add_argument('--nchunks', type=int, default=32, help='chunks per timed run (default 32)')
     parser.add_argument('--tsamp', type=float, default=CHIME_TSAMP_MS,
                         help=f'sampling time in ms (default {CHIME_TSAMP_MS}, as in CHIME)')
@@ -1965,13 +1979,16 @@ def cfrb_time_pipeline(args):
     the stream advances by nt_unpadded per launch.
     """
     import cupy as cp
-    from .chimefrb.utils import read_yaml, transform_from_yaml_dict
+    from .chimefrb.utils import read_yaml, transform_from_yaml_dict, yaml_root_geometry
 
     ksgpu.set_cuda_device(args.gpu)
 
-    d = read_yaml(args.yaml_file)
+    try:
+        (d, nt_unpadded, nt_postpadding) = yaml_root_geometry(read_yaml(args.yaml_file), args.nt_unpadded,
+                                                              args.nt_postpadding, where=args.yaml_file)
+    except ValueError as e:
+        sys.exit(f'pirate_frb cfrb time_pipeline: {e}')
     (nfreq, nfreq_rfi, nchunks) = (args.nfreq, args.nfreq_rfi, args.nchunks)
-    (nt_unpadded, nt_postpadding) = (args.ntime, 0)
     nt_padded = nt_unpadded + nt_postpadding
     chunk_sec = nt_unpadded * args.tsamp * 1.0e-3      # stream seconds in one chunk, for one beam
 
@@ -2043,8 +2060,12 @@ def parse_cfrb_reproduce_rfimask(subparsers):
     parser.add_argument('-p', '--prescale', type=float, default=1.0,
                         help=f'multiply the intensity by this at decode time (default 1; the real-time'
                              f' pipeline used {REALTIME_PRESCALE:g})')
-    parser.add_argument('--ntime', type=int, default=4096,
-                        help='the block length the chain is built at (default 4096, as the L1 server ran it)')
+    parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
+                        help='the block length the chain is built at, overriding the root key nt_unpadded of the'
+                             ' file (the L1 server ran 4096)')
+    parser.add_argument('--nt-postpadding', type=int, default=None, metavar='P',
+                        help='the samples after each block that the chain also sees, overriding the root key'
+                             ' nt_postpadding of the file')
     parser.add_argument('--nfiles', type=int, default=0, metavar='N',
                         help='after trimming, use only the first N files (a multiple of the chunks per block), for a quick run')
     parser.add_argument('--nthreads', type=int, default=4, help='file-reading threads (default 4)')
@@ -2061,7 +2082,8 @@ def cfrb_reproduce_rfimask(args):
     from .chimefrb.reproduce_rfimask import reproduce_rfimask
 
     try:
-        status = reproduce_rfimask(args.acqdir, args.yaml_file, prescale=args.prescale, nt_unpadded=args.ntime,
+        status = reproduce_rfimask(args.acqdir, args.yaml_file, prescale=args.prescale,
+                                   nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding,
                                    nfiles=args.nfiles, nthreads=args.nthreads, gpu=args.gpu,
                                    pinned=args.pinned, verbose=args.verbose)
     except (ValueError, RuntimeError) as e:
@@ -2122,8 +2144,11 @@ def cfrb_run_acq(args):
         # The chain's transforms keep GPU memory from their construction, on the current
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
-            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
-                                            nt_unpadded=ntime, nt_postpadding=0)
+            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI)
+        # The block length is the dedisperser's chunk; the chain file must have been written for it.
+        if chain.nt_unpadded != ntime:
+            raise ValueError(f'{args.rfi} has nt_unpadded={chain.nt_unpadded}, but {args.config} has'
+                             f' time_samples_per_chunk={ntime}; the RFI chain runs on the dedisperser\'s chunks')
         s = ChimeOfflineDedisperser(config, chain, seed=args.seed, prelude=not args.no_prelude,
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)

@@ -157,6 +157,11 @@ class GpuTransformInjections:
                 parts.append(f"missing key(s) {sorted(want - got)}")
             if got - want:
                 parts.append(f"unexpected key(s) {sorted(got - want)}")
+            # The root keys of a chain file, met where they do not belong: say where they do.
+            if (got - want) & {'nt_unpadded', 'nt_postpadding'}:
+                parts.append("('nt_unpadded' and 'nt_postpadding' belong at the root of a chain file"
+                             " only, where read_yaml_file() takes them; a nested transform, or a dict"
+                             " handed to from_yaml_dict(), must not carry them)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
@@ -316,6 +321,27 @@ class GpuWrmsKernelInjections:
 # methods follow. GpuBadChannelMask also wraps its constructor, to normalize the MHz ranges.
 
 
+def _refuse_clipper_nt_chunk(cls, d):
+    """A clipper's yaml form has no 'nt_chunk': its chunk is the whole block it is given. A
+    file that carries the key gets a message saying what to do, where check_yaml_keys() would
+    only say "unexpected key"."""
+    if isinstance(d, dict) and ('nt_chunk' in d):
+        raise ValueError(f"{cls.__name__}.from_yaml_dict: got the key 'nt_chunk', which a clipper does"
+                         f" not take: its statistics cover the whole block it is given (nt_padded"
+                         f" samples), and the block length is the file's root key 'nt_unpadded'. Delete"
+                         f" the key from every clipper, and put 'nt_unpadded: <the clippers' nt_chunk>'"
+                         f" at the root of the file if it is not there")
+
+
+def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
+    """The legacy json 'nt_chunk' of a clipper must be 0 (the whole block) or the block length,
+    nt_unpadded: a clipper's statistics cover one block (with its postpadding, if any)."""
+    if d['nt_chunk'] not in (0, nt_unpadded):
+        raise ValueError(f"{cls.__name__}.from_json_dict: the legacy clipper has nt_chunk={d['nt_chunk']},"
+                         f" but the chain is being built at nt_unpadded={nt_unpadded}; a clipper's"
+                         f" chunk is the block (nt_chunk 0, or equal to nt_unpadded)")
+
+
 def _check_clipper_geometry(cls, method, nfreq, nfreq_rfi):
     """A clipper's mask has one channel per channel of the intensity, so its constructor takes
     no nfreq_rfi. The yaml and json factories take one, like every other transform's, and
@@ -409,7 +435,7 @@ class GpuBadChannelMaskInjections:
 
 # The yaml keys of GpuIntensityClipper, which are also its constructor's argument names after
 # the geometry.
-INTENSITY_CLIPPER_YAML_KEYS = ('nt_chunk', 'axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass')
+INTENSITY_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass')
 
 
 @ksgpu.inject_methods(GpuIntensityClipper)
@@ -420,9 +446,9 @@ class GpuIntensityClipperInjections:
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters
-        (``nt_chunk``, ``axis`` as 'freq'/'time'/'none', ``sigma``, ``niter``,
-        ``iter_sigma``, ``Df``, ``Dt``, ``two_pass``)."""
-        return {'class_name': 'GpuIntensityClipper', 'nt_chunk': int(self.nt_chunk),
+        (``axis`` as 'freq'/'time'/'none', ``sigma``, ``niter``, ``iter_sigma``, ``Df``,
+        ``Dt``, ``two_pass``)."""
+        return {'class_name': 'GpuIntensityClipper',
                 'axis': self.axis, 'sigma': float(self.sigma),
                 'niter': int(self.niter), 'iter_sigma': float(self.iter_sigma),
                 'Df': int(self.Df), 'Dt': int(self.Dt), 'two_pass': bool(self.two_pass)}
@@ -430,30 +456,31 @@ class GpuIntensityClipperInjections:
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
-        ``nfreq == nfreq_rfi``."""
+        ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
+        _refuse_clipper_nt_chunk(cls, d)
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
-        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, d['nt_chunk'], d['axis'], d['sigma'],
+        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['niter'], d['iter_sigma'], d['two_pass'])
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """From the legacy rf_pipelines json element (``class_name: intensity_clipper``),
-        applying two of its conventions: ``nt_chunk == 0`` means the whole block (here
-        ``nt_padded``), and ``iter_sigma == 0`` means ``sigma``. Raises unless
-        ``nfreq == nfreq_rfi``."""
+        applying its convention that ``iter_sigma == 0`` means ``sigma``. Its ``nt_chunk`` must
+        be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the clipper's chunk is
+        the block. Raises unless ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'intensity_clipper',
                         ['axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
         _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
-        nt_chunk = d['nt_chunk'] if d['nt_chunk'] else (nt_unpadded + nt_postpadding)
+        _clipper_nt_chunk_from_json(cls, d, nt_unpadded)
         iter_sigma = d['iter_sigma'] if d['iter_sigma'] else d['sigma']
-        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, nt_chunk, axis_from_json(d['axis']), d['sigma'],
+        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, axis_from_json(d['axis']), d['sigma'],
                    d['Df'], d['Dt'], d['niter'], iter_sigma, d['two_pass'])
 
 
 # The yaml keys of GpuStdDevClipper, which are also its constructor's argument names after
 # the geometry.
-STD_DEV_CLIPPER_YAML_KEYS = ('nt_chunk', 'axis', 'sigma', 'Df', 'Dt', 'two_pass')
+STD_DEV_CLIPPER_YAML_KEYS = ('axis', 'sigma', 'Df', 'Dt', 'two_pass')
 
 
 @ksgpu.inject_methods(GpuStdDevClipper)
@@ -464,29 +491,30 @@ class GpuStdDevClipperInjections:
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters
-        (``nt_chunk``, ``axis`` as 'freq'/'time', ``sigma``, ``Df``, ``Dt``, ``two_pass``)."""
-        return {'class_name': 'GpuStdDevClipper', 'nt_chunk': int(self.nt_chunk),
+        (``axis`` as 'freq'/'time', ``sigma``, ``Df``, ``Dt``, ``two_pass``)."""
+        return {'class_name': 'GpuStdDevClipper',
                 'axis': self.axis, 'sigma': float(self.sigma),
                 'Df': int(self.Df), 'Dt': int(self.Dt), 'two_pass': bool(self.two_pass)}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
-        ``nfreq == nfreq_rfi``."""
+        ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
+        _refuse_clipper_nt_chunk(cls, d)
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
-        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, d['nt_chunk'], d['axis'], d['sigma'],
+        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, d['axis'], d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``);
-        ``nt_chunk == 0`` means the whole block (here ``nt_padded``). Raises unless
-        ``nfreq == nfreq_rfi``."""
+        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``). Its
+        ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the
+        clipper's chunk is the block. Raises unless ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'std_dev_clipper', ['axis', 'sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
         _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
-        nt_chunk = d['nt_chunk'] if d['nt_chunk'] else (nt_unpadded + nt_postpadding)
-        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, nt_chunk, axis_from_json(d['axis']), d['sigma'],
+        _clipper_nt_chunk_from_json(cls, d, nt_unpadded)
+        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, axis_from_json(d['axis']), d['sigma'],
                    d['Df'], d['Dt'], d['two_pass'])
 
 

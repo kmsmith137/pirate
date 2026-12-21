@@ -6,8 +6,9 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform
-from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml,
-                    transform_from_json_dict, transform_from_yaml_dict, write_yaml)
+from .utils import (chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header, read_json,
+                    read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml,
+                    yaml_root_geometry)
 
 
 class GpuContainerBase(GpuPythonTransform):
@@ -179,33 +180,47 @@ class GpuContainerBase(GpuPythonTransform):
     # Files
 
     @classmethod
-    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
+    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None,
+                       classes=None):
         """Read a yaml file written by :meth:`write_yaml_file`, building the container for
         the given data geometry.
 
         Parameters
         ----------
         filename : str
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+        nbeams, nfreq, nfreq_rfi : int
             The geometry the container will be launched on (see :class:`GpuTransform`), which
-            for a container that downsamples is the FULL-RESOLUTION one. A yaml file records no
-            geometry; the same file serves any geometry its transforms accept.
+            for a container that downsamples is the FULL-RESOLUTION one. The file does not
+            record these: the same file serves any channel count its transforms accept.
+        nt_unpadded, nt_postpadding : int or None, optional
+            The time geometry. The file records it, as the root keys ``nt_unpadded`` and
+            ``nt_postpadding`` (the latter 0 if absent); an argument that is not None overrides
+            the file's value. ``nt_unpadded`` must come from one of the two.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
             anything in ``pirate_frb.chimefrb`` is found without this. See
             ``pirate_frb.chimefrb.utils``.
+
+        Raises
+        ------
+        ValueError
+            If the file has no ``nt_unpadded`` and none is given, a root key is not an
+            integer, or a nested container carries one; and whatever the transforms' factories
+            raise.
         """
-        return cls.from_yaml_dict(read_yaml(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                                  classes=classes)
+        (d, nt_unpadded, nt_postpadding) = yaml_root_geometry(read_yaml(filename), nt_unpadded, nt_postpadding,
+                                                              where=str(filename))
+        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes)
 
     @classmethod
-    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
         """Read a legacy rf_pipelines json file (one written by the old ``jsonize()``) whose
         top-level element is this class's, building it for the given data geometry. Elements
         with no pirate counterpart that do not modify the data are skipped, with a note on
         stderr, and the chain's last ``mask_counter`` becomes an :class:`RfiMaskExtractor`;
         see ``chimefrb.utils.legacy_chain_from_json``, which also says which chains cannot be
-        read."""
+        read, and where the block length comes from when ``nt_unpadded`` is None (the
+        clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
         chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         if not isinstance(chain, cls):
             raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
@@ -213,7 +228,8 @@ class GpuContainerBase(GpuPythonTransform):
         return chain
 
     def write_yaml_file(self, filename):
-        """Write :meth:`to_yaml_dict` to a yaml file, after a comment saying how to read it
-        (``chimefrb.utils.pipeline_yaml_header``, ``chimefrb.utils.write_yaml``)."""
+        """Write :meth:`to_yaml_dict` to a yaml file, with this container's ``nt_unpadded`` and
+        ``nt_postpadding`` as root keys (``chimefrb.utils.chain_yaml_file_dict``), after a
+        comment saying how to read it (``chimefrb.utils.pipeline_yaml_header``)."""
         header = pipeline_yaml_header(type(self).__name__)
-        write_yaml(filename, self.to_yaml_dict(), header=header)
+        write_yaml(filename, chain_yaml_file_dict(self), header=header)

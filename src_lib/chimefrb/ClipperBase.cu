@@ -32,24 +32,12 @@ namespace chimefrb {
 
 
 static long _checked_nt_unpadded(const char *name, long nfreq, long nt_unpadded, long nt_postpadding,
-                                 long nt_chunk, long Df, long Dt, long niter, double iter_sigma)
+                                 long Df, long Dt, long niter, double iter_sigma)
 {
     // nbeams and nfreq >= 1 are GpuTransform's checks. The time geometry is checked first,
     // since the checks below need nt_padded.
     const long nt_padded = GpuTransform::checked_nt_padded(name, nt_unpadded, nt_postpadding);
 
-    if (nt_chunk < 1)
-        throw runtime_error(string(name) + ": expected nt_chunk >= 1");
-    if (nt_padded != nt_chunk) {
-        stringstream ss;
-        ss << name << ": got nt_padded=" << nt_padded << " (nt_unpadded=" << nt_unpadded
-           << ", nt_postpadding=" << nt_postpadding << ") and nt_chunk=" << nt_chunk << ", but this"
-           << " class currently requires nt_padded == nt_chunk (the array must hold exactly one"
-           << " chunk). Processing nt_padded = N*nt_chunk samples in one launch is not implemented"
-           << " yet -- see the chunking note in ClipperBase.hpp. The corresponding Reference*"
-           << " class in pirate_frb.chimefrb does implement it.";
-        throw runtime_error(ss.str());
-    }
     if (Df < 1)
         throw runtime_error(string(name) + ": expected Df >= 1");
     if (Dt < 1)
@@ -100,14 +88,14 @@ static long _wrms_R(ClipperAxis axis, long B, long F_ds, long T_ds)
 
 
 GpuClipperBase::GpuClipperBase(const char *name_, long nbeams_, long nfreq_, long nt_unpadded_,
-                               long nt_postpadding_, long nt_chunk_, ClipperAxis axis_, long Df_,
-                               long Dt_, long niter_, double iter_sigma_, bool two_pass_) :
+                               long nt_postpadding_, ClipperAxis axis_, long Df_, long Dt_,
+                               long niter_, double iter_sigma_, bool two_pass_) :
     GpuTransform(name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
-                 _checked_nt_unpadded(name_, nfreq_, nt_unpadded_, nt_postpadding_, nt_chunk_,
-                                      Df_, Dt_, niter_, iter_sigma_),
+                 _checked_nt_unpadded(name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
+                                      niter_, iter_sigma_),
                  nt_postpadding_,
                  /*scratch_nelts=*/0),      // set in the body: the layout needs the members below
-    nt_chunk(nt_chunk_), axis(axis_), Df(Df_), Dt(Dt_),
+    axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
     F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_padded, Dt_)),
     wrms_L(_wrms_L(axis_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_))),

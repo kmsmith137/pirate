@@ -15,7 +15,7 @@ namespace chimefrb {
 
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row
-// wrms statistic, the chunking rule, and the scratch layout -- on top of GpuTransform
+// wrms statistic, the chunking, and the scratch layout -- on top of GpuTransform
 // (Transform.hpp), which supplies the array geometry and the checked launch(). Not a
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
@@ -40,18 +40,18 @@ namespace chimefrb {
 //      (NONE).
 //
 // CHUNKING. The old code applies each clipper to one 'nt_chunk' block of the stream at a
-// time, and the result does depend on where those boundaries fall. This class requires
-// nt_padded == nt_chunk -- the array holds exactly ONE chunk, postpadding included -- which is
-// all the production RFI chain needs (every clipper in it has nt_chunk = 4096, and the chain
-// runs at nt_padded = 4096). Both are constructor arguments, and kept as separate members even
-// though they are equal, because nt_chunk is the semantic parameter that a saved configuration
-// carries. Processing nt_padded = N*nt_chunk in one launch would be a useful generalization
-// and is deliberately left for later: for ClipperAxis::TIME the rows just regroup, but for
+// time, and the result does depend on where those boundaries fall. Here a clipper's chunk is
+// the whole block it is given: its statistics cover all nt_padded samples, the postpadding
+// included (see GpuTransform). So it reproduces an old clipper whose nt_chunk is the block
+// length when nt_postpadding = 0 -- the production RFI chain, whose clippers all have nt_chunk
+// = 4096, runs at nt_unpadded = 4096 -- and with a postpadding, its statistics also see the
+// nt_postpadding samples after the block. There is no 'nt_chunk' parameter: the block length is
+// the caller's (in a chain file, the root key nt_unpadded). Processing several chunks in one
+// launch is not implemented: for ClipperAxis::TIME the rows would just regroup, but for
 // ClipperAxis::FREQ GpuStdDevClipper pools its variances per (beam, chunk), and
 // ClipperAxis::NONE has sub-planes strided in frequency that GpuWrmsKernel cannot view as
-// rows. The numpy references
-// (ReferenceIntensityClipper, ReferenceStdDevClipper) implement the general case, so the
-// semantics are pinned down and tested.
+// rows. The numpy references (ReferenceIntensityClipper, ReferenceStdDevClipper) implement
+// nt_padded = N*nt_chunk, so those semantics are pinned down and tested.
 //
 // Not constructible on its own (the constructor is protected), and adds no virtual
 // functions of its own: the virtual launch_checked() that the clippers override is
@@ -62,7 +62,6 @@ struct GpuClipperBase : public GpuTransform
     // Inherited from GpuTransform: name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
     // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_rfi (== nfreq),
     // scratch_nelts, and launch().
-    const long nt_chunk;               // samples per chunk; == nt_padded (see CHUNKING above)
     const ClipperAxis axis;
     const long Df, Dt;             // downsampling factors
     const long niter;              // TOTAL passes of the statistic (1 for GpuStdDevClipper)
@@ -84,14 +83,13 @@ protected:
     // 'name' prefixes every exception message, so that a caller sees "GpuStdDevClipper:
     // ..." rather than "GpuClipperBase: ...".
     //
-    // Throws on: nt_padded != nt_chunk (see CHUNKING above); nfreq % (32*Df) != 0 or
-    // nt_padded % (32*Dt) != 0 (the 32 is GpuWiDownsamplingKernel's output tile size, and
-    // the clip kernels' warp width); nt_chunk < 1; Df < 1; Dt < 1; niter < 1; iter_sigma < 0; and
-    // whatever GpuTransform throws on (nbeams or nfreq < 1, the time geometry). The derived
-    // class checks its own parameters.
+    // Throws on: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0 (the 32 is
+    // GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp width); Df < 1;
+    // Dt < 1; niter < 1; iter_sigma < 0; and whatever GpuTransform throws on (nbeams or nfreq
+    // < 1, the time geometry). The derived class checks its own parameters.
     GpuClipperBase(const char *name, long nbeams, long nfreq, long nt_unpadded,
-                   long nt_postpadding, long nt_chunk, ClipperAxis axis, long Df, long Dt,
-                   long niter, double iter_sigma, bool two_pass);
+                   long nt_postpadding, ClipperAxis axis, long Df, long Dt, long niter,
+                   double iter_sigma, bool two_pass);
 
     // The per-launch workspace of steps 1-2. Filled by _carve_statistic(), which is the ONLY
     // description of the layout: the constructor runs it in sizing mode to get scratch_nelts,

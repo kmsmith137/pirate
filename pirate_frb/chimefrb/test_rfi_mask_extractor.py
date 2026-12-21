@@ -337,7 +337,7 @@ def _check_legacy_json():
     """The last mask_counter in document order becomes the extractor, at its own level; the
     others are skipped; a chain without one has no extractor; the caller's dict is untouched."""
 
-    (B, F, C, T) = (1, 64, 32, 1024)     # T == the clippers' nt_chunk, which GpuStdDevClipper requires
+    (B, F, C, T) = (1, 64, 32, 1024)     # T == the legacy clippers' nt_chunk, which the json reader requires
     G = (B, F, C, T, 0)
 
     # The production shape: a counter at the head of the inner chain and one at its tail.

@@ -37,9 +37,9 @@ namespace chimefrb {
 //     the mean. That is intentional in the original: no usable statistic means no usable
 //     data.
 //
-//   - CHUNKING: nt_padded == nt_chunk is required, as for every GpuClipperBase; see the
-//     chunking note in ClipperBase.hpp. ReferenceIntensityClipper implements
-//     nt_padded = N*nt_chunk.
+//   - CHUNKING: the statistics cover the whole block, all nt_padded samples, as for every
+//     GpuClipperBase; see the chunking note in ClipperBase.hpp. ReferenceIntensityClipper
+//     implements nt_padded = N*nt_chunk.
 //
 // Nothing here is stateful ACROSS chunks: no ring buffers, no lag buffers, no carry-over
 // of any kind. See notes/chimefrb.md for the porting rules this class follows.
@@ -47,14 +47,12 @@ namespace chimefrb {
 struct GpuIntensityClipper : public GpuClipperBase
 {
     // (nbeams, nfreq, nt_unpadded + nt_postpadding) is the full-resolution array shape, fixed
-    // at construction (see GpuTransform for the two time lengths), and nt_chunk the samples
-    // per chunk, which must equal nt_padded for now (ClipperBase.hpp). The statistics cover
-    // all nt_padded samples. The old code has no beam axis.
+    // at construction (see GpuTransform for the two time lengths). The statistics cover all
+    // nt_padded samples (ClipperBase.hpp). The old code has no beam axis.
     //
     // Throws on sigma < 0 or an unsupported warps_per_block, and on everything
-    // GpuClipperBase checks: nt_padded != nt_chunk; nfreq % (32*Df) != 0 or
-    // nt_padded % (32*Dt) != 0; nbeams < 1; Df < 1; Dt < 1; niter < 1; iter_sigma < 0; the
-    // time geometry (GpuTransform).
+    // GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0; nbeams < 1;
+    // Df < 1; Dt < 1; niter < 1; iter_sigma < 0; the time geometry (GpuTransform).
     //
     // 'sigma' is the FINAL clip threshold, in units of the row's rms.
     // 'iter_sigma' is the threshold used BY THE STATISTIC'S REFINEMENTS, in the same
@@ -76,16 +74,15 @@ struct GpuIntensityClipper : public GpuClipperBase
     // different answers: run time_selected() on a new GPU rather than assuming any of
     // them carries over.
     GpuIntensityClipper(long nbeams, long nfreq, long nt_unpadded, long nt_postpadding,
-                        long nt_chunk, ClipperAxis axis, double sigma, long Df, long Dt,
-                        long niter, double iter_sigma, bool two_pass, long warps_per_block = 16);
+                        ClipperAxis axis, double sigma, long Df, long Dt, long niter,
+                        double iter_sigma, bool two_pass, long warps_per_block = 16);
 
     const double sigma;            // FINAL clip threshold, in rms units (not iter_sigma)
     const long warps_per_block;    // 4, 8, 16 or 32; intensity_clip only
 
     // Inherited from GpuClipperBase and GpuTransform: name, nbeams, nfreq, nfreq_rfi
-    // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, nt_chunk, axis, Df, Dt, niter,
-    // iter_sigma, two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; scratch_nelts;
-    // and launch().
+    // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, niter, iter_sigma,
+    // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; scratch_nelts; and launch().
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.

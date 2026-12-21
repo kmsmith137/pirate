@@ -77,8 +77,10 @@ class GpuPythonTransform(GpuTransform):
     python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
     be handed to the reader::
 
-        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096,
-                                nt_postpadding=0, classes=[MyTransform])
+        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, classes=[MyTransform])
+
+    (The time geometry, ``nt_unpadded`` and ``nt_postpadding``, is read from the root of the
+    file, and the arguments of those names override it.)
 
     There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
     :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``

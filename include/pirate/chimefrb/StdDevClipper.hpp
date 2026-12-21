@@ -40,9 +40,9 @@ namespace chimefrb {
 //     clips none, and this class and the old code round differently. Real data cannot
 //     produce it (it needs bit-identical variances); it is documented rather than fixed.
 //
-//   - CHUNKING: nt_padded == nt_chunk is required, as for every GpuClipperBase; see the
-//     chunking note in ClipperBase.hpp. ReferenceStdDevClipper implements
-//     nt_padded = N*nt_chunk.
+//   - CHUNKING: the statistics cover the whole block, all nt_padded samples, as for every
+//     GpuClipperBase; see the chunking note in ClipperBase.hpp. ReferenceStdDevClipper
+//     implements nt_padded = N*nt_chunk.
 //
 // ClipperAxis::NONE is not supported: the old code does not implement it, and the chain does not
 // use it. Nothing here is stateful across chunks.
@@ -50,13 +50,12 @@ namespace chimefrb {
 struct GpuStdDevClipper : public GpuClipperBase
 {
     // (nbeams, nfreq, nt_unpadded + nt_postpadding) is the full-resolution array shape, fixed
-    // at construction (see GpuTransform for the two time lengths), and nt_chunk the samples
-    // per chunk, which must equal nt_padded for now (ClipperBase.hpp). The statistics cover
-    // all nt_padded samples.
+    // at construction (see GpuTransform for the two time lengths). The statistics cover all
+    // nt_padded samples (ClipperBase.hpp).
     //
     // Throws on axis == NONE, sigma < 0, or an unsupported warps_per_block, and on
-    // everything GpuClipperBase checks: nt_padded != nt_chunk; nfreq % (32*Df) != 0 or
-    // nt_padded % (32*Dt) != 0; nbeams < 1; Df < 1; Dt < 1; the time geometry (GpuTransform).
+    // everything GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0;
+    // nbeams < 1; Df < 1; Dt < 1; the time geometry (GpuTransform).
     //
     // 'sigma' is step 3's threshold, in units of the standard deviation OF THE VARIANCES.
     // Unlike rf_kernels, which requires sigma >= 1, any sigma >= 0 is accepted; note that
@@ -70,14 +69,14 @@ struct GpuStdDevClipper : public GpuClipperBase
     // slower, so the default is 16. Do not assume a setting carries over from another
     // chimefrb kernel: the ones built so far have each wanted a different one.
     GpuStdDevClipper(long nbeams, long nfreq, long nt_unpadded, long nt_postpadding,
-                     long nt_chunk, ClipperAxis axis, double sigma, long Df, long Dt,
-                     bool two_pass, long warps_per_block = 16);
+                     ClipperAxis axis, double sigma, long Df, long Dt, bool two_pass,
+                     long warps_per_block = 16);
 
     const double sigma;            // step-3 threshold, in units of sd(variances)
     const long warps_per_block;    // 4, 8, 16 or 32; step 4 only
 
     // Inherited from GpuClipperBase and GpuTransform: name, nbeams, nfreq, nfreq_rfi
-    // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, nt_chunk, axis, Df, Dt, two_pass;
+    // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, two_pass;
     // the derived geometry F_ds, T_ds, wrms_L, wrms_R (the rows per beam are wrms_R /
     // nbeams); scratch_nelts; launch(); and niter and iter_sigma, which are always 1 and 0
     // here.

@@ -808,12 +808,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "A clipper's RFI mask has the frequency resolution of the intensity: ``nfreq_rfi`` is\n"
         "always ``nfreq``, and is not a constructor argument.\n"
         "\n"
-        "CHUNKING: every clipper requires nt_padded == nt_chunk (the array holds exactly one\n"
-        "chunk, postpadding included). The old code's nt_padded = N*nt_chunk behaviour is\n"
-        "implemented by the numpy references, not here.")
+        "CHUNKING: a clipper's chunk is the whole block it is given -- its statistics cover all\n"
+        "nt_padded samples, the postpadding included -- so there is no ``nt_chunk`` parameter.\n"
+        "The old code's several chunks per block (nt_padded = N*nt_chunk) is implemented by the\n"
+        "numpy references, not here.")
 
-        .def_readonly("nt_chunk", &GpuClipperBase::nt_chunk,
-            "Samples per chunk. Currently required to equal nt_padded.")
         .def_readonly("axis", &GpuClipperBase::axis,
             "Which axis is reduced: 'freq', 'time' or 'none'")
         .def_readonly("Df", &GpuClipperBase::Df, "Frequency downsampling factor")
@@ -860,26 +859,24 @@ void register_chimefrb_bindings(pybind11::module &m)
         "intentional in the original: no usable statistic means no usable data.\n"
         "\n"
         "CHUNKING: the old code applies this transform to one 'nt_chunk' block of the\n"
-        "stream at a time, and the result does depend on where those boundaries fall. This\n"
-        "class requires nt_padded == nt_chunk (the array holds exactly ONE chunk), which is all\n"
-        "the production RFI chain needs. Processing nt_padded = N*nt_chunk samples in one call\n"
-        "would be a useful generalization and is deliberately left for later;\n"
-        "ReferenceIntensityClipper does implement it, so the semantics are pinned down and\n"
-        "tested.\n"
+        "stream at a time, and the result does depend on where those boundaries fall. Here the\n"
+        "chunk is the whole block, all nt_padded samples (the old chain's clippers all have\n"
+        "nt_chunk = 4096, the block length it runs at). Processing several chunks in one call is\n"
+        "not implemented; ReferenceIntensityClipper does implement it, so the semantics are\n"
+        "pinned down and tested.\n"
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
-        .def(py::init<long, long, long, long, long, ClipperAxis, double, long, long, long, double, bool, long>(),
+        .def(py::init<long, long, long, long, ClipperAxis, double, long, long, long, double, bool, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
-            py::arg("nt_chunk"), py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"),
-            py::arg("niter"), py::arg("iter_sigma"), py::arg("two_pass"), py::arg("warps_per_block") = 16,
+            py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"), py::arg("niter"),
+            py::arg("iter_sigma"), py::arg("two_pass"), py::arg("warps_per_block") = 16,
             "Create a GpuIntensityClipper.\n"
             "\n"
             "Args:\n"
             "    nbeams, nfreq, nt_unpadded, nt_postpadding: the geometry launch() will be given\n"
             "        (see GpuTransform), fixed at construction. The mask has nfreq channels too.\n"
-            "        The statistics cover all nt_padded samples.\n"
-            "    nt_chunk: samples per chunk; must equal nt_padded for now (see CHUNKING above).\n"
+            "        The statistics cover all nt_padded samples (see CHUNKING above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
             "    Df, Dt: downsampling factors for frequency and time.\n"
@@ -893,8 +890,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        unlike either of the other two chimefrb kernels. See time_selected().\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: unless nt_padded == nt_chunk, nfreq is divisible by 32*Df and\n"
-            "        nt_padded by 32*Dt; also on a geometry that GpuTransform refuses, Df < 1,\n"
+            "    RuntimeError: unless nfreq is divisible by 32*Df and nt_padded by 32*Dt; also\n"
+            "        on a geometry that GpuTransform refuses, Df < 1,\n"
             "        Dt < 1, niter < 1, sigma < 0, iter_sigma < 0, or an unsupported\n"
             "        warps_per_block.")
 
@@ -936,22 +933,21 @@ void register_chimefrb_bindings(pybind11::module &m)
         "none), and this class and the old code round differently. Real data cannot produce\n"
         "it; it is documented rather than fixed.\n"
         "\n"
-        "Axis 'none' is not supported, as in the old code. Like every GpuClipperBase, it\n"
-        "requires nt_padded == nt_chunk (the array holds exactly one chunk).\n"
+        "Axis 'none' is not supported, as in the old code. Like every GpuClipperBase, its\n"
+        "statistics cover the whole block, all nt_padded samples.\n"
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.")
 
-        .def(py::init<long, long, long, long, long, ClipperAxis, double, long, long, bool, long>(),
+        .def(py::init<long, long, long, long, ClipperAxis, double, long, long, bool, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
-            py::arg("nt_chunk"), py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"),
-            py::arg("two_pass"), py::arg("warps_per_block") = 16,
+            py::arg("axis"), py::arg("sigma"), py::arg("Df"), py::arg("Dt"), py::arg("two_pass"),
+            py::arg("warps_per_block") = 16,
             "Create a GpuStdDevClipper.\n"
             "\n"
             "Args:\n"
             "    nbeams, nfreq, nt_unpadded, nt_postpadding: the geometry launch() will be given\n"
             "        (see GpuTransform), fixed at construction. The mask has nfreq channels too.\n"
             "        The statistics cover all nt_padded samples.\n"
-            "    nt_chunk: samples per chunk; must equal nt_padded for now.\n"
             "    axis: 'time' or 'freq' ('none' is not supported; see above).\n"
             "    sigma: the clip threshold, in units of the standard deviation OF THE\n"
             "        VARIANCES. Nothing can be clipped if sigma >= sqrt(n-1), for n usable\n"
@@ -962,8 +958,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        rows. Must not change the result. See time_selected().\n"
             "\n"
             "Raises:\n"
-            "    RuntimeError: on axis NONE; unless nt_padded == nt_chunk, nfreq is divisible by\n"
-            "        32*Df and nt_padded by 32*Dt; and on a geometry that GpuTransform refuses,\n"
+            "    RuntimeError: on axis NONE; unless nfreq is divisible by 32*Df and nt_padded by\n"
+            "        32*Dt; and on a geometry that GpuTransform refuses,\n"
             "        Df < 1, Dt < 1, sigma < 0, or an unsupported warps_per_block.")
 
         // The shared attributes are bound on GpuClipperBase and GpuTransform.

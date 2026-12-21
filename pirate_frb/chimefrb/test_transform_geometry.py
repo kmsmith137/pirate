@@ -60,8 +60,7 @@ def random_geometry(rng):
 def _random_leaves(rng, B, C, T):
     """One factory per leaf transform at nfreq = nfreq_rfi = C: each takes (U, P) and returns a
     transform with the same random parameters every time, so that the two geometries build two
-    copies of one transform. A clipper's nt_chunk is T = U + P (the clippers require nt_chunk ==
-    nt_padded)."""
+    copies of one transform."""
 
     def divisors_64(T):
         return [d for d in range(64, T + 1, 64) if T % d == 0]
@@ -76,8 +75,8 @@ def _random_leaves(rng, B, C, T):
 
     return [
         ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(B, C, C, U, P, ranges, (400.0, 800.0))),
-        ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(B, C, U, P, T, ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
-        ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(B, C, U, P, T, sd_axis, 2.0, 1, 1, True)),
+        ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(B, C, U, P, ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
+        ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(B, C, U, P, sd_axis, 2.0, 1, 1, True)),
         ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(B, C, C, U, P, 2, 0.01, poly_chunk)),
         ('GpuSplineDetrender', lambda U, P: GpuSplineDetrender(B, C, C, U, P, nbins, 3.0e-4)),
         ('ExamplePythonTransform', lambda U, P: ExamplePythonTransform(B, C, C, U, P, sigma=2.0)),
@@ -174,9 +173,8 @@ def _check_keyword_construction(rng):
         GpuTransform('Bare', nfreq_rfi=C, scratch_nelts=7, **common),
         GpuPythonTransform(nfreq_rfi=C, scratch_nelts=7, **common),
         GpuBadChannelMask(nfreq_rfi=C, mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
-        GpuIntensityClipper(nt_chunk=T, axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0,
-                            two_pass=True, **common),
-        GpuStdDevClipper(nt_chunk=T, axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
+        GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
+        GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
         GpuPolynomialDetrender(nfreq_rfi=C, polydeg=2, epsilon=0.01, nt_chunk=64, **common),
         GpuSplineDetrender(nfreq_rfi=C, nbins=3, epsilon=3.0e-4, **common),
         ExamplePythonTransform(nfreq_rfi=C, sigma=2.0, **common),
@@ -184,7 +182,7 @@ def _check_keyword_construction(rng):
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
     assert (made[0].scratch_nelts, made[1].scratch_nelts) == (7, 7)
-    assert (made[3].nt_chunk, made[4].nt_chunk, made[5].nt_chunk) == (T, T, 64)
+    assert made[5].nt_chunk == 64
 
 
 def _check_constructor_args():
@@ -198,8 +196,8 @@ def _check_constructor_args():
         'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g, 0),
         'GpuPythonTransform': lambda *g: GpuPythonTransform(B, C, C, *g),
         'GpuBadChannelMask': lambda *g: GpuBadChannelMask(B, C, C, *g, ranges, (400.0, 800.0)),
-        'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, sum(g), 'time', 3.0, 1, 1, 2, 3.0, True),
-        'GpuStdDevClipper': lambda *g: GpuStdDevClipper(B, C, *g, sum(g), 'time', 3.0, 1, 1, True),
+        'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, 'time', 3.0, 1, 1, 2, 3.0, True),
+        'GpuStdDevClipper': lambda *g: GpuStdDevClipper(B, C, *g, 'time', 3.0, 1, 1, True),
         'GpuPolynomialDetrender': lambda *g: GpuPolynomialDetrender(B, C, C, *g, 2, 0.01, 64),
         'GpuSplineDetrender': lambda *g: GpuSplineDetrender(B, C, C, *g, 3, 3.0e-4),
         'ExamplePythonTransform': lambda *g: ExamplePythonTransform(B, C, C, *g, 2.0),
@@ -223,16 +221,16 @@ def _check_constructor_args():
     _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64)
     _expect_raise(TypeError, GpuTransform, 'Bare', B, C, C, 64, 0)
     _expect_raise(TypeError, GpuBadChannelMask, B, C, C, 64, ranges, (400.0, 800.0))
-    _expect_raise(TypeError, GpuIntensityClipper, B, C, 64, 64, 'time', 3.0, 1, 1, 2, 3.0, True)
-    _expect_raise(TypeError, GpuStdDevClipper, B, C, 64, 64, 'time', 3.0, 1, 1, True)
     _expect_raise(TypeError, GpuPolynomialDetrender, B, C, C, 64, 2, 0.01, 64)
     _expect_raise(TypeError, GpuSplineDetrender, B, C, C, 64, 3, 3.0e-4)
     _expect_raise(TypeError, ExamplePythonTransform, B, C, C, 64)
     _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64, 0, 16)    # scratch_nelts is keyword-only
 
-    # The clippers' nt_chunk is the padded block, not the unpadded one.
-    _expect_raise(RuntimeError, GpuStdDevClipper, B, C, 64, 64, 64, 'time', 3.0, 1, 1, True)
-    _expect_raise(RuntimeError, GpuIntensityClipper, B, C, 64, 64, 64, 'time', 3.0, 1, 1, 2, 3.0, True)
+    # The clippers take no nt_chunk: a call that passes one lands it in the axis slot, which
+    # refuses an integer. (Note that a call with the block length in the nt_postpadding slot,
+    # (B, F, T, T, axis, ...), is a valid call, which no check can refuse.)
+    _expect_raise(RuntimeError, GpuStdDevClipper, B, C, 64, 0, 64, 'time', 3.0, 1, 1, True)
+    _expect_raise(RuntimeError, GpuIntensityClipper, B, C, 64, 0, 64, 'time', 3.0, 1, 1, 2, 3.0, True)
     # The polynomial detrender's nt_chunk must divide the padded block.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, B, C, C, 128, 64, 2, 0.01, 128)
 

@@ -24,13 +24,15 @@ Every iteration builds one random pipeline in the production chain's shape -- a 
 holding an RfiMaskPipeline and two leaves, in a random order -- launches it, checks the
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
 only: a hardcoded legacy json (the old rf_pipelines format) exercising every branch of the
-reader, and the legacy chains it must refuse, with their messages; a list of arguments that
+reader, and the legacy chains it must refuse, with their messages; the root keys of a chain file
+(nt_unpadded, nt_postpadding) and the legacy json's block length; a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
 launch_checked() receives, the stream, the error messages); one smoke launch of a chain of the
 REAL transforms (which catches a scratch accounting error, since the C++ transforms assert
 their scratch size); and ExamplePythonTransform on planted outliers.
 """
 
+import copy
 import os
 import tempfile
 
@@ -41,7 +43,7 @@ from . import (ExamplePythonTransform, GpuBadChannelMask, GpuContainerBase,
                GpuIntensityClipper, GpuPolynomialDetrender, GpuPythonTransform,
                GpuSplineDetrender, GpuStdDevClipper, GpuTransform, RfiMaskPipeline,
                Pipeline)
-from .utils import (pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
+from .utils import (legacy_chain_from_json, pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
                     unpack_rfi_mask, yaml_string)
 from ..utils import atomic_print
 from .testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, random_nt_postpadding
@@ -337,7 +339,8 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 # A legacy rf_pipelines json, just long enough to reach every branch of the reader, at
 # (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
 # element in each pipeline; a badchannel_mask (whose band is assumed); a wi_sub_pipeline in the
-# nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 (-> nt_padded) and iter_sigma = 0
+# nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 and 1024 (both
+# the block) and iter_sigma = 0
 # (-> sigma), and whose polydeg is a double; a wi_sub_pipeline in the Df/Dt spelling wrapping
 # a bare transform; and a full-resolution detrender.
 LEGACY_JSON = {
@@ -383,11 +386,10 @@ def _check_legacy_json():
     assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_rfi, sub1.nt_unpadded, sub1.nt_postpadding) == geom
     assert len(sub1.transforms) == 3, 'chime_slow_pulsar_writer should have been skipped'
     (sd, ic, pd) = sub1.transforms
-    assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.nt_padded, sd.nt_chunk) == (128, 1024, 1024), \
-        'nt_chunk 0 means nt_padded'
+    assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.nt_padded) == (128, 1024)
     assert sd.axis == 'time' and sd.sigma == 3.0 and sd.two_pass
     assert isinstance(ic, GpuIntensityClipper) and ic.iter_sigma == 5.0, 'iter_sigma 0 means sigma'
-    assert (ic.axis, ic.Df, ic.Dt, ic.niter, ic.two_pass, ic.nt_chunk) == ('none', 2, 16, 9, False, 1024)
+    assert (ic.axis, ic.Df, ic.Dt, ic.niter, ic.two_pass, ic.nt_padded) == ('none', 2, 16, 9, False, 1024)
     assert isinstance(pd, GpuPolynomialDetrender) and (pd.polydeg, pd.nt_chunk, pd.nt_padded) == (4, 512, 1024)
 
     assert isinstance(sub2, RfiMaskPipeline)
@@ -448,6 +450,87 @@ def _check_legacy_json():
     assert isinstance(Pipeline.from_json_dict(j, nbeams, nfreq_rfi, nfreq_rfi, ntime, 0).transforms[0], GpuStdDevClipper)
 
 
+def _check_root_keys():
+    """The root keys of a chain file, nt_unpadded and nt_postpadding (chimefrb.utils): written
+    after class_name by write_yaml_file(), read back by read_yaml_file() with the arguments
+    overriding them, required (nt_unpadded) or defaulted (nt_postpadding = 0), and refused
+    anywhere but at the root. Also the legacy json's block length: the clippers' common
+    nt_chunk."""
+
+    (B, F, C) = (1, 64, 32)
+    with tempfile.TemporaryDirectory() as tmp:
+        fname = os.path.join(tmp, 'chain.yml')
+
+        def write(d):
+            with open(fname, 'w') as f:
+                yaml.safe_dump(d, f, sort_keys=False)
+
+        def read(**kw):
+            return Pipeline.read_yaml_file(fname, nbeams=B, nfreq=F, nfreq_rfi=C, classes=TOY_CLASSES, **kw)
+
+        p = Pipeline([_ToyAdd(B, F, C, 96, 64, 1.0), RfiMaskPipeline([_ToyScale(B, C, C, 96, 64, 2.0)], F)])
+        p.write_yaml_file(fname)
+        raw = yaml.safe_load(open(fname))
+        assert list(raw)[:3] == ['class_name', 'nt_unpadded', 'nt_postpadding'], list(raw)
+        assert (raw['nt_unpadded'], raw['nt_postpadding']) == (96, 64)
+        assert {k: v for (k, v) in raw.items() if k not in ('nt_unpadded', 'nt_postpadding')} == p.to_yaml_dict()
+
+        # The file's geometry, and the overrides, each on its own and together.
+        for (kw, want) in [({}, (96, 64)), ({'nt_unpadded': 32}, (32, 64)), ({'nt_postpadding': 0}, (96, 0)),
+                           ({'nt_unpadded': 128, 'nt_postpadding': 32}, (128, 32))]:
+            q = read(**kw)
+            assert (q.nt_unpadded, q.nt_postpadding) == want, (kw, q)
+            assert (q.transforms[1].transforms[0].nt_unpadded, q.transforms[1].transforms[0].nt_postpadding) == want
+            assert q.to_yaml_dict() == p.to_yaml_dict()
+
+        # No nt_postpadding: 0. No nt_unpadded: only with the argument.
+        write({k: v for (k, v) in raw.items() if k != 'nt_postpadding'})
+        assert read().nt_postpadding == 0
+        write({k: v for (k, v) in raw.items() if k != 'nt_unpadded'})
+        _expect_raise(ValueError, read, match='nt_unpadded')
+        assert read(nt_unpadded=64).nt_unpadded == 64
+        write(dict(raw, nt_postpadding=32.0))
+        _expect_raise(ValueError, read, match='integer')
+
+        # The root keys belong at the root: a nested container with them is refused, and so is
+        # a file's root dict handed to from_yaml_dict() directly.
+        nested = dict(raw)
+        nested['transforms'] = [raw['transforms'][0], dict(raw['transforms'][1], nt_unpadded=96)]
+        write(nested)
+        _expect_raise(ValueError, read, match='root')
+        _expect_raise(ValueError, Pipeline.from_yaml_dict, raw, B, F, C, 96, 64, classes=TOY_CLASSES, match='root')
+
+    # A clipper's yaml form has no nt_chunk; a file that has one is told what to do.
+    clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
+    assert transform_from_yaml_dict(clip, B, C, C, 64, 0).to_yaml_dict() == clip
+    for name in ('GpuStdDevClipper', 'GpuIntensityClipper'):
+        d = dict(clip, class_name=name, nt_chunk=64)
+        if name == 'GpuIntensityClipper':
+            d.update(niter=2, iter_sigma=3.0)
+        _expect_raise(ValueError, transform_from_yaml_dict, d, B, C, C, 64, 0, match='nt_unpadded')
+
+    # The legacy json's block length: the clippers' common nonzero nt_chunk (LEGACY_JSON has 0
+    # and 1024), which a given nt_unpadded must equal; nt_postpadding defaults to 0.
+    geom = (1, 512, 128)
+    p = legacy_chain_from_json(LEGACY_JSON, *geom, 1024, 0)
+    q = legacy_chain_from_json(LEGACY_JSON, *geom)
+    assert (q.nt_unpadded, q.nt_postpadding) == (1024, 0) and (q.to_yaml_dict() == p.to_yaml_dict())
+    q = legacy_chain_from_json(LEGACY_JSON, *geom, nt_postpadding=1024)
+    assert (q.nt_unpadded, q.nt_postpadding, q.transforms[-1].nt_padded) == (1024, 1024, 2048)
+    _expect_raise(ValueError, legacy_chain_from_json, LEGACY_JSON, *geom, nt_unpadded=2048, match='nt_chunk')
+    j = copy.deepcopy(LEGACY_JSON)
+    clippers = j['elements'][2]['sub_pipeline']['elements']
+    clippers[0]['nt_chunk'] = 2048                     # the clippers disagree: 2048 and 1024
+    _expect_raise(ValueError, legacy_chain_from_json, j, *geom, match='disagree')
+    clippers[0]['nt_chunk'] = clippers[1]['nt_chunk'] = 0      # all 0: the block length must be given
+    _expect_raise(ValueError, legacy_chain_from_json, j, *geom, match='nt_unpadded')
+    assert legacy_chain_from_json(j, *geom, nt_unpadded=2048).nt_unpadded == 2048
+
+    # A polynomial detrender's json nt_chunk 0 is the block it sees, nt_padded.
+    pd = {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4, 'nt_chunk': 0, 'axis': 'AXIS_TIME'}
+    assert GpuPolynomialDetrender.from_json_dict(pd, B, F, C, 512, 512).nt_chunk == 1024
+
+
 def _check_arguments():
     (B, F, C, T) = (1, 128, 64, 64)
     G = (B, F, C, T, 0)
@@ -506,14 +589,14 @@ def _check_arguments():
     _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, *G, match="['Dt', 'w_cutoff']")
 
     # A clipper at a geometry where its mask would be coarser than its intensity.
-    clip = {'class_name': 'GpuStdDevClipper', 'nt_chunk': T, 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
+    clip = {'class_name': 'GpuStdDevClipper', 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
     _expect_raise(ValueError, transform_from_yaml_dict, clip, *G, match='RfiMaskPipeline')
     assert isinstance(transform_from_yaml_dict(clip, B, C, C, T, 0), GpuStdDevClipper)
 
     _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, *G)      # unported
-    _expect_raise(RuntimeError, GpuStdDevClipper.from_json_dict,
+    _expect_raise(ValueError, GpuStdDevClipper.from_json_dict,
                   {'class_name': 'std_dev_clipper', 'Df': 1, 'Dt': 1, 'sigma': 3, 'two_pass': True,
-                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, B, C, C, T, 0)                           # nt_chunk != nt_padded
+                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, B, C, C, T, 0)                           # nt_chunk != nt_unpadded
     _expect_raise(ValueError, GpuPolynomialDetrender.from_json_dict,
                   {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4.5,
                    'nt_chunk': 64, 'axis': 'AXIS_TIME'}, *G)                                      # non-integer polydeg
@@ -698,8 +781,8 @@ def _check_real_transforms(cp, rng):
     (B, F, C, T) = (1, 128, 64, 128)
     (U, P) = (T, 0) if (rng.uniform() < 0.5) else (T - 64, 64)
     g = (B, C, C, U, P)
-    inner = [GpuStdDevClipper(B, C, U, P, T, 'time', 3.0, 1, 1, True),
-             GpuIntensityClipper(B, C, U, P, T, 'freq', 5.0, 1, 1, 2, 3.0, True),
+    inner = [GpuStdDevClipper(B, C, U, P, 'time', 3.0, 1, 1, True),
+             GpuIntensityClipper(B, C, U, P, 'freq', 5.0, 1, 1, 2, 3.0, True),
              GpuPolynomialDetrender(*g, 2, 0.01, 64),
              GpuSplineDetrender(*g, 3, 3.0e-4),
              ExamplePythonTransform(*g, 3.0)]
@@ -807,6 +890,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         _check_legacy_json()
+        _check_root_keys()
         _check_arguments()
         _check_base_class(cp)
         _check_container_base(cp)

@@ -26,7 +26,8 @@ class Pipeline(GpuContainerBase):
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
     of chunks. Because every transform is stateless across blocks, running the pipeline block
     by block reproduces the old streaming pipeline exactly, provided ``nt_postpadding`` is 0 and
-    ``nt_unpadded`` is a multiple of every transform's ``nt_chunk``.
+    ``nt_unpadded`` is the old clippers' ``nt_chunk`` (a clipper's chunk is the block) and a
+    multiple of the polynomial detrenders'.
 
     A Pipeline holds no per-launch state, so one instance may be launched on several
     streams at once, provided each stream has its own scratch array.
