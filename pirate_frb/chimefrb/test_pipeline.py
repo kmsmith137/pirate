@@ -44,7 +44,7 @@ from . import (ExamplePythonTransform, GpuBadChannelMask, GpuContainerBase,
 from .utils import (pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
                     unpack_rfi_mask, yaml_string)
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples
+from .testutils import default_rng as _default_rng, fill_masked_samples, random_good_samples, random_nt_postpadding
 
 
 # -------------------------------------------------------------------------------------------------
@@ -60,8 +60,8 @@ class _ToyAdd(GpuPythonTransform):
 
     SCRATCH_NELTS = 1024
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, c):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, scratch_nelts=self.SCRATCH_NELTS)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, c):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts=self.SCRATCH_NELTS)
         self.c = float(c)
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -72,16 +72,16 @@ class _ToyAdd(GpuPythonTransform):
         return {'class_name': '_ToyAdd', 'c': self.c}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['c'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['c'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['c'])
 
 
 class _ToyScale(GpuPythonTransform):
     """intensity *= m."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, m):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, m):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.m = float(m)
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -91,16 +91,16 @@ class _ToyScale(GpuPythonTransform):
         return {'class_name': '_ToyScale', 'm': self.m}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['m'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['m'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['m'])
 
 
 class _ToyZeroChannels(GpuPythonTransform):
     """Masks every step-th channel of the mask: rfi_mask[:, ::step, :] = 0."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, step):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, step):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.step = int(step)
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -110,16 +110,16 @@ class _ToyZeroChannels(GpuPythonTransform):
         return {'class_name': '_ToyZeroChannels', 'step': self.step}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['step'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['step'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['step'])
 
 
 class _ToyThreshold(GpuPythonTransform):
     """Masks every sample whose intensity exceeds 'cutoff'. Needs nfreq == nfreq_rfi."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, cutoff):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, cutoff):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         assert nfreq == nfreq_rfi
         self.cutoff = float(cutoff)
 
@@ -130,9 +130,9 @@ class _ToyThreshold(GpuPythonTransform):
         return {'class_name': '_ToyThreshold', 'cutoff': self.cutoff}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['cutoff'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, d['cutoff'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['cutoff'])
 
 
 class _ToyContainer(GpuContainerBase):
@@ -143,8 +143,9 @@ class _ToyContainer(GpuContainerBase):
     _check_container_base)."""
 
     def __init__(self, transforms):
-        (transforms, (nbeams, nfreq, nfreq_rfi, ntime)) = self.check_transforms(transforms)
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, self.max_scratch_nelts(transforms))
+        (transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+                         scratch_nelts=self.max_scratch_nelts(transforms))
         self.transforms = transforms
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -154,9 +155,9 @@ class _ToyContainer(GpuContainerBase):
         return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, ntime, classes))
+        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes))
 
 
 class _DuckTransform:
@@ -164,8 +165,10 @@ class _DuckTransform:
     nor GpuTransform. A pipeline must refuse it: the base class is where the launch
     checks live."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime):
-        (self.nbeams, self.nfreq, self.nfreq_rfi, self.ntime, self.scratch_nelts) = (nbeams, nfreq, nfreq_rfi, ntime, 0)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        (self.nbeams, self.nfreq, self.nfreq_rfi) = (nbeams, nfreq, nfreq_rfi)
+        (self.nt_unpadded, self.nt_postpadding, self.nt_padded) = (nt_unpadded, nt_postpadding, nt_unpadded + nt_postpadding)
+        self.scratch_nelts = 0
 
     def launch(self, intensity, rfi_mask, scratch, stream=None):
         pass
@@ -179,8 +182,8 @@ class _ToySpy(GpuPythonTransform):
     shape and dtype, the mask's dtype, and the three arrays' device pointers -- and modifies
     nothing. This is the check of the base class's contract for a python subclass."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, scratch_nelts):
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, scratch_nelts=scratch_nelts)
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts=scratch_nelts)
         self.seen = None
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -238,10 +241,21 @@ def predict(pipeline, intensity, good):
 # -------------------------------------------------------------------------------------------------
 
 
+def random_time_geometry(rng):
+    """A random (nt_unpadded, nt_postpadding): nt_unpadded 32, 64 or 96, and nt_postpadding 0
+    half of the time, else 32 or 64 (testutils.random_nt_postpadding()) -- so that both the
+    plain block and a postpadded one are drawn often, and a postpadding longer than the block
+    sometimes. The toys treat all nt_padded samples alike, so what this exercises is the
+    containers' plumbing of the two numbers (e.g. RfiMaskPipeline's downsampled scratch, which
+    covers nt_padded)."""
+    nt_unpadded = 32 * int(rng.integers(1, 4))
+    return (nt_unpadded, random_nt_postpadding(rng, max_words=2))
+
+
 def random_pipeline(rng):
     """One random pipeline in the production's shape: a Pipeline holding, in a random order,
     a _ToyAdd, a _ToyScale, and an RfiMaskPipeline of [_ToyAdd, _ToyThreshold, _ToyZeroChannels],
-    also in a random order.
+    also in a random order, at a random time geometry (random_time_geometry()).
 
     Small integer constants, so that the full-resolution intensity is exact in float32. The
     mean of r integers is a multiple of 1/r, with r = 2, 3 or 4, and the threshold is an integer
@@ -252,16 +266,16 @@ def random_pipeline(rng):
     nbeams = int(rng.integers(1, 3))
     nfreq_rfi = int(rng.choice([32, 64]))
     r = int(rng.choice([2, 3, 4]))
-    ntime = 32 * int(rng.integers(1, 4))
+    (nt_unpadded, nt_postpadding) = random_time_geometry(rng)
     nfreq = r * nfreq_rfi
 
-    g = (nbeams, nfreq_rfi, nfreq_rfi, ntime)
+    g = (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding)
     inner = [_ToyAdd(*g, int(rng.integers(1, 6))),
              _ToyThreshold(*g, int(rng.integers(20, 200)) + 0.4),
              _ToyZeroChannels(*g, int(rng.integers(1, 4)))]
     inner = [inner[k] for k in rng.permutation(3)]
 
-    G = (nbeams, nfreq, nfreq_rfi, ntime)
+    G = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
     outer = [_ToyAdd(*G, int(rng.integers(1, 6))),
              _ToyScale(*G, int(rng.integers(2, 5))),
              RfiMaskPipeline(inner, nfreq)]
@@ -272,8 +286,8 @@ def random_data(rng, p):
     """Integer-valued float32 intensity in 0..100, of the shape of pipeline 'p', and a random mask
     at nfreq_rfi channels; half of the time, NaN, infinities or large numbers at the masked
     samples."""
-    intensity = rng.integers(0, 101, size=(p.nbeams, p.nfreq, p.ntime)).astype(np.float32)
-    good = random_good_samples(rng, p.nbeams, p.nfreq_rfi, p.ntime)
+    intensity = rng.integers(0, 101, size=(p.nbeams, p.nfreq, p.nt_padded)).astype(np.float32)
+    good = random_good_samples(rng, p.nbeams, p.nfreq_rfi, p.nt_padded)
     if rng.uniform() < 0.5:
         intensity = fill_masked_samples(rng, intensity, np.repeat(good, p.nfreq // p.nfreq_rfi, axis=1))
     return (intensity, good)
@@ -321,9 +335,9 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 
 
 # A legacy rf_pipelines json, just long enough to reach every branch of the reader, at
-# (nbeams, nfreq, nfreq_rfi, ntime) = (1, 512, 128, 1024): an ignored element in each pipeline; a
-# badchannel_mask (whose band is assumed); a wi_sub_pipeline in the nfreq_out/nds_out spelling
-# wrapping a 'pipeline' whose clippers use nt_chunk = 0 (-> ntime) and iter_sigma = 0
+# (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
+# element in each pipeline; a badchannel_mask (whose band is assumed); a wi_sub_pipeline in the
+# nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 (-> nt_padded) and iter_sigma = 0
 # (-> sigma), and whose polydeg is a double; a wi_sub_pipeline in the Df/Dt spelling wrapping
 # a bare transform; and a full-resolution detrender.
 LEGACY_JSON = {
@@ -355,8 +369,9 @@ LEGACY_JSON = {
 
 def _check_legacy_json():
     (nbeams, nfreq, nfreq_rfi, ntime) = (1, 512, 128, 1024)
-    p = Pipeline.from_json_dict(LEGACY_JSON, nbeams, nfreq, nfreq_rfi, ntime)
-    assert (p.nbeams, p.nfreq, p.nfreq_rfi, p.ntime) == (nbeams, nfreq, nfreq_rfi, ntime)
+    geom = (nbeams, nfreq, nfreq_rfi, ntime, 0)
+    p = Pipeline.from_json_dict(LEGACY_JSON, *geom)
+    assert (p.nbeams, p.nfreq, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding) == geom
     assert len(p.transforms) == 4, 'mask_counter should have been skipped'
 
     (bcm, sub1, sub2, poly) = p.transforms
@@ -365,18 +380,19 @@ def _check_legacy_json():
     assert (bcm.nfreq, bcm.nfreq_rfi, bcm.nmasked) == (nfreq, nfreq_rfi, 1)
 
     assert isinstance(sub1, RfiMaskPipeline)
-    assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_rfi, sub1.ntime) == (nbeams, nfreq, nfreq_rfi, ntime)
+    assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_rfi, sub1.nt_unpadded, sub1.nt_postpadding) == geom
     assert len(sub1.transforms) == 3, 'chime_slow_pulsar_writer should have been skipped'
     (sd, ic, pd) = sub1.transforms
-    assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.ntime, sd.nt_chunk) == (128, 1024, 1024), 'nt_chunk 0 means ntime'
+    assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.nt_padded, sd.nt_chunk) == (128, 1024, 1024), \
+        'nt_chunk 0 means nt_padded'
     assert sd.axis == 'time' and sd.sigma == 3.0 and sd.two_pass
     assert isinstance(ic, GpuIntensityClipper) and ic.iter_sigma == 5.0, 'iter_sigma 0 means sigma'
     assert (ic.axis, ic.Df, ic.Dt, ic.niter, ic.two_pass, ic.nt_chunk) == ('none', 2, 16, 9, False, 1024)
-    assert isinstance(pd, GpuPolynomialDetrender) and (pd.polydeg, pd.nt_chunk, pd.ntime) == (4, 512, 1024)
+    assert isinstance(pd, GpuPolynomialDetrender) and (pd.polydeg, pd.nt_chunk, pd.nt_padded) == (4, 512, 1024)
 
     assert isinstance(sub2, RfiMaskPipeline)
     assert len(sub2.transforms) == 1 and isinstance(sub2.transforms[0], GpuSplineDetrender)
-    assert (sub2.transforms[0].nfreq, sub2.transforms[0].ntime, sub2.transforms[0].nbins) == (128, 1024, 6)
+    assert (sub2.transforms[0].nfreq, sub2.transforms[0].nt_padded, sub2.transforms[0].nbins) == (128, 1024, 6)
 
     assert isinstance(poly, GpuPolynomialDetrender) and (poly.polydeg, poly.nt_chunk, poly.epsilon) == (4, 1024, 0.01)
     assert (poly.nfreq, poly.nfreq_rfi) == (nfreq, nfreq_rfi)
@@ -385,7 +401,7 @@ def _check_legacy_json():
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, 'yaml.safe_dump/safe_load changed the dict (a non-plain type in to_yaml_dict?)'
-    p2 = Pipeline.from_yaml_dict(d2, nbeams, nfreq, nfreq_rfi, ntime)
+    p2 = Pipeline.from_yaml_dict(d2, *geom)
     assert p2.to_yaml_dict() == d
     assert d['transforms'][1] == {'class_name': 'RfiMaskPipeline', 'transforms': d['transforms'][1]['transforms']}
     # The file-level string's layout (chimefrb.utils._YamlDumper): a pipeline stays in block
@@ -400,16 +416,17 @@ def _check_legacy_json():
     with tempfile.TemporaryDirectory() as tmp:
         fname = os.path.join(tmp, 'chain.yml')
         p.write_yaml_file(fname)
-        p3 = Pipeline.read_yaml_file(fname, nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, ntime=ntime)
+        p3 = Pipeline.read_yaml_file(fname, nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_unpadded=ntime,
+                                     nt_postpadding=0)
         assert p3.to_yaml_dict() == d, 'write_yaml_file/read_yaml_file changed the pipeline'
         assert open(fname).readline().startswith('#'), 'write_yaml_file should start with a comment header'
     assert _count_transforms(d) == 1 + 4 + 3 + 1, 'the legacy json produced the wrong nesting'
 
     # The consistency check when both spellings are given.
     both = dict(LEGACY_JSON['elements'][2], Df=4, Dt=1)
-    assert len(RfiMaskPipeline.from_json_dict(both, nbeams, nfreq, nfreq_rfi, ntime).transforms) == 3
-    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, Df=2), nbeams, nfreq, nfreq_rfi, ntime)
-    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, nfreq_out=100, Df=0), nbeams, nfreq, nfreq_rfi, ntime)
+    assert len(RfiMaskPipeline.from_json_dict(both, *geom).transforms) == 3
+    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, Df=2), *geom)
+    _expect_raise(ValueError, RfiMaskPipeline.from_json_dict, dict(both, nfreq_out=100, Df=0), *geom)
 
     # The legacy chains that cannot be read: each refused with a message that names the problem.
     sub = LEGACY_JSON['elements'][2]
@@ -418,7 +435,7 @@ def _check_legacy_json():
                              ('a nonzero cutoff', dict(sub, w_cutoff=1.5), 'w_cutoff'),
                              ('another frequency resolution', dict(sub, nfreq_out=256), 'nfreq_rfi=128')]:
         try:
-            RfiMaskPipeline.from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
+            RfiMaskPipeline.from_json_dict(d, *geom)
         except ValueError as e:
             assert (match in str(e)) and ('cannot be read' in str(e)), f'{what}: unhelpful message: {e}'
         else:
@@ -427,66 +444,79 @@ def _check_legacy_json():
     # A clipper outside a sub-pipeline, at a geometry with nfreq != nfreq_rfi, and the same file
     # read at nfreq == nfreq_rfi, where it is fine.
     j = {'class_name': 'pipeline', 'name': 'p', 'elements': [sub['sub_pipeline']['elements'][0]]}
-    _expect_raise(ValueError, Pipeline.from_json_dict, j, nbeams, nfreq, nfreq_rfi, ntime, match='RfiMaskPipeline')
-    assert isinstance(Pipeline.from_json_dict(j, nbeams, nfreq_rfi, nfreq_rfi, ntime).transforms[0], GpuStdDevClipper)
+    _expect_raise(ValueError, Pipeline.from_json_dict, j, *geom, match='RfiMaskPipeline')
+    assert isinstance(Pipeline.from_json_dict(j, nbeams, nfreq_rfi, nfreq_rfi, ntime, 0).transforms[0], GpuStdDevClipper)
 
 
 def _check_arguments():
     (B, F, C, T) = (1, 128, 64, 64)
-    add = _ToyAdd(B, F, C, T, 1)
+    G = (B, F, C, T, 0)
+    add = _ToyAdd(*G, 1)
 
     _expect_raise(ValueError, Pipeline, [])
-    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(B, 2*F, C, T, 1)])                  # mixed nfreq
-    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(B, F, 2*C, T, 1)])                  # mixed nfreq_rfi
+    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(B, 2*F, C, T, 0, 1)])               # mixed nfreq
+    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(B, F, 2*C, T, 0, 1)])               # mixed nfreq_rfi
     _expect_raise(TypeError, Pipeline, [add, 'not a transform'])
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, C, C, T, 1)], C)               # nothing to downsample
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, C, C, T, 1)], 3*C + 1)         # not a multiple
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, C, C, T, 0, 1)], C)            # nothing to downsample
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, C, C, T, 0, 1)], 3*C + 1)      # not a multiple
     _expect_raise(ValueError, RfiMaskPipeline, [add], 2*F)                                 # inner nfreq != nfreq_rfi
-    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, 48, 48, T, 1)], 96)            # inner nfreq % 32
-    _expect_raise(RuntimeError, GpuPythonTransform, 0, F, C, T)                            # nbeams < 1
-    _expect_raise(RuntimeError, GpuPythonTransform, B, F, 0, T)                            # nfreq_rfi < 1
-    _expect_raise(RuntimeError, GpuPythonTransform, B, F, 48, T)                           # nfreq_rfi does not divide nfreq
-    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, 48)                           # ntime % 32
-    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, T, -1)                        # scratch_nelts < 0
-    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(B, F, C, T)])                 # not a GpuTransform
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, 48, 48, T, 0, 1)], 96)         # inner nfreq % 32
+    _expect_raise(RuntimeError, GpuPythonTransform, 0, F, C, T, 0)                         # nbeams < 1
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, 0, T, 0)                         # nfreq_rfi < 1
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, 48, T, 0)                        # nfreq_rfi does not divide nfreq
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, 48, 0)                        # nt_unpadded % 32
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, 0, 32)                        # nt_unpadded < 32
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, T, -32)                       # nt_postpadding < 0
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, T, 48)                        # nt_postpadding % 32
+    _expect_raise(RuntimeError, GpuPythonTransform, B, F, C, T, 0, scratch_nelts=-1)       # scratch_nelts < 0
+    _expect_raise(TypeError, GpuPythonTransform, B, F, C, T)                               # no default for nt_postpadding
+    _expect_raise(TypeError, GpuPythonTransform, B, F, C, T, 0, 16)                        # scratch_nelts is keyword-only
+    _expect_raise(TypeError, Pipeline, [add, _DuckTransform(*G)])                          # not a GpuTransform
 
-    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, B, F, C, T)
-    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, B, F, C, T)  # no classes=
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, B, F, C, T)  # extra key
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, B, F, C, T)              # missing key
-    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, B, F, C, T)  # wrong class
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': []}, B, F, C, T)
+    # A container refuses elements that see the same arrays (nt_padded) but split them
+    # differently into the block and its postpadding: the full time geometry must agree.
+    _expect_raise(ValueError, Pipeline, [_ToyAdd(B, F, C, T, 32, 1), _ToyAdd(B, F, C, T + 32, 0, 1)],
+                  match='nt_postpadding')
+    _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(B, C, C, T, 32, 1), _ToyAdd(B, C, C, T + 32, 0, 1)], F,
+                  match='nt_postpadding')
+
+    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, *G)
+    _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, *G)  # no classes=
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, *G)  # extra key
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyAdd'}, *G)              # missing key
+    _expect_raise(ValueError, _ToyAdd.from_yaml_dict, {'class_name': '_ToyScale', 'c': 1.0}, *G)  # wrong class
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': []}, *G)
     _expect_raise(ValueError, GpuPolynomialDetrender.from_yaml_dict,
                   {'class_name': 'GpuPolynomialDetrender', 'polydeg': 4, 'epsilon': 0.01,
-                   'nt_chunk': 64, 'axis': 'freq'}, B, F, C, T)                                       # wrong axis
+                   'nt_chunk': 64, 'axis': 'freq'}, *G)                                           # wrong axis
 
     # An RfiMaskPipeline in the yaml form with (Df, Dt, w_cutoff), which it does not take: refused,
     # with a message that says what to do.
     old = {'class_name': 'RfiMaskPipeline', 'Df': 2, 'Dt': 1, 'w_cutoff': 0.0,
            'transforms': [{'class_name': 'ExamplePythonTransform', 'sigma': 3.0}]}
     try:
-        RfiMaskPipeline.from_yaml_dict(old, B, F, C, T)
+        RfiMaskPipeline.from_yaml_dict(old, *G)
     except ValueError as e:
         assert ("'Df', 'Dt', 'w_cutoff'" in str(e)) and ('Delete these lines' in str(e)), f'unhelpful message: {e}'
     else:
         raise AssertionError('an RfiMaskPipeline with Df, Dt and w_cutoff was accepted')
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': [old]}, B, F, C, T,
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, {'class_name': 'Pipeline', 'transforms': [old]}, *G,
                   match='Delete these lines')
     del old['Df']
-    _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, B, F, C, T, match="['Dt', 'w_cutoff']")
+    _expect_raise(ValueError, RfiMaskPipeline.from_yaml_dict, old, *G, match="['Dt', 'w_cutoff']")
 
     # A clipper at a geometry where its mask would be coarser than its intensity.
     clip = {'class_name': 'GpuStdDevClipper', 'nt_chunk': T, 'axis': 'time', 'sigma': 3.0, 'Df': 1, 'Dt': 1, 'two_pass': True}
-    _expect_raise(ValueError, transform_from_yaml_dict, clip, B, F, C, T, match='RfiMaskPipeline')
-    assert isinstance(transform_from_yaml_dict(clip, B, C, C, T), GpuStdDevClipper)
+    _expect_raise(ValueError, transform_from_yaml_dict, clip, *G, match='RfiMaskPipeline')
+    assert isinstance(transform_from_yaml_dict(clip, B, C, C, T, 0), GpuStdDevClipper)
 
-    _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, B, F, C, T)      # unported
+    _expect_raise(ValueError, transform_from_json_dict, {'class_name': 'mask_expander'}, *G)      # unported
     _expect_raise(RuntimeError, GpuStdDevClipper.from_json_dict,
                   {'class_name': 'std_dev_clipper', 'Df': 1, 'Dt': 1, 'sigma': 3, 'two_pass': True,
-                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, B, C, C, T)                                  # nt_chunk != ntime
+                   'axis': 'AXIS_TIME', 'nt_chunk': 32}, B, C, C, T, 0)                           # nt_chunk != nt_padded
     _expect_raise(ValueError, GpuPolynomialDetrender.from_json_dict,
                   {'class_name': 'polynomial_detrender', 'epsilon': 0.01, 'polydeg': 4.5,
-                   'nt_chunk': 64, 'axis': 'AXIS_TIME'}, B, F, C, T)                                  # non-integer polydeg
+                   'nt_chunk': 64, 'axis': 'AXIS_TIME'}, *G)                                      # non-integer polydeg
 
 
 def _check_base_class(cp):
@@ -497,13 +527,15 @@ def _check_base_class(cp):
     GpuPythonTransform is refused at its first launch; check_yaml_keys() checks by class name;
     and every transform, C++ or python, is a GpuTransform."""
 
-    (B, F, C, T) = (2, 64, 16, 128)
+    # The arrays are (B, F, T) with T = U + P = nt_padded: a transform with postpadding sees it.
+    (B, F, C, U, P) = (2, 64, 16, 96, 32)
+    T = U + P
     intensity = cp.zeros((B, F, T), dtype=cp.float32)
     rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
 
     # The stream and the arrays. The scratch is oversized on purpose: launch_checked() must
     # see exactly scratch_nelts elements of it.
-    spy = _ToySpy(B, F, C, T, 100)
+    spy = _ToySpy(B, F, C, U, P, 100)
     scratch = cp.empty(137, dtype=cp.float32)
     stream = cp.cuda.Stream()
     spy.launch(intensity, rfi_mask, scratch, stream=stream)
@@ -515,7 +547,7 @@ def _check_base_class(cp):
     assert spy.seen['ptrs'] == (intensity.data.ptr, rfi_mask.data.ptr, scratch.data.ptr), \
         'launch_checked() did not receive views of the caller\'s arrays'
 
-    spy0 = _ToySpy(B, F, C, T, 0)
+    spy0 = _ToySpy(B, F, C, U, P, 0)
     spy0.launch(intensity, rfi_mask, None)
     assert spy0.seen['scratch_shape'] == (0,) and spy0.seen['scratch_dtype'] == cp.float32
 
@@ -535,7 +567,7 @@ def _check_base_class(cp):
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
-    bare = GpuPythonTransform(B, F, C, T)
+    bare = GpuPythonTransform(B, F, C, U, P)
     _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, None)
     _expect_raise(NotImplementedError, bare.to_yaml_dict)
 
@@ -544,12 +576,12 @@ def _check_base_class(cp):
     # RuntimeError that says where to derive from, and its launch_checked() is never reached.
     class _Direct(GpuTransform):
         def __init__(self):
-            super().__init__('_Direct', B, F, C, T, 0)
+            super().__init__('_Direct', B, F, C, nt_unpadded=U, nt_postpadding=P, scratch_nelts=0)
 
         def launch_checked(self, intensity, rfi_mask, scratch):
             raise AssertionError('a launch_checked() defined outside GpuPythonTransform was called')
 
-    for t in (GpuTransform('Bare', B, F, C, T, 0), _Direct()):
+    for t in (GpuTransform('Bare', B, F, C, U, P, 0), _Direct()):
         try:
             t.launch(intensity, rfi_mask, None)
         except RuntimeError as e:
@@ -563,8 +595,8 @@ def _check_base_class(cp):
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, {'class_name': '_ToyAdd', 'c': 1.0, 'd': 2}, ['c'])
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, 'not a dict', ['c'])
 
-    bcm = GpuBadChannelMask(B, F, C, T, [(500.0, 520.0)], (400.0, 800.0))
-    for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(B, 32, 32, T, 1.0)], 64)):
+    bcm = GpuBadChannelMask(B, F, C, U, P, [(500.0, 520.0)], (400.0, 800.0))
+    for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(B, 32, 32, U, P, 1.0)], 64)):
         assert isinstance(t, GpuTransform), f'{type(t).__name__} is not a GpuTransform'
     assert isinstance(spy, GpuPythonTransform) and isinstance(Pipeline([spy]), GpuPythonTransform)
     assert not isinstance(bcm, GpuPythonTransform)
@@ -577,7 +609,7 @@ def _check_devices(cp):
 
     (B, F, C, T) = (1, 64, 64, 64)
     here = cp.cuda.Device().id
-    t = _ToySpy(B, F, C, T, 0)
+    t = _ToySpy(B, F, C, T, 0, 0)
     assert t.cuda_device_id == here, (t.cuda_device_id, here)
     assert Pipeline([t]).cuda_device_id == here
 
@@ -590,7 +622,7 @@ def _check_devices(cp):
 
     other = (here + 1) % ndev
     with cp.cuda.Device(other):
-        t = _ToySpy(B, F, C, T, 0)
+        t = _ToySpy(B, F, C, T, 0, 0)
         p = Pipeline([t])
         p.launch(*arrays(), None)       # its own device: fine
         cp.cuda.get_current_stream().synchronize()
@@ -620,16 +652,18 @@ def _check_container_base(cp):
     raise "unknown transform class_name '_ToyAdd'" here -- telling the caller to pass a class
     they had already passed."""
 
-    (B, F, C, T) = (1, 64, 32, 64)
-    p = Pipeline([_ToyContainer([_ToyAdd(B, F, C, T, 2.0), _ToyScale(B, F, C, T, 3.0)])])
+    (B, F, C, U, P) = (1, 64, 32, 64, 32)
+    T = U + P
+    G = (B, F, C, U, P)
+    p = Pipeline([_ToyContainer([_ToyAdd(*G, 2.0), _ToyScale(*G, 3.0)])])
     d = p.to_yaml_dict()
     assert d['transforms'][0]['class_name'] == '_ToyContainer'
     assert _count_transforms(d) == 1 + 1 + 2
 
-    back = Pipeline.from_yaml_dict(d, B, F, C, T, classes=TOY_CLASSES)
+    back = Pipeline.from_yaml_dict(d, *G, classes=TOY_CLASSES)
     assert back.to_yaml_dict() == d, "a caller's own container did not round-trip through yaml"
     # ... and the classes= list really is what finds the nested toys.
-    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, B, F, C, T)
+    _expect_raise(ValueError, Pipeline.from_yaml_dict, d, *G)
 
     # It runs: (i + 2) * 3, through the container, on the caller's arrays.
     (gi, _) = _run(cp, back, np.ones((B, F, T), dtype=np.float32), np.ones((B, C, T), dtype=bool), None)
@@ -637,17 +671,17 @@ def _check_container_base(cp):
 
     # Containers are GpuContainerBase; leaf transforms are not.
     assert isinstance(p, GpuContainerBase) and isinstance(back.transforms[0], GpuContainerBase)
-    assert isinstance(RfiMaskPipeline([_ToyAdd(B, C, C, T, 1.0)], F), GpuContainerBase)
-    assert not isinstance(_ToyAdd(B, F, C, T, 1.0), GpuContainerBase)
-    assert not isinstance(GpuBadChannelMask(B, F, C, T, [(500.0, 520.0)], (400.0, 800.0)), GpuContainerBase)
+    assert isinstance(RfiMaskPipeline([_ToyAdd(B, C, C, U, P, 1.0)], F), GpuContainerBase)
+    assert not isinstance(_ToyAdd(*G, 1.0), GpuContainerBase)
+    assert not isinstance(GpuBadChannelMask(*G, [(500.0, 520.0)], (400.0, 800.0)), GpuContainerBase)
 
     # check_transforms(), called by name: it reports the class it was called on.
-    (ts, geom) = _ToyContainer.check_transforms([_ToyAdd(B, F, C, T, 1.0)])
-    assert (geom == (B, F, C, T)) and (len(ts) == 1) and isinstance(ts, tuple)
+    (ts, geom) = _ToyContainer.check_transforms([_ToyAdd(*G, 1.0)])
+    assert (geom == G) and (len(ts) == 1) and isinstance(ts, tuple)
     _expect_raise(ValueError, _ToyContainer.check_transforms, [])
-    _expect_raise(TypeError, _ToyContainer.check_transforms, [_DuckTransform(B, F, C, T)])
+    _expect_raise(TypeError, _ToyContainer.check_transforms, [_DuckTransform(*G)])
     try:
-        _ToyContainer.check_transforms([_ToyAdd(B, F, C, T, 1.0), _ToyAdd(B, 2 * F, C, T, 1.0)])
+        _ToyContainer.check_transforms([_ToyAdd(*G, 1.0), _ToyAdd(B, 2 * F, C, U, P, 1.0)])
     except ValueError as e:
         assert str(e).startswith('_ToyContainer:'), str(e)
     else:
@@ -660,16 +694,18 @@ def _check_real_transforms(cp, rng):
     error (the C++ transforms assert their scratch size) or a geometry mistake, which the
     toys, having no C++ side, could not."""
 
+    # With postpadding half of the time: the arrays are (B, F, T), T = U + P = nt_padded.
     (B, F, C, T) = (1, 128, 64, 128)
-    g = (B, C, C, T)
-    inner = [GpuStdDevClipper(B, C, T, T, 'time', 3.0, 1, 1, True),
-             GpuIntensityClipper(B, C, T, T, 'freq', 5.0, 1, 1, 2, 3.0, True),
+    (U, P) = (T, 0) if (rng.uniform() < 0.5) else (T - 64, 64)
+    g = (B, C, C, U, P)
+    inner = [GpuStdDevClipper(B, C, U, P, T, 'time', 3.0, 1, 1, True),
+             GpuIntensityClipper(B, C, U, P, T, 'freq', 5.0, 1, 1, 2, 3.0, True),
              GpuPolynomialDetrender(*g, 2, 0.01, 64),
              GpuSplineDetrender(*g, 3, 3.0e-4),
              ExamplePythonTransform(*g, 3.0)]
-    p = Pipeline([GpuBadChannelMask(B, F, C, T, [(500.0, 520.0)], (400.0, 800.0)),
+    p = Pipeline([GpuBadChannelMask(B, F, C, U, P, [(500.0, 520.0)], (400.0, 800.0)),
                   RfiMaskPipeline(inner, F),
-                  GpuPolynomialDetrender(B, F, C, T, 2, 0.01, T)])
+                  GpuPolynomialDetrender(B, F, C, U, P, 2, 0.01, T)])
 
     assert p.scratch_nelts >= max(t.scratch_nelts for t in inner)
     assert _count_transforms(p.to_yaml_dict()) == 1 + 1 + 1 + 5 + 1
@@ -700,7 +736,7 @@ def _check_example_transform(cp, rng):
     planted = planted.reshape(B, F, T)
     intensity[planted] = 10.0 * rng.choice([-1.0, 1.0], size=8)
 
-    ex = ExamplePythonTransform(B, F, F, T, sigma=3.0)
+    ex = ExamplePythonTransform(B, F, F, T, 0, sigma=3.0)
     (gi, gg) = _run(cp, ex, intensity, good, None)
 
     assert np.array_equal(gi, intensity), 'ExamplePythonTransform modified the intensity'
@@ -715,10 +751,10 @@ def _check_example_transform(cp, rng):
     (_, gg1) = _run(cp, ex, poisoned, good, None)
     assert np.array_equal(gg0, gg1), 'a NaN at a masked sample changed the result'
 
-    _expect_raise(ValueError, ExamplePythonTransform, B, 2 * F, F, T)       # nfreq_rfi != nfreq
+    _expect_raise(ValueError, ExamplePythonTransform, B, 2 * F, F, T, 0)    # nfreq_rfi != nfreq
 
     d = ex.to_yaml_dict()
-    assert transform_from_yaml_dict(d, B, F, F, T).to_yaml_dict() == d
+    assert transform_from_yaml_dict(d, B, F, F, T, 0).to_yaml_dict() == d
 
 
 # -------------------------------------------------------------------------------------------------
@@ -757,7 +793,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
 
     # (c) yaml round trip: the dict, and the reconstruction's output. The toys are not part of
     # pirate_frb.chimefrb, so the reader needs classes=; without it, it must say so.
-    shape = (p.nbeams, p.nfreq, p.nfreq_rfi, p.ntime)
+    shape = (p.nbeams, p.nfreq, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding)
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, f'yaml.safe_dump/safe_load changed the dict {tag}'

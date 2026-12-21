@@ -495,6 +495,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_show_run.py \
   pirate_frb/chimefrb/test_spline_detrender.py \
   pirate_frb/chimefrb/test_std_dev_clipper.py \
+  pirate_frb/chimefrb/test_transform_geometry.py \
   pirate_frb/chimefrb/test_wi_downsampling_kernel.py \
   pirate_frb/chimefrb/test_wrms_kernel.py \
   pirate_frb/chimefrb/testutils.py \

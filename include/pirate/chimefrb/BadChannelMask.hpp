@@ -39,8 +39,9 @@ namespace chimefrb {
 
 struct GpuBadChannelMask : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, ntime) is the geometry of the arrays launch() will be given, as
-    // in GpuTransform.
+    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
+    // launch() will be given, as in GpuTransform. The masked channels are cleared over all
+    // nt_padded samples.
     //
     // 'mask_ranges' are (lo, hi) pairs in MHz, each with lo < hi, in any order; overlaps are
     // fine. 'freq_range' is (lo, hi) of the band, 400 and 800 for CHIME.
@@ -59,13 +60,15 @@ struct GpuBadChannelMask : public GpuTransform
     // time_selected() tries, little more than a cudaMemset of the whole mask (3.6 us), so the
     // choice hardly matters there. Run time_selected() on a new GPU before assuming it still
     // holds.
-    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long ntime,
+    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+                      long nt_postpadding,
                       const std::vector<std::pair<double,double>> &mask_ranges,
                       std::pair<double,double> freq_range,
                       long warps_per_block = 4);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, ntime (the array geometry),
-    // scratch_nelts (always 0: the kernel needs no scratch), and launch().
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    // nt_padded (the array geometry), scratch_nelts (always 0: the kernel needs no scratch), and
+    // launch().
     const std::vector<std::pair<double,double>> mask_ranges;   // MHz, as given
     const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band
     const long warps_per_block;                                // 4, 8, 16 or 32
@@ -75,10 +78,10 @@ struct GpuBadChannelMask : public GpuTransform
     // launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, in GPU memory.
+    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //              Never touched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
     //              PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
     //   scratch    Unused: scratch_nelts == 0.
@@ -98,7 +101,8 @@ private:
     // The public constructor validates its arguments, converts the ranges to a host 'keep'
     // array, and delegates here, so that 'nmasked' and 'keep' can both be initialized from
     // one conversion.
-    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long ntime,
+    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+                      long nt_postpadding,
                       const std::vector<std::pair<double,double>> &mask_ranges,
                       std::pair<double,double> freq_range, long warps_per_block,
                       const ksgpu::Array<uint8_t> &host_keep);

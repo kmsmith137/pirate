@@ -37,7 +37,7 @@ class GpuContainerBase(GpuPythonTransform):
 
     So a container's yaml factory signature is::
 
-        from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None)
+        from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None)
 
     which is the one way it differs from the signatures in :class:`GpuPythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
@@ -47,7 +47,8 @@ class GpuContainerBase(GpuPythonTransform):
 
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
       container runs them. Set by the subclass's ``__init__``.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``scratch_nelts`` -- as for any transform.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,
+      ``scratch_nelts`` -- as for any transform.
     """
 
     # ---------------------------------------------------------------------------------
@@ -61,8 +62,10 @@ class GpuContainerBase(GpuPythonTransform):
         """Validate a sequence of transforms that are to share one block: each is a
         :class:`GpuTransform` (which guarantees the geometry attributes and the checked
         ``launch()``), all have the same geometry, and all were built on the current CUDA
-        device, which is the one the container is built on. Returns
-        ``(tuple_of_transforms, (nbeams, nfreq, nfreq_rfi, ntime))``.
+        device, which is the one the container is built on. The time geometry is compared in
+        full, ``nt_unpadded`` and ``nt_postpadding``, not only their sum: transforms that see
+        the same arrays but disagree on which samples are the postpadding are refused. Returns
+        ``(tuple_of_transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding))``.
 
         Raises
         ------
@@ -88,13 +91,13 @@ class GpuContainerBase(GpuPythonTransform):
                 raise TypeError(f"{what} is not a transform: it does not subclass GpuTransform; see"
                                 f" pirate_frb.chimefrb.utils for what a transform is")
 
-            g = (t.nbeams, t.nfreq, t.nfreq_rfi, t.ntime)
+            g = (t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding)
             if geometry is None:
                 geometry = g
             elif g != geometry:
-                raise ValueError(f'{what} has geometry (nbeams, nfreq, nfreq_rfi, ntime) = {g}, but'
-                                 f' transforms[0] has {geometry}; every transform in a pipeline processes'
-                                 f' the same block')
+                raise ValueError(f'{what} has geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)'
+                                 f' = {g}, but transforms[0] has {geometry}; every transform in a pipeline'
+                                 f' processes the same block')
 
             # A container launches its elements on its own device, the current one now.
             if t.cuda_device_id != device:
@@ -144,7 +147,7 @@ class GpuContainerBase(GpuPythonTransform):
         return [t.to_yaml_dict() for t in self.transforms]
 
     @classmethod
-    def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes):
+    def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes):
         """The inverse: the transforms that ``d['transforms']`` describes, built at the
         given geometry -- which is the geometry the container RUNS them at, so a container
         that downsamples passes the inner one. ``classes`` is passed down, so that a
@@ -152,17 +155,19 @@ class GpuContainerBase(GpuPythonTransform):
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
             raise ValueError(f"{cls.__name__}.from_yaml_dict: 'transforms' must be a non-empty list")
-        return [transform_from_yaml_dict(e, nbeams, nfreq, nfreq_rfi, ntime, classes) for e in d['transforms']]
+        return [transform_from_yaml_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes)
+                for e in d['transforms']]
 
     @classmethod
-    def transforms_from_json_elements(cls, elements, nbeams, nfreq, nfreq_rfi, ntime, what):
+    def transforms_from_json_elements(cls, elements, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, what):
         """The transforms that a list of legacy rf_pipelines elements describes, built at the
         given geometry. Elements with no pirate counterpart that do not modify the data are
         skipped (``chimefrb.utils.transform_from_json_dict`` returns None and prints a note);
         ``what`` is the legacy key they came from, named in the message if that leaves
         nothing at all."""
 
-        transforms = [transform_from_json_dict(e, nbeams, nfreq, nfreq_rfi, ntime) for e in elements]
+        transforms = [transform_from_json_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+                      for e in elements]
         transforms = [t for t in transforms if t is not None]
         if len(transforms) == 0:
             raise ValueError(f"{cls.__name__}.from_json_dict: the legacy {what!r} has no element"
@@ -174,14 +179,14 @@ class GpuContainerBase(GpuPythonTransform):
     # Files
 
     @classmethod
-    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
+    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
         """Read a yaml file written by :meth:`write_yaml_file`, building the container for
         the given data geometry.
 
         Parameters
         ----------
         filename : str
-        nbeams, nfreq, nfreq_rfi, ntime : int
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
             The geometry the container will be launched on (see :class:`GpuTransform`), which
             for a container that downsamples is the FULL-RESOLUTION one. A yaml file records no
             geometry; the same file serves any geometry its transforms accept.
@@ -190,17 +195,18 @@ class GpuContainerBase(GpuPythonTransform):
             anything in ``pirate_frb.chimefrb`` is found without this. See
             ``pirate_frb.chimefrb.utils``.
         """
-        return cls.from_yaml_dict(read_yaml(filename), nbeams, nfreq, nfreq_rfi, ntime, classes=classes)
+        return cls.from_yaml_dict(read_yaml(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+                                  classes=classes)
 
     @classmethod
-    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, ntime):
+    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """Read a legacy rf_pipelines json file (one written by the old ``jsonize()``) whose
         top-level element is this class's, building it for the given data geometry. Elements
         with no pirate counterpart that do not modify the data are skipped, with a note on
         stderr, and the chain's last ``mask_counter`` becomes an :class:`RfiMaskExtractor`;
         see ``chimefrb.utils.legacy_chain_from_json``, which also says which chains cannot be
         read."""
-        chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_rfi, ntime)
+        chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         if not isinstance(chain, cls):
             raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
                              f' is a {type(chain).__name__}, not a {cls.__name__}')

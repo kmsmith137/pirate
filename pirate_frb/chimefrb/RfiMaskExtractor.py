@@ -26,11 +26,13 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     WHERE THE MASK GOES. A transform's ``launch()`` carries only (intensity, rfi_mask, scratch,
     stream), so the destination is PLANTED beforehand with :meth:`set_dst_rfi_mask`: a cupy uint8
-    array of shape ``(m, nbeams, nfreq_rfi, ntime // (8*m))``, C-contiguous. A launch copies
-    window ``i`` of the block's time axis, ``ntime/m`` samples wide, into slice ``i``, so that a
-    driver feeding the chain from 1024-sample chunks plants ``m = ntime/1024`` and gets one
-    contiguous mask per chunk without this transform knowing what a chunk is; ``m = 1`` is the
-    whole block's mask. Each window must be a multiple of 32 samples (one word of the mask).
+    array of shape ``(m, nbeams, nfreq_rfi, nt_unpadded // (8*m))``, C-contiguous. A launch copies
+    window ``i`` of the UNPADDED part of the block's time axis, ``nt_unpadded/m`` samples wide,
+    into slice ``i``, so that a driver feeding the chain from 1024-sample chunks plants ``m =
+    nt_unpadded/1024`` and gets one contiguous mask per chunk without this transform knowing what
+    a chunk is; ``m = 1`` is the whole block's mask. The postpadding (the last ``nt_postpadding``
+    samples, see :class:`GpuTransform`) is never copied: it is the next block's data, whose mask
+    comes from that block. Each window must be a multiple of 32 samples (one word of the mask).
     Launching with nothing planted raises: the mask is this transform's only output, so a chain
     containing one is always run by something that wants the mask, or that plants a throwaway
     array to say it does not (``pirate_frb cfrb time_pipeline`` does the latter).
@@ -41,20 +43,21 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     Attributes (read-only):
 
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, from the constructor.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+      the geometry, from the constructor.
     - ``scratch_nelts`` -- always 0.
     - ``dst_rfi_mask`` -- the planted destination, or None.
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """Create an RfiMaskExtractor.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, ntime : int
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
             The geometry at this transform's position in the chain (see :class:`GpuTransform`).
         """
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self._dst_rfi_mask = None      # the planted destination (see the class docstring)
 
     @property
@@ -68,10 +71,10 @@ class RfiMaskExtractor(GpuPythonTransform):
         Parameters
         ----------
         dst_rfi_mask : cupy.ndarray or None
-            uint8, C-contiguous, on the GPU, of shape ``(m, nbeams, nfreq_rfi, ntime // (8*m))``
-            for some ``m >= 1`` dividing ``ntime`` into windows that are multiples of 32
-            samples. Window ``i`` of the time axis is copied into ``dst_rfi_mask[i]``. None
-            unplants, after which a launch raises.
+            uint8, C-contiguous, on the GPU, of shape ``(m, nbeams, nfreq_rfi, nt_unpadded //
+            (8*m))`` for some ``m >= 1`` dividing ``nt_unpadded`` into windows that are multiples
+            of 32 samples. Window ``i`` of the unpadded part of the time axis is copied into
+            ``dst_rfi_mask[i]``. None unplants, after which a launch raises.
 
         Raises
         ------
@@ -92,15 +95,15 @@ class RfiMaskExtractor(GpuPythonTransform):
         if dst_rfi_mask.dtype != cp.uint8:
             raise TypeError(f'{who}: expected dtype uint8, got {dst_rfi_mask.dtype}')
         if dst_rfi_mask.ndim != 4:
-            raise ValueError(f'{who}: expected a 4-d array (m, nbeams, nfreq_rfi, ntime//(8*m)),'
+            raise ValueError(f'{who}: expected a 4-d array (m, nbeams, nfreq_rfi, nt_unpadded//(8*m)),'
                              f' got shape {dst_rfi_mask.shape}')
 
         m = int(dst_rfi_mask.shape[0])
-        if (m < 1) or (self.ntime % m != 0) or ((self.ntime // m) % 32 != 0):
-            raise ValueError(f'{who}: the leading axis ({m}) must divide ntime={self.ntime} into'
-                             f' windows that are multiples of 32 samples')
+        if (m < 1) or (self.nt_unpadded % m != 0) or ((self.nt_unpadded // m) % 32 != 0):
+            raise ValueError(f'{who}: the leading axis ({m}) must divide nt_unpadded={self.nt_unpadded}'
+                             f' into windows that are multiples of 32 samples')
 
-        w = self.ntime // m
+        w = self.nt_unpadded // m
         want = (m, self.nbeams, self.nfreq_rfi, w // 8)
         if tuple(dst_rfi_mask.shape) != want:
             raise ValueError(f'{who}: expected shape {want} for {m} window(s) of {w} samples,'
@@ -116,11 +119,13 @@ class RfiMaskExtractor(GpuPythonTransform):
             raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_dst_rfi_mask()'
                                ' before launching a chain that contains an RfiMaskExtractor')
 
-        # One copy: the mask, viewed as bytes (nbeams, nfreq_rfi, ntime/8), is split into m
-        # windows along time, and the window axis moved to the front. The pipeline's stream is
-        # current, and cupy copies on it.
+        # One copy: the mask, viewed as bytes (nbeams, nfreq_rfi, nt_padded/8), is cut to its
+        # first nt_unpadded/8 bytes per row (the unpadded part; with postpadding this is a
+        # strided view), split into m windows along time, and the window axis moved to the
+        # front. The pipeline's stream is current, and cupy copies on it.
         m = dst.shape[0]
-        src = rfi_mask.view('uint8').reshape(self.nbeams, self.nfreq_rfi, m, self.ntime // (8*m))
+        nb = self.nt_unpadded // 8
+        src = rfi_mask.view('uint8')[:, :, :nb].reshape(self.nbeams, self.nfreq_rfi, m, nb // m)
         dst[...] = src.transpose(2, 0, 1, 3)
 
     def get_mask_extractor(self):
@@ -133,21 +138,21 @@ class RfiMaskExtractor(GpuPythonTransform):
         return {'class_name': 'RfiMaskExtractor'}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
         cls.check_yaml_keys(d, [])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """From a legacy rf_pipelines ``mask_counter`` element -- the one the conversion
         marked as the extraction point (see ``chimefrb.utils.legacy_chain_from_json``). Its
         ``nt_chunk`` (the old per-file packing granularity) and ``where`` (a label for the
         statistics we do not port) are ignored."""
         check_json_keys(d, 'mask_counter', ['nt_chunk', 'where'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
     def __repr__(self):
         planted = '' if (self._dst_rfi_mask is None) else f', {self._dst_rfi_mask.shape[0]} window(s) planted'
         return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
-                f' ntime={self.ntime}{planted})')
+                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding}{planted})')

@@ -151,7 +151,7 @@ sd_mask_channels_kernel(uint *rfi_mask, const float *var, int Df, long nw, long 
         return;
 
     // Apply per-warp pointer offset. Row (b*F_ds + f_ds) of the statistic is channels
-    // [f_ds*Df, (f_ds+1)*Df) of beam b, and nw = ntime/32.
+    // [f_ds*Df, (f_ds+1)*Df) of beam b, and nw = nt_padded/32.
     //   before: shape (B*F_ds, Df*nw), contiguous
     //   after: shape (Df*nw,), contiguous
     rfi_mask_clear_words(rfi_mask + row*Df*nw, Df*nw);
@@ -191,7 +191,7 @@ sd_mask_samples_kernel(uint *rfi_mask, const float *var, int Df, int Dt,
     if (killed == 0)
         return;
 
-    // Apply per-warp pointer offset, with nw = ntime/32.
+    // Apply per-warp pointer offset, with nw = nt_padded/32.
     //   before: shape (B, F_ds*Df, nw), contiguous
     //   after: shape (32*Df, Dt), strides (nw, 1)
     const long nw = ntile_t * Dt;
@@ -236,11 +236,12 @@ static long _checked_warps(long warps_per_block)
 
 // Step 2 is a single pass (niter = 1), so the base gets iter_sigma = 0, which GpuWrmsKernel
 // ignores at niter = 1.
-GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long ntime_, long nt_chunk_,
-                                   ClipperAxis axis_, double sigma_, long Df_, long Dt_,
-                                   bool two_pass_, long warps_per_block_) :
-    GpuClipperBase("GpuStdDevClipper", nbeams_, nfreq_, ntime_, nt_chunk_, _checked_axis(axis_),
-                   Df_, Dt_, 1, 0.0, two_pass_),
+GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long nt_unpadded_,
+                                   long nt_postpadding_, long nt_chunk_, ClipperAxis axis_,
+                                   double sigma_, long Df_, long Dt_, bool two_pass_,
+                                   long warps_per_block_) :
+    GpuClipperBase("GpuStdDevClipper", nbeams_, nfreq_, nt_unpadded_, nt_postpadding_, nt_chunk_,
+                   _checked_axis(axis_), Df_, Dt_, 1, 0.0, two_pass_),
     sigma(_checked_sigma(sigma_)),
     warps_per_block(_checked_warps(warps_per_block_))
 { }
@@ -265,7 +266,7 @@ void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_
     if (axis == ClipperAxis::TIME) {
         const long nblocks = (wrms_R + warps_per_block - 1) / warps_per_block;
         sd_mask_channels_kernel <<< nblocks, nthreads, 0, stream >>>
-            (rfi_mask.data, st.var.data, int(Df), ntime/32, wrms_R);
+            (rfi_mask.data, st.var.data, int(Df), nt_padded/32, wrms_R);
         CUDA_PEEK("sd_mask_channels_kernel");
     }
     else {
@@ -314,7 +315,8 @@ void GpuStdDevClipper::time_selected()
 
     for (ClipperAxis axis: axes) {
         const bool freq = (axis == ClipperAxis::FREQ);
-        GpuStdDevClipper probe(B, F, T, T, axis, sigma, 1, 1, two_pass);
+        GpuStdDevClipper probe(B, F, T, /*nt_postpadding=*/0, /*nt_chunk=*/T, axis, sigma, 1, 1,
+                               two_pass);
         Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
 
         // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
@@ -332,7 +334,8 @@ void GpuStdDevClipper::time_selected()
              << (nbytes / full) << " full-resolution array passes" << endl;
 
         for (long W: warp_counts) {
-            GpuStdDevClipper sd(B, F, T, T, axis, sigma, 1, 1, two_pass, W);
+            GpuStdDevClipper sd(B, F, T, /*nt_postpadding=*/0, /*nt_chunk=*/T, axis, sigma, 1, 1,
+                                two_pass, W);
             for (Array<uint> &m: masks)
                 CUDA_CALL(cudaMemset(m.data, 0xff, 4 * m.size));
 

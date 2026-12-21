@@ -178,16 +178,16 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     from .test_chime_pre_dedisperser import decode_block
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
-    (nfreq, ntime) = (chain.nfreq, chain.ntime)
+    (nfreq, ntime) = (chain.nfreq, chain.nt_unpadded)
     (nt, fpc, beam_id) = (chunks[0].nt, chunks[0].fpga_counts_per_sample, chunks[0].beam_id)
     n = nprelude * cpb
     t_data = chunks[0].fpga_begin // fpc                  # the data's first sample
     t_prelude = t_data - n * nt                           # the prelude's
 
     nfreq_rfi = chain.nfreq_rfi
-    p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, nfreq_rfi, ntime)
+    p2 = Pipeline.from_yaml_dict(chain.to_yaml_dict(), 1, nfreq, nfreq_rfi, ntime, 0)
     ext = p2.get_mask_extractor()
-    gmask = cp.zeros((cpb, 1, ext.nfreq_rfi, ext.ntime // cpb // 8), dtype=cp.uint8)
+    gmask = cp.zeros((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), dtype=cp.uint8)
     ext.set_dst_rfi_mask(gmask)
     filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
                                                   BONSAI_VARIANCE_TIMESCALE, tau, seed)
@@ -314,7 +314,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
     prelude = (rng.uniform() < 0.5)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
-    (nt, ntime) = (chunks[0].nt, chain.ntime)
+    (nt, ntime) = (chunks[0].nt, chain.nt_unpadded)
     cpb = ntime // nt
     # In two thirds of the draws, tau of at most 2 blocks: the filler then settles within the
     # run (or the prelude), the record becomes stable, and the estimator's weights become

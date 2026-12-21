@@ -212,7 +212,7 @@ def test_show_run_pirate(iteration=0, rng=None):
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
-    tau = chain.ntime * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
+    tau = chain.nt_unpadded * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)
     tmp = _scratch_dir('show_run_pirate')
     try:

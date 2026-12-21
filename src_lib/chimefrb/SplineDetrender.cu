@@ -106,8 +106,12 @@ static double _checked_epsilon(double epsilon)
 }
 
 
-GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long ntime, long nbins)
+GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long nt_unpadded, long nt_postpadding,
+                                                           long nbins)
 {
+    // The time geometry first: everything below that depends on time uses nt_padded.
+    const long nt_padded = GpuTransform::checked_nt_padded("GpuSplineDetrender", nt_unpadded, nt_postpadding);
+
     if (nbins < 1)
         throw runtime_error("GpuSplineDetrender: expected nbins >= 1");
     if (nfreq < nbins) {
@@ -116,12 +120,6 @@ GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long ntim
            << "; every bin must hold at least one channel";
         throw runtime_error(ss.str());
     }
-    if ((ntime <= 0) || (ntime % 32 != 0)) {
-        stringstream ss;
-        ss << "GpuSplineDetrender: ntime=" << ntime << " must be a positive multiple of 32";
-        throw runtime_error(ss.str());
-    }
-
     Geometry g;
     g.N_phi = 2*(nbins+1);
 
@@ -143,7 +141,7 @@ GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long ntim
     // the accumulate and subtract kernels only 6 * ceil(T/256) blocks per beam. Smaller
     // ranges cost a few more shared-memory adds in the solve kernel's staging, which is
     // nothing. The beam axis is the other occupancy knob: batch beams.
-    g.channels_per_range = derive_channels_per_range(nfreq, ntime, /*cpr_min=*/32);
+    g.channels_per_range = derive_channels_per_range(nfreq, nt_padded, /*cpr_min=*/32);
 
     for (long b = 0; b < nbins; b++) {
         const long lo0 = g.bin_edges[b];
@@ -175,22 +173,25 @@ GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long ntim
 GpuSplineDetrender::Scratch GpuSplineDetrender::_carve(ScratchLayout &lay) const
 {
     Scratch s;
-    s.gu    = lay.carve({nbeams, nfrange, ncomp, ntime});
-    s.acoef = lay.carve({nbeams, N_phi, ntime});
-    s.rmin  = lay.carve({nbeams, 1, ntime});
+    s.gu    = lay.carve({nbeams, nfrange, ncomp, nt_padded});
+    s.acoef = lay.carve({nbeams, N_phi, nt_padded});
+    s.rmin  = lay.carve({nbeams, 1, nt_padded});
     return s;
 }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
-                                       long nbins_, double epsilon_) :
-    GpuSplineDetrender(nbeams_, nfreq_, nfreq_rfi_, ntime_, nbins_, epsilon_, _geometry(nfreq_, ntime_, nbins_))
+GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+                                       long nt_postpadding_, long nbins_, double epsilon_) :
+    GpuSplineDetrender(nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nbins_, epsilon_,
+                       _geometry(nfreq_, nt_unpadded_, nt_postpadding_, nbins_))
 { }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
-                                       long nbins_, double epsilon_, const Geometry &g) :
-    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, ntime_, /*scratch_nelts=*/0),
+GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+                                       long nt_postpadding_, long nbins_, double epsilon_,
+                                       const Geometry &g) :
+    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
+                 /*scratch_nelts=*/0),
     nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
     N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
     ncomp(g.ncomp), _bin_edges(g.bin_edges)
@@ -279,7 +280,7 @@ GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi
     const long nblk_max = N_phi;                           // (n+1) = 1 coefficient per basis function
     const long ncompz_max = N_phi * (SPLINE_N_PHI + 2);    // banded G plus U, per coefficient
 
-    solve_threads = choose_solve_threads<3, WeightScaledStrength>(ntime, nblk_max, NB, ncompz_max, /*W=*/0);
+    solve_threads = choose_solve_threads<3, WeightScaledStrength>(nt_padded, nblk_max, NB, ncompz_max, /*W=*/0);
     if (solve_threads == 0) {
         stringstream ss;
         ss << "GpuSplineDetrender: nbins=" << nbins << " gives " << N_phi << " coefficients,"
@@ -321,7 +322,7 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rf
 
     constexpr int NPHI = 3;
     const int NB = bandwidth(NPHI, 0);
-    const int nbuf = int(ntime);                    // no time window, so no padding
+    const int nbuf = int(nt_padded);                // no time window, so no padding
     const int S = int(solve_threads);
     const int phi_stride = 4, prod_stride = 12;
 
@@ -343,12 +344,12 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rf
         const long ncompz_max = N_phi * (NPHI + 2);
         const long shmem = solve_shmem_bytes(nblk_max, NB, ncompz_max, S, /*W=*/0, /*scaled=*/true);
 
-        dim3 nblocks(int(ntime/S), 1, int(nbeams));
+        dim3 nblocks(int(nt_padded/S), 1, int(nbeams));
         detrend_2d_solve_kernel<NPHI, WeightScaledStrength> <<< nblocks, S, size_t(shmem), stream >>>
             (gu.data, acoef.data, rmin.data, zone_desc.data, fr_desc.data,
              reg_tab.data, unit_coef.data, /*nreg_bands=*/4,
              int(nfrange), /*nzone=*/1, int(N_phi), nbuf, int(nblk_max),
-             /*n_deg=*/0, /*W=*/0, int(ntime), /*reg_strength=*/float(epsilon / double(nbins)), /*eps=*/0.0f, tb);
+             /*n_deg=*/0, /*W=*/0, int(nt_padded), /*reg_strength=*/float(epsilon / double(nbins)), /*eps=*/0.0f, tb);
         CUDA_PEEK("detrend_2d_solve_kernel");
     }
 
@@ -357,7 +358,7 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rf
         dim3 nblocks((nbuf + PASS_THREADS - 1)/PASS_THREADS, int(nfrange), int(nbeams));
         detrend_2d_subtract_kernel<NPHI, In> <<< nblocks, PASS_THREADS, 0, stream >>>
             (intensity.data, mask, acoef.data, rmin.data, phi_tab.data, fr_desc.data,
-             int(nfreq), int(N_phi), /*nzone=*/1, nbuf, /*W=*/0, int(ntime), phi_stride, /*eps=*/0.0f);
+             int(nfreq), int(N_phi), /*nzone=*/1, nbuf, /*W=*/0, int(nt_padded), phi_stride, /*eps=*/0.0f);
         CUDA_PEEK("detrend_2d_subtract_kernel");
     }
 }
@@ -382,7 +383,7 @@ void GpuSplineDetrender::time_selected()
     const int niter = 20;
 
     for (const TimingConfig &c: configs) {
-        GpuSplineDetrender det(M, c.nfreq, nfreq_rfi, T, c.nbins, epsilon);
+        GpuSplineDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, c.nbins, epsilon);
         Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
 
         // Random intensity, and a mask with every sample good. The work does not depend on the

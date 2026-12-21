@@ -43,6 +43,7 @@ from .chimefrb import test_mask_filling_kernel as chimefrb_mf_tests
 from .chimefrb import test_acquisition as chimefrb_acq_tests
 from .chimefrb import test_pipeline as chimefrb_pipe_tests
 from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
+from .chimefrb import test_transform_geometry as chimefrb_geom_tests
 from .chimefrb import test_chime_pre_dedisperser as chimefrb_cpd_tests
 from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
@@ -177,7 +178,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
@@ -376,6 +377,7 @@ def test(args):
             chimefrb_pd_tests.test_polynomial_detrender(i)
             chimefrb_pipe_tests.test_pipeline(i)
             chimefrb_rme_tests.test_rfi_mask_extractor(i)
+            chimefrb_geom_tests.test_transform_geometry(i)
             chimefrb_cpd_tests.test_chime_pre_dedisperser(i)
             chimefrb_cpd_tests.test_reproduce_rfimask(i)
             chimefrb_cdk_tests.test_chime_dedisperser_kernels(i)
@@ -1901,7 +1903,8 @@ def cfrb_json2yaml(args):
         sys.exit(f'pirate_frb cfrb json2yaml: expected -w/--width >= 40, got {args.width}')
 
     try:
-        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi, args.ntime)
+        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi,
+                                       nt_unpadded=args.ntime, nt_postpadding=0)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
     if chain is None:
@@ -1955,9 +1958,11 @@ def cfrb_time_pipeline(args):
     ever MASK samples, the chain would get cheaper, and less realistic, chunk by chunk. The
     copy is inside the timed loop because a real pipeline also pays to get its data into place.
 
-    "Real-time beams per GPU" is the headline number: one chunk holds ntime*tsamp seconds of
-    one beam's data, so a run that processes nbeams*nchunks chunk-beams in 'dt' seconds keeps
-    up with nbeams*nchunks*ntime*tsamp/dt beams of a live stream.
+    "Real-time beams per GPU" is the headline number: one chunk holds nt_unpadded*tsamp
+    seconds of one beam's data, so a run that processes nbeams*nchunks chunk-beams in 'dt'
+    seconds keeps up with nbeams*nchunks*nt_unpadded*tsamp/dt beams of a live stream. Note
+    nt_unpadded, not nt_padded: with postpadding, each launch processes nt_padded samples, but
+    the stream advances by nt_unpadded per launch.
     """
     import cupy as cp
     from .chimefrb.utils import read_yaml, transform_from_yaml_dict
@@ -1965,11 +1970,13 @@ def cfrb_time_pipeline(args):
     ksgpu.set_cuda_device(args.gpu)
 
     d = read_yaml(args.yaml_file)
-    (nfreq, nfreq_rfi, ntime, nchunks) = (args.nfreq, args.nfreq_rfi, args.ntime, args.nchunks)
-    chunk_sec = ntime * args.tsamp * 1.0e-3      # stream seconds in one chunk, for one beam
+    (nfreq, nfreq_rfi, nchunks) = (args.nfreq, args.nfreq_rfi, args.nchunks)
+    (nt_unpadded, nt_postpadding) = (args.ntime, 0)
+    nt_padded = nt_unpadded + nt_postpadding
+    chunk_sec = nt_unpadded * args.tsamp * 1.0e-3      # stream seconds in one chunk, for one beam
 
-    print(f'{args.yaml_file}: nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, ntime={ntime}, {nchunks} chunks per run,'
-          f' tsamp={args.tsamp} ms')
+    print(f'{args.yaml_file}: nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nt_unpadded={nt_unpadded},'
+          f' nt_postpadding={nt_postpadding}, {nchunks} chunks per run, tsamp={args.tsamp} ms')
     print(f'One chunk is {chunk_sec:.3f} s of one beam\'s data.'
           f' Each run is preceded by one untimed chunk (kernel load + autotune).\n')
     print(f'{"nbeams":>7} {"scratch":>10} {"total":>9} {"per chunk":>11} {"real-time beams/GPU":>21}')
@@ -1978,15 +1985,15 @@ def cfrb_time_pipeline(args):
     stream = cp.cuda.get_current_stream()
 
     for nbeams in args.nbeams:
-        chain = transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
-        shape = (nbeams, nfreq, ntime)
-        mask_shape = (nbeams, nfreq_rfi, ntime // 32)
+        chain = transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        shape = (nbeams, nfreq, nt_padded)
+        mask_shape = (nbeams, nfreq_rfi, nt_padded // 32)
 
         # A chain with an RfiMaskExtractor refuses to launch with nothing planted, so plant a
         # whole-block mask nobody reads: the copy is part of what is being timed.
         ext = chain.get_mask_extractor()
         if ext is not None:
-            ext.set_dst_rfi_mask(cp.empty((1, nbeams, ext.nfreq_rfi, ext.ntime // 8), dtype=cp.uint8))
+            ext.set_dst_rfi_mask(cp.empty((1, nbeams, ext.nfreq_rfi, ext.nt_unpadded // 8), dtype=cp.uint8))
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
@@ -2054,7 +2061,7 @@ def cfrb_reproduce_rfimask(args):
     from .chimefrb.reproduce_rfimask import reproduce_rfimask
 
     try:
-        status = reproduce_rfimask(args.acqdir, args.yaml_file, prescale=args.prescale, ntime=args.ntime,
+        status = reproduce_rfimask(args.acqdir, args.yaml_file, prescale=args.prescale, nt_unpadded=args.ntime,
                                    nfiles=args.nfiles, nthreads=args.nthreads, gpu=args.gpu,
                                    pinned=args.pinned, verbose=args.verbose)
     except (ValueError, RuntimeError) as e:
@@ -2115,7 +2122,8 @@ def cfrb_run_acq(args):
         # The chain's transforms keep GPU memory from their construction, on the current
         # device, so the chain is built on the GPU it will run on.
         with cp.cuda.Device(args.gpu):
-            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI, ntime=ntime)
+            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
+                                            nt_unpadded=ntime, nt_postpadding=0)
         s = ChimeOfflineDedisperser(config, chain, seed=args.seed, prelude=not args.no_prelude,
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)

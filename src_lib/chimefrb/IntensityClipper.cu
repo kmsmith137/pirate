@@ -62,7 +62,7 @@ intensity_clip_kernel(uint *rfi_mask, const float *i_ds,
 
     const long t_ds = (t_tile << 5) + lane;
 
-    // Apply per-warp pointer offset, with nw = ntime/32.
+    // Apply per-warp pointer offset, with nw = nt_padded/32.
     //   before: shape (B, F_ds*Df, nw), contiguous
     //   after: shape (Df, Dt), strides (nw, 1)
     const long nw = ntile_t * Dt;
@@ -115,12 +115,12 @@ static long _checked_warps(long warps_per_block)
 }
 
 
-GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long ntime_, long nt_chunk_,
-                                         ClipperAxis axis_, double sigma_, long Df_, long Dt_,
-                                         long niter_, double iter_sigma_, bool two_pass_,
-                                         long warps_per_block_) :
-    GpuClipperBase("GpuIntensityClipper", nbeams_, nfreq_, ntime_, nt_chunk_, axis_, Df_, Dt_,
-                   niter_, iter_sigma_, two_pass_),
+GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpadded_,
+                                         long nt_postpadding_, long nt_chunk_, ClipperAxis axis_,
+                                         double sigma_, long Df_, long Dt_, long niter_,
+                                         double iter_sigma_, bool two_pass_, long warps_per_block_) :
+    GpuClipperBase("GpuIntensityClipper", nbeams_, nfreq_, nt_unpadded_, nt_postpadding_, nt_chunk_,
+                   axis_, Df_, Dt_, niter_, iter_sigma_, two_pass_),
     sigma(_checked_sigma(sigma_)),
     warps_per_block(_checked_warps(warps_per_block_))
 { }
@@ -199,8 +199,8 @@ void GpuIntensityClipper::time_selected()
         const long T_ds = T / c.Dt;
         const bool need_ds = (c.Df != 1) || (c.Dt != 1);
 
-        GpuIntensityClipper probe(B, F, T, T, c.axis, c.sigma, c.Df, c.Dt, c.niter,
-                                  c.iter_sigma, two_pass);
+        GpuIntensityClipper probe(B, F, T, /*nt_postpadding=*/0, /*nt_chunk=*/T, c.axis, c.sigma,
+                                  c.Df, c.Dt, c.niter, c.iter_sigma, two_pass);
         GpuWrmsKernel wprobe(probe.wrms_L, c.niter, c.iter_sigma, two_pass);
 
         // Predicted global memory traffic. With I the full-resolution intensity, M the mask
@@ -233,8 +233,8 @@ void GpuIntensityClipper::time_selected()
              << " (clean data: the clip writes ~nothing)" << endl;
 
         for (long W: warp_counts) {
-            GpuIntensityClipper ic(B, F, T, T, c.axis, c.sigma, c.Df, c.Dt, c.niter,
-                                   c.iter_sigma, two_pass, W);
+            GpuIntensityClipper ic(B, F, T, /*nt_postpadding=*/0, /*nt_chunk=*/T, c.axis, c.sigma,
+                                   c.Df, c.Dt, c.niter, c.iter_sigma, two_pass, W);
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
 

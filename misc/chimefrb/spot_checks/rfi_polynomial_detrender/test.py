@@ -195,7 +195,7 @@ def main():
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
-            det = Gpu(1, F, F, T, polydeg, epsilon, nt_chunk)
+            det = Gpu(1, F, F, T, 0, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
             det.launch(gi, gm, None)

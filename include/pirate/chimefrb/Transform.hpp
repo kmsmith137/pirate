@@ -74,7 +74,15 @@ private:
 
 // GpuTransform: the base class of every chimefrb transform -- anything that a
 // Pipeline or RfiMaskPipeline (pirate_frb.chimefrb) can run. A transform processes one
-// (nbeams, nfreq, ntime) block of intensity and its RFI mask, in place, on the GPU.
+// (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in place, on the GPU.
+//
+// The time axis of a block has two parts: nt_unpadded samples, the block proper, followed by
+// nt_postpadding samples of the data that come after it ("postpadding"), so nt_padded =
+// nt_unpadded + nt_postpadding. A driver that runs a chain on a stream of blocks gives each
+// block its postpadding as context, and keeps only the chain's output on the unpadded part;
+// the postpadding samples come round again at the start of the next block. Most transforms
+// treat all nt_padded samples alike (the clippers' statistics, for example, cover all of
+// them). With nt_postpadding = 0, the two lengths are the same.
 //
 // The RFI mask is bit-packed, with one bit per (beam, mask channel, time sample): see
 // rfi_mask.hpp. It has nfreq_rfi channels, which can be fewer than nfreq. Each mask channel
@@ -102,17 +110,26 @@ struct GpuTransform
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // Throws std::runtime_error on nbeams, nfreq, nfreq_rfi or ntime < 1, if nfreq is not a
-    // multiple of nfreq_rfi, if ntime is not a multiple of 32, or on scratch_nelts < 0.
-    GpuTransform(const std::string &name, long nbeams, long nfreq, long nfreq_rfi, long ntime,
-                 long scratch_nelts);
+    // Throws std::runtime_error on nbeams, nfreq or nfreq_rfi < 1, if nfreq is not a multiple
+    // of nfreq_rfi, on scratch_nelts < 0, and on whatever checked_nt_padded() below throws on.
+    GpuTransform(const std::string &name, long nbeams, long nfreq, long nfreq_rfi,
+                 long nt_unpadded, long nt_postpadding, long scratch_nelts);
     virtual ~GpuTransform() = default;
 
     const std::string name;
     const long nbeams;
-    const long nfreq;        // channels of the intensity
-    const long nfreq_rfi;    // channels of the RFI mask, a divisor of nfreq
-    const long ntime;        // time samples, a multiple of 32
+    const long nfreq;            // channels of the intensity
+    const long nfreq_rfi;        // channels of the RFI mask, a divisor of nfreq
+    const long nt_unpadded;      // time samples of the block proper, a positive multiple of 32
+    const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
+    const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
+
+    // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
+    // and both multiples of 32 (the number of time samples per word of the RFI mask). Returns
+    // nt_padded, or throws std::runtime_error with a message prefixed by 'name'. A subclass
+    // whose own argument checks need nt_padded calls it before the base class is constructed,
+    // so that a bad geometry is reported as such rather than as a symptom in those checks.
+    static long checked_nt_padded(const std::string &name, long nt_unpadded, long nt_postpadding);
 
     // The CUDA device that was current when the transform was constructed. A transform
     // allocates its GPU memory then, so it can only run there, and launch() throws if another
@@ -131,9 +148,9 @@ struct GpuTransform
     // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. Note: stream=NULL is
     // allowed, but is not the default.
     //
-    //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, in GPU memory.
+    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32, fully contiguous, in GPU
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32, fully contiguous, in GPU
     //              memory. The format is in rfi_mask.hpp: a SET bit means good data. The
     //              intensity at a masked sample can be anything, including NaN.
     //

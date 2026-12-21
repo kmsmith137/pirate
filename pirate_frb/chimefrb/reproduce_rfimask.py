@@ -82,9 +82,10 @@ def _unpack(packed):
     return np.unpackbits(packed, axis=1, bitorder='little').astype(bool)
 
 
-def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nthreads=4,
+def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=4096, nfiles=0, nthreads=4,
                       gpu=0, pinned=False, verbose=False):
-    """Run the comparison; returns the exit status (0 identical, 2 different)."""
+    """Run the comparison; returns the exit status (0 identical, 2 different). The chain is
+    built at the block length 'nt_unpadded', with no postpadding."""
 
     from . import AssembledChunk, AssembledChunkReader, ChimePreDedisperser, Pipeline
     from ..core import SlabAllocator
@@ -95,15 +96,16 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     # built for: the RFI mask has one channel per coarse channel. Every later file must match
     # (ChimePreDedisperser checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
-    if ntime % md.nt:
-        raise ValueError(f'--ntime {ntime} is not a multiple of the chunk length {md.nt}')
-    chunks_per_block = ntime // md.nt
+    if nt_unpadded % md.nt:
+        raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
+    chunks_per_block = nt_unpadded // md.nt
 
     # The chain's transforms keep GPU memory from their construction, on the current device,
     # so the chain is built on the GPU it will run on.
     import cupy as cp
     with cp.cuda.Device(gpu):
-        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse, ntime=ntime)
+        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse,
+                                        nt_unpadded=nt_unpadded, nt_postpadding=0)
     if chain.get_mask_extractor() is None:
         raise ValueError(f'{yaml_file}: the chain contains no RfiMaskExtractor, so there is no'
                          f' mask to compare; convert the legacy json with "pirate_frb cfrb'
@@ -112,10 +114,11 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, ntime=4096, nfiles=0, nth
     pairs = trim_to_blocks(pairs, chunks_per_block, nfiles)
     names = [name for (name, _) in pairs]
     paths = [os.path.join(acqdir, name) for name in names]
-    atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {ntime}'
+    atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
-    atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, nfreq_rfi, ntime) = (1, {md.nfreq}, {md.nfreq_coarse},'
-                 f' {ntime}), {chunks_per_block} chunks of {md.nt} samples per block')
+    atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1,'
+                 f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, 0), {chunks_per_block} chunks of {md.nt}'
+                 f' samples per block')
 
     # A non-blocking stream of its own, so that the driver's work is not ordered with
     # anything else on the GPU (the default stream would be). Nothing here reads the driver's

@@ -58,11 +58,12 @@ namespace chimefrb {
 
 struct GpuPolynomialDetrender : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, ntime) is the geometry of the arrays launch() will be given, as
-    // in GpuTransform, with ntime a multiple of nt_chunk: one fit per (beam, channel, chunk).
+    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
+    // launch() will be given, as in GpuTransform, with nt_padded a multiple of nt_chunk: one fit
+    // per (beam, channel, chunk), over all nt_padded samples.
     //
     // Throws on whatever GpuTransform throws on, polydeg outside 0..8, epsilon <= 0, nt_chunk not a
-    // positive multiple of 64, ntime not a positive multiple of nt_chunk, or
+    // positive multiple of 64, nt_padded not a multiple of nt_chunk, or
     // warps_per_block not one of 4, 8, 16.
     //
     // polydeg <= 8 follows the old code's own tests (float32 fails above that). The
@@ -72,12 +73,13 @@ struct GpuPolynomialDetrender : public GpuTransform
     // test asserts bitwise agreement across settings); 32 is not offered because the fit's
     // registers would not fit a 1024-thread block. On an L40S at 16384 channels, the three
     // settings are within 3% of each other, see time_selected().
-    GpuPolynomialDetrender(long nbeams, long nfreq, long nfreq_rfi, long ntime, long polydeg,
-                           double epsilon, long nt_chunk, long warps_per_block = 16);
+    GpuPolynomialDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+                           long nt_postpadding, long polydeg, double epsilon, long nt_chunk,
+                           long warps_per_block = 16);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, ntime (the array geometry; ntime a
-    // positive multiple of nt_chunk), scratch_nelts (the float32 elements launch() needs), and
-    // launch().
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), scratch_nelts (the
+    // float32 elements launch() needs), and launch().
     const long polydeg;                // degree; the fit has polydeg+1 coefficients
     const double epsilon;              // gate threshold (the production chain uses 0.01)
     const long nt_chunk;               // samples per independent fit; positive multiple of 64
@@ -86,12 +88,12 @@ struct GpuPolynomialDetrender : public GpuTransform
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, on GPU. One fit
+    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
     //              per (beam, channel, chunk). The fitted polynomial is subtracted in place
     //              at every sample of a row that passes the gate; a row that fails is left
     //              untouched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
     //              PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
     //              are cleared. No other bit changes.
     //
@@ -106,7 +108,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     static void time_selected();
 
 private:
-    // The per-launch workspace: shape (nbeams, nfreq_rfi, ntime/nt_chunk, nrec), where nrec is the
+    // The per-launch workspace: shape (nbeams, nfreq_rfi, nt_padded/nt_chunk, nrec), where nrec is the
     // size of what the first kernel computes for the second (see the .cu file). This is the ONLY
     // description of the layout: the constructor runs it in sizing mode to get scratch_nelts,
     // launch_checked() runs it in carving mode. See ScratchLayout in Transform.hpp.

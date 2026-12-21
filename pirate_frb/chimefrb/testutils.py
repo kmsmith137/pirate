@@ -137,6 +137,15 @@ def random_weight_base(rng, n, kind):
     raise ValueError(f'random_weight_base: unknown kind {kind!r}')
 
 
+def random_nt_postpadding(rng, max_words=64):
+    """A random nt_postpadding (see GpuTransform: the samples after a block that a chain also
+    sees): 0 half of the time -- the plain block, which every chain in configs/ runs at --
+    and otherwise 32*k samples, with k uniform in 1..max_words."""
+    if rng.uniform() < 0.5:
+        return 0
+    return 32 * int(rng.integers(1, max_words + 1))
+
+
 def _random_run(rng, n):
     """A random nonempty range [i, j) in [0, n), with a log-uniform length: often one element,
     sometimes all n."""

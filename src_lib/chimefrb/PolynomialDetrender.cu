@@ -406,23 +406,27 @@ static long _checked_warps(long warps_per_block)
 }
 
 
-// Also checks nt_chunk, since 'ntime' is initialized (by the base class) before 'nt_chunk' is.
-static long _checked_ntime(long ntime, long nt_chunk)
+// Returns nt_unpadded, after checking the time geometry and nt_chunk: the base class
+// (GpuTransform, which takes nt_unpadded) is initialized before 'nt_chunk' is.
+static long _checked_nt_unpadded(long nt_unpadded, long nt_postpadding, long nt_chunk)
 {
+    const long nt_padded = GpuTransform::checked_nt_padded("GpuPolynomialDetrender", nt_unpadded, nt_postpadding);
     _checked_nt_chunk(nt_chunk);
-    if ((ntime <= 0) || (ntime % nt_chunk != 0)) {
+    if (nt_padded % nt_chunk != 0) {
         stringstream ss;
-        ss << "GpuPolynomialDetrender: ntime=" << ntime << " must be a positive multiple of nt_chunk=" << nt_chunk;
+        ss << "GpuPolynomialDetrender: nt_padded=" << nt_padded << " (nt_unpadded=" << nt_unpadded
+           << ", nt_postpadding=" << nt_postpadding << ") must be a multiple of nt_chunk=" << nt_chunk;
         throw runtime_error(ss.str());
     }
-    return ntime;
+    return nt_unpadded;
 }
 
 
-GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long ntime_,
-                                               long polydeg_, double epsilon_, long nt_chunk_,
-                                               long warps_per_block_) :
-    GpuTransform("GpuPolynomialDetrender", nbeams_, nfreq_, nfreq_rfi_, _checked_ntime(ntime_, nt_chunk_),
+GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+                                               long nt_postpadding_, long polydeg_, double epsilon_,
+                                               long nt_chunk_, long warps_per_block_) :
+    GpuTransform("GpuPolynomialDetrender", nbeams_, nfreq_, nfreq_rfi_,
+                 _checked_nt_unpadded(nt_unpadded_, nt_postpadding_, nt_chunk_), nt_postpadding_,
                  /*scratch_nelts=*/0),      // set in the body: the layout needs the members below
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
@@ -438,7 +442,7 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long n
 // The per-launch workspace: one factor record per row of the mask (see poly_gate_kernel).
 Array<float> GpuPolynomialDetrender::_carve_records(ScratchLayout &lay) const
 {
-    return lay.carve({nbeams, nfreq_rfi, ntime / nt_chunk, factor_record_size(int(polydeg) + 1)});
+    return lay.carve({nbeams, nfreq_rfi, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
 }
 
 
@@ -468,7 +472,7 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
     // of a larger array is not, and would fault inside the kernel rather than here.
     xassert((reinterpret_cast<uintptr_t>(intensity.data) & 7) == 0);
 
-    const long nchunk = ntime / nt_chunk;
+    const long nchunk = nt_padded / nt_chunk;
     const long nrows = nbeams * nfreq * nchunk;
     xassert_lt((nrows + warps_per_block - 1) / warps_per_block, (1L << 31));
 
@@ -545,7 +549,8 @@ void GpuPolynomialDetrender::time_selected()
              << endl;
 
         for (long W: warp_counts) {
-            GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, polydeg, epsilon, nt_chunk, W);
+            GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, polydeg, epsilon,
+                                       nt_chunk, W);
             Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
 
             KernelTimer kt(niter, 1);

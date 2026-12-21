@@ -24,7 +24,7 @@ class ChimePreDedisperser:
     runs the mask filler on the chain's output, making the input of :class:`ChimeDedisperser`.
 
     Chunks go in with :meth:`put_chunk`, masks come out with :meth:`get_rfimask`, each covering
-    one chunk's ``nt`` samples. Inside, ``chunks_per_block = pipeline.ntime // nt`` consecutive
+    one chunk's ``nt`` samples. Inside, ``chunks_per_block = pipeline.nt_unpadded // nt`` consecutive
     chunks are decoded into one GPU block of intensity and RFI mask, the chain runs on it, and
     the extractor copies each chunk's window of the block's mask into its own slice of one GPU
     array, from which :meth:`get_rfimask` copies. So chunks must arrive in time order, without
@@ -87,7 +87,7 @@ class ChimePreDedisperser:
     out: ``get_rfimask(out=None)`` returns a pinned array (``cupyx.empty_pinned``), and a
     caller allocating its own ``out`` can do the same. Neither is required.
 
-    On the GPU: one (1, nfreq, ntime) block of intensity and its RFI mask, the chain's scratch,
+    On the GPU: one (1, nfreq, nt_unpadded) block of intensity and its RFI mask, the chain's scratch,
     staging arrays for one chunk, and the extractor's array; with a filler, ``x`` (one more
     block) and ``state``. Nothing is ring-buffered, which is what the block-by-block alternation above
     buys.
@@ -96,17 +96,17 @@ class ChimePreDedisperser:
 
     - ``pipeline`` -- the chain, and ``extractor`` -- its RfiMaskExtractor.
     - ``filler`` -- the GpuMaskFillingKernel, or None.
-    - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the block's geometry, from
-      the chain.
+    - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded`` -- the block's geometry,
+      from the chain, whose ``nt_postpadding`` must be 0 for now.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
       1e-4 (its ``intensity_prescale``).
     - ``stream`` (``cupy.cuda.Stream``) -- where everything runs; see STREAMS.
-    - ``x`` -- (1, nfreq, ntime) float32 cupy array: the filler's output for the current block
+    - ``x`` -- (1, nfreq, nt_unpadded) float32 cupy array: the filler's output for the current block
       (the last one completed), highest frequency first. None without a filler.
     - ``state`` -- (3, nfreq) float32 cupy array: the filler's state after the current block,
       rows V, D, W. None without a filler.
-    - ``intensity`` -- (1, nfreq, ntime) float32 cupy array, and ``rfi_mask`` -- (1, nfreq_rfi,
-      ntime//32) uint32 cupy array: the chain's output for the current block. These are the
+    - ``intensity`` -- (1, nfreq, nt_unpadded) float32 cupy array, and ``rfi_mask`` -- (1,
+      nfreq_rfi, nt_unpadded//32) uint32 cupy array: the chain's output for the current block. These are the
       block itself (see STREAMS).
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample,
@@ -125,8 +125,9 @@ class ChimePreDedisperser:
         ----------
         pipeline : GpuTransform
             The chain: a :class:`Pipeline` (or any transform) with ``nbeams == 1`` whose
-            ``get_mask_extractor()`` finds exactly one :class:`RfiMaskExtractor`. Its ``ntime``
-            is the block length, and must be a multiple of the chunk length, and its
+            ``get_mask_extractor()`` finds exactly one :class:`RfiMaskExtractor`. Its
+            ``nt_unpadded`` is the block length, and must be a multiple of the chunk length; its
+            ``nt_postpadding`` must be 0 (overlapping blocks are not implemented yet); and its
             ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
@@ -135,7 +136,7 @@ class ChimePreDedisperser:
             without it.
         filler : GpuMaskFillingKernel or None, optional
             The mask filler to run after the chain on every block (see the class docstring),
-            with ``(nfreq, nfreq_rfi, nt)`` equal to the chain's ``(nfreq, nfreq_rfi, ntime)``. Its seed is the
+            with ``(nfreq, nfreq_rfi, nt)`` equal to the chain's ``(nfreq, nfreq_rfi, nt_unpadded)``. Its seed is the
             caller's choice. With a filler, every chunk's ``fpga_begin`` must be a whole number
             of samples (a multiple of ``fpga_counts_per_sample``), as in every CHIME file.
         stream : cupy.cuda.Stream or None, optional
@@ -154,8 +155,8 @@ class ChimePreDedisperser:
         Raises
         ------
         ValueError
-            If the chain has ``nbeams != 1``, or no extractor, or ``prescale`` is not a
-            positive number, or the filler's shape is not the chain's, or
+            If the chain has ``nbeams != 1`` or ``nt_postpadding != 0``, or no extractor, or
+            ``prescale`` is not a positive number, or the filler's shape is not the chain's, or
             ``cuda_device_id`` or the stream is on a device other than the chain's.
         """
         import cupy as cp
@@ -166,16 +167,22 @@ class ChimePreDedisperser:
         if pipeline.nbeams != 1:
             raise ValueError(f'ChimePreDedisperser: expected a chain with nbeams == 1 (this version'
                              f' drives one beam), got nbeams={pipeline.nbeams}')
+        if pipeline.nt_postpadding != 0:
+            raise ValueError(f'ChimePreDedisperser: expected a chain with nt_postpadding == 0 (this'
+                             f' version does not assemble overlapping blocks), got'
+                             f' nt_postpadding={pipeline.nt_postpadding}')
 
         extractor = pipeline.get_mask_extractor()
         if extractor is None:
             raise ValueError('ChimePreDedisperser: the chain contains no RfiMaskExtractor, so there'
                              ' is no mask to hand back; add one at the point where the mask is'
                              ' to be taken (see RfiMaskExtractor)')
-        if (extractor.ntime, extractor.nfreq_rfi) != (pipeline.ntime, pipeline.nfreq_rfi):
-            raise ValueError(f'ChimePreDedisperser: the extractor has (ntime, nfreq_rfi) = ({extractor.ntime},'
-                             f' {extractor.nfreq_rfi}), but the chain has ({pipeline.ntime}, {pipeline.nfreq_rfi});'
-                             f' the extractor must see the chain\'s RFI mask')
+        # The full time geometry, not only nt_padded: the extractor copies the unpadded part.
+        eg = (extractor.nt_unpadded, extractor.nt_postpadding, extractor.nfreq_rfi)
+        pg = (pipeline.nt_unpadded, pipeline.nt_postpadding, pipeline.nfreq_rfi)
+        if eg != pg:
+            raise ValueError(f'ChimePreDedisperser: the extractor has (nt_unpadded, nt_postpadding, nfreq_rfi) ='
+                             f' {eg}, but the chain has {pg}; the extractor must see the chain\'s RFI mask')
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
@@ -185,18 +192,18 @@ class ChimePreDedisperser:
             if not isinstance(filler, GpuMaskFillingKernel):
                 raise TypeError(f'ChimePreDedisperser: expected filler to be a GpuMaskFillingKernel'
                                 f' or None, got {type(filler).__name__}')
-            if (filler.nfreq, filler.nfreq_rfi, filler.nt) != (pipeline.nfreq, pipeline.nfreq_rfi, pipeline.ntime):
+            if (filler.nfreq, filler.nfreq_rfi, filler.nt) != (pipeline.nfreq, pipeline.nfreq_rfi, pipeline.nt_unpadded):
                 raise ValueError(f'ChimePreDedisperser: the filler has (nfreq, nfreq_rfi, nt) = ({filler.nfreq},'
-                                 f' {filler.nfreq_rfi}, {filler.nt}), but the chain has (nfreq, nfreq_rfi, ntime) ='
-                                 f' ({pipeline.nfreq}, {pipeline.nfreq_rfi}, {pipeline.ntime}); the filler runs on'
-                                 f' one whole block')
+                                 f' {filler.nfreq_rfi}, {filler.nt}), but the chain has (nfreq, nfreq_rfi,'
+                                 f' nt_unpadded) = ({pipeline.nfreq}, {pipeline.nfreq_rfi}, {pipeline.nt_unpadded});'
+                                 f' the filler runs on the unpadded part of one block')
 
         self.pipeline = pipeline
         self.extractor = extractor
         self.nbeams = 1
         self.nfreq = pipeline.nfreq
         self.nfreq_rfi = pipeline.nfreq_rfi
-        self.ntime = pipeline.ntime
+        self.nt_unpadded = pipeline.nt_unpadded
         self.prescale = prescale
         self.filler = filler
         self.check_alignment = bool(check_alignment)
@@ -252,12 +259,12 @@ class ChimePreDedisperser:
                 raise ValueError(f'ChimePreDedisperser: the stream is on device {stream.device_id},'
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
-            self.intensity = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
-            self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.ntime // 32), dtype=cp.uint32)
+            self.intensity = cp.empty((1, self.nfreq, self.nt_unpadded), dtype=cp.float32)
+            self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_unpadded // 32), dtype=cp.uint32)
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
             self.x = self.state = None
             if filler is not None:
-                self.x = cp.empty((1, self.nfreq, self.ntime), dtype=cp.float32)
+                self.x = cp.empty((1, self.nfreq, self.nt_unpadded), dtype=cp.float32)
                 # Zeroed on the class's stream, which need not be the current one.
                 with self.stream:
                     self.state = filler.make_state()
@@ -284,12 +291,12 @@ class ChimePreDedisperser:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq_coarse} coarse channels, but the chain\'s'
                              f' RFI mask has nfreq_rfi={self.nfreq_rfi}; the decode makes one mask channel'
                              f' per coarse channel')
-        if self.ntime % chunk.nt != 0:
-            raise ValueError(f'{who}: the chain\'s ntime ({self.ntime}) is not a multiple of the'
+        if self.nt_unpadded % chunk.nt != 0:
+            raise ValueError(f'{who}: the chain\'s nt_unpadded ({self.nt_unpadded}) is not a multiple of the'
                              f' chunk length ({chunk.nt})')
 
         nt = chunk.nt
-        cpb = self.ntime // nt
+        cpb = self.nt_unpadded // nt
 
         # The kernel's constructor checks nt_per_packet == 16, that nt is a multiple of 32, and the
         # coarse geometry.
@@ -569,5 +576,5 @@ class ChimePreDedisperser:
             self._cond.notify_all()
 
     def __repr__(self):
-        return (f'ChimePreDedisperser(nfreq={self.nfreq}, ntime={self.ntime}, nt={self.nt},'
+        return (f'ChimePreDedisperser(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded}, nt={self.nt},'
                 f' prescale={self.prescale:g}, put={self.nchunks_put}, got={self.nchunks_got})')

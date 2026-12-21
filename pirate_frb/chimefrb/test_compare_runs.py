@@ -551,7 +551,7 @@ def test_end_to_end(iteration=0, rng=None):
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
-    ntime = chain.ntime
+    ntime = chain.nt_unpadded
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = ntime * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)

@@ -21,12 +21,12 @@ class Pipeline(GpuContainerBase):
     one of its elements. ``launch()`` runs every transform in order, on the caller's intensity
     and RFI mask; whichever arrays they modify, it modifies.
 
-    One ``launch()`` processes exactly one (nbeams, nfreq, ntime) block. Assembling that block
-    from the data source (four 1024-sample AssembledChunks for the production chain, whose
+    One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling that
+    block from the data source (four 1024-sample AssembledChunks for the production chain, whose
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
     of chunks. Because every transform is stateless across blocks, running the pipeline block
-    by block reproduces the old streaming pipeline exactly, provided ``ntime`` is a multiple of
-    every transform's ``nt_chunk``.
+    by block reproduces the old streaming pipeline exactly, provided ``nt_postpadding`` is 0 and
+    ``nt_unpadded`` is a multiple of every transform's ``nt_chunk``.
 
     A Pipeline holds no per-launch state, so one instance may be launched on several
     streams at once, provided each stream has its own scratch array.
@@ -34,7 +34,8 @@ class Pipeline(GpuContainerBase):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, shared by every transform.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+      the geometry, shared by every transform.
     - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the largest of
       the transforms', since they run in sequence and share one array.
     """
@@ -46,10 +47,11 @@ class Pipeline(GpuContainerBase):
         ----------
         transforms : sequence
             One or more transforms (:class:`GpuTransform` subclasses), all with the same
-            (nbeams, nfreq, nfreq_rfi, ntime).
+            (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding).
         """
-        (transforms, (nbeams, nfreq, nfreq_rfi, ntime)) = self.check_transforms(transforms)
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, self.max_scratch_nelts(transforms))
+        (transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+                         scratch_nelts=self.max_scratch_nelts(transforms))
         self.transforms = transforms
 
     def launch_checked(self, intensity, rfi_mask, scratch):
@@ -63,20 +65,22 @@ class Pipeline(GpuContainerBase):
         return {'class_name': 'Pipeline', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. ``classes`` is passed to
         the reader of each element (see :meth:`read_yaml_file`)."""
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, ntime, classes))
+        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes))
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """From a legacy rf_pipelines ``pipeline`` element. Its ``name`` is ignored; elements
         with no pirate counterpart that do not modify the data are skipped with a printed note
         (see ``chimefrb.utils``)."""
         check_json_keys(d, 'pipeline', ['elements'])
-        return cls(cls.transforms_from_json_elements(d['elements'], nbeams, nfreq, nfreq_rfi, ntime, 'pipeline'))
+        return cls(cls.transforms_from_json_elements(d['elements'], nbeams, nfreq, nfreq_rfi, nt_unpadded,
+                                                     nt_postpadding, 'pipeline'))
 
     def __repr__(self):
         return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
-                f' ntime={self.ntime}, {len(self.transforms)} transform(s))')
+                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
+                f' {len(self.transforms)} transform(s))')

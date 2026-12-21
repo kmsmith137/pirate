@@ -27,8 +27,9 @@ class RfiMaskPipeline(GpuContainerBase):
 
     Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
     and whatever the transforms do to the downsampled intensity is discarded with the scratch.
-    The transforms' geometry is (nbeams, nfreq_rfi, nfreq_rfi, ntime); the pipeline's own is
-    (nbeams, nfreq, nfreq_rfi, ntime).
+    The transforms' geometry is (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding); the
+    pipeline's own is (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). The downsampled
+    intensity covers all ``nt_padded`` samples.
 
     An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally
     one element of a :class:`Pipeline`. Like a Pipeline it holds no per-launch state, so one
@@ -38,7 +39,8 @@ class RfiMaskPipeline(GpuContainerBase):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order, at the inner geometry.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the FULL-RESOLUTION geometry.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+      the FULL-RESOLUTION geometry.
     - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the downsampled
       intensity plus what the transforms need.
     """
@@ -50,14 +52,14 @@ class RfiMaskPipeline(GpuContainerBase):
         ----------
         transforms : sequence
             One or more transforms, all with the same geometry (nbeams, nfreq_rfi, nfreq_rfi,
-            ntime): their intensity has one channel per channel of the mask. ``nfreq_rfi`` must
-            be a multiple of 32 (the output tile of GpuWiDownsamplingKernel).
+            nt_unpadded, nt_postpadding): their intensity has one channel per channel of the mask.
+            ``nfreq_rfi`` must be a multiple of 32 (the output tile of GpuWiDownsamplingKernel).
         nfreq : int
             The channels of the full-resolution intensity: a multiple of ``nfreq_rfi``, and
             not equal to it. (With nothing to downsample, the pipeline would only copy the
             intensity, and discard the transforms' changes to it; a Pipeline is what to use.)
         """
-        (transforms, (nbeams, nfreq_in, nfreq_rfi, ntime)) = self.check_transforms(transforms)
+        (transforms, (nbeams, nfreq_in, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
 
         if nfreq_in != nfreq_rfi:
             raise ValueError(f'RfiMaskPipeline: the transforms must run at the resolution of the mask'
@@ -79,13 +81,15 @@ class RfiMaskPipeline(GpuContainerBase):
         # Scratch layout: the downsampled intensity, then the transforms' own scratch. The first
         # piece is padded to a 128-byte boundary (padded_scratch_nelts()), so that the second
         # starts on a cache line.
-        ds_nelts = nbeams * nfreq_rfi * ntime
+        nt_padded = nt_unpadded + nt_postpadding
+        ds_nelts = nbeams * nfreq_rfi * nt_padded
         sub_offset = padded_scratch_nelts(ds_nelts)
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime, sub_offset + self.max_scratch_nelts(transforms))
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+                         scratch_nelts=sub_offset + self.max_scratch_nelts(transforms))
 
         self.transforms = transforms
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_rfi, 1, False)
-        self._ds_shape = (nbeams, nfreq_rfi, ntime)
+        self._ds_shape = (nbeams, nfreq_rfi, nt_padded)
         self._ds_nelts = ds_nelts
         self._sub_offset = sub_offset
 
@@ -103,9 +107,10 @@ class RfiMaskPipeline(GpuContainerBase):
         return {'class_name': 'RfiMaskPipeline', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
         """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry; the
-        transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, ntime). ``classes`` is passed to
+        transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding).
+        ``classes`` is passed to
         the reader of each element (see :meth:`read_yaml_file`).
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
@@ -121,11 +126,12 @@ class RfiMaskPipeline(GpuContainerBase):
 
         cls.check_yaml_keys(d, ['transforms'])
         # The elements are built at the INNER geometry: that is what they will be launched at.
-        transforms = cls.transforms_from_yaml_list(d, nbeams, nfreq_rfi, nfreq_rfi, ntime, classes)
+        transforms = cls.transforms_from_yaml_list(d, nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding,
+                                                   classes)
         return cls(transforms, nfreq)
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """From a legacy rf_pipelines ``wi_sub_pipeline`` element, at the given FULL-RESOLUTION
         geometry.
 
@@ -182,11 +188,12 @@ class RfiMaskPipeline(GpuContainerBase):
             elements = sub['elements']
         else:
             elements = [sub]
-        transforms = cls.transforms_from_json_elements(elements, nbeams, nfreq_rfi, nfreq_rfi, ntime,
-                                                       'sub_pipeline')
+        transforms = cls.transforms_from_json_elements(elements, nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded,
+                                                       nt_postpadding, 'sub_pipeline')
 
         return cls(transforms, nfreq)
 
     def __repr__(self):
         return (f'RfiMaskPipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
-                f' ntime={self.ntime}, {len(self.transforms)} transform(s))')
+                f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
+                f' {len(self.transforms)} transform(s))')

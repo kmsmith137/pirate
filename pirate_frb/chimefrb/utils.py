@@ -12,20 +12,30 @@ transforms subclasses :class:`GpuContainerBase` one level further down: the two 
 classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument that the
 dispatcher below forwards to a container and not to a leaf. Every transform has::
 
-    nbeams, nfreq, ntime    ints: the (beams, channels, time samples) block it processes,
-                            fixed at construction
-    nfreq_rfi               int: the channels of its RFI mask, a divisor of nfreq
-    scratch_nelts           int: float32 scratch elements launch() needs; may be 0
+    nbeams, nfreq            ints: the beams and channels of the block it processes,
+                             fixed at construction
+    nt_unpadded,             ints: the block's time samples, then the samples after them
+      nt_postpadding         that the chain also sees ("postpadding"; may be 0), fixed at
+                             construction
+    nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
+    nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq
+    scratch_nelts            int: float32 scratch elements launch() needs; may be 0
 
     launch(intensity, rfi_mask, scratch, stream=None)       inherited from GpuTransform
     to_yaml_dict()                                         -> dict
-    from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)     classmethod -> instance
+    from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+                                                           classmethod -> instance
 
 and, for the transforms with a legacy form only -- the five C++ transforms, the two
 pipelines, and :class:`RfiMaskExtractor`, which is the old ``mask_counter`` in its
 mask-saving role::
 
-    from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)     classmethod -> instance
+    from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+                                                           classmethod -> instance
+
+Every constructor and factory takes the geometry in that order, (nbeams, nfreq, nfreq_rfi,
+nt_unpadded, nt_postpadding), and none has a default for ``nt_postpadding``. Most transforms
+treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
 
 A clipper's mask has the resolution of the intensity, so its constructor takes no
 ``nfreq_rfi``, and its factories raise unless ``nfreq == nfreq_rfi``.
@@ -34,9 +44,9 @@ THE launch() CONTRACT. ``launch()`` is GpuTransform's; it checks everything belo
 raises RuntimeError, naming the transform, on a violation, before running the transform's
 ``launch_checked()``.
 
-- ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, ntime), C-contiguous. It can
-  be anything, including NaN, at a masked sample.
-- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_rfi, ntime//32), C-contiguous, in
+- ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
+  can be anything, including NaN, at a masked sample.
+- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_rfi, nt_padded//32), C-contiguous, in
   the format of :func:`pack_rfi_mask`: one bit per (beam, mask channel, time sample), and a set
   bit means good data. Each mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
@@ -58,9 +68,11 @@ SERIALIZATION.
 - ``to_yaml_dict()`` returns a plain dict of python scalars and lists that
   ``yaml.safe_dump`` accepts: a ``class_name`` key holding the transform's PYTHON class
   name (``GpuBadChannelMask``, ``Pipeline``, ...), then its semantic parameters. It never
-  writes nbeams/nfreq/nfreq_rfi/ntime (they are properties of the data, supplied when
-  reading) and never writes performance knobs, so a file is not tied to a GPU.
-- ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)`` checks that ``d['class_name']`` is the class's
+  writes the geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding: properties of
+  the data, supplied when reading) and never writes performance knobs, so a file is not tied
+  to a GPU.
+- ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`` checks that
+  ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
@@ -243,14 +255,15 @@ def _checked_transform_class(cls, class_name):
     return cls
 
 
-def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
+def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
     """Build the transform that the yaml dict ``d`` describes, at the given geometry.
 
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). A CONTAINER -- a
     transform that runs other transforms, i.e. a :class:`GpuContainerBase` -- is the only
     kind whose ``from_yaml_dict`` takes ``classes``, and it is passed only to those, so that
-    a leaf transform's factory keeps the plain signature (d, nbeams, nfreq, nfreq_rfi, ntime). A
-    container needs it in order to resolve its own elements, at any depth.
+    a leaf transform's factory keeps the plain signature (d, nbeams, nfreq, nfreq_rfi,
+    nt_unpadded, nt_postpadding). A container needs it in order to resolve its own elements, at
+    any depth.
     """
 
     from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle
@@ -260,8 +273,8 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=None):
 
     cls = resolve_class(d['class_name'], classes)
     if issubclass(cls, GpuContainerBase):
-        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime, classes=classes)
-    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
+        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes)
+    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -300,7 +313,7 @@ IGNORED_JSON_CLASSES = frozenset([
 ])
 
 
-def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime):
+def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     """Build the transform that one element of a legacy rf_pipelines json describes, at the
     given geometry -- or return None if the element is one of :data:`IGNORED_JSON_CLASSES`,
     or a ``mask_counter`` that is not the marked extraction point.
@@ -330,7 +343,7 @@ def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime):
                          f"{sorted(LEGACY_JSON_CLASS_NAMES)}, skipped names: {sorted(IGNORED_JSON_CLASSES)}")
 
     cls = resolve_class(LEGACY_JSON_CLASS_NAMES[name])
-    return cls.from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
+    return cls.from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
 
 def _legacy_leaves(d):
@@ -347,7 +360,7 @@ def _legacy_leaves(d):
         yield d
 
 
-def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, ntime):
+def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given
     geometry: the entry point for a legacy file (``Pipeline.read_json_file`` and
     ``pirate_frb cfrb json2yaml`` both come here).
@@ -388,7 +401,7 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, ntime):
                          f" chain; pirate takes the mask at the RfiMaskExtractor, before them",
                          fd=2)
 
-    chain = transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, ntime)
+    chain = transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
     if counters and (chain is not None) and (chain.get_mask_extractor() is None):
         raise RuntimeError('legacy_chain_from_json: internal error: the marked mask_counter did'

@@ -137,9 +137,9 @@ class ChimeOfflineDedisperser:
             the CHIME configs do.
         rfi_chain : GpuTransform
             The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
-            with ``nbeams = 1``, the config's channels, one block of the config's
-            ``time_samples_per_chunk`` samples, and the data files' coarse channels as
-            ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
+            with ``nbeams = 1``, the config's channels, ``nt_unpadded`` equal to the config's
+            ``time_samples_per_chunk`` (one block), ``nt_postpadding = 0``, and the data files'
+            coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
             The run uses the GPU the chain was built on (its ``cuda_device_id``): a transform
             keeps its GPU memory there.
         seed : int, optional
@@ -178,9 +178,9 @@ class ChimeOfflineDedisperser:
 
         nfreq = int(dd_config.get_total_nfreq())
         ntime = int(dd_config.time_samples_per_chunk)
-        if (rfi_chain.nbeams, rfi_chain.nfreq, rfi_chain.ntime) != (1, nfreq, ntime):
-            raise ValueError(f'ChimeOfflineDedisperser: the chain has (nbeams, nfreq, ntime) ='
-                             f' ({rfi_chain.nbeams}, {rfi_chain.nfreq}, {rfi_chain.ntime}), and the'
+        if (rfi_chain.nbeams, rfi_chain.nfreq, rfi_chain.nt_unpadded) != (1, nfreq, ntime):
+            raise ValueError(f'ChimeOfflineDedisperser: the chain has (nbeams, nfreq, nt_unpadded) ='
+                             f' ({rfi_chain.nbeams}, {rfi_chain.nfreq}, {rfi_chain.nt_unpadded}), and the'
                              f' dedisperser needs (1, {nfreq}, {ntime})')
 
         (dt_sample, variance_timescale, reweighting_timescale) = \

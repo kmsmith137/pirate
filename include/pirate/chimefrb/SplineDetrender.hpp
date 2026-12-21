@@ -62,25 +62,30 @@ namespace chimefrb {
 
 struct GpuSplineDetrender : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, ntime) is the geometry of the arrays launch() will be given, as
-    // in GpuTransform; the tables and the kernel geometry are built from it.
+    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
+    // launch() will be given, as in GpuTransform; the tables and the kernel geometry are built
+    // from it. The detrender treats all nt_padded samples alike. Note that the kernel geometry
+    // (channels_per_range, solve_threads) depends on nt_padded, so the same data detrended at
+    // two different nt_padded can differ by float32 roundoff.
     //
     // Throws on whatever GpuTransform throws on, nbins < 1, nfreq < nbins (every bin must hold
     // at least one channel), or epsilon <= 0. The old code's nfreq >= 16*nbins was an AVX2
     // convenience and is not carried over.
-    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long ntime, long nbins, double epsilon);
+    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+                       long nbins, double epsilon);
 
     ~GpuSplineDetrender();
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, ntime (the array geometry),
-    // scratch_nelts (the float32 elements launch() needs), and launch().
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    // nt_padded (the array geometry), scratch_nelts (the float32 elements launch() needs), and
+    // launch().
     const long nbins;                  // equal bins; the spline is C^1 across bin edges
     const double epsilon;              // regularization strength (see the class comment)
 
     // Derived in the constructor.
     const long N_phi;               // 2*(nbins+1): value and slope at each bin edge
     const long nfrange;             // freq-ranges (an internal decomposition; see the .cu)
-    const long channels_per_range;  // freq-range width used, derived from (nfreq, ntime)
+    const long channels_per_range;  // freq-range width used, derived from (nfreq, nt_padded)
     long solve_threads;             // block size of the solve kernel
 
     // The bin edges, channel indices of length nbins+1, running from 0 to nfreq. Exposed
@@ -90,11 +95,11 @@ struct GpuSplineDetrender : public GpuTransform
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, ntime), float32, fully contiguous, on GPU. The
+    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
     //              fitted baseline is subtracted in place at EVERY channel, masked or not.
     //              A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, ntime/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
     //
     //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
     //              on exit are garbage.
@@ -112,14 +117,14 @@ private:
     // layout: the constructor runs it in sizing mode to get scratch_nelts, launch_checked()
     // runs it in carving mode to get the sub-arrays. See ScratchLayout in Transform.hpp.
     struct Scratch {
-        ksgpu::Array<float> gu;       // (nbeams, nfrange, ncomp, ntime)
-        ksgpu::Array<float> acoef;    // (nbeams, N_phi, ntime)
-        ksgpu::Array<float> rmin;     // (nbeams, 1, ntime)
+        ksgpu::Array<float> gu;       // (nbeams, nfrange, ncomp, nt_padded)
+        ksgpu::Array<float> acoef;    // (nbeams, N_phi, nt_padded)
+        ksgpu::Array<float> rmin;     // (nbeams, 1, nt_padded)
     };
 
     Scratch _carve(ScratchLayout &lay) const;
 
-    // Everything the constructor derives from (nfreq, ntime, nbins) alone: the bin edges,
+    // Everything the constructor derives from (nfreq, nt_padded, nbins) alone: the bin edges,
     // the freq-range decomposition, and the counts that fix the scratch layout. Computed by
     // _geometry() before the base class is constructed, and the public constructor delegates
     // to the private one below with the result -- which is how the several const members
@@ -134,11 +139,12 @@ private:
         long nfrange() const { return long(fr_lo.size()); }
     };
 
-    // Checks nbins, nfreq and ntime (see the public constructor), then fills a Geometry.
-    static Geometry _geometry(long nfreq, long ntime, long nbins);
+    // Checks nbins, nfreq and the time geometry (see the public constructor), then fills a
+    // Geometry.
+    static Geometry _geometry(long nfreq, long nt_unpadded, long nt_postpadding, long nbins);
 
-    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long ntime, long nbins, double epsilon,
-                       const Geometry &g);
+    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+                       long nbins, double epsilon, const Geometry &g);
 
     // Persistent device arrays, built once in the constructor: the per-channel basis
     // tables, the regulator table and the constant function's coefficients, and the

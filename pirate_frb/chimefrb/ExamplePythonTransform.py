@@ -12,8 +12,8 @@ from .utils import pack_rfi_mask, unpack_rfi_mask
 class ExamplePythonTransform(GpuPythonTransform):
     """Masks every sample more than ``sigma`` standard deviations from its row's mean.
 
-    Per (beam, channel) row, over time: the mean and variance of the intensity at the good
-    samples, then every sample with ``|intensity - mean| > sigma * sqrt(variance)`` is masked.
+    Per (beam, channel) row, over time (all ``nt_padded`` samples): the mean and variance of the
+    intensity at the good samples, then every sample with ``|intensity - mean| > sigma * sqrt(variance)`` is masked.
     The intensity is not modified. A row with no good samples, or with zero variance, has
     nothing masked. The mask must have one channel per channel of the intensity
     (``nfreq_rfi == nfreq``), as for the clippers.
@@ -24,13 +24,13 @@ class ExamplePythonTransform(GpuPythonTransform):
     ``>=`` where this uses ``>``. It is here as the example to copy when writing a transform
     in cupy, not as something to run.
 
-    Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime``, ``scratch_nelts``
-    (always 0), and ``sigma``.
+    Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``,
+    ``nt_postpadding``, ``nt_padded``, ``scratch_nelts`` (always 0), and ``sigma``.
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, sigma=3.0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
         # scratch_nelts stays 0: cupy allocates the few temporaries below from its pool.
-        super().__init__(nbeams, nfreq, nfreq_rfi, ntime)
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
         if nfreq_rfi != nfreq:
             raise ValueError(f'ExamplePythonTransform: expected nfreq_rfi == nfreq, got nfreq={nfreq},'
@@ -55,6 +55,6 @@ class ExamplePythonTransform(GpuPythonTransform):
         return {'class_name': 'ExamplePythonTransform', 'sigma': self.sigma}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, nfreq_rfi, ntime, sigma=d['sigma'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])

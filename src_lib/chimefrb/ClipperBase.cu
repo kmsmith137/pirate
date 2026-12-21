@@ -20,27 +20,32 @@ namespace chimefrb {
 
 // -------------------------------------------------------------------------------------------------
 //
-// Constructor helpers. _checked_ntime() runs the clipper's argument checks and returns
-// 'ntime', so that the constructor can call it as the GpuTransform constructor's ntime
-// argument -- i.e. before any member is initialized, since a base class is initialized first.
-// That ordering is load-bearing: F_ds and T_ds divide by Df and Dt, so a Df of 0 has to be
-// rejected before they are computed. (They also use xdiv(), which asserts the divisor and
-// the divisibility, so the member initializers are safe even if that ordering is ever
-// disturbed -- but xdiv's message names a line of inlines.hpp, where _checked_ntime's names
-// the parameter, so the check below is the one a caller wants to hit.)
+// Constructor helpers. _checked_nt_unpadded() runs the clipper's argument checks and returns
+// 'nt_unpadded', so that the constructor can call it as the GpuTransform constructor's
+// nt_unpadded argument -- i.e. before any member is initialized, since a base class is
+// initialized first. That ordering is load-bearing: F_ds and T_ds divide by Df and Dt, so a Df
+// of 0 has to be rejected before they are computed. (They also use xdiv(), which asserts the
+// divisor and the divisibility, so the member initializers are safe even if that ordering is
+// ever disturbed -- but xdiv's message names a line of inlines.hpp, where
+// _checked_nt_unpadded's names the parameter, so the check below is the one a caller wants to
+// hit.)
 
 
-static long _checked_ntime(const char *name, long nfreq, long ntime, long nt_chunk,
-                           long Df, long Dt, long niter, double iter_sigma)
+static long _checked_nt_unpadded(const char *name, long nfreq, long nt_unpadded, long nt_postpadding,
+                                 long nt_chunk, long Df, long Dt, long niter, double iter_sigma)
 {
-    // nbeams, nfreq and ntime >= 1 are GpuTransform's checks.
+    // nbeams and nfreq >= 1 are GpuTransform's checks. The time geometry is checked first,
+    // since the checks below need nt_padded.
+    const long nt_padded = GpuTransform::checked_nt_padded(name, nt_unpadded, nt_postpadding);
+
     if (nt_chunk < 1)
         throw runtime_error(string(name) + ": expected nt_chunk >= 1");
-    if (ntime != nt_chunk) {
+    if (nt_padded != nt_chunk) {
         stringstream ss;
-        ss << name << ": got ntime=" << ntime << " and nt_chunk=" << nt_chunk << ", but this"
-           << " class currently requires ntime == nt_chunk (the array must hold exactly one"
-           << " chunk). Processing ntime = N*nt_chunk samples in one launch is not implemented"
+        ss << name << ": got nt_padded=" << nt_padded << " (nt_unpadded=" << nt_unpadded
+           << ", nt_postpadding=" << nt_postpadding << ") and nt_chunk=" << nt_chunk << ", but this"
+           << " class currently requires nt_padded == nt_chunk (the array must hold exactly one"
+           << " chunk). Processing nt_padded = N*nt_chunk samples in one launch is not implemented"
            << " yet -- see the chunking note in ClipperBase.hpp. The corresponding Reference*"
            << " class in pirate_frb.chimefrb does implement it.";
         throw runtime_error(ss.str());
@@ -58,17 +63,17 @@ static long _checked_ntime(const char *name, long nfreq, long ntime, long nt_chu
     // One uniform rule at every axis and every (Df,Dt). The 32 is GpuWiDownsamplingKernel's
     // output tile size and the clip kernels' warp width. It is slightly stronger than
     // strictly necessary -- ClipperAxis::TIME and ::NONE at (Df,Dt)=(1,1) run no downsampler,
-    // and so need only nt_chunk % 32 == 0 -- but one rule is worth more than the extra
+    // and so need only nt_padded % 32 == 0 -- but one rule is worth more than the extra
     // freedom, since the tests compare axes against each other on the same geometry.
-    if ((nfreq % (32*Df)) || (nt_chunk % (32*Dt))) {
+    if ((nfreq % (32*Df)) || (nt_padded % (32*Dt))) {
         stringstream ss;
-        ss << name << ": expected nfreq divisible by 32*Df and nt_chunk divisible"
-           << " by 32*Dt, got (nfreq,nt_chunk)=(" << nfreq << "," << nt_chunk << ") with (Df,Dt)=("
+        ss << name << ": expected nfreq divisible by 32*Df and nt_padded divisible"
+           << " by 32*Dt, got (nfreq,nt_padded)=(" << nfreq << "," << nt_padded << ") with (Df,Dt)=("
            << Df << "," << Dt << ")";
         throw runtime_error(ss.str());
     }
 
-    return ntime;
+    return nt_unpadded;
 }
 
 
@@ -94,17 +99,19 @@ static long _wrms_R(ClipperAxis axis, long B, long F_ds, long T_ds)
 }
 
 
-GpuClipperBase::GpuClipperBase(const char *name_, long nbeams_, long nfreq_, long ntime_,
-                               long nt_chunk_, ClipperAxis axis_, long Df_, long Dt_,
-                               long niter_, double iter_sigma_, bool two_pass_) :
+GpuClipperBase::GpuClipperBase(const char *name_, long nbeams_, long nfreq_, long nt_unpadded_,
+                               long nt_postpadding_, long nt_chunk_, ClipperAxis axis_, long Df_,
+                               long Dt_, long niter_, double iter_sigma_, bool two_pass_) :
     GpuTransform(name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
-                 _checked_ntime(name_, nfreq_, ntime_, nt_chunk_, Df_, Dt_, niter_, iter_sigma_),
+                 _checked_nt_unpadded(name_, nfreq_, nt_unpadded_, nt_postpadding_, nt_chunk_,
+                                      Df_, Dt_, niter_, iter_sigma_),
+                 nt_postpadding_,
                  /*scratch_nelts=*/0),      // set in the body: the layout needs the members below
     nt_chunk(nt_chunk_), axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
-    F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_chunk_, Dt_)),
-    wrms_L(_wrms_L(axis_, xdiv(nfreq_, Df_), xdiv(nt_chunk_, Dt_))),
-    wrms_R(_wrms_R(axis_, nbeams_, xdiv(nfreq_, Df_), xdiv(nt_chunk_, Dt_)))
+    F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_padded, Dt_)),
+    wrms_L(_wrms_L(axis_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_))),
+    wrms_R(_wrms_R(axis_, nbeams_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_)))
 {
     ScratchLayout lay;
     _carve_statistic(lay);

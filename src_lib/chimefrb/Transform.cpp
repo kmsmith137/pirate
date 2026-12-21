@@ -45,16 +45,21 @@ static long _checked_nfreq_rfi(const string &name, long nfreq, long nfreq_rfi)
 }
 
 
-static long _checked_ntime(const string &name, long ntime)
+long GpuTransform::checked_nt_padded(const string &name, long nt_unpadded, long nt_postpadding)
 {
-    _checked_positive(name, "ntime", ntime);
-    if (ntime % 32) {
+    if ((nt_unpadded < 32) || (nt_unpadded % 32)) {
         stringstream ss;
-        ss << name << ": expected ntime to be a multiple of 32 (the number of time samples per word"
-           << " of the RFI mask), got ntime=" << ntime;
+        ss << name << ": expected nt_unpadded to be a positive multiple of 32 (the number of time"
+           << " samples per word of the RFI mask), got nt_unpadded=" << nt_unpadded;
         throw runtime_error(ss.str());
     }
-    return ntime;
+    if ((nt_postpadding < 0) || (nt_postpadding % 32)) {
+        stringstream ss;
+        ss << name << ": expected nt_postpadding to be a multiple of 32 (the number of time"
+           << " samples per word of the RFI mask) and >= 0, got nt_postpadding=" << nt_postpadding;
+        throw runtime_error(ss.str());
+    }
+    return nt_unpadded + nt_postpadding;
 }
 
 
@@ -78,12 +83,14 @@ static int _current_device()
 
 
 GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long nfreq_rfi_,
-                           long ntime_, long scratch_nelts_) :
+                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_) :
     name(name_),
     nbeams(_checked_positive(name_, "nbeams", nbeams_)),
     nfreq(_checked_positive(name_, "nfreq", nfreq_)),
     nfreq_rfi(_checked_nfreq_rfi(name_, nfreq_, nfreq_rfi_)),
-    ntime(_checked_ntime(name_, ntime_)),
+    nt_unpadded(nt_unpadded_),
+    nt_postpadding(nt_postpadding_),
+    nt_padded(checked_nt_padded(name_, nt_unpadded_, nt_postpadding_)),
     cuda_device_id(_current_device()),
     scratch_nelts(_checked_scratch_nelts(name_, scratch_nelts_))
 { }
@@ -155,8 +162,8 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask,
         fail(ss.str());
     }
 
-    _check_data_array(name, "intensity", intensity, nbeams, nfreq, ntime);
-    _check_data_array(name, "rfi_mask", rfi_mask, nbeams, nfreq_rfi, ntime/32);
+    _check_data_array(name, "intensity", intensity, nbeams, nfreq, nt_padded);
+    _check_data_array(name, "rfi_mask", rfi_mask, nbeams, nfreq_rfi, nt_padded/32);
 
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");

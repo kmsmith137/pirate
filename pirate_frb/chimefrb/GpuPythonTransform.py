@@ -15,16 +15,19 @@ from .cpp_transforms import GpuTransform
 class GpuPythonTransform(GpuTransform):
     """Base class of a chimefrb transform written in python.
 
-    A transform processes one (nbeams, nfreq, ntime) block of intensity and its RFI mask, in
-    place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run. The
+    A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in
+    place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run.
+    The block's time axis is ``nt_unpadded`` samples followed by ``nt_postpadding`` samples of
+    the data after them, which the chain sees as context (see :class:`GpuTransform`). The
     five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
     GpuPolynomialDetrender, GpuSplineDetrender) are C++, on :class:`GpuTransform` directly;
     the two pipeline classes, :class:`ExamplePythonTransform`, and anything you write in python
     are subclasses of this class. To write one::
 
         class MyTransform(GpuPythonTransform):
-            def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, sigma=3.0):
-                super().__init__(nbeams, nfreq, nfreq_rfi, ntime)    # scratch_nelts=... if you need scratch
+            def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
+                # scratch_nelts=... if you need scratch
+                super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                 self.sigma = float(sigma)
 
             def launch_checked(self, intensity, rfi_mask, scratch):
@@ -34,9 +37,9 @@ class GpuPythonTransform(GpuTransform):
                 return {'class_name': 'MyTransform', 'sigma': self.sigma}
 
             @classmethod
-            def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+            def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
                 cls.check_yaml_keys(d, ['sigma'])
-                return cls(nbeams, nfreq, nfreq_rfi, ntime, sigma=d['sigma'])
+                return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
 
     :class:`ExamplePythonTransform` is this, complete, in fifty lines. This class is plain
     python, and this file is all of it. What it inherits from GpuTransform is python too
@@ -48,13 +51,13 @@ class GpuPythonTransform(GpuTransform):
 
     What ``launch_checked()`` may assume, and must respect:
 
-    - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, ntime), and ``rfi_mask`` a
-      cupy uint32 array of shape (nbeams, nfreq_rfi, ntime//32), one bit per sample, a set bit
-      meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
+    - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``rfi_mask``
+      a cupy uint32 array of shape (nbeams, nfreq_rfi, nt_padded//32), one bit per sample, a set
+      bit meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
       neither). ``unpack_rfi_mask(rfi_mask, nfreq)``
       (:func:`~pirate_frb.chimefrb.utils.unpack_rfi_mask`) turns the mask into a bool array of
       the intensity's shape, and ``rfi_mask &= pack_rfi_mask(keep)`` masks the samples where
-      ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_rfi, ntime).
+      ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_rfi, nt_padded).
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
       ``cp.where(good, intensity, 0)``, never multiply -- and a row with no good samples must not
       divide by zero.
@@ -64,8 +67,8 @@ class GpuPythonTransform(GpuTransform):
       on entry and on exit. Most transforms should leave ``scratch_nelts`` at 0 and ignore it:
       cupy's memory pool makes ordinary temporaries cheap. The mechanism exists for a
       transform that calls a raw kernel needing a workspace, or that must not allocate; such
-      a transform passes its ``scratch_nelts`` to this constructor and carves what it needs
-      out of the array it is handed.
+      a transform passes its ``scratch_nelts`` to this constructor (by keyword) and carves
+      what it needs out of the array it is handed.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
 
@@ -74,7 +77,8 @@ class GpuPythonTransform(GpuTransform):
     python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
     be handed to the reader::
 
-        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, ntime=4096, classes=[MyTransform])
+        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096,
+                                nt_postpadding=0, classes=[MyTransform])
 
     There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
     :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``
@@ -91,22 +95,26 @@ class GpuPythonTransform(GpuTransform):
 
     Attributes (read-only):
 
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``ntime`` -- the geometry, from the constructor.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
+      from the constructor; ``nt_padded`` -- their sum, the arrays' time length.
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, ntime, scratch_nelts=0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0):
         """Create the base of a transform. A subclass's ``__init__`` calls this first.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, ntime : int
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
             The geometry ``launch()`` will be given: the intensity has shape (nbeams, nfreq,
-            ntime), and the RFI mask (nbeams, nfreq_rfi, ntime//32). Each is >= 1, ``nfreq`` is
-            a multiple of ``nfreq_rfi``, and ``ntime`` a multiple of 32.
-        scratch_nelts : int, optional
+            nt_padded), and the RFI mask (nbeams, nfreq_rfi, nt_padded//32), where ``nt_padded =
+            nt_unpadded + nt_postpadding``. ``nbeams``, ``nfreq`` and ``nfreq_rfi`` are >= 1,
+            ``nfreq`` is a multiple of ``nfreq_rfi``, ``nt_unpadded`` a positive multiple of 32,
+            and ``nt_postpadding`` a multiple of 32 (0 allowed). There is no default for
+            ``nt_postpadding``.
+        scratch_nelts : int, optional, keyword-only
             Float32 scratch elements ``launch_checked()`` needs; 0 for most transforms.
 
         Raises
@@ -114,8 +122,10 @@ class GpuPythonTransform(GpuTransform):
         RuntimeError
             On a geometry that breaks those rules, or a negative ``scratch_nelts``.
         """
-        # The C++ base class also takes the class name, which prefixes its messages.
-        super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, ntime, scratch_nelts)
+        # The C++ base class also takes the class name, which prefixes its messages. Everything
+        # after nfreq_rfi goes by keyword: three adjacent integers are easy to swap.
+        super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
+                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts)
 
     def launch_checked(self, intensity, rfi_mask, scratch):
         """The computation, defined by the subclass. Called by :meth:`launch` after the
@@ -143,7 +153,7 @@ class GpuPythonTransform(GpuTransform):
         raise NotImplementedError(f'{type(self).__name__} must define to_yaml_dict(); see GpuPythonTransform')
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, ntime):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. Defined by the subclass
         (see the class docstring)."""
         raise NotImplementedError(f'{cls.__name__} must define from_yaml_dict(); see GpuPythonTransform')

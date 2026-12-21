@@ -1486,6 +1486,38 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
     rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_mask_filling_kernel')
 
+    # ---- The time geometry (nt_unpadded, nt_postpadding) of the container and extractor tests
+
+    from ..chimefrb import test_pipeline as ppt
+    from ..chimefrb import test_transform_geometry as tgt
+    from ..chimefrb.testutils import random_nt_postpadding
+
+    rep.section('chimefrb time geometry draws (nt_unpadded U, nt_postpadding P)',
+                subtitle=f'{ndraw} draws each of test_pipeline.random_time_geometry(),'
+                         f' testutils.random_nt_postpadding() and test_transform_geometry.random_geometry()',
+                consumer='test --cfrb: test_pipeline, test_rfi_mask_extractor, test_transform_geometry')
+
+    pipe_p0, pipe_long, ext_p0, geom_long = 0, 0, 0, 0
+    for _ in range(ndraw):
+        (U, P) = ppt.random_time_geometry(rng)
+        pipe_p0 += (P == 0)
+        pipe_long += (P > U)
+        ext_p0 += (random_nt_postpadding(rng) == 0)
+        (_, _, _, U, P) = tgt.random_geometry(rng)
+        geom_long += (P > U)
+
+    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as every chain in configs/ runs')
+    rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
+             "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
+    # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
+    # catches the draw disappearing without tripping on chance.
+    rep.rate('test_pipeline: P > U', pipe_long, ndraw, (1, 20), 'a postpadding longer than the block')
+    rep.rate('test_rfi_mask_extractor: P = 0', ext_p0, ndraw, (35, 65), 'the whole block is copied')
+    rep.rate('test_rfi_mask_extractor: P > 0', ndraw - ext_p0, ndraw, (35, 65),
+             'the extractor must copy the unpadded part only')
+    rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
+             '(U, P) against (U+P, 0) with a postpadding longer than the block')
+
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).

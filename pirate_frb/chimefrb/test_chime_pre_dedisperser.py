@@ -98,25 +98,27 @@ def random_coarse_geometry(rng):
     return (nfreq_coarse, nupfreq)
 
 
-def random_chain(rng, nfreq, nfreq_rfi, ntime):
-    """A chain with one extractor. With nfreq == nfreq_rfi, a plain Pipeline. Otherwise a
-    Pipeline wrapping an RfiMaskPipeline, which needs nfreq_rfi to be a multiple of 32, with the
-    extractor inside it or after it."""
+def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded):
+    """A chain with one extractor, at block length nt_unpadded with no postpadding. With nfreq ==
+    nfreq_rfi, a plain Pipeline. Otherwise a Pipeline wrapping an RfiMaskPipeline, which needs
+    nfreq_rfi to be a multiple of 32, with the extractor inside it or after it."""
 
     if nfreq == nfreq_rfi:
-        return Pipeline([ExamplePythonTransform(1, nfreq, nfreq, ntime, sigma=3.0), RfiMaskExtractor(1, nfreq, nfreq, ntime)])
+        g = (1, nfreq, nfreq, nt_unpadded, 0)
+        return Pipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)])
 
-    g = (1, nfreq_rfi, nfreq_rfi, ntime)
+    g = (1, nfreq_rfi, nfreq_rfi, nt_unpadded, 0)
     if rng.uniform() < 0.5:
         return Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
     return Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0)], nfreq),
-                     RfiMaskExtractor(1, nfreq, nfreq_rfi, ntime)])
+                     RfiMaskExtractor(1, nfreq, nfreq_rfi, nt_unpadded, 0)])
 
 
 def decode_block(chunks, prescale, reverse=False):
     """One BLOCK of chunks decoded on the CPU, concatenated along time, each reversed in time first
-    if 'reverse': (intensity, good), shapes (1, nfreq, ntime) float32 and (1, nfreq_coarse, ntime)
-    bool, where a coarse channel is masked wherever any of its fine channels has weight 0."""
+    if 'reverse': (intensity, good), shapes (1, nfreq, T) float32 and (1, nfreq_coarse, T)
+    bool, T the total samples of the chunks, where a coarse channel is masked wherever any of its
+    fine channels has weight 0."""
     s = slice(None, None, -1) if reverse else slice(None)
     (ilist, glist) = ([], [])
     for c in chunks:
@@ -134,13 +136,14 @@ def decode_block(chunks, prescale, reverse=False):
 def expected_block(cp, pipeline, chunks, prescale):
     """One BLOCK of chunks through a fresh copy of the chain, in one launch on the CPU-decoded,
     concatenated data. Returns (masks, intensity, rfi_mask): the per-chunk masks (numpy), and
-    the chain's output, cupy arrays of shapes (1, nfreq, ntime) and (1, nfreq_rfi, ntime//32)."""
+    the chain's output, cupy arrays of shapes (1, nfreq, nt_unpadded) and (1, nfreq_rfi,
+    nt_unpadded//32)."""
 
     cpb = len(chunks)
     p2 = Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq,
-                                 pipeline.nfreq_rfi, pipeline.ntime)
+                                 pipeline.nfreq_rfi, pipeline.nt_unpadded, pipeline.nt_postpadding)
     ext = p2.get_mask_extractor()
-    nt = ext.ntime // cpb
+    nt = ext.nt_unpadded // cpb
 
     (intensity, good) = decode_block(chunks, prescale)
 
@@ -252,13 +255,13 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
     return (got, snaps)
 
 
-def random_filler(rng, nfreq, nfreq_rfi, ntime):
-    """A GpuMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, ntime), with random
+def random_filler(rng, nfreq, nfreq_rfi, nt_unpadded):
+    """A GpuMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, nt_unpadded), with random
     parameters and seed (test_mask_filling_kernel's generators)."""
     (var_weight, w_clamp) = random_filler_config(rng)[2:4]
     seed = random_stream(rng)[0]
     warps = int(rng.choice([4, 8, 16, 32]))
-    return GpuMaskFillingKernel(nfreq, nfreq_rfi, ntime, var_weight, w_clamp, seed, warps)
+    return GpuMaskFillingKernel(nfreq, nfreq_rfi, nt_unpadded, var_weight, w_clamp, seed, warps)
 
 
 def check_run(cp, rng, verbose):
@@ -299,7 +302,7 @@ def check_run(cp, rng, verbose):
                 cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert cpd.cuda_device_id == cp.cuda.Device().id, tag
-        assert (cpd.nfreq, cpd.nfreq_rfi, cpd.ntime, cpd.nt, cpd.chunks_per_block) == (nfreq, nfreq_coarse, cpb * nt, None, None)
+        assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt, cpd.chunks_per_block) == (nfreq, nfreq_coarse, cpb * nt, None, None)
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
         assert (cpd.x is None) == (cpd.state is None) == (filler is None)
 
@@ -345,11 +348,12 @@ def check_errors(cp, rng):
     (nfreq_coarse, nupfreq, nt_coarse, cpb) = (2, 2, 64, 2)
     nfreq = nfreq_coarse * nupfreq
     nt = 16 * nt_coarse
-    chain = lambda: Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt)])
+    chain = lambda: Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 0)])
 
     # Construction.
-    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt)]), 1.0)  # no extractor
-    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt)]), 1.0)     # nbeams
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)  # no extractor
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt, 0)]), 1.0)     # nbeams
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, nt)]), 1.0)    # postpadding
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePreDedisperser, 'not a chain', 1.0)
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, stream='not a stream')
@@ -406,7 +410,7 @@ def check_errors(cp, rng):
         assert cpd.get_rfimask().shape == (nfreq_coarse, nt // 8)
 
         # A chain whose mask does not have one channel per coarse channel.
-        cpd = ChimePreDedisperser(Pipeline([RfiMaskExtractor(1, nfreq, nfreq, cpb * nt)]), 1.0)
+        cpd = ChimePreDedisperser(Pipeline([RfiMaskExtractor(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)
         _expect_raise(ValueError, cpd.put_chunk, read(0))
 
         # Another beam; other parameters; the wrong channel count; metadata only; a partial block.
@@ -512,11 +516,11 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
     # every mask of block k-1 is taken: it waits forever at block 1 if a block has two chunks or
     # more, and at block 2 if it has one.
     nblocks = int(rng.integers(2 if (cpb > 1) else 3, 4))
-    ntime = cpb * nt
+    nt_unpadded = cpb * nt
     ichunk0 = cpb * int(rng.integers(0, 1000))
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
-    g = (1, nfreq_coarse, nfreq_coarse, ntime)
+    g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, 0)
     chain = Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
@@ -535,7 +539,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
             def target():
                 try:
-                    out.append(reproduce_rfimask(d, path, ntime=ntime, nthreads=nthreads, gpu=gpu))
+                    out.append(reproduce_rfimask(d, path, nt_unpadded=nt_unpadded, nthreads=nthreads, gpu=gpu))
                 except BaseException as e:
                     out.append(e)
 
