@@ -261,6 +261,9 @@ public:
             case FrbGrouper::SessionResult::busy:
                 return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
                                     "FrbGrouper: a client is already connected");
+            case FrbGrouper::SessionResult::rejected:
+                return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
+                                    "FrbGrouper: handshake rejected (the HandshakeReply says why)");
             case FrbGrouper::SessionResult::ok:
             default:
                 return grpc::Status::OK;
@@ -451,6 +454,8 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
     // take a while to build its dedisperser before sending the Handshake).
     AtomicPrint() << "FrbGrouper: client connected at " << grouper_ip_addr;
 
+    bool rejected = false;   // set if the handshake failed, and the producer was told why
+
     try {
         // 1. Read the Handshake (must be the first message).
         fg::ProducerMessage first;
@@ -481,7 +486,9 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
         // 4. Receive loop (this thread). Returns when the stream closes / is cancelled.
         _receive_loop();
     } catch (...) {
-        stop(std::current_exception());
+        std::exception_ptr e = std::current_exception();
+        rejected = _reject_handshake(stream, e);
+        stop(e);
     }
 
     // 5. Session over. Ensure the send thread has stopped touching the stream
@@ -494,7 +501,44 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
         grpc_state->context = nullptr;
         session_active = false;
     }
-    return SessionResult::ok;
+    return rejected ? SessionResult::rejected : SessionResult::ok;
+}
+
+
+// Called by _run_session() (on the handler thread) when the session fails. If the handshake
+// hasn't completed (a bad first message, or a Handshake that _process_handshake() refuses, e.g. a
+// protocol version or plan mismatch between builds), sends HandshakeReply{ready=false} with the
+// error's text, so that the producer's error names the cause instead of "grouper closed stream
+// before HandshakeReply", and returns true. Otherwise returns false.
+//
+// Writing here is safe: the send thread writes nothing until handshake_done. After the write,
+// the context is unpublished, so that stop() doesn't TryCancel() the RPC, which could overtake
+// the reply; the handler ends the RPC with an error status instead (SessionResult::rejected).
+bool FrbGrouper::_reject_handshake(void *stream_, std::exception_ptr e)
+{
+    auto *stream = static_cast<grpc::ServerReaderWriter<fg::ConsumerMessage,
+                                                        fg::ProducerMessage>*>(stream_);
+    {
+        lock_guard<std::mutex> lock(mutex);
+        if (handshake_done)
+            return false;
+    }
+
+    string what = "unknown exception";
+    try {
+        std::rethrow_exception(e);
+    } catch (const std::exception &x) {
+        what = x.what();
+    } catch (...) { }
+
+    fg::ConsumerMessage reply;
+    reply.mutable_handshake_reply()->set_ready(false);
+    reply.mutable_handshake_reply()->set_error_message(what);
+    stream->Write(reply);   // best effort: the stream may already be broken or cancelled
+
+    lock_guard<std::mutex> lock(mutex);
+    grpc_state->context = nullptr;
+    return true;
 }
 
 

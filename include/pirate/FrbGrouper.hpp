@@ -343,9 +343,14 @@ private:
     std::thread send_thread;        // write loop; the receive loop runs on the
                                     // gRPC handler (pool) thread, not a member thread
 
+    // Sends HandshakeReply{ready=false} if the session failed before its handshake completed
+    // (see the .cpp). Returns true if it did.
+    bool _reject_handshake(void *stream, std::exception_ptr e);
+
     // Result of _run_session(), mapped to a grpc::Status by the .cpp service
-    // handler. (Kept grpc-free so this header doesn't pull in grpc++.)
-    enum class SessionResult { ok, stopped, busy };
+    // handler. (Kept grpc-free so this header doesn't pull in grpc++.) 'rejected':
+    // the handshake failed, and the HandshakeReply (ready=false) says why.
+    enum class SessionResult { ok, stopped, busy, rejected };
 
     // Internals.
     void _throw_if_stopped(const char *method_name);   // caller holds mutex
