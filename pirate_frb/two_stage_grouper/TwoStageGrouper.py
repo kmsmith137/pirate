@@ -50,10 +50,14 @@ class TwoStageGrouper(PythonGrouper):
     If clustering passes its deadline, the window's events are lost (``discard``), or only its
     committed events are kept (``emit_partial``); either way the call returns one list.
 
-    His code JIT-compiles CUDA kernels on first use. With an empty CuPy kernel cache, the first
-    calls take tens of seconds (about 25 s on the toy config, where a live producer just waits).
-    CuPy keeps the compiled kernels on disk (``CUPY_CACHE_DIR``), so later runs start in well
-    under a second.
+    His code JIT-compiles CUDA kernels on first use, and some of them (CuPy's ``maximum_filter``)
+    are specific to the plan's trees and the grouper's params. With an empty CuPy kernel cache,
+    the first chunk takes about 26 s on the toy config, or about 11 s for a new config or new
+    params when the rest of the cache is warm. CuPy keeps the compiled kernels on disk
+    (``CUPY_CACHE_DIR``), so a later run of the same config and params starts in about 0.1 s,
+    whatever its beams per batch. Behind a real-time sender, that first-chunk stall stops the
+    server: notes/grouper_interface.md ("Running a grouper process") says how to warm the cache
+    first.
 
     Constructor::
 

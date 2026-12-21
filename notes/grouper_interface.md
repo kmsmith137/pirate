@@ -297,6 +297,20 @@ When the `FrbGrouper` context manager is entered, a lot happens under the hood:
 `FrbGrouper.run(grouper)` then feeds the producer's batches to the grouper, one at a time,
 and returns when `pirate` disconnects. Ctrl-C interrupts it.
 
+**The first run on a node.** A python grouper that compiles CUDA kernels on first use (the
+two-stage grouper does, through CuPy) is slow on its first chunk: about 26 s for the two-stage
+grouper on the toy config (see the `TwoStageGrouper` docstring). Meanwhile the search can't
+hand it more batches.
+ - **With the default fake X-engine,** which waits for the search, that only delays the start.
+ - **With a real-time sender** (a real X-engine, or `run fake_xengine -P`), the backlog exceeds
+   the search's keep-up bound, and `run server` stops with an error.
+
+CuPy keeps the compiled kernels on disk, but some of them depend on the dedispersion config and
+the grouper's params. So before such a run, run the same grouper once on the same config. Either
+run it offline, on a snrmap file written with that config (`pirate_frb run offline_grouper -c
+GROUPER_YAML FILE`), or run it live once with the default fake X-engine. Later runs of that
+config and grouper start in about 0.1 s.
+
 The grouper receives three metadata objects from `pirate`:
 
  1. `xengine_metadata_yaml` -- the X-engine metadata
