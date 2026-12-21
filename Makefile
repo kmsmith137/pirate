@@ -566,6 +566,8 @@ PYFILES = \
   pirate_frb/tests/test_event_file.py \
   pirate_frb/tests/test_dedispersion_config.py \
   pirate_frb/tests/test_gpu_pf_kernel_bindings.py \
+  pirate_frb/tests/test_grouper_handshake.py \
+  pirate_frb/tests/test_grouper_selection.py \
   pirate_frb/tests/test_network.py \
   pirate_frb/tests/test_offline_dedisperser.py \
   pirate_frb/tests/test_offline_grouper.py \
