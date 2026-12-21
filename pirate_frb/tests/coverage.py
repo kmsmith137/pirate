@@ -1599,6 +1599,59 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
              'the cutoff of the pseudo-inverse acts on a real direction')
 
+    # ---- The CUDA kernels' problems (test_joint_detrender_kernels)
+
+    # The window rows run the test's own comparison (the kernels on the GPU and the reference's
+    # eigendecomposition, about 0.7 s per draw), so they use a tenth of the draws.
+    nwin = max(1, ndraw // 10)
+    rep.section('chimefrb.test_joint_detrender: random_kernel_problem(), check_kernel_properties()',
+                subtitle=f'{ndraw} draws; the windows of {nwin} chains through the kernels; {nwin} property windows',
+                consumer='test --cfrb: test_joint_detrender_kernels')
+
+    (rf1, h64, h128, multi, nf2, nf5, miu) = (0, 0, 0, 0, 0, 0, 0)
+    kinds = {k: 0 for k in jdt.KERNEL_MASK_KINDS}
+    for _ in range(ndraw):
+        prob = jdt.random_kernel_problem(rng)
+        rf1 += (prob['nfreq_rfi'] == prob['nfreq'])
+        h64 += (prob['nt_node'] == 64)
+        h128 += (prob['nt_node'] == 128)
+        multi += (prob['nbeams'] >= 2)
+        nf2 += (prob['nfreq_intervals'] >= 2)
+        nf5 += (prob['nfreq_intervals'] >= 5)
+        miu += prob['mask_if_unconverged']
+        kinds[prob['kinds'][0]] += 1
+
+    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', rf1, ndraw, (20, 60), 'the 1024-channel position of rfi_21_03_07b.yml')
+    rep.rate('nt_node = 64', h64, ndraw, (20, 50), 'a second node spacing below 128 (runtime nt_node)')
+    rep.rate('nt_node = 128', h128, ndraw, (4, 20), 'the kernels\' path for production\'s spacings (128 k)')
+    rep.rate('2 or more beams', multi, ndraw, (12, 40), 'beams with different masks in one launch')
+    rep.rate('nfreq_intervals >= 2', nf2, ndraw, (50, 85), 'interior frequency nodes (rows straddling a node)')
+    rep.rate('nfreq_intervals >= 5', nf5, ndraw, (4, 20), 'up to the kernels\' 7 (production: 6)')
+    rep.rate('mask_if_unconverged', miu, ndraw, (35, 65), 'a flagged beam\'s mask and lookback cleared')
+    for (k, band) in zip(jdt.KERNEL_MASK_KINDS, ((35, 65), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15))):
+        rep.rate(f'beam 0 mask: {k}', kinds[k], ndraw, band, 'a mask family of the comparison')
+
+    recs = []
+    for _ in range(nwin):
+        jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng), measure=recs)
+    well = [r for r in recs if r['well']]
+    rep.rate('windows well constrained (compared with the reference)', len(well), len(recs), (45, 90),
+             'held to the stopping rule\'s bound')
+    rep.rate('well constrained, with a lookback (block 2 or 3)', sum(r['k'] > 0 for r in well), len(recs), (25, 70),
+             'the kernels\' pstate summaries against the explicit lookback')
+    rep.rate('well constrained and flagged', sum(r['flag'] > 0 for r in well), len(recs), (1, 15),
+             'a slow window (CG did not converge in 16): CG\'s bound after 16 iterations')
+    rep.rate('well constrained, must not be flagged', sum(r['must_converge'] for r in well), len(recs), (20, 70),
+             'kernel_must_converge(): a flag there is a failure')
+
+    props = []
+    for _ in range(nwin):
+        jdt.check_kernel_properties(rng, measure=props)
+    rep.rate('property window: variance checked (64 or more unflagged noise beams)',
+             sum(p['nconv'] >= 64 for p in props), len(props), (40, 90), 'the Monte Carlo variance bound')
+    rep.rate('property window: some beams flagged', sum(any(p['flags']) for p in props), len(props),
+             (15, 95), 'flagged beams: only finiteness and the mask rule are checked')
+
     # ---- joint_chain_file_dict()'s cases
 
     rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',
