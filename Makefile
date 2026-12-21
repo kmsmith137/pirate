@@ -441,6 +441,7 @@ PYFILES = \
   pirate_frb/chimefrb/GpuMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
+  pirate_frb/chimefrb/ReferenceJointDetrender.py \
   pirate_frb/chimefrb/ReferenceMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
@@ -486,6 +487,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_chime_variance_estimator.py \
   pirate_frb/chimefrb/test_compare_runs.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
+  pirate_frb/chimefrb/test_joint_detrender.py \
   pirate_frb/chimefrb/test_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_rfi_mask.py \

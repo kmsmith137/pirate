@@ -1,0 +1,296 @@
+"""Numpy reference for GpuJointDetrender: the joint time + frequency spline detrender, computed
+as an exact weighted least-squares projection, in float64, and written for clarity rather than
+speed. It is the oracle that GpuJointDetrender's implementations are tested against.
+
+The spline basis (``hermite()``, ``basis()``, ``basis_matrix()``) is defined here, and every
+implementation of the detrender imports it from this file, so that they all fit the same
+functions.
+"""
+
+import numpy as np
+
+
+# The relative cutoff of the pseudo-inverse: eigenvalues of the Gram matrix (scaled to unit
+# diagonal) below RCOND times the largest are dropped. The Gram matrix is always singular (see
+# the class docstring), and its exact null directions come out of the eigendecomposition at
+# about 1e-16 of the largest eigenvalue; 1e-12 is well above that and well below what a
+# reasonably constrained mask produces.
+RCOND = 1.0e-12
+
+
+def hermite(u):
+    """The four cubic Hermite functions at u in [0, 1]: a float64 array of shape (4,) + u.shape.
+
+    On an interval between two nodes, with u the position in units of the node spacing h, a
+    spline is ``c0 H0(u) + c1 H1(u) + c2 H2(u) + c3 H3(u)``, where c0 and c2 are its VALUES at
+    the left and right node, and c1 and c3 are h times its SLOPES there:
+
+        H0 = 2u^3 - 3u^2 + 1,   H1 = u^3 - 2u^2 + u,   H2 = -2u^3 + 3u^2,   H3 = u^3 - u^2.
+    """
+    u = np.asarray(u, dtype=np.float64)
+    u2 = u * u
+    u3 = u2 * u
+    return np.stack([2*u3 - 3*u2 + 1, u3 - 2*u2 + u, -2*u3 + 3*u2, u3 - u2])
+
+
+def basis(n, nint):
+    """The spline basis on n samples and nint equal intervals, in compact form.
+
+    The samples sit at positions i + 1/2 (i = 0 .. n-1) on [0, n], and node k at n*k/nint, which
+    need not be an integer (a sample exactly on a node is in the interval to its right, where
+    only that node's value function is nonzero). There are 2*(nint+1) basis
+    functions, the value and h times the slope at each node (h = n/nint), so a spline is
+    continuous with a continuous first derivative.
+
+    Returns (iv, H): ``iv`` (n,) int, the interval of each sample; ``H`` (4, n) float64, the four
+    basis functions that are nonzero at each sample, which belong to coefficients 2*iv .. 2*iv+3.
+    """
+    # 2*n*x/h for x = i + 1/2, as exact integers, so that the interval index is exact.
+    x2 = (2 * np.arange(n, dtype=np.int64) + 1) * nint
+    iv = x2 // (2 * n)
+    u = (x2 - 2 * n * iv) / (2.0 * n)
+    return (iv, hermite(u))
+
+
+def basis_matrix(n, nint):
+    """The spline basis on n samples and nint equal intervals (see :func:`basis`) as a dense
+    float64 matrix of shape (n, 2*(nint+1)): entry (i, j) is basis function j at sample i."""
+    (iv, H) = basis(n, nint)
+    A = np.zeros((n, 2 * (nint + 1)))
+    for j in range(4):
+        A[np.arange(n), 2*iv + j] = H[j]
+    return A
+
+
+def block_diagonal(blocks):
+    """The dense (n*p, n*p) block-diagonal matrix whose diagonal blocks are the n (p, p) matrices
+    in ``blocks``."""
+    (n, p, _) = blocks.shape
+    out = np.zeros((n, p, n, p))
+    i = np.arange(n)
+    out[i, :, i, :] = blocks
+    return out.reshape(n * p, n * p)
+
+
+def joint_detrend(d, x, nt_node, nfreq_intervals):
+    """The joint detrender on one explicit window: the projection that :class:`ReferenceJointDetrender`
+    applies, without the lookback bookkeeping.
+
+    Parameters
+    ----------
+    d : numpy.ndarray
+        Intensity, shape (nfreq, nt), float64. Its values where ``x == 0`` are not used, and may
+        be anything (NaN included).
+    x : numpy.ndarray
+        The weighting X = M W, shape (nfreq, nt), float64, >= 0. A sample is valid where x > 0.
+    nt_node : int
+        Time node spacing, a divisor of nt: the time splines have nt/nt_node intervals.
+    nfreq_intervals : int
+        Number of equal frequency intervals.
+
+    Returns
+    -------
+    (out, lam) : (numpy.ndarray, numpy.ndarray)
+        ``out``, shape (nfreq, nt): ``d`` minus the fitted baseline at valid samples, 0 elsewhere.
+        ``lam``: the eigenvalues of the Gram matrix scaled to unit diagonal, divided by the
+        largest, in ascending order; those above :data:`RCOND` were kept. They tell how well the
+        valid samples constrain the fit: the smallest kept one sets the precision of ``out``
+        (about float64 epsilon divided by it). Empty if no sample is valid.
+    """
+    (nfreq, nt) = d.shape
+    assert x.shape == d.shape
+    assert (nt_node >= 1) and (nt % nt_node == 0)
+    assert nfreq_intervals >= 1
+
+    valid = (x > 0)
+    if not valid.any():
+        return (np.zeros((nfreq, nt)), np.zeros(0))
+
+    # Select, never multiply: 0 * NaN is NaN.
+    xd = np.where(valid, x * np.where(valid, d, 0.0), 0.0)
+
+    At = basis_matrix(nt, nt // nt_node)          # (nt, pt): time splines, the same for every channel
+    Af = basis_matrix(nfreq, nfreq_intervals)     # (nfreq, pf): frequency splines, the same at every sample
+    (pt, pf) = (At.shape[1], Af.shape[1])
+
+    # The unknowns, in this order: a[f, j], the coefficient of time spline j in channel f, then
+    # b[t, k], the coefficient of frequency spline k at sample t. The baseline is
+    #
+    #     baseline[f, t] = sum_j a[f, j] At[t, j]  +  sum_k b[t, k] Af[f, k],
+    #
+    # and the fit minimizes sum_{f,t} x[f, t] (d[f, t] - baseline[f, t])^2. Its Gram matrix
+    # G = A^T X A has four blocks: block diagonal over channels (time splines with each other),
+    # block diagonal over samples (frequency splines with each other), and the coupling.
+    Gaa = np.einsum('ft,tj,ti->fji', x, At, At)          # (nfreq, pt, pt)
+    Gbb = np.einsum('ft,fk,fl->tkl', x, Af, Af)          # (nt, pf, pf)
+    Gab = np.einsum('ft,tj,fk->fjtk', x, At, Af)         # (nfreq, pt, nt, pf)
+    na = nfreq * pt
+    G = np.zeros((na + nt * pf, na + nt * pf))
+    G[:na, :na] = block_diagonal(Gaa)
+    G[na:, na:] = block_diagonal(Gbb)
+    G[:na, na:] = Gab.reshape(na, nt * pf)
+    G[na:, :na] = G[:na, na:].T
+
+    # The right-hand side A^T X d, in the same order.
+    rhs = np.concatenate([(xd @ At).ravel(), (xd.T @ Af).ravel()])
+
+    # Pseudo-inverse. Scaling to unit diagonal first puts the two families of splines, whose
+    # norms differ a lot, on the same footing; a column with no valid sample (diagonal 0) gets
+    # scale 0, and drops out. The baseline at valid samples does not depend on the scaling.
+    g = np.diag(G)
+    s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
+    (lam, V) = np.linalg.eigh(s[:, None] * G * s[None, :])
+    keep = (lam > RCOND * lam[-1])
+    Vk = V[:, keep]
+    coeffs = s * (Vk @ ((Vk.T @ (s * rhs)) / lam[keep]))
+    lam = lam / lam[-1]
+
+    a = coeffs[:na].reshape(nfreq, pt)
+    b = coeffs[na:].reshape(nt, pf)
+    baseline = a @ At.T + Af @ b.T
+    out = np.where(valid, np.where(valid, d, 0.0) - baseline, 0.0)
+    return (out, lam)
+
+
+class ReferenceJointDetrender:
+    """Numpy reference for GpuJointDetrender: one beam, float64, the exact projection.
+
+    **The operator.** Per beam, the detrender fits a WINDOW of ``nt_node + nt_padded`` samples:
+    the ``nt_node`` samples before the block (its "lookback", kept from the previous block in
+    the persistent state), then the block's ``nt_padded`` samples, postpadding included. With
+    ``d`` the intensity on the window, ``X = M W`` its weighting (the RFI mask M times the
+    weights W, which GpuJointDetrender sets to 1), and ``A`` the splines, the output on the
+    block is::
+
+        out = V (d - A G^+ A^T X d),      G = A^T X A,
+
+    where V is 1 at valid samples (X > 0) and 0 elsewhere, and ``G^+`` is a pseudo-inverse.
+    So ``out`` is the data minus its X-weighted least-squares fit by the splines, at valid
+    samples, and 0 at the others; a sample with W = 0 counts as masked. The output covers all
+    ``nt_padded`` samples of the block, and the lookback's output is discarded.
+
+    **The splines** (:func:`basis_matrix`), fitted jointly, not one family after the other:
+
+    - in time, per channel: piecewise cubic, C^1, nodes every ``nt_node`` samples of the
+      window (sample t at position t + 1/2): ``2*(nint_t+1)`` per channel, with ``nint_t =
+      1 + nt_padded/nt_node`` intervals;
+    - in frequency, per time sample: piecewise cubic, C^1, ``nfreq_intervals`` equal intervals
+      over the channels (node i at ``nfreq*i/nfreq_intervals``, channel f at f + 1/2):
+      ``2*(nfreq_intervals+1)`` per sample.
+
+    Products of a time spline and a frequency spline belong to both families, so ``G`` is
+    always singular and the coefficients are not unique; the fitted baseline at valid samples
+    is (it is a projection). ``G^+`` is taken from an eigendecomposition of ``G`` scaled to unit
+    diagonal, dropping eigenvalues below :data:`RCOND` (1e-12) times the largest. A spline with
+    no valid sample, or a direction the valid samples do not constrain, is dropped that way,
+    which leaves the rest of the fit an exact projection.
+
+    **Persistent state.** :meth:`apply` takes the lookback from ``pstate`` and returns the
+    next block's: the INPUT intensity and weighting at the block's samples ``nt_unpadded -
+    nt_node .. nt_unpadded - 1``, the last node interval before the next block starts (the
+    next block begins at this block's sample ``nt_unpadded``). A ``pstate`` of all zeros means
+    "no history": a fully masked lookback, whose splines the pseudo-inverse drops, so that the
+    result is the fit of the block alone. ``pstate`` is a float64 array of shape (2, nfreq,
+    nt_node): ``pstate[0]`` the lookback's intensity (0 where masked), ``pstate[1]`` its
+    weighting X. (GpuJointDetrender keeps its lookback in a layout of its own.)
+
+    Unlike GpuJointDetrender, the reference has no convergence flag: the projection is computed
+    exactly. It forms the whole Gram matrix, of ``nfreq*2*(nint_t+1) + (nt_node+nt_padded)*
+    2*(nfreq_intervals+1)`` rows, so it is meant for small problems: up to a few thousand rows
+    (for example 64 channels and a 256-sample window), where it takes seconds.
+
+    Attributes (read-only): ``nfreq``, ``nt_unpadded``, ``nt_postpadding``, ``nt_node``,
+    ``nfreq_intervals`` (the constructor arguments); ``nt_padded``; ``nt_window`` (``nt_node +
+    nt_padded``).
+    """
+
+    def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals):
+        """The geometry is GpuJointDetrender's, without the beams and the mask's resolution
+        (both are free in :meth:`apply`): ``nt_unpadded`` and ``nt_postpadding`` are multiples
+        of ``nt_node``, ``nt_unpadded >= nt_node``. GpuJointDetrender also requires
+        ``nt_postpadding >= nt_node``, which the reference does not need."""
+        (nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = \
+            (int(nfreq), int(nt_unpadded), int(nt_postpadding), int(nt_node), int(nfreq_intervals))
+
+        if (nfreq < 1) or (nfreq_intervals < 1) or (nt_node < 1):
+            raise ValueError(f'ReferenceJointDetrender: expected nfreq, nfreq_intervals, nt_node >= 1, got'
+                             f' {nfreq}, {nfreq_intervals}, {nt_node}')
+        if (nt_unpadded < nt_node) or (nt_unpadded % nt_node) or (nt_postpadding < 0) or (nt_postpadding % nt_node):
+            raise ValueError(f'ReferenceJointDetrender: expected nt_unpadded (a positive multiple) and'
+                             f' nt_postpadding (a multiple) of nt_node={nt_node}, got {nt_unpadded}, {nt_postpadding}')
+
+        self.nfreq = nfreq
+        self.nt_unpadded = nt_unpadded
+        self.nt_postpadding = nt_postpadding
+        self.nt_padded = nt_unpadded + nt_postpadding
+        self.nt_node = nt_node
+        self.nfreq_intervals = nfreq_intervals
+        self.nt_window = nt_node + self.nt_padded
+
+    def initial_pstate(self):
+        """The persistent state at the start of a stream of blocks: all zeros, "no history"."""
+        return np.zeros((2, self.nfreq, self.nt_node))
+
+    def window(self, intensity, good, pstate, weights=None):
+        """The window that :meth:`apply` fits, as two float64 arrays (d, x) of shape
+        (nfreq, nt_window): the lookback from ``pstate``, then the block. Arguments as for
+        :meth:`apply`. ``d`` is 0 where ``x`` is."""
+        (F, T, h) = (self.nfreq, self.nt_padded, self.nt_node)
+
+        d = np.asarray(intensity, dtype=np.float64)
+        good = np.asarray(good)
+        pstate = np.asarray(pstate, dtype=np.float64)
+        if d.shape != (F, T):
+            raise ValueError(f'ReferenceJointDetrender: expected intensity of shape {(F, T)}, got {d.shape}')
+        if (good.dtype != bool) or (good.ndim != 2) or (good.shape[1] != T) or (good.shape[0] < 1) or (F % good.shape[0]):
+            raise ValueError(f'ReferenceJointDetrender: expected a bool mask of shape (nfreq_rfi, {T}) with'
+                             f' nfreq_rfi dividing {F}, got {good.dtype} {good.shape}')
+        if pstate.shape != (2, F, h):
+            raise ValueError(f'ReferenceJointDetrender: expected pstate of shape {(2, F, h)}, got {pstate.shape}')
+
+        # The mask covers nfreq/nfreq_rfi consecutive channels per mask channel.
+        m = np.repeat(good, F // good.shape[0], axis=0)
+        if weights is None:
+            x = m.astype(np.float64)
+        else:
+            w = np.asarray(weights, dtype=np.float64)
+            if w.shape != (F, T):
+                raise ValueError(f'ReferenceJointDetrender: expected weights of shape {(F, T)}, got {w.shape}')
+            x = np.where(m, w, 0.0)
+            if not (np.isfinite(x).all() and (x >= 0).all()):
+                raise ValueError('ReferenceJointDetrender: expected finite, nonnegative weights at the good samples')
+
+        d = np.where(x > 0, d, 0.0)
+        return (np.concatenate([pstate[0], d], axis=1), np.concatenate([pstate[1], x], axis=1))
+
+    def apply(self, intensity, good, pstate, weights=None):
+        """Detrend one block of one beam.
+
+        Parameters
+        ----------
+        intensity : numpy.ndarray
+            Shape (nfreq, nt_padded). Its values at masked samples are not used (NaN allowed).
+        good : numpy.ndarray
+            The RFI mask, unpacked: bool, shape (nfreq_rfi, nt_padded), True = good data, where
+            ``nfreq_rfi`` divides ``nfreq`` and each mask channel covers ``nfreq/nfreq_rfi``
+            consecutive channels (``utils.unpack_rfi_mask()`` of one beam gives it).
+        pstate : numpy.ndarray
+            The lookback (see the class docstring): :meth:`initial_pstate` at the start of a
+            stream, then what the previous call returned. Not modified.
+        weights : numpy.ndarray or None, optional
+            W, shape (nfreq, nt_padded), finite and >= 0 at the good samples; None means 1
+            (GpuJointDetrender's case).
+
+        Returns
+        -------
+        (out, new_pstate) : (numpy.ndarray, numpy.ndarray)
+            ``out``, float64 (nfreq, nt_padded): the detrended intensity, 0 at invalid samples.
+            ``new_pstate``: the next block's lookback.
+        """
+        (d, x) = self.window(intensity, good, pstate, weights)
+        (out, _) = joint_detrend(d, x, self.nt_node, self.nfreq_intervals)
+
+        # The next lookback: the input at the last node interval of the unpadded part.
+        (h, U) = (self.nt_node, self.nt_unpadded)
+        new_pstate = np.stack([d[:, U:U+h], x[:, U:U+h]])    # window samples h + (U-h .. U-1)
+        return (out[:, h:], new_pstate)

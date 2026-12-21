@@ -65,6 +65,11 @@ from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel
 
+# The numpy reference of the joint time + frequency detrender, GpuJointDetrender: the oracle its
+# implementations are tested against. Its basis functions (basis_matrix() and friends) are not
+# re-exported either.
+from .ReferenceJointDetrender import ReferenceJointDetrender
+
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
 from .RfiMaskExtractor import RfiMaskExtractor

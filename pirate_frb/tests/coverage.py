@@ -1557,6 +1557,48 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
              'its pstate slice nested two containers deep')
 
+    # ---- ReferenceJointDetrender's problems
+
+    from ..chimefrb import test_joint_detrender as jdt
+    from ..chimefrb.ReferenceJointDetrender import RCOND, ReferenceJointDetrender, joint_detrend
+
+    # The conditioning rows need the reference's eigendecomposition, so they use a quarter of
+    # the draws (about 5 s at the default count).
+    nspec = max(1, ndraw // 4)
+    rep.section('chimefrb.test_joint_detrender: random_reference_problem()',
+                subtitle=f'{ndraw} draws; the conditioning of the last window in {nspec} of them',
+                consumer='test --cfrb: test_reference_joint_detrender')
+
+    (coarse, chain, p0, weighted, empty, wellcond, dropped) = (0, 0, 0, 0, 0, 0, 0)
+    for i in range(ndraw):
+        prob = jdt.random_reference_problem(rng)
+        (F, h, U, P, nf) = (prob['nfreq'], prob['nt_node'], prob['nt_unpadded'], prob['nt_postpadding'],
+                            prob['nfreq_intervals'])
+        blocks = prob['blocks']
+        coarse += (prob['nfreq_rfi'] < F)
+        chain += (len(blocks) >= 2)
+        p0 += (P == 0)
+        weighted += (blocks[-1][2] is not None)
+        empty += any((not g.any()) for (_, g, _) in blocks)
+        if i < nspec:
+            ref = ReferenceJointDetrender(F, U, P, h, nf)
+            pstate = ref.initial_pstate()
+            for (d, g, w) in blocks[:-1]:
+                (_, pstate) = ref.apply(d, g, pstate, w)
+            (_, lam) = joint_detrend(*ref.window(*blocks[-1][:2], pstate, blocks[-1][2]), h, nf)
+            wellcond += (lam.size > 0) and (lam[lam > RCOND].min() >= 1.0e-6)
+            dropped += ((lam <= RCOND) & (lam > jdt.ROUNDOFF_NULL)).any()
+
+    rep.rate('nfreq_rfi < nfreq', coarse, ndraw, (40, 80), 'a mask channel covers several channels')
+    rep.rate('a chain of 2 or more blocks', chain, ndraw, (40, 90), 'the lookback carried in pstate')
+    rep.rate('nt_postpadding = 0', p0, ndraw, (20, 50), 'the window ends at the block')
+    rep.rate('weights W given (last block)', weighted, ndraw, (35, 65), 'the weighted fit, X = M W')
+    rep.rate('a block with no good sample', empty, ndraw, (3, 30), 'nothing to fit; the output is 0')
+    rep.rate('well conditioned: smallest kept eigenvalue >= 1e-6', wellcond, nspec, (40, 90),
+             'the comparisons are held to 1e-10')
+    rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
+             'the cutoff of the pseudo-inverse acts on a real direction')
+
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).
