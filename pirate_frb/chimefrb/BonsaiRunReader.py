@@ -6,12 +6,13 @@ trigger_mask_percentage() is bonsai's trigger-mask statistic, which 02-run-oldpi
 saves in the run's manifest.
 """
 
+import copy
 import json
 import os
 
 import numpy as np
 
-from .ChimeRunReader import _read_files_txt
+from .ChimeRunReader import _first_chunks, _read_files_txt
 from .TreeGeometry import TreeGeometry
 
 
@@ -117,7 +118,8 @@ class BonsaiRunReader:
     - ``code`` (str) -- ``'bonsai'``.
     - ``deterministic`` (bool) -- False: the mask filler fills masked samples from an
       unseeded generator, so two runs of the same files differ.
-    - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees``, ``dt_sample`` -- from the manifest.
+    - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees``, ``dt_sample`` -- from the manifest
+      (``nchunks`` fewer in a reader made by :meth:`first_chunks`).
     - ``t0`` (float) -- the time of the run's first sample.
     - ``trees`` (list of dict) -- bonsai's own parameters for each tree: ``COARSE_TRIGGER_DT``,
       ``COARSE_TRIGGER_DM``, ``trigger_lag_dt``, ``nt_coarse_per_chunk``, ``ndm_coarse``, ...
@@ -139,11 +141,16 @@ class BonsaiRunReader:
         self.dt_sample = float(m['dt_sample'])
         self.t0 = float(m['time_reference']['t0'])
         self.trees = m['trees']
+        self._nchunks_run = self.nchunks  # first_chunks() can make self.nchunks smaller
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, filename):
+        """An npy file of the run directory, memory-mapped, or None if there is no such file:
+        only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
         path = os.path.join(self.rundir, filename)
-        return np.load(path, mmap_mode='r') if os.path.exists(path) else None
+        if not os.path.exists(path):
+            return None
+        return _first_chunks(np.load(path, mmap_mode='r'), self.nchunks, self._nchunks_run, path)
 
     def _make_geometry(self, itree):
         t = self.trees[itree]
@@ -182,7 +189,8 @@ class BonsaiRunReader:
     def files(self):
         """The data files, in order (``files.txt``), as a list of str; None if the run has no
         ``files.txt``."""
-        return _read_files_txt(self.rundir)
+        f = _read_files_txt(self.rundir)
+        return None if (f is None) else _first_chunks(f, self.nchunks, self._nchunks_run, f'{self.rundir}/files.txt')
 
     def freq_range(self):
         """``(freq_lo, freq_hi)``, the band in MHz, from the manifest."""
@@ -298,6 +306,16 @@ class BonsaiRunReader:
         for tmin=0 in ``manifest['trigger_mask_percentage']``."""
         return trigger_mask_percentage([self.triggers(i) for i in range(self.ntrees)],
                                        [t['COARSE_TRIGGER_DT'] for t in self.trees], tmin)
+
+    def first_chunks(self, nchunks):
+        """A reader of the same run that reads only its first 'nchunks' chunks and their files,
+        as if the run had stopped there (:meth:`ChimeRunReader.first_chunks`). Raises ValueError
+        unless ``1 <= nchunks <= self.nchunks``."""
+        if not (1 <= nchunks <= self.nchunks):
+            raise ValueError(f'BonsaiRunReader.first_chunks(): nchunks={nchunks}, expected 1 <= nchunks <= {self.nchunks}')
+        ret = copy.copy(self)
+        ret.nchunks = int(nchunks)
+        return ret
 
     def filler(self):
         """The mask filler's state after each chunk, float32, memory-mapped; None if the run has

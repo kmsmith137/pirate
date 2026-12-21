@@ -6,6 +6,7 @@ pirate_frb.chimefrb.show_run and compare_runs (built on run_helpers) work on run
 code.
 """
 
+import copy
 import json
 import os
 
@@ -54,6 +55,18 @@ def _read_files_txt(rundir):
         return f.read().split()
 
 
+def _first_chunks(a, nchunks, nchunks_run, where):
+    """The part of 'a' (a list, or an array along its first axis) that belongs to the first
+    'nchunks' of a run's 'nchunks_run' chunks, for the readers' first_chunks(): 'a' has the same
+    whole number of entries for each chunk (one, or one per file). Raises ValueError, naming
+    'where', if it does not."""
+    if nchunks == nchunks_run:
+        return a
+    if len(a) % nchunks_run:
+        raise ValueError(f'{where} has {len(a)} entries, not a whole number per chunk ({nchunks_run} chunks)')
+    return a[:(len(a) // nchunks_run) * nchunks]
+
+
 class ChimeRunReader:
     """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run`.
 
@@ -66,8 +79,13 @@ class ChimeRunReader:
       where the RFI chain's mask differs from the one saved in the files (in the prelude, both
       reversed), or None where a file has no saved mask or one at another resolution; timings,
       GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
-      ``tmin=0``).
-    - ``files.txt`` -- the data files, in order.
+      ``tmin=0``); the RFI chain's ``nt_postpadding``, and ``inputs.files_without_postpadding``
+      (attributes of the same names below).
+    - ``files.txt`` -- the data files of the processed blocks, in order. With postpadding
+      (``nt_postpadding`` > 0), the last selected block is not processed, since it has no data
+      after it (:class:`ChimeOfflineDedisperser`): such a run has one chunk fewer than a run of
+      the same files without postpadding. ``compare_runs`` compares two such runs over the
+      chunks both have.
     - ``snrmap.asdf`` -- per tree, ``coarse_snr`` and ``argmax_token``, ``(nchunks, ndm_out,
       nt_out)`` float32 and uint32: the triggers of each chunk, saved before the trigger mask
       (see :meth:`coarse_snr`), and the argmax tokens that say which trial won. In pirate's
@@ -116,10 +134,10 @@ class ChimeRunReader:
     ``nt_chunk``, ``dt_sample``, ``t0``, ``nfreq``, ``ntrees``, :meth:`freq_range`,
     :meth:`tree_geometry`, :meth:`live_triggers`, :meth:`winner`, :meth:`trial_live`,
     :meth:`live`, :meth:`weight_dms`, :meth:`weights_in_force`, :meth:`weights_at`,
-    :meth:`filler`, :meth:`rfimask`, :meth:`record` and :meth:`trigger_mask_percentage` (whose
-    definition differs between the codes). The rest is pirate's own. The shared accessors keep
-    bonsai's word "trigger": bonsai's coarse triggers are pirate's coarse SNR arrays, so here a
-    trigger is an element of ``coarse_snr``.
+    :meth:`filler`, :meth:`rfimask`, :meth:`record`, :meth:`trigger_mask_percentage` (whose
+    definition differs between the codes) and :meth:`first_chunks`. The rest is pirate's own.
+    The shared accessors keep bonsai's word "trigger": bonsai's coarse triggers are pirate's
+    coarse SNR arrays, so here a trigger is an element of ``coarse_snr``.
 
     Attributes (read-only):
 
@@ -132,6 +150,11 @@ class ChimeRunReader:
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
+      ``nchunks`` is the run's, or fewer in a reader made by :meth:`first_chunks`.
+    - ``nt_postpadding`` (int) -- the samples after each block that the RFI chain saw (0 if the
+      manifest does not say, as in runs made before postpadding existed).
+    - ``files_without_postpadding`` (list of str) -- the names of the selected files that were
+      not processed, since their block had no postpadding ([] if the manifest does not say).
     """
 
     code = 'pirate'
@@ -154,6 +177,8 @@ class ChimeRunReader:
                              ' regenerated.')
 
         self.has_prelude = (m.get('prelude') is not None)
+        self.nt_postpadding = int(m.get('nt_postpadding', 0))
+        self.files_without_postpadding = list(m['inputs'].get('files_without_postpadding', []))
 
         self.config = DedispersionConfig.from_yaml_string(m['inputs']['dd_config_yaml'])
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False, input_freq_descending=True)
@@ -163,14 +188,19 @@ class ChimeRunReader:
         self.ntrees = int(m['ntrees'])
         self.dt_sample = float(m['dt_sample'])
         self.t0 = float(m['time_reference']['t0'])
+        self._nchunks_run = self.nchunks  # first_chunks() can make self.nchunks smaller
         self._trees = self.plan.trees     # plan.trees builds a new list on each access
         self._check_files()
         self._snrmap = self._open_snrmap()
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, name):
+        """An npy file of the run directory, memory-mapped, or None if there is no such file:
+        only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
         path = os.path.join(self.rundir, name)
-        return np.load(path, mmap_mode='r') if os.path.exists(path) else None
+        if not os.path.exists(path):
+            return None
+        return _first_chunks(np.load(path, mmap_mode='r'), self.nchunks, self._nchunks_run, path)
 
     def _regenerate(self, what):
         """The ValueError for a run directory that this reader cannot read: 'what' is wrong."""
@@ -252,7 +282,8 @@ class ChimeRunReader:
 
     def label(self):
         """One line saying what the run is: the code, the config file (if the command line
-        named one), prelude or not, subbands or not, and the seed."""
+        named one), prelude or not, subbands or not, the RFI chain's postpadding (if any), and
+        the seed."""
         m = self.manifest
         cmd = [str(x) for x in (m['inputs'].get('command') or [])]
         cfg = None
@@ -263,13 +294,15 @@ class ChimeRunReader:
                 cfg = os.path.basename(x[len('--config='):])
         nsub = max(g.nspectral for g in self._geometry)
         parts = ['pirate'] + ([cfg] if cfg else [])
-        parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands',
-                  f'seed {m["inputs"].get("seed", "?")}']
+        parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands']
+        parts += [f'postpadding {self.nt_postpadding}'] if self.nt_postpadding else []
+        parts += [f'seed {m["inputs"].get("seed", "?")}']
         return ', '.join(parts)
 
     def files(self):
         """The data files, in order (``files.txt``), as a list of str."""
-        return _read_files_txt(self.rundir)
+        f = _read_files_txt(self.rundir)
+        return None if (f is None) else _first_chunks(f, self.nchunks, self._nchunks_run, f'{self.rundir}/files.txt')
 
     def freq_range(self):
         """``(freq_lo, freq_hi)``, the band in MHz, from the config."""
@@ -384,6 +417,18 @@ class ChimeRunReader:
         return _trigger_mask_percentage([self.trigger_mask(i) for i in range(self.ntrees)],
                                         [self.live(i) for i in range(self.ntrees)], c_min)
 
+    def first_chunks(self, nchunks):
+        """A reader of the same run that reads only its first 'nchunks' chunks and their files,
+        as if the run had stopped there: ``nchunks``, :meth:`files`, and every accessor of
+        per-chunk or per-file arrays, are cut to them. ``manifest`` is not: it still describes
+        the whole run. compare_runs uses this to compare a run with a longer one of the same
+        files. Raises ValueError unless ``1 <= nchunks <= self.nchunks``."""
+        if not (1 <= nchunks <= self.nchunks):
+            raise ValueError(f'ChimeRunReader.first_chunks(): nchunks={nchunks}, expected 1 <= nchunks <= {self.nchunks}')
+        ret = copy.copy(self)
+        ret.nchunks = int(nchunks)
+        return ret
+
     def filler(self):
         """``(nchunks, 2, nfreq)`` float32, memory-mapped: the mask filler's W [:, 0] and V [:, 1]
         after each chunk, highest frequency first."""
@@ -407,7 +452,7 @@ class ChimeRunReader:
         default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
         one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
         triggers, memory-mapped (from ``snrmap.asdf``)."""
-        a = self._snrmap.coarse_snr(itree)
+        a = _first_chunks(self._snrmap.coarse_snr(itree), self.nchunks, self._nchunks_run, 'snrmap.asdf')
         return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
@@ -432,7 +477,7 @@ class ChimeRunReader:
 
     def argmax_token(self, itree):
         """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped (from ``snrmap.asdf``)."""
-        return self._snrmap.argmax_token(itree)
+        return _first_chunks(self._snrmap.argmax_token(itree), self.nchunks, self._nchunks_run, 'snrmap.asdf')
 
     def weights(self, itree):
         """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""

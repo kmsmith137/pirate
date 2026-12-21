@@ -2219,6 +2219,12 @@ or seeds), the old pipeline against itself. Differences are information, not fai
 status is 1 only if the runs cannot be compared (not of the same files, or trees that do not nest
 in a common grid).
 
+Two runs of the same files can differ in length: a pirate run whose RFI chain has postpadding
+('run_acq --nt-postpadding') does not process the last block of its files, so it has one chunk
+fewer than a run without. If the shorter run's files are the first files of the longer one's,
+the runs are compared over the chunks both have, and the report's header says how many chunks
+were left out.
+
 The report:
   - what each side is, and the trees of each;
   - identity: two pirate runs of the same config, flags, seed and files are identical (their
@@ -2302,7 +2308,8 @@ beams are not of one code and config.
 
 Each section gives the totals over beams first, then a line per beam:
   - what the run is, its trees, the grid (the coarsest DM and time cells of its trees, into which
-    every tree's coarse cells nest), and the data;
+    every tree's coarse cells nest), the data, and for pirate with postpadding, the files not
+    processed (the last block, which has no data after it);
   - cost, from the manifest: pirate's wall time of the prelude and of the data, per block against
     the block's duration, the running estimator's time per block, GPU memory and disk; bonsai's
     wall time, time per chunk and peak RSS;

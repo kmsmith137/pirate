@@ -210,6 +210,8 @@ def show_beam(beam, rundir, opts):
     files = run.files()
     res = dict(beam=beam, code=run.code, nchunks=run.nchunks, chunk_seconds=G.chunk_seconds,
                nfiles=(None if files is None else len(files)))
+    # Pirate's RFI chain's postpadding, and the files of the last block, not processed with it.
+    res['postpadding'] = (run.nt_postpadding, len(run.files_without_postpadding)) if (run.code == 'pirate') else (0, 0)
     res['cost'] = _cost(run)
     res['frontend'] = _frontend(run)
     res['startup'] = startup(view)
@@ -338,6 +340,16 @@ def _report_header(say, runset, res, run0, G):
         say(f'  {hours:.3f} hours of data:')
         for r in res:
             say(f'    {r["beam"]}: {r["nchunks"]} chunks of {r["chunk_seconds"]:.3f} s' + (f' ({r["nfiles"]} files)' if r['nfiles'] is not None else ''))
+    pads = {r['postpadding'] for r in res}
+    if pads != {(0, 0)}:
+        say('  postpadding: the RFI chain saw the samples after each block, and the last block of the files, which has'
+            ' none, was not processed:')
+        if len(pads) == 1:
+            ((p, nw),) = pads
+            say(f'    {p} samples; {nw} files not processed' + (' in each beam' if len(res) > 1 else ''))
+        else:
+            for r in res:
+                say(f'    {r["beam"]}: {r["postpadding"][0]} samples; {r["postpadding"][1]} files not processed')
 
 
 def _report_cost(say, res):

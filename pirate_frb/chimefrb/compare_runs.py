@@ -6,6 +6,11 @@ beam, paired by name. Any pair works: the old pipeline against pirate, pirate ag
 (other configs, flags or seeds), the old pipeline against itself. Everything here goes through
 the readers' common accessors, so nothing depends on which code made a run, or on its config.
 
+Two runs of the same files can differ in length: a run of pirate whose RFI chain has
+postpadding ('run_acq --nt-postpadding') does not process the last block of the files, so it
+has one chunk fewer than a run without. Such runs are compared over the chunks both have
+(check_pair()), and the report says how many were left out.
+
 The report is a fixed list of sections, each with totals over beams first and then a short line
 per beam: the header and checks, identity (two runs of a deterministic code), the front end
 (RFI masks, mask filler, variance record), startup, triggers cell by cell and event by event,
@@ -16,7 +21,7 @@ What describes one run (the grid and a run's view of it, liveness, startup, even
 pulses) is in run_helpers.py, shared with 'pirate_frb cfrb show_run'. What is pairwise is here:
 
   - pair_runs(), check_pair(), identical_runs(): the pairing of two run sets by beam, and the
-    checks.
+    checks; open_pair_readers(): two runs' readers, cut to the chunks both have.
   - corresponding_trials(): which of one run's trials correspond to a trial of the other.
   - match_events(): the events of two grids, matched.
   - normalized_ratio(): the ratio of two weight series over its running median.
@@ -143,12 +148,37 @@ def pair_runs(a, b, beams=None):
 
 
 def check_pair(ra, rb):
-    """Raises RunError unless the two runs are of the same files, on the same time axis."""
-    if ra.files() != rb.files():
-        raise RunError(f'{ra.rundir} and {rb.rundir} are not runs of the same files (files.txt)')
-    for key in ('t0', 'nchunks', 'nt_chunk', 'dt_sample'):
+    """The number of chunks that two runs have in common, which is what compare_runs compares.
+    Raises RunError unless the runs have the same time axis (``t0``, ``nt_chunk`` and
+    ``dt_sample``), and either are of the same files (``files()``), or are of different lengths
+    with the shorter run's files the first files of the longer run's, as many per chunk in both
+    (e.g. a run with postpadding against a run of the same files without: see the module
+    docstring)."""
+    for key in ('t0', 'nt_chunk', 'dt_sample'):
         if getattr(ra, key) != getattr(rb, key):
             raise RunError(f'{ra.rundir} and {rb.rundir}: different time axes ({key} {getattr(ra, key)} and {getattr(rb, key)})')
+    (fa, fb) = (ra.files(), rb.files())
+    if ra.nchunks == rb.nchunks:
+        if fa != fb:
+            raise RunError(f'{ra.rundir} and {rb.rundir} are not runs of the same files (files.txt)')
+        return ra.nchunks
+    ((rs, fs), (rl, fl)) = sorted([(ra, fa), (rb, fb)], key=lambda x: x[0].nchunks)
+    if (fs is None) or (fl is None):
+        raise RunError(f'{ra.rundir} and {rb.rundir}: runs of different lengths ({ra.nchunks} and {rb.nchunks} chunks),'
+                       ' and without files.txt, which says whether one is the start of the other')
+    if (len(fl) % rl.nchunks) or (len(fs) != (len(fl) // rl.nchunks) * rs.nchunks) or (fl[:len(fs)] != fs):
+        raise RunError(f'{ra.rundir} and {rb.rundir}: runs of different lengths ({ra.nchunks} and {rb.nchunks} chunks),'
+                       f' and the files of {rs.rundir} (files.txt) are not the first files of {rl.rundir}, as many per chunk')
+    return rs.nchunks
+
+
+def open_pair_readers(dir_a, dir_b):
+    """The readers of two run directories, cut to the chunks that both runs have (check_pair(),
+    and the readers' first_chunks()), and the runs' own lengths in chunks: (ra, rb, (na, nb)).
+    Raises RunError if the runs cannot be read or compared."""
+    (ra, rb) = (open_run(dir_a), open_run(dir_b))
+    n = check_pair(ra, rb)
+    return (ra.first_chunks(n), rb.first_chunks(n), (ra.nchunks, rb.nchunks))
 
 
 def identical_runs(ra, rb):
@@ -469,8 +499,7 @@ def assign_cause(e, ctx):
 
 
 def _open_pair(dir_a, dir_b):
-    (ra, rb) = (open_run(dir_a), open_run(dir_b))
-    check_pair(ra, rb)
+    (ra, rb, _) = open_pair_readers(dir_a, dir_b)
     G = Grid([ra, rb])
     return (ra, rb, G, RunView(ra, G), RunView(rb, G))
 
@@ -737,9 +766,12 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
 
     # The checks, in this process: they are cheap, and an error should come before any work.
     views = []
+    cut = []           # (beam, A's chunks, B's chunks) of the beams whose runs differ in length
     for (beam, da, db) in pairs:
-        (ra, rb, G, _, _) = _open_pair(da, db)
-        views.append((ra, rb, G))
+        (ra, rb, (na, nb)) = open_pair_readers(da, db)
+        views.append((ra, rb, Grid([ra, rb])))
+        if na != nb:
+            cut.append((beam, na, nb))
     (ra0, rb0, G0) = views[0]
 
     say(f'compare_runs: {len(pairs)} beam(s)',
@@ -747,6 +779,11 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
         f'  B = {b}: {rb0.label()}')
     if only_a or only_b:
         say(f'  beams only in A: {", ".join(only_a) or "none"}; only in B: {", ".join(only_b) or "none"}')
+    if cut:
+        say(f'  runs of different lengths in {len(cut)} of {len(pairs)} beam(s), compared over the chunks both have'
+            ' (the shorter run\'s files are the first files of the longer run\'s):',
+            *[f'    {beam}: A {na} chunks, B {nb}: the last {abs(na - nb)} of {"A" if (na > nb) else "B"} left out'
+              for (beam, na, nb) in cut])
     (sa, sb) = (tree_summary(ra0), tree_summary(rb0))
     if sa == sb:
         say(f'  trees: the same in both runs ({len(sa)}: ' + '; '.join(sa) + ')')
@@ -760,8 +797,10 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
     hours = sum(r.nchunks * G.chunk_seconds for (r, _, G) in views) / 3600.0
     say(f'  {hours:.3f} hours of data ({views[0][0].nchunks} chunks of {G0.chunk_seconds:.3f} s per beam)')
 
-    # Identity: only two runs of a deterministic code can be identical.
-    if all(ra.deterministic and rb.deterministic and (ra.code == rb.code) for (ra, rb, _) in views):
+    # Identity: only two runs of a deterministic code, of the same length, can be identical.
+    if cut:
+        say('', 'Identity: not checked (runs of different lengths).')
+    elif all(ra.deterministic and rb.deterministic and (ra.code == rb.code) for (ra, rb, _) in views):
         ident = pool_map(identity_beam, [(beam, da, db) for (beam, da, db) in pairs], nproc)
         if all(x['identical'] for x in ident):
             say('', 'IDENTICAL: the two runs are identical (every .npy file byte for byte, and snrmap.asdf\'s'

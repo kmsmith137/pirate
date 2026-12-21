@@ -6,8 +6,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
   - test_bonsai_run_reader(): BonsaiRunReader on a synthetic run directory in the old
     pipeline's format (write_bonsai_run()), with a random small geometry: trees, DM and time
     cells, lags, profiles, spectral-index trials and weight entries. Its times and DMs, the
-    TreeGeometry, the weights in force and at DMs, liveness, and the live triggers, against
-    brute-force loops over the raw arrays.
+    TreeGeometry, the weights in force and at DMs, liveness, the live triggers and the RFI
+    masks, against brute-force loops over the raw arrays.
 
   - test_grid(): the common grid of a synthetic old-format run with trees whose coarse cells
     nest (random cell sizes, DM ranges and lags), against a brute-force maximum: every coarse
@@ -18,6 +18,12 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
   - test_events(): find_events() and match_events() on random grids with planted groups of
     cells, against a breadth-first search and a brute-force distance rule.
 
+  - test_prefix_runs(): runs of different lengths, in the old format: a random run, and a run
+    written from its first n chunks (n random, sometimes all). check_pair() gives n, and the
+    long run's reader cut by first_chunks(n) gives the short run's values through every common
+    accessor. check_pair() refuses the short run with a file renamed, a file more or fewer, or
+    another t0.
+
   - test_end_to_end(): small pirate runs (test_chime_offline_dedisperser's case drawing) through
     compare_runs: a run against itself and against a rerun with the same seed is reported
     identical, and against a copy of the rerun with one byte of one snrmap array flipped, not
@@ -27,7 +33,12 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
     pirate tree as a tree from DM 0, zero below its range, with extra spectral-index trials that
     never win), and compared with the original: the two grids, built through the two readers,
     must be equal, the old format's winners must map back to their cells and spectral trials,
-    and every event must match.
+    and every event must match. And the first run against a run of the first k blocks of its
+    files (runs of different lengths; with postpadding, both drop their last block): the report
+    says how many chunks were left out, compare_beam() compares the common chunks, and when the
+    two runs start from the same state (no prelude, or one of the same length), the short run
+    is the long run's first chunks, bit for bit, through the readers, with no mask difference
+    and every event matched.
 
 (ChimeRunReader's common accessors are checked in test_chime_offline_dedisperser.py, on the
 run directory that test makes.)
@@ -100,7 +111,7 @@ def bonsai_tree_params(*, tree_size, dm_per_index, f_dm, nt_cell, nt_chunk, dt_s
 def _random_bonsai_run(rng, rundir):
     """A random small run directory in the old format (write_bonsai_run()). Returns the dict
     of what was written: 'trees', 'triggers', 'weights', 'nt_chunk', 'dt_sample', 't0',
-    'filler', 'nfreq_bins', 'files'."""
+    'filler', 'nfreq_bins', 'rfimask', 'files'."""
     nchunks = int(rng.integers(2, 7))
     nt_chunk = int(2 ** rng.integers(5, 9))
     dt_sample = float(rng.uniform(1e-4, 2e-3))
@@ -136,11 +147,12 @@ def _random_bonsai_run(rng, rundir):
     nfreq = int(rng.integers(1, 20))
     nfreq_bins = int(rng.integers(1, nfreq + 1))
     filler = rng.uniform(0, 2, size=(nchunks, 2, nfreq))
+    rfimask = rng.integers(0, 256, size=(4 * nchunks, int(rng.integers(1, 5)), 2), dtype=np.uint8)
     files = [f'chunk_{i:08d}.msg' for i in range(4 * nchunks)]
     write_bonsai_run(rundir, nt_chunk=nt_chunk, dt_sample=dt_sample, t0=t0, trees=trees, triggers=triggers,
-                     weights=weights, filler=filler, files=files, nfreq_bins=nfreq_bins)
+                     weights=weights, filler=filler, rfimask=rfimask, files=files, nfreq_bins=nfreq_bins)
     return dict(trees=trees, triggers=triggers, weights=weights, nt_chunk=nt_chunk, dt_sample=dt_sample, t0=t0,
-                filler=filler, nfreq_bins=nfreq_bins, files=files)
+                filler=filler, nfreq_bins=nfreq_bins, rfimask=rfimask, files=files)
 
 
 def _scratch_dir(tag):
@@ -182,6 +194,7 @@ def test_bonsai_run_reader(iteration=0, rng=None):
         (nchunks, nt_chunk, dt) = (w['triggers'][0].shape[0], w['nt_chunk'], w['dt_sample'])
         assert (r.code, r.deterministic, r.nchunks, r.nt_chunk, r.ntrees) == ('bonsai', False, nchunks, nt_chunk, len(w['trees']))
         assert r.files() == w['files']
+        assert np.array_equal(r.rfimask(), w['rfimask'])
         assert r.freq_range() == (400.0, 800.0)
         assert 'bonsai' in r.label()
 
@@ -503,7 +516,88 @@ def test_events(iteration=0, rng=None):
 
 # -------------------------------------------------------------------------------------------------
 #
-# Test 4 and 5: end to end on small pirate runs, and pirate against the old format
+# Test 4: runs of different lengths
+
+
+def _same_run_arrays(x, y, rng, tag):
+    """Asserts that two readers of the old format give the same values through every common
+    accessor of per-chunk or per-file arrays (and bonsai's own triggers() and weights())."""
+    assert (x.nchunks, x.files()) == (y.nchunks, y.files()), tag
+    for (name, a, b) in (('filler', x.filler(), y.filler()), ('rfimask', x.rfimask(), y.rfimask()),
+                         ('record', x.record(), y.record())):
+        assert np.array_equal(a, b), (tag, name)
+    tmin = float(rng.uniform(0, x.nchunks * x.nt_chunk * x.dt_sample))
+    assert x.trigger_mask_percentage(tmin) == y.trigger_mask_percentage(tmin), (tag, tmin)
+    for i in range(x.ntrees):
+        dms = rng.uniform(-0.1, 1.1, size=5) * x.tree_geometry(i).dm_max
+        pairs = [(f'{k}({i})', getattr(x, k)(i), getattr(y, k)(i))
+                 for k in ('trial_live', 'live', 'weights_in_force', 'triggers', 'weights')]
+        pairs += [(f'live_triggers({i})[{j}]', u, v) for (j, (u, v)) in enumerate(zip(x.live_triggers(i), y.live_triggers(i)))]
+        pairs += [(f'weights_at({i})', x.weights_at(i, dms), y.weights_at(i, dms))]
+        for (name, a, b) in pairs:
+            assert np.array_equal(a, b), (tag, name)
+
+
+def test_prefix_runs(iteration=0, rng=None):
+    """One random case of runs of different lengths, in the old format (see the module
+    docstring)."""
+    from .BonsaiRunReader import BonsaiRunReader
+    from .compare_runs import check_pair
+    from .run_helpers import RunError
+
+    rng = _default_rng(rng)
+    tmp = _scratch_dir('prefix_runs')
+    try:
+        dir_long = os.path.join(tmp, 'long', 'beam_0001')
+        w = _random_bonsai_run(rng, dir_long)
+        N = int(w['triggers'][0].shape[0])
+        n = int(rng.integers(1, N + 1))            # n = N: runs of the same length
+        dir_short = os.path.join(tmp, 'short', 'beam_0001')
+
+        def write_short(files=w['files'][:4 * n], t0=w['t0']):
+            write_bonsai_run(dir_short, nt_chunk=w['nt_chunk'], dt_sample=w['dt_sample'], t0=t0, trees=w['trees'],
+                             triggers=[x[:n] for x in w['triggers']], weights=[x[:n] for x in w['weights']],
+                             filler=w['filler'][:n], rfimask=w['rfimask'][:4 * n], files=files,
+                             nfreq_bins=w['nfreq_bins'])
+            return BonsaiRunReader(dir_short)
+
+        tag = f'N={N} n={n}'
+        (rl, rs) = (BonsaiRunReader(dir_long), write_short())
+        assert check_pair(rl, rs) == check_pair(rs, rl) == n, tag
+        assert check_pair(rl, rl) == N, tag
+
+        # The long run's first n chunks, through every accessor, are the short run.
+        cut = rl.first_chunks(n)
+        assert rl.nchunks == N, tag
+        _same_run_arrays(cut, rs, rng, tag)
+        for bad in (0, n + 1):
+            try:
+                cut.first_chunks(bad)
+            except ValueError:
+                continue
+            raise AssertionError(f'{tag}: first_chunks({bad}) of a reader of {n} chunks did not raise')
+
+        # Pairs that check_pair() must refuse: a file of the short run renamed, one file more
+        # or fewer than four per chunk, another t0.
+        k = int(rng.integers(4 * n))
+        d = int(rng.choice([-1, 1])) if (n < N) else -1     # n = N: no file after the short run's
+        faults = {'renamed': dict(files=w['files'][:k] + ['other.msg'] + w['files'][k + 1:4 * n]),
+                  'file count': dict(files=w['files'][:4 * n + d]),
+                  't0': dict(t0=w['t0'] + float(rng.choice([-1, 1])) * w['dt_sample'])}
+        for (name, kw) in faults.items():
+            bad = write_short(**kw)
+            try:
+                check_pair(rl, bad)
+            except RunError:
+                continue
+            raise AssertionError(f'{tag}: check_pair() accepted a pair with the fault "{name}"')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# Test 5 and 6: end to end on small pirate runs, and pirate against the old format
 
 
 def to_bonsai_format(run, rundir, rng):
@@ -547,25 +641,33 @@ def test_end_to_end(iteration=0, rng=None):
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _draw_case
+    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     ntime = chain.nt_unpadded
+    cpb = ntime // chunks[0].nt                              # files per block
+    p = int(chain.nt_postpadding > 0)                        # with postpadding, the last block is not processed
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = ntime * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
     prelude = (rng.uniform() < 0.5)
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
+    # Run 'c' searches the first k blocks only (at least 2, which tau and postpadding need).
+    k = int(rng.integers(2, nblocks))
     tmp = _scratch_dir('compare_runs')
     try:
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
-            for (name, sd) in (('a', seed), ('a2', seed), ('b', seed + 1)):
+            for (name, sd, nb) in (('a', seed, nblocks), ('a2', seed, nblocks), ('b', seed + 1, nblocks), ('c', seed, k)):
                 s = ChimeOfflineDedisperser(config, chain, sd, prelude=prelude, prescale=prescale,
                                             reweighting_timescale=tau, nfreq_bins=nfreq_bins, nthreads=1)
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                s.run(filenames, dirs[name])
-        tag = f'prelude={prelude} nblocks={nblocks} ntrees={config.num_primary_trees}'
+                s.run(filenames[:nb * cpb], dirs[name])
+        # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
+        # same prelude (the first blocks of the data, played backwards), or none. Everything after
+        # it is causal.
+        c_is_prefix = (not prelude) or (s.prelude_blocks(k) == s.prelude_blocks(nblocks))
+        tag = f'prelude={prelude} nblocks={nblocks} k={k} p={p} ntrees={config.num_primary_trees}'
 
         # A run against itself, and against a rerun with the same seed: identical.
         for other in ('a', 'a2'):
@@ -615,6 +717,29 @@ def test_end_to_end(iteration=0, rng=None):
                 assert (len(recs), sum(e['matched'] for e in recs)) == (len(groups), nmatched), (tag, t, name)
                 assert all(e['cause'] in ('startup', 'trigger mask', 'front end', 'band', 'unexplained') for e in recs if not e['matched'])
 
+        # Runs of different lengths, 'a' and 'c' (the first k blocks of the same files): compared
+        # over the chunks both have, the report says how many of A's were left out. With the
+        # same start, they are the same run there: every array, mask and event.
+        (na, nc) = (nblocks - p, k - p)
+        buf = io.StringIO()
+        assert compare_runs(dirs['a'], dirs['c'], thresholds=th, nproc=1, out=buf) == 0
+        text = buf.getvalue()
+        assert (f'A {na} chunks, B {nc}: the last {na - nc} of A left out' in text) and ('Identity: not checked' in text), (tag, text[:2000])
+        res = compare_beam('beam_0007', dirs['c'], dirs['a'], dict(thresholds=th, snr_floor=None, w_floor=None, pulsar=None, verbose=False))
+        assert res['nchunks'] == nc, (tag, res['nchunks'])
+        (rc, rcut) = (ChimeRunReader(dirs['c']), ChimeRunReader(dirs['a']).first_chunks(nc))
+        assert rc.files() == rcut.files(), tag
+        if c_is_prefix:
+            for name in ('filler', 'record', 'rfimask'):
+                _bitwise_equal(getattr(rc, name)(), getattr(rcut, name)(), f'{tag}: {name}')
+            for itree in range(rc.ntrees):
+                for name in ('trigger_mask', 'weights', 'nmsq', 'omega', 'm', 'vhat', 'argmax_token'):
+                    _bitwise_equal(getattr(rc, name)(itree), getattr(rcut, name)(itree), f'{tag}: tree {itree}: {name}')
+                _bitwise_equal(rc.coarse_snr(itree, masked=False), rcut.coarse_snr(itree, masked=False), f'{tag}: tree {itree}: coarse_snr')
+            assert rc.trigger_mask_percentage() == rcut.trigger_mask_percentage(), tag
+            assert list(res['frontend']['masks']['counts'][1:3]) == [0, 0], (tag, res['frontend']['masks']['counts'])
+            assert all(e['matched'] for recs in res['events'].values() for e in recs), tag
+
         # Pirate against its own triggers in the old format: every event matches, with equal values.
         dirs['old'] = os.path.join(tmp, 'old', 'beam_0007')
         to_bonsai_format(ra, dirs['old'], rng)
@@ -637,10 +762,11 @@ def test_end_to_end(iteration=0, rng=None):
 
 
 def test_compare_runs(iteration=0):
-    """Every test in this file, one random case each (the end-to-end test, which makes three
+    """Every test in this file, one random case each (the end-to-end test, which makes four
     pirate runs on the GPU, in every other iteration)."""
     test_bonsai_run_reader(iteration)
     test_grid(iteration)
     test_events(iteration)
+    test_prefix_runs(iteration)
     if iteration % 2 == 0:
         test_end_to_end(iteration)

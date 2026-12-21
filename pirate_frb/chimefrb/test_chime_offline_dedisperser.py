@@ -35,8 +35,9 @@ Also the length rules: with the prelude, the number of prelude blocks is min(T, 
 blocks (T the selected data, all N blocks, whatever the postpadding), and data shorter than tau
 raise before anything is written; without the prelude, data shorter than tau run. With
 postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
-manifest's nchunks), and the manifest records nt_postpadding and the last block's files. The metadata of snrmap.asdf (SnrMapFile, md5s verified) against the
-chunks and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
+manifest's nchunks), and the manifest records nt_postpadding and the last block's files, which
+ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
+(SnrMapFile, md5s verified) against the chunks and the config. And ChimeRunReader reads the directory back, the trigger mask applied to
 coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
 every run has is missing, or once a weights file has the wrong shape.
 
@@ -381,6 +382,8 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert (m['nt_postpadding'], m['inputs']['nfiles'], m['inputs']['last_file']) == \
             (p * nt, len(paths), os.path.basename(paths[-1])), tag
         assert m['inputs']['files_without_postpadding'] == [os.path.basename(x) for x in paths[nproc * cpb:]], tag
+        assert (run.nt_postpadding, run.files_without_postpadding) == (p * nt, m['inputs']['files_without_postpadding']), tag
+        assert (f'postpadding {p * nt}' in run.label()) == (p > 0), (tag, run.label())
 
         # snrmap.asdf's metadata: the run's chunk 0 is absolute chunk fpga_begin / (fpc * ntime),
         # where the dedisperser starts. (Its arrays are run.coarse_snr() and run.argmax_token(),
