@@ -244,6 +244,11 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     if no_grouper and (event_file is not None):
         raise ValueError("run_offline_dedisperser: event_file needs a grouper (it can't be combined with no_grouper)")
     (gc, source) = resolve_grouper(config, config_file, snr_threshold, no_grouper)
+    if gc is not None:
+        # Every output records the grouper that runs: the dedisperser's config (and so each
+        # snrmap file, which a bare 'run offline_grouper' replays with its own grouper), and the
+        # event file.
+        config.grouper = gc
     if event_file is not None:
         check_event_file_path(event_file, forbidden_dir=acqdir)
     if snrmap_dir is not None:
@@ -275,6 +280,5 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     atomic_print(totals_line(drivers))
     if event_file is not None:
         c = event_config if (event_config is not None) else config
-        c.grouper = gc
         n = write_offline_event_file(event_file, drivers, c.to_yaml_string())
         atomic_print(f"wrote {event_file} ({n} lists)")

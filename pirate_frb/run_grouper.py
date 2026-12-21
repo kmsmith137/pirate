@@ -105,9 +105,13 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
             grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
 
             if sifter is not None:
-                # Sent once, before any events.
+                # Sent once, before any events. The dedispersion config is the producer's, with the
+                # grouper that runs here (as in-process and offline, where the config that is
+                # sent or saved always names the grouper that ran).
+                config = fg.dedispersion_config.clone()
+                config.grouper = gc
                 sifter.send_configuration(fg.xengine_metadata, fg.nt_in,
-                                          pirate_yaml=fg.dedispersion_config_yaml_string,
+                                          pirate_yaml=config.to_yaml_string(),
                                           dedispersion_plan_yaml=fg.dedispersion_plan_yaml_string,
                                           grouper_yaml=grouper.grouper_config.to_yaml_string(),
                                           search_ip_addr=fg.search_ip_addr)

@@ -5,7 +5,8 @@ chunks of Gaussian noise (AssembledFrame.randomize()), starting at the same chun
 small random config, it runs run_offline_dedisperser() on it with a grouper (the bowtie, or one
 time in three the toy, with a low threshold so that noise makes events), from the config's own
 block or from -c, sometimes with -t, and always with --snrmap-dir and -e. Then it replays the
-snrmap files with run_offline_grouper(), with the same grouper and -e, and checks that:
+snrmap files with run_offline_grouper(), with -e but without -c or -t (so with the grouper that
+the files record, which must be the one that ran), and checks that:
 
   - the two commands print the same chunk lines (the grouper's, one per beam and call chunk), the
     same event lines (with -v), and the same totals line;
@@ -76,10 +77,14 @@ def _test_offline_dedisperser(iteration, tmpdir):
             f" grouper: {desc}")
     assert lines_d[0] == want, (lines_d[0], want)
 
-    # The replay of the snrmap files, with the same grouper.
+    # Each snrmap file records the grouper that ran (whatever -c and -t said).
+    for name in sorted(os.listdir(snrmap_dir)):
+        stored = SnrMapFile(os.path.join(snrmap_dir, name)).config.grouper
+        assert stored.to_yaml_string() == case.effective.to_yaml_string(), (name, stored, case.effective)
+
+    # The replay of the snrmap files, with the grouper they record (no -c or -t).
     with _CaptureFd(1) as cap:
-        run_offline_grouper([snrmap_dir], config_file=case.config_file, snr_threshold=case.threshold_flag,
-                            verbose=verbose, event_file=ev_g)
+        run_offline_grouper([snrmap_dir], verbose=verbose, event_file=ev_g)
     lines_g = cap.text.splitlines()
 
     # The same chunk lines, event lines and totals line. (The other lines differ: the headers,
