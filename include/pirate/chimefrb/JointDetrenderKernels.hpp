@@ -1,0 +1,117 @@
+#ifndef _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
+#define _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
+
+// Internal interface between CudaJointDetrender (JointDetrender.cu, host code) and its CUDA
+// kernels (JointDetrenderKernels.cu). Nothing outside those two files should include this.
+
+#include <cuda_runtime.h>
+
+namespace pirate {
+namespace chimefrb {
+#if 0
+}}  // editor auto-indent
+#endif
+
+
+// Compile-time sizes of the kernels. The runtime sizes (nfreq, nfreq_intervals, nt_node, the
+// number of time intervals, ...) must stay within these; CudaJointDetrender's constructor checks.
+static constexpr int jd_nif_max = 7;     // frequency intervals
+static constexpr int jd_pf = 16;         // per-sample stride of frequency coefficients: 2*(jd_nif_max+1)
+static constexpr int jd_nit_max = 15;    // time intervals of the window (2*(15+1) = 32 time coefficients)
+static constexpr int jd_rt = 16;         // time samples per weight sample (the weights W are constant there)
+
+
+// Per-beam state of the conjugate-gradient iteration, in scratch.
+struct JdCgState {
+    float alpha, beta, rz, rz0, lam;
+    int active;     // 0: frozen (converged, guard fired, nothing to solve, or NaN)
+    int kalpha;     // the iteration that 'alpha' belongs to: its updates are done exactly once
+    int it;         // iterations done
+    int flag;       // jd_flag_* bits
+};
+
+// Why a beam's result may be unreliable; 0 = converged (or nothing to solve).
+static constexpr int jd_flag_guard = 1;   // p.q <= lam_min p.G_b p: stopped before reaching the tolerance
+static constexpr int jd_flag_tol = 2;     // tolerance not reached after the last iteration
+static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
+
+
+// Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
+// VALUE to every kernel (it lives in the kernel-parameter constant bank).
+//
+// Notation (also in the kernels' comments):
+//   B = nbeams, F = nfreq, FR = nfreq_rfi, NIF = frequency intervals, HT = nt_node,
+//   NTW = window samples (HT + nt_padded), NTWS = NTW/16 weight samples, NWW = NTW/32 mask words,
+//   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
+//   TPI = HT/16 weight samples per interval, NROW = row-layout stride 'nrs' (a "row" is a group of
+//   16 consecutive channels together with one frequency interval; see JointDetrenderKernels.cu).
+//   Window sample t is block sample t - HT; samples t < HT are the lookback.
+struct JdArgs
+{
+    int nbeams, nfreq, nfreq_rfi, nif;
+    int iv0[8];               // iv0[i] = first channel of frequency interval i; iv0[nif] = nfreq
+    int ht, tpi, nit, nn, pt, ntw, ntws, nww;
+    int nt_padded, nrs, ngroup;   // nrs: the row-layout stride NROW, a multiple of 32
+    int i_save;               // the window interval whose summaries go to pstate: nt_unpadded/HT
+    int mask_if_unconverged;
+
+    double eps_a;             // mode-dropping cutoff of the per-channel (time) factorization
+    float eps_b;              // same, per-sample (frequency) factorization
+    float tol;                // CG stopping tolerance on sqrt(r.z / r0.z0)
+    float lam_min;            // the guard: freeze when p.q <= lam_min p.G_b p
+    float nothing_rel2;       // nothing to solve if r0.z0 <= nothing_rel2 * v.G_b^- v
+
+    // The transform's arrays.
+    float *intensity;         // (B, F, nt_padded)
+    uint *rfi_mask;           // (B, FR, nt_padded/32)
+    float *pstate;            // (B, pstate_beam_stride): u_look (F,4) | v_look (HT,16) | mask (FR, HT/32) | pad
+    long pstate_beam_stride;
+
+    // Tables (read only).
+    const float4 *Ht;         // (HT,): H_j at sample tau of an interval
+    const float4 *Dt;         // (TPI, 4): Dt[T][j] = coefficients of H_j as a cubic in sigma within weight sample T
+    const float2 *tab;        // (TPI, 2, 256, 10): masked sums of H_i H_j over a mask byte, double-float
+    const float4 *Ph;         // (F,): phi_k at channel f (the 4 functions of its interval)
+    const float4 *Cs;         // (F/16, 2, 4): phi of a group's (first, second) interval as cubics in rho
+    const float *W;           // (F, NTWS): the weights (beam stride 0)
+
+    // Diagnostic counters (B,), cumulative.
+    unsigned long long *flag_counts, *iteration_counts, *tol_iteration_counts, *slow_counts;
+
+    // Scratch.
+    uint *mw;                 // (B, FR, NWW): the window's mask (lookback words from pstate, then rfi_mask)
+    unsigned char *alive;     // (B, FR): mask channel has a valid sample in the window
+    int *rowF, *rowI, *nrow;  // (B, NROW): group of 16 channels (-1: padding row), frequency interval; (B,) rows used
+    float4 *Cr;               // (B, NROW, 4): the row's phi as cubics in rho
+    float *Wr;                // (B, NTWS, NROW, 16): weights in row layout, 0 at ghost channels
+    uint *Mr;                 // (B, NTWS, NROW): RF = 16 only: bits 0-15 mask of the 16 samples, 16-18 interval
+    float2 *Gd;               // (B, NIT, NROW, 16, 10): per-channel time Gram blocks per interval, double-float
+    float4 *La;               // (B, PT, NROW, 16): per-channel factor, column j = {1/L_jj, L_j+1,j, L_j+2,j, L_j+3,j}
+    float *Gf;                // (B, NTW, 7, 10): per-sample frequency Gram blocks per interval
+    float4 *Lb, *Bb;          // (B, 16, NTW): per-sample factor; assembled frequency Gram band
+    float4 *u;                // (B, F, NIT): A_t^T X d per channel and interval (4 coefficients)
+    float *v, *b, *p, *z, *r, *q, *ctw;   // (B, NTW, 16)
+    float4 *gr;               // (B, NIT, NROW, 16): output of the forward coupling
+    float2 *a, *w;            // (B, NN, NROW, 16): time coefficients (value, slope) per node, row layout
+    float2 *ac;               // (B, F, NN): the same, per channel
+    JdCgState *st;            // (B,)
+    float2 *part;             // (B, NTW/128 rounded up): partial dot products
+    int *cnt, *flag;          // (B,)
+};
+
+
+// The launchers, one per stage (JointDetrenderKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
+void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);
+void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // rows, packing, Gram matrices
+void jd_launch_factor(const JdArgs &a, cudaStream_t stream);               // both factorizations
+void jd_launch_pass1(const JdArgs &a, int rf, cudaStream_t stream);
+void jd_launch_solve_init(const JdArgs &a, int rf, cudaStream_t stream);
+void jd_launch_iteration(const JdArgs &a, int rf, int k, cudaStream_t stream);
+void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
+void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream);
+void jd_launch_epilogue(const JdArgs &a, cudaStream_t stream);
+
+
+}}  // namespace pirate::chimefrb
+
+#endif  // _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP

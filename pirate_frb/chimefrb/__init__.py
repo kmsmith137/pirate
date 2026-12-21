@@ -36,7 +36,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             GpuWiDownsamplingKernel, GpuWrmsKernel)
+                             GpuWiDownsamplingKernel, GpuWrmsKernel, CudaJointDetrender)
 
 # Three more classes with injections in files of their own, none of them part of the transform
 # interface: they are the steps that surround a chain rather than links in it. The reader

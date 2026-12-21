@@ -54,6 +54,7 @@
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
+#include "../include/pirate/chimefrb/JointDetrender.hpp"
 #include "../include/pirate/chimefrb/MaskFillingKernel.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
@@ -733,6 +734,78 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Run timing benchmarks at the two shapes the old search's production RFI chain\n"
             "uses this detrender at (called via 'python -m pirate_frb time --cfrb')")
 
+        ;
+
+    // CudaJointDetrender: the CUDA joint detrender. No injections of its own (it is not in the
+    // yaml registry yet: GpuJointDetrender is the python class with that yaml name); it inherits
+    // GpuTransform's launch().
+    py::class_<CudaJointDetrender, GpuTransform>(m, "CudaJointDetrender",
+        "The CUDA kernels of the joint time + frequency spline detrender (see\n"
+        ":class:`GpuJointDetrender` for the operator, and :class:`ReferenceJointDetrender`, which\n"
+        "defines it), as a transform. Fits and subtracts smooth splines in time and in frequency\n"
+        "JOINTLY, per beam, over a window of ``nt_node`` lookback samples plus the block, and writes\n"
+        "the data minus the fit on all ``nt_padded`` samples (0 at masked samples). The lookback is\n"
+        "kept in ``pstate`` as summaries of the last unpadded node interval of the previous block.\n"
+        "\n"
+        "The solve is iterative, at most ``maxiter`` (16) iterations; a beam whose relative residual\n"
+        "stays above 3e-5 is flagged, and with ``mask_if_unconverged`` its mask is cleared for the\n"
+        "block. Sums use float atomics, so results are not reproducible bit for bit.\n"
+        "\n"
+        "Geometry rules: nfreq/nfreq_rfi is 16 or 1 and nfreq a multiple of 16; 1 <= nfreq_intervals\n"
+        "<= 7 and nfreq >= 16*nfreq_intervals; nt_node is 32, 64 or a multiple of 128; nt_unpadded\n"
+        "and nt_postpadding are multiples of nt_node, nt_postpadding >= nt_node; at most 15 time\n"
+        "intervals in the window.\n"
+        "\n"
+        "Attributes (read-only): the constructor arguments; ``nt_window``, ``nint_t``; the cumulative\n"
+        "per-beam counters ``flag_counts``, ``iteration_counts``, ``tol_iteration_counts``,\n"
+        "``slow_counts`` (int64 cupy arrays on the GPU).\n")
+
+        .def(py::init<long, long, long, long, long, long, long, bool, long>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
+            py::arg("nt_postpadding"), py::arg("nt_node"), py::arg("nfreq_intervals"),
+            py::arg("mask_if_unconverged"), py::kw_only(), py::arg("maxiter") = CudaJointDetrender::max_iterations,
+            "Create a CudaJointDetrender.\n"
+            "\n"
+            "Args:\n"
+            "    nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding: the geometry (see GpuTransform),\n"
+            "        with the rules of the class docstring.\n"
+            "    nt_node: the time node spacing.\n"
+            "    nfreq_intervals: equal frequency intervals.\n"
+            "    mask_if_unconverged: clear a flagged beam's mask for the block.\n"
+            "    maxiter (keyword): FOR TESTS, the most iterations per beam and launch, 1 .. 16.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on a geometry that the class does not accept.")
+
+        .def_readonly("nt_node", &CudaJointDetrender::nt_node)
+        .def_readonly("nfreq_intervals", &CudaJointDetrender::nfreq_intervals)
+        .def_readonly("mask_if_unconverged", &CudaJointDetrender::mask_if_unconverged)
+        .def_readonly("maxiter", &CudaJointDetrender::maxiter)
+        .def_readonly("nt_window", &CudaJointDetrender::nt_window)
+        .def_readonly("nint_t", &CudaJointDetrender::nint_t)
+        .def_readonly("nrow_stride", &CudaJointDetrender::nrow_stride)
+        .def_readonly("flag_counts", &CudaJointDetrender::flag_counts)
+        .def_readonly("iteration_counts", &CudaJointDetrender::iteration_counts)
+        .def_readonly("tol_iteration_counts", &CudaJointDetrender::tol_iteration_counts)
+        .def_readonly("slow_counts", &CudaJointDetrender::slow_counts)
+
+        .def("launch_timed",
+            [](const CudaJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask,
+               Array<float> &scratch, Array<float> &pstate, uintptr_t stream_ptr) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                return self.launch_timed(intensity, rfi_mask, scratch, pstate, stream);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("pstate"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),
+            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
+            "the stages' durations in milliseconds (names: stage_names()).")
+
+        .def_static("stage_names", &CudaJointDetrender::stage_names)
+
+        .def_static("time_selected", &CudaJointDetrender::time_selected,
+            py::call_guard<py::gil_scoped_release>(),
+            "Run timing benchmarks at the two positions of the joint detrender in rfi_21_03_07b.yml\n"
+            "(called via 'python -m pirate_frb time --cfrb')")
         ;
 
     // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and

@@ -92,7 +92,8 @@ private:
 // array of pstate_nelts elements that the CALLER owns and passes to every launch, the same array
 // for every block of one stream of blocks, zeroed at the start of the stream (all zeros means "no
 // history"). Launches that share a pstate must run in order, on one stream. A transform with
-// pstate_nelts == 0 is stateless across blocks; every C++ transform here is.
+// pstate_nelts == 0 is stateless across blocks, as the five ported RFI transforms are;
+// CudaJointDetrender (JointDetrender.hpp) keeps summaries of a lookback there.
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, the scratch and pstate sizes, and launch(), which checks its arguments and

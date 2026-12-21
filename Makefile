@@ -367,6 +367,8 @@ LIB_SRCFILES = \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
+  src_lib/chimefrb/JointDetrender.cu \
+  src_lib/chimefrb/JointDetrenderKernels.cu \
   src_lib/chimefrb/MaskFillingKernel.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
@@ -678,6 +680,8 @@ HFILES = \
   include/pirate/chimefrb/ClipperAxis.hpp \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
+  include/pirate/chimefrb/JointDetrender.hpp \
+  include/pirate/chimefrb/JointDetrenderKernels.hpp \
   include/pirate/chimefrb/MaskFillingKernel.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \

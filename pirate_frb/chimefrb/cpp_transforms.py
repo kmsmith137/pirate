@@ -5,7 +5,8 @@ src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side meth
 needs, with ksgpu.inject_methods, and re-exports them. Three kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
 default on the two compute kernels' launch() and launch_masked(), and the yaml / legacy-json
-methods of the five ported RFI transforms.
+methods of the five ported RFI transforms. CudaJointDetrender has no injections of its own (it
+inherits GpuTransform's) and is only re-exported here.
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -25,9 +26,9 @@ than part of the transform interface.
 
 import ksgpu
 
-from ..pirate_pybind11 import (GpuBadChannelMask, GpuIntensityClipper, GpuPolynomialDetrender,
-                               GpuSplineDetrender, GpuStdDevClipper, GpuTransform,
-                               GpuWiDownsamplingKernel, GpuWrmsKernel)
+from ..pirate_pybind11 import (CudaJointDetrender, GpuBadChannelMask, GpuIntensityClipper,
+                               GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
+                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -61,8 +62,9 @@ class GpuTransformInjections:
     array ``pstate`` of ``pstate_nelts`` elements that the CALLER owns: it allocates one per
     stream of blocks (one beam's consecutive blocks, say), zeroes it at the start of the stream
     (all zeros means "no history"), and passes that same array to every launch of the stream,
-    in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as every C++
-    transform is; :class:`GpuJointDetrender` keeps a lookback there.
+    in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as the five
+    ported RFI transforms are; :class:`GpuJointDetrender` and the C++ ``CudaJointDetrender``
+    keep a lookback there.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
@@ -72,8 +74,8 @@ class GpuTransformInjections:
 
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
-    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender) and
-    :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform,
+    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), ``CudaJointDetrender`` (the
+    CUDA joint detrender, not yet behind a yaml name), and :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform,
     not this class; its docstring is the how-to.
 
     Attributes (read-only):

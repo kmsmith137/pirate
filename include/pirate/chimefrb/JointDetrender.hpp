@@ -1,0 +1,162 @@
+#ifndef _PIRATE_CHIMEFRB_JOINT_DETRENDER_HPP
+#define _PIRATE_CHIMEFRB_JOINT_DETRENDER_HPP
+
+#include <string>
+#include <vector>
+#include <cuda_runtime.h>
+#include <ksgpu/Array.hpp>
+
+#include "Transform.hpp"
+
+namespace pirate {
+namespace chimefrb {
+#if 0
+}}  // editor auto-indent
+#endif
+
+struct JdArgs;   // defined in JointDetrenderKernels.hpp
+
+
+// CudaJointDetrender: the CUDA kernels of the joint time + frequency spline detrender, as a
+// chimefrb transform. This is the class that will run behind the yaml name GpuJointDetrender
+// (pirate_frb/chimefrb/GpuJointDetrender.py, whose docstring describes the operator for users);
+// the operator itself is defined by the numpy reference pirate_frb.chimefrb.ReferenceJointDetrender.
+//
+// Per beam, the detrender fits a WINDOW of nt_node + nt_padded samples -- the nt_node samples
+// before the block (the "lookback", summarized in pstate by the previous launch), then the whole
+// block -- with two families of cubic C^1 splines at once: in time, per channel, with a node every
+// nt_node samples of the window; in frequency, per time sample, with nfreq_intervals equal
+// intervals over the band. The fit is a weighted least-squares projection with weights X = M W (M
+// the RFI mask, W the weights, all ones here). The intensity is replaced, on all nt_padded samples
+// of the block, by the data minus the fit at valid samples and 0 at masked ones. Splines that the
+// valid samples do not constrain well (dead channels, long gaps) are dropped from the fit.
+//
+// The projection is solved iteratively (conjugate gradients on the frequency coefficients, with the
+// time coefficients eliminated exactly), in float32 except for the per-channel time Gram matrices
+// and their factorization, which need more precision. At most 'maxiter' (16) iterations per beam
+// and launch. A beam whose solve does not reach a relative residual of 3e-5 is FLAGGED; with
+// mask_if_unconverged = true, a flagged beam has its RFI mask cleared over the whole padded block
+// (the only way this class changes the mask), and its pstate is reset to "no history".
+//
+// PERSISTENT STATE. pstate holds, per beam, summaries of the last nt_node samples of the block's
+// UNPADDED part (the samples just before the next block): the projections of the input onto the
+// splines there (u per channel, v per sample) and the mask words. They are taken from this launch's
+// INPUT. So consecutive launches sharing a pstate must be consecutive blocks of one stream (a
+// transform cannot check that); all zeros is a fully masked lookback, the right start of a stream.
+//
+// NOT REPRODUCIBLE BIT FOR BIT: sums over channels use float atomics, so two runs differ at the
+// level of float32 rounding. Results are compared with tolerances, never bitwise.
+//
+// GEOMETRY RULES (checked by the constructor):
+//   - nfreq/nfreq_rfi is 16 or 1 (the two compiled mask tiles), and nfreq is a multiple of 16;
+//   - 1 <= nfreq_intervals <= 7, and nfreq >= 16*nfreq_intervals (each group of 16 channels then
+//     straddles at most one frequency node);
+//   - nt_node is 32, 64 or a multiple of 128 (the kernels' warps of 128 samples then see whole
+//     intervals or aligned pieces of them);
+//   - nt_unpadded and nt_postpadding are multiples of nt_node, nt_postpadding >= nt_node, and the
+//     window has at most 15 time intervals.
+//
+// Concurrency: the tables are read-only and the per-launch workspace comes from the caller's
+// scratch, so one instance may be launched on several streams at once (one scratch and one pstate
+// per stream). The diagnostic counters are updated with atomics, so they stay right then too.
+//
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, scratch, pstate, stream); see
+// GpuTransform in Transform.hpp. The kernels are a port of the GPU proof of concept of the joint
+// detrender (2026-12-19); see JointDetrenderKernels.cu.
+
+struct CudaJointDetrender : public GpuTransform
+{
+    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry of the arrays launch()
+    // will be given, as in GpuTransform. nt_node: the time node spacing. nfreq_intervals: equal
+    // frequency intervals. mask_if_unconverged: clear a flagged beam's mask. maxiter: the most CG
+    // iterations per beam and launch, 1 .. 16; values below 16 are for tests (maxiter = 1 forces a
+    // flag on a mask that needs iterations).
+    //
+    // Throws on whatever GpuTransform throws on, and on the geometry rules in the class comment.
+    CudaJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+                       long nt_node, long nfreq_intervals, bool mask_if_unconverged, long maxiter = max_iterations);
+
+    ~CudaJointDetrender();
+
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_padded,
+    // scratch_nelts, pstate_nelts, launch().
+    const long nt_node;
+    const long nfreq_intervals;
+    const bool mask_if_unconverged;
+    const long maxiter;
+
+    // Derived in the constructor.
+    const long nt_window;     // nt_node + nt_padded: the samples of the fit window
+    const long nint_t;        // nt_window / nt_node: the time intervals of the window
+    const long nrow_stride;   // array stride of the kernels' row layout (see JointDetrenderKernels.hpp)
+
+    // The kernels' iteration cap, and the default of maxiter.
+    static constexpr long max_iterations = 16;
+
+    // Diagnostic counters, shape (nbeams,), int64 on the GPU, cumulative over the object's life
+    // (read them and difference them; a chain shared by several streams adds them up):
+    //   flag_counts           launches whose solve was flagged;
+    //   iteration_counts      CG iterations done, summed over launches;
+    //   tol_iteration_counts  iterations needed to reach the tolerance, summed (the same as
+    //                         iteration_counts here: the kernels stop at the tolerance);
+    //   slow_counts           launches that did not reach the tolerance within maxiter iterations.
+    ksgpu::Array<long> flag_counts;
+    ksgpu::Array<long> iteration_counts;
+    ksgpu::Array<long> tol_iteration_counts;
+    ksgpu::Array<long> slow_counts;
+
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing.
+    // Called by GpuTransform::launch(), which checks the arguments first.
+    //
+    //   intensity  shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
+    //              minus the fit at valid samples, 0 at masked ones.
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a flagged beam if
+    //              mask_if_unconverged.
+    //   scratch    exactly scratch_nelts elements; garbage on entry and on exit.
+    //   pstate     exactly pstate_nelts elements; read, then overwritten with the next lookback.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        cudaStream_t stream) const override;
+
+    // Static timing function (called via 'python -m pirate_frb time --cfrb'): the two CHIME
+    // positions of chain b, per stage and in total.
+    static void time_selected();
+
+    // For timing runs: the same as launch(), but records CUDA events between the stages of the
+    // computation (setup, factorizations, pass 1, solve, pass 2, epilogue) and returns their
+    // durations in milliseconds, synchronizing the stream.
+    std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                     ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                                     cudaStream_t stream) const;
+
+    // The names of the stages launch_timed() reports.
+    static std::vector<std::string> stage_names();
+
+private:
+    // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
+    void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                    ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate) const;
+
+    // The launch sequence, with an optional event after each stage (launch_timed()).
+    void _launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *events) const;
+
+    // Per-launch workspace layout; the same function sizes it (constructor) and carves it
+    // (launch_checked()), see ScratchLayout in Transform.hpp.
+    void _carve(ScratchLayout &lay, JdArgs *a) const;
+
+    // Read-only tables, built in the constructor (see JointDetrender.cu).
+    ksgpu::Array<float> _Ht;     // (nt_node, 4): the time basis functions within an interval
+    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a 16-sample block
+    ksgpu::Array<float> _tab;    // (nt_node/16, 2, 256, 10, 2): masked sums of products, by mask byte
+    ksgpu::Array<float> _Ph;     // (nfreq, 4): the frequency basis functions at each channel
+    ksgpu::Array<float> _Cs;     // (nfreq/16, 2, 4, 4): the same, as cubics within a group of 16 channels
+    ksgpu::Array<float> _W;      // (nfreq, nt_window/16): the weights W, all ones
+
+    int _iv0[8];                 // first channel of each frequency interval, and nfreq
+    const long _pstate_beam_stride;
+};
+
+
+}}  // namespace pirate::chimefrb
+
+#endif  // _PIRATE_CHIMEFRB_JOINT_DETRENDER_HPP
