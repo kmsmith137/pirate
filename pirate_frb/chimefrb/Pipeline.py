@@ -24,10 +24,10 @@ class Pipeline(GpuContainerBase):
     One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling that
     block from the data source (four 1024-sample AssembledChunks for the production chain, whose
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
-    of chunks. A chain of stateless transforms (``pstate_nelts == 0``, as in every chain in
-    configs/) run block by block reproduces the old streaming pipeline exactly, provided
-    ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers' ``nt_chunk`` (a clipper's
-    chunk is the block) and a multiple of the polynomial detrenders'.
+    of chunks. A chain of stateless transforms (``pstate_nelts == 0``, as in the production chain
+    configs/chimefrb/rfi_21_03_07.yml) run block by block reproduces the old streaming pipeline
+    exactly, provided ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers'
+    ``nt_chunk`` (a clipper's chunk is the block) and a multiple of the polynomial detrenders'.
 
     A transform that keeps state between blocks keeps it in the caller's ``pstate`` (see
     :class:`GpuTransform`); the pipeline's ``pstate`` holds each element's, in a slice of its own

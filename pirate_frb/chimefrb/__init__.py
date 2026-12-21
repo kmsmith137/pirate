@@ -74,6 +74,10 @@ from .ReferenceJointDetrender import ReferenceJointDetrender
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
 from .RfiMaskExtractor import RfiMaskExtractor
 
+# The joint time + frequency spline detrender (python, on GpuPythonTransform; for now computed by
+# a temporary float64 cupy solver, FastPythonJointDetrender, which is not re-exported).
+from .GpuJointDetrender import GpuJointDetrender
+
 # The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
 # (read_yaml, transform_from_yaml_dict, YAML_WIDTH, ...): import from pirate_frb.chimefrb.utils.
 from .ExamplePythonTransform import ExamplePythonTransform

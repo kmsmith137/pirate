@@ -62,7 +62,7 @@ class GpuTransformInjections:
     stream of blocks (one beam's consecutive blocks, say), zeroes it at the start of the stream
     (all zeros means "no history"), and passes that same array to every launch of the stream,
     in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as every C++
-    transform is.
+    transform is; :class:`GpuJointDetrender` keeps a lookback there.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``

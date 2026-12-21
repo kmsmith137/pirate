@@ -75,6 +75,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
+  - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
   - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
@@ -227,6 +229,7 @@ GpuBadChannelMask
 GpuClipperBase
 GpuContainerBase
 GpuIntensityClipper
+GpuJointDetrender
 GpuMaskFillingKernel
 GpuPolynomialDetrender
 GpuPythonTransform

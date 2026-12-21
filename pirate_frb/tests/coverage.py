@@ -1551,7 +1551,7 @@ def _sec_chimefrb(rep, ndraw):
         none_ += (toy is None)
         outer += (toy == 'outer')
         inner += (toy == 'inner')
-    rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as in configs/')
+    rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as the production chain rfi_21_03_07.yml')
     rep.rate('random_chain_layout: stateful toy in the Pipeline', outer, ndraw, (30, 70),
              'it changes the full-resolution intensity and the mask, postpadding included')
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),

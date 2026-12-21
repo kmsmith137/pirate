@@ -133,7 +133,9 @@ its chunk). `RfiMaskExtractor` copies the unpadded part only. A transform may al
 from one block to the next ("persistent state", or pstate): a float32 array of `pstate_nelts`
 elements that the CALLER owns, the same array for every block of one stream of blocks, zeroed at
 the start of the stream, and launched in order. A container keeps each element's pstate in a
-slice of its own (`GpuContainerBase`). The ported transforms keep none (`pstate_nelts == 0`).
+slice of its own (`GpuContainerBase`). The ported transforms keep none (`pstate_nelts == 0`);
+`GpuJointDetrender` keeps a lookback there (its input at the last `nt_node` samples of the
+unpadded part).
 The class comment in `Transform.hpp` and the module docstring of `pirate_frb/chimefrb/utils.py`
 state the contract.
 
@@ -403,11 +405,11 @@ PRELUDE: the data's first min(T, 800 s), in whole blocks, played backwards (the 
 order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
 postpadding is the data's first chunks). The filler's rules work the same in either direction,
-and so does the RFI chain of `configs/` (no state between blocks, no postpadding, aligned
-windows). So the data start with the filler in its steady state. (A chain with postpadding or
-pstate sees its context on the other side of a block in the prelude, so its decisions there
-are not those it makes on the same data played forwards; the prelude is only there to settle
-the filler.) The prelude's length comes from all N selected blocks, so runs of the same files
+and so does the production RFI chain `rfi_21_03_07.yml` (no state between blocks, no
+postpadding, aligned windows). So the data start with the filler in its steady state. (A chain
+with postpadding or pstate sees its context on the other side of a block in the prelude, so its
+decisions there are not those it makes on the same data played forwards; the prelude is only
+there to settle the filler.) The prelude's length comes from all N selected blocks, so runs of the same files
 with and without postpadding play the same files backwards. Only the data are dedispersed. The weights come from `ChimeRunningWeights`, updated after every data
 block from the block's record entry and `acc`: block k is dedispersed with block k-1's weights
 (zeros for block 0), and block k's trigger mask is saved beside its unmasked triggers
