@@ -66,6 +66,7 @@ def _draw_case(rng):
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .ChimeDedisperser import ChimeDedisperser
+    from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
     from .test_chime_pre_dedisperser import make_chunk_sequence, random_chain, random_coarse_geometry
@@ -83,6 +84,9 @@ def _draw_case(rng):
         config.zone_nfreq = [nfreq]
         config.zone_freq_edges = [400.0, 800.0]
         config.time_samples_per_chunk = cpb * nt
+        # The chunks' sample time (make_chunk_sequence()'s 384 FPGA counts per sample), as in
+        # configs/chimefrb/: the run's snrmap file requires the config to agree with its timing.
+        config.time_sample_ms = 384 * NANOSECONDS_PER_FPGA_COUNT / 1.0e6
         try:
             config.validate()
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:

@@ -14,7 +14,7 @@ import struct
 import numpy as np
 import yaml
 
-from .pirate_pybind11 import DedispersionConfig, DedispersionPlan
+from .pirate_pybind11 import DedispersionConfig, DedispersionPlan, XEngineMetadata
 from .provenance import file_provenance
 
 
@@ -110,6 +110,21 @@ def _pwrite_all(fd, buf, offset):
         (buf, offset) = (buf[n:], offset + n)
 
 
+_TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')
+
+
+def _check_xengine_metadata(who, xmd, beam_id, timing):
+    """Checks that X-engine metadata stored in (or for) a snrmap file is its beam's: its beam_ids
+    is [beam_id], and its timing is 'timing' (a dict). Raises ValueError."""
+    if list(xmd.beam_ids) != [beam_id]:
+        raise ValueError(f"{who}: the X-engine metadata has beam_ids {list(xmd.beam_ids)}, expected [{beam_id}]"
+                         f" (the file's beam_id)")
+    for k in _TIMING_KEYS:
+        if int(getattr(xmd, k)) != timing[k]:
+            raise ValueError(f"{who}: the X-engine metadata has {k}={getattr(xmd, k)}, but the file's timing has"
+                             f" {k}={timing[k]}")
+
+
 def _to_host(a):
     """A numpy view or copy of 'a' (numpy, or a GPU array such as cupy's: copied synchronously
     on the current stream)."""
@@ -172,7 +187,8 @@ class SnrMapWriter:
         The config that ran, after the producer's changes (e.g. OfflineDedisperser.config,
         whose ``zone_nfreq``, ``zone_freq_edges`` and ``time_sample_ms`` come from the data).
         It sets the arrays' shapes and the ``coarse_snr`` dtype, and is what a reader decodes
-        tokens with.
+        tokens with. Its ``time_sample_ms`` must agree with the timing below (to a relative
+        1e-9), as every grouper requires, so that the file can be replayed through one.
     nchunks : int
         The number of chunks that will be written (> 0).
     beam_id : int
@@ -194,7 +210,7 @@ class SnrMapWriter:
         The unix time of FPGA seq 0, in nanoseconds.
     xengine_metadata_yaml : str or None
         ``XEngineMetadata.to_yaml_string()`` of the beam's metadata, if there is any. Stored
-        as is.
+        as is. Its ``beam_ids`` must be ``[beam_id]``, and its timing the timing above.
     input_path : str or None
         Where the data came from. Informational (stored in the file's provenance, along with
         the pirate_frb version and git commit, the host, the time and ``sys.argv``).
@@ -202,8 +218,10 @@ class SnrMapWriter:
     Raises
     ------
     ValueError
-        If ``nchunks <= 0``, ``ichunk_producer_start`` is not in ``[0, ichunk_first]``, or
-        ``seq_per_frb_time_sample`` or ``dt_ns_per_seq`` is not positive.
+        If ``nchunks <= 0``, ``ichunk_producer_start`` is not in ``[0, ichunk_first]``,
+        ``seq_per_frb_time_sample`` or ``dt_ns_per_seq`` is not positive, the config's
+        ``time_sample_ms`` disagrees with the timing, or the X-engine metadata is not the
+        beam's (another beam id, or other timing).
     TypeError
         If ``xengine_metadata_yaml`` is not a str or None.
     FileExistsError
@@ -231,6 +249,17 @@ class SnrMapWriter:
                 raise ValueError(f'{who}: {k}={v}, expected > 0')
         if (xengine_metadata_yaml is not None) and not isinstance(xengine_metadata_yaml, str):
             raise TypeError(f'{who}: xengine_metadata_yaml must be a str or None')
+
+        # The config's sample time (which decodes the tokens) and the timing's (which gives
+        # absolute times) agree, as every grouper requires (FrbEventList::check_metadata()).
+        timing = {'seq_per_frb_time_sample': int(seq_per_frb_time_sample), 'dt_ns_per_seq': int(dt_ns_per_seq),
+                  'unix_ns_at_seq_0': int(unix_ns_at_seq_0)}
+        dt_ms = timing['dt_ns_per_seq'] * timing['seq_per_frb_time_sample'] / 1.0e6
+        if not (abs(config.time_sample_ms - dt_ms) <= 1.0e-9 * dt_ms):
+            raise ValueError(f"{who}: the config's time_sample_ms ({config.time_sample_ms}) disagrees with the timing"
+                             f" (dt_ns_per_seq * seq_per_frb_time_sample / 1e6 = {dt_ms})")
+        if xengine_metadata_yaml is not None:
+            _check_xengine_metadata(who, XEngineMetadata.from_yaml_string(xengine_metadata_yaml), int(beam_id), timing)
 
         # The minimal plan (no GPU) gives the shapes, and its yaml goes into the file, where
         # SnrMapFile cross-checks it against the plan it rebuilds from the config.
@@ -330,9 +359,13 @@ class SnrMapWriter:
         Raises
         ------
         ValueError
-            On a wrong ``ichunk``, a wrong number of arrays, or a wrong shape or dtype.
+            On a wrong ``ichunk``, a wrong number of arrays, or a wrong shape or dtype. Nothing
+            is written then, so the chunk may be written again.
         RuntimeError
             After :meth:`close` or :meth:`abort`, or once all ``nchunks`` chunks are written.
+
+        Any other error while writing (e.g. a full disk) deletes the unfinished file, as
+        :meth:`abort` does.
         """
         who = 'SnrMapWriter.write_chunk()'
         if self._fd is None:
@@ -343,7 +376,11 @@ class SnrMapWriter:
             raise ValueError(f'{who}: ichunk={ichunk}, expected {self.ichunk_first + self.nwritten}')
         if (len(coarse_snr) != self.ntrees) or (len(argmax_token) != self.ntrees):
             raise ValueError(f'{who}: expected {self.ntrees} arrays (one per tree) in coarse_snr and argmax_token')
+        # Every array is copied and checked before anything is written, so that a refused chunk
+        # changes nothing (a caller may then retry it). Once writing has started, an error (e.g.
+        # a full disk) aborts the file: its running checksums would no longer match its bytes.
         k = self.nwritten
+        hosts = []
         for itree in range(self.ntrees):
             for (j, a) in ((2 * itree, coarse_snr[itree]), (2 * itree + 1, argmax_token[itree])):
                 h = _to_host(a)
@@ -352,9 +389,14 @@ class SnrMapWriter:
                 if (h.shape != self._shapes[itree]) or (h.dtype != self._dtypes[j]):
                     raise ValueError(f'{who}: tree {itree}: got shape {h.shape} and dtype {h.dtype}, expected'
                                      f' {self._shapes[itree]} (or (1,) + that) and {self._dtypes[j]}')
-                h = np.ascontiguousarray(h)
+                hosts.append((j, np.ascontiguousarray(h)))
+        try:
+            for (j, h) in hosts:
                 _pwrite_all(self._fd, h, self._dat[j] + k * self._chunk_nbytes[j])
                 self._md5[j].update(memoryview(h).cast('B'))
+        except BaseException:
+            self.abort()
+            raise
         self.nwritten += 1
 
     def close(self):
@@ -455,7 +497,8 @@ class SnrMapFile:
     - ``plan`` (DedispersionPlan) -- the minimal plan of ``config`` (no GPU), checked against
       the plan the writer stored.
     - ``ntrees`` (int).
-    - ``xengine_metadata_yaml`` (str or None) -- as given to SnrMapWriter.
+    - ``xengine_metadata_yaml`` (str or None) -- as given to SnrMapWriter (see also
+      :meth:`xengine_metadata`).
     - ``provenance`` (dict) -- informational: ``pirate_version``, ``pirate_git_commit``,
       ``pirate_git_dirty`` (None where unknown), ``host``, ``created_utc``, ``command`` (the
       writer's ``sys.argv``), ``input_path``.
@@ -559,7 +602,7 @@ class SnrMapFile:
         self.ntrees = int(self.plan.ntrees)
         (self.beam_id, self.ichunk_first, self.nchunks, self.ichunk_producer_start) = \
             (int(s['beam_id']), int(s['ichunk_first']), int(s['nchunks']), int(s['ichunk_producer_start']))
-        self.timing = {k: int(s['timing'][k]) for k in ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')}
+        self.timing = {k: int(s['timing'][k]) for k in _TIMING_KEYS}
         self.xengine_metadata_yaml = s['xengine_metadata']
         self.provenance = s['provenance']
         if (self.nchunks <= 0) or not (0 <= self.ichunk_producer_start <= self.ichunk_first):
@@ -627,6 +670,29 @@ class SnrMapFile:
         """The unix time (int, ns) at the start of array chunk ``ichunk``:
         ``unix_ns_at_seq_0 + chunk_seq(ichunk) * dt_ns_per_seq``."""
         return self.timing['unix_ns_at_seq_0'] + self.chunk_seq(ichunk) * self.timing['dt_ns_per_seq']
+
+    def xengine_metadata(self):
+        """The X-engine metadata that a grouper converts this file's events with (an
+        XEngineMetadata). It is the stored metadata (``xengine_metadata_yaml``), checked against
+        the file's beam id and timing; or, if there is none (CHIME runs), a minimal one made up
+        from the beam id, the timing and the config's frequency zones. The made-up one has no
+        beam positions, telescope geometry or noise variances, so it would fail
+        ``XEngineMetadata.validate()``: it is only for converting events, and is never written
+        anywhere. Raises ValueError (naming the file) if the stored metadata isn't the beam's."""
+
+        if self.xengine_metadata_yaml is not None:
+            xmd = XEngineMetadata.from_yaml_string(self.xengine_metadata_yaml)
+            _check_xengine_metadata(f'SnrMapFile: {self.filename}', xmd, self.beam_id, self.timing)
+            return xmd
+
+        xmd = XEngineMetadata()
+        xmd.version = 2    # the format version that XEngineMetadata.validate() accepts
+        xmd.zone_nfreq = list(self.config.zone_nfreq)
+        xmd.zone_freq_edges = list(self.config.zone_freq_edges)
+        xmd.beam_ids = [self.beam_id]
+        for k in _TIMING_KEYS:
+            setattr(xmd, k, self.timing[k])
+        return xmd
 
     def steady_it0(self, itree):
         """Where tree ``itree``'s arrays are past the dedisperser's warm-up.

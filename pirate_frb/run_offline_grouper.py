@@ -58,7 +58,7 @@ class Segment:
     - ``xmd`` (XEngineMetadata) -- the metadata that the grouper converts events with.
     - ``xmd_stored`` (bool) -- True if ``xmd`` is the first file's stored X-engine metadata (CHORD
       files), False if it was made up from the file's beam id and timing (CHIME runs, see
-      _synthesize_xmd()).
+      SnrMapFile.xengine_metadata()).
     - ``ichunk_producer_start`` (int) -- the first file's: where its dedisperser started.
     """
 
@@ -108,44 +108,6 @@ def make_plan(config):
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     plan.config.grouper.validate(plan)
     return plan
-
-
-def _check_stored_xmd(f):
-    """Parses and checks a file's stored X-engine metadata (CHORD files from offline_dedisperser:
-    the first frame's metadata, projected to the one beam). Returns it, or None if there is none."""
-
-    from .core import XEngineMetadata
-
-    if f.xengine_metadata_yaml is None:
-        return None
-
-    xmd = XEngineMetadata.from_yaml_string(f.xengine_metadata_yaml)
-    if list(xmd.beam_ids) != [f.beam_id]:
-        raise ValueError(f'offline_grouper: {f.filename}: the stored xengine_metadata has beam_ids'
-                         f' {list(xmd.beam_ids)}, expected [{f.beam_id}] (the file\'s beam_id)')
-    for k in _TIMING_KEYS:
-        if getattr(xmd, k) != f.timing[k]:
-            raise ValueError(f'offline_grouper: {f.filename}: the stored xengine_metadata has {k}={getattr(xmd, k)},'
-                             f' but the file\'s timing has {k}={f.timing[k]}')
-    return xmd
-
-
-def _synthesize_xmd(f, config):
-    """X-engine metadata for a file with none stored (CHIME runs): only what the grouper reads
-    (the beam id and the timing), plus the format version and the config's frequency zones. It
-    holds no beam positions, telescope geometry or noise variance, so it would fail
-    XEngineMetadata.validate(); it is never written anywhere."""
-
-    from .core import XEngineMetadata
-
-    xmd = XEngineMetadata()
-    xmd.version = 2    # the format version that XEngineMetadata.validate() accepts
-    xmd.zone_nfreq = list(config.zone_nfreq)
-    xmd.zone_freq_edges = list(config.zone_freq_edges)
-    xmd.beam_ids = [f.beam_id]
-    for k in _TIMING_KEYS:
-        setattr(xmd, k, f.timing[k])
-    return xmd
 
 
 def open_inputs(paths, grouper_config=None, snr_threshold=None):
@@ -227,9 +189,9 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
                 runs.append([f])       # gap: new segment
 
         for run in runs:
-            xmds = [_check_stored_xmd(f) for f in run]
-            xmd = xmds[0] if (xmds[0] is not None) else _synthesize_xmd(run[0], config)
-            segments.append(Segment(run, xmd, xmd_stored=(xmds[0] is not None)))
+            # Every file's stored metadata is checked; the segment converts events with the first's.
+            xmds = [f.xengine_metadata() for f in run]
+            segments.append(Segment(run, xmds[0], xmd_stored=(run[0].xengine_metadata_yaml is not None)))
 
     return segments, plan, config
 

@@ -42,8 +42,8 @@ To interpret the arrays, the file also holds:
 - **the beam id** (the X-engine beam id, not an index);
 - provenance: who wrote the file, when, from what.
 
-One file covers one beam and one contiguous range of chunks. A gap in the input restarts the
-dedisperser, and starts a new file. Sizes: the SNR maps of pirate's configs are about 2 to 6 MB
+One file covers one beam and one contiguous range of chunks; a file never spans a gap
+(`run offline_dedisperser` refuses an acquisition whose chunks aren't contiguous). Sizes: the SNR maps of pirate's configs are about 2 to 6 MB
 per chunk per beam (4 to 10 GB per beam-hour); for float16 configs the tokens are two thirds of
 the bytes. There is no compression (it would cost partial reads through mmap).
 
@@ -181,7 +181,7 @@ The root mapping has exactly two keys, `asdf_library` and `pirate_snrmap`.
 | `timing.unix_ns_at_seq_0` | int | unix time of seq 0, in ns (CHIME: `frame0_nano`). |
 | `dedispersion_config` | str | `DedispersionConfig.to_yaml_string()` of the config that ran (postfilled). The only source of geometry and decoding rules. |
 | `dedispersion_plan` | str | `to_yaml_string()` of the minimal plan built from that config. Never adopted; readers cross-check it (`DedispersionPlan.from_yaml_string()`). |
-| `xengine_metadata` | str or null | `XEngineMetadata.to_yaml_string()`, frequency-scrubbed and projected to this beam (as an external grouper receives it at handshake, for one beam); null when there is none (CHIME). |
+| `xengine_metadata` | str or null | `XEngineMetadata.to_yaml_string()`, frequency-scrubbed and projected to this beam (as an external grouper receives it at handshake, for one beam); null when there is none (CHIME). Its `beam_ids` is `[beam_id]`, and its timing is the file's `timing` (the writer checks both). |
 | `provenance` | mapping | `pirate_version` (str or null), `pirate_git_commit` (str or null), `pirate_git_dirty` (bool or null), `host` (str), `created_utc` (str, `YYYY-MM-DDTHH:MM:SSZ`), `command` (list of str: the writer's `sys.argv`), `input_path` (str or null). Informational; ignored when comparing files. |
 | `trees` | list of `ntrees` mappings | each exactly `{coarse_snr: ndarray, argmax_token: ndarray}`. |
 
@@ -194,8 +194,9 @@ Not stored, on purpose: per-tree Dcore values (the tokens carry Dcore), argmax e
 which the config determines).
 
 Note: decoding uses the config's `time_sample_ms` (which converts delays to DM), while absolute
-times use the `timing` integers. Nothing in the format requires the two to agree, and readers
-must not assume it; in files written from real data, they do.
+times use the `timing` integers. The writer requires the two to agree to a relative 1e-9
+(`dt_ns_per_seq * seq_per_frb_time_sample / 1e6` against `time_sample_ms`), as every grouper does,
+so that any file can be replayed through a grouper.
 
 ## 3. Block headers
 

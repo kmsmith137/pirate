@@ -4,8 +4,8 @@ Tests of the snrmap file format, pirate_frb.SnrMapFile (run via 'test --snrmap')
 One call of test_snrmap_file() is one random case: a random DedispersionConfig and random array
 bytes (every bit pattern, NaNs included) written with SnrMapWriter, then:
 
-  - read back with SnrMapFile: metadata, bitwise arrays, page alignment, decode() and the
-    timing helpers;
+  - read back with SnrMapFile: metadata, bitwise arrays, page alignment, decode(), the timing
+    helpers and xengine_metadata();
   - read with python asdf (memmap, checksums, default schema validation, warnings as errors);
   - a partial read: after evicting the file from the page cache, reading a window of chunks
     must bring exactly the window's pages into memory (checked with mincore());
@@ -15,7 +15,12 @@ bytes (every bit pattern, NaNs included) written with SnrMapWriter, then:
   - an interrupted write (exception, KeyboardInterrupt, a bad chunk, or too few chunks), which
     must leave no file;
   - the writer's refusals (an existing file, a concurrent writer, a chunk out of order, a file
-    that appears before close()).
+    that appears before close(), a config whose sample time disagrees with the timing, X-engine
+    metadata of another beam or with other timing), and a chunk refused for a bad array, then
+    written again, which must give a file that verifies and reads back exactly.
+
+The timing is drawn first, and the config's time_sample_ms set to match it (as the writer
+requires); the X-engine metadata, when there is any, has the same timing.
 
 The GPU is optional: it is used only to pass cupy arrays to SnrMapWriter.write_chunk().
 """
@@ -84,6 +89,9 @@ class _Case:
         # at most about 250k per chunk, so a file is at most a few MB.
         self.config = DedispersionConfig.make_random(max_toplevel_rank=int(rng.integers(6, 11)),
                                                      gpu_valid=bool(rng.integers(2)))
+        timing = {'seq_per_frb_time_sample': int(rng.integers(1, 513)), 'dt_ns_per_seq': int(rng.integers(1000, 10**4 + 1)),
+                  'unix_ns_at_seq_0': int(rng.integers(0, 2 * 10**18 + 1))}
+        self.config.time_sample_ms = timing['dt_ns_per_seq'] * timing['seq_per_frb_time_sample'] / 1.0e6
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False)
         self.nchunks = int(rng.integers(1, 9))
 
@@ -94,16 +102,13 @@ class _Case:
             'beam_id': beam_id,
             'ichunk_first': ichunk_first,
             'ichunk_producer_start': max(0, ichunk_first - int(rng.integers(0, 4))),
-            'seq_per_frb_time_sample': int(rng.integers(1, 1025)),
-            'dt_ns_per_seq': int(rng.integers(1, 10**4 + 1)),
-            'unix_ns_at_seq_0': int(rng.integers(0, 2 * 10**18 + 1)),
+            **timing,
             'xengine_metadata_yaml': None,
             'input_path': None,
         }
         if rng.integers(2):
-            md = XEngineMetadata.make_fiducial(list(self.config.zone_nfreq), list(self.config.zone_freq_edges),
-                                               [beam_id], self.config.time_sample_ms)
-            self.kw['xengine_metadata_yaml'] = md.to_yaml_string()
+            self.kw['unix_ns_at_seq_0'] = max(self.kw['unix_ns_at_seq_0'], 1)
+            self.kw['xengine_metadata_yaml'] = _make_xmd(self.config, beam_id, timing | {'unix_ns_at_seq_0': self.kw['unix_ns_at_seq_0']})
         if rng.integers(2):
             self.kw['input_path'] = f'/data/acq_{int(rng.integers(1000))}'
 
@@ -126,6 +131,16 @@ class _Case:
         """Chunk c's arrays, as write_chunk() takes them: each randomly (1, ndm, nt) or (ndm, nt),
         and numpy or (half the time, if there is a GPU) cupy."""
         return ([_as_input(a[c], rng) for a in self.snr], [_as_input(a[c], rng) for a in self.tok])
+
+
+def _make_xmd(config, beam_id, timing):
+    """X-engine metadata (a yaml string) for one beam, with the config's frequency zones and the
+    given timing."""
+    md = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), [beam_id], 1.0)
+    for (k, v) in timing.items():
+        # XEngineMetadata needs unix_ns_at_seq_0 > 0 (a snrmap file's timing may have 0).
+        setattr(md, k, max(v, 1) if (k == 'unix_ns_at_seq_0') else v)
+    return md.to_yaml_string()
 
 
 @functools.lru_cache(maxsize=None)
@@ -176,6 +191,13 @@ def _check_read_back(path, case, rng):
         (kw['beam_id'], kw['ichunk_first'], case.nchunks, kw['ichunk_producer_start'])
     assert r.timing == {k: kw[k] for k in ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')}
     assert r.xengine_metadata_yaml == kw['xengine_metadata_yaml']
+
+    # xengine_metadata(): the stored one, or one made up from the beam id and timing.
+    xmd = r.xengine_metadata()
+    assert list(xmd.beam_ids) == [kw['beam_id']], list(xmd.beam_ids)
+    assert {k: int(getattr(xmd, k)) for k in r.timing} == r.timing
+    if kw['xengine_metadata_yaml'] is not None:
+        assert xmd.to_yaml_string() == kw['xengine_metadata_yaml']
     assert r.header['format_version'] == SnrMapFile.FORMAT_VERSION == 1
     assert r.header['argmax_token_encoding'] == DedispersionPlan.argmax_token_encoding
     assert r.config.to_yaml_string() == case.config.to_yaml_string()
@@ -480,4 +502,39 @@ def _check_writer_refusals(tmpdir, path, case, rng):
     _expect(FileExistsError, w.close)
     assert not os.path.exists(p + '.tmp')
     assert open(p, 'rb').read() == raw
+    os.unlink(p)
+
+    # A config whose sample time disagrees with the timing (by more than 1e-9, relative).
+    config = case.config.clone()
+    config.time_sample_ms *= 1 + float(rng.choice([-1, 1])) * 10.0**rng.uniform(-8, -2)
+    e = _expect(ValueError, SnrMapWriter, os.path.join(tmpdir, 'tsamp.asdf'), config, case.nchunks, **case.kw)
+    assert 'time_sample_ms' in str(e), str(e)
+
+    # X-engine metadata of another beam, or with other timing.
+    timing = {k: case.kw[k] for k in ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')}
+    timing['unix_ns_at_seq_0'] = max(timing['unix_ns_at_seq_0'], 1)
+    if rng.integers(2):
+        (beam_id, what) = (case.kw['beam_id'] + int(rng.integers(1, 100)), 'beam_ids')
+    else:
+        (beam_id, what) = (case.kw['beam_id'], str(rng.choice(list(timing))))
+        timing[what] += int(rng.integers(1, 1000))
+    kw = dict(case.kw, unix_ns_at_seq_0=max(case.kw['unix_ns_at_seq_0'], 1),
+              xengine_metadata_yaml=_make_xmd(case.config, beam_id, timing))
+    e = _expect(ValueError, SnrMapWriter, os.path.join(tmpdir, 'xmd.asdf'), case.config, case.nchunks, **kw)
+    assert ('X-engine metadata' in str(e)) and (what in str(e)), (what, str(e))
+    assert not any(n.startswith(('tsamp', 'xmd')) for n in os.listdir(tmpdir)), os.listdir(tmpdir)
+
+    # A chunk refused for a bad array changes nothing: written again with good arrays, the file
+    # is complete and exact.
+    p = os.path.join(tmpdir, 'retried.asdf')
+    with SnrMapWriter(p, case.config, case.nchunks, **case.kw) as w:
+        k = int(rng.integers(case.nchunks))
+        for c in range(case.nchunks):
+            if c == k:
+                _expect(ValueError, w.write_chunk, *_bad_chunk(case, c, rng), ichunk=i0 + c)
+            w.write_chunk(*case.chunk_arrays(c, rng), ichunk=i0 + c)
+    r = SnrMapFile(p, verify=True)
+    for itree in range(case.plan.ntrees):
+        assert _bitwise_equal(r.coarse_snr(itree), case.snr[itree]) and _bitwise_equal(r.argmax_token(itree), case.tok[itree])
+    del r
     os.unlink(p)

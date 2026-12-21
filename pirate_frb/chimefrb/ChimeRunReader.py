@@ -191,7 +191,9 @@ class ChimeRunReader:
         for (key, val) in want.items():
             if getattr(f, key) != val:
                 raise self._regenerate(f'snrmap.asdf has {key}={getattr(f, key)}, but the manifest gives {val}')
-        if f.config.to_yaml_string() != self.manifest['inputs']['dd_config_yaml']:
+        # The two strings as stored (the same process wrote both), not a re-serialization of the
+        # parsed config, which would refuse every run if the config's yaml output ever changed.
+        if f.header['dedispersion_config'] != self.manifest['inputs']['dd_config_yaml']:
             raise self._regenerate('the config in snrmap.asdf is not the manifest\'s (inputs.dd_config_yaml)')
         return f
 
