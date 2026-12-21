@@ -31,14 +31,15 @@ import numpy as np
 
 from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, GrouperConfig
-from ..core import AssembledFrame, XEngineMetadata
+from ..core import AssembledFrame
 from ..kernels import GpuBowtieGrouper
 from ..event_file import read_event_lists
 from ..SnrMapFile import SnrMapFile
 from ..run_offline_dedisperser import run_offline_dedisperser
 from ..make_grouper import grouper_description
 from ..run_offline_grouper import run_offline_grouper
-from .test_sifter_client import _CaptureFd
+from .grouper_utils import grouper_file_text, make_xmd, random_timing
+from .utils import CaptureFd
 
 
 def test_offline_dedisperser(iteration):
@@ -58,7 +59,7 @@ def _test_offline_dedisperser(iteration, tmpdir):
     verbose = bool(rng.uniform() < 0.3)
     snrmap_dir = os.path.join(tmpdir, 'snrmaps')
     (ev_d, ev_g) = (os.path.join(tmpdir, 'events_d.npz'), os.path.join(tmpdir, 'events_g.npz'))
-    with _CaptureFd(1) as cap:
+    with CaptureFd(1) as cap:
         run_offline_dedisperser(case.acqdir, case.config_path, snrmap_dir=snrmap_dir, grouper_file=case.config_file,
                                 snr_threshold=case.threshold_flag, event_file=ev_d, verbose=verbose)
     lines_d = cap.text.splitlines()
@@ -84,7 +85,7 @@ def _test_offline_dedisperser(iteration, tmpdir):
         assert stored.to_yaml_string() == case.effective.to_yaml_string(), (name, stored, case.effective)
 
     # The replay of the snrmap files, with the grouper they record (no -c or -t).
-    with _CaptureFd(1) as cap:
+    with CaptureFd(1) as cap:
         run_offline_grouper([snrmap_dir], verbose=verbose, event_file=ev_g)
     lines_g = cap.text.splitlines()
 
@@ -114,7 +115,7 @@ def _test_offline_dedisperser(iteration, tmpdir):
     # -G: each chunk's largest coarse_snr, from the snrmap files.
     no_grouper = 'not run'
     if rng.uniform() < 0.3:
-        with _CaptureFd(1) as cap:
+        with CaptureFd(1) as cap:
             run_offline_dedisperser(case.acqdir, case.config_path, no_grouper=True)
         got = [x for x in cap.text.splitlines() if re.match(r'beam \d+  chunk ', x)]
         want = []
@@ -158,10 +159,7 @@ class _Case:
 
         # Timing. OfflineDedisperser takes the sample time from the frames' metadata, so the
         # config's is set to match it.
-        self.timing = {'seq_per_frb_time_sample': int(rng.integers(1, 513)),
-                       'dt_ns_per_seq': int(rng.integers(1000, 10001)),
-                       'unix_ns_at_seq_0': int(rng.integers(1, 2 * 10**18))}
-        config.time_sample_ms = self.timing['dt_ns_per_seq'] * self.timing['seq_per_frb_time_sample'] / 1.0e6
+        self.timing = random_timing(rng, config)
         config = DedispersionConfig.from_yaml_string(config.to_yaml_string())
         plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
 
@@ -189,7 +187,7 @@ class _Case:
         else:
             self.config_file = os.path.join(tmpdir, 'grouper.yml')
             with open(self.config_file, 'w') as f:
-                f.write('grouper:\n' + ''.join(f'    {line}\n' for line in src.to_yaml_string().splitlines()))
+                f.write(grouper_file_text(src))
             if rng.uniform() < 0.5:
                 config.grouper = GrouperConfig('toy', 9.0) if (eff.type != 'toy') else GpuBowtieGrouper.make_random_config(plan)
             else:
@@ -206,10 +204,8 @@ class _Case:
         self.nfreq = nfreq
         self.nt_in = config.time_samples_per_chunk
         self.beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=int(rng.integers(1, 4)), replace=False))
-        xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), self.beam_ids, 1.0)
+        xmd = make_xmd(config, self.beam_ids, self.timing)
         xmd.beamset = int(rng.integers(0, 100))
-        for (k, v) in self.timing.items():
-            setattr(xmd, k, v)
 
         self.acqdir = os.path.join(tmpdir, 'acq')
         os.makedirs(self.acqdir)

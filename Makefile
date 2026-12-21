@@ -566,6 +566,7 @@ PYFILES = \
   pirate_frb/tests/test_decode_argmax.py \
   pirate_frb/tests/test_event_file.py \
   pirate_frb/tests/test_dedispersion_config.py \
+  pirate_frb/tests/grouper_utils.py \
   pirate_frb/tests/test_gpu_pf_kernel_bindings.py \
   pirate_frb/tests/test_grouper_handshake.py \
   pirate_frb/tests/test_grouper_selection.py \

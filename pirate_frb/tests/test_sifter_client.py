@@ -8,10 +8,8 @@ fresh client. This relies on FrbSifterClient's blocking methods releasing the GI
 handlers need it to reply while the test thread waits.
 """
 
-import os
 import random
 import socket
-import tempfile
 import time
 
 import numpy as np
@@ -20,42 +18,7 @@ from ..pirate_pybind11 import FrbEventList, XEngineMetadata
 from ..rpc import FrbSifterClient
 from ..rpc.grpc import frb_sifter_pb2
 from ..utils import atomic_print
-from .utils import SifterServer
-
-
-# (FrbEventList member, proto FrbEvent field)
-_FIELDS = (
-    ("beam_ids",             "beam_id"),
-    ("fpga_timestamps",      "fpga_timestamp"),
-    ("dms",                  "dm"),
-    ("snrs",                 "snr"),
-    ("rfi_probs",            "rfi_prob"),
-    ("widths_ms",            "width_ms"),
-    ("subband_freqs_lo_MHz", "subband_freq_lo_MHz"),
-    ("subband_freqs_hi_MHz", "subband_freq_hi_MHz"),
-    ("tree_indices",         "tree_index"),
-)
-
-
-class _CaptureFd:
-    """Context manager: captures everything written to file descriptor 'fd' (1 or 2),
-    including by C++ threads."""
-
-    def __init__(self, fd):
-        self.fd = fd
-
-    def __enter__(self):
-        self.tmp = tempfile.TemporaryFile()
-        self.saved_fd = os.dup(self.fd)
-        os.dup2(self.tmp.fileno(), self.fd)
-        return self
-
-    def __exit__(self, *args):
-        os.dup2(self.saved_fd, self.fd)
-        os.close(self.saved_fd)
-        self.tmp.seek(0)
-        self.text = self.tmp.read().decode(errors='replace')
-        self.tmp.close()
+from .utils import SIFTER_EVENT_FIELDS, CaptureFd, SifterServer, check_message_events, expect_raises, random_events
 
 
 def _random_xmd(nbeams):
@@ -65,32 +28,6 @@ def _random_xmd(nbeams):
     xmd.beamset = random.randint(0, 1000)
     xmd.seq_per_frb_time_sample = random.randint(1, 400)
     return xmd
-
-
-def _random_events(beam_ids, n):
-    """An FrbEventList of 'n' random events, with beam ids drawn from 'beam_ids'.
-
-    Each member is filled in place or replaced by a numpy array (at random), so that
-    FrbSifterClient sees both C++-owned and numpy-owned arrays."""
-    values = {
-        'beam_ids': np.random.choice(np.array(beam_ids, dtype=np.int64), size=n),
-        'fpga_timestamps': np.random.randint(0, 2**40, size=n),
-        'dms': np.random.uniform(0, 3000, size=n),
-        'snrs': np.random.uniform(5, 100, size=n),
-        'rfi_probs': np.random.uniform(0, 1, size=n),
-        'widths_ms': np.random.uniform(0.1, 100, size=n),
-        'subband_freqs_lo_MHz': np.random.uniform(400, 600, size=n),
-        'subband_freqs_hi_MHz': np.random.uniform(600, 800, size=n),
-        'tree_indices': np.random.randint(0, 20, size=n),
-    }
-    ev = FrbEventList(n)
-    for name, arr in values.items():
-        if random.random() < 0.5:
-            getattr(ev, name)[:] = arr
-        else:
-            setattr(ev, name, arr.copy())
-    ev.check()
-    return ev
 
 
 def _copy(ev):
@@ -113,21 +50,7 @@ def _with_coverage(ev, ichunk, ibeam_start, ibeam_end, coarse_snr_max=None):
     return ret
 
 
-def _check_message_events(msg, expected):
-    assert len(msg.events) == expected.size, (len(msg.events), expected.size)
-    for attr, field in _FIELDS:
-        got = np.array([getattr(e, field) for e in msg.events])
-        assert np.array_equal(got.reshape(-1), getattr(expected, attr)), attr
 
-
-def _expect_raise(f, what):
-    """Calls f(), which must raise an exception whose text contains 'what'."""
-    try:
-        f()
-    except Exception as e:
-        assert what in str(e), (what, str(e))
-        return
-    raise AssertionError(f"expected an exception containing {what!r}")
 
 
 def _random_partition(nbeams):
@@ -147,14 +70,14 @@ def _test_event_list_basics():
     """FrbEventList: fill in place, check(), append(), concatenate(), and empty lists."""
 
     sizes = [random.choice([0, random.randint(1, 10)]) for _ in range(random.randint(1, 4))]
-    lists = [_random_events([7, 8, 9], n) for n in sizes]
+    lists = [random_events([7, 8, 9], n) for n in sizes]
     for ev, n in zip(lists, sizes):
         assert ev.size == len(ev) == n
 
     cat = FrbEventList.concatenate(lists)
     cat.check()
     assert cat.size == sum(sizes)
-    for attr, _ in _FIELDS:
+    for attr, _ in SIFTER_EVENT_FIELDS:
         expected = np.concatenate([getattr(ev, attr) for ev in lists])
         assert np.array_equal(getattr(cat, attr), expected), attr
 
@@ -172,12 +95,12 @@ def _test_event_list_basics():
     assert empty.size == 0
 
     # check() fails after a member is replaced with the wrong length.
-    ev = _random_events([7], random.randint(0, 5))
-    attr = random.choice(_FIELDS)[0]
+    ev = random_events([7], random.randint(0, 5))
+    attr = random.choice(SIFTER_EVENT_FIELDS)[0]
     dtype = getattr(ev, attr).dtype
     wrong_size = (ev.size + random.choice([-1, 1])) if (ev.size > 0) else 1
     setattr(ev, attr, np.zeros(wrong_size, dtype=dtype))
-    _expect_raise(ev.check, "assertion")
+    expect_raises(Exception, ev.check, words="assertion")
 
 
 def _draw_coverage():
@@ -226,7 +149,7 @@ def _test_coverage():
     """FrbEventList coverage: set_coverage() and attribute assignment, check(), merging lists
     with coverage, and without_coverage()."""
 
-    ev = _random_events([7, 8, 9], random.randint(0, 5))
+    ev = random_events([7, 8, 9], random.randint(0, 5))
     assert not ev.has_coverage()
     assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarse_snr_max.size) == (-1, -1, -1, 0)
 
@@ -235,7 +158,7 @@ def _test_coverage():
         cg_size = 0 if (cg is None) else cg.size
 
         # Through set_coverage(), which also requires ichunk >= 0. A throw leaves the list unchanged.
-        ev = _random_events([7], random.randint(0, 3))
+        ev = random_events([7], random.randint(0, 3))
         if valid and (ichunk >= 0):
             ev.set_coverage(ichunk, b0, b1, cg)
             ev.check()
@@ -244,13 +167,13 @@ def _test_coverage():
             assert np.array_equal(ev.coarse_snr_max, cg if (cg_size > 0) else np.zeros(0))
             repr(ev)
         else:
-            _expect_raise(lambda: ev.set_coverage(ichunk, b0, b1, cg), "set_coverage" if (ichunk < 0) else "invalid coverage")
+            expect_raises(Exception, lambda: ev.set_coverage(ichunk, b0, b1, cg), words="set_coverage" if (ichunk < 0) else "invalid coverage")
             assert (ev.ichunk, ev.ibeam_start, ev.ibeam_end, ev.coarse_snr_max.size) == (-1, -1, -1, 0)
             ev.check()
 
         # By assigning the members one at a time, in random order, which bypasses
         # set_coverage(), so that only check() can catch invalid coverage.
-        ev = _random_events([7], random.randint(0, 3))
+        ev = random_events([7], random.randint(0, 3))
         assignments = [('ichunk', ichunk), ('ibeam_start', b0), ('ibeam_end', b1)]
         if cg is not None:
             assignments.append(('coarse_snr_max', cg))
@@ -261,21 +184,21 @@ def _test_coverage():
             ev.check()
             assert ev.has_coverage() == (ichunk >= 0)
         else:
-            _expect_raise(ev.check, "invalid coverage")
+            expect_raises(Exception, ev.check, words="invalid coverage")
 
     # append() and concatenate() raise when any input has coverage.
-    lists = [_random_events([7, 8], random.randint(0, 3)) for _ in range(random.randint(1, 4))]
+    lists = [random_events([7, 8], random.randint(0, 3)) for _ in range(random.randint(1, 4))]
     lists[random.randrange(len(lists))].set_coverage(random.randint(0, 100), 0, 2)
-    _expect_raise(lambda: FrbEventList.concatenate(lists), "has coverage")
+    expect_raises(Exception, lambda: FrbEventList.concatenate(lists), words="has coverage")
 
-    x = _random_events([7], random.randint(0, 3))
-    y = _random_events([7], random.randint(0, 3))
+    x = random_events([7], random.randint(0, 3))
+    y = random_events([7], random.randint(0, 3))
     random.choice([x, y]).set_coverage(random.randint(0, 100), 0, 1)
-    _expect_raise(lambda: x.append(y), "has coverage")
+    expect_raises(Exception, lambda: x.append(y), words="has coverage")
 
     # without_coverage(): a list with no coverage, which shares its arrays with the original.
     n = random.randint(1, 4)
-    ev = _random_events([7, 8], n)
+    ev = random_events([7, 8], n)
     ev.set_coverage(random.randint(0, 100), 0, 2, np.random.uniform(0, 50, size=2))
     w = ev.without_coverage()
     w.check()
@@ -296,7 +219,7 @@ def _test_equality():
     without it, lists of different sizes, and a non-FrbEventList."""
 
     n = random.randint(0, 5)
-    ev = _random_events([7, 8, 9], n)
+    ev = random_events([7, 8, 9], n)
 
     # With coverage (and a coarse_snr_max) at random.
     if random.random() < 0.7:
@@ -312,7 +235,7 @@ def _test_equality():
     # One element of one member.
     if n > 0:
         c = _deep_copy(ev)
-        attr = random.choice(_FIELDS)[0]
+        attr = random.choice(SIFTER_EVENT_FIELDS)[0]
         getattr(c, attr)[random.randrange(n)] += 1
         assert (ev != c) and not (ev == c), attr
 
@@ -334,7 +257,7 @@ def _test_equality():
         assert (ev != c) and not (ev == c), kind
         assert ev.without_coverage() != ev
 
-    assert _random_events([7], n + random.randint(1, 3)) != ev
+    assert random_events([7], n + random.randint(1, 3)) != ev
     assert not (ev == None) and (ev != None)
     assert not (ev == n) and (ev != n)
 
@@ -365,7 +288,7 @@ def _test_merging():
                 cg_all = np.random.uniform(0, 50, size=nbeams) if has_cg else None
 
                 for (b0, b1) in _random_partition(nbeams):
-                    ev = _random_events(beam_ids[b0:b1], random.randint(0, 3))
+                    ev = random_events(beam_ids[b0:b1], random.randint(0, 3))
                     chunk_events.append(_copy(ev))
                     cg = cg_all[b0:b1].copy() if has_cg else None
                     ev.set_coverage(int(ichunk), b0, b1, cg)
@@ -400,7 +323,7 @@ def _test_merging():
             assert msg.chunk_fpga_end == (ichunk + 1) * fpc
             assert msg.beam_set_id == xmd.beamset
             assert msg.from_simulator == from_simulator
-            _check_message_events(msg, events)
+            check_message_events(msg, events)
             if cg_all is None:
                 assert len(msg.coarsegrain_snr) == 0
             else:
@@ -442,7 +365,7 @@ def _test_merge_errors():
 
     def bad_beam_id(c):
         # An event whose beam id belongs to the other range, or to no beam at all.
-        ev = _random_events([random.choice(beam_ids[b:] + [10**7])], 1)
+        ev = random_events([random.choice(beam_ids[b:] + [10**7])], 1)
         send(c, ichunk, 0, b, ev)
 
     def bad_range(c):
@@ -480,14 +403,14 @@ def _test_merge_errors():
         for f, what in cases:
             with FrbSifterClient(server.addr) as c:
                 c.send_configuration(xmd, 256)
-                _expect_raise(lambda: f(c), what)
+                expect_raises(Exception, lambda: f(c), words=what)
                 # The client is now stopped: the next entry point raises the same error.
-                _expect_raise(c.wait_until_sent, what)
+                expect_raises(Exception, c.wait_until_sent, words=what)
             del c
 
         # send_events() before send_configuration().
         with FrbSifterClient(server.addr) as c:
-            _expect_raise(lambda: send(c, ichunk, 0, nbeams), "before send_configuration")
+            expect_raises(Exception, lambda: send(c, ichunk, 0, nbeams), words="before send_configuration")
         del c
 
 
@@ -506,12 +429,12 @@ def _test_configuration():
     with SifterServer() as server:
         server.servicer.reject_config = True
         with FrbSifterClient(server.addr) as c:
-            _expect_raise(lambda: c.send_configuration(xmd, 256), "rejected the configuration")
+            expect_raises(Exception, lambda: c.send_configuration(xmd, 256), words="rejected the configuration")
         del c
 
     with FrbSifterClient(f'127.0.0.1:{_free_port()}') as c:
         t0 = time.monotonic()
-        _expect_raise(lambda: c.send_configuration(xmd, 256), "CheckConfiguration RPC")
+        expect_raises(Exception, lambda: c.send_configuration(xmd, 256), words="CheckConfiguration RPC")
         assert time.monotonic() - t0 < 10.0
 
 
@@ -525,10 +448,10 @@ def _test_ping():
 
     with FrbSifterClient(f'127.0.0.1:{_free_port()}') as c:
         t0 = time.monotonic()
-        _expect_raise(lambda: c.ping(timeout_ms=200), "isn't reachable")
+        expect_raises(Exception, lambda: c.ping(timeout_ms=200), words="isn't reachable")
         assert time.monotonic() - t0 < 1.5
         # ping() is an entry point: its failure stops the client.
-        _expect_raise(c.wait_until_sent, "isn't reachable")
+        expect_raises(Exception, c.wait_until_sent, words="isn't reachable")
 
 
 def _test_failures():
@@ -554,14 +477,14 @@ def _test_failures():
         server.servicer.stall[ibad * fpc] = 3 * timeout
         with FrbSifterClient(server.addr, timeout=timeout) as c:
             send_all(c)
-            _expect_raise(c.wait_until_sent, "was not delivered")
+            expect_raises(Exception, c.wait_until_sent, words="was not delivered")
         del c
 
     # With drop_on_failure=True, the message is dropped and counted, and later messages arrive.
     with SifterServer() as server:
         server.servicer.stall[ibad * fpc] = 3 * timeout
         with FrbSifterClient(server.addr, timeout=timeout, drop_on_failure=True) as c:
-            with _CaptureFd(1) as cap:
+            with CaptureFd(1) as cap:
                 send_all(c)
                 c.wait_until_sent()
             assert c.get_num_dropped() == 1
@@ -575,7 +498,7 @@ def _test_failures():
     with SifterServer() as server:
         server.servicer.reject.add(ibad * fpc)
         with FrbSifterClient(server.addr) as c:
-            with _CaptureFd(2) as cap:
+            with CaptureFd(2) as cap:
                 send_all(c)
                 c.wait_until_sent()
             assert c.get_num_dropped() == 0
@@ -599,16 +522,16 @@ def _test_shutdown():
         c = FrbSifterClient(server.addr)
         c.send_configuration(xmd, tspc)
         for ichunk in range(nchunks):
-            c.send_events(_with_coverage(_random_events(list(xmd.beam_ids), 1), ichunk, 0, nbeams))
+            c.send_events(_with_coverage(random_events(list(xmd.beam_ids), 1), ichunk, 0, nbeams))
         c.send_events(_with_coverage(FrbEventList(), nchunks, 0, 1))   # a partial chunk
 
-        with _CaptureFd(2) as cap:
+        with CaptureFd(2) as cap:
             c.close(drain_timeout=10.0)
         assert 'abandoning chunk' in cap.text, cap.text
         assert [m.chunk_fpga_start for m in server.servicer.get_messages()] == [i * fpc for i in range(nchunks)]
 
         # After close(), entry points raise, and close() is idempotent.
-        _expect_raise(c.wait_until_sent, "called on stopped instance")
+        expect_raises(Exception, c.wait_until_sent, words="called on stopped instance")
         c.close()
         del c
 

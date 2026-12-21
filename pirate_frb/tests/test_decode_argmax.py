@@ -39,9 +39,9 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import (DedispersionConfig, DedispersionPlan, DedispersionTree,
-                               FrbEventList, ReferenceDedisperser, ReferencePeakFindingKernel,
-                               XEngineMetadata)
+                               FrbEventList, ReferenceDedisperser, ReferencePeakFindingKernel)
 from ..utils import atomic_print
+from .grouper_utils import draw_dcores, encode_token, make_xmd
 
 
 ####################################################################################################
@@ -170,7 +170,7 @@ def _decode(plan, token, itree, idm_coarse, itime_coarse):
 
     Decoding is a DedispersionPlan method (the vectorized form is checked against it by
     check_batch_decode()). The plan needs no Dcore: the token records the Dcore of the
-    kernel it is meant for (see _token())."""
+    kernel it is meant for (see encode_token())."""
     return plan.decode_argmax(token, itree, idm_coarse, itime_coarse)
 
 
@@ -288,10 +288,8 @@ def _check_frb_event_list_random(config, tuples):
     """
     nbeams = config.beams_per_gpu
     beam_ids = random.sample(range(1000), nbeams)
-    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges),
-                                        beam_ids, 1.0)
-    xmd.dt_ns_per_seq = random.randint(1000, 10000)
-    xmd.seq_per_frb_time_sample = random.randint(1, 512)
+    xmd = make_xmd(config, beam_ids, {'dt_ns_per_seq': random.randint(1000, 10000),
+                                      'seq_per_frb_time_sample': random.randint(1, 512)})
 
     cfg2 = DedispersionConfig.from_yaml_string(config.to_yaml_string())
     cfg2.time_sample_ms = xmd.dt_ns_per_seq * xmd.seq_per_frb_time_sample / 1.0e6
@@ -348,18 +346,6 @@ def _num_chunks(plan, r_top, nt_in):
     return depth // nt_in + 2
 
 
-def _draw_dcores(plan):
-    """Per-tree peak-finder core factors: a random power of two dividing each tree's Dout.
-
-    DRAWN rather than taken from the cdd2 registry, which pins Dcore = min(Dout, 8) and so
-    differs from Dout only at dd_rank >= 7. Dcore is a property of the peak-finding kernel,
-    and a ReferencePeakFindingKernel accepts any legal value, so drawing it exercises the
-    token time-quantization rule dt = min(Dcore, 2^level) at every Dcore a kernel could have.
-    """
-    return [2 ** random.randrange(int(tree.time_downsampling).bit_length())
-            for tree in plan.trees]
-
-
 def _fresh_rdd(plan, dcores):
     """ReferenceDedisperser in tree-domain-input mode, with all pf weights = 1.
 
@@ -382,7 +368,7 @@ def _eval_tokens(rdd, plan, itree, argmax_token_by_beam):
     """
     tree = plan.trees[itree]
     B = plan.beams_per_batch
-    default = _token(0, 0, rdd.pf_kernels[itree].Dcore)
+    default = encode_token(m=0, mu=0, dcore=rdd.pf_kernels[itree].Dcore)
     argmax_token = np.full((B, tree.ndm_out, tree.nt_out), default, dtype=np.uint32)
     for b, token in argmax_token_by_beam.items():
         argmax_token[b, :, :] = token
@@ -433,14 +419,7 @@ def _membership_sweep(plan, dcores, tree_bands, C, chans):
 # P1/P2/P3 probes for sampled (itree, token, idm, itout) tuples.
 
 
-def _token(m, mu, dcore, p=0, t=0):
-    """An argmax token, (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24), where the Dcore
-    field is c = log2(dcore) + 1; see PeakFindingKernel.hpp. 'dcore' is the Dcore of the
-    kernel the token is meant for."""
-    dcore = int(dcore)
-    assert (dcore > 0) and (dcore & (dcore - 1)) == 0, dcore
-    c = dcore.bit_length()    # = log2(dcore) + 1
-    return t | (p << 8) | (c << 13) | (m << 16) | (mu << 24)
+
 
 
 def _sample_tuples(plan, kinfo, interesting_ms, ntuples):
@@ -464,7 +443,7 @@ def _sample_tuples(plan, kinfo, interesting_ms, ntuples):
         dt = min(Dcore, 2 ** lpf)
         nsamp = Dout // dt
         t = _pick([0, nsamp - 1, random.randrange(nsamp)]) * dt
-        token = _token(m, mu, Dcore, p, t)
+        token = encode_token(m=m, mu=mu, dcore=Dcore, p=p, t=t)
 
         idm = _pick([0, tree.ndm_out - 1, random.randrange(tree.ndm_out)])
         itout = _pick([0, tree.nt_out - 1, random.randrange(tree.nt_out)])
@@ -559,7 +538,7 @@ def _check_bad_tokens(plan, kinfo):
     # Every token below carries a VALID Dcore field (the tree's own Dcore), so that it is
     # rejected for the reason its comment names, not for its Dcore field. 'cf' is the field
     # alone: the token m = mu = p = t = 0.
-    cf = _token(0, 0, Dcore)
+    cf = encode_token(m=0, mu=0, dcore=Dcore)
 
     # m and mu have a byte each, so each has its own smallest out-of-range value: m < fs.M
     # and mu < 2^K, checked separately -- a reader never needs K to parse a token.
@@ -584,7 +563,7 @@ def _check_bad_tokens(plan, kinfo):
     # does not divide Dout (when 2*Dout fits the field's limit of 64).
     expect_throw(0, itree, 0, 0)                 # no Dcore field
     if 2 * Dout <= 64:
-        expect_throw(_token(0, 0, 2 * Dout), itree, 0, 0)   # field's Dcore does not divide Dout
+        expect_throw(encode_token(m=0, mu=0, dcore=2 * Dout), itree, 0, 0)   # field's Dcore does not divide Dout
 
 
 def _check_dm_grid(plan, kinfo):
@@ -613,7 +592,7 @@ def _check_dm_grid(plan, kinfo):
         for m in range(M):
             for mu in range(1 << K):
                 for idm in (0, tree.ndm_out // 2, tree.ndm_out - 1):
-                    tok = _token(m, mu, Dcore)
+                    tok = encode_token(m=m, mu=mu, dcore=Dcore)
                     fmin, fmax, tlo, thi, p = _decode(plan, tok, itree, idm, 0)
                     _, _, dm, _, _ = plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
                     d = dm / dpd
@@ -657,7 +636,7 @@ def _test_pf_kernel_quantization(ntrials=None):
         t = random.randrange(dout // dt) * dt
         tout = random.randrange(nt_out)
         T_exp = tout * dout + t + dt - 1     # decode_argmax's trailing-sample formula
-        token = _token(0, 0, dcore, p, t)
+        token = encode_token(m=0, mu=0, dcore=dcore, p=p, t=t)
 
         for tail_probe in (False, True):
             kern = ReferencePeakFindingKernel(
@@ -711,7 +690,7 @@ def test_decode_argmax():
     # emit the tokens are the authority on Dcore and K. The sweeps below enumerate every
     # (m, mu) pair, 0 <= m < M and 0 <= mu < 2^K, which is exactly the set of legal token
     # multiplet fields. (The out-of-range checks are per field: see _check_bad_tokens().)
-    dcores = _draw_dcores(plan)
+    dcores = draw_dcores(plan)
     scout = ReferenceDedisperser(plan, sophistication=0, tree_domain_input=True, Dcores=dcores)
     kinfo = [(k.M, k.P, k.Dout, k.Dcore, k.xdm_rank) for k in scout.pf_kernels]
     del scout
@@ -751,10 +730,10 @@ def test_decode_argmax():
         first, last = {}, {}
         for m in range(M):
             for mu in range(1 << K):
-                fmin, fmax, _, _, _ = _decode(plan, _token(m, mu, Dcore), itree, 0, 0)
+                fmin, fmax, _, _, _ = _decode(plan, encode_token(m=m, mu=mu, dcore=Dcore), itree, 0, 0)
                 first.setdefault((fmin, fmax), (m, mu))
                 last[(fmin, fmax)] = (m, mu)
-        tree_bands.append([(_token(m, mu, Dcore), fmn, fmx) for (fmn, fmx), (m, mu) in first.items()])
+        tree_bands.append([(encode_token(m=m, mu=mu, dcore=Dcore), fmn, fmx) for (fmn, fmx), (m, mu) in first.items()])
         interesting_ms.append(sorted(set(first.values()) | set(last.values())))
 
     # Membership sweep channels: subband edges +-1 (off-by-one killers) + a few random.

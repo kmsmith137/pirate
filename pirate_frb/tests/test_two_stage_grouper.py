@@ -32,8 +32,9 @@ import tempfile
 import numpy as np
 
 from ..utils import atomic_print
+from .grouper_utils import encode_token, make_xmd, random_valid_tokens
+from .utils import expect_raises
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
-from ..core import XEngineMetadata
 
 
 # The keys of a 'two_stage' block, besides type and snr_threshold.
@@ -100,37 +101,7 @@ def _random_plan(rng, max_toplevel_rank=9, beams=False):
         return (config, plan, seq, dt_ns)
 
 
-def _token(t, p, dcore, m, mu):
-    """An argmax token (see PeakFindingKernel.hpp): Dcore field c = log2(dcore) + 1."""
-    return int(t) | (int(p) << 8) | (int(dcore).bit_length() << 13) | (int(m) << 16) | (int(mu) << 24)
 
-
-def _random_valid_tokens(rng, plan, itree, shape):
-    """Random valid argmax tokens for tree 'itree' (uint32 numpy array of the given shape), each
-    with a random Dcore dividing the tree's output downsampling."""
-    t = plan.trees[itree]
-    fs = t.frequency_subbands
-    dout = t.nt_ds // t.nt_out
-    K = int(t.dm_downsampling).bit_length() - 1 - fs.pf_rank
-    dcore = 2 ** rng.integers(0, min(dout, 64).bit_length(), size=shape)
-    p = rng.integers(0, t.nprofiles, size=shape)
-    lpf = np.where(p > 0, (p - 1) // 3, 0)
-    dt = np.minimum(dcore, 2 ** lpf)
-    tt = rng.integers(0, dout // dt) * dt
-    m = rng.integers(0, fs.M, size=shape)
-    mu = rng.integers(0, 1 << K, size=shape)
-    c = np.log2(dcore).astype(np.int64) + 1
-    return (tt | (p << 8) | (c << 13) | (m << 16) | (mu << 24)).astype(np.uint32)
-
-
-def _raises(f, words, what):
-    """Checks that f() raises ValueError or TypeError, and that its text contains each of 'words'."""
-    try:
-        f()
-    except (ValueError, TypeError) as e:
-        assert all(w in str(e) for w in words), f'{what}: expected {words} in the message, got: {e}'
-        return
-    raise AssertionError(f'{what}: should have raised')
 
 
 ####################################################################################################
@@ -182,9 +153,9 @@ def test_validate_config():
         words = ['timeout_policy']
 
     bad = GrouperConfig('two_stage', gc.snr_threshold, p)
-    _raises(lambda: TwoStageGrouper.validate_config(bad), words, f'validate_config(), mutation {mutation}')
-    _raises(lambda: bad.validate(), words, f'GrouperConfig.validate(), mutation {mutation}')
-    _raises(lambda: TwoStageGrouper.validate_config(GrouperConfig('toy', 9.0)), ['two_stage'], 'wrong type')
+    expect_raises((ValueError, TypeError), lambda: TwoStageGrouper.validate_config(bad), words=words, what=f'validate_config(), mutation {mutation}')
+    expect_raises((ValueError, TypeError), lambda: bad.validate(), words=words, what=f'GrouperConfig.validate(), mutation {mutation}')
+    expect_raises((ValueError, TypeError), lambda: TwoStageGrouper.validate_config(GrouperConfig('toy', 9.0)), words=['two_stage'], what='wrong type')
 
 
 ####################################################################################################
@@ -212,7 +183,7 @@ def test_decoder(ntokens=300):
     itime = np.zeros(ntokens, dtype=np.int64)
     for i in range(ntokens):
         t = plan.trees[itree[i]]
-        tok[i] = _random_valid_tokens(rng, plan, itree[i], (1,))[0]
+        tok[i] = random_valid_tokens(rng, plan, itree[i], (1,))[0]
         idm[i] = rng.choice([0, t.ndm_out - 1, rng.integers(t.ndm_out)])
         itime[i] = rng.choice([0, t.nt_out - 1, rng.integers(t.nt_out)])
     chunk = np.where(rng.uniform(size=ntokens) < 0.5, 0, rng.integers(0, 10**6, size=ntokens))
@@ -243,7 +214,7 @@ def test_decoder(ntokens=300):
         t = plan.trees[i]
         dout = t.nt_ds // t.nt_out
         cases = [(0, ArgmaxDecodeStatus.INVALID_DCORE), (0xffffffff, ArgmaxDecodeStatus.INVALID_SENTINEL)]
-        cases += [(c << 13, ArgmaxDecodeStatus.INVALID_DCORE) for c in range(1, 8) if dout % (1 << (c - 1))]
+        cases += [(encode_token(dcore=1 << (c - 1)), ArgmaxDecodeStatus.INVALID_DCORE) for c in range(1, 8) if dout % (1 << (c - 1))]
         for (bad, status) in cases:
             try:
                 dec.decode(_raw([i], [0], [0], [bad], [0]))
@@ -369,10 +340,7 @@ class _Stream:
         self.config.grouper = self.block
         self.plan = plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False)
         self.beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=plan.beams_per_gpu, replace=False))
-        self.xmd = XEngineMetadata.make_fiducial(list(self.config.zone_nfreq), list(self.config.zone_freq_edges),
-                                                 self.beam_ids, 1.0)
-        self.xmd.seq_per_frb_time_sample = seq
-        self.xmd.dt_ns_per_seq = dt_ns
+        self.xmd = make_xmd(self.config, self.beam_ids, {'seq_per_frb_time_sample': seq, 'dt_ns_per_seq': dt_ns})
         self.initial_chunk = int(rng.choice([0, rng.integers(1, 10**6)]))
         self.nchunks = nchunks if (nchunks is not None) else int(rng.integers(1, 6))
         self.dtype = np.dtype(self.config.dtype)
@@ -389,7 +357,7 @@ class _Stream:
             special = rng.uniform(size=x.shape) < p_special
             x[special] = rng.choice([np.nan, np.inf, -np.inf], size=special.sum())
             self.snr.append(x)
-            tok = _random_valid_tokens(rng, plan, itree, x.shape)
+            tok = random_valid_tokens(rng, plan, itree, x.shape)
             tok[rng.uniform(size=x.shape) < p_unwritten] = 0
             self.tok.append(tok)
 
@@ -676,10 +644,8 @@ class _OneBeam:
         self.config.beams_per_gpu = self.config.beams_per_batch = self.config.num_active_batches = 1
         self.plan = DedispersionPlan(self.config, mega_ringbuf=False, gpu_kernels=False)
         self.beam_ids = [stream.beam_ids[ib]]
-        self.xmd = XEngineMetadata.make_fiducial(list(self.config.zone_nfreq), list(self.config.zone_freq_edges),
-                                                 self.beam_ids, 1.0)
-        self.xmd.seq_per_frb_time_sample = stream.xmd.seq_per_frb_time_sample
-        self.xmd.dt_ns_per_seq = stream.xmd.dt_ns_per_seq
+        self.xmd = make_xmd(self.config, self.beam_ids, {'seq_per_frb_time_sample': stream.xmd.seq_per_frb_time_sample,
+                                                         'dt_ns_per_seq': stream.xmd.dt_ns_per_seq})
         self.initial_chunk = stream.initial_chunk
         self.nchunks = stream.nchunks
         self.dtype = stream.dtype

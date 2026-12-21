@@ -39,9 +39,11 @@ import warnings
 
 import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, XEngineMetadata
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..utils import atomic_print
+from .grouper_utils import encode_token, make_xmd
+from .utils import expect_raises
 
 
 _PAGE = 4096
@@ -108,13 +110,13 @@ class _Case:
         }
         if rng.integers(2):
             self.kw['unix_ns_at_seq_0'] = max(self.kw['unix_ns_at_seq_0'], 1)
-            self.kw['xengine_metadata_yaml'] = _make_xmd(self.config, beam_id, timing | {'unix_ns_at_seq_0': self.kw['unix_ns_at_seq_0']})
+            self.kw['xengine_metadata_yaml'] = make_xmd(self.config, [beam_id], timing | {'unix_ns_at_seq_0': self.kw['unix_ns_at_seq_0']}).to_yaml_string()
         if rng.integers(2):
             self.kw['input_path'] = f'/data/acq_{int(rng.integers(1000))}'
 
         # Random bytes viewed as the dtype: every bit pattern, NaNs and infinities included. Per
-        # tree, one valid token at a random cell, for the decode() check: (1 << 13) | (p << 8) is
-        # Dcore field 1 and profile p, everything else 0, which decodes in any tree.
+        # tree, one valid token at a random cell, for the decode() check: Dcore 1 and profile p,
+        # everything else 0, which decodes in any tree.
         snr_dt = np.dtype(self.config.dtype)
         (self.snr, self.tok, self.cells) = ([], [], [])
         for t in self.plan.trees:
@@ -123,7 +125,7 @@ class _Case:
             self.snr.append(np.frombuffer(rng.bytes(n * snr_dt.itemsize), dtype=snr_dt).reshape(shape))
             tok = np.frombuffer(rng.bytes(n * 4), dtype=np.uint32).reshape(shape).copy()
             cell = tuple(int(rng.integers(m)) for m in shape)
-            tok[cell] = (1 << 13) | (int(rng.integers(int(t.nprofiles))) << 8)
+            tok[cell] = encode_token(dcore=1, p=int(rng.integers(int(t.nprofiles))))
             self.tok.append(tok)
             self.cells.append(cell)
 
@@ -131,16 +133,6 @@ class _Case:
         """Chunk c's arrays, as write_chunk() takes them: each randomly (1, ndm, nt) or (ndm, nt),
         and numpy or (half the time, if there is a GPU) cupy."""
         return ([_as_input(a[c], rng) for a in self.snr], [_as_input(a[c], rng) for a in self.tok])
-
-
-def _make_xmd(config, beam_id, timing):
-    """X-engine metadata (a yaml string) for one beam, with the config's frequency zones and the
-    given timing."""
-    md = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), [beam_id], 1.0)
-    for (k, v) in timing.items():
-        # XEngineMetadata needs unix_ns_at_seq_0 > 0 (a snrmap file's timing may have 0).
-        setattr(md, k, max(v, 1) if (k == 'unix_ns_at_seq_0') else v)
-    return md.to_yaml_string()
 
 
 @functools.lru_cache(maxsize=None)
@@ -170,15 +162,6 @@ def _write(path, case, rng):
 def _bitwise_equal(a, b):
     (a, b) = (np.asarray(a), np.asarray(b))
     return (a.shape == b.shape) and (a.dtype == b.dtype) and np.array_equal(a.view(np.uint8), b.view(np.uint8))
-
-
-def _expect(exc_type, f, *args, **kwargs):
-    """Calls f(*args, **kwargs), which must raise exc_type. Returns the exception."""
-    try:
-        f(*args, **kwargs)
-    except exc_type as e:
-        return e
-    raise AssertionError(f'{getattr(f, "__name__", f)}() did not raise {exc_type.__name__}')
 
 
 def _check_read_back(path, case, rng):
@@ -238,8 +221,8 @@ def _check_read_back(path, case, rng):
         assert r.chunk_seq(c) == seq
         assert r.chunk_time_unix_ns(c) == kw['unix_ns_at_seq_0'] + seq * kw['dt_ns_per_seq']
 
-    _expect(IndexError, r.coarse_snr, plan.ntrees)
-    _expect(IndexError, r.argmax_token, -1)
+    expect_raises(IndexError, r.coarse_snr, plan.ntrees)
+    expect_raises(IndexError, r.argmax_token, -1)
 
 
 def _check_python_asdf(asdf, path, case, rng):
@@ -356,7 +339,7 @@ def _check_corruption(asdf, tmpdir, path, case, rng):
         f.write(bytes([x ^ 0xff]))
 
     r = SnrMapFile(bad)
-    _expect(ValueError, r.verify)
+    expect_raises(ValueError, r.verify)
     del r
 
     def read_with_python_asdf():
@@ -364,7 +347,7 @@ def _check_corruption(asdf, tmpdir, path, case, rng):
             for t in af['pirate_snrmap']['trees']:
                 np.asarray(t['coarse_snr']).view(np.uint8).sum()
                 np.asarray(t['argmax_token']).view(np.uint8).sum()
-    _expect(ValueError, read_with_python_asdf)
+    expect_raises(ValueError, read_with_python_asdf)
     gc.collect()
     os.unlink(bad)
 
@@ -378,7 +361,7 @@ def _check_refused_headers(tmpdir, path, case, rng):
     def expect_refused(data, what=''):
         with open(bad, 'wb') as f:
             f.write(data)
-        e = _expect(ValueError, SnrMapFile, bad)
+        e = expect_raises(ValueError, SnrMapFile, bad)
         assert (bad in str(e)) and (what in str(e)), (what, str(e))
         os.unlink(bad)
 
@@ -473,12 +456,12 @@ def _check_writer_refusals(tmpdir, path, case, rng):
     make = lambda p, nchunks=case.nchunks: SnrMapWriter(p, case.config, nchunks, **case.kw)
 
     # A second writer of an existing file.
-    _expect(FileExistsError, make, path)
+    expect_raises(FileExistsError, make, path)
 
     # A second writer while the first one's NAME.tmp exists.
     p = os.path.join(tmpdir, 'concurrent.asdf')
     w = make(p)
-    _expect(FileExistsError, make, p)
+    expect_raises(FileExistsError, make, p)
     w.abort()
     w.abort()      # idempotent
     assert not os.path.exists(p + '.tmp')
@@ -489,7 +472,7 @@ def _check_writer_refusals(tmpdir, path, case, rng):
     for c in range(k):
         w.write_chunk(*case.chunk_arrays(c, rng), ichunk=i0 + c)
     d = int(rng.choice([d for d in (-2, -1, 1, 2) if i0 + k + d >= 0]))
-    _expect(ValueError, w.write_chunk, *case.chunk_arrays(k, rng), ichunk=i0 + k + d)
+    expect_raises(ValueError, w.write_chunk, *case.chunk_arrays(k, rng), ichunk=i0 + k + d)
     w.abort()
     assert not os.path.exists(p) and not os.path.exists(p + '.tmp')
 
@@ -499,7 +482,7 @@ def _check_writer_refusals(tmpdir, path, case, rng):
     w = make(p, nchunks=1)
     w.write_chunk(*case.chunk_arrays(0, rng), ichunk=i0)
     shutil.copy(path, p)
-    _expect(FileExistsError, w.close)
+    expect_raises(FileExistsError, w.close)
     assert not os.path.exists(p + '.tmp')
     assert open(p, 'rb').read() == raw
     os.unlink(p)
@@ -507,7 +490,7 @@ def _check_writer_refusals(tmpdir, path, case, rng):
     # A config whose sample time disagrees with the timing (by more than 1e-9, relative).
     config = case.config.clone()
     config.time_sample_ms *= 1 + float(rng.choice([-1, 1])) * 10.0**rng.uniform(-8, -2)
-    e = _expect(ValueError, SnrMapWriter, os.path.join(tmpdir, 'tsamp.asdf'), config, case.nchunks, **case.kw)
+    e = expect_raises(ValueError, SnrMapWriter, os.path.join(tmpdir, 'tsamp.asdf'), config, case.nchunks, **case.kw)
     assert 'time_sample_ms' in str(e), str(e)
 
     # X-engine metadata of another beam, or with other timing.
@@ -519,8 +502,8 @@ def _check_writer_refusals(tmpdir, path, case, rng):
         (beam_id, what) = (case.kw['beam_id'], str(rng.choice(list(timing))))
         timing[what] += int(rng.integers(1, 1000))
     kw = dict(case.kw, unix_ns_at_seq_0=max(case.kw['unix_ns_at_seq_0'], 1),
-              xengine_metadata_yaml=_make_xmd(case.config, beam_id, timing))
-    e = _expect(ValueError, SnrMapWriter, os.path.join(tmpdir, 'xmd.asdf'), case.config, case.nchunks, **kw)
+              xengine_metadata_yaml=make_xmd(case.config, [beam_id], timing).to_yaml_string())
+    e = expect_raises(ValueError, SnrMapWriter, os.path.join(tmpdir, 'xmd.asdf'), case.config, case.nchunks, **kw)
     assert ('X-engine metadata' in str(e)) and (what in str(e)), (what, str(e))
     assert not any(n.startswith(('tsamp', 'xmd')) for n in os.listdir(tmpdir)), os.listdir(tmpdir)
 
@@ -531,7 +514,7 @@ def _check_writer_refusals(tmpdir, path, case, rng):
         k = int(rng.integers(case.nchunks))
         for c in range(case.nchunks):
             if c == k:
-                _expect(ValueError, w.write_chunk, *_bad_chunk(case, c, rng), ichunk=i0 + c)
+                expect_raises(ValueError, w.write_chunk, *_bad_chunk(case, c, rng), ichunk=i0 + c)
             w.write_chunk(*case.chunk_arrays(c, rng), ichunk=i0 + c)
     r = SnrMapFile(p, verify=True)
     for itree in range(case.plan.ntrees):

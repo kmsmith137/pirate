@@ -1,13 +1,18 @@
-"""Shared helpers for the loopback tests (test --net, test --serv, test --sifter)."""
+"""Shared test helpers: for the loopback tests (test --net, test --serv, test --sifter), and
+generic ones (CaptureFd, expect_raises(), random_events(), check_message_events()). Grouper
+helpers are in grouper_utils.py."""
 
+import os
 import random
+import tempfile
 import threading
 import time
 from concurrent import futures
 
 import grpc
+import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig
+from ..pirate_pybind11 import DedispersionConfig, FrbEventList
 from ..rpc.grpc import frb_sifter_pb2, frb_sifter_pb2_grpc
 
 
@@ -125,3 +130,98 @@ class SifterServer:
 
     def __exit__(self, *args):
         self.server.stop(grace=1.0).wait()
+
+
+####################################################################################################
+#
+# Generic helpers
+
+
+class CaptureFd:
+    """Context manager: captures everything written to file descriptor 'fd' (1 or 2), including
+    by C++ threads, as the string 'text' (set on exit)."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def __enter__(self):
+        self.tmp = tempfile.TemporaryFile()
+        self.saved_fd = os.dup(self.fd)
+        os.dup2(self.tmp.fileno(), self.fd)
+        return self
+
+    def __exit__(self, *args):
+        os.dup2(self.saved_fd, self.fd)
+        os.close(self.saved_fd)
+        self.tmp.seek(0)
+        self.text = self.tmp.read().decode(errors='replace')
+        self.tmp.close()
+
+
+def expect_raises(exc, f, *args, words=(), what=None, **kwargs):
+    """Calls f(*args, **kwargs), which must raise 'exc' (an exception type, or a tuple of them)
+    whose message contains every string in 'words' (a str counts as one word). Returns the
+    exception. An AssertionError from f() propagates, even if 'exc' would catch it: it is a
+    failed check, not the expected error. 'what', if given, names the case in the failure
+    message."""
+
+    who = f'{what}: ' if what else ''
+    words = [words] if isinstance(words, str) else list(words)
+    try:
+        f(*args, **kwargs)
+    except AssertionError:
+        raise
+    except exc as e:
+        missing = [w for w in words if w not in str(e)]
+        assert not missing, f"{who}expected {missing} in the exception's message, got: {e}"
+        return e
+    raise AssertionError(f'{who}should have raised' + (f', naming {words}' if words else ''))
+
+
+# (FrbEventList member, the sifter proto's FrbEvent field)
+SIFTER_EVENT_FIELDS = (
+    ("beam_ids",             "beam_id"),
+    ("fpga_timestamps",      "fpga_timestamp"),
+    ("dms",                  "dm"),
+    ("snrs",                 "snr"),
+    ("rfi_probs",            "rfi_prob"),
+    ("widths_ms",            "width_ms"),
+    ("subband_freqs_lo_MHz", "subband_freq_lo_MHz"),
+    ("subband_freqs_hi_MHz", "subband_freq_hi_MHz"),
+    ("tree_indices",         "tree_index"),
+)
+
+
+def random_events(beam_ids, n):
+    """An FrbEventList of 'n' random events, with beam ids drawn from 'beam_ids'.
+
+    Each member is filled in place or replaced by a numpy array (at random), so that a consumer
+    (e.g. FrbSifterClient) sees both C++-owned and numpy-owned arrays."""
+    values = {
+        'beam_ids': np.random.choice(np.array(beam_ids, dtype=np.int64), size=n),
+        'fpga_timestamps': np.random.randint(0, 2**40, size=n),
+        'dms': np.random.uniform(0, 3000, size=n),
+        'snrs': np.random.uniform(5, 100, size=n),
+        'rfi_probs': np.random.uniform(0, 1, size=n),
+        'widths_ms': np.random.uniform(0.1, 100, size=n),
+        'subband_freqs_lo_MHz': np.random.uniform(400, 600, size=n),
+        'subband_freqs_hi_MHz': np.random.uniform(600, 800, size=n),
+        'tree_indices': np.random.randint(0, 20, size=n),
+    }
+    ev = FrbEventList(n)
+    for name, arr in values.items():
+        if random.random() < 0.5:
+            getattr(ev, name)[:] = arr
+        else:
+            setattr(ev, name, arr.copy())
+    ev.check()
+    return ev
+
+
+def check_message_events(msg, expected):
+    """Checks that a sifter message's events (a proto message's 'events') equal the FrbEventList
+    'expected', member by member."""
+    assert len(msg.events) == expected.size, (len(msg.events), expected.size)
+    for attr, field in SIFTER_EVENT_FIELDS:
+        got = np.array([getattr(e, field) for e in msg.events])
+        assert np.array_equal(got.reshape(-1), getattr(expected, attr)), attr

@@ -51,8 +51,9 @@ from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
-from .test_decode_argmax import _token, _draw_dcores
-from .test_sifter_client import _CaptureFd
+from .grouper_utils import (expected_chunk_line, grouper_file_text, make_xmd, random_timing,
+                            random_token_arrays, token_has_dcore)
+from .utils import CaptureFd
 
 
 
@@ -60,15 +61,6 @@ def _coarse_snr_max(events):
     """The coarse_snr_max of a one-beam FrbEventList (a float), or None if it has none (e.g. the
     first call of the two-stage grouper, which reports one chunk late)."""
     return float(events.coarse_snr_max[0]) if (events.coarse_snr_max.size > 0) else None
-
-def _expect_raise(f, words):
-    try:
-        f()
-    except (ValueError, RuntimeError, TypeError) as e:
-        assert all(w in str(e) for w in words), (words, str(e))
-        return
-    raise AssertionError(f'should have raised, naming {words}')
-
 
 def test_offline_grouper(iteration):
     tmpdir = tempfile.mkdtemp(prefix='pirate_test_offline_grouper_')
@@ -264,10 +256,7 @@ class _Case:
 
         # Timing. XEngineMetadata's sample time is an integer number of FPGA counts, so the
         # config's time_sample_ms is set to match it.
-        self.timing = {'seq_per_frb_time_sample': int(rng.integers(1, 513)),
-                       'dt_ns_per_seq': int(rng.integers(1000, 10001)),
-                       'unix_ns_at_seq_0': int(rng.integers(1, 2 * 10**18))}
-        config.time_sample_ms = self.timing['dt_ns_per_seq'] * self.timing['seq_per_frb_time_sample'] / 1.0e6
+        self.timing = random_timing(rng, config)
         config = DedispersionConfig.from_yaml_string(config.to_yaml_string())
         file_config = config.clone()
 
@@ -295,7 +284,7 @@ class _Case:
             self.file_grouper = None if (rng.uniform() < 0.5) else _other_grouper(config, eff, rng)
             self.config_file = os.path.join(tmpdir, 'grouper_config.yml')
             if self.source_mode.startswith('-c grouper-only'):
-                text = 'grouper:\n' + ''.join(f'    {line}\n' for line in src.to_yaml_string().splitlines())
+                text = grouper_file_text(src)
             else:
                 c = config.clone()          # a full config, whose other keys are ignored
                 c.grouper = src
@@ -335,7 +324,7 @@ class _Case:
                     c += gap
                 nchunks = int(rng.integers(1, 7))
                 snr = _random_snr(self.plan, rng, nchunks, tau, self.mode)
-                tok = _random_tokens(self.plan, rng, nchunks)
+                tok = random_token_arrays(rng, self.plan, nchunks)
                 (fn, stored) = self._write(rng, naming, file_config, beam_id, c, snr, tok)
                 self.files[beam_id].append((fn, c, nchunks))
                 all_files.append(fn)
@@ -370,11 +359,7 @@ class _Case:
         stored = (self.xmd_mode == 'stored') or ((self.xmd_mode == 'mixed') and (rng.uniform() < 0.5))
         xmd_yaml = None
         if stored:
-            md = XEngineMetadata.make_fiducial(list(file_config.zone_nfreq), list(file_config.zone_freq_edges),
-                                               [beam_id], 1.0)
-            for (k, v) in self.timing.items():
-                setattr(md, k, v)
-            xmd_yaml = md.to_yaml_string()
+            xmd_yaml = make_xmd(file_config, [beam_id], self.timing).to_yaml_string()
 
         nchunks = snr[0].shape[0]
         with SnrMapWriter(fn, file_config, nchunks, beam_id=beam_id, ichunk_first=ichunk_first,
@@ -482,34 +467,6 @@ def _random_snr(plan, rng, nchunks, tau, mode):
     return ret
 
 
-def _random_tokens(plan, rng, nchunks):
-    """Random VALID argmax tokens, one uint32 array per tree, shape (nchunks, ndm_out, nt_out).
-
-    Each token's fields are drawn within the bounds that DedispersionPlan.decode_argmax() checks
-    (as test_decode_argmax.py's _sample_tuples() does), and encoded by its _token(), with a Dcore
-    per tree from its _draw_dcores(). A few tokens are 0 (Dcore field 0: an element that no
-    peak-finder wrote), which the grouper never makes an event of."""
-
-    dcores = _draw_dcores(plan)
-    p_unwritten = float(rng.choice([0, 0, 0.01, 0.3]))
-    ret = []
-    for (itree, t) in enumerate(plan.trees):
-        shape = (nchunks, t.ndm_out, t.nt_out)
-        fs = t.frequency_subbands
-        dout = t.nt_ds // t.nt_out
-        K = int(t.dm_downsampling).bit_length() - 1 - fs.pf_rank     # dm_downsampling = 2^(pf_rank + K)
-        m = rng.integers(0, fs.M, size=shape)
-        mu = rng.integers(0, 1 << K, size=shape)
-        p = rng.integers(0, t.nprofiles, size=shape)
-        lpf = np.where(p > 0, (p - 1) // 3, 0)
-        dt = np.minimum(dcores[itree], 2 ** lpf)
-        tt = rng.integers(0, dout // dt) * dt
-        tok = np.asarray(_token(m, mu, dcores[itree], p, tt), dtype=np.uint32)
-        tok[rng.uniform(size=shape) < p_unwritten] = 0
-        ret.append(tok)
-    return ret
-
-
 def _oracle(case, sp):
     """The expected lists of one segment: ReferenceBowtieGrouper on the segment's arrays, then
     flush_nchunks chunks of zeros, keeping each call's first K events. Returns (lists, the number
@@ -562,7 +519,7 @@ def _toy_oracle(case, sp):
             tok = sp.tok[itree][k].ravel()
             finite = np.isfinite(s)
             cg = max(cg, np.where(finite & (s > 0), s, 0).max())
-            x = np.where(finite & (s >= tau) & (((tok >> 13) & 7) != 0), s, -np.inf)
+            x = np.where(finite & (s >= tau) & token_has_dcore(tok), s, -np.inf)
             i = int(x.argmax())
             if x[i] > best[0]:                # strictly: the lowest tree wins ties
                 best = (x[i], itree, i // t.nt_out, i % t.nt_out, tok[i])
@@ -581,11 +538,7 @@ def _toy_oracle(case, sp):
 
 def _oracle_xmd(case, sp):
     """The X-engine metadata of one segment's beam, with the case's timing."""
-    xmd = XEngineMetadata.make_fiducial(list(case.plan.config.zone_nfreq), list(case.plan.config.zone_freq_edges),
-                                        [sp.beam_id], 1.0)
-    for (k, v) in case.timing.items():
-        setattr(xmd, k, v)
-    return xmd
+    return make_xmd(case.plan.config, [sp.beam_id], case.timing)
 
 
 def _check_no_grouper_refused(case):
@@ -636,32 +589,6 @@ def _check_overlap_refused(case, rng):
         shutil.rmtree(d)
 
 
-def expected_chunk_line(label, ichunk, lists, show_beam, flush):
-    """The chunk line that a grouper prints with print_chunks ("Chunk lines" in
-    include/pirate/GpuGrouperBase.hpp), rebuilt in python from the chunk's lists (in hand-off
-    order). 'label' is e.g. 'beam 100' or 'beamset 0'; 'show_beam' adds the strongest event's beam
-    id (a grouper with several beams); 'flush' marks a chunk that flush() processed."""
-
-    csm = [float(x) for ev in lists for x in ev.coarse_snr_max]
-    line = f'{label}  chunk {ichunk}  coarse_snr_max ' + (f'{max(csm):6.2f}' if csm else '  none')
-    line += f'  events {sum(ev.size for ev in lists)}'
-
-    best = None     # (list, index): the largest S/N, the first one if tied
-    for ev in lists:
-        for i in range(ev.size):
-            if (best is None) or (ev.snrs[i] > best[0].snrs[best[1]]):
-                best = (ev, i)
-
-    if best is not None:
-        (ev, i) = best
-        line += (f'  best: snr {ev.snrs[i]:.2f}  dm {ev.dms[i]:.1f}  width {ev.widths_ms[i]:.2f} ms'
-                 f'  band {ev.subband_freqs_lo_MHz[i]:.1f}-{ev.subband_freqs_hi_MHz[i]:.1f} MHz')
-        if show_beam:
-            line += f'  beam {ev.beam_ids[i]}'
-
-    return line + ('  (flush)' if flush else '')
-
-
 def _check_cli(case, oracle, dropped, verbose, event_file):
     """Runs run_offline_grouper() (the CLI function), and checks every line it prints against the
     oracle's lists: the header (including where the grouper params come from), per segment a line
@@ -670,7 +597,7 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
     beam indices remapped, and the metadata. 'dropped' is the oracle's count of the bowtie's
     dropped events, per segment."""
 
-    with _CaptureFd(1) as cap:
+    with CaptureFd(1) as cap:
         run_offline_grouper(case.paths, grouper_file=case.config_file, snr_threshold=case.threshold_flag,
                             verbose=verbose, event_file=event_file)
     lines = cap.text.splitlines()

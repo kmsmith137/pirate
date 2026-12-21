@@ -23,8 +23,9 @@ import threading
 
 import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan, XEngineMetadata
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
+from .grouper_utils import make_xmd
 
 
 def _make_handshake(pb):
@@ -34,8 +35,7 @@ def _make_handshake(pb):
 
     config = DedispersionConfig.make_random()
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
-    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges),
-                                        list(range(config.beams_per_gpu)), 1.0)
+    xmd = make_xmd(config, range(config.beams_per_gpu))
 
     hs = pb.Handshake()
     hs.protocol_version = pb.PROTOCOL_VERSION_CURRENT

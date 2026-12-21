@@ -31,6 +31,8 @@ import numpy as np
 
 from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
+from .grouper_utils import grouper_file_text
+from .utils import expect_raises
 
 
 def _random_base(npri):
@@ -206,15 +208,7 @@ def _block_items(gc):
     return [('type', gc.type), ('snr_threshold', repr(float(gc.snr_threshold)))] + sorted(gc._params)
 
 
-def _raises(f, what, words=()):
-    """Checks that f() raises an exception whose text contains every string in 'words'."""
-    try:
-        f()
-    except Exception as e:
-        for w in words:
-            assert w in str(e), f'test_grouper_config: {what}: the exception should name {w!r}, got: {e}'
-        return
-    raise AssertionError(f'test_grouper_config: {what}: should have raised')
+
 
 
 def test_grouper_config():
@@ -274,7 +268,7 @@ def _test_python_grouper_config():
     with tempfile.TemporaryDirectory(prefix='pirate_test_grouper_config_') as tmpdir:
         fn = os.path.join(tmpdir, 'g.yml')
         with open(fn, 'w') as f:
-            f.write('grouper:\n' + ''.join(f'    {line}\n' for line in gc.to_yaml_string().splitlines()))
+            f.write(grouper_file_text(gc))
         g3 = GrouperConfig.from_yaml_file(fn)
         assert g3.to_yaml_string() == gc.to_yaml_string()
         assert g3.params == gc.params
@@ -285,9 +279,9 @@ def _test_python_grouper_config():
     if gc.type == 'toy':
         gc.validate(p)
         k = 'k' + str(np.random.randint(100))
-        _raises(lambda: GrouperConfig('toy', thr, {k: 1}).validate(p), 'a toy key', [k])
+        expect_raises(Exception, lambda: GrouperConfig('toy', thr, {k: 1}).validate(p), words=[k], what='test_grouper_config: a toy key')
     else:
-        _raises(lambda: gc.validate(p), 'an unknown type', [gc.type] + sorted(GROUPER_CLASSES))
+        expect_raises(Exception, lambda: gc.validate(p), words=[gc.type] + sorted(GROUPER_CLASSES), what='test_grouper_config: an unknown type')
 
 
 def _test_cpp_grouper_config():
@@ -327,7 +321,7 @@ def _test_cpp_grouper_config():
             return GrouperConfig.from_yaml_file(fn)
 
         if not config.has_grouper():
-            _raises(lambda: from_file(base_yaml), 'a file with no grouper block', ['grouper'])
+            expect_raises(Exception, lambda: from_file(base_yaml), words=['grouper'], what='test_grouper_config: a file with no grouper block')
             return
 
         gc = config.grouper
@@ -366,20 +360,19 @@ def _test_cpp_grouper_config():
 
         for (what, mitems, words) in mutations:
             text = base_yaml + _render_block(mitems)
-            _raises(lambda: DedispersionConfig.from_yaml_string(text), what, words)
-            _raises(lambda: from_file(text), what + ' (grouper-only file)', words)
+            expect_raises(Exception, lambda: DedispersionConfig.from_yaml_string(text), words=words, what=f'test_grouper_config: {what}')
+            expect_raises(Exception, lambda: from_file(text), words=words, what=f'test_grouper_config: {what} (grouper-only file)')
 
         # The old flat keys get a targeted error.
         k = np.random.choice(['grouper_snr_threshold', 'grouper_dm_reach', 'grouper_waist_bins', 'grouper_max_events_per_beam'])
-        _raises(lambda: DedispersionConfig.from_yaml_string(s + f'\n{k}: 3\n'), 'an old flat key', [k, 'grouper:'])
+        expect_raises(Exception, lambda: DedispersionConfig.from_yaml_string(s + f'\n{k}: 3\n'), words=[k, 'grouper:'], what='test_grouper_config: an old flat key')
 
         # A dm_reach over the seam limit passes the plan-free checks, and fails with the plan.
         if rmax < 32:
             r = int(np.random.randint(rmax + 1, 33))
             c3 = DedispersionConfig.from_yaml_string(base_yaml + _render_block(swap('dm_reach', str(r))))
-            _raises(lambda: DedispersionPlan(c3, mega_ringbuf=False, gpu_kernels=False), 'dm_reach over the seam limit',
-                    ['dm_reach'])
-            _raises(lambda: c3.grouper.validate(plan), 'dm_reach over the seam limit (validate)', ['dm_reach'])
+            expect_raises(Exception, lambda: DedispersionPlan(c3, mega_ringbuf=False, gpu_kernels=False), words=['dm_reach'], what='test_grouper_config: dm_reach over the seam limit')
+            expect_raises(Exception, lambda: c3.grouper.validate(plan), words=['dm_reach'], what='test_grouper_config: dm_reach over the seam limit (validate)')
             c3.grouper.validate()    # plan-free: passes
         else:
             assert R <= rmax

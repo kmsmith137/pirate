@@ -88,6 +88,7 @@ from ..make_grouper import make_grouper
 from ..rpc import FrbEventList, FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
+from .grouper_utils import encode_token
 from .utils import make_random_subscale_config, pick_receiver_worker_counts, SifterServer
 from ..utils import atomic_print
 
@@ -102,7 +103,7 @@ def _corner_events(plan):
     bookkeeping), not the decode itself, which '--amax' covers exhaustively.
     """
     trees = plan.trees
-    return [(it, 1 << 13, idm, ito)
+    return [(it, encode_token(dcore=1), idm, ito)
             for it in range(plan.ntrees)
             for idm in (0, trees[it].ndm_out - 1)
             for ito in (0, trees[it].nt_out - 1)]

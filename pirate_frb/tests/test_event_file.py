@@ -26,10 +26,11 @@ import tempfile
 
 import numpy as np
 
-from ..pirate_pybind11 import DedispersionConfig, FrbEventList, XEngineMetadata
+from ..pirate_pybind11 import DedispersionConfig, FrbEventList
 from .. import event_file
 from ..event_file import write_event_lists, read_event_lists
-from .test_sifter_client import _random_events
+from .grouper_utils import make_xmd
+from .utils import random_events
 
 
 def _random_list(beam_ids):
@@ -40,11 +41,11 @@ def _random_list(beam_ids):
 
     n = random.choice([0, random.randint(1, 10)])
     if random.random() < 0.5:
-        return _random_events(beam_ids, n)
+        return random_events(beam_ids, n)
 
     b0 = random.randint(0, len(beam_ids) - 1)
     b1 = random.randint(b0 + 1, len(beam_ids))
-    ev = _random_events(beam_ids[b0:b1], n)
+    ev = random_events(beam_ids[b0:b1], n)
     csm = random.choice([None, np.zeros(0), np.random.uniform(0, 50, size=b1-b0)])
     ev.set_coverage(random.randint(0, 10**9), b0, b1, csm)
     return ev
@@ -72,7 +73,7 @@ def _random_value(depth=0):
 def _random_xmd(beam_ids):
     """X-engine metadata with the given beam ids (and a random config's frequency zones)."""
     config = DedispersionConfig.make_random(max_toplevel_rank=6)
-    return XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), list(beam_ids), 1.0)
+    return make_xmd(config, beam_ids)
 
 
 def _check_write_refused(path, lists, exc_type, what, **kwargs):
@@ -195,7 +196,7 @@ def test_event_file():
         ev.set_coverage(0, 0, 4, None)
         xmd3 = _random_xmd([7, 8, 9]).to_yaml_string()
         _check_write_refused(refused, [ev], ValueError, '3 beams', xengine_metadata_yaml=xmd3)
-        ev = _random_events([7, 8, 9], random.randint(1, 5))
+        ev = random_events([7, 8, 9], random.randint(1, 5))
         xmd_other = _random_xmd([100, 101]).to_yaml_string()
         _check_write_refused(refused, [ev], ValueError, 'beam id', xengine_metadata_yaml=xmd_other)
         _check_write_refused(refused, [ev], ValueError, 'beam id', coverage_beam_ids=[100, 101])
@@ -208,7 +209,7 @@ def test_event_file():
         ev = FrbEventList(0)
         ev.set_coverage(0, 0, random.randint(1, 3), None)
         _check_write_refused(refused, [ev], ValueError, 'needs the beam ids', timing=dict(timing))
-        ev = _random_events([8, 9], random.randint(1, 5))
+        ev = random_events([8, 9], random.randint(1, 5))
         ev.set_coverage(0, 0, 1, None)
         _check_write_refused(refused, [ev], ValueError, "not one of its coverage's beams",
                              **random.choice([dict(coverage_beam_ids=[7, 8, 9]), dict(xengine_metadata_yaml=xmd3)]))

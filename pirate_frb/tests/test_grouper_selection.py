@@ -10,8 +10,9 @@ commands' rule for which grouper runs, against a direct statement of the rule.
 import numpy as np
 
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
-from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, PythonGrouper
+from .grouper_utils import make_xmd
+from .utils import expect_raises
 
 
 # An example block of each registered grouper type, for test_grouper_selection(): a function of
@@ -40,9 +41,7 @@ def test_grouper_selection():
 
     config = DedispersionConfig.make_random(max_toplevel_rank=8, single_beam=True)
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
-    xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), [7], 1.0)
-    xmd.seq_per_frb_time_sample = 1
-    xmd.dt_ns_per_seq = int(round(config.time_sample_ms * 1.0e6))
+    xmd = make_xmd(config, [7], {'seq_per_frb_time_sample': 1, 'dt_ns_per_seq': int(round(config.time_sample_ms * 1.0e6))})
     config.time_sample_ms = xmd.dt_ns_per_seq / 1.0e6
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     dev = cp.cuda.runtime.getDevice()
@@ -70,19 +69,19 @@ def test_grouper_selection():
         if gc.is_cpp_type():
             assert check_grouper_mode('in_process', server_config, c) == 'in_process'
         else:
-            _expect_raise(lambda: check_grouper_mode('in_process', server_config, c), ['-x', t])
+            expect_raises(Exception, lambda: check_grouper_mode('in_process', server_config, c), words=['-x', t])
         for kw in (dict(delay=0.5), dict(histogram_stem='h')):
             if t == 'toy':
                 check_toy_only_options(gc, **kw)
             else:
-                _expect_raise(lambda: check_toy_only_options(gc, **kw), list(kw))
+                expect_raises(Exception, lambda: check_toy_only_options(gc, **kw), words=list(kw))
 
-    _expect_raise(lambda: make_grouper(GrouperConfig('nope', 9.0), plan, dev, 0, xmd), ['nope'] + sorted(GROUPER_CLASSES))
+    expect_raises(Exception, lambda: make_grouper(GrouperConfig('nope', 9.0), plan, dev, 0, xmd), words=['nope'] + sorted(GROUPER_CLASSES))
     _check_registration(plan, dev, xmd)
     _check_select_grouper(plan)
     c = config.clone()
     c.grouper = GrouperConfig()
-    _expect_raise(lambda: check_grouper_mode('in_process', {'sifter_ip_addr': '127.0.0.1:1'}, c), ['grouper:'])
+    expect_raises(Exception, lambda: check_grouper_mode('in_process', {'sifter_ip_addr': '127.0.0.1:1'}, c), words=['grouper:'])
 
 
 class _RegisteredGrouper(PythonGrouper):
@@ -111,7 +110,7 @@ def _check_registration(plan, dev, xmd):
     t = 'test_registered_grouper'
     gc = GrouperConfig(t, 9.0)
     assert t not in GROUPER_CLASSES
-    _expect_raise(lambda: gc.validate(plan), [t])
+    expect_raises(Exception, lambda: gc.validate(plan), words=[t])
 
     try:
         register_grouper_class(t, _RegisteredGrouper)
@@ -119,16 +118,16 @@ def _check_registration(plan, dev, xmd):
         gc.validate(plan)
         g = make_grouper(gc, plan, dev, 0, xmd)
         assert type(g) is _RegisteredGrouper, type(g)
-        _expect_raise(lambda: GrouperConfig(t, 9.0, dict(x=1)).validate(plan), ['unexpected', 'x'])
+        expect_raises(Exception, lambda: GrouperConfig(t, 9.0, dict(x=1)).validate(plan), words=['unexpected', 'x'])
 
         class Other(_RegisteredGrouper):
             pass
 
-        _expect_raise(lambda: register_grouper_class(t, Other), [t, '_RegisteredGrouper'])
-        _expect_raise(lambda: register_grouper_class('bowtie', Other), ['bowtie', 'GpuBowtieGrouper'])
-        _expect_raise(lambda: register_grouper_class('1abc', Other), ['identifier'])
-        _expect_raise(lambda: register_grouper_class('other', GpuBowtieGrouper), ['PythonGrouper subclass'])
-        _expect_raise(lambda: register_grouper_class('other', int), ['PythonGrouper subclass'])
+        expect_raises(Exception, lambda: register_grouper_class(t, Other), words=[t, '_RegisteredGrouper'])
+        expect_raises(Exception, lambda: register_grouper_class('bowtie', Other), words=['bowtie', 'GpuBowtieGrouper'])
+        expect_raises(Exception, lambda: register_grouper_class('1abc', Other), words=['identifier'])
+        expect_raises(Exception, lambda: register_grouper_class('other', GpuBowtieGrouper), words=['PythonGrouper subclass'])
+        expect_raises(Exception, lambda: register_grouper_class('other', int), words=['PythonGrouper subclass'])
     finally:
         # Registration lasts for the process: undo it, so that later iterations start clean.
         GROUPER_CLASSES.pop(t, None)
@@ -153,7 +152,7 @@ def _check_select_grouper(plan):
 
         f = lambda: select_grouper(default_gc, 'the test config', override, snr_threshold, who='test', hint=hint)
         if (override is None) and default_gc.empty():
-            _expect_raise(f, ['test:', 'the test config', '-c'] + ([hint] if hint else []))
+            expect_raises(Exception, f, words=['test:', 'the test config', '-c'] + ([hint] if hint else []))
         else:
             gc = f()
             want = (default_gc if (override is None) else override).clone()
@@ -165,14 +164,5 @@ def _check_select_grouper(plan):
         assert (override is None) or (override.to_yaml_string() == o0)
 
     # A block that fails its checks (here, a toy block with a param the toy doesn't take).
-    _expect_raise(lambda: select_grouper(GrouperConfig('toy', 9.0, dict(x=1)), 'the test config', who='test'),
-                  ['ToyGrouper', 'x'])
+    expect_raises(Exception, lambda: select_grouper(GrouperConfig('toy', 9.0, dict(x=1)), 'the test config', who='test'), words=['ToyGrouper', 'x'])
 
-
-def _expect_raise(f, words):
-    try:
-        f()
-    except (ValueError, RuntimeError, TypeError) as e:
-        assert all(w in str(e) for w in words), (words, str(e))
-        return
-    raise AssertionError(f'should have raised, naming {words}')

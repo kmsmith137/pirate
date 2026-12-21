@@ -37,19 +37,17 @@ grouper doesn't stop the client: close() delivers what was queued, and doesn't r
 again as a sifter-client error.
 """
 
-import contextlib
 
 import numpy as np
 import cupy as cp
 
 from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, FrbSnrMap
-from ..core import BumpAllocator, XEngineMetadata
+from ..core import BumpAllocator
 from ..kernels import PythonGrouper
 from ..rpc import FrbSifterClient
-from .test_offline_grouper import _random_tokens, expected_chunk_line
-from .test_sifter_client import _CaptureFd, _check_message_events
-from .utils import SifterServer
+from .grouper_utils import expected_chunk_line, make_xmd, random_timing, random_token_arrays
+from .utils import CaptureFd, SifterServer, check_message_events
 
 
 # Fault kinds, and the exception (type, message fragment) that each must raise.
@@ -191,12 +189,10 @@ class _Case:
                 break
 
         # X-engine metadata, and the config's sample time to match it.
-        timing = {'seq_per_frb_time_sample': int(rng.integers(1, 513)), 'dt_ns_per_seq': int(rng.integers(1000, 10001)),
-                  'unix_ns_at_seq_0': int(rng.integers(1, 2 * 10**18))}
-        config.time_sample_ms = timing['dt_ns_per_seq'] * timing['seq_per_frb_time_sample'] / 1.0e6
+        timing = random_timing(rng, config)
         self.plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
         beam_ids = sorted(int(b) for b in rng.choice(1 << 16, size=config.beams_per_gpu, replace=False))
-        self.xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges), beam_ids, 1.0)
+        self.xmd = make_xmd(config, beam_ids)
         self.xmd.beamset = int(rng.integers(0, 1000))     # in the chunk lines of a multi-beam grouper
         for (k, v) in timing.items():
             setattr(self.xmd, k, v)
@@ -251,7 +247,7 @@ class _Case:
             # close() delivers the queued messages. It prints nothing, except (after a fault
             # mid-chunk) a warning that the partial chunk is abandoned: not the fault itself, which
             # isn't the client's error.
-            with _CaptureFd(2) as cap:
+            with CaptureFd(2) as cap:
                 client.close()
             del client
             for line in cap.text.splitlines():
@@ -265,7 +261,7 @@ class _Case:
             for (c, msg) in enumerate(msgs):
                 lists = self.got[c*nb:(c+1)*nb]
                 assert msg.chunk_fpga_start == (c + self.initial_chunk) * fpc, (c, msg.chunk_fpga_start)
-                _check_message_events(msg, FrbEventList.concatenate([ev.without_coverage() for ev in lists]))
+                check_message_events(msg, FrbEventList.concatenate([ev.without_coverage() for ev in lists]))
                 if self.csm_mode == 'none':
                     assert len(msg.coarsegrain_snr) == 0
                 else:
@@ -302,7 +298,7 @@ class _Case:
         for ichunk in range(self.nchunks):
             for ibatch in range(self.nbatches):
                 snr = [self.rng.normal(0, 3, size=(bpb, t.ndm_out, t.nt_out)).astype(dtype) for t in plan.trees]
-                tok = _random_tokens(plan, self.rng, bpb)
+                tok = random_token_arrays(self.rng, plan, bpb)
                 calls.append((False, ichunk, ibatch, snr, tok))
         for ichunk in range(self.nchunks, self.nchunks + self.flush_nchunks):
             for ibatch in range(self.nbatches):
@@ -319,7 +315,7 @@ class _Case:
             return f(*args, (stream if (self.stream_mode == 'explicit') else None))
 
         # Everything that the stream prints (the chunk lines, if print_chunks) is captured.
-        with _CaptureFd(1) as cap:
+        with CaptureFd(1) as cap:
             error = None
             k = 0
             try:
