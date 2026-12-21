@@ -22,6 +22,9 @@ Covers the cases that random configs cannot exercise on their own.
     brute-force variance-map sweep, which lives two packages away and is dispatched by a
     different flag -- so without this, a change to the key-selection logic could silently stop
     honouring them and only the varmap sweep tests would notice.
+
+  - test_grouper_config(): the config's 'grouper:' block (GrouperConfig). It is part of the
+    grouper framework, so 'test --pyg' runs it, not 'test --dd'.
 """
 
 import numpy as np

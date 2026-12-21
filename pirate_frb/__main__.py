@@ -164,8 +164,8 @@ def parse_test(subparsers):
     parser.add_argument('--gddk', action='store_true', help='Runs GpuDedispersionKernel.test_random()')
     parser.add_argument('--gpfk', action='store_true', help='Runs GpuPeakFindingKernel.test_random(), and a test of its python bindings')
     parser.add_argument('--grck', action='store_true', help='Runs GpuRingbufCopyKernel.test_random()')
-    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search), a test of \'run offline_grouper\' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie\'s get_num_events_dropped(), the chunk lines and the -e event file), a test of \'run offline_dedisperser\' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by \'run offline_grouper\': the same chunk lines and event file; and -G), and the grouper choice (make_grouper(), register_grouper_class(), and the checks of \'run server\' and \'run grouper\')')
-    parser.add_argument('--pyg', action='store_true', help='Runs the PythonGrouper tests (a recording python subclass, fed random batches and flushed: the hook\'s calls, streams and inputs, the event lists and their coverage, create_events() with numpy or cupy inputs, assigning flush_nchunks, the chunk lines of print_chunks, the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists)')
+    parser.add_argument('--gbg', action='store_true', help='Runs GpuBowtieGrouper.test_random() (the GPU against ReferenceBowtieGrouper, and the reference, streamed, against an offline brute-force search)')
+    parser.add_argument('--pyg', action='store_true', help="Runs the grouper framework tests: PythonGrouper (a recording python subclass, fed random batches and flushed: the hook's calls, streams and inputs, the event lists and their coverage, create_events() with numpy or cupy inputs, assigning flush_nchunks, the chunk lines of print_chunks, the steady-state helpers, and the errors from bad hook return values, hook exceptions, KeyboardInterrupt and misordered lists), the grouper choice (make_grouper(), register_grouper_class(), and the checks of 'run server' and 'run grouper'), and the 'grouper:' block (GrouperConfig: round trips, grouper-only files, and refusals)")
     parser.add_argument('--tsg', action='store_true', help='Runs the TwoStageGrouper tests (Matteo Trudu\'s two-stage grouper: random streams with planted peaks through process_batch() and flush(), and sometimes run_segment(), against a reference built from his pieces; his clustering kernel against his serial oracle; his updated argmax decoder against the C++ one; the timeout policies; and validate_config())')
     parser.add_argument('--gtgk', action='store_true', help='Runs GpuTreeGriddingKernel.test_random()')
     parser.add_argument('--gdqk', action='store_true', help='Runs GpuDequantizationKernel.test_random()')
@@ -180,10 +180,10 @@ def parse_test(subparsers):
                         help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the Pipeline/RfiMaskPipeline containers, a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
-    parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage, and event files: the write_event_lists() / read_event_lists() round trip, with the standard metadata entries, the writer\'s refusals, and reading version 2 files) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, ping, failed or rejected messages, and shutdown)')
+    parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
     parser.add_argument('--amax', action='store_true', help='Runs DedispersionPlan.decode_argmax() tests (black-box probe arrays)')
-    parser.add_argument('--snrmap', action='store_true', help='Runs the snrmap file format tests (SnrMapWriter/SnrMapFile round trip, python-asdf compatibility, partial reads, interrupted writes, version checks)')
+    parser.add_argument('--snrmap', action='store_true', help="Runs the tests of the offline tools and their files: the snrmap file format (SnrMapWriter/SnrMapFile round trip, python-asdf compatibility, partial reads, interrupted writes, version checks), 'run offline_grouper' (random snrmap files, replayed through the python-bound GpuBowtieGrouper against the python-bound ReferenceBowtieGrouper, or through ToyGrouper against a numpy version of its rule, with the grouper from the files or -c, and --snr-threshold, the bowtie's get_num_events_dropped(), the chunk lines and the -e event file), 'run offline_dedisperser' (a random acqdir of noise frames, dedispersed and grouped, against the replay of its snrmap files by 'run offline_grouper': the same chunk lines and event file; and -G), and event files (the write_event_lists() / read_event_lists() round trip, with the standard metadata entries, the writer's refusals, and reading version 2 files)")
     parser.add_argument('--chord', action='store_true', help='Runs the CHORD incoherent-beam file reader tests (ChordIncoherentFile: round trip, header validation, find_segments). Skipped, with a message, if the optional packages h5py and hdf5plugin are missing.')
     parser.add_argument('--sb', action='store_true', help='Runs frequency-subband tests (C++/python parity of the two FrequencySubbands implementations, and the per-tree subband-set property)')
     parser.add_argument('--aout', action='store_true', help='Runs the serialized-output test (atomic_print/AtomicPrint, C++ and python threads)')
@@ -309,12 +309,14 @@ def test(args):
 
         if run_all_tests or args.gbg:
             kernels.GpuBowtieGrouper.test_random()
-            tests.test_offline_grouper(i)
-            tests.test_offline_dedisperser(i)
-            tests.test_grouper_selection()
 
         if run_all_tests or args.pyg:
+            # The grouper framework: python groupers, choosing a grouper, and its config block
+            # (cheap and CPU-only, so ten draws an iteration).
             tests.test_python_grouper(i)
+            tests.test_grouper_selection()
+            for j in range(10):
+                tests.test_grouper_config()
 
         if run_all_tests or args.tsg:
             tests.test_two_stage_grouper(i)
@@ -412,8 +414,6 @@ def test(args):
             # ever exercised.
             tests.test_random_args_flags()
             for j in range(10):
-                tests.test_grouper_config()
-            for j in range(10):
                 c = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=4,
                                                    gpu_valid=bool(j % 2))
                 c.test()
@@ -432,7 +432,12 @@ def test(args):
             tests.test_decode_argmax()
 
         if run_all_tests or args.snrmap:
+            # The offline tools and their files: snrmap files, the offline grouper and
+            # dedisperser, and event files.
             tests.test_snrmap_file(i)
+            tests.test_offline_grouper(i)
+            tests.test_offline_dedisperser(i)
+            tests.test_event_file()
 
         if run_all_tests or args.chord:
             tests.test_chord_incoherent_file(i)
@@ -475,8 +480,7 @@ def test(args):
             tests.test_grouper_handshake()
 
         if run_all_tests or args.sifter:
-            tests.test_sifter_client()
-            tests.test_event_file()
+            tests.test_sifter_client(i)
 
         # AT THE BOTTOM OF THE LOOP, so that '-t' always runs at least one FULL iteration.
         # Two things follow, and both are deliberate: 'test -t 1' is a smoke test rather than

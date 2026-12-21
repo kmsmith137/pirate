@@ -1,6 +1,6 @@
 """
-Tests of event files, pirate_frb.event_file (run via 'test --sifter', with the other FrbEventList
-tests).
+Tests of event files, pirate_frb.event_file (run via 'test --snrmap', with the other tests of the
+offline tools' files).
 
 One call of test_event_file() is one random case: a random sequence of FrbEventLists (0-5 lists,
 of random sizes including 0, with and without coverage), random metadata, and each of the

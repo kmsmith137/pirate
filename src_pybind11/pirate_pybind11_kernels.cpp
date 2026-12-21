@@ -1415,7 +1415,8 @@ void register_kernel_bindings(pybind11::module &m)
     ;
 
     // ReferenceBowtieGrouper: the CPU reference for GpuBowtieGrouper, bound as the oracle of a
-    // python test ('test --gbg'). Test-only, so it has no page in the python class reference.
+    // python test (test_offline_grouper, run by 'test --snrmap'). Test-only, so it has no page in
+    // the python class reference.
     // process_batch() returns the events as numpy arrays (BowtieEvent isn't bound).
     py::class_<ReferenceBowtieGrouper, std::shared_ptr<ReferenceBowtieGrouper>>(m, "ReferenceBowtieGrouper",
         "CPU reference for GpuBowtieGrouper (include/pirate/GpuBowtieGrouper.hpp), for tests.\n"

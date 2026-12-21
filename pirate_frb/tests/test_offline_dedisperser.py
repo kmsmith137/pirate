@@ -1,4 +1,4 @@
-"""Randomized test of 'run offline_dedisperser' (pirate_frb/run_offline_dedisperser.py), run by 'test --gbg'.
+"""Randomized test of 'run offline_dedisperser' (pirate_frb/run_offline_dedisperser.py), run by 'test --snrmap'.
 
 Each iteration writes a small random acqdir to a temporary directory: 1-3 beams, each with 1-4
 chunks of Gaussian noise (AssembledFrame.randomize()), starting at the same chunk or not. With a

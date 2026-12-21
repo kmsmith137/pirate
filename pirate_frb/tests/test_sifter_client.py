@@ -613,8 +613,11 @@ def _test_shutdown():
         del c
 
 
-def test_sifter_client():
-    """One iteration of the FrbEventList and FrbSifterClient tests (see module docstring)."""
+def test_sifter_client(iteration):
+    """One iteration of the FrbEventList and FrbSifterClient tests (see module docstring).
+
+    The ping, failure and shutdown tests wait for timeouts (about 1 s together), so they run
+    every 5th iteration, and the cheap ones every iteration."""
 
     _test_event_list_basics()
     _test_coverage()
@@ -622,6 +625,7 @@ def test_sifter_client():
     _test_merging()
     _test_merge_errors()
     _test_configuration()
-    _test_ping()
-    _test_failures()
-    _test_shutdown()
+    if (iteration % 5) == 0:
+        _test_ping()
+        _test_failures()
+        _test_shutdown()
