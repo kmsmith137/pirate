@@ -14,14 +14,13 @@ namespace pirate {
 #endif
 
 
-PythonGrouper::PythonGrouper(const Params &params, long flush_nchunks_) :
+PythonGrouper::PythonGrouper(const Params &params) :
     GpuGrouperBase(params)
 {
     if (!xmd)
         throw runtime_error("PythonGrouper: the X-engine metadata (xmd) is required");
 
-    xassert_ge(flush_nchunks_, 0L);
-    this->flush_nchunks = flush_nchunks_;
+    this->flush_nchunks = 0;
     this->zeroed_scratch_nelts = 0;
 }
 

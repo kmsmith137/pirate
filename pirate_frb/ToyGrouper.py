@@ -49,10 +49,9 @@ class ToyGrouper(PythonGrouper):
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None, *,
                  delay=0.0, histogram=False):
 
-        # The last positional argument is flush_nchunks: 0, since the toy decides each chunk as it
-        # arrives.
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
-        self.validate_config(self.grouper_config, plan)
+        # PythonGrouper checks the config with validate_config(). The toy decides each chunk as it
+        # arrives, so flush_nchunks stays 0.
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
 
         if not (delay >= 0):
             raise ValueError(f'ToyGrouper: delay must be >= 0, got {delay}')

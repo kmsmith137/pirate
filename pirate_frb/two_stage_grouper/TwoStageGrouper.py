@@ -82,13 +82,16 @@ class TwoStageGrouper(PythonGrouper):
         import cupy as cp
         from .GrouperPipeline import GrouperSetup
 
-        # The last positional argument is flush_nchunks: one chunk of zeros releases the last
-        # chunk's events (zero tokens are invalid, so they compete as -inf, like his edge padding).
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 1, grouper_config=grouper_config)
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
+
+        # One chunk of zeros releases the last chunk's events (zero tokens are invalid, so they
+        # compete as -inf, like his edge padding).
+        self.flush_nchunks = 1
 
         if xmd is None:
             raise ValueError('TwoStageGrouper: xmd (the X-engine metadata) is required')
 
+        # PythonGrouper has checked the config already; this call is for the object it returns.
         configuration = self.validate_config(self.grouper_config, plan)
 
         # His geometry and decoder upload tables to the current device.

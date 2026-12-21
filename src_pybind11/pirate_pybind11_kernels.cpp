@@ -69,8 +69,8 @@ struct PyPythonGrouper : public PythonGrouper, public py::trampoline_self_life_s
 {
     PyPythonGrouper(const std::shared_ptr<DedispersionPlan> &plan, int cuda_device_id, long initial_chunk,
                     const std::shared_ptr<XEngineMetadata> &xmd, const std::shared_ptr<FrbSifterClient> &sifter_client,
-                    long flush_nchunks, const std::optional<GrouperConfig> &grouper_config) :
-        PythonGrouper(_params(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config), flush_nchunks)
+                    const std::optional<GrouperConfig> &grouper_config) :
+        PythonGrouper(_params(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config))
     { }
 
     static GpuGrouperBase::Params _params(const std::shared_ptr<DedispersionPlan> &plan, int cuda_device_id, long initial_chunk,
@@ -1396,15 +1396,15 @@ void register_kernel_bindings(pybind11::module &m)
     //
     // No class docstring here: PythonGrouper's docstring lives in the python injector
     // (pirate_frb/kernels/PythonGrouper.py), with the hook it documents (option 2 in
-    // notes/docstrings.md). Injections: _run_hook() (which the trampoline calls), the default
+    // notes/docstrings.md). Injections: __init__() (which calls this constructor, then the
+    // subclass's validate_config()), _run_hook() (which the trampoline calls), the default
     // _process_batch() hook, create_events(), steady_state_mask() and full_steady_ichunk.
     py::class_<PythonGrouper, GpuGrouperBase, PyPythonGrouper, py::smart_holder>(m, "PythonGrouper", py::dynamic_attr())
           .def(py::init<const std::shared_ptr<DedispersionPlan> &, int, long, const std::shared_ptr<XEngineMetadata> &,
-                        const std::shared_ptr<FrbSifterClient> &, long, const std::optional<GrouperConfig> &>(),
+                        const std::shared_ptr<FrbSifterClient> &, const std::optional<GrouperConfig> &>(),
                py::arg("plan"), py::arg("cuda_device_id"), py::arg("initial_chunk") = 0,
                py::arg("xmd") = std::shared_ptr<XEngineMetadata>(),
                py::arg("sifter_client") = std::shared_ptr<FrbSifterClient>(),
-               py::arg("flush_nchunks") = 0,
                py::arg("grouper_config") = py::none())
           // Writable here (read-only in GpuGrouperBase), until the first process_batch() or
           // flush(): see the PythonGrouper docstring. No lock for the read: the value changes

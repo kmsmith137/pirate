@@ -26,14 +26,13 @@ namespace pirate {
 
 struct PythonGrouper : public GpuGrouperBase
 {
-    // params.xmd is required (the python side converts events with it). 'flush_nchunks' is the
-    // number of chunks of zeros that flush() processes: 0 for a grouper that decides each chunk
-    // as it arrives, more for one that holds events back (GpuGrouperBase "End of stream").
-    PythonGrouper(const Params &params, long flush_nchunks);
+    // params.xmd is required (the python side converts events with it). flush_nchunks starts
+    // at 0, for a grouper that decides each chunk as it arrives.
+    explicit PythonGrouper(const Params &params);
 
-    // Sets flush_nchunks (>= 0). For a python subclass whose flush_nchunks depends on its config:
-    // it can pass 0 to the constructor, then set the real value in its own constructor. Throws
-    // after the first process_batch() or flush().
+    // Sets flush_nchunks (>= 0): the number of chunks of zeros that flush() processes, for a
+    // grouper that holds events back (GpuGrouperBase "End of stream"). A python subclass sets
+    // it in its constructor. Throws after the first process_batch() or flush().
     void set_flush_nchunks(long flush_nchunks);
 
     // Allocates nothing: a python grouper allocates its own memory (e.g. with cupy). Optional

@@ -273,8 +273,9 @@ class FootprintGrouper(PythonGrouper):
     """
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
-        # flush_nchunks depends on the config, so it is set below, once the config is known.
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
+        # PythonGrouper checks the config with validate_config(); this call is for the rule it
+        # returns. flush_nchunks depends on the config, so it is set below.
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
 
         rule = self.validate_config(self.grouper_config, plan)
         geom = TreeGeometry(plan)

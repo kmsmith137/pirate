@@ -88,8 +88,7 @@ class _RegisteredGrouper(PythonGrouper):
     blocks take no params besides snr_threshold."""
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0, grouper_config=grouper_config)
-        self.validate_config(self.grouper_config, plan)
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
 
     @classmethod
     def validate_config(cls, grouper_config, plan=None):

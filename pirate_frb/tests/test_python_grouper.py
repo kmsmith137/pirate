@@ -3,7 +3,7 @@ run by 'test --pyg'.
 
 Each iteration draws a small random plan (a few beams, in one or more batches), X-engine metadata
 with the plan's sample time, an initial chunk, and a recording PythonGrouper subclass with
-flush_nchunks in 0..2 (passed to the constructor, or assigned afterwards). It feeds a few chunks of random data with process_batch(), then flush(),
+flush_nchunks in 0..2 (assigned in its constructor, sometimes twice). It feeds a few chunks of random data with process_batch(), then flush(),
 on a random stream (an explicit one, a current one, or the default one), and reads each call's
 list with get_events() right away. It checks:
 
@@ -86,15 +86,16 @@ def test_python_grouper(iteration):
 class _RecordingGrouper(PythonGrouper):
     """Records each hook call, picks one cell per beam (see _pick_cells()), and returns its events, with
     a coarse_snr_max in the form 'csm_mode' says. At call 'fault_call', it misbehaves as 'fault' says.
-    'flush_mode' says whether flush_nchunks goes to the constructor or is assigned afterwards, and
+    'flush_mode' says whether flush_nchunks is assigned once, or first another value and then it, and
     'events_mode' whether create_events() gets cupy arrays, numpy arrays, or a mix."""
 
     def __init__(self, plan, cuda_device_id, initial_chunk, xmd, sifter_client, flush_nchunks, flush_mode, csm_mode,
                  events_mode, fault, fault_call):
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client,
-                         flush_nchunks if (flush_mode == 'constructor') else 0)
-        if flush_mode == 'assign':
-            self.flush_nchunks = flush_nchunks
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client)
+        assert self.flush_nchunks == 0
+        if flush_mode == 'reassign':
+            self.flush_nchunks = flush_nchunks + 1
+        self.flush_nchunks = flush_nchunks
         self.csm_mode = csm_mode
         self.events_mode = events_mode
         self.fault = fault
@@ -207,7 +208,7 @@ class _Case:
         self.ncalls = (self.nchunks + self.flush_nchunks) * self.nbatches
         self.stream_mode = str(rng.choice(['explicit', 'current', 'default']))
         self.csm_mode = str(rng.choice(['none', 'numpy', 'cupy32', 'cupy64']))
-        self.flush_mode = str(rng.choice(['constructor', 'assign']))
+        self.flush_mode = str(rng.choice(['assign', 'reassign']))
         self.events_mode = str(rng.choice(['cupy', 'numpy', 'mixed']))
         self.nevents = 0
 

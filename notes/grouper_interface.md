@@ -75,17 +75,16 @@ class ToyGrouper(PythonGrouper):
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
                  grouper_config=None):
-        # The positional argument 0 is flush_nchunks: the toy decides each chunk as it arrives.
-        # grouper_config=None means the plan's (plan.config.grouper).
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, 0,
-                         grouper_config=grouper_config)
-        self.validate_config(self.grouper_config, plan)
+        # grouper_config=None means the plan's (plan.config.grouper). PythonGrouper's
+        # constructor checks it with validate_config() (below). The toy decides each chunk as it
+        # arrives, so flush_nchunks stays 0 (a grouper that holds events back sets it here).
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
         self.snr_threshold = float(self.grouper_config.snr_threshold)
 
     @classmethod
     def validate_config(cls, grouper_config, plan=None):
         # Checks a block of type 'toy' (its only param is snr_threshold), raising ValueError if
-        # anything is wrong. Called by the constructor, and by GrouperConfig.validate().
+        # anything is wrong. Called by PythonGrouper's constructor, and by GrouperConfig.validate().
         gc = grouper_config
         if gc.type != 'toy':
             raise ValueError(f"ToyGrouper: expected a grouper config of type 'toy', got {gc.type!r}")
@@ -221,7 +220,8 @@ The `PythonGrouper` docstring has the full contract. In short:
    memory go back to `pirate`.
 
  - A grouper that reports an event only after it has seen later data (e.g. the next chunk)
-   sets `flush_nchunks`, so that `flush()` reports the rest at the end of an offline stream.
+   sets `self.flush_nchunks` in its constructor, so that `flush()` reports the rest at the end
+   of an offline stream.
    A grouper process is never flushed: the protocol has no end-of-stream message.
 
  - An exception in the hook stops the grouper (and the grouper process).

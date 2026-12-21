@@ -22,10 +22,10 @@ class PythonGrouperInjections:
     Constructor::
 
         PythonGrouper(plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
-                      flush_nchunks=0, grouper_config=None)
+                      grouper_config=None)
 
     A subclass must call it from its own ``__init__`` (``super().__init__(...)``). The
-    arguments are those of GpuBowtieGrouper, plus ``flush_nchunks``:
+    arguments are those of every grouper class (e.g. GpuBowtieGrouper):
 
     - ``plan`` (DedispersionPlan) -- the beam layout and tree shapes. A minimal plan is enough.
     - ``initial_chunk`` (int) -- the absolute index of chunk 0, i.e. each batch's
@@ -33,12 +33,13 @@ class PythonGrouperInjections:
     - ``xmd`` (XEngineMetadata) -- required: ``create_events()`` converts events with it.
     - ``sifter_client`` (FrbSifterClient or None) -- if given, each list goes to
       ``sifter_client.send_events()``, and ``get_events()`` raises.
-    - ``flush_nchunks`` (int) -- the chunks of zeros that ``flush()`` processes: 0 for a
-      grouper that decides each chunk as it arrives, more for one that holds events back. A
-      subclass whose ``flush_nchunks`` depends on its config can pass 0, and assign
-      ``self.flush_nchunks`` later in its own constructor (see the attributes below).
     - ``grouper_config`` (GrouperConfig or None) -- the grouper's type and params, available
-      as ``self.grouper_config``; None means the plan's (``plan.config.grouper``).
+      as ``self.grouper_config``; None means the plan's (``plan.config.grouper``). If the
+      subclass has a ``validate_config()`` classmethod (see below), the constructor checks
+      ``self.grouper_config`` with it.
+
+    A grouper that holds events back (e.g. until it has seen the next chunk) sets
+    ``self.flush_nchunks`` in its own constructor (see the attributes below).
 
     A grouper that is selected by its config (see ``make_grouper()``, and "Running a grouper
     process" in notes/grouper_interface.md) also follows the convention of every grouper
@@ -67,7 +68,7 @@ class PythonGrouperInjections:
       grouper, since the sifter needs a value for every beam of a chunk, or for none).
       PythonGrouper sets the coverage: the call's absolute chunk, and the batch's beams.
     - A grouper that reports an event in a later call than its data's (e.g. once it has seen
-      the next chunk) sets ``flush_nchunks``, so that ``flush()`` reports the rest.
+      the next chunk) sets ``self.flush_nchunks``, so that ``flush()`` reports the rest.
     - An exception stops the grouper. It reaches the caller of ``process_batch()`` unchanged,
       and every later call raises a RuntimeError with its text.
 
@@ -96,10 +97,25 @@ class PythonGrouperInjections:
     One attribute is writable, until the first ``process_batch()`` or ``flush()`` (later
     assignments raise):
 
-    - ``flush_nchunks`` (int, >= 0) -- see the constructor.
+    - ``flush_nchunks`` (int, >= 0) -- the number of chunks of zeros that ``flush()``
+      processes: 0 (the default) for a grouper that decides each chunk as it arrives, more for
+      one that holds events back.
     """
     # This class docstring (above) is the PythonGrouper docstring: the pybind11 binding sets
     # none (option 2 in notes/docstrings.md), since the class's interface is the python hook.
+
+    # The pybind11 constructor, which __init__ below calls (the ksgpu.inject_methods
+    # constructor-override pattern).
+    _cpp_init = PythonGrouper.__init__
+
+    def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
+        self._cpp_init(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
+
+        # A grouper that make_grouper() can select has a validate_config() classmethod (see the
+        # class docstring); other subclasses (e.g. in tests) needn't.
+        validate_config = getattr(type(self), 'validate_config', None)
+        if validate_config is not None:
+            validate_config(self.grouper_config, plan)
 
     def _process_batch(self, batch):
         # The hook (see the class docstring). Subclasses override it.
