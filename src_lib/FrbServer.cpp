@@ -467,13 +467,13 @@ void FrbServer::stop(std::exception_ptr e) const
     if (dd)
         dd->stop(e);
 
-    // The sifter client (bowtie mode). As in GpuGrouperBase::stop(), only an error
-    // stop cascades to it: after a clean stop, the caller's FrbSifterClient::close()
-    // delivers the messages still queued. Usually redundant, since the cascade above
-    // reaches the client through the grouper, but it matters before the dedisperser
-    // is published, e.g. while the processing thread is blocked in
-    // FrbSifterClient::send_configuration().
-    if (e && params.sifter_client)
+    // The sifter client (bowtie mode): an error stop cascades to it only before the
+    // dedisperser is published. Then the processing thread may be blocked in
+    // FrbSifterClient::send_configuration(), and nothing has been queued. Afterwards the
+    // client is left running (as in GpuGrouperBase::stop()): the caller's
+    // FrbSifterClient::close() delivers the messages still queued, with a bounded wait, and
+    // an error that isn't the sifter's doesn't drop them.
+    if (e && params.sifter_client && !dd)
         params.sifter_client->stop(e);
 
     // Stop the FileWriter. This wakes its worker threads and any RPC

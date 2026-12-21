@@ -112,13 +112,15 @@ struct FrbSifterClient
     void wait_until_sent();
 
     // Teardown (not an entry point). Waits up to 'drain_timeout_sec' for the queue to drain,
-    // then stops. Never rethrows the saved error: it prints it, unless an entry point has
-    // already rethrown it, so that close() from a context manager can't mask an exception
-    // already unwinding. If the client wasn't stopped by an error, also prints a warning if a
-    // partly handed-off chunk or queued messages are abandoned. Idempotent.
+    // then stops. Never rethrows the saved error: it prints the client's own error (e.g. a
+    // failed RPC), unless an entry point has already rethrown it, so that close() from a context
+    // manager can't mask an exception already unwinding. If the client wasn't stopped by an
+    // error, also prints a warning if a partly handed-off chunk or queued messages are
+    // abandoned. Idempotent.
     void close(double drain_timeout_sec = 2.0);
 
     // Puts the client in the stopped state, wakes all waiters, and cancels the RPC in flight.
+    // An error 'e' passed in is the caller's: the caller reports it, and close() doesn't print it.
     void stop(std::exception_ptr e = nullptr) const;
 
     // Stopped-tolerant accessor: the number of messages dropped (drop_on_failure=true only).

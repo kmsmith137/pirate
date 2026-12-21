@@ -149,9 +149,12 @@ struct GpuGrouperBase
     std::shared_ptr<XEngineMetadata> xmd;
 
     // Shared with the caller (e.g. run_server.py, which close()s it after FrbServer::stop()). A deliberate
-    // exception to "stop() cascades to stoppable members" (notes/stoppable_class.md): only an
-    // ERROR stop cascades to the sifter client, since a clean stop of the grouper must not
-    // abandon messages that the owner's FrbSifterClient::close() would otherwise deliver.
+    // exception to "stop() cascades to stoppable members" (notes/stoppable_class.md): stop() never
+    // reaches the sifter client, even on an error. No grouper thread ever blocks in the client
+    // (FrbSifterClient::send_events() doesn't block), and the owner's close() delivers the lists
+    // already handed off, with a bounded wait. An error that is not the client's own (e.g. a
+    // grouper bug) therefore doesn't drop the queued events, and isn't reported a second time as
+    // a sifter-client error.
     std::shared_ptr<FrbSifterClient> sifter_client;
 
     long total_beams = 0;           // = plan->beams_per_gpu
@@ -229,8 +232,8 @@ struct GpuGrouperBase
     bool try_get_events(long timeout_ms, std::optional<FrbEventList> &out);
 
     // Puts the grouper in the stopped state (the first caller sets 'error'), wakes all waiters,
-    // and cascades: to the sifter client if 'e' is non-null (see 'sifter_client'), and to the
-    // subclass, through _on_stop(). Non-virtual: subclasses override _on_stop().
+    // and cascades to the subclass, through _on_stop() (but not to the sifter client: see
+    // 'sifter_client'). Non-virtual: subclasses override _on_stop().
     void stop(std::exception_ptr e = nullptr) const;
 
 protected:

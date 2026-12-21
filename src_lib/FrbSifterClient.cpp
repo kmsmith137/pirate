@@ -124,7 +124,9 @@ FrbSifterClient::~FrbSifterClient()
 
 void FrbSifterClient::stop(std::exception_ptr e) const
 {
-    _stop(e, /*reported=*/ false);
+    // An error passed in comes from the caller (e.g. a cascade from FrbServer::stop()), which
+    // reports it itself, so close() doesn't print it again.
+    _stop(e, /*reported=*/ true);
 }
 
 
@@ -540,7 +542,8 @@ void FrbSifterClient::worker_main()
     try {
         _worker_main();
     } catch (...) {
-        stop(std::current_exception());
+        // The client's own error: close() prints it, unless an entry point rethrows it first.
+        _stop(std::current_exception(), /*reported=*/ false);
     }
 }
 

@@ -26,7 +26,17 @@ wrong length), raises a test exception or KeyboardInterrupt, or delivers a list 
 call (bypassing the hook's checks, which GpuGrouperBase::_put_events() then catches). The error
 comes out of that process_batch() or flush() with its own type, and the grouper is stopped: every
 later call raises RuntimeError with the error's text.
+
+In about a third of the iterations (with or without a fault), the grouper sends its lists to an
+FrbSifterClient, connected to a recording sifter (tests/utils.SifterServer), instead of to
+get_events(). Then the sifter must receive one message per chunk whose lists were all handed off
+(so every chunk, without a fault), merged from the expected lists; and the client's close() must
+print nothing but the warning about an abandoned partial chunk. In particular, a fault in the
+grouper doesn't stop the client: close() delivers what was queued, and doesn't report the fault
+again as a sifter-client error.
 """
+
+import contextlib
 
 import numpy as np
 import cupy as cp
@@ -35,8 +45,10 @@ from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, FrbSnrMap
 from ..core import BumpAllocator, XEngineMetadata
 from ..kernels import PythonGrouper
+from ..rpc import FrbSifterClient
 from .test_offline_grouper import _random_tokens, expected_chunk_line
-from .test_sifter_client import _CaptureFd
+from .test_sifter_client import _CaptureFd, _check_message_events
+from .utils import SifterServer
 
 
 # Fault kinds, and the exception (type, message fragment) that each must raise.
@@ -66,7 +78,7 @@ def test_python_grouper(iteration):
                  f' flush_nchunks={t.flush_nchunks} ({t.flush_mode}), calls={t.ncalls}, stream={t.stream_mode},'
                  f' print_chunks={t.print_mode},'
                  f' csm={t.csm_mode}, create_events from {t.events_mode},'
-                 f' events={t.nevents}, fault={t.fault or "none"}')
+                 f' events={t.nevents}, sifter={t.sifter_desc}, fault={t.fault or "none"}')
 
 
 class _RecordingGrouper(PythonGrouper):
@@ -75,9 +87,10 @@ class _RecordingGrouper(PythonGrouper):
     'flush_mode' says whether flush_nchunks goes to the constructor or is assigned afterwards, and
     'events_mode' whether create_events() gets cupy arrays, numpy arrays, or a mix."""
 
-    def __init__(self, plan, cuda_device_id, initial_chunk, xmd, flush_nchunks, flush_mode, csm_mode, events_mode,
-                 fault, fault_call):
-        super().__init__(plan, cuda_device_id, initial_chunk, xmd, None, flush_nchunks if (flush_mode == 'constructor') else 0)
+    def __init__(self, plan, cuda_device_id, initial_chunk, xmd, sifter_client, flush_nchunks, flush_mode, csm_mode,
+                 events_mode, fault, fault_call):
+        super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client,
+                         flush_nchunks if (flush_mode == 'constructor') else 0)
         if flush_mode == 'assign':
             self.flush_nchunks = flush_nchunks
         self.csm_mode = csm_mode
@@ -202,13 +215,58 @@ class _Case:
         # Chunk lines: print_chunks set before or after allocate(), or not at all. (Not with a
         # fault, which ends the stream mid-chunk.)
         self.print_mode = 'off' if (self.fault is not None) else str(rng.choice(['off', 'before_allocate', 'after_allocate']))
-        self.got = []     # the lists that get_events() returned, in call order
+        self.got = []     # the lists that get_events() returned (or, with a sifter, the expected ones), in call order
+
+        # The lists go to a sifter client instead of get_events().
+        self.sifter_mode = bool(rng.uniform() < 0.3)
+        self.sifter_desc = 'none'
 
     def run(self):
+        if not self.sifter_mode:
+            self._run(None)
+            return
+
+        with SifterServer() as server:
+            client = FrbSifterClient(server.addr)
+            client.send_configuration(self.xmd, self.plan.config.time_samples_per_chunk)
+            nhanded = self._run(client)
+
+            # A fault in the grouper doesn't stop the client: wait_until_sent() (which rethrows
+            # the client's error, if it has stopped) returns once every complete chunk is sent.
+            client.wait_until_sent()
+
+            # close() delivers the queued messages. It prints nothing, except (after a fault
+            # mid-chunk) a warning that the partial chunk is abandoned: not the fault itself, which
+            # isn't the client's error.
+            with _CaptureFd(2) as cap:
+                client.close()
+            del client
+            for line in cap.text.splitlines():
+                assert 'abandoning chunk' in line, f'FrbSifterClient.close() printed: {cap.text!r}'
+
+            # One message per chunk whose lists were all handed off, merged from the expected lists.
+            nb = self.nbatches
+            msgs = server.servicer.get_messages()
+            assert len(msgs) == nhanded // nb, (len(msgs), nhanded, nb)
+            fpc = self.plan.config.time_samples_per_chunk * self.xmd.seq_per_frb_time_sample
+            for (c, msg) in enumerate(msgs):
+                lists = self.got[c*nb:(c+1)*nb]
+                assert msg.chunk_fpga_start == (c + self.initial_chunk) * fpc, (c, msg.chunk_fpga_start)
+                _check_message_events(msg, FrbEventList.concatenate([ev.without_coverage() for ev in lists]))
+                if self.csm_mode == 'none':
+                    assert len(msg.coarsegrain_snr) == 0
+                else:
+                    assert np.array_equal(np.array(msg.coarsegrain_snr), np.concatenate([ev.coarse_snr_max for ev in lists]))
+            self.sifter_desc = f'{len(msgs)} messages'
+
+    def _run(self, client):
+        """Runs the case, with its lists going to get_events(), or to the sifter client 'client' if
+        not None. Returns the number of lists that were handed off."""
+
         plan = self.plan
         dev = cp.cuda.runtime.getDevice()
-        g = _RecordingGrouper(plan, dev, self.initial_chunk, self.xmd, self.flush_nchunks, self.flush_mode, self.csm_mode,
-                              self.events_mode, self.fault, self.fault_call)
+        g = _RecordingGrouper(plan, dev, self.initial_chunk, self.xmd, client, self.flush_nchunks, self.flush_mode,
+                              self.csm_mode, self.events_mode, self.fault, self.fault_call)
         if self.rng.uniform() < 0.2:
             _expect_assignment_refused(g, -1, 'flush_nchunks')
 
@@ -258,7 +316,8 @@ class _Case:
                     batch = FrbSnrMap.from_arrays([cp.asarray(a) for a in snr], [cp.asarray(a) for a in tok],
                                                   ichunk, ichunk + self.initial_chunk, ibatch * bpb)
                     call(g.process_batch, batch, zeroed_scratch)
-                    self._check_list(g, g.get_events(), k, calls[k])
+                    if client is None:
+                        self._check_list(g.get_events(), k, calls[k])
                     k += 1
 
                 # flush() ends the stream, even with flush_nchunks == 0 (no calls). It zeroes the
@@ -267,14 +326,22 @@ class _Case:
                 scratch = FrbSnrMap.from_arrays([cp.full(s, 7, dtype=dtype) for s in shapes],
                                                 [cp.full(s, 7, dtype=cp.uint32) for s in shapes], 0, self.initial_chunk, 0)
                 call(g.flush, scratch, zeroed_scratch)
-                for k in range(k, len(calls)):
-                    self._check_list(g, g.get_events(), k, calls[k])
+                if client is None:
+                    for k in range(k, len(calls)):
+                        self._check_list(g.get_events(), k, calls[k])
+                    assert g.get_events() is None, 'get_events() should return None at the end of the stream'
                 k = len(calls)
-                assert g.get_events() is None, 'get_events() should return None at the end of the stream'
             except BaseException as e:
                 if self.fault is None:
                     raise
                 error = e
+
+        # The lists handed off: every call's, or those of the calls before the fault (the faulty
+        # call delivers none). With a sifter, they are the expected ones (checked by run()).
+        nhanded = len(calls) if (self.fault is None) else self.fault_call
+        if client is not None:
+            self.got = [self._expected_list(k, calls[k]) for k in range(nhanded)]
+            self.nevents = sum(ev.size for ev in self.got)
 
         self._check_hook_calls(g, calls, stream, dev)
         self._check_steady_state(g)
@@ -285,7 +352,7 @@ class _Case:
             # After the first call (here, after the whole stream), flush_nchunks and print_chunks are fixed.
             _expect_assignment_refused(g, self.flush_nchunks, 'before the first')
             _expect_assignment_refused(g, self.print_mode == 'off', 'before the first', attr='print_chunks')
-            return
+            return nhanded
 
         # The fault: the right exception, from the faulty call.
         (etype, msg) = _FAULTS[self.fault]
@@ -299,9 +366,10 @@ class _Case:
         assert k == min(self.fault_call, nreal), (k, self.fault_call, nreal)
 
         # The grouper is stopped: every later call raises RuntimeError with the error's text.
+        # (With a sifter client, get_events() is refused for that reason instead.)
         first = str(error).splitlines()[0]
-        later = [lambda: g.get_events(),
-                 lambda: call(g.process_batch, FrbSnrMap.from_arrays([cp.zeros((bpb, t.ndm_out, t.nt_out), dtype=dtype) for t in plan.trees],
+        later = [lambda: g.get_events()] if (client is None) else []
+        later += [lambda: call(g.process_batch, FrbSnrMap.from_arrays([cp.zeros((bpb, t.ndm_out, t.nt_out), dtype=dtype) for t in plan.trees],
                                                                     [cp.zeros((bpb, t.ndm_out, t.nt_out), dtype=cp.uint32) for t in plan.trees],
                                                                     0, self.initial_chunk, 0), zeroed_scratch)]
         for f in later:
@@ -311,11 +379,21 @@ class _Case:
                 assert first in str(e), (first, str(e))
             else:
                 raise AssertionError(f'fault {self.fault!r}: a later call should have raised')
+        return nhanded
 
-    def _check_list(self, g, ev, k, c):
-        (is_flush, ichunk, ibatch, snr, tok) = c
+    def _check_list(self, ev, k, c):
         assert ev is not None, f'call {k}: get_events() returned None'
+        want = self._expected_list(k, c)
+        if ev != want:
+            (is_flush, ichunk, ibatch) = c[:3]
+            raise AssertionError(f'test_python_grouper: call {k} (chunk {ichunk}, batch {ibatch}{", flush" if is_flush else ""}):'
+                                 f' the list differs from the expected one\n  got:\n{ev}\n  expected:\n{want}')
+        self.nevents += ev.size
+        self.got.append(ev)
 
+    def _expected_list(self, k, c):
+        """The list that call k (with inputs 'c') must deliver."""
+        (is_flush, ichunk, ibatch, snr, tok) = c
         bpb = self.plan.beams_per_batch
         cells = _pick_cells(snr, tok, ichunk, ibatch * bpb, self.plan.ntrees, np)
         (itree, ibeam, idm, itime, s, token) = cells
@@ -326,12 +404,7 @@ class _Case:
         if self.csm_mode != 'none':
             csm = np.stack([a.reshape(bpb, -1).max(axis=1).astype(np.float32) for a in snr]).max(axis=0).astype(np.float64)
         want.set_coverage(ichunk + self.initial_chunk, ibatch * bpb, (ibatch + 1) * bpb, csm)
-
-        if ev != want:
-            raise AssertionError(f'test_python_grouper: call {k} (chunk {ichunk}, batch {ibatch}{", flush" if is_flush else ""}):'
-                                 f' the list differs from the expected one\n  got:\n{ev}\n  expected:\n{want}')
-        self.nevents += ev.size
-        self.got.append(ev)
+        return want
 
     def _check_chunk_lines(self, text):
         # With print_chunks, one line per chunk (data and flush), from the chunk's lists; without

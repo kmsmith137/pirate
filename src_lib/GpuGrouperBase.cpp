@@ -61,10 +61,7 @@ void GpuGrouperBase::stop(std::exception_ptr e) const
 
     events_cv.notify_all();
 
-    // Errors only: see the comment at the 'sifter_client' declaration.
-    if (e && sifter_client)
-        sifter_client->stop(e);
-
+    // Not cascaded to the sifter client: see the comment at the 'sifter_client' declaration.
     _on_stop(e);
 }
 
