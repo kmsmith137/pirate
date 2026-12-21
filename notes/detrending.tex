@@ -75,7 +75,8 @@ with something before dedispersion. These notes describe the current plan for bo
 
 {\bf Status (2026-12-21).} {\tt GpuJointDetrender} is in pirate (branch alt2) and replaces the CHIME
 pipeline's two detrender pairs in {\tt configs/chimefrb/rfi\_21\_03\_07b.yml}. It computes the masked
-detrender's output $M D_M d$ of \S\ref{sec:proj}, with unit weights. The fill of \S\ref{sec:proj} is {\em not}
+detrender's output of \S\ref{sec:proj} with uniform weights, $M D_M d$, which is the inner fit of the
+posterior-sample fill when the noise variance is uniform over the fit window. The fill of \S\ref{sec:proj} is {\em not}
 implemented yet: the CHIME chain still fills masked samples with plain white noise (scheme S\_cur,
 Appendix~\ref{app:other_schemes}).
 
@@ -107,36 +108,40 @@ Appendix~\ref{app:notation} collects the notation.
 
 Throughout this section the data are one beam's intensity, thought of as a vector $d$ indexed by the samples
 $(f,t)$ ($f$ a frequency channel, $t$ a time sample), even though it is a 2-d array $d_{ft}$. Everything also
-applies to a single channel (1-d). Matrices act on such vectors.
+applies to a single channel (1-d). Matrices act on such vectors. The matrices called {\em diagonal} below are diagonal
+in the basis of samples, so they commute with each other.
 
 \begin{itemize}
+\item The data are $d = Ac + \eta$: a baseline in the span of the modes $A$ (\S\ref{sec:proj_def}) plus noise
+  $\eta$ with mean 0 and diagonal, positive covariance $N = {\rm Cov}(\eta)$; $N_{ft}$ is the noise variance of
+  sample $(f,t)$. No RFI is left on valid samples. $N$ is needed at masked samples too, where it sets the variance
+  of the simulated fill.
 \item $M$ is the diagonal matrix of the RFI mask: $M_{ft} = 1$ if sample $(f,t)$ is valid, $0$ if it is masked.
   $1$ denotes the identity matrix.
-\item $X$ is a diagonal, nonnegative {\em weighting} of the samples. The two main cases are $X = M$ (a fit to
-  the valid samples) and $X = 1$ (a fit with no mask). Weighted fits, $X = MW$, appear in
-  \S\ref{sec:proj_weights}.
+\item $X$ is a diagonal, nonnegative {\em weighting} of the samples. Two kinds matter: the {\em inner} weighting
+  $X = M N^{-1}$, an inverse-variance fit to the valid samples, and {\em outer} weightings $X = W$, which do not
+  involve the mask (\S\ref{sec:proj_weights}).
 \item $B_X$ is the {\em baseline operator} for the weighting $X$: $B_X d$ is the fitted slowly varying baseline,
   defined at {\em every} sample, masked ones included. A detrender is a definition of $B_X$ for every $X$.
 \item $D_X = 1 - B_X$ is the {\em detrending operator}. The masked detrender's output, the data minus the fit at
-  valid samples and $0$ at masked ones, is $M D_M d$.
-\item $n'$ and $n''$ are simulated white noise vectors of variance $1$, independent of each other and of $d$.
-  Only $(1-M)\,n'$ (on masked samples) and $M n''$ (on valid samples) ever appear, so one white field $\epsilon$
-  can supply both: $n' = (1-M)\epsilon$, $n'' = M\epsilon$.
+  valid samples and $0$ at masked ones, is $M D_{MN^{-1}} d$.
+\item $n'$ and $n''$ are simulated noise vectors with mean 0 and covariance $N$, independent of each other and of
+  $\eta$. Only $(1-M)\,n'$ (on masked samples) and $M n''$ (on valid samples) ever appear, so one field $\epsilon$ of
+  covariance $N$ can supply both: $n' = (1-M)\epsilon$, $n'' = M\epsilon$.
 \item A {\em scheme} is a recipe for the array $x$ that goes on to dedispersion: it is built from $d$, the mask
-  and the simulated noise. {\em Case (a)} is a scheme's output with the mask; {\em case (b)} is the reference
-  with no mask at all, $x = D_1 d$.
+  and the simulated noise, and it ends with an {\em outer operator} ${\cal O}$, a fixed linear map (in practice a
+  detrender run with no mask, $W D_W$). {\em Case (a)} is a scheme's output with the mask; {\em case (b)} is the
+  reference with no mask at all, $x = {\cal O} d$.
 \end{itemize}
 
-{\bf The question.} Model the data as a baseline plus white noise of variance $1$ (no RFI left on valid
-samples). Downstream, $x$ is dedispersed at trial delay $\delta$ and convolved with a peak-finding kernel $k_p$,
-giving $y_{\delta p}[t]$; the trigger divides by a predicted standard deviation. Let $U_{\delta p}(t)$ be the
-variance of $y$ in case (b) and $V_{\delta p}(t)$ in case (a), and $R = V/U$. The mask is {\em invisible} if
-$R = 1$ everywhere, for every mask: then the normalization needs no mask information. $R > 1$ produces false
-positives; $R < 1$ costs a little sensitivity but is harmless.
+{\bf The question.} Downstream, $x$ is dedispersed at trial delay $\delta$ and convolved with a peak-finding kernel
+$k_p$, giving $y_{\delta p}[t]$; the trigger divides by a predicted standard deviation. Let $U_{\delta p}(t)$ be the
+variance of $y$ in case (b) and $V_{\delta p}(t)$ in case (a), and $R = V/U$. The mask is {\em invisible} if $R = 1$
+everywhere, for every mask: then the normalization needs no mask information (it still needs $N$). $R > 1$ produces
+false positives; $R < 1$ costs a little sensitivity but is harmless.
 
-{\bf Dead channels.} In 2-d, persistently dead channels are masked even in case (b). With $M_0$ the dead-channel
-mask, case (b) is then $M_0 D_{M_0} d$, and every statement of this section holds with $1$ replaced by $M_0$ and
-$M \le M_0$: apply it to the subvector of samples where $M_0 = 1$.
+{\bf Dead channels.} Persistently dead channels are masked even in case (b): the outer operator gives them weight 0
+($W = 0$ there, \S\ref{sec:proj_weights}), and the mask $M$ is 0 there as well.
 
 \subsection{Projection detrenders}
 \label{sec:proj_def}
@@ -149,15 +154,16 @@ B_X = A\, G_X^{+} A^T X , \qquad G_X = A^T X A ,
 \end{equation}
 where $G_X$ is the weighted Gram matrix and $^+$ is the Moore--Penrose pseudo-inverse. $B_X d = A\hat c$ with
 $\hat c = G_X^+ A^T X d$, the minimum-norm minimizer of $\|d - Ac\|_X^2 = \sum_i X_i (d - Ac)_i^2$. Real masks
-make $G_M$ singular (a dead channel, or a spline interval with no valid sample, leaves its modes unconstrained);
-the pseudo-inverse drops those directions, and only $G^+ G G^+ = G^+$ and the symmetry of $G^+$ are used below.
+make $G_{MN^{-1}}$ singular (a dead channel, or a spline interval with no valid sample, leaves its modes
+unconstrained); the pseudo-inverse drops those directions, and only $G^+ G G^+ = G^+$ and the symmetry of $G^+$ are
+used below.
 
 {\bf Lemma 1 (properties of a projection detrender).} For every weighting $X$:
 \begin{itemize}
 \item[(a)] $B_X^2 = B_X$ and $X B_X = B_X^T X$: $B_X$ is the orthogonal projection onto the range of $A$ in the
   (semi-)inner product $\langle x, y\rangle_X = x^T X y$;
 \item[(b)] $X B_X A = X A$, hence $X D_X A = 0$: the detrender removes every baseline in the span of the modes,
-  at every sample where $X > 0$. In particular $M D_M A = 0$ and $D_1 A = 0$;
+  at every sample where $X > 0$. In particular $M D_{MN^{-1}} A = 0$, and $W D_W A = 0$ for every $W$;
 \item[(c)] $A^T X D_X = 0$ (the normal equations).
 \end{itemize}
 
@@ -167,13 +173,20 @@ G) = X^{1/2} Y = XA$. (c): $A^T X B_X = G G^+ A^T X = G G^+ Y^T X^{1/2} = Y^T X^
 G^+ (A^T X A) G^+ A^T X = A G^+ G G^+ A^T X = B_X$, and $X B_X = X A G^+ A^T X$ is symmetric, so it equals its
 transpose $B_X^T X$. $\square$
 
-{\bf Lemma 2 (statement P: the valid part of the fit).} Let $P = M B_M = M A\, G_M^+ A^T M$. Then $P = P^T =
-P^2$ and $PM = MP = P$: $P$ is the orthogonal projector onto the range of $MA$ (the modes, seen on the valid
-samples). Moreover $M D_M d = (M - P)\, d$, and $M - P$ is also a symmetric projection.
+{\bf Lemma 2 (statement P: the valid part of the fit).} Let $G = G_{MN^{-1}} = A^T M N^{-1} A$ and
+\begin{equation}
+P = M B_{MN^{-1}} = M A\, G^+ A^T M N^{-1} .
+\label{eq:proj_P}
+\end{equation}
+Then $P^2 = P$, $PM = MP = P$, and $PN = M A G^+ A^T M$ is symmetric and positive semidefinite: $P$ is the
+projector onto the range of $MA$ (the modes, seen on the valid samples) that is orthogonal in the inner product
+$\langle x, y \rangle_{N^{-1}} = x^T N^{-1} y$. Moreover $M D_{MN^{-1}} = M - P$, which is also idempotent, with
+$(M - P)N$ symmetric.
 
-{\em Proof.} $P$ is symmetric because $G_M^+$ is. $P^2 = MAG_M^+ (A^T M M A) G_M^+ A^T M = M A G_M^+ G_M G_M^+
-A^T M = P$, using $M^2 = M$. $MP = PM = P$ again because $M^2 = M$. $M D_M = M - MB_M = M - P$, and $(M - P)^2 =
-M - MP - PM + P^2 = M - P$. $\square$
+{\em Proof.} $P^2 = M A G^+ (A^T M N^{-1} M A) G^+ A^T M N^{-1} = M A G^+ G G^+ A^T M N^{-1} = P$, using $M N^{-1} M =
+M N^{-1}$. $MP = P$ because $M^2 = M$, and $PM = P$ because $M$ commutes with $N^{-1}$. $PN = MAG^+A^TM$ is symmetric
+and positive semidefinite because $G^+$ is. $M D_{MN^{-1}} = M - MB_{MN^{-1}} = M - P$; $(M-P)^2 = M - MP - PM + P^2 =
+M - P$; and $(M - P)N = MN - PN$ is symmetric. $\square$
 
 {\bf Which detrenders are projections.} CHIME's time detrender (a degree-4 polynomial per 1024-sample chunk;
 its gate, which drops a whole (channel, chunk) row, is a mask enlargement and is absorbed into $M$), the cubic
@@ -186,141 +199,184 @@ CHIME's sequential pair $D^{(f)}_M D^{(t)}_M$ (time, then frequency).
 \subsection{The posterior-sample fill}
 \label{sec:proj_sp}
 
-The scheme of these notes is the {\em posterior-sample fill} (SP). Its output is $x = D_1 z$, where
+The scheme of these notes is the {\em posterior-sample fill} (SP). Its output is $x = {\cal O} z$, where ${\cal O}$ is
+the outer operator and
 \begin{equation}
-z = M D_M d - M B_M n'' + (1-M)\, n' = M D_M (d + n'') - M n'' + (1-M)\, n' .
+z = M D_{MN^{-1}}\, d - M B_{MN^{-1}}\, n'' + (1-M)\, n' = M D_{MN^{-1}} (d + n'') - M n'' + (1-M)\, n' .
 \label{eq:proj_z}
 \end{equation}
-The second expression (it follows from $M D_M n'' = M n'' - M B_M n''$) is how SP is computed: one masked detrender
-run on $d + n''$ (the {\em inner} fit), then add $-n''$ on valid samples and $n'$ on masked ones, then one detrender
-run with no mask (the {\em outer} fit). It costs two detrender applications and one white-noise field.
+The second expression (it follows from $M D_{MN^{-1}} n'' = M n'' - M B_{MN^{-1}} n''$) is how SP is computed: one
+masked, inverse-variance weighted detrender run on $d + n''$ (the {\em inner} fit), then add $-n''$ on valid samples
+and $n'$ on masked ones, then the outer operator, for example a detrender run with no mask (the {\em outer} fit). It
+costs two detrender applications and one noise field of covariance $N$.
 
-The name comes from a flat prior on the coefficients: $B_M(d + n'')$ is then a sample of the baseline's posterior
-given the valid data. The {\em literal} posterior-sample fill inpaints that sample plus noise and detrends again with
-no mask,
+The name comes from a flat prior on the coefficients: the baseline's posterior given the valid data is then Gaussian,
+centered on $B_{MN^{-1}} d$, and $B_{MN^{-1}}(d + n'')$ is a sample of it (the coefficients of $B_{MN^{-1}} n''$ have
+covariance $G^+ G G^+ = G^+$). The {\em literal} posterior-sample fill inpaints that sample plus noise and runs the
+inverse-variance detrender with no mask,
 \begin{equation}
-x_{\rm lit} = D_1\big[M d + (1-M)\big(B_M (d + n'') + n'\big)\big] .
+x_{\rm lit} = D_{N^{-1}}\big[M d + (1-M)\big(B_{MN^{-1}} (d + n'') + n'\big)\big] .
 \label{eq:proj_lit}
 \end{equation}
-For a projection the two forms agree, because of the following identity.
+For a projection it is SP with ${\cal O} = D_{N^{-1}}$, because of the following identity.
 
 {\bf Proposition S (self-consistency).} For a projection detrender and any mask $M$,
 \begin{equation}
-B_1 \big[M + (1-M)\, B_M\big] = B_M , \qquad\mbox{hence}\qquad D_1 \big[M + (1-M)\, B_M\big] = M D_M .
+B_{N^{-1}} \big[M + (1-M)\, B_{MN^{-1}}\big] = B_{MN^{-1}} , \qquad\mbox{hence}\qquad
+D_{N^{-1}} \big[M + (1-M)\, B_{MN^{-1}}\big] = M D_{MN^{-1}} .
 \label{eq:proj_S}
 \end{equation}
 In words: fill the masked samples with the masked fit, refit with no mask, and the same baseline comes back.
 
-{\em Proof.} $A^T M + A^T (1-M) A\, G_M^+ A^T M = A^T M + (A^T A - G_M)\, G_M^+ A^T M = A^T A\, G_M^+ A^T M$, because
-$G_M G_M^+ A^T M = A^T M$ (Lemma 1(c) with $X = M$). Multiplying on the left by $A (A^TA)^+$ gives
-$B_1[M + (1-M)B_M] = A (A^TA)^+ (A^T A) G_M^+ A^T M = A G_M^+ A^T M = B_M$, since $A(A^TA)^+A^TA = A$ (Lemma 1(b)
-with $X = 1$). For the second form, $D_1[M + (1-M)B_M] = M + (1-M)B_M - B_M = M(1 - B_M) = M D_M$. $\square$
+{\em Proof.} Write $G_1 = G_{N^{-1}} = A^T N^{-1} A$ and $G = G_{MN^{-1}}$. Then
+\begin{equation*}
+A^T N^{-1}\big[M + (1-M) A G^+ A^T M N^{-1}\big] = A^T M N^{-1} + (G_1 - G)\, G^+ A^T M N^{-1} = G_1 G^+ A^T M N^{-1} ,
+\end{equation*}
+because $G G^+ A^T M N^{-1} = A^T M N^{-1}$ (Lemma 1(c) with $X = MN^{-1}$). Multiplying on the left by $A G_1^+$
+gives
+\begin{equation*}
+B_{N^{-1}}\big[M + (1-M)B_{MN^{-1}}\big] = A G_1^+ G_1 G^+ A^T M N^{-1} = A G^+ A^T M N^{-1} = B_{MN^{-1}} ,
+\end{equation*}
+since $A G_1^+ G_1 = A$ (Lemma 1(b) with $X = N^{-1}$, which is invertible). For the second form,
+$D_{N^{-1}}[M + (1-M)B_{MN^{-1}}] = M + (1-M)B_{MN^{-1}} - B_{MN^{-1}} = M D_{MN^{-1}}$. $\square$
 
-{\bf Lemma 3 (the two forms of SP).} For a projection detrender, $x_{\rm lit} = D_1 z$, and $D_1 M D_M = M D_M$.
+{\bf Lemma 3 (the two forms of SP).} For a projection detrender, $D_{N^{-1}} M D_{MN^{-1}} = M D_{MN^{-1}}$, and
+$x_{\rm lit} = D_{N^{-1}} z$.
 
-{\em Proof.} By Lemma 1(c), $A^T M D_M = 0$, so $B_1 M D_M = 0$ and $D_1 M D_M = M D_M$. $D_1 B_M = 0$, since the
-range of $B_M$ lies in that of $A$ and $D_1 A = 0$; so $D_1(1-M)B_M n'' = -D_1 M B_M n''$. With (\ref{eq:proj_S}),
-$x_{\rm lit} = D_1[Md + (1-M)B_M d] + D_1(1-M)B_M n'' + D_1(1-M) n' = M D_M d - D_1 M B_M n'' + D_1(1-M)n' = D_1 z$.
-$\square$
+{\em Proof.} By Lemma 1(c), $A^T N^{-1} M D_{MN^{-1}} = A^T (MN^{-1}) D_{MN^{-1}} = 0$, so
+$B_{N^{-1}} M D_{MN^{-1}} = 0$. Next, $D_{N^{-1}} B_{MN^{-1}} = 0$, since the range of $B_{MN^{-1}}$ lies in that
+of $A$ and $D_{N^{-1}} A = 0$; so $D_{N^{-1}}(1-M)B_{MN^{-1}} n'' = -D_{N^{-1}} M B_{MN^{-1}} n''$. With
+(\ref{eq:proj_S}),
+\begin{align*}
+x_{\rm lit} &= D_{N^{-1}}\big[Md + (1-M)B_{MN^{-1}} d\big] + D_{N^{-1}}(1-M)B_{MN^{-1}} n'' + D_{N^{-1}}(1-M) n' \\
+&= M D_{MN^{-1}} d - D_{N^{-1}} M B_{MN^{-1}} n'' + D_{N^{-1}}(1-M)n' = D_{N^{-1}} z . \qquad \square
+\end{align*}
 
-{\bf Other schemes.} pirate's chimefrb chains still use the production white fill, $x = M D_M d + (1-M)\,n'$
+With any other outer operator, SP is defined by its residual form (\ref{eq:proj_z}).
+
+{\bf Other schemes.} pirate's chimefrb chains still use the production white fill, $x = M D d + (1-M)\,n'$
 (``S\_cur''), whose masked samples never pass through a detrender; the study also considered inpainting the fit
-itself, and its ``identity form'' $x = M D_M d + D_1(1-M)\,n'$ (``S0'' and ``S0i''), which never has excess variance
-but is not exact. Those schemes, the theorems that concern only them, and results for detrenders that are not
-projections are collected in Appendix~\ref{app:other_schemes}.
+itself, and its ``identity form'' $x = {\cal O}[M D_{MN^{-1}} d + (1-M)\,n']$ (``S0'' and ``S0i''), which is SP
+without the $n''$ term: it never has excess variance, but it is not exact. Those schemes, the theorems that concern
+only them, and results for detrenders that are not projections are collected in Appendix~\ref{app:other_schemes}.
 
 \subsection{Exactness of the posterior-sample fill}
 \label{sec:proj_exact}
 
-{\bf Theorem E (exactness).} Let $B$ be a projection detrender with modes $A$, let $M$ be any mask, and let $d$,
-$n'$, $n''$ be independent random vectors with mean $0$ and covariance $1$. Let $z$ be as in (\ref{eq:proj_z}).
-Then
+{\bf Theorem E (exactness).} Let $B$ be a projection detrender with modes $A$, $M$ any mask and $N$ a diagonal,
+positive covariance. Let $d = Ac + \eta$, and let $\eta$, $n'$, $n''$ be independent random vectors with mean $0$
+and covariance $N$. Let $z$ be as in (\ref{eq:proj_z}). Then
 \begin{itemize}
-\item[(i)] ${\rm Cov}(z) = 1$: $z$ is white;
-\item[(ii)] for every fixed linear map ${\cal D}$, ${\rm Cov}({\cal D} z) = {\rm Cov}({\cal D} d)$; if $d$, $n'$,
-  $n''$ are Gaussian, ${\cal D} z$ and ${\cal D} d$ have the same distribution;
-\item[(iii)] replacing $d$ by $d + Ac$, for any coefficients $c$, does not change $z$.
+\item[(i)] ${\rm Cov}(z) = N$, and $z$ has mean 0: $z$ has the statistics of the noise $\eta$ alone;
+\item[(ii)] for every fixed linear map ${\cal O}$, ${\rm Cov}({\cal O} z) = {\rm Cov}({\cal O} \eta)$; if $\eta$, $n'$,
+  $n''$ are Gaussian, ${\cal O} z$ and ${\cal O} \eta$ have the same distribution. If ${\cal O}$ removes the modes
+  (${\cal O} A = 0$, as every detrender run with no mask does), this is the distribution of ${\cal O} d$, case (b);
+\item[(iii)] $z$ does not depend on the baseline coefficients $c$.
 \end{itemize}
 
-{\em Proof.} By Lemma 2 the three terms of $z$ are $(M - P)\,d$, $-P\,n''$ and $(1-M)\,n'$. They are independent,
-with covariances $(M-P)(M-P)^T = M - P$, $PP^T = P$ and $(1-M)(1-M)^T = 1 - M$. The sum is $1$, which is (i).
-(ii) follows: ${\rm Cov}({\cal D}z) = {\cal D}\,{\rm Cov}(z)\,{\cal D}^T = {\cal D}{\cal D}^T = {\rm Cov}({\cal
-D} d)$, and two Gaussian vectors with mean $0$ and equal covariances have the same law. (iii) is $M D_M A = 0$
-(Lemma 1(b)). $\square$
+{\em Proof.} (iii) is $M D_{MN^{-1}} A = 0$ (Lemma 1(b)). So by Lemma 2 the three terms of $z$ are $(M - P)\,\eta$,
+$-P\,n''$ and $(1-M)\,n'$. They are independent. Since $(M-P)N$ and $PN$ are symmetric and $M - P$ and $P$ are
+idempotent, their covariances are $(M-P)N(M-P)^T = (M-P)^2 N = MN - PN$, $PNP^T = P^2 N = PN$ and $(1-M)N(1-M) =
+(1-M)N$. The sum is $N$, which is (i). (ii) follows: ${\rm Cov}({\cal O}z) = {\cal O}\,N\,{\cal O}^T = {\rm Cov}({\cal
+O}\eta)$, and two Gaussian vectors with mean $0$ and equal covariances have the same law. $\square$
 
-{\bf Corollary (the mask is invisible).} Take ${\cal D}$ = (peak-finding kernel $k_p$) $\circ$ (dedispersion at
-delay $\delta$) $\circ$ $D_1$. With the SP fill, $y_{\delta p}[t]$ has exactly the distribution of case (b), for
-every mask, delay, kernel and $t$: $R \equiv 1$. So the trigger's normalization can be computed without any
-knowledge of the mask. It must, however, include the detrender's own suppression of the variance (the variance of
-$D_1 d$ is not that of $d$: for a 64-sample kernel, $U$ is 1\% of the white-noise value at DM 3.2 and 30\% at DM 52,
-for CHIME's detrenders).
+{\bf Corollary (the mask is invisible).} Take ${\cal O}$ = (peak-finding kernel $k_p$) $\circ$ (dedispersion at
+delay $\delta$) $\circ$ (the outer detrender). With the SP fill, $y_{\delta p}[t]$ has exactly the distribution of
+case (b), for every mask, delay, kernel and $t$: $R \equiv 1$. So the trigger's normalization can be computed from
+$N$ alone, without any knowledge of the mask. It must, however, include the outer detrender's own suppression of the
+variance (for a 64-sample kernel after CHIME's detrenders, $U$ is 1\% of its value without detrending at DM 3.2,
+and 30\% at DM 52).
 
 {\bf Remarks.}
 \begin{itemize}
-\item {\em Only the projection property is used.} The proof needs only that $P$ is a symmetric projection with $PM
-  = P$. So it holds with any symmetric positive semidefinite generalized inverse in place of $G_M^+$, and even
-  when the set of modes depends on the mask, e.g.\ after the solver drops weakly constrained modes
-  (\S\ref{sec:jd_numerics}): the inner fit is then an exact projection onto a slightly smaller, mask-dependent
-  space, and (i) and (ii) still hold exactly. What is lost is (iii) for the dropped modes, and Proposition~S, i.e.\
-  the equality of the residual and literal forms (\S\ref{sec:proj_breaks}). So the residual form
-  (\ref{eq:proj_z}) is the one to implement.
-\item {\em SP is ``the masked output plus independent noise''.} Since $D_1 M D_M d = M D_M d$ (Lemma~3), $x =
-  M D_M d + D_1(-M B_M n'' + (1-M) n')$: on valid samples the data's response is exactly the masked detrender's, and
-  everything else is independent simulated noise. (For a penalized detrender no such scheme can be exact; see
+\item {\em Only the projection property is used.} The proof needs only $P^2 = P$, $PM = MP = P$ and $PN$ symmetric.
+  So it holds with any symmetric positive semidefinite generalized inverse in place of $G^+$, and even when the set
+  of modes depends on the mask, e.g.\ after the solver drops weakly constrained modes (\S\ref{sec:jd_numerics}),
+  as long as the modes that are kept are fitted with weights $M N^{-1}$: the inner fit is then an exact projection
+  onto a slightly smaller, mask-dependent space, and (i) and (ii) still hold exactly. What is lost is (iii) for the
+  dropped modes, and Proposition~S, i.e.\ the equality of the residual and literal forms (\S\ref{sec:proj_breaks}).
+  So the residual form (\ref{eq:proj_z}) is the one to implement.
+\item {\em SP is ``the masked output plus independent noise''.} $z = M D_{MN^{-1}} d + (-M B_{MN^{-1}} n'' + (1-M)
+  n')$: the data enter only through the masked, inverse-variance weighted residual, and everything else is
+  independent simulated noise. (For a penalized detrender no such scheme can be exact; see
   Appendix~\ref{app:other_nonproj}.)
-\item {\em Numerical checks.} \texttt{detrend\_invisibility/notation\_checks/check\_canonical.py} draws 200 random
-  problems (40 samples, up to 11 modes, rank-deficient bases and fully masked modes included) and checks
-  Proposition~S, Lemma~2 and Theorem~E(i). Largest deviations: $4.8\times10^{-14}$, $1.3\times10^{-13}$ and
-  $2.6\times10^{-13}$. The study also checked (i) to $10^{-14}$ in $R$ on real 1-d masks and to
-  $2\times10^{-13}$ on dense 2-d problems.
+\item {\em Numerical checks.} \texttt{detrending\_notes/general\_n\_checks.py} draws 300 random problems (30 samples,
+  up to 9 modes, rank-deficient bases and fully masked modes included, $N$ log-normal per sample, random outer
+  weights with some zeros) and checks every identity of this section: Lemma~2, Proposition~S and Lemma~3 to
+  $3\times10^{-12}$, Theorem~E(i) to $1.3\times10^{-12}$ of the largest variance, Theorem~W and its remark to
+  $4\times10^{-12}$, Propositions~I and D likewise. \texttt{detrending\_notes/theorem\_w\_general\_check.py} repeats
+  Theorems E and W on the joint spline basis of \S\ref{sec:jd} (to $10^{-10}$).
 \end{itemize}
 
-\subsection{Weights}
+\subsection{Weights and the inner fit}
 \label{sec:proj_weights}
 
-Let $W$ be diagonal, $0 \le W \le 1$ (data weights), with $M = 0$ wherever $W = 0$. A weighted fit uses $X = MW$.
+Let $W$ be diagonal, $W \ge 0$: {\em outer weights}. A sample with $W = 0$ is ignored by the outer fit and has
+output 0 (persistently dead channels). The outer operator must not depend on the RFI mask: it is the fixed map of
+Theorem E.
 
-{\bf Theorem W (weighted outputs).} For unit-variance white data $d$, and $z$ as in (\ref{eq:proj_z}),
+{\bf Theorem W (weighted outputs).} Under the hypotheses of Theorem E, for every diagonal $W \ge 0$ that does not
+depend on the mask,
 \begin{equation}
-x = W D_W z = W D_W \big[ M D_M d - M B_M n'' + (1-M)\, n' \big]
+x = W D_W z = W D_W \big[ M D_{MN^{-1}}\, d - M B_{MN^{-1}}\, n'' + (1-M)\, n' \big]
 \end{equation}
-has the covariance of $W D_W d$ for every mask, and it removes every baseline $Ac$ exactly.
+has the distribution of the unmasked weighted output $W D_W d$, for every mask. Its response to a signal $s$ added to
+$d$ is $W D_W M D_{MN^{-1}}\, s$; with $W = N^{-1}$ that is $M N^{-1} D_{MN^{-1}}\, s$.
 
-{\em Proof.} $z$ is white (Theorem E(i)); apply E(ii) with ${\cal D} = W D_W$, and E(iii). $\square$
+{\em Proof.} Theorem E(ii) with ${\cal O} = W D_W$, which removes the modes (Lemma 1(b)). For the signal response with
+$W = N^{-1}$, $N^{-1} D_{N^{-1}} M D_{MN^{-1}} = N^{-1} M D_{MN^{-1}}$ by Lemma~3. $\square$
 
-{\bf Corollary (inverse-variance weights).} Suppose instead that the noise of $d$ has variance $1/W_i$ at each
-sample with $W_i > 0$. Let $\tilde n'$, $\tilde n''$ be independent noises of variance $1/W$ (and $0$ where $W =
-0$). Then
+So the outer weights are free: $W = N^{-1}$ (the inverse-variance output), $W = 1$ (uniform), $W = 0$ on dead
+channels, or any other fixed choice; a different outer operator ${\cal O}$ gives the distribution of ${\cal O}d$
+instead. An outer fit that uses the RFI mask (such as $W D_{WM}$) is not allowed: its reference would depend on the
+mask. The inner fit, on the other hand, is not free:
+
+{\bf Proposition I (the inner fit must be inverse-variance weighted).} Let the inner fit use any weighting $X = M
+W_{\rm in}$, with $W_{\rm in}$ diagonal and positive on the valid samples, and let $Q = M B_X$. With $n'$, $n''$ of
+covariance $N$, let $z_X = M D_X d - M B_X n'' + (1-M)\, n'$. Then
+\begin{itemize}
+\item[(a)] ${\rm Cov}(z_X) = N + 2QNQ^T - QN - NQ^T$;
+\item[(b)] ${\rm Cov}(z_X) = N$ if and only if $Q = P$, i.e.\ the fit weighted by $M W_{\rm in}$ coincides with the
+  inverse-variance fit. That holds for $W_{\rm in} = \kappa N^{-1}$ with a single constant $\kappa$ over the fit; it
+  does not hold in general for a constant per channel in the joint fit of \S\ref{sec:jd}, whose frequency modes
+  couple the channels;
+\item[(c)] if $Q \ne P$, no scheme of the form $z = M D_X d + e$ with $e$ independent of $\eta$ has ${\rm Cov}(z) =
+  N$, whatever the covariance of $e$: the data term alone has more variance than $N$ in some direction.
+\end{itemize}
+
+{\em Proof.} As in Lemma 2, $Q^2 = Q$ and $QM = MQ = Q$, and by Lemma 1(b) $QMA = MA$, so $Q$, like $P$, is a
+projector onto the range of $MA$. (a): the three terms of $z_X$ are independent; $(M - Q)N(M - Q)^T = MN - QN - NQ^T +
+QNQ^T$ because $QNM = QMN = QN$; adding $QNQ^T$ and $(1-M)N$ gives (a). For (b) and (c) let $K = N^{-1/2} Q N^{1/2}$,
+again idempotent with $KM = MK = K$. By (a), ${\rm Cov}(z_X) - N = N^{1/2}(2KK^T - K - K^T)N^{1/2}$, whose whitened
+trace is $2\,{\rm tr}(KK^T) - 2\,{\rm tr}\,K = \|K - K^T\|_F^2$ (using $K^2 = K$); so ${\rm Cov}(z_X) = N$ forces $K$
+to be symmetric, i.e.\ $QN$ symmetric. Then $Q$ is $N^{-1}$-orthogonal, and the $N^{-1}$-orthogonal projector onto the
+range of $MA$ is unique, so $Q = P$; conversely $Q = P$ gives Theorem E. For (c), on the valid samples ${\rm Cov}(e)$
+would have to be $N^{1/2}[M - (M - K)(M - K)^T]N^{1/2}$, which is positive semidefinite only if $\|M - K\| \le 1$.
+$M - K$ is idempotent, and an idempotent $E$ with $\|E\| \le 1$ is an orthogonal projection: for $u$ in its range and
+$y$ in its kernel, $\|u\|^2 = \|E(u + \tau y)\|^2 \le \|u + \tau y\|^2$ for every real $\tau$, which forces $u^T y =
+0$. So $K$ would be symmetric, and $Q = P$ as before. $\square$
+
+For example, a uniform-weight inner fit ($W_{\rm in} = 1$) is exact only when $N$ is uniform over the fit. Otherwise
+$Q$ is the ordinary orthogonal projector, and ${\rm Cov}(z_X) - N = -[QN(M - Q) + (M - Q)NQ]$ couples the fitted modes
+to their complement: an indefinite error, of first order in the variance contrast. Dense checks on the joint spline
+basis with log-normal $N$ (\texttt{detrending\_notes/noise\_cov\_check.py} and \texttt{rescale\_check.py}) find
+${\rm Cov}(z_X) = N$ to $10^{-11}$ for $W_{\rm in} = N^{-1}$ and $3N^{-1}$, and errors of 14--51\% of the largest
+variance for $W_{\rm in} = 1$, per-channel constants times $N^{-1}$, or random weights; the smallest eigenvalue of the
+covariance that $e$ would need in (c), in whitened units, is $-0.89$ for $W_{\rm in} = 1$.
+
+{\bf Remark (no information is lost).} Suppose $W > 0$ wherever $M = 1$. The signal part of $x = W D_W z$ is ${\cal O}
+(M - P)s$ with ${\cal O} = WD_W$, and its noise is ${\cal O}z$ with ${\rm Cov}(z) = N$. Since
 \begin{equation}
-z = M D_{MW}\, d - M B_{MW}\, \tilde n'' + (1-M)\, \tilde n'
-\label{eq:proj_zW}
+{\cal O}^T W^+ N^{-1} (M - P) = N^{-1}(M - P)
 \end{equation}
-has the covariance of the noise of $d$ (on the samples with $W > 0$), so $W D_W z$ has the covariance of $W D_W d$;
-and its response to a signal $s$ is $W D_W M D_{MW}\, s = M W D_{MW}\, s$. {\em The inner fit is weighted by the
-mask times the inverse noise variance of the data; the outer operator is free.}
+($W^+$ the pseudo-inverse; it holds because $W W^+ \ge M$ and $A^T N^{-1}(M - P) = A^T (MN^{-1}) D_{MN^{-1}} = 0$), the
+whitened signal $N^{-1/2}(M - P)s$ lies in the range of $N^{1/2}{\cal O}^T$, and an optimal linear statistic of $x$
+reaches the SNR $\|N^{-1/2}(M - P)s\| = \|M D_{MN^{-1}} s\|_{N^{-1}}$: the best that any scheme using only valid
+samples, and blind to baselines in the span of $A$, can reach.
 
-{\em Proof.} On the samples with $W > 0$, $\eta = W^{1/2} d$ has white noise. Apply Theorem E to $\eta$ with the
-modes $\tilde A = W^{1/2} A$: its Gram matrix is $\tilde A^T M \tilde A = A^T MW A = G_{MW}$, and its masked baseline
-operator is $\tilde B_M = W^{1/2} A G_{MW}^+ A^T M W^{1/2} = W^{1/2} B_{MW} W^{-1/2}$. The white vector of
-Theorem E, multiplied by $W^{-1/2}$, is (\ref{eq:proj_zW}) with $\tilde n = W^{-1/2} n$; its covariance is
-$W^{-1}$. For the signal response, $W D_W M D_{MW} = WMD_{MW} - W A G_W^+ (A^T M W D_{MW})$, and the bracket is
-$0$ by Lemma 1(c) with $X = MW$. $\square$
-
-{\bf Remark (no information is lost).} In Theorem W, the signal part of $x$ is $Q(M-P)s$ with $Q = WD_W$, and the
-noise is $Qz$ with $z$ white. An optimal linear statistic of $x$ therefore reaches the SNR $\|\Pi (M-P) s\|$, where
-$\Pi$ is the orthogonal projector onto the range of $Q^T$. Since $Q^T W^+ (M - P) = D_W^T (M-P) = M - P$ (because
-$W W^+ \ge M$ and $A^T(M-P) = A^T M D_M = 0$), the range of $M - P$ lies in that of $Q^T$, and the SNR is $\|(M-P)s\|
-= \|M D_M s\|$: the best that any scheme using only valid samples, and blind to baselines in the span of $A$, can
-reach.
-
-{\bf Variance above 1.} With weights other than 1, the masked output $M D_{MW}\, d$ by itself can have a per-sample
-variance above $1$ for unit-variance data, at samples of small weight; that is a property of the exact operator
-(\S\ref{sec:bd_weights}), and the reason why the inner fit's weights must be the inverse noise variance.
-
-{\bf Checks.} \texttt{detrend\_invisibility/notation\_checks/check\_weights.py}: 300 random problems with singular
-Gram matrices and zero weights. Theorem W's covariance to $4\times10^{-16}$ and baseline removal to $2\times10^{-15}$;
-the corollary's covariance to $5\times10^{-15}$ and signal response to $1.2\times10^{-14}$; the identity of the
-remark to $2.5\times10^{-15}$.
+{\bf Remark (the masked residual never exceeds the noise).} By Lemma 2, the masked residual $M D_{MN^{-1}}\eta$ has
+per-sample variance $(MN - PN)_{ii} \le N_{ii}$, since $PN$ is positive semidefinite. A fit whose inner weights are
+not proportional to $N^{-1}$ can exceed $N_{ii}$, at samples of small weight (\S\ref{sec:bd_weights}).
 
 \subsection{What breaks exactness}
 \label{sec:proj_breaks}
@@ -330,30 +386,36 @@ remark to $2.5\times10^{-15}$.
   (64-sample kernel, $\tau = 102.4$ and $64$; exact, 1-d), and the pair Lps1d + Lps2d reaches a worst 1024-sample
   window of $1.13$ after dedispersion (MC; $1.60$ with SP's literal form). The sequential CHIME pair (not a
   projection: two fits in sequence, and a penalized spline) and BS followed by CHIME's spline are indistinguishable
-  from exact with SP on real masks (MC: mean deficit $10^{-3}$).
-\item {\bf Simulated noise of the wrong variance.} If $n'$ and $n''$ have variance $\sigma_{\rm sim}^2$ instead of
-  $1$, ${\rm Cov}(x_{\rm SP}) - {\rm Cov}(D_1 d) = (\sigma_{\rm sim}^2 - 1)\, D_1 (1 - M + P) D_1$ (exact): the
-  fractional variance error times the simulated share of the output.
-\item {\bf The implementation} departs from an exact projection in three ways (\S\ref{sec:jd}):
+  from exact with SP on real masks (MC: mean deficit $10^{-3}$). (These simulations used noise of uniform variance.)
+\item {\bf Inner weights not proportional to $N^{-1}$} (Proposition I), in particular uniform weights when the noise
+  variance varies across the fit window.
+\item {\bf Simulated noise of the wrong covariance.} If $n'$ and $n''$ have covariance $N_{\rm sim} = N + \Delta N$
+  (for example an inaccurate variance estimate), then ${\rm Cov}({\cal O} z) - {\rm Cov}({\cal O}\eta) = {\cal O}\,[P\,
+  \Delta N\, P^T + (1 - M)\,\Delta N]\,{\cal O}^T$: the error of the variance model, propagated through the
+  simulated share of the output. ({\em Proof:} only the covariances of the last two terms of $z$ change.)
+\item {\bf The implementation} departs from an exact projection in four ways (\S\ref{sec:jd}):
   (a) it drops weakly constrained modes, so its fit is an exact projection onto a slightly smaller space that
   depends on the mask. Theorem E(i)--(ii) still hold exactly (first remark of \S\ref{sec:proj_exact}); baseline
   removal holds only up to a small leak of the dropped modes (\S\ref{sec:jd_numerics}), and Proposition~S only
-  approximately, because a dropped column $Ae_j$ of $A$ has $(Ae_j)^T M D_M \ne 0$. (b) It stops its iterative solve at a
-  relative residual of $3\times10^{-5}$ or after 16 iterations: the inner operator is then not exactly a
-  projection, with an error bounded in \S\ref{sec:jd_solver}. (c) It computes in float32: on real masks the
+  approximately, because a dropped column $Ae_j$ of $A$ has $(Ae_j)^T M N^{-1} D_{MN^{-1}} \ne 0$. (b) It stops its
+  iterative solve at a relative residual of $3\times10^{-5}$ or after 16 iterations: the inner operator is then not
+  exactly a projection, with an error bounded in \S\ref{sec:jd_solver}. (c) It computes in float32: on real masks the
   rms difference from the exact projection is $3\times10^{-6}$ to $2\times10^{-5}$ of the output rms
-  (\S\ref{sec:jd_validation}).
-  A {\em flagged} beam (\S\ref{sec:jd_solver}) has no error bound at all (\S\ref{sec:bd_amplify}).
+  (\S\ref{sec:jd_validation}). A {\em flagged} beam (\S\ref{sec:jd_solver}) has no error bound at all
+  (\S\ref{sec:bd_amplify}). (d) Its weights are uniform today, so it is the inverse-variance inner fit only when $N$
+  is uniform over the fit window (\S\ref{sec:jd_overview}).
 \item {\bf Block boundaries.} The theorem concerns one fit. pirate fits overlapping windows (lookback, block and
   postpadding, \S\ref{sec:jd_window}) and keeps a different part of each; a dedispersion sweep or peak-finding
   kernel that straddles two blocks sees the outputs of two fits, which the theorem does not cover. How $n''$ and the
   lookback summaries would combine in a streaming SP is not worked out. Neither is quantified.
-\item {\bf Non-white noise} (real data) is outside the theorem.
+\item {\bf Noise that is correlated between samples} (a non-diagonal $N$) is outside the theorem, and the statement
+  about distributions (not just covariances) assumes Gaussian noise.
 \end{itemize}
 
-{\bf Measured sizes of SP} (MC; from the study's 2-d part, six real CHIME 16K masks, after dedispersion at
-$\delta \ge 64$ samples, all 16 kernels; ``worst window'' is the largest mean $R$ over any 1024-sample window,
-which carries a positive selection bias of about $0.015$ at 256 noise draws and $0.007$ at 2048).
+{\bf Measured sizes of SP} (MC, simulated noise of uniform variance; from the study's 2-d part, six real CHIME 16K
+masks, after dedispersion at $\delta \ge 64$ samples, all 16 kernels; ``worst window'' is the largest mean $R$ over
+any 1024-sample window, which carries a positive selection bias of about $0.015$ at 256 noise draws and $0.007$ at
+2048).
 \begin{center}
 \small
 \begin{tabular}{llll}
@@ -366,23 +428,23 @@ JP (joint projection) & SP (exact by Theorem E) & 0.998 -- 1.002 & 1.015 \\
 \bottomrule
 \end{tabular}
 \end{center}
-The production fill and S0i on the same masks: Appendix~\ref{app:other_sizes}. The JP of the study used different splines from
-\S\ref{sec:jd} (BS in time, CHIME's spline space in frequency); Theorem E does not depend on them.
+The production fill and S0i on the same masks: Appendix~\ref{app:other_sizes}. The JP of the study used different
+splines from \S\ref{sec:jd} (BS in time, CHIME's spline space in frequency); Theorem E does not depend on them.
 
 \subsection{Status in pirate, and the plan}
 \label{sec:proj_status}
 
 \begin{itemize}
-\item {\bf Done.} {\tt GpuJointDetrender} (\S\ref{sec:jd}) computes the inner fit $M D_M d$ for a joint time +
-  frequency projection, with unit weights. In the chain {\tt rfi\_21\_03\_07b.yml} it replaces both CHIME
-  detrender pairs; on 19 CHIME beams that chain's masks, triggers and pulsar SNRs are close to the original
-  chain's (\S\ref{sec:jd_validation}).
-\item {\bf Not done.} The fill: the chimefrb chains still use the production white fill S\_cur
-  (\cfnotes{The mask filler}; Appendix~\ref{app:other_schemes}). SP needs the
-  noise field, the residual form (\ref{eq:proj_z}), and an outer pass of the same detrender with only the
-  persistently dead channels masked (filling and refitting them gave a spurious low-DM excess in the study). Also
-  not done: weights $W \ne 1$ in the transform (the kernels have a weight array, set to 1), streaming with SP, and
-  a trigger normalization that includes $D_1$'s suppression and its phase dependence (\S\ref{sec:bd_phase}).
+\item {\bf Done.} {\tt GpuJointDetrender} (\S\ref{sec:jd}) computes the masked fit of a joint time + frequency
+  projection with uniform weights, $M D_M d$: the inner fit of SP when $N$ is uniform over the fit window. In the
+  chain {\tt rfi\_21\_03\_07b.yml} it replaces both CHIME detrender pairs; on 19 CHIME beams that chain's masks,
+  triggers and pulsar SNRs are close to the original chain's (\S\ref{sec:jd_validation}).
+\item {\bf Not done.} The fill: the chimefrb chains still use the production white fill S\_cur (\cfnotes{The mask
+  filler}; Appendix~\ref{app:other_schemes}). SP needs the noise field of covariance $N$, the residual form
+  (\ref{eq:proj_z}), and an outer pass of the same detrender with fixed weights (persistently dead channels at
+  weight 0; filling and refitting them gave a spurious low-DM excess in the study). Also not done: variance
+  estimates $N$ passed to the detrender's weights (\S\ref{sec:jd_overview}), streaming with SP, and a trigger
+  normalization that includes the outer detrender's suppression and its phase dependence (\S\ref{sec:bd_phase}).
 \item {\bf Cost of the full fill}, from the proof of concept at CHORD size (32768 channels, 2048-sample chunks,
   L40S): two applications back to back take 3.7--4.2 ms per beam and chunk, 11--12\% of a GPU at 60 beams.
 \end{itemize}
@@ -415,10 +477,20 @@ file & contents \\
 
 {\bf What it computes.} Per beam and block, it fits the window's data with two families of cubic splines {\em at
 once} -- in time, one family per channel; in frequency, one family per time sample -- by weighted least squares
-with $X = MW$ and $W = 1$, and replaces the intensity by $M D_M d$ on the whole padded block: the data minus the
-fit at valid samples, and $0$ at masked samples. The mask is not modified, except for a flagged beam when {\tt
+with weighting $X = MW$, and replaces the intensity by $M D_X d$ on the whole padded block: the data minus the fit at
+valid samples, and $0$ at masked samples. The mask is not modified, except for a flagged beam when {\tt
 mask\_if\_unconverged} is set (\S\ref{sec:jd_solver}). In the notation of \S\ref{sec:proj} it is the projection
 detrender whose modes are the two spline families.
+
+{\bf Weights.} The kernels take a weight array $W$, one value per channel and 16-sample weight sample (constant
+within the kernels' tiles, \S\ref{sec:jd_kernels}); the transform sets it to 1. So today the fit is $M D_M d$, which is
+the inner fit $M D_{MN^{-1}} d$ of \S\ref{sec:proj} when the noise variance $N$ is uniform over the fit window (a
+constant factor does not change the fit). For non-uniform noise, Proposition~I requires $W \propto N^{-1}$, with one
+constant for the whole window. The natural source is the running per-channel variance estimate of the mask filler
+(\cfnotes{The mask filler}), which pirate does not pass to the detrender yet. Two things to keep in mind when it does:
+the lookback summaries in {\tt pstate} are computed with the previous launch's weights, while the lookback's Gram
+matrices are recomputed with the current launch's (\S\ref{sec:jd_window}), so the weights of the lookback samples must
+agree between the two launches; and the same $N$ must set the variance of the simulated noise $n'$, $n''$.
 
 {\bf Where it runs.} In {\tt configs/chimefrb/rfi\_21\_03\_07b.yml}, generated from {\tt rfi\_21\_03\_07.yml} by
 {\tt pirate\_frb cfrb joint\_chain}, at the two places where the CHIME chain had a polynomial detrender in time
@@ -554,7 +626,8 @@ numbers per channel), $v_{tk}$ at its $h$ samples, and its mask bits, and these 
 ({\tt pstate}) holds, per beam: $u$ of the lookback interval $(N_f, 4)$, $v$ of its samples $(h, 16)$ and its mask
 words $(N_r, h/32)$, all float32, padded to a multiple of 32 floats. They are computed by the {\em previous} launch,
 from its {\em input}, at its window interval $N_u/h$: the Hermite functions there are the same functions of the
-local position as in interval 0 of the next window (both windows have nodes every $h$ samples), and $W = 1$ in both.
+local position as in interval 0 of the next window (both windows have nodes every $h$ samples), and the weights
+are the same in both (today $W = 1$).
 At $(N_f, N_r, h) = (16384, 1024, 512)$ this is 352 KiB per beam, against 32 MiB for the raw lookback that the
 reference keeps.
 
@@ -671,17 +744,19 @@ $\square$
 
 {\bf Corollary (error bounds).} Let $\rho_0 = r_0^T G_b^- r_0 = \|P_f(1 - P_t) d\|_X^2$, the squared size of the
 frequency fit to the time-detrended data. If CG stops with $r^T G_b^- r \le \tau^2 \rho_0$, the output error over the
-valid samples (with $W = 1$), relative to the exact projection onto the kept modes, is at most $\|e\|_2 \le \tau \sqrt{\rho_0/\mu}$; after $k$ iterations without
-convergence, at most $2\big(\frac{1 - \sqrt\mu}{1 + \sqrt\mu}\big)^k\sqrt{\rho_0/\mu}$.
-{\em Proof.} By (b), $\|e\|^2 = r^T S^+ r \le r^T G_b^- r/\mu$, because $G_b^{-1/2} S G_b^{-1/2}$ has its nonzero
-eigenvalues in $[\mu, 1]$ and $r$ lies in the range of $S$; and $\|e_0\|^2 \le \rho_0/\mu$ likewise. $\square$
+valid samples, measured in the $X$-norm and relative to the exact projection onto the kept modes, is at most $\|e\|_X
+\le \tau \sqrt{\rho_0/\mu}$ (with $X = M$, as in the transform today, this is the 2-norm over the valid samples); after
+$k$ iterations without convergence, at most $2\big(\frac{1 - \sqrt\mu}{1 + \sqrt\mu}\big)^k\sqrt{\rho_0/\mu}$.
+{\em Proof.} By (b), $\|e\|_X^2 = r^T S^+ r \le r^T G_b^- r/\mu$, because $G_b^{-1/2} S G_b^{-1/2}$ has its nonzero
+eigenvalues in $[\mu, 1]$ and $r$ lies in the range of $S$; and $\|e_0\|_X^2 \le \rho_0/\mu$ likewise. $\square$
 The unit test's tolerance is built on this bound (\S\ref{sec:jd_validation}). The corollary assumes exact arithmetic;
 float32 adds its own error.
 
-{\bf Corollary (no amplification in exact arithmetic).} Every CG iterate's output has $\|M(d - Ac_k)\|_2 \le \|M
-d\|_2$, $c_k$ the iterate's coefficients. {\em Proof.} $\|{\rm out}_k\|^2 = \|{\rm out}_*\|^2 + \|e_k\|^2$ (Pythagoras: the exact residual is
-$X$-orthogonal to all modes). CG decreases $\|e_k\|_X$ monotonically, so $\|{\rm out}_k\|^2 \le \|{\rm out}_*\|^2 +
-\|e_0\|^2 = \|{\rm out}_0\|^2$, and ${\rm out}_0 = M(1 - P_t)d$, the time fit alone, is a projection of $Md$. $\square$ In float32 a
+{\bf Corollary (no amplification in exact arithmetic).} Every CG iterate's output has $\|d - Ac_k\|_X \le
+\|d\|_X$, $c_k$ the iterate's coefficients (with $X = M$: $\|M(d - Ac_k)\|_2 \le \|Md\|_2$). {\em Proof.} $\|d - Ac_k\|_X^2
+= \|d - Ac_*\|_X^2 + \|e_k\|_X^2$ (Pythagoras: the exact residual is $X$-orthogonal to all modes). CG decreases
+$\|e_k\|_X$ monotonically, so $\|d - Ac_k\|_X^2 \le \|d - Ac_*\|_X^2 + \|e_0\|_X^2 = \|(1 - P_t)d\|_X^2 \le \|d\|_X^2$,
+since the iterate $c_0$ is the time fit alone, an $X$-orthogonal projection. $\square$ In float32 a
 beam whose computed $S$ is indefinite has no such bound; that is how flagged beams can amplify
 (\S\ref{sec:bd_amplify}).
 
@@ -1003,8 +1078,8 @@ RFI-episode blocks of \S\ref{sec:bd_dropping}.
 
 {\bf At CHORD size} (proof of concept, simulated noise on CHIME masks stacked to 32768 channels): rms error
 $3\times10^{-6}$ to $2\times10^{-4}$ of the noise rms on realistic masks with any weights; largest leak of a pure
-in-model baseline 0.033 on 1000 random archive windows (no beam flagged, at most 12 iterations); no output sample
-with variance above 1 for $W = 1$ in 4000 noise draws.
+in-model baseline 0.033 on 1000 random archive windows (no beam flagged, at most 12 iterations); with uniform
+weights and noise of uniform variance, no output sample with variance above the noise variance in 4000 noise draws.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1029,7 +1104,7 @@ the original numbers in parentheses where they differ.
 \ref{sec:bd_floor} & tolerance at the float32 floor: false alarms & yes & 11 of 17,528 launches & output fine \\
 \ref{sec:bd_dropping} & dropped modes against the exact projection & no & RFI-episode blocks & up to 4 at single samples \\
 \ref{sec:bd_diverge} & divergence when CG is not frozen & -- & prevented by the freeze & $10^{-5} \to 10^{-2}$ \\
-\ref{sec:bd_weights} & output variance above 1 with weights $W \ne 1$ & no & exact operator & 1.04--1.30 (and more) \\
+\ref{sec:bd_weights} & output variance above the noise variance: inner weights not $\propto N^{-1}$ & no & exact operator & 1.04--1.30$\times$ (and more) \\
 \ref{sec:bd_phase} & variance depends on the phase relative to the nodes & no & exact operator & $\pm 5$--6\% (64 samples) \\
 \ref{sec:bd_hist_f32} & FIXED: float32 time Gram matrices and factor & -- & synthetic & was up to 47 \\
 \ref{sec:bd_hist_basis} & FIXED: frequency basis next to the nodes & -- & synthetic & was up to 62 \\
@@ -1276,17 +1351,17 @@ Expected: {\tt median\_stress} output error rms $4.1\times10^{-5}$ at iteration 
 $6.3\times10^{-5}$ at iteration 3, $6.1\times10^{-3}$ at iteration 7. (It uses the proof of concept's cached test
 data in {\tt /scratch/kmsmith/spline\_detrender\_poc/}, and cutoffs $\varepsilon_a = \varepsilon_b = 10^{-6}$.)
 
-\subsection{Output variance above 1 with weights}
+\subsection{Output variance above the noise variance}
 \label{sec:bd_weights}
 
-{\bf What happens.} For unit-variance white noise, the output of an unweighted projection has per-sample variance
-${\rm diag}(M - P) \le 1$. With weights $W \ne 1$ the masked output $M D_{MW}\, d$ is an oblique projection and can
-exceed 1 at samples of small weight: such a sample barely constrains the fit, so its output is its own noise plus
-the variance of the baseline predicted there from the other samples. In the proof of concept the exact operator
-reached 1.04 with the mask filler's weights and 1.30 with stress weights, at samples of weight 0.002--0.03, and the
-GPU agreed within the Monte Carlo error. {\tt GpuJointDetrender} has $W = 1$, so this is not active today; for the
-weighted fill, Theorem~W's corollary says the inner fit's weights must be the inverse noise variance, and then the
-output variance is the data's own.
+{\bf What happens.} With inverse-variance weights the masked output has per-sample variance $(MN - PN)_{ii} \le N_{ii}$
+(second remark after Proposition~I). With weights that are not proportional to $N^{-1}$, the masked output $M D_X d$ is
+an oblique projection in the relevant inner product and can exceed $N_{ii}$ at samples of small weight: such a sample
+barely constrains the fit, so its output is its own noise plus the variance of the baseline predicted there from the
+other samples. In the proof of concept, with noise of uniform variance, the exact operator reached 1.04 times the
+noise variance with the mask filler's weights and 1.30 with stress weights, at samples of weight 0.002--0.03, and the
+GPU agreed within the Monte Carlo error. {\tt GpuJointDetrender}'s weights are 1, so with uniform noise this is not
+active today; it is the per-sample face of Proposition~I.
 
 {\bf Recipe} (exact, CPU, 22 s; small problems through {\tt ReferenceJointDetrender}'s basis and pseudo-inverse):
 \begin{footnotesize}
@@ -1294,9 +1369,10 @@ output variance is the data's own.
 cd $ALT; $PY -I $R/exact/variance_weights.py          # seeds 1 2 3
 \end{verbatim}
 \end{footnotesize}
-32 channels $\times$ 256 samples, $h = 64$, 3 frequency intervals, a random mask. Expected largest per-sample
-variance: $W = 1$, 0.81 (never above 1); $W$ uniform in $[0.5, 1]$, 0.94; $W$ uniform in $[0,1]$ with 5\% of the
-samples at $10^{-6}$--$10^{-2}$, 132--431 at the tiny-weight samples, with about 27\% of the valid samples above 1.
+32 channels $\times$ 256 samples, $h = 64$, 3 frequency intervals, a random mask, noise of uniform variance, so
+the inverse-variance weights are $W = 1$. Expected largest per-sample variance, in units of the noise variance:
+$W = 1$, 0.81 (never above 1); $W$ uniform in $[0.5, 1]$, 0.94; $W$ uniform in $[0,1]$ with 5\% of the samples at
+$10^{-6}$--$10^{-2}$, 132--431 at the tiny-weight samples, with about 27\% of the valid samples above 1.
 This shows the mechanism; it does not reproduce the proof of concept's weight distributions.
 
 \subsection{Phase dependence of the variance}
@@ -1304,7 +1380,7 @@ This shows the mechanism; it does not reproduce the proof of concept's weight di
 
 {\bf What happens.} A local projection cannot be stationary (the only stationary orthogonal projections are ideal band
 filters), so even with no mask the output variance after a peak-finding kernel depends on the kernel's position
-relative to the spline nodes. One channel, white noise, nodes every 512 samples, whole stream (exact), variance
+relative to the spline nodes. One channel, white noise of uniform variance, nodes every 512 samples, whole stream (exact), variance
 divided by its average over the phase:
 \begin{center}
 \small
@@ -1388,7 +1464,7 @@ at most $1.9\times10^{-7}$ on all 12 sides of the nodes and zero leak (before th
 \label{app:other_schemes}
 
 This appendix collects the schemes other than SP (\S\ref{sec:proj_sp}), and the results that concern only them or
-detrenders that are not projections. Notation as in \S\ref{sec:proj}.
+detrenders that are not projections. Notation as in \S\ref{sec:proj}; ${\cal O}$ is a fixed outer operator.
 
 \subsection{The schemes}
 \label{app:other_list}
@@ -1399,27 +1475,30 @@ detrenders that are not projections. Notation as in \S\ref{sec:proj}.
 \toprule
 name & output $x$ & in words \\
 \midrule
-S\_cur & $M D_M d + (1-M)\, n'$ & production: white fill, never detrended \\
-S0 & $D_1\big[M d + (1-M)(B_M d + n')\big]$ & inpaint the fit plus noise, detrend again with no mask \\
-S0i & $M D_M d + D_1 (1-M)\, n'$ & ``identity form'' of S0 \\
-SP & $D_1\big[M D_M d - M B_M n'' + (1-M)\, n'\big]$ & posterior-sample fill (\S\ref{sec:proj_sp}), for comparison \\
+S\_cur & $M D d + (1-M)\, n'$ & production: white fill, never detrended \\
+S0 & $D_{N^{-1}}\big[M d + (1-M)(B_{MN^{-1}} d + n')\big]$ & inpaint the fit plus noise, detrend again with no mask \\
+S0i & ${\cal O}\big[M D_{MN^{-1}} d + (1-M)\, n'\big]$ & ``identity form'' of S0: SP without $n''$ \\
+SP & ${\cal O}\big[M D_{MN^{-1}} d - M B_{MN^{-1}} n'' + (1-M)\, n'\big]$ & posterior-sample fill
+(\S\ref{sec:proj_sp}), for comparison \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-{\bf The production fill S\_cur} (\cfnotes{The mask filler}) fills masked samples with white noise that never
-passes through a detrender, while the valid samples' noise does. Inside a masked run longer than a peak-finding
-kernel $k_p$, $R \to \|k_p\|^2/U_p$ (exact, 1-d): for a 64-sample kernel 1.21 with Lps1d, 1.32 and 1.59 with Kf1d
-($\tau = 102.4$ and $64$), and up to 3.1 at the seams of CHIME's polynomial detrender. After dedispersion the
-frequency detrender's suppression of the unmasked variance at low DM makes it much worse (MC, real CHIME masks,
-64-sample kernel): mean $R$ 2.6--2.9 at DM 3.2 on quiet and median blocks and 12--23 on busy ones; averaged over DM
-3--52 and all kernels, the rate of $7\sigma$ false positives rises 65-fold (about 5-fold above DM 52).
+{\bf The production fill S\_cur} (\cfnotes{The mask filler}) fills masked samples with noise that never passes
+through a detrender, while the valid samples' noise does ($D$ is the chain's own masked detrender). In simulations
+with noise of uniform variance: inside a masked run longer than a peak-finding kernel $k_p$, $R \to \|k_p\|^2/U_p$
+(exact, 1-d), which for a 64-sample kernel is 1.21 with Lps1d, 1.32 and 1.59 with Kf1d ($\tau = 102.4$ and $64$), and
+up to 3.1 at the seams of CHIME's polynomial detrender. After dedispersion the frequency detrender's suppression of
+the unmasked variance at low DM makes it much worse (MC, real CHIME masks, 64-sample kernel): mean $R$ 2.6--2.9 at DM
+3.2 on quiet and median blocks and 12--23 on busy ones; averaged over DM 3--52 and all kernels, the rate of
+$7\sigma$ false positives rises 65-fold (about 5-fold above DM 52).
 
-{\bf S0 and its identity form S0i.} S0 inpaints the masked fit plus noise and detrends again with no mask. By
-Proposition~S, S0 and S0i are identical for a projection. The same holds for any {\em global} penalized
-least-squares fit whose penalty does not depend on the mask (for example a whole-stream Kf1d): $B_M d$ is the baseline
-$\ell$ that minimizes $\sum_i M_i (d_i - \ell_i)^2 + \Phi(\ell)$, and the unmasked objective on the filled array has a
-zero subgradient at the same $\ell$. Proposition~S fails for moving local fits (Lps1d), for the fixed-lag Kf1d, and
+{\bf S0 and its identity form S0i.} S0 inpaints the masked fit plus noise and detrends again with no mask. For a
+projection, Proposition~S and Lemma~3 make it S0i with ${\cal O} = D_{N^{-1}}$, which then needs no second pass over
+the data: $x = M D_{MN^{-1}} d + D_{N^{-1}}(1-M)\,n'$. The same holds for any {\em global} penalized least-squares fit
+whose penalty does not depend on the mask (for example a whole-stream Kf1d): $B_{MN^{-1}} d$ is the baseline $\ell$
+that minimizes $\sum_i M_i N_i^{-1} (d_i - \ell_i)^2 + \Phi(\ell)$, and the unmasked objective on the filled array has
+a zero subgradient at the same $\ell$. Proposition~S fails for moving local fits (Lps1d), for the fixed-lag Kf1d, and
 for compositions of two detrenders. There the literal S0 is not S0i, and it fails badly: $R$ of 7--8 for Lps1d and
 50--236 for fixed-lag Kf1d on real 1-d masks with a masked 4096-sample block, because the fit evaluated deep inside
 a long gap is an extrapolation. S0i never evaluates the fit at masked samples, so it is the form to use.
@@ -1427,48 +1506,46 @@ a long gap is an extrapolation. S0i never evaluates the fit at masked samples, s
 \subsection{The identity form: deficits only}
 \label{app:other_s0i}
 
-{\bf Proposition D.} For a projection detrender and any mask, the covariance of S0i's output $x = M D_M d + D_1
-(1-M)\, n'$ satisfies
+{\bf Proposition D.} For a projection detrender, any mask and any fixed outer operator ${\cal O}$, the output of S0i,
+$x = {\cal O}[M D_{MN^{-1}} d + (1-M)\, n']$, satisfies
 \begin{equation}
-{\rm Cov}(D_1 d) - {\rm Cov}(x) = D_1 P D_1 \succeq 0 .
+{\rm Cov}({\cal O} \eta) - {\rm Cov}(x) = {\cal O} P N P^T {\cal O}^T \succeq 0 .
 \label{eq:proj_D}
 \end{equation}
-So S0i has only {\em deficits}: for any kernel $k$ applied after $D_1$ (dedispersion included), $U - V = \|P D_1
-k\|^2 \ge 0$.
+So S0i has only {\em deficits}: for any kernel $k$ applied after ${\cal O}$ (dedispersion included), $U - V =
+\|N^{1/2} P^T {\cal O}^T k\|^2 \ge 0$.
 
-{\em Proof.} $D_1 = 1 - A G_1^+ A^T$ is a symmetric projection (Lemma 1(a) with $X = 1$), so ${\rm Cov}(D_1 d) =
-D_1 D_1^T = D_1$. By Lemma 3, $D_1(M - P) = D_1 M D_M = M - P$, and transposing, $(M-P)D_1 = M - P$. Hence $D_1 =
-D_1[(M - P) + P + (1 - M)]D_1 = (M - P) + D_1 P D_1 + D_1 (1-M) D_1$. The two terms of $x$ are independent, so
-${\rm Cov}(x) = (M - P) + D_1(1-M)D_1$. The difference is $D_1 P D_1 = (PD_1)^T(PD_1) \succeq 0$. $\square$
+{\em Proof.} S0i's vector is $z_0 = z + P n''$, with $z$ that of SP (\ref{eq:proj_z}), and $P n''$ is independent of
+$z_0$ (which does not contain $n''$). So ${\rm Cov}(z) = {\rm Cov}(z_0) + P N P^T$, and by Theorem E, ${\rm Cov}(z_0)
+= N - PNP^T$. Apply ${\cal O}$. The deficit is positive semidefinite because $PNP^T = (P N^{1/2})(P N^{1/2})^T$.
+$\square$
 
-Checked numerically by \texttt{detrend\_invisibility/notation\_checks/check\_canonical.py} (200 random problems):
-(\ref{eq:proj_D}) to $1.3\times10^{-13}$, smallest eigenvalue of the deficit matrix $-9\times10^{-16}$.
+Checked numerically by \texttt{detrending\_notes/general\_n\_checks.py} (300 random problems): (\ref{eq:proj_D}) to
+$1.2\times10^{-12}$, smallest eigenvalue of the deficit matrix $-2\times10^{-12}$ of the largest.
 
-{\bf SP or S0i?} They have the same signal response (exactly, for a projection) and S0i's noise is never larger, so
-at a fixed threshold set from $U$, S0i is never worse for detection. SP buys {\em calibration}: its $R$ is exactly
-1, while S0i's mean $R$ is 0.94--1.00 on the busiest real masks (MC). S0i needs no $n''$, and it is robust for
-detrenders that are not projections too: in the study, its worst 1-d excess on real masks was $R = 1.000$--$1.045$
-(exact), and after dedispersion its worst 1024-sample window was $\le 1.002 \pm 0.001$ for every detrender pair
-tried (MC).
+{\bf SP or S0i?} They have the same signal response, and S0i's noise is never larger, so at a fixed threshold set from
+$U$, S0i is never worse for detection. SP buys {\em calibration}: its $R$ is exactly 1, while S0i's mean $R$ is
+0.94--1.00 on the busiest real masks (MC). S0i needs no $n''$, and it is robust for detrenders that are not
+projections too: in the study (noise of uniform variance), its worst 1-d excess on real masks was $R =
+1.000$--$1.045$ (exact), and after dedispersion its worst 1024-sample window was $\le 1.002 \pm 0.001$ for every
+detrender pair tried (MC).
 
 \subsection{Detrenders that are not projections}
 \label{app:other_nonproj}
 
 For a projection, SP is ``the masked output plus independent noise'' (\S\ref{sec:proj_exact}). For a penalized
-detrender such as Kf1d no scheme of that kind can be exact: ${\rm Cov}(D_1 d) - {\rm Cov}(M D_M d)$ is indefinite
-(most negative eigenvalue $-0.007$ to $-0.041$ on six 1-d masks, exact), so the masked residual already has too
-much power in some directions. With SP such detrenders show small excesses (\S\ref{sec:proj_breaks}); with S0i they
-stay within the numbers above.
-
-{\bf Weights: what does not work.} For unit-variance data, the ``natural'' weighted output $M W D_{MW}\, d$ plus
-independent noise cannot match ${\rm Cov}(W D_W d)$ (\S\ref{sec:proj_weights}): the noise covariance it would need
-is not positive semidefinite in general (eigenvalues down to $-0.041$ in the check script {\tt check\_weights.py}
-of \S\ref{sec:proj_weights}).
+detrender such as Kf1d no scheme of that kind can be exact: with noise of uniform variance, ${\rm Cov}({\cal O}d) -
+{\rm Cov}(M D_M d)$ (with ${\cal O}$ the unmasked detrender) is indefinite (most negative eigenvalue $-0.007$ to
+$-0.041$ of the noise variance on six 1-d masks, exact), so the masked residual already has too much power in some
+directions. With SP such detrenders show small excesses (\S\ref{sec:proj_breaks}); with S0i they stay within the
+numbers above. The same obstruction rules out a projection whose inner fit is not inverse-variance weighted
+(Proposition~I(c)).
 
 \subsection{Measured sizes}
 \label{app:other_sizes}
 
-As in the table of \S\ref{sec:proj_breaks} (MC, six real CHIME 16K masks, after dedispersion, all 16 kernels):
+As in the table of \S\ref{sec:proj_breaks} (MC with noise of uniform variance, six real CHIME 16K masks, after
+dedispersion, all 16 kernels):
 \begin{center}
 \small
 \begin{tabular}{llll}
@@ -1495,13 +1572,17 @@ JP (joint projection) & SP (exact by Theorem E) & 0.998 -- 1.002 & 1.015 \\
 Symbol & Meaning & \S \\
 \midrule
 $d$, $d_{ft}$ & one beam's intensity, as a vector or as an array (channel $f$, sample $t$) & \ref{sec:proj_notation} \\
+$\eta$, $N$ & the noise of $d$; its covariance, diagonal and positive & \ref{sec:proj_notation} \\
 $M$, $M_{ft}$ & RFI mask, diagonal; 1 valid, 0 masked & \ref{sec:proj_notation} \\
-$W$; $X$ & data weights, diagonal, $0 \le W \le 1$; a weighting ($1$, $M$ or $MW$) & \ref{sec:proj_weights}, \ref{sec:proj_notation} \\
+$X$ & a weighting, diagonal: the inner $MN^{-1}$, an outer $W$, the transform's $MW$ & \ref{sec:proj_notation} \\
+$W$ & weights, diagonal, $W \ge 0$: outer weights in \S\ref{sec:proj}, the kernels' weight array in \S\ref{sec:jd} & \ref{sec:proj_weights}, \ref{sec:jd_overview} \\
+${\cal O}$ & the outer operator, a fixed linear map (for example $W D_W$) & \ref{sec:proj_notation} \\
 $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_notation} \\
 $A$, $G_X$ & modes (columns); weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
-$P$ & $M B_M$, the projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
-$n'$, $n''$, $\epsilon$ & simulated white noise (fill; posterior sample); one field for both & \ref{sec:proj_notation} \\
-$z$ & the white vector of the posterior-sample fill & \ref{sec:proj_sp} \\
+$P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
+$n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both & \ref{sec:proj_notation} \\
+$z$ & the vector of the posterior-sample fill, covariance $N$ & \ref{sec:proj_sp} \\
+$W_{\rm in}$, $Q$ & inner weights of a fit that is not inverse-variance weighted; its $M B_{MW_{\rm in}}$ & \ref{sec:proj_weights} \\
 $U$, $V$, $R$ & peak-finder variance without and with the mask; $R = V/U$ & \ref{sec:proj_notation} \\
 $M_0$ & persistently dead channels & \ref{sec:proj_notation} \\
 $H_0..H_3$ & cubic Hermite functions & \ref{sec:jd_splines} \\
