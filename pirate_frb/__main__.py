@@ -2893,7 +2893,7 @@ def parse_run_server(subparsers):
     grouper_group = parser.add_mutually_exclusive_group()
     grouper_group.add_argument('-G', '--no-grouper', action='store_true',
                                help='Run without a grouper.')
-    grouper_group.add_argument('-e', '--external-grouper', action='store_true',
+    grouper_group.add_argument('-x', '--external-grouper', action='store_true',
                                help="Use an external grouper process ('pirate_frb run grouper', "
                                     "which runs the dedispersion config's grouper, or e.g. with "
                                     "-c configs/grouper/toy.yml another one) at the server yaml's "
@@ -2905,7 +2905,7 @@ def parse_run_server(subparsers):
                              'or dedispersion kernels run. The '
                              'receive/assemble/ringbuf path still runs in full '
                              '(the dedisperser is still built, just never fed). '
-                             "Implies -G; can't be combined with -e. Infrequently "
+                             "Implies -G; can't be combined with -x. Infrequently "
                              'used corner case.')
     parser.add_argument('-q', '--quiet', action='store_true',
                         help='Suppress the per-chunk "FrbServer: beamset=..." line '
@@ -2932,7 +2932,7 @@ def run_server_command(args):
 
 
 def parse_run_grouper(subparsers):
-    help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -e'), run a grouper"
+    help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -x'), run a grouper"
                  " on them (the FrbServer's, or with -c another one), and send the events to a sifter")
     parser = subparsers.add_parser("grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_grouper_command)
@@ -2940,7 +2940,7 @@ def parse_run_grouper(subparsers):
                         help="FrbGrouper listen address(es) 'ip:port' (e.g. 127.0.0.1:7000). "
                              "With more than one, each grouper runs in its own child "
                              "subprocess; if any child exits, the parent and all siblings exit.")
-    parser.add_argument('-c', '--config', metavar='YAML',
+    parser.add_argument('-c', '--grouper', metavar='YAML',
                         help="The grouper to run: any yaml file with a 'grouper:' block, e.g. "
                              "configs/grouper/toy.yml or a dedispersion config. Default: the server's "
                              "grouper (the 'grouper:' block of its dedispersion config). Every grouper "
@@ -2971,8 +2971,8 @@ def run_grouper_command(args):
     # Fail fast (before launching anything), once in the parent rather than once per child: a
     # -c file, and the toy-only flags against it. (Without -c, each grouper checks the
     # producer's grouper after its handshake.)
-    if args.config is not None:
-        select_file_grouper(args.config, args.snr_threshold, args.delay, args.histogram)
+    if args.grouper is not None:
+        select_file_grouper(args.grouper, args.snr_threshold, args.delay, args.histogram)
     # A '.' in the stem means the caller almost certainly passed a filename. (Checked here, not
     # just in run_grouper(), so that a multi-grouper run errors with the original stem, rather
     # than once per child with an index-mangled one.)
@@ -2985,15 +2985,15 @@ def run_grouper_command(args):
     # single address), and fail-fast: if any child exits, run_processes() stops the
     # rest. A fresh process (not fork) avoids CUDA-after-fork hazards.
     if len(args.grouper_addrs) == 1:
-        run_grouper(args.grouper_addrs[0], config_file=args.config, sifter_addr=args.sifter,
+        run_grouper(args.grouper_addrs[0], grouper_file=args.grouper, sifter_addr=args.sifter,
                     snr_threshold=args.snr_threshold, delay=args.delay, histogram_stem=args.histogram)
         return
     from .utils import run_processes
     # Re-pass exactly one of the (mutually-exclusive, required) sifter flags, and the other flags.
     sifter_flag = ['--sifter', args.sifter] if (args.sifter is not None) else ['--no-sifter']
     base = [sys.executable, '-m', 'pirate_frb', 'run', 'grouper', *sifter_flag, '--delay', str(args.delay)]
-    if args.config is not None:
-        base += ['--config', args.config]
+    if args.grouper is not None:
+        base += ['--grouper', args.grouper]
     if args.snr_threshold is not None:
         base += ['--snr-threshold', str(args.snr_threshold)]
     # Each child gets a distinct histogram stem (STEM1, STEM2, ...), so the
@@ -3018,12 +3018,13 @@ def parse_run_offline_dedisperser(subparsers):
     parser.set_defaults(func=run_offline_dedisperser_command)
     parser.add_argument("acqdir",
                         help="acqdir of frame_b(BEAM)_t(CHUNK).asdf files")
-    parser.add_argument("config",
+    parser.add_argument("dedispersion_config",
                         help="dedispersion config yaml")
     grouper_group = parser.add_mutually_exclusive_group()
-    grouper_group.add_argument("-c", "--config", dest="grouper_config", metavar="YAML",
+    grouper_group.add_argument("-c", "--grouper", metavar="YAML",
                                help="the grouper to run: any yaml file with a 'grouper:' block, e.g."
-                                    " configs/grouper/two_stage.yml (default: the 'grouper:' block of CONFIG)")
+                                    " configs/grouper/two_stage.yml (default: the 'grouper:' block of"
+                                    " DEDISPERSION_CONFIG)")
     grouper_group.add_argument("-G", "--no-grouper", action="store_true",
                                help="run no grouper: print each chunk's largest coarse_snr ('snr_max') instead")
     parser.add_argument("-t", "--snr-threshold", type=float, default=None, metavar="X",
@@ -3045,8 +3046,8 @@ def parse_run_offline_dedisperser(subparsers):
 def run_offline_dedisperser_command(args):
     from .run_offline_dedisperser import run_offline_dedisperser
     ksgpu.set_cuda_device(args.gpu)
-    run_offline_dedisperser(args.acqdir, args.config, max_chunks=args.max_chunks, snrmap_dir=args.snrmap_dir,
-                            config_file=args.grouper_config, snr_threshold=args.snr_threshold,
+    run_offline_dedisperser(args.acqdir, args.dedispersion_config, max_chunks=args.max_chunks, snrmap_dir=args.snrmap_dir,
+                            grouper_file=args.grouper, snr_threshold=args.snr_threshold,
                             no_grouper=args.no_grouper, event_file=args.event_file, verbose=args.verbose)
 
 
@@ -3065,7 +3066,7 @@ def parse_run_offline_grouper(subparsers):
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="also print one line per event, after each chunk line")
     parser.add_argument("-g", "--gpu", type=int, default=0, help="GPU to use (default 0)")
-    parser.add_argument("-c", "--config", metavar="YAML",
+    parser.add_argument("-c", "--grouper", metavar="YAML",
                         help="the grouper to run: any yaml file with a 'grouper:' block, e.g."
                              " configs/grouper/bowtie.yml or configs/grouper/toy.yml (default: the files'"
                              " own grouper; an error if they have none, as CHIME runs don't)")
@@ -3079,7 +3080,7 @@ def parse_run_offline_grouper(subparsers):
 def run_offline_grouper_command(args):
     from .run_offline_grouper import run_offline_grouper
     ksgpu.set_cuda_device(args.gpu)
-    run_offline_grouper(args.paths, config_file=args.config, snr_threshold=args.snr_threshold,
+    run_offline_grouper(args.paths, grouper_file=args.grouper, snr_threshold=args.snr_threshold,
                         verbose=args.verbose, event_file=args.event_file)
 
 

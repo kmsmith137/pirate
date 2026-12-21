@@ -2,7 +2,7 @@
 
 test_grouper_selection(): make_grouper() builds every registered grouper type from its block,
 and refuses unknown types and foreign options; 'run server' refuses a python grouper in-process
-(unless -e or -G); 'run grouper' refuses the toy-only options for another grouper;
+(unless -x or -G); 'run grouper' refuses the toy-only options for another grouper;
 register_grouper_class() adds a python grouper type at runtime; and select_grouper(), the
 commands' rule for which grouper runs, against a direct statement of the rule.
 """
@@ -28,7 +28,7 @@ _EXAMPLE_BLOCKS = {
 def test_grouper_selection():
     """Choosing a grouper, outside the replay: make_grouper() builds every registered type with its
     config, and refuses unknown types and foreign options; 'run server' refuses a python grouper
-    in-process (unless -e or -G); 'run grouper' refuses the toy-only options for another grouper;
+    in-process (unless -x or -G); 'run grouper' refuses the toy-only options for another grouper;
     and register_grouper_class() adds a python grouper type at runtime (_check_registration())."""
 
     import cupy as cp
@@ -70,7 +70,7 @@ def test_grouper_selection():
         if gc.is_cpp_type():
             assert check_grouper_mode('in_process', server_config, c) == 'in_process'
         else:
-            _expect_raise(lambda: check_grouper_mode('in_process', server_config, c), ['-e', t])
+            _expect_raise(lambda: check_grouper_mode('in_process', server_config, c), ['-x', t])
         for kw in (dict(delay=0.5), dict(histogram_stem='h')):
             if t == 'toy':
                 check_toy_only_options(gc, **kw)

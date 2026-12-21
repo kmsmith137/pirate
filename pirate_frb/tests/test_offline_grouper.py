@@ -671,7 +671,7 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
     dropped events, per segment."""
 
     with _CaptureFd(1) as cap:
-        run_offline_grouper(case.paths, config_file=case.config_file, snr_threshold=case.threshold_flag,
+        run_offline_grouper(case.paths, grouper_file=case.config_file, snr_threshold=case.threshold_flag,
                             verbose=verbose, event_file=event_file)
     lines = cap.text.splitlines()
 

@@ -188,7 +188,7 @@ def _parse_config(filename):
 
     # --- Optional keys, whose presence RunServerHelper checks against the grouper mode ---
 
-    # grouper_ip_addrs (used only by 'run server -e'): same shape as rpc_ip_addrs (one
+    # grouper_ip_addrs (used only by 'run server -x'): same shape as rpc_ip_addrs (one
     # loopback 'ip:port' per server). The FrbServer is the gRPC *client* of the
     # FrbGrouper; the grouper (downstream consumer) is the server.
     if 'grouper_ip_addrs' in config:
@@ -349,24 +349,24 @@ def check_grouper_mode(grouper, server_config, dedisp_config, no_dedispersion=Fa
     # grouper to consume).
     if no_dedispersion:
         if grouper == 'external':
-            raise RuntimeError("-D (--no-dedispersion) implies no grouper, and can't be combined with -e")
+            raise RuntimeError("-D (--no-dedispersion) implies no grouper, and can't be combined with -x")
         return 'none'
 
     if (grouper == 'external') and ('grouper_ip_addrs' not in server_config):
-        raise RuntimeError(f"{server_yml}: -e (--external-grouper) needs 'grouper_ip_addrs'")
+        raise RuntimeError(f"{server_yml}: -x (--external-grouper) needs 'grouper_ip_addrs'")
 
     if grouper == 'in_process':
         if 'sifter_ip_addr' not in server_config:
             raise RuntimeError(f"{server_yml}: the in-process grouper (the default) needs 'sifter_ip_addr'."
-                               f" Use -e for an external grouper, or -G for no grouper.")
+                               f" Use -x for an external grouper, or -G for no grouper.")
         gc = dedisp_config.grouper
         if gc.empty():
             raise RuntimeError(f"{dd_yml}: the in-process grouper (the default) needs a 'grouper:' block in the"
-                               f" dedispersion config. Use -e (an external grouper process, 'run grouper'), or -G"
+                               f" dedispersion config. Use -x (an external grouper process, 'run grouper'), or -G"
                                f" (no grouper).")
         if not gc.is_cpp_type():
             raise RuntimeError(f"{dd_yml}: the grouper '{gc.type}' is a python grouper, which runs in a grouper"
-                               f" process, not in-process. Use -e (and 'run grouper'), or -G (no grouper).")
+                               f" process, not in-process. Use -x (and 'run grouper'), or -G (no grouper).")
 
     return grouper
 
@@ -446,7 +446,7 @@ class RunServerHelper:
         if self.grouper == 'in_process':
             atomic_print(f"  grouper = {self.dedisp_config.grouper.type} (in-process), sifter_ip_addr = {self.config['sifter_ip_addr']}")
         elif self.grouper == 'external':
-            atomic_print(f"  grouper = external (-e)")
+            atomic_print(f"  grouper = external (-x)")
         elif self.no_dedispersion:
             atomic_print(f"  grouper = none (implied by -D)")
         else:

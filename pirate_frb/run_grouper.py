@@ -19,7 +19,7 @@ def check_toy_only_options(grouper_config, delay=0.0, histogram_stem=None):
                          f" {grouper_config.type!r})")
 
 
-def select_file_grouper(config_file, snr_threshold=None, delay=0.0, histogram_stem=None):
+def select_file_grouper(grouper_file, snr_threshold=None, delay=0.0, histogram_stem=None):
     """The grouper of a -c file (any yaml file with a 'grouper:' block), with 'snr_threshold' (if
     not None) as its threshold, checked as run_grouper() checks it, before connecting to anything.
     Raises ValueError (or RuntimeError, if the file has no 'grouper:' block)."""
@@ -27,23 +27,23 @@ def select_file_grouper(config_file, snr_threshold=None, delay=0.0, histogram_st
     from .GrouperConfig import GrouperConfig
     from .make_grouper import select_grouper
 
-    gc = select_grouper(GrouperConfig.from_yaml_file(config_file), config_file, None, snr_threshold, who='run_grouper')
+    gc = select_grouper(GrouperConfig.from_yaml_file(grouper_file), grouper_file, None, snr_threshold, who='run_grouper')
     check_toy_only_options(gc, delay, histogram_stem)
     return gc
 
 
-def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=None, delay=0.0, histogram_stem=None):
+def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold=None, delay=0.0, histogram_stem=None):
     """Run a grouper process at 'grouper_addr' (e.g. '127.0.0.1:7000'), until the producer
     disconnects or Ctrl-C.
 
-    Blocks until the producer (an FrbServer started with 'run server -e') connects, then builds
+    Blocks until the producer (an FrbServer started with 'run server -x') connects, then builds
     the grouper from the handshake (the producer's plan, GPU, initial chunk and X-engine
     metadata) with make_grouper(), and feeds it the producer's batches (FrbGrouper.run()).
 
     The grouper is the producer's: the 'grouper:' block of the dedispersion config that
-    'run server -e' was started with (an error if there is none). Any grouper type runs.
-    'config_file' (any yaml file with a 'grouper:' block, e.g. configs/grouper/toy.yml)
-    overrides it. A 'config_file' is read and checked before connecting; without one, the
+    'run server -x' was started with (an error if there is none). Any grouper type runs.
+    'grouper_file' (any yaml file with a 'grouper:' block, e.g. configs/grouper/toy.yml)
+    overrides it. A 'grouper_file' is read and checked before connecting; without one, the
     producer's grouper is checked after the handshake.
 
     'sifter_addr' is the sifter's 'ip:port', or None to run without a sifter (the events are
@@ -74,7 +74,7 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
 
     # A -c file is read and checked now; without one, the producer's grouper is checked after
     # the handshake.
-    override = None if (config_file is None) else select_file_grouper(config_file, snr_threshold, delay, histogram_stem)
+    override = None if (grouper_file is None) else select_file_grouper(grouper_file, snr_threshold, delay, histogram_stem)
 
     # The sifter client (if any) is used as a context manager, so that it is closed on every exit
     # path, after FrbGrouper. With no sifter, nullcontext() yields None.
@@ -93,7 +93,7 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
             gc = select_grouper(fg.dedispersion_config.grouper, "the producer's dedispersion config", override,
                                 snr_threshold, who=grouper_addr)
             check_toy_only_options(gc, delay, histogram_stem)
-            source = "the producer's config" if (override is None) else config_file
+            source = "the producer's config" if (override is None) else grouper_file
 
             desc = grouper_description(gc, source, snr_threshold is not None)
             options = dict(delay=delay, histogram=(histogram_stem is not None)) if (gc.type == 'toy') else {}

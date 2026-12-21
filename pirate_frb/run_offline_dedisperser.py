@@ -163,30 +163,30 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
     return (driver, (None if (od.config is None) else od.config.to_yaml_string()))
 
 
-def resolve_grouper(config, config_file=None, snr_threshold=None, no_grouper=False):
+def resolve_grouper(config, grouper_file=None, snr_threshold=None, no_grouper=False):
     """The grouper to run (a GrouperConfig), and where it comes from (a str, for the header), or
-    (None, None) with 'no_grouper'. The grouper is the one in 'config_file' (a yaml file with a
+    (None, None) with 'no_grouper'. The grouper is the one in 'grouper_file' (a yaml file with a
     'grouper:' block), or else the config's, with 'snr_threshold' (if not None) as its threshold
     (make_grouper.select_grouper()). Raises ValueError if there is no grouper, or if 'no_grouper'
-    is combined with 'config_file' or 'snr_threshold'."""
+    is combined with 'grouper_file' or 'snr_threshold'."""
 
     from .GrouperConfig import GrouperConfig
     from .make_grouper import select_grouper
 
     if no_grouper:
-        given = [k for (k, v) in (('config_file', config_file), ('snr_threshold', snr_threshold)) if (v is not None)]
+        given = [k for (k, v) in (('grouper_file', grouper_file), ('snr_threshold', snr_threshold)) if (v is not None)]
         if given:
             raise ValueError(f"run_offline_dedisperser: no_grouper can't be combined with {', '.join(given)}")
         return (None, None)
 
-    override = None if (config_file is None) else GrouperConfig.from_yaml_file(config_file)
+    override = None if (grouper_file is None) else GrouperConfig.from_yaml_file(grouper_file)
     gc = select_grouper(config.grouper, 'the dedispersion config', override, snr_threshold,
                         who='run_offline_dedisperser', hint='or run without one with -G')
-    return (gc, ('the config' if (config_file is None) else config_file))
+    return (gc, ('the config' if (grouper_file is None) else grouper_file))
 
 
 def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFIG, max_chunks=None,
-                            snrmap_dir=None, *, config_file=None, snr_threshold=None, no_grouper=False,
+                            snrmap_dir=None, *, grouper_file=None, snr_threshold=None, no_grouper=False,
                             event_file=None, verbose=False):
     """Offline dedispersion of an acqdir, beam by beam, on the current CUDA device, followed by a
     grouper (see the module docstring).
@@ -206,14 +206,14 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
         if it is 'acqdir' or inside it, and FileExistsError if a beam's file (or its '.tmp')
         exists. Each beam's file is independent: an error in one beam leaves the files of the
         beams before it.
-    config_file : str or None
+    grouper_file : str or None
         A yaml file with a 'grouper:' block (e.g. configs/grouper/two_stage.yml), whose grouper
         runs instead of the config's.
     snr_threshold : float or None
         If not None, replaces the grouper's threshold.
     no_grouper : bool
         If True, run no grouper: print each chunk's largest S/N instead. Can't be combined with
-        'config_file', 'snr_threshold' or 'event_file'.
+        'grouper_file', 'snr_threshold' or 'event_file'.
     event_file : str or None
         If given, write every grouper list to this event file, after the last beam (see
         offline_grouping.write_offline_event_file()). Checked before any GPU work: it must not
@@ -233,7 +233,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
 
     if no_grouper and (event_file is not None):
         raise ValueError("run_offline_dedisperser: event_file needs a grouper (it can't be combined with no_grouper)")
-    (gc, source) = resolve_grouper(config, config_file, snr_threshold, no_grouper)
+    (gc, source) = resolve_grouper(config, grouper_file, snr_threshold, no_grouper)
     if gc is not None:
         # Every output records the grouper that runs: the dedisperser's config (and so each
         # snrmap file, which a bare 'run offline_grouper' replays with its own grouper), and the

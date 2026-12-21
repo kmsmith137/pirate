@@ -223,7 +223,7 @@ def _plural(n, noun):
     return f'{n} {noun}' + ('' if (n == 1) else 's')
 
 
-def run_offline_grouper(paths, config_file=None, snr_threshold=None, verbose=False, event_file=None):
+def run_offline_grouper(paths, grouper_file=None, snr_threshold=None, verbose=False, event_file=None):
     """Replays snrmap files through a grouper, on the current CUDA device, and prints what it
     reports (see the module docstring).
 
@@ -231,7 +231,7 @@ def run_offline_grouper(paths, config_file=None, snr_threshold=None, verbose=Fal
     ----------
     paths : list of str
         snrmap files, and directories searched recursively for 'snrmap*.asdf'.
-    config_file : str or None
+    grouper_file : str or None
         A yaml file with a 'grouper:' block (e.g. configs/grouper/toy.yml, or a dedispersion
         config), which names the grouper. If None, the files' own grouper (their config's block);
         if they have none, raises ValueError.
@@ -250,9 +250,9 @@ def run_offline_grouper(paths, config_file=None, snr_threshold=None, verbose=Fal
     if event_file is not None:
         check_event_file_path(event_file)
 
-    gc = None if (config_file is None) else GrouperConfig.from_yaml_file(config_file)
+    gc = None if (grouper_file is None) else GrouperConfig.from_yaml_file(grouper_file)
     segments, plan, config = open_inputs(paths, gc, snr_threshold)
-    source = 'the files' if (config_file is None) else config_file
+    source = 'the files' if (grouper_file is None) else grouper_file
     grouper_desc = grouper_description(plan.config.grouper, source, snr_threshold is not None)
 
     beam_ids = sorted(set(s.beam_id for s in segments))

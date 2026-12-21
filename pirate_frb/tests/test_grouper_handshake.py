@@ -1,6 +1,6 @@
 """Tests that a grouper process refuses a bad handshake from its producer.
 
-In 'run server -e' mode, the server (GpuExternalGrouper, the producer) opens a gRPC session to the
+In 'run server -x' mode, the server (GpuExternalGrouper, the producer) opens a gRPC session to the
 grouper process (FrbGrouper, the consumer), and sends a Handshake: the protocol version and token
 encoding, a CUDA IPC handle for its GPU memory, and a descriptor (byte offset, shape, strides,
 dtype) for each array of its S/N-map ring. The consumer must check all of it before it maps

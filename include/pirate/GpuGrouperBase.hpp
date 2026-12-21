@@ -323,7 +323,7 @@ protected:
 // Builds the C++ grouper that 'params.grouper' names (or the plan's grouper, if that is empty):
 // today only GpuBowtieGrouper ('bowtie'), with GpuBowtieGrouper::create(params, nevent_slots).
 // Throws for a python grouper type: python groupers run in a grouper process
-// ('pirate_frb run grouper', fed by 'run server -e'), or offline.
+// ('pirate_frb run grouper', fed by 'run server -x'), or offline.
 std::shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params, long nevent_slots = 0);
 
 

@@ -469,7 +469,7 @@ shared_ptr<GpuGrouperBase> make_cpp_grouper(const GpuGrouperBase::Params &params
         ss << "make_cpp_grouper(): no grouper (neither Params::grouper nor the plan's config has a 'grouper:' block)";
     else
         ss << "make_cpp_grouper(): '" << gc.type << "' is not a C++ grouper; python groupers run in a grouper"
-           << " process (pirate_frb run grouper, fed by 'run server -e'), or offline";
+           << " process (pirate_frb run grouper, fed by 'run server -x'), or offline";
     throw runtime_error(ss.str());
 }
 

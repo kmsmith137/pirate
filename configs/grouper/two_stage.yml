@@ -5,7 +5,7 @@
 # A "grouper-only" file: any yaml file with a top-level 'grouper:' block names a grouper
 # (see include/pirate/GrouperConfig.hpp), so this block could also live in a dedispersion
 # config. It is a python grouper: it runs in a grouper process ('pirate_frb run grouper',
-# fed by 'run server -e') or offline ('pirate_frb run offline_grouper -c'), not inside
+# fed by 'run server -x') or offline ('pirate_frb run offline_grouper -c'), not inside
 # 'run server'.
 #
 # Stage 1 finds peaks in each tree's S/N map: a cell whose S/N is at least snr_threshold, and

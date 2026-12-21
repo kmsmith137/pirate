@@ -157,10 +157,10 @@ To run it:
  - In a grouper process, fed by a search started with `-e` (see `notes/quick_start.md`):
    ```
    pirate_frb run grouper -c configs/grouper/toy.yml -s 127.0.0.1:7500 127.0.0.1:7000
-   pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
+   pirate_frb run server -x configs/frb_server/toy.yml configs/dedispersion/toy.yml
    ```
    Without `-c`, `run grouper` runs the search's grouper (the `grouper:` block of the
-   dedispersion config that `run server -e` was started with), whatever its type. It prints one
+   dedispersion config that `run server -x` was started with), whatever its type. It prints one
    line per chunk (see "Chunk lines" below).
 
  - Offline, on an acquisition directory: `pirate_frb run offline_dedisperser ACQDIR CONFIG`
@@ -198,7 +198,7 @@ run any registered grouper type, selected by its config. To add a python grouper
    does above.
 
  - Add its type to `GROUPER_CLASSES` in `pirate_frb/make_grouper.py`. Then a `grouper:` block
-   of that type selects it, in a dedispersion config (for `run server -e` and `run grouper`)
+   of that type selects it, in a dedispersion config (for `run server -x` and `run grouper`)
    or in a grouper-only file (`-c`), and `GrouperConfig.validate()` checks its blocks.
 
  - Or, for a class that lives outside pirate_frb (e.g. in a script), register it at runtime

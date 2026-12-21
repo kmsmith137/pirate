@@ -61,7 +61,7 @@ there is no grouper. For example, the two commands below replace window 2 above,
 grouper (without `-c`, the grouper process runs the bowtie):
 ```
 pirate_frb run grouper -c configs/grouper/toy.yml -s 127.0.0.1:7500 127.0.0.1:7000
-pirate_frb run server -e configs/frb_server/toy.yml configs/dedispersion/toy.yml
+pirate_frb run server -x configs/frb_server/toy.yml configs/dedispersion/toy.yml
 ```
 
 In this example, we simulated FRBs and sent two event streams to the sifter.

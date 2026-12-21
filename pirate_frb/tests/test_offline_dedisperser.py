@@ -59,7 +59,7 @@ def _test_offline_dedisperser(iteration, tmpdir):
     snrmap_dir = os.path.join(tmpdir, 'snrmaps')
     (ev_d, ev_g) = (os.path.join(tmpdir, 'events_d.npz'), os.path.join(tmpdir, 'events_g.npz'))
     with _CaptureFd(1) as cap:
-        run_offline_dedisperser(case.acqdir, case.config_path, snrmap_dir=snrmap_dir, config_file=case.config_file,
+        run_offline_dedisperser(case.acqdir, case.config_path, snrmap_dir=snrmap_dir, grouper_file=case.config_file,
                                 snr_threshold=case.threshold_flag, event_file=ev_d, verbose=verbose)
     lines_d = cap.text.splitlines()
 
@@ -233,7 +233,7 @@ def _check_refusals(case, rng):
 
     def expect(exc_type, words, **kwargs):
         try:
-            run_offline_dedisperser(case.acqdir, case.config_path, config_file=case.config_file, **kwargs)
+            run_offline_dedisperser(case.acqdir, case.config_path, grouper_file=case.config_file, **kwargs)
         except exc_type as e:
             assert all(w in str(e) for w in words), (words, str(e))
         else:

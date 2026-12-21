@@ -239,7 +239,7 @@ FrbServer::FrbServer(const Params &p) : params(p)
         throw runtime_error("FrbServer: Params::sifter_client is set (the in-process grouper), but the"
                             " dedispersion config's grouper ('" + params.config_prefilled.grouper.type + "')"
                             " is not a C++ grouper. Python groupers run in a grouper process: use an external"
-                            " grouper (Params::grouper_client; 'run server -e').");
+                            " grouper (Params::grouper_client; 'run server -x').");
     }
 
     if (params.grouper_client) {
