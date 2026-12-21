@@ -22,7 +22,7 @@ namespace pirate {
 //   GpuDetrenderLps1d   <->   pirate_frb.detrending.ReferenceDetrenderLps1d
 //   GpuDetrenderLps2d   <->   pirate_frb.detrending.ReferenceDetrenderLps2d
 //
-// "Lps" is local polynomial subtraction, the algorithm specified in notes/detrending.tex,
+// "Lps" is local polynomial subtraction, the algorithm specified in notes/detrending_old.tex,
 // sections "Time detrending algorithm 1: local polynomial subtraction" (the 1-d detrender)
 // and "2-d detrending". A third detrender, a fixed-lag Kalman filter ("Kf", algorithm 2 in
 // the same notes), exists in python only; if a GPU version is ever written, this is where
@@ -30,7 +30,7 @@ namespace pirate {
 
 
 // GpuDetrenderLps1d: the 1-d time detrender, a masked, adaptively centered moving local
-// polynomial fit. The algorithm is specified in notes/detrending.tex, section
+// polynomial fit. The algorithm is specified in notes/detrending_old.tex, section
 // "Time detrending algorithm 1: local polynomial subtraction"; pirate_frb/detrending/lps1d
 // is the pure-numpy reference that this kernel is validated against.
 //
@@ -60,7 +60,7 @@ struct GpuDetrenderLps1d
 
     // Mask-expansion threshold on the conditioning statistic rmin, and the NaN guard
     // used where rmin is below it. Neither is a regularizer: see the "Cholesky, and
-    // the conditioning statistic" discussion in notes/detrending.tex.
+    // the conditioning statistic" discussion in notes/detrending_old.tex.
     //
     // Note eps is inert at n=1, where rmin is {0,1}-valued and mask expansion reduces
     // to "the window holds at least 2 valid samples".
@@ -145,7 +145,7 @@ struct DetrenderLps2dParams
 
 // GpuDetrenderLps2d: the 2-d spline detrender, a regularized least-squares fit of a
 // B-spline in frequency times a local polynomial in time. The algorithm is specified
-// in notes/detrending.tex, section "2-d detrending"; pirate_frb/detrending/lps2d
+// in notes/detrending_old.tex, section "2-d detrending"; pirate_frb/detrending/lps2d
 // is the pure-numpy reference that this kernel is validated against.
 //
 // Operates in place on a (data, mask) pair of shape (M, nfreq, nbuf). For each output

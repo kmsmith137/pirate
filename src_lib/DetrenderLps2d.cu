@@ -329,7 +329,7 @@ void DetrenderLps2dParams::to_yaml(YAML::Emitter &emitter, bool verbose) const
         stringstream ss;
         ss << "DetrenderLps2dParams: the parameters of a 2-d spline detrender, which fits a\n";
         ss << "B-spline in frequency times a local polynomial in time and subtracts it. See\n";
-        ss << "the class comments in Detrender.hpp, and notes/detrending.tex section\n";
+        ss << "the class comments in Detrender.hpp, and notes/detrending_old.tex section\n";
         ss << "\"2-d detrending\".";
         emitter << YAML::Comment(ss.str()) << YAML::Newline << YAML::Newline;
     }

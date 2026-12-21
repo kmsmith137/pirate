@@ -1,7 +1,7 @@
 """
 The state-space model behind the fixed-lag detrender.
 
-The model is specified in notes/detrending.tex, section "Time detrending
+The model is specified in notes/detrending_old.tex, section "Time detrending
 algorithm 2: Kalman filter", subsection "The model".
 
 The trend is a k-fold integrated random walk,

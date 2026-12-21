@@ -4,7 +4,7 @@ Pure-numpy fixed-lag ("seam-free") Kalman detrender for masked 1-d data.
 The committed baseline at time t is E[f[t] | d[0..t+L]], so every output has its own
 right endpoint and nothing depends on where the chunk boundaries fall.
 
-The algorithm is specified in notes/detrending.tex, section "Time detrending
+The algorithm is specified in notes/detrending_old.tex, section "Time detrending
 algorithm 2: Kalman filter".  This is
 a second detrender, not a replacement for detrending.lps1d: the two are intended to run
 side by side and be compared.  Relative to the local polynomial fit it has no window

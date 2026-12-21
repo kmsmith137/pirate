@@ -2,7 +2,7 @@
 """Generate notes/figs/detrender_response.pdf.
 
 The Fourier-space response F(omega) of five detrender configurations, as defined
-in the appendix "Fourier-space response of the detrenders" of notes/detrending.tex.
+in the appendix "Fourier-space response of the detrenders" of notes/detrending_old.tex.
 F is the response of the DETRENDER, i.e. of the residual r = d - fhat: F = 1
 means a sinusoid at that frequency survives untouched, F = 0 means it is entirely
 absorbed into the baseline.

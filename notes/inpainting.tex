@@ -20,19 +20,20 @@
 \def\LAG{{\rm LAG}}
 \def\nn{\nonumber}
 
-% These notes are split across five PDFs, compiled independently from
-% notes/dedispersion.tex, notes/detrending.tex, notes/variance_map.tex,
-% notes/inpainting.tex, notes/chimefrb.tex.
-% Everything above this comment is deliberately IDENTICAL in all five sources,
+% These notes are split across six PDFs, compiled independently from
+% notes/dedispersion.tex, notes/detrending.tex, notes/detrending_old.tex,
+% notes/variance_map.tex, notes/inpainting.tex, notes/chimefrb.tex.
+% Everything above this comment is deliberately IDENTICAL in all six sources,
 % so that a section can be moved between them without touching the preamble.
 %
 % A \ref cannot cross documents, so a pointer into a companion PDF names its
 % section in prose instead: \ddnotes{Subband search} renders as
 % [dedispersion.pdf, "Subband search"]. Each source defines the macros for the
-% other four documents (any may be unused at any given moment). The argument
+% other five documents (any may be unused at any given moment). The argument
 % must reproduce a section or subsection title of the companion verbatim.
 \newcommand{\ddnotes}[1]{{\em dedispersion.pdf}, ``#1''}
 \newcommand{\dtnotes}[1]{{\em detrending.pdf}, ``#1''}
+\newcommand{\dtoldnotes}[1]{{\em detrending\_old.pdf}, ``#1''}
 \newcommand{\vmnotes}[1]{{\em variance\_map.pdf}, ``#1''}
 \newcommand{\cfnotes}[1]{{\em chimefrb.pdf}, ``#1''}
 
@@ -53,7 +54,7 @@
 \section{1-d Kalman inpainting}
 \label{sec:inpainting}
 
-The Kalman detrender of \dtnotes{Time detrending algorithm 2: Kalman filter} sets its residual to zero at
+The Kalman detrender of \dtoldnotes{Time detrending algorithm 2: Kalman filter} sets its residual to zero at
 masked samples.  Downstream, a masked sample therefore enters the dedispersion sums and the peak-finding
 convolutions (\ddnotes{Peak-finding}) as a zero rather than as a noise sample, so the variance of a
 peak-finder output depends on how much of its kernel lies on masked samples, and near masks it can be far
@@ -77,12 +78,12 @@ are numerical), and Appendix \ref{app:ip} contains the proofs and details.
 and noise variance $\sigma^2$ independent of $t$.  Throughout, the data are pure noise,
 $d[t] \sim {\cal N}(0,\sigma^2)$ i.i.d.: there is no baseline to subtract, so everything below is a property
 of the mask and of the algorithm.  Both detrender passes are whole-timestream (``one-shot'') solves, i.e.\
-the global penalized least-squares estimator of \dtnotes{The model}, not the fixed-lag estimator that
+the global penalized least-squares estimator of \dtoldnotes{The model}, not the fixed-lag estimator that
 production uses (\S\ref{sec:ip_remarks} says what the fixed lag changes), and only samples far from the
 ends of the timestream are considered, $\min(t, T-t) \gg \tau$.  The estimator does not depend on
 $\sigma$, so we set $\sigma = 1$.
 
-{\bf The Kalman detrender.}  The reader is assumed to know \dtnotes{Time detrending algorithm 2: Kalman
+{\bf The Kalman detrender.}  The reader is assumed to know \dtoldnotes{Time detrending algorithm 2: Kalman
 filter}; the objects used here are
 \begin{align}
 k &= \mbox{order of the integrated random walk ($k=2$ throughout)} \nn \\
@@ -92,7 +93,7 @@ M &= {\rm diag}(m), \qquad D = D_2 = \mbox{the $(T-2) \times T$ second-differenc
 {\cal N}_m &= M + \rho D^TD \qquad \mbox{(normal matrix of the masked fit)} \nn \\
 \hat f &= {\cal N}_m^{-1} M d \qquad \mbox{(maximum-likelihood baseline, defined at {\em every} $t$, masked or not)} \nn \\
 r &= M(d - \hat f) \qquad \mbox{(the detrender's residual; zero at masked $t$)} \nn \\
-\lambda[t] &= ({\cal N}_m^{-1})_{tt} = \partial \hat f[t]/\partial d[t] \qquad \mbox{(leverage, \dtnotes{Outputs})} \nn \\
+\lambda[t] &= ({\cal N}_m^{-1})_{tt} = \partial \hat f[t]/\partial d[t] \qquad \mbox{(leverage, \dtoldnotes{Outputs})} \nn \\
 R_m &= M - M {\cal N}_m^{-1} M \qquad \mbox{(residual operator: $r = R_m d$, and ${\rm Cov}(r) = R_m^2$ since $R_m$ is symmetric)} \nn \\
 S_0 &= (I + \rho D^TD)^{-1} \qquad \mbox{(the {\em unmasked} smoother, ${\cal N}_m^{-1}$ at $m \equiv 1$)} \nn \\
 h[s] &= (S_0)_{t,t+s} \qquad \mbox{(its impulse response, far from the ends)} .
@@ -107,7 +108,7 @@ c_2 = \frac{1}{2\sqrt2} = 0.354, \qquad
 c_h = \frac{3}{8\sqrt2} = 0.265 .
 \label{eq:ip_constants}
 \end{equation}
-$c_2$ is the flux-loss constant $c_k$ of \dtnotes{The model} at $k = 2$; both constants are derived in
+$c_2$ is the flux-loss constant $c_k$ of \dtoldnotes{The model} at $k = 2$; both constants are derived in
 \S\ref{sec:ip_constants}, where the discrete values at $\tau = 64$ are shown to agree with them to
 $3 \times 10^{-5}$.
 
@@ -508,16 +509,16 @@ notation of \S\ref{sec:ip_setup}.
 \subsection{More notation, and the constants of the smoother}
 \label{sec:ip_constants}
 
-{\bf The hat matrix and the correlation length.}  Two more objects from \dtnotes{Time detrending
+{\bf The hat matrix and the correlation length.}  Two more objects from \dtoldnotes{Time detrending
 algorithm 2: Kalman filter} are used in the proofs:
 \begin{align}
 L_m &= M {\cal N}_m^{-1} M \qquad \mbox{(masked hat matrix, so that $R_m = M - L_m$)} \nn \\
 \ell &= \sqrt2\,\tau = 90.5 \qquad \mbox{(correlation length: entries of ${\cal N}_m^{-1}$ decay as $e^{-|t-t'|/\ell}$)} .
 \label{eq:ip_notation2}
 \end{align}
-$L_m$ is the hat matrix $H = {\cal N}_m^{-1}M$ of \dtnotes{Outputs} restricted to the valid samples, made
+$L_m$ is the hat matrix $H = {\cal N}_m^{-1}M$ of \dtoldnotes{Outputs} restricted to the valid samples, made
 symmetric, and $\lambda[t] = (L_m)_{tt}$ at valid $t$.  ${\cal N}_m$ is positive definite as soon as two
-samples are valid.  The $r_{\rm min}$ mask expansion of \dtnotes{Outputs} is ignored throughout; it fires
+samples are valid.  The $r_{\rm min}$ mask expansion of \dtoldnotes{Outputs} is ignored throughout; it fires
 only at the start of a stream.
 
 {\bf The unmasked smoother.}  $S_0$ reproduces cubics: its normal equations $(I + \rho D^TD)f = d$ hold
@@ -615,7 +616,7 @@ $L_m = M{\cal N}_m^{-1}M \ge 0$ is clear.  For $w = Mw$, the variational form
 $w^T{\cal N}_m^{-1}w = \max_v \big(2v^Tw - v^T{\cal N}_m v\big)$ and ${\cal N}_m \ge M$ give
 $w^T{\cal N}_m^{-1}w \le \max_v \big(2v^Tw - v^TMv\big) = \max_u \big(2u^Tw - u^Tu\big) = w^Tw$ with
 $u = Mv$.  So $v^TL_mv \le v^TMv$ for every $v$.  (At $v = e_t$ this is the $\lambda[t] \le 1$ of
-\dtnotes{Outputs}.)  $\square$
+\dtoldnotes{Outputs}.)  $\square$
 
 {\bf Algorithm 0.}  By the lemma $\|R_m k\|^2 = k^TR_m^2k \le k^TMk = \|Mk\|^2$, so
 \begin{align}
@@ -676,11 +677,11 @@ $\|R_mk\|^2 = \|Mk\|^2 - 2k^TL_mk + \|L_mk\|^2$: the masked first pass shrinks t
 baseline, and the kernel loses whatever part of itself the baseline can follow.  Writing
 $\lambda_k = k^TL_mk/\|Mk\|^2$ for the leverage on the kernel, $\|R_mk\|^2/\|Mk\|^2 = 1 - 2\lambda_k +
 \nu_k$ with $\nu_k = \|L_mk\|^2/\|Mk\|^2 \le \lambda_k$, the kernel-level version of the residual variance
-of \dtnotes{Outputs}.  With $\bar\lambda$ the per-sample leverage averaged under the kernel,
+of \dtoldnotes{Outputs}.  With $\bar\lambda$ the per-sample leverage averaged under the kernel,
 $\lambda_k = W_{\rm eff}\,\bar\lambda$ to $0.1\%$ for $W \le 8$ in every configuration examined; for
 box32 $\lambda_k$ is $1$--$2\%$ below $W_{\rm eff}\bar\lambda$ and for w64 $5$--$9\%$ below, because
 $L_m$ is no longer flat on the scale of the kernel ($0.35$--$0.7\,\ell$ wide).  The per-sample leverage
-of \dtnotes{Outputs} is still the first-order quantity; what separates benign from harmful
+of \dtoldnotes{Outputs} is still the first-order quantity; what separates benign from harmful
 configurations at equal leverage is the recovery term $\nu_k$, which is $0.68$--$0.90$ of $\lambda_k$ in
 the configurations examined ($0.76$ in the unmasked interior for box32), far from the
 $L_mk = \lambda k$ idealization ($\nu = \lambda^2$).  The rest of this subsection is numerical (exact
@@ -999,7 +1000,7 @@ masked tail) at $\tau = 64$, against $10^{12}$--$10^{16}$ at $\tau = 512$.  Dens
 ($T \le 4521$) is adequate at $\tau = 64$ except for the free-end masks, where a dense LU loses
 $\sim 10^{-5}$ in the masked tail; a plain banded Cholesky loses the smooth modes, three steps of
 iterative refinement recover them, and the refined banded solver agrees with an information-form
-two-filter smoother (the forward and backward recursions of \dtnotes{Time detrending algorithm 2: Kalman
+two-filter smoother (the forward and backward recursions of \dtoldnotes{Time detrending algorithm 2: Kalman
 filter}, run over the whole timestream) to $9 \times 10^{-14}$ on every mask, including the free ends
 (and to $10^{-6}$ with $30000$-sample gaps at $\tau = 512$).  The banded solver with refinement was used
 everywhere (annealing, exact tables, Monte Carlo), the information-form smoother for the leverage
@@ -1070,7 +1071,7 @@ setting; the bound (\ref{eq:ip_LB_exact}) is not.
 {\bf Renormalization.}  $V'_p(t)$ is a deterministic function of the mask, so the principled route to a
 guarantee near 1 is not to mask more but to compute it and divide: the kernel-level
 $1 - 2\lambda_k + \nu_k$ needs the $W$-band of ${\cal N}_m^{-1}$ and of ${\cal N}_m^{-1}M{\cal N}_m^{-1}$
-(the $\nu$ of \dtnotes{Outputs} extended to lags up to $W$), roughly $O(W)$ $2 \times 2$ operations per
+(the $\nu$ of \dtoldnotes{Outputs} extended to lags up to $W$), roughly $O(W)$ $2 \times 2$ operations per
 sample on top of the filter.  This has not been pursued.
 
 \subsection{Dependence on $\tau$}

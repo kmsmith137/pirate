@@ -497,7 +497,7 @@ def test_kernel_response(rng=None, verbose=True):
     """
     On a full mask, the equivalent kernel at zero lag must approach h[0] = c_k/tau.
 
-    The closed form is from notes/detrending.tex, section "Time detrending
+    The closed form is from notes/detrending_old.tex, section "Time detrending
     algorithm 2: Kalman filter", subsection "Response and numerics".
 
     This is the strongest check in the file: the expected answer is analytic, so it

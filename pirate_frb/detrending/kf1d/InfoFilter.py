@@ -1,7 +1,7 @@
 """
 The two information-filter recursions of the fixed-lag detrender.
 
-The recursions are specified in notes/detrending.tex, section "Time detrending
+The recursions are specified in notes/detrending_old.tex, section "Time detrending
 algorithm 2: Kalman filter", eq (kf_fwd) and (kf_bwd).
 
 A Gaussian is carried in *information* form: the pair (J, eta) represents

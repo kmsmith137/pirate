@@ -1,7 +1,7 @@
 """
 The chunked, block-scan 1-d detrender.
 
-The algorithm is specified in notes/detrending.tex, section "Time detrending
+The algorithm is specified in notes/detrending_old.tex, section "Time detrending
 algorithm 1: local polynomial subtraction".
 
 Geometry.  The window is 2W+1 samples and the scan blocks are B = 2W samples, so
@@ -81,7 +81,7 @@ class ReferenceDetrenderLps1d:
         sample was masked, or if its window is too ill-conditioned to fit
         (rmin < eps).  Where mask_out is false the residual is meaningless and is
         set to zero -- note this differs from the in-place formulation in
-        notes/detrending.tex, which leaves masked samples untouched.
+        notes/detrending_old.tex, which leaves masked samples untouched.
         """
         d_buf = np.asarray(d_buf)
         mask_buf = np.asarray(mask_buf)

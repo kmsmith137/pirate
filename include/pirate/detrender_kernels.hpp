@@ -29,7 +29,7 @@ namespace pirate {
 //
 // Overview.
 //
-// Notation follows notes/detrending.tex, section "2-d detrending"; the numpy reference is
+// Notation follows notes/detrending_old.tex, section "2-d detrending"; the numpy reference is
 // pirate_frb/detrending/lps2d, and GpuDetrenderLps2d is compared to it by test_gpu_kernel()
 // in that package.
 //

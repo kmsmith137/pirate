@@ -8,7 +8,7 @@ Detrending: the pure-numpy reference detrenders, and the GPU kernels they valida
 "Lps" is local polynomial subtraction and "Kf" is a fixed-lag Kalman filter. Both 1-d
 detrenders fit the time axis and are meant to be run side by side and compared; the 2-d
 detrender fits frequency and time jointly. All three algorithms are specified in
-notes/detrending.tex, sections "Time detrending algorithm 1: local polynomial
+notes/detrending_old.tex, sections "Time detrending algorithm 1: local polynomial
 subtraction", "Time detrending algorithm 2: Kalman filter", and "2-d detrending".
 
 One subpackage per algorithm -- lps1d, kf1d, lps2d -- each holding its reference
