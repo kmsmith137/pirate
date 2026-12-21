@@ -2966,14 +2966,13 @@ def parse_run_grouper(subparsers):
 
 
 def run_grouper_command(args):
-    from .run_grouper import run_grouper, resolve_grouper_config
+    from .run_grouper import run_grouper, select_file_grouper
 
     # Fail fast (before launching anything), once in the parent rather than once per child: a
     # -c file, and the toy-only flags against it. (Without -c, each grouper checks the
     # producer's grouper after its handshake.)
     if args.config is not None:
-        from .GrouperConfig import GrouperConfig
-        resolve_grouper_config(GrouperConfig.from_yaml_file(args.config), args.snr_threshold, args.delay, args.histogram)
+        select_file_grouper(args.config, args.snr_threshold, args.delay, args.histogram)
     # A '.' in the stem means the caller almost certainly passed a filename. (Checked here, not
     # just in run_grouper(), so that a multi-grouper run errors with the original stem, rather
     # than once per child with an index-mangled one.)

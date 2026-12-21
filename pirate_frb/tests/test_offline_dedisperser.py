@@ -36,7 +36,8 @@ from ..kernels import GpuBowtieGrouper
 from ..event_file import read_event_lists
 from ..SnrMapFile import SnrMapFile
 from ..run_offline_dedisperser import run_offline_dedisperser
-from ..run_offline_grouper import run_offline_grouper, grouper_description
+from ..make_grouper import grouper_description
+from ..run_offline_grouper import run_offline_grouper
 from .test_sifter_client import _CaptureFd
 
 

@@ -2,8 +2,9 @@
 
 test_grouper_selection(): make_grouper() builds every registered grouper type from its block,
 and refuses unknown types and foreign options; 'run server' refuses a python grouper in-process
-(unless -e or -G); 'run grouper' refuses the toy-only options for another grouper; and
-register_grouper_class() adds a python grouper type at runtime.
+(unless -e or -G); 'run grouper' refuses the toy-only options for another grouper;
+register_grouper_class() adds a python grouper type at runtime; and select_grouper(), the
+commands' rule for which grouper runs, against a direct statement of the rule.
 """
 
 import numpy as np
@@ -33,7 +34,7 @@ def test_grouper_selection():
     import cupy as cp
     from ..make_grouper import GROUPER_CLASSES, make_grouper
     from ..run_server import check_grouper_mode
-    from ..run_grouper import resolve_grouper_config
+    from ..run_grouper import check_toy_only_options
 
     assert set(_EXAMPLE_BLOCKS) == set(GROUPER_CLASSES), (sorted(_EXAMPLE_BLOCKS), sorted(GROUPER_CLASSES))
 
@@ -72,12 +73,13 @@ def test_grouper_selection():
             _expect_raise(lambda: check_grouper_mode('in_process', server_config, c), ['-e', t])
         for kw in (dict(delay=0.5), dict(histogram_stem='h')):
             if t == 'toy':
-                resolve_grouper_config(gc, **kw)
+                check_toy_only_options(gc, **kw)
             else:
-                _expect_raise(lambda: resolve_grouper_config(gc, **kw), list(kw))
+                _expect_raise(lambda: check_toy_only_options(gc, **kw), list(kw))
 
     _expect_raise(lambda: make_grouper(GrouperConfig('nope', 9.0), plan, dev, 0, xmd), ['nope'] + sorted(GROUPER_CLASSES))
     _check_registration(plan, dev, xmd)
+    _check_select_grouper(plan)
     c = config.clone()
     c.grouper = GrouperConfig()
     _expect_raise(lambda: check_grouper_mode('in_process', {'sifter_ip_addr': '127.0.0.1:1'}, c), ['grouper:'])
@@ -130,6 +132,41 @@ def _check_registration(plan, dev, xmd):
     finally:
         # Registration lasts for the process: undo it, so that later iterations start clean.
         GROUPER_CLASSES.pop(t, None)
+
+
+
+def _check_select_grouper(plan):
+    """select_grouper(): the -c block if given, else the default; an error naming -c (and the
+    hint) if there is neither; -t replaces the threshold of either; the inputs are unchanged;
+    and a block that fails its checks is refused. Four random cases."""
+
+    from ..make_grouper import select_grouper
+
+    for _ in range(4):
+        default = np.random.choice(['none', 'toy', 'bowtie'])
+        default_gc = {'none': lambda: GrouperConfig(), 'toy': lambda: _EXAMPLE_BLOCKS['toy'](plan),
+                      'bowtie': lambda: _EXAMPLE_BLOCKS['bowtie'](plan)}[default]()
+        override = None if (np.random.uniform() < 0.5) else _EXAMPLE_BLOCKS['toy'](plan)
+        snr_threshold = None if (np.random.uniform() < 0.5) else float(np.random.uniform(5, 15))
+        hint = None if (np.random.uniform() < 0.5) else 'or run without one with -G'
+        (d0, o0) = (default_gc.to_yaml_string(), None if (override is None) else override.to_yaml_string())
+
+        f = lambda: select_grouper(default_gc, 'the test config', override, snr_threshold, who='test', hint=hint)
+        if (override is None) and default_gc.empty():
+            _expect_raise(f, ['test:', 'the test config', '-c'] + ([hint] if hint else []))
+        else:
+            gc = f()
+            want = (default_gc if (override is None) else override).clone()
+            if snr_threshold is not None:
+                want.snr_threshold = snr_threshold
+            assert gc.to_yaml_string() == want.to_yaml_string(), (gc, want)
+
+        assert default_gc.to_yaml_string() == d0
+        assert (override is None) or (override.to_yaml_string() == o0)
+
+    # A block that fails its checks (here, a toy block with a param the toy doesn't take).
+    _expect_raise(lambda: select_grouper(GrouperConfig('toy', 9.0, dict(x=1)), 'the test config', who='test'),
+                  ['ToyGrouper', 'x'])
 
 
 def _expect_raise(f, words):

@@ -9,21 +9,26 @@ import contextlib
 from .utils import atomic_print
 
 
-def resolve_grouper_config(grouper_config, snr_threshold=None, delay=0.0, histogram_stem=None):
-    """Returns a copy of 'grouper_config' (a GrouperConfig) with 'snr_threshold' (if not None) as
-    its threshold, after checking it (GrouperConfig.validate(), without a plan), and that the
-    toy-only options ('delay' nonzero, 'histogram_stem' given) are only given to the toy. Raises
-    ValueError."""
-
-    gc = grouper_config.clone()
-    if snr_threshold is not None:
-        gc.snr_threshold = float(snr_threshold)
-    gc.validate()
+def check_toy_only_options(grouper_config, delay=0.0, histogram_stem=None):
+    """Raises ValueError if a toy-only option ('delay' nonzero, 'histogram_stem' given) is given
+    for a grouper that isn't the toy."""
 
     given = [name for (name, given) in (('delay', delay != 0), ('histogram_stem', histogram_stem is not None)) if given]
-    if given and (gc.type != 'toy'):
+    if given and (grouper_config.type != 'toy'):
         raise ValueError(f"run_grouper: {', '.join(given)}: only the toy grouper takes these (the grouper is"
-                         f" {gc.type!r})")
+                         f" {grouper_config.type!r})")
+
+
+def select_file_grouper(config_file, snr_threshold=None, delay=0.0, histogram_stem=None):
+    """The grouper of a -c file (any yaml file with a 'grouper:' block), with 'snr_threshold' (if
+    not None) as its threshold, checked as run_grouper() checks it, before connecting to anything.
+    Raises ValueError (or RuntimeError, if the file has no 'grouper:' block)."""
+
+    from .GrouperConfig import GrouperConfig
+    from .make_grouper import select_grouper
+
+    gc = select_grouper(GrouperConfig.from_yaml_file(config_file), config_file, None, snr_threshold, who='run_grouper')
+    check_toy_only_options(gc, delay, histogram_stem)
     return gc
 
 
@@ -59,19 +64,17 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
 
     # Imported here (not at module top) so 'import pirate_frb' stays light.
     from .core import BumpAllocator
-    from .GrouperConfig import GrouperConfig
-    from .make_grouper import make_grouper
+    from .make_grouper import grouper_description, make_grouper, select_grouper
     from .rpc import FrbGrouper, FrbSifterClient
-    from .run_offline_grouper import grouper_description
 
     # Checked before connecting to anything, so that a bad stem or config fails fast.
     if (histogram_stem is not None) and ('.' in histogram_stem):
         raise ValueError(f"run_grouper: histogram_stem {histogram_stem!r} contains a '.' -- expected a filename"
                          f" stem, not a full filename (the '.pkl' suffix is appended automatically)")
 
-    gc = None
-    if config_file is not None:
-        gc = resolve_grouper_config(GrouperConfig.from_yaml_file(config_file), snr_threshold, delay, histogram_stem)
+    # A -c file is read and checked now; without one, the producer's grouper is checked after
+    # the handshake.
+    override = None if (config_file is None) else select_file_grouper(config_file, snr_threshold, delay, histogram_stem)
 
     # The sifter client (if any) is used as a context manager, so that it is closed on every exit
     # path, after FrbGrouper. With no sifter, nullcontext() yields None.
@@ -87,14 +90,10 @@ def run_grouper(grouper_addr, config_file=None, sifter_addr=None, snr_threshold=
         # re-select the previously-current GPU, which allocates a CUDA context on it and OOMs
         # when a co-located FrbServer owns that GPU (see the FrbGrouper docstring).
         with sifter_cm as sifter, FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
-            if gc is None:
-                if not fg.dedispersion_config.has_grouper():
-                    raise RuntimeError(f"{grouper_addr}: the producer's dedispersion config has no grouper ('grouper:'"
-                                       f" block). Name one with -c YAML, e.g. -c configs/grouper/toy.yml")
-                gc = resolve_grouper_config(fg.dedispersion_config.grouper, snr_threshold, delay, histogram_stem)
-                source = "the producer's config"
-            else:
-                source = config_file
+            gc = select_grouper(fg.dedispersion_config.grouper, "the producer's dedispersion config", override,
+                                snr_threshold, who=grouper_addr)
+            check_toy_only_options(gc, delay, histogram_stem)
+            source = "the producer's config" if (override is None) else config_file
 
             desc = grouper_description(gc, source, snr_threshold is not None)
             options = dict(delay=delay, histogram=(histogram_stem is not None)) if (gc.type == 'toy') else {}

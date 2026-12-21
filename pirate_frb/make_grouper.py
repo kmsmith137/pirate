@@ -1,5 +1,6 @@
 """make_grouper(): builds any grouper from its config (a GrouperConfig, the 'grouper:' block).
-register_grouper_class(): adds a python grouper class at runtime."""
+register_grouper_class(): adds a python grouper class at runtime.
+select_grouper() and grouper_description(): the commands' rule for which grouper runs."""
 
 import re
 
@@ -115,3 +116,58 @@ def make_grouper(grouper_config, plan, cuda_device_id, initial_chunk=0, xmd=None
         raise ValueError(f"make_grouper(): the bowtie grouper takes no options, got {', '.join(sorted(options))}")
 
     return cls(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config, **options)
+
+
+def select_grouper(default_gc, default_source, grouper_config=None, snr_threshold=None, *, who, hint=None):
+    """The grouper that a command runs: the rule that 'run grouper', 'run offline_grouper' and
+    'run offline_dedisperser' share.
+
+    The grouper is ``grouper_config`` (e.g. from the file given with -c) if not None, else
+    ``default_gc`` (the 'grouper:' block of the dedispersion config of the data, or of the
+    producer). If ``snr_threshold`` is not None, it replaces the grouper's threshold. The result
+    is checked without a plan (``GrouperConfig.validate()``).
+
+    Parameters
+    ----------
+    default_gc : GrouperConfig
+        The default grouper; empty if there is none.
+    default_source : str
+        Where the default comes from, for the error message (e.g. "the snrmap files' config").
+    grouper_config : GrouperConfig or None
+        The grouper that replaces the default, if not None.
+    snr_threshold : float or None
+        If not None, replaces the grouper's threshold.
+    who : str
+        The command, which the error message names.
+    hint : str or None
+        Appended to the error message, e.g. 'or run without one with -G'.
+
+    Returns
+    -------
+    GrouperConfig
+        A new GrouperConfig. Raises ValueError if there is no grouper (no ``grouper_config``,
+        and an empty ``default_gc``), or if the grouper fails its checks.
+    """
+
+    gc = default_gc if (grouper_config is None) else grouper_config
+    if gc.empty():
+        more = f', {hint}' if hint else ''
+        raise ValueError(f"{who}: {default_source} has no grouper ('grouper:' block). Name one with -c YAML: any"
+                         f" yaml file with a 'grouper:' block, e.g. configs/grouper/bowtie.yml{more}")
+
+    gc = gc.clone()
+    if snr_threshold is not None:
+        gc.snr_threshold = float(snr_threshold)
+    gc.validate()
+    return gc
+
+
+def grouper_description(gc, source, threshold_flagged):
+    """A grouper, for a command's header line: its type and every param, and where each came from
+    ('source', e.g. 'the files'; the threshold came from --snr-threshold instead if
+    'threshold_flagged')."""
+
+    items = [f'snr_threshold {gc.snr_threshold}' + (' (from --snr-threshold)' if threshold_flagged else '')]
+    items += [f'{k} {v}' for (k, v) in gc.params.items()]
+    where = f'from {source}, except snr_threshold' if threshold_flagged else f'from {source}'
+    return f"type {gc.type}, {', '.join(items)} ({where})"

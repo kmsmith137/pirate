@@ -116,7 +116,7 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
 
     The grouper is 'grouper_config' (a GrouperConfig), or if None, the files' own (their
     config's 'grouper:' block). If 'snr_threshold' is not None, it replaces the grouper's
-    threshold. Every file must have the same config (ignoring their grouper blocks if
+    threshold. (This is make_grouper.select_grouper()'s rule.) Every file must have the same config (ignoring their grouper blocks if
     'grouper_config' is given) and the same timing, and two files of one beam must not overlap
     in chunks. Each error raises ValueError, naming the files; so does a missing grouper.
 
@@ -126,22 +126,12 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
     """
 
     from .GrouperConfig import GrouperConfig
+    from .make_grouper import select_grouper
     from .SnrMapFile import SnrMapFile
 
     files = [SnrMapFile(fn) for fn in find_snrmap_files(paths)]
     f0 = files[0]
-
-    if grouper_config is not None:
-        gc = grouper_config.clone()
-    elif f0.config.has_grouper():
-        gc = f0.config.grouper.clone()
-    else:
-        raise ValueError(f"offline_grouper: the snrmap files' config has no grouper ('grouper:' block). Name one"
-                         f" with -c YAML: any yaml file with a 'grouper:' block, e.g. configs/grouper/bowtie.yml"
-                         f" (see configs/grouper/*.yml)")
-
-    if snr_threshold is not None:
-        gc.snr_threshold = float(snr_threshold)
+    gc = select_grouper(f0.config.grouper, "the snrmap files' config", grouper_config, snr_threshold, who='offline_grouper')
 
     def config_key(c):
         # The files' configs must agree. With grouper_config, their grouper blocks are ignored.
@@ -357,16 +347,6 @@ def _event_line(events, i, xmd):
             f'  fpga {events.fpga_timestamps[i]}  utc {_utc(events.fpga_timestamps[i], xmd)}')
 
 
-def grouper_description(gc, source, threshold_flagged):
-    """The grouper part of the header line: the type, every param, and where each came from
-    ('source', e.g. 'the files'; the threshold may come from --snr-threshold instead)."""
-
-    items = [f'snr_threshold {gc.snr_threshold}' + (' (from --snr-threshold)' if threshold_flagged else '')]
-    items += [f'{k} {v}' for (k, v) in gc.params.items()]
-    where = f'from {source}, except snr_threshold' if threshold_flagged else f'from {source}'
-    return f"type {gc.type}, {', '.join(items)} ({where})"
-
-
 def totals_line(drivers):
     """The offline tools' last line: the chunk lines (one per list), the flush lines, the events
     (and the bowtie's dropped events), and the strongest event."""
@@ -519,6 +499,7 @@ def run_offline_grouper(paths, config_file=None, snr_threshold=None, verbose=Fal
     """
 
     from .GrouperConfig import GrouperConfig
+    from .make_grouper import grouper_description
 
     if event_file is not None:
         check_event_file_path(event_file)

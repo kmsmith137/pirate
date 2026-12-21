@@ -170,11 +170,12 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
 def resolve_grouper(config, config_file=None, snr_threshold=None, no_grouper=False):
     """The grouper to run (a GrouperConfig), and where it comes from (a str, for the header), or
     (None, None) with 'no_grouper'. The grouper is the one in 'config_file' (a yaml file with a
-    'grouper:' block), or else the config's. 'snr_threshold' (if not None) replaces its threshold.
-    Checks it without a plan (GrouperConfig.validate()). Raises ValueError if there is no grouper,
-    or if 'no_grouper' is combined with 'config_file' or 'snr_threshold'."""
+    'grouper:' block), or else the config's, with 'snr_threshold' (if not None) as its threshold
+    (make_grouper.select_grouper()). Raises ValueError if there is no grouper, or if 'no_grouper'
+    is combined with 'config_file' or 'snr_threshold'."""
 
     from .GrouperConfig import GrouperConfig
+    from .make_grouper import select_grouper
 
     if no_grouper:
         given = [k for (k, v) in (('config_file', config_file), ('snr_threshold', snr_threshold)) if (v is not None)]
@@ -182,18 +183,10 @@ def resolve_grouper(config, config_file=None, snr_threshold=None, no_grouper=Fal
             raise ValueError(f"run_offline_dedisperser: no_grouper can't be combined with {', '.join(given)}")
         return (None, None)
 
-    if config_file is not None:
-        (gc, source) = (GrouperConfig.from_yaml_file(config_file), config_file)
-    elif config.has_grouper():
-        (gc, source) = (config.grouper.clone(), 'the config')
-    else:
-        raise ValueError("run_offline_dedisperser: the dedispersion config has no grouper ('grouper:' block). Name one"
-                         " with -c YAML (e.g. configs/grouper/bowtie.yml), or run without one with -G")
-
-    if snr_threshold is not None:
-        gc.snr_threshold = float(snr_threshold)
-    gc.validate()
-    return (gc, source)
+    override = None if (config_file is None) else GrouperConfig.from_yaml_file(config_file)
+    gc = select_grouper(config.grouper, 'the dedispersion config', override, snr_threshold,
+                        who='run_offline_dedisperser', hint='or run without one with -G')
+    return (gc, ('the config' if (config_file is None) else config_file))
 
 
 def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFIG, max_chunks=None,
@@ -236,7 +229,8 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     config has no grouper (and none is named, and 'no_grouper' is False).
     """
     from . import Acquisition, DedispersionConfig
-    from .run_offline_grouper import check_event_file_path, grouper_description, totals_line, write_offline_event_file
+    from .make_grouper import grouper_description
+    from .run_offline_grouper import check_event_file_path, totals_line, write_offline_event_file
 
     acq = Acquisition(acqdir)
     config = DedispersionConfig.from_yaml(config_filename)
