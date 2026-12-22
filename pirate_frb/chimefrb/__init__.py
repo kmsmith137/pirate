@@ -1,9 +1,10 @@
 """Pieces of the old CHIME FRB search, ported to pirate: a reader for its msgpack data
 files (one at a time with ``AssembledChunk``, or a whole list, several at once, with
 ``AssembledChunkReader``), GPU ports of the transforms in its production RFI chain (each
-with a numpy reference), and the two containers that chain them -- Pipeline and
-RfiMaskPipeline -- which read the old json configs and read/write a yaml format of their own.
-Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
+with a numpy reference), bonsai's mask filler as the chain's last transform
+(``BonsaiMaskFiller``, which runs the kernel ``BonsaiMaskFillingKernel``), and the two
+containers that chain them -- Pipeline and RfiMaskPipeline -- which read the old json configs
+and read/write a yaml format of their own. Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
 which normalizes the dedisperser's output, its transfer matrix for pirate's trees
 (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
 (``ChimeTreeAdapter``), the dedisperser itself (``ChimeDedisperser``), the estimator wired to it
@@ -20,9 +21,10 @@ worked example ``ExamplePythonTransform`` shows how. One that RUNS other transfo
 subclasses ``GpuContainerBase``, as the two containers do.
 
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
-their python side (the method injections) is in ``cpp_transforms.py``; each has a numpy
-reference in its own ``Reference<ClassName>.py``; and ``utils.py`` holds the class-name
-lookup, the legacy-json tables, and the yaml/json file functions.
+their python side (the method injections) is in ``cpp_transforms.py``, except for the three
+classes imported below from files of their own; each has a numpy reference in its own
+``Reference<ClassName>.py``; and ``utils.py`` holds the class-name lookup, the legacy-json
+tables, and the yaml/json file functions.
 
 See ``notes/chimefrb.md`` for the porting rules this subpackage follows.
 """
@@ -39,11 +41,10 @@ from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClippe
                              GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender,
                              BonsaiMaskFiller)
 
-# Three more classes with injections in files of their own, none of them part of the transform
-# interface: they are the steps that surround a chain rather than links in it. The reader
-# (iteration, the context manager), the kernel that turns a chunk into the (intensity,
-# rfi_mask) pair a chain runs on, and the kernel that fills the masked samples with noise, and
-# makes the one array that is dedispersed.
+# Three more classes with injections in files of their own, none of them a transform. The reader
+# (iteration, the context manager) and the kernel that turns a chunk into the (intensity,
+# rfi_mask) pair a chain runs on are steps before a chain; the kernel that fills the masked
+# samples with noise is what the transform BonsaiMaskFiller (above), a chain's last link, runs.
 from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
@@ -82,15 +83,16 @@ from .GpuContainerBase import GpuContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 
-# The driver: a stream of AssembledChunks in, one RFI mask per chunk out, with the chain
-# and the GPU in between, and optionally the mask filler, whose output is the dedisperser's
-# input. Not a transform.
+# The driver: a stream of AssembledChunks in, one RFI mask per chunk out, with the chain and the
+# GPU in between; with a chain that ends in the mask filler, the chain's output is the
+# dedisperser's input. Not a transform.
 from .ChimePreDedisperser import ChimePreDedisperser
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are
-# computed from BonsaiMaskFillingKernel's state by variance_record_from_state(), which is not
-# re-exported: import it from pirate_frb.chimefrb.ChimeVarianceRingbuf.
+# computed from the mask filler's state (the chain's variance estimates, var_est) by
+# variance_record_from_state(), which is not re-exported: import it from
+# pirate_frb.chimefrb.ChimeVarianceRingbuf.
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 

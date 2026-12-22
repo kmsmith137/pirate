@@ -68,10 +68,10 @@ def random_timescales(rng):
 
 def random_filler_case(rng):
     """The geometry and stream of _check_against_kernel(): returns a dict with nbeams B, nfreq F,
-    nfreq_rfi C (F/C is 1 or 16 an order-one fraction of the time), nt_unpadded U (a multiple of
-    128), nt_postpadding P (0 half the time, and otherwise a multiple of 32, which is a multiple
-    of 128 a quarter of the time), the number of blocks, whether the filler is launched inside a
-    Pipeline, and whether var_est starts at zero (a new stream) or random."""
+    nfreq_rfi C (F/C is 1, 16 or a random 2..15, a third of the time each), nt_unpadded U (a
+    multiple of 128), nt_postpadding P (0 half the time, and otherwise a multiple of 32, which is
+    a multiple of 128 a quarter of the time), the number of blocks, whether the filler is launched
+    inside a Pipeline, and whether var_est starts at zero (a new stream) or random."""
     C = int(rng.integers(1, 9))
     r = int(rng.choice([1, 16, int(rng.integers(2, 16))]))
     P = random_nt_postpadding(rng, max_words=16)
@@ -195,8 +195,8 @@ SPY_CLASSES = (_Plain, _SpyBoth, _SpyDt, _SpySeed, _ToyContainer)
 def random_context_layout(rng, depth=0, in_rfi=False):
     """A random list of elements for a container's 'transforms', as yaml dicts: leaves (_Plain,
     the three spies, and BonsaiMaskFiller except inside an RfiMaskPipeline, which refuses it) and,
-    above depth 2, containers (Pipeline, RfiMaskPipeline, _ToyContainer) holding a list of their
-    own. The filler's prelude_timescale is random."""
+    in the lists at depths 0 and 1 only, containers (Pipeline, RfiMaskPipeline, _ToyContainer)
+    holding a list of their own. The filler's prelude_timescale is random."""
     out = []
     for _ in range(int(rng.integers(1, 4))):
         if (depth < 2) and (rng.uniform() < 0.4):
@@ -322,6 +322,13 @@ def _check_refusals(cp):
             _expect_raise(ValueError, read, dict(root, transforms=[filler]), seed=bad, match='seed= argument')
     _expect_raise(RuntimeError, read, dict(root, transforms=[dict(filler, prelude_timescale=-1.0)]),
                   match='prelude_timescale')
+
+    # A filler three containers deep (Pipeline > Pipeline > Pipeline > filler) gets the reader's
+    # dt_sample and the root seed.
+    deep = {'class_name': 'Pipeline', 'transforms': [{'class_name': 'Pipeline', 'transforms': [filler]}]}
+    c = read(dict(root, transforms=[deep]))
+    f3 = c.transforms[0].transforms[0].transforms[0]
+    assert isinstance(f3, BonsaiMaskFiller) and (f3.dt_sample, f3.seed, c.seed) == (CHIME_DT_SAMPLE, 3, 3), f3
 
     # Two fillers with different seeds can run in one chain, but it has no single seed to write.
     two = Pipeline([BonsaiMaskFiller(*g, *ok, 1), BonsaiMaskFiller(*g, *ok, 2)])

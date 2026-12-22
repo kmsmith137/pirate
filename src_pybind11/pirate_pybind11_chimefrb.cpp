@@ -886,9 +886,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
         "in time order, and the postpadding is the start of the next block, which fills it then.\n"
-        "The postpadding and the RFI mask are left untouched. Since the filled intensity no longer\n"
-        "has zeros where it is masked, the filler should be the last transform that changes the\n"
-        "intensity (this is not enforced).\n"
+        "The postpadding and the RFI mask are left untouched. The filler should be the last\n"
+        "transform that changes the intensity or the mask (this is not enforced): a sample that a\n"
+        "later transform masks is not filled, and a later change to the intensity breaks the\n"
+        "``var_est`` contract (``W**2 * V`` is the predicted variance of the chain's output).\n"
         "\n"
         "**beam_id and t0 are required** (``launch()`` refuses None): the noise is a function of\n"
         "(seed, beam id, channel, absolute time sample), with beam id ``beam_id + b`` for beam b.\n"
@@ -1360,9 +1361,10 @@ void register_chimefrb_bindings(pybind11::module &m)
     //   - make_state: allocates a zeroed state array
     //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
     py::class_<BonsaiMaskFillingKernel>(m, "BonsaiMaskFillingKernel",
-        "The step between the RFI chain and tree gridding: turns the (intensity, rfi_mask) pair\n"
-        "that a chain leaves behind into the one array that is dedispersed, on the GPU. A port\n"
-        "of ``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
+        "Bonsai's mask filler, the last step before tree gridding: turns an (intensity, rfi_mask)\n"
+        "pair into the one array that is dedispersed, on the GPU. In a chain, the transform\n"
+        ":class:`BonsaiMaskFiller` runs it in place, as the chain's last element. A port of\n"
+        "``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
         "\n"
         "For each frequency channel independently, it estimates the variance of the unmasked\n"
         "data, replaces masked samples by noise of that variance, and multiplies by a slowly\n"

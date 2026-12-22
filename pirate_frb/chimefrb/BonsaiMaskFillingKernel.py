@@ -1,9 +1,10 @@
 """Python method injections for BonsaiMaskFillingKernel (a C++ class, see
 src_lib/chimefrb/BonsaiMaskFillingKernel.cu).
 
-In a file of its own, rather than in cpp_transforms.py with the other kernels, because this
-is a step AFTER the transforms -- it turns the (intensity, rfi_mask) pair that a chain leaves
-behind into the one array that is dedispersed -- rather than part of the transform interface.
+In a file of its own, rather than in cpp_transforms.py with the transforms, because it is a
+kernel, not a transform: the transform is BonsaiMaskFiller (in cpp_transforms.py), normally the
+last element of a chain, which runs this kernel in place on each beam's block, with the chain's
+variance estimates as the kernel's state.
 """
 
 import ksgpu

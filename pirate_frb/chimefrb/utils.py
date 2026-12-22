@@ -527,6 +527,36 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     return chain
 
 
+# CHIME's sample length in seconds, 384 FPGA counts of 2.56 us (bonsai's dt_sample). The default
+# --dt-sample of 'pirate_frb cfrb json2yaml' and 'joint_chain', which build a chain only to
+# validate it.
+CHIME_DT_SAMPLE = 0.00098304
+
+# The mask filler of CHIME's production bonsai config (bonsai_production_fixed_coarse_graining_
+# hybrid_0.8_0.015.txt; see notes/chimefrb.tex, "The mask filler"), as BonsaiMaskFiller's yaml
+# keys, in seconds. A legacy json chain does not describe the filler: in the old code it was a
+# step of bonsai's, after the chain. The prelude is as long as the reweighting timescale, which
+# is how long the filler's weights take to settle.
+BONSAI_MASK_FILLER_TIMESCALES = {'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
+                                 'prelude_timescale': 400.0}
+
+
+def append_bonsai_mask_filler(chain, dt_sample, seed=0):
+    """A new :class:`Pipeline`: ``chain``'s transforms (or ``chain`` itself, if it is not a
+    Pipeline) followed by a :class:`BonsaiMaskFiller` at the chain's geometry, with CHIME's
+    production timescales (``BONSAI_MASK_FILLER_TIMESCALES``), ``dt_sample`` (seconds) and
+    ``seed``. This is what ``pirate_frb cfrb json2yaml`` writes, since a legacy json chain has
+    no mask filler. The new Pipeline shares the chain's transforms (it does not copy them)."""
+    from . import BonsaiMaskFiller, Pipeline
+
+    geometry = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
+    t = BONSAI_MASK_FILLER_TIMESCALES
+    filler = BonsaiMaskFiller(*geometry, dt_sample, t['variance_timescale'], t['reweighting_timescale'],
+                              t['prelude_timescale'], seed)
+    elements = list(chain.transforms) if isinstance(chain, Pipeline) else [chain]
+    return Pipeline(elements + [filler])
+
+
 def check_json_keys(d, class_name, required):
     """Check that a legacy json element has the expected ``class_name`` and carries every
     key in ``required`` (extra keys are allowed: old files sometimes carry more)."""
@@ -584,7 +614,8 @@ def pipeline_yaml_header(class_name, from_json=False):
 
     lines += ['To read it:',
               f'  pipeline = pirate_frb.chimefrb.{class_name}.read_yaml_file'
-              '(filename, nbeams=..., nfreq=..., nfreq_rfi=...)']
+              '(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)',
+              '(dt_sample, the length of a time sample in seconds, is needed if the chain has a BonsaiMaskFiller)']
 
     return ''.join(f'# {line}\n' for line in lines) + '\n'
 
@@ -776,7 +807,8 @@ def joint_chain_file_dict(d, nt_postpadding, nt_node, nfreq_intervals, mask_if_u
         raise ValueError(f'joint_chain_file_dict: the chain has no adjacent ({JOINT_CHAIN_PAIR[0][0]},'
                          f' {JOINT_CHAIN_PAIR[1][0]}) pair to replace')
 
-    # The root keys in their usual order (chain_yaml_file_dict): class_name, nt_unpadded, nt_postpadding.
+    # The root keys in their usual order (chain_yaml_file_dict): class_name, nt_unpadded, nt_postpadding,
+    # then the others (seed).
     root = {k: out[k] for k in ('class_name', 'nt_unpadded') if k in out}
     root['nt_postpadding'] = nt_postpadding
     root.update((k, v) for (k, v) in out.items() if k not in root)

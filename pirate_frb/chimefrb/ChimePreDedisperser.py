@@ -1,12 +1,13 @@
-"""ChimePreDedisperser: runs a chimefrb transform chain on a stream of AssembledChunks, hands
-back, one chunk at a time, the RFI mask the chain's RfiMaskExtractor produces, and optionally
-runs the mask filler on the chain's output, making the dedisperser's input.
+"""ChimePreDedisperser: runs a chimefrb transform chain on a stream of AssembledChunks, and
+hands back, one chunk at a time, the RFI mask the chain's RfiMaskExtractor produces; with a
+chain that ends in a mask filler, the chain's output is also the dedisperser's input.
 
 The driver that turns the pieces of this subpackage into the front half of the old CHIME
 search: chunks in (AssembledChunkReader), decode (ChimeDequantizationKernel), the chain
-(Pipeline), the mask out (RfiMaskExtractor), and the mask filler (BonsaiMaskFillingKernel), whose
-output goes to ChimeDedisperser. See the class docstring for the contract, and
-'pirate_frb cfrb reproduce_rfimask' for the comparison against the masks the telescope saved.
+(Pipeline, normally ending in the mask filler BonsaiMaskFiller), the mask out
+(RfiMaskExtractor), and the filled block to ChimeDedisperser. See the class docstring for the
+contract, and 'pirate_frb cfrb reproduce_rfimask' for the comparison against the masks the
+telescope saved.
 """
 
 import threading
@@ -15,13 +16,13 @@ import numpy as np
 
 from .cpp_transforms import GpuTransform
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
 
 class ChimePreDedisperser:
-    """Runs a chimefrb transform chain on a stream of AssembledChunks, hands back, one chunk
-    at a time, the RFI mask the chain's :class:`RfiMaskExtractor` produces, and optionally
-    runs the mask filler on the chain's output, making the input of :class:`ChimeDedisperser`.
+    """Runs a chimefrb transform chain on a stream of AssembledChunks, and hands back, one
+    chunk at a time, the RFI mask the chain's :class:`RfiMaskExtractor` produces. With a chain
+    that ends in a mask filler (:class:`BonsaiMaskFiller`), the chain's output is also the input
+    of :class:`ChimeDedisperser`.
 
     Chunks go in with :meth:`put_chunk`, masks come out with :meth:`get_rfimask`, each covering
     one chunk's ``nt`` samples. Inside, the chunks are decoded into GPU blocks of intensity and
@@ -33,11 +34,13 @@ class ChimePreDedisperser:
     once its last postpadding chunk has arrived (launched with the block's ``beam_id``, and its
     ``block_t0`` as ``t0``: see :class:`GpuTransform`), and the extractor copies each chunk's
     window of the unpadded part's mask into its own slice of one GPU array, from which
-    :meth:`get_rfimask` copies. So chunks must arrive in time order, without gaps, and by default the first chunk of
-    every block must be aligned the way the CHIME L1 server aligned its 4096-sample blocks
-    (``ichunk % chunks_per_block == 0``, with ``ichunk = fpga_begin // (fpga_counts_per_sample *
-    nt)``) -- all of which is checked, so that a mistake is an exception rather than a silently
-    shifted mask.
+    :meth:`get_rfimask` copies. So chunks must arrive in time order, without gaps; the first
+    chunk of every block must start at a whole sample (``fpga_begin`` a multiple of
+    ``fpga_counts_per_sample``, as in every CHIME file), so that ``t0`` is exact; and by default
+    it must be aligned the way the CHIME L1 server aligned its 4096-sample blocks (``ichunk %
+    chunks_per_block == 0``, with ``ichunk = fpga_begin // (fpga_counts_per_sample * nt)``) --
+    all of which is checked, so that a mistake is an exception rather than a silently shifted
+    mask.
 
     The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which
     must be the chain's ``nfreq_rfi``, and a coarse channel is masked at a time sample if any
@@ -60,26 +63,31 @@ class ChimePreDedisperser:
     thread blocked in either call. Use it as a context manager to have ``stop()`` called on the
     way out.
 
-    THE MASK FILLER. With a ``filler`` (a :class:`BonsaiMaskFillingKernel`), every block's chain
-    is followed by one launch of the filler on the block's unpadded part, with the block's beam
-    id and absolute time (``beam_id``, ``block_t0``), and a ``state`` that is zero at the start
-    and carried from block to block. Its output ``x`` is what :meth:`ChimeDedisperser.process_chunk`
-    takes, and ``state`` is what the variance record is computed from
+    THE MASK FILLER. A chain with ``uses_variance_estimates`` set (one that holds a
+    :class:`BonsaiMaskFiller`, normally as its last element) is launched with the variance
+    estimates ``var_est`` (see :class:`GpuTransform`), which the class allocates, zero at the
+    start and carried from block to block. The filler fills the masked samples of the block's
+    unpadded part in place, so ``x``, the unpadded part of the chain's output (a view of
+    ``intensity``, no copy), is what :meth:`ChimeDedisperser.process_chunk` takes, and
+    ``var_est[0]`` (rows V, D, W) is what the variance record is computed from
     (:func:`variance_record_from_state`). A driver that dedisperses does::
 
         with stream:                             # or no 'with' at all: the default stream
-            cpd = ChimePreDedisperser(chain, 1.0e-4, filler=filler)
+            cpd = ChimePreDedisperser(chain, 1.0e-4)    # a chain that ends in a BonsaiMaskFiller
             ...                                  # and the ChimeDedisperser 'cd'
             for chunk in chunks:
-                if cpd.put_chunk(chunk):         # True: a block's chain and filler were launched
+                if cpd.put_chunk(chunk):         # True: a block's chain was launched
                     cd.process_chunk(cpd.x)
-                    vbar = variance_record_from_state(cpd.state, 16)   # synchronizes the stream
+                    vbar = variance_record_from_state(cpd.var_est[0], 16)   # synchronizes the stream
                     masks = [cpd.get_rfimask() for _ in range(cpd.chunks_per_block)]
             cpd.finish()                         # drops the last block, if it has no postpadding
 
+    Without the flag, there is no ``var_est`` and no ``x`` (both None): the class then only
+    hands back masks.
+
     STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
     or by default the cupy stream that is current when the class is built, as for
-    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``state``, ``intensity`` and ``rfi_mask``
+    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``var_est``, ``intensity`` and ``rfi_mask``
     are valid ON THAT STREAM, from the ``put_chunk()`` that launches a block. So the simple
     way to be correct is the one above: build the class, and run everything that reads its
     arrays, on one stream. The ordering is then free, since the class's next writes are queued
@@ -87,14 +95,16 @@ class ChimePreDedisperser:
     races it silently. Note that cupy's current stream is per thread: on a thread other than
     the one that built the class, use ``with cpd.stream:``.
 
-    - ``x`` and ``state`` are overwritten by the ``put_chunk()`` that launches the NEXT block.
-      That call first waits until this block's masks are taken, so work queued on the producer
-      thread between the two calls is always in time, as above. A consumer on another thread
-      would have to queue its work before taking the block's last mask.
-    - ``intensity`` and ``rfi_mask`` are overwritten from the next ``put_chunk()`` on, which
-      starts assembling the next block in the same arrays. (The chain modifies the postpadding in
-      place, so the next block's first chunks are decoded again then, from raw copies kept on the
-      GPU, rather than taken from the chain's output.)
+    - ``intensity``, ``rfi_mask`` and ``x`` (a view of ``intensity``) are overwritten from the
+      next ``put_chunk()`` on, which starts assembling the next block in the same arrays. So a
+      consumer on another thread must queue its work on them (e.g. the dedisperser's call)
+      before the producer's next ``put_chunk()``. (The chain modifies the postpadding in place,
+      so the next block's first chunks are decoded again then, from raw copies kept on the GPU,
+      rather than taken from the chain's output.)
+    - ``var_est`` is overwritten by the ``put_chunk()`` that launches the NEXT block. That call
+      first waits until this block's masks are taken, so work queued on the producer thread
+      between the two calls is always in time, as above. A consumer on another thread would
+      have to queue its work before taking the block's last mask.
 
     MEMORY. A chunk read the default way lives in unpinned host memory, and its copy to the
     GPU is then staged by the CUDA runtime. Pinned chunks make the copies plain DMAs; the
@@ -105,32 +115,34 @@ class ChimePreDedisperser:
 
     On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the chain's scratch
     and its persistent state (``pstate``, zeroed at construction and carried from block to block),
-    the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each for CHIME), and
-    the extractor's array; with a filler, ``x`` (the unpadded part of one more block) and
-    ``state``. The caller may drop a chunk as soon as ``put_chunk()`` returns. Nothing else is
-    buffered, which is what the block-by-block alternation above buys.
+    the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each for CHIME), the
+    extractor's array, and ``var_est`` if the chain uses it. The caller may drop a chunk as soon as
+    ``put_chunk()`` returns. Nothing else is buffered, which is what the block-by-block
+    alternation above buys.
 
     Attributes (read-only):
 
     - ``pipeline`` -- the chain, and ``extractor`` -- its RfiMaskExtractor.
-    - ``filler`` -- the BonsaiMaskFillingKernel, or None.
     - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``,
       ``nt_padded`` -- the block's geometry, from the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
       1e-4 (its ``intensity_prescale``).
     - ``stream`` (``cupy.cuda.Stream``) -- where everything runs; see STREAMS.
-    - ``x`` -- (1, nfreq, nt_unpadded) float32 cupy array: the filler's output for the current
-      block (the last one launched), highest frequency first. None without a filler.
-    - ``state`` -- (3, nfreq) float32 cupy array: the filler's state after the current block,
-      rows V, D, W. None without a filler.
+    - ``x`` -- (1, nfreq, nt_unpadded) float32 cupy array, the view ``intensity[:, :,
+      :nt_unpadded]`` (its rows are strided when there is postpadding): the chain's output on
+      the current block's unpadded part (the last block launched), highest frequency first,
+      which is the dedisperser's input. None if the chain does not use variance estimates.
+    - ``var_est`` -- (1, 3, nfreq) float32 cupy array: the chain's variance estimates after the
+      current block (see :class:`GpuTransform`; for :class:`BonsaiMaskFiller`, rows V, D, W of
+      its state). None if the chain does not use them.
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
       nfreq_rfi, nt_padded//32) uint32 cupy array: the chain's output for the current block,
       postpadding included. These are the block itself (see STREAMS).
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample (the first
       of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first chunk: the
-      ``t0`` the chain and the filler get, and the time reference of anything computed from the
-      block. None until the first block is launched.
+      ``t0`` the chain gets, and the time reference of anything computed from the block. None
+      until the first block is launched.
     - ``nt``, ``chunks_per_block``, ``chunks_postpadding`` -- samples per chunk, chunks per
       block (its unpadded part) and chunks of postpadding; None until the first chunk, which
       fixes them (and the chunk parameters every later one must match).
@@ -139,7 +151,7 @@ class ChimePreDedisperser:
       0 until :meth:`finish` is called.
     """
 
-    def __init__(self, pipeline, prescale, filler=None, stream=None, check_alignment=True, cuda_device_id=None):
+    def __init__(self, pipeline, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePreDedisperser.
 
         Parameters
@@ -149,18 +161,14 @@ class ChimePreDedisperser:
             ``get_mask_extractor()`` finds exactly one :class:`RfiMaskExtractor`. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
-            nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
+            nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``. If its
+            ``uses_variance_estimates`` is set (e.g. it ends in a :class:`BonsaiMaskFiller`),
+            the class gives it ``var_est`` and ``x`` (see the class docstring).
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
             pass 1e-4 to reproduce the real-time masks, 1 to see whether they reproduce
             without it.
-        filler : BonsaiMaskFillingKernel or None, optional
-            The mask filler to run after the chain on every block (see the class docstring),
-            with ``(nfreq, nfreq_rfi, nt)`` equal to the chain's ``(nfreq, nfreq_rfi, nt_unpadded)``,
-            since it runs on the block's unpadded part. Its seed is the caller's choice. With a
-            filler, every chunk's ``fpga_begin`` must be a whole number of samples (a multiple
-            of ``fpga_counts_per_sample``), as in every CHIME file.
         stream : cupy.cuda.Stream or None, optional
             Where all of the class's GPU work is queued (see STREAMS in the class docstring),
             on the device ``cuda_device_id``. None means the stream that is current on that
@@ -178,9 +186,8 @@ class ChimePreDedisperser:
         ------
         ValueError
             If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or no
-            extractor, or ``prescale`` is not a positive number, or the filler's shape is not
-            the chain's unpadded block, or ``cuda_device_id`` or the stream is on a device
-            other than the chain's.
+            extractor, or ``prescale`` is not a positive number, or ``cuda_device_id`` or the
+            stream is on a device other than the chain's.
         """
         import cupy as cp
 
@@ -212,16 +219,6 @@ class ChimePreDedisperser:
         if not (prescale > 0.0) or not np.isfinite(prescale):
             raise ValueError(f'ChimePreDedisperser: expected a positive finite prescale, got {prescale!r}')
 
-        if filler is not None:
-            if not isinstance(filler, BonsaiMaskFillingKernel):
-                raise TypeError(f'ChimePreDedisperser: expected filler to be a BonsaiMaskFillingKernel'
-                                f' or None, got {type(filler).__name__}')
-            if (filler.nfreq, filler.nfreq_rfi, filler.nt) != (pipeline.nfreq, pipeline.nfreq_rfi, pipeline.nt_unpadded):
-                raise ValueError(f'ChimePreDedisperser: the filler has (nfreq, nfreq_rfi, nt) = ({filler.nfreq},'
-                                 f' {filler.nfreq_rfi}, {filler.nt}), but the chain has (nfreq, nfreq_rfi,'
-                                 f' nt_unpadded) = ({pipeline.nfreq}, {pipeline.nfreq_rfi}, {pipeline.nt_unpadded});'
-                                 f' the filler runs on the unpadded part of one block')
-
         self.pipeline = pipeline
         self.extractor = extractor
         self.nbeams = 1
@@ -231,7 +228,6 @@ class ChimePreDedisperser:
         self.nt_postpadding = pipeline.nt_postpadding
         self.nt_padded = pipeline.nt_padded
         self.prescale = prescale
-        self.filler = filler
         self.check_alignment = bool(check_alignment)
         self.cuda_device_id = pipeline.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
         if self.cuda_device_id != pipeline.cuda_device_id:
@@ -297,17 +293,17 @@ class ChimePreDedisperser:
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
             self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_padded // 32), dtype=cp.uint32)
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
-            self.x = self.state = None
-            if filler is not None:
-                # Its own contiguous array, not a window of 'intensity': ChimeDedisperser
-                # needs contiguous rows.
-                self.x = cp.empty((1, self.nfreq, self.nt_unpadded), dtype=cp.float32)
-            # Zeroed on the class's stream, which need not be the current one: the filler's
-            # state, and the chain's persistent state (no history), one array for the whole
-            # stream of blocks.
+            # The dedisperser reads the unpadded part of the block in place (ChimeDedisperser
+            # takes strided rows), so 'x' is a view, valid until the next put_chunk().
+            uses_var_est = bool(pipeline.uses_variance_estimates)
+            self.x = self.intensity[:, :, :self.nt_unpadded] if uses_var_est else None
+            self.var_est = None
+            # Zeroed on the class's stream, which need not be the current one: the chain's
+            # variance estimates and persistent state (no history), one array each for the
+            # whole stream of blocks.
             with self.stream:
-                if filler is not None:
-                    self.state = filler.make_state()
+                if uses_var_est:
+                    self.var_est = cp.zeros((1, 3, self.nfreq), dtype=cp.float32)
                 self._pstate = cp.zeros(int(pipeline.pstate_nelts), dtype=cp.float32)
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
@@ -366,8 +362,8 @@ class ChimePreDedisperser:
     def _validate(self, chunk, i):
         """Every chunk (the i-th of the stream): the arrays are present, the parameters match
         the first chunk's, it starts where the previous one ended, and (at a block start) it
-        is aligned, and starts at a whole sample if there is a filler. At a block start, also
-        records the block's absolute time."""
+        starts at a whole sample and is aligned. At a block start, also records the block's
+        absolute time."""
 
         who = 'ChimePreDedisperser.put_chunk()'
         if chunk.metadata_only:
@@ -403,13 +399,14 @@ class ChimePreDedisperser:
                                  f' aligned chunk, or pass check_alignment=False')
 
         if j == 0:
-            # The filler's random numbers are a function of the absolute sample index, so it
-            # needs an exact one (and checks that it is a multiple of 128 itself).
+            # The chain is launched with the block's absolute sample index t0, which must be
+            # exact: a transform may depend on it (BonsaiMaskFiller's random numbers are a
+            # function of it, and it checks that t0 is a multiple of 128 itself).
             fpc = chunk.fpga_counts_per_sample
-            if (self.filler is not None) and (chunk.fpga_begin % fpc != 0):
+            if chunk.fpga_begin % fpc != 0:
                 raise ValueError(f'{who}: {chunk.filename!r} starts a block at fpga_begin={chunk.fpga_begin},'
                                  f' which is not a multiple of fpga_counts_per_sample={fpc}, so the'
-                                 f' block has no absolute sample index for the mask filler')
+                                 f' block has no absolute sample index t0 for the chain')
             self._t0_by_block[k] = int(chunk.fpga_begin // fpc)
 
     # ---------------------------------------------------------------------------------
@@ -483,9 +480,9 @@ class ChimePreDedisperser:
 
         Copies the chunk's arrays to the GPU and decodes them into the block in assembly; the
         call that completes a block's postpadding (its unpadded part when there is none) also
-        launches the chain, and the filler if there is one -- after waiting until the consumer
-        has taken every mask of the previous block. Returns once the chunk's arrays are no
-        longer needed (the copies to the GPU are complete), so the caller may drop the chunk.
+        launches the chain -- after waiting until the consumer has taken every mask of the
+        previous block. Returns once the chunk's arrays are no longer needed (the copies to the
+        GPU are complete), so the caller may drop the chunk.
         Work queued on ``stream`` since the previous block (e.g. a dedisperser reading ``x``)
         is waited for too, since the copies are queued behind it.
 
@@ -499,7 +496,7 @@ class ChimePreDedisperser:
         -------
         bool
             True if this call launched a block (whose masks :meth:`get_rfimask` then returns,
-            and whose ``x``, ``state``, ``intensity``, ``rfi_mask`` and ``block_t0`` are now the
+            and whose ``x``, ``var_est``, ``intensity``, ``rfi_mask`` and ``block_t0`` are now the
             current ones); False otherwise.
 
         Raises
@@ -562,13 +559,8 @@ class ChimePreDedisperser:
                     # chunk has been put by now, and 'block_t0' still holds block b-1's.
                     t0 = self._t0_by_block.pop(b)
                     self.pipeline.launch(self.intensity, self.rfi_mask, scratch=self._scratch, pstate=self._pstate,
-                                         beam_id=self.beam_id, t0=t0, stream=s)
-                    self._event.record(s)       # before the filler: get_rfimask() needs only the chain
-                    if self.filler is not None:
-                        # On the unpadded part: a column window of the block.
-                        U = self.nt_unpadded
-                        self.filler.launch(self.x[0], self.state, self.intensity[0, :, :U], self.rfi_mask[0, :, :U//32],
-                                           self.beam_id, t0, stream=s)
+                                         var_est=self.var_est, beam_id=self.beam_id, t0=t0, stream=s)
+                    self._event.record(s)       # get_rfimask() waits for the whole chain, filler included
                     self._redecode = (p > 0)
                     with self._cond:
                         self.block_t0 = t0
@@ -581,9 +573,8 @@ class ChimePreDedisperser:
                     self._cond.notify_all()
 
                 # The event was recorded before the chain was launched, so this waits for the
-                # copies only -- which on one stream includes the previous block's chain and
-                # filler, the "room in the GPU buffer" this class needs before overwriting the
-                # block.
+                # copies only -- which on one stream includes the previous block's chain, the
+                # "room in the GPU buffer" this class needs before overwriting the block.
                 self._h2d_event.synchronize()
                 return launched
         except BaseException as e:

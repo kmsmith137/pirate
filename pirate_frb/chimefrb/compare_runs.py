@@ -150,13 +150,18 @@ def pair_runs(a, b, beams=None):
 def check_pair(ra, rb):
     """The number of chunks that two runs have in common, which is what compare_runs compares.
     Raises RunError unless the runs have the same time axis (``t0``, ``nt_chunk`` and
-    ``dt_sample``), and either are of the same files (``files()``), or are of different lengths
-    with the shorter run's files the first files of the longer run's, as many per chunk in both
-    (e.g. a run with postpadding against a run of the same files without: see the module
-    docstring)."""
-    for key in ('t0', 'nt_chunk', 'dt_sample'):
+    ``dt_sample``, the last to a relative 1e-12), and either are of the same files (``files()``),
+    or are of different lengths with the shorter run's files the first files of the longer
+    run's, as many per chunk in both (e.g. a run with postpadding against a run of the same
+    files without: see the module docstring)."""
+    for key in ('t0', 'nt_chunk'):
         if getattr(ra, key) != getattr(rb, key):
             raise RunError(f'{ra.rundir} and {rb.rundir}: different time axes ({key} {getattr(ra, key)} and {getattr(rb, key)})')
+    # Not exact: the same sample length can reach a run as two neighboring doubles (a pirate run's
+    # is its config's time_sample_ms * 1e-3, 0.98304e-3, 1 ulp above bonsai's 0.00098304).
+    (da, db) = (ra.dt_sample, rb.dt_sample)
+    if abs(da - db) > 1.0e-12 * max(abs(da), abs(db)):
+        raise RunError(f'{ra.rundir} and {rb.rundir}: different time axes (dt_sample {da!r} and {db!r})')
     (fa, fb) = (ra.files(), rb.files())
     if ra.nchunks == rb.nchunks:
         if fa != fb:

@@ -24,7 +24,8 @@ Every iteration builds one random pipeline in the production chain's shape -- a 
 holding an RfiMaskPipeline and two leaves, in a random order -- launches it, checks the
 prediction, then round-trips it through yaml and launches the reconstruction. At iteration 0
 only: a hardcoded legacy json (the old rf_pipelines format) exercising every branch of the
-reader, and the legacy chains it must refuse, with their messages; the root keys of a chain file
+reader, and the legacy chains it must refuse, with their messages; 'pirate_frb cfrb json2yaml' on
+it, with its mask filler and without (--no-mask-filler); the root keys of a chain file
 (nt_unpadded, nt_postpadding) and the legacy json's block length; every committed yaml file in
 configs/chimefrb/ (each chain builds and writes back its own dict); a list of arguments that
 must be refused; the base class's contract for a python subclass (the arguments
@@ -470,6 +471,60 @@ def _check_legacy_json():
     j = {'class_name': 'pipeline', 'name': 'p', 'elements': [sub['sub_pipeline']['elements'][0]]}
     _expect_raise(ValueError, Pipeline.from_json_dict, j, *geom, match='RfiMaskPipeline')
     assert isinstance(Pipeline.from_json_dict(j, nbeams, nfreq_rfi, nfreq_rfi, ntime, 0).transforms[0], GpuStdDevClipper)
+
+
+def _check_json2yaml():
+    """'pirate_frb cfrb json2yaml' (its command-line function, through the real parser) on
+    LEGACY_JSON in a temporary file, with and without --no-mask-filler. By default the chain
+    ends in a BonsaiMaskFiller with bonsai's production timescales, and the root has 'seed: 0'
+    (after nt_postpadding); the file reads back, given dt_sample, into a chain that writes back
+    the same dict, and without dt_sample is refused. With --no-mask-filler there is neither, the
+    rest of the file is the same, and it reads back without dt_sample. The header's command line
+    names --dt-sample, and --no-mask-filler when given."""
+
+    import contextlib
+    import io
+    import json
+    from ..__main__ import get_parser
+    from . import BonsaiMaskFiller
+    from .utils import BONSAI_MASK_FILLER_TIMESCALES, CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict
+
+    geom = ['--nbeams', '1', '--nfreq', '512', '--nfreq-rfi', '128', '--nt-unpadded', '1024']
+    (texts, dicts) = ({}, {})
+    with tempfile.TemporaryDirectory() as tmp:
+        jpath = os.path.join(tmp, 'chain.json')
+        with open(jpath, 'w') as f:
+            json.dump(LEGACY_JSON, f)
+        for nofill in (False, True):
+            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath] + geom + (['--no-mask-filler'] if nofill else []))
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                args.func(args)
+            texts[nofill] = buf.getvalue()
+            dicts[nofill] = yaml.safe_load(texts[nofill])
+
+    for (nofill, text) in texts.items():
+        line = text.splitlines()[0]
+        assert line.startswith('# Created with: pirate_frb cfrb json2yaml ') and (f' --dt-sample {CHIME_DT_SAMPLE!r} ' in line) \
+            and (('--no-mask-filler' in line) == nofill), line
+
+    (d, d0) = (dicts[False], dicts[True])
+    assert list(d)[:4] == ['class_name', 'nt_unpadded', 'nt_postpadding', 'seed'] and d['seed'] == 0, list(d)
+    assert d['transforms'][-1] == dict(class_name='BonsaiMaskFiller', **BONSAI_MASK_FILLER_TIMESCALES), d['transforms'][-1]
+    assert ('seed' not in d0) and (d0['transforms'] == d['transforms'][:-1]), d0
+    assert {k: v for (k, v) in d.items() if k not in ('seed', 'transforms')} == \
+        {k: v for (k, v) in d0.items() if k != 'transforms'}
+
+    G = dict(nbeams=1, nfreq=512, nfreq_rfi=128)
+    chain = chain_from_yaml_file_dict(d, dt_sample=CHIME_DT_SAMPLE, **G)
+    assert chain_yaml_file_dict(chain) == d
+    f = chain.transforms[-1]
+    assert isinstance(f, BonsaiMaskFiller) and (f.dt_sample, f.seed) == (CHIME_DT_SAMPLE, 0)
+    assert (chain.seed, chain.prelude_timescale, chain.uses_variance_estimates) == (0, 400.0, True)
+    _expect_raise(ValueError, chain_from_yaml_file_dict, d, match='dt_sample', **G)
+    chain0 = chain_from_yaml_file_dict(d0, **G)
+    assert chain_yaml_file_dict(chain0) == d0
+    assert (chain0.seed, chain0.prelude_timescale, chain0.uses_variance_estimates) == (None, 0.0, False)
 
 
 def _check_root_keys():
@@ -1202,17 +1257,21 @@ _CHIME_CHANNELS = dict(nbeams=1, nfreq=16384, nfreq_rfi=1024)
 
 def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is. A chain file (one with a
-    root ``class_name``) must build at CHIME's channel counts and at its own time geometry (its
-    root keys), and write back exactly the dict in the file: so a committed chain that 'make' was
-    not rerun on after a change of the format, or of a transform's yaml keys, fails here. Any
-    other file there is a dedispersion config (ChimeDedisperser's), which must parse.
+    root ``class_name``) must build at CHIME's channel counts and sample length and at its own
+    time geometry and seed (its root keys), and write back exactly the dict in the file: so a
+    committed chain that 'make' was not rerun on after a change of the format, or of a
+    transform's yaml keys, fails here. The production chains (rfi_21_03_07*.yml) must end in a
+    BonsaiMaskFiller whose prelude_timescale is its reweighting_timescale (as long as its weights
+    take to settle), and the chain's prelude_timescale must be the filler's. Any other file there
+    is a dedispersion config (ChimeDedisperser's), which must parse.
 
     The directory is in the source tree, which a non-editable install does not have: then this
     says so (with ``verbose``) and checks nothing."""
 
     import glob
     from ..pirate_pybind11 import DedispersionConfig
-    from .utils import chain_from_yaml_file_dict, chain_yaml_file_dict, read_yaml, source_configs_dir
+    from . import BonsaiMaskFiller
+    from .utils import CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, read_yaml, source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
     if not paths:
@@ -1221,13 +1280,20 @@ def _check_config_files(verbose=False):
                          f' the committed configs were not checked')
         return
 
-    nchains = 0
+    (nchains, nproduction) = (0, 0)
     for path in paths:
         d = read_yaml(path)
         if isinstance(d, dict) and ('class_name' in d):
-            chain = chain_from_yaml_file_dict(d, where=path, **_CHIME_CHANNELS)
+            chain = chain_from_yaml_file_dict(d, where=path, dt_sample=CHIME_DT_SAMPLE, **_CHIME_CHANNELS)
             assert chain_yaml_file_dict(chain) == d, \
                 f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
+            if os.path.basename(path).startswith('rfi_21_03_07'):
+                f = chain.transforms[-1]
+                assert isinstance(f, BonsaiMaskFiller), f'{path}: expected the chain to end in a BonsaiMaskFiller'
+                assert f.prelude_timescale == f.reweighting_timescale == chain.prelude_timescale, \
+                    (f'{path}: prelude_timescale {f.prelude_timescale} (chain: {chain.prelude_timescale}),'
+                     f' reweighting_timescale {f.reweighting_timescale}')
+                nproduction += 1
             nchains += 1
             del chain
         else:
@@ -1235,7 +1301,7 @@ def _check_config_files(verbose=False):
 
     # The two committed chains at least (rfi_21_03_07.yml, rfi_21_03_07b.yml), so that the check
     # cannot become vacuous unnoticed (e.g. if the chain files stopped being recognized above).
-    assert nchains >= 2, f'expected at least 2 chain files in {source_configs_dir()}, found {nchains}'
+    assert nchains >= nproduction >= 2, f'expected at least 2 chain files in {source_configs_dir()}, found {nchains}'
 
 
 def test_pipeline(iteration=0, rng=None, verbose=False):
@@ -1292,6 +1358,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         _check_legacy_json()
+        _check_json2yaml()
         _check_root_keys()
         _check_config_files(verbose)
         _check_arguments()

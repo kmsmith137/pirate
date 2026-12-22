@@ -24,7 +24,8 @@ def make_delim(i0, i1, nbins):
 
 
 def variance_record_from_state(state, nfreq_bins):
-    """One entry of the variance record, computed from the mask filler's state.
+    """One entry of the variance record, computed from one beam's variance estimates (the mask
+    filler's state).
 
     The entry is the predicted variance of the mask filler's output, averaged over frequency
     bins: the mean of ``W^2 V`` over the channels of each bin (notes/chimefrb.tex, section
@@ -34,9 +35,10 @@ def variance_record_from_state(state, nfreq_bins):
     Parameters
     ----------
     state : numpy.ndarray or cupy.ndarray
-        Shape ``(3, nfreq)``, with rows V, D, W: the state array of
-        :class:`BonsaiMaskFillingKernel`, after the chunk. A cupy array is reduced on the GPU, and
-        only the result is copied (which synchronizes).
+        Shape ``(3, nfreq)``, with rows V, D, W: one beam's variance estimates ``var_est[b]``
+        after the chunk, from a chain that ends in a :class:`BonsaiMaskFiller` (see
+        :class:`GpuTransform`; the same array as :class:`BonsaiMaskFillingKernel`'s state). A
+        cupy array is reduced on the GPU, and only the result is copied (which synchronizes).
     nfreq_bins : int
         Number of frequency bins, ``1 <= nfreq_bins <= nfreq``.
 

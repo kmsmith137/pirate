@@ -96,15 +96,19 @@ class GpuPythonTransform(GpuTransform):
     python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
     be handed to the reader::
 
-        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, classes=[MyTransform])
+        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, dt_sample=0.00098304,
+                                classes=[MyTransform])
 
     (The time geometry, ``nt_unpadded`` and ``nt_postpadding``, is read from the root of the
-    file, and the arguments of those names override it.) A transform whose factory needs a
-    value that its yaml dict does not hold -- the length of a time sample ``dt_sample``, or the
-    chain's random seed, which a file stores at its root -- names it in the class attribute
-    ``yaml_context_keys`` and takes it as a keyword argument of ``from_yaml_dict()``; one that
-    draws random numbers also returns its seed from a ``seed`` property (see
-    :class:`GpuTransform` and ``pirate_frb.chimefrb.utils``).
+    file, and the arguments of those names override it; ``dt_sample``, the length of a time
+    sample in seconds, is needed if the chain has a :class:`BonsaiMaskFiller`.) A transform
+    whose factory needs a value that its yaml dict does not hold -- the length of a time sample
+    ``dt_sample``, or the chain's random seed, which a file stores at its root -- names it in the
+    class attribute ``yaml_context_keys`` and takes it as a keyword argument of
+    ``from_yaml_dict()``, which must refuse None (the reader passes None when it was not given
+    the value), with a message that says where the value comes from; one that draws random
+    numbers also returns its seed from a ``seed`` property (see :class:`GpuTransform` and
+    ``pirate_frb.chimefrb.utils``).
 
     There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
     :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``

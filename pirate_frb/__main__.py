@@ -180,7 +180,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, and the C++ ports against the python), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the mask filler as a transform (BonsaiMaskFiller) against its kernel and the chain reader\'s context (dt_sample, the root seed) at any depth, the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, GpuJointDetrender\'s CUDA kernels against the reference (chains of blocks, within a tolerance derived from their stopping rule) and their properties on hard masks (leak, variance, idempotence), the conversion of a chain\'s detrender pairs to GpuJointDetrender (cfrb joint_chain), the Pipeline/RfiMaskPipeline containers and the committed chains in configs/chimefrb/, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the mask filler as a transform (BonsaiMaskFiller) against its kernel and the chain reader\'s context (dt_sample, the root seed) at any depth, the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, GpuJointDetrender\'s CUDA kernels against the reference (chains of blocks, within a tolerance derived from their stopping rule) and their properties on hard masks (leak, variance, idempotence), the conversion of a chain\'s detrender pairs to GpuJointDetrender (cfrb joint_chain), the Pipeline/RfiMaskPipeline containers, cfrb json2yaml (with and without its mask filler) and the committed chains in configs/chimefrb/, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its normalized_mean_square() against a loop over acc, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, ChimeRunningWeights against its pieces and on noise, ChimeOfflineDedisperser against its pieces run by hand, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
@@ -1873,7 +1873,7 @@ def cfrb_check_acq(args):
 
 
 def parse_cfrb_json2yaml(subparsers):
-    from .chimefrb.utils import YAML_WIDTH   # the -w default, so there is one source of truth
+    from .chimefrb.utils import CHIME_DT_SAMPLE, YAML_WIDTH   # the defaults, so there is one source of truth
 
     help_text = "Convert a legacy rf_pipelines json RFI chain to the chimefrb yaml format (on stdout)"
     parser = subparsers.add_parser("json2yaml", help=help_text, description=help_text)
@@ -1892,6 +1892,13 @@ def parse_cfrb_json2yaml(subparsers):
     parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
                         help='the samples after each block that the chain also sees, the root key nt_postpadding'
                              ' of the yaml (default 0, as in the old code)')
+    parser.add_argument('--dt-sample', type=float, default=CHIME_DT_SAMPLE, metavar='SEC',
+                        help=f'the length of a time sample in seconds, which the mask filler is BUILT at (default'
+                             f' {CHIME_DT_SAMPLE}, CHIME\'s); not recorded in the yaml, since it is a property of'
+                             f' the data')
+    parser.add_argument('--no-mask-filler', action='store_true',
+                        help='do not append the mask filler (BonsaiMaskFiller, with bonsai\'s production timescales)'
+                             ' to the chain, nor write the root key seed')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH});"
                              f" a soft target, since the break falls at the last comma that fits, and a"
@@ -1911,9 +1918,14 @@ def cfrb_json2yaml(args):
     (elements skipped because they have no pirate counterpart, the CHIME band assumed for
     badchannel_mask, a clipper after the extraction point) go to stderr, so that stdout is
     clean yaml.
+
+    The legacy json has no mask filler (in the old code it was bonsai's), so unless
+    --no-mask-filler is given, a BonsaiMaskFiller with bonsai's production timescales is
+    appended (chimefrb.utils.append_bonsai_mask_filler), and the root key 'seed' is 0. The
+    filler is built at --dt-sample, which the yaml does not record.
     """
-    from .chimefrb.utils import (chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header,
-                                 read_json, yaml_string)
+    from .chimefrb.utils import (append_bonsai_mask_filler, chain_yaml_file_dict, legacy_chain_from_json,
+                                 pipeline_yaml_header, read_json, yaml_string)
 
     # Below 40, every parameter wraps (a transform's opening '- {class_name: ...,' is
     # already ~38 columns) and the inline form buys nothing; pyyaml would also silently
@@ -1924,6 +1936,8 @@ def cfrb_json2yaml(args):
     try:
         chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi,
                                        nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
+        if (chain is not None) and not args.no_mask_filler:
+            chain = append_bonsai_mask_filler(chain, args.dt_sample, seed=0)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
     if chain is None:
@@ -1937,7 +1951,9 @@ def cfrb_json2yaml(args):
     # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
                f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi}'
-               f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding} -w {args.width}')
+               f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding}'
+               f' --dt-sample {args.dt_sample!r}' + (' --no-mask-filler' if args.no_mask_filler else '')
+               + f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
               + pipeline_yaml_header(type(chain).__name__, from_json=True))
     sys.stdout.write(yaml_string(chain_yaml_file_dict(chain), header=header, width=args.width))
@@ -1947,7 +1963,7 @@ def cfrb_json2yaml(args):
 
 
 def parse_cfrb_joint_chain(subparsers):
-    from .chimefrb.utils import YAML_WIDTH
+    from .chimefrb.utils import CHIME_DT_SAMPLE, YAML_WIDTH
 
     help_text = ("Derive a chimefrb yaml chain in which each (GpuPolynomialDetrender, GpuSplineDetrender) pair"
                  " is replaced by one GpuJointDetrender (on stdout)")
@@ -1970,6 +1986,9 @@ def parse_cfrb_joint_chain(subparsers):
                         help='channels the output chain is BUILT at (default 16384, the full CHIME band)')
     parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
                         help=f'channels of the RFI mask the output chain is BUILT at (default {CHIME_NFREQ_RFI})')
+    parser.add_argument('--dt-sample', type=float, default=CHIME_DT_SAMPLE, metavar='SEC',
+                        help=f'the length of a time sample in seconds, which a mask filler in the chain is BUILT at'
+                             f' (default {CHIME_DT_SAMPLE}, CHIME\'s; see json2yaml)')
     parser.add_argument('-w', '--width', type=int, default=YAML_WIDTH, metavar='COLS',
                         help=f"wrap each transform's parameters at COLS columns (default {YAML_WIDTH}; see json2yaml)")
 
@@ -1980,10 +1999,11 @@ def cfrb_joint_chain(args):
     chimefrb.utils.joint_chain_file_dict() does the conversion: each adjacent pair
     (GpuPolynomialDetrender axis time, GpuSplineDetrender axis freq), at any depth, becomes one
     GpuJointDetrender with the given parameters, a detrender in no such pair is refused, and
-    the root's nt_postpadding is set. The block length nt_unpadded is the input file's. The
-    result is then BUILT, at the geometry flags and the file's time geometry, so that a chain
-    that GpuJointDetrender's rules refuse (e.g. nt_postpadding < nt_node) never gets written;
-    and what is written is the built chain's own yaml, as in json2yaml.
+    the root's nt_postpadding is set. The block length nt_unpadded and the other root keys (the
+    seed) are the input file's, and every other element (the mask filler) is copied as it is.
+    The result is then BUILT, at the geometry flags, --dt-sample and the file's time geometry,
+    so that a chain that GpuJointDetrender's rules refuse (e.g. nt_postpadding < nt_node) never
+    gets written; and what is written is the built chain's own yaml, as in json2yaml.
     """
     from .chimefrb.utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict,
                                  pipeline_yaml_header, read_yaml, yaml_string)
@@ -1995,7 +2015,8 @@ def cfrb_joint_chain(args):
     try:
         d = joint_chain_file_dict(read_yaml(args.yaml_file), args.nt_postpadding, args.nt_node, args.nfreq_intervals,
                                   mask_if_unconverged)
-        chain = chain_from_yaml_file_dict(d, args.nbeams, args.nfreq, args.nfreq_rfi, where=args.yaml_file)
+        chain = chain_from_yaml_file_dict(d, args.nbeams, args.nfreq, args.nfreq_rfi, dt_sample=args.dt_sample,
+                                          where=args.yaml_file)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb joint_chain: {args.yaml_file}: {e}')
 
@@ -2003,7 +2024,8 @@ def cfrb_joint_chain(args):
     cmdline = (f'pirate_frb cfrb joint_chain {shlex.quote(args.yaml_file)}'
                f' --nt-postpadding {args.nt_postpadding} --nt-node {args.nt_node}'
                f' --nfreq-intervals {args.nfreq_intervals} --mask-if-unconverged {args.mask_if_unconverged}'
-               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi} -w {args.width}')
+               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi}'
+               f' --dt-sample {args.dt_sample!r} -w {args.width}')
     derived = (f'# Derived from {args.yaml_file}: the same chain, with each adjacent (GpuPolynomialDetrender'
                f' axis time,\n# GpuSplineDetrender axis freq) pair replaced by one GpuJointDetrender, and'
                f' nt_postpadding {args.nt_postpadding}.\n\n')
@@ -2014,9 +2036,10 @@ def cfrb_joint_chain(args):
 ####################################   cfrb time_pipeline command  ##################################
 
 
-# CHIME's sampling time in milliseconds -- the stream duration one time sample covers. Used
-# only to turn a measured launch time into "how many beams could this GPU keep up with".
-CHIME_TSAMP_MS = 0.983
+# CHIME's sampling time in milliseconds -- the stream duration one time sample covers (384
+# FPGA counts of 2.56 us). Used to turn a measured launch time into "how many beams could this
+# GPU keep up with", and as the mask filler's sample length.
+CHIME_TSAMP_MS = 0.98304
 
 
 def parse_cfrb_time_pipeline(subparsers):
@@ -2038,7 +2061,8 @@ def parse_cfrb_time_pipeline(subparsers):
                              ' nt_postpadding of the file (0 if the file has none)')
     parser.add_argument('--nchunks', type=int, default=32, help='chunks per timed run (default 32)')
     parser.add_argument('--tsamp', type=float, default=CHIME_TSAMP_MS,
-                        help=f'sampling time in ms (default {CHIME_TSAMP_MS}, as in CHIME)')
+                        help=f'sampling time in ms (default {CHIME_TSAMP_MS}, as in CHIME); a mask filler in the'
+                             f' chain is built at it')
 
 
 def cfrb_time_pipeline(args):
@@ -2055,12 +2079,25 @@ def cfrb_time_pipeline(args):
     seconds keeps up with nbeams*nchunks*nt_unpadded*tsamp/dt beams of a live stream. Note
     nt_unpadded, not nt_padded: with postpadding, each launch processes nt_padded samples, but
     the stream advances by nt_unpadded per launch.
+
+    A chain with a mask filler (uses_variance_estimates) gets one var_est array, carried from
+    chunk to chunk as in a stream, and is built with dt_sample = --tsamp and the file's seed.
     """
     import cupy as cp
     from .chimefrb.utils import chain_from_yaml_file_dict, read_yaml, yaml_root_geometry
 
     ksgpu.set_cuda_device(args.gpu)
 
+    def build(nbeams):
+        # The chain at 'nbeams' beams; a refusal is a one-line message, not a traceback.
+        try:
+            return chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
+                                             nt_postpadding=nt_postpadding, dt_sample=args.tsamp * 1.0e-3,
+                                             where=args.yaml_file)
+        except (ValueError, RuntimeError) as e:
+            sys.exit(f'pirate_frb cfrb time_pipeline: {e}')
+
+    (nfreq, nfreq_rfi, nchunks) = (args.nfreq, args.nfreq_rfi, args.nchunks)
     try:
         d = read_yaml(args.yaml_file)
         # The time geometry, for the header below; each chain is built from 'd' in the loop.
@@ -2068,7 +2105,6 @@ def cfrb_time_pipeline(args):
                                                                  where=args.yaml_file)
     except ValueError as e:
         sys.exit(f'pirate_frb cfrb time_pipeline: {e}')
-    (nfreq, nfreq_rfi, nchunks) = (args.nfreq, args.nfreq_rfi, args.nchunks)
     nt_padded = nt_unpadded + nt_postpadding
     chunk_sec = nt_unpadded * args.tsamp * 1.0e-3      # stream seconds in one chunk, for one beam
 
@@ -2082,8 +2118,7 @@ def cfrb_time_pipeline(args):
     stream = cp.cuda.get_current_stream()
 
     for nbeams in args.nbeams:
-        chain = chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                                          nt_postpadding=nt_postpadding, where=args.yaml_file)
+        chain = build(nbeams)
         shape = (nbeams, nfreq, nt_padded)
         mask_shape = (nbeams, nfreq_rfi, nt_padded // 32)
 
@@ -2098,9 +2133,11 @@ def cfrb_time_pipeline(args):
         intensity = cp.empty(shape, dtype=cp.float32)
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
         scratch = cp.empty(int(chain.scratch_nelts), dtype=cp.float32)
-        # Every launch is given the same pstate, as a stream of blocks would be. The blocks here
-        # are unrelated, so a stateful transform's history means nothing, but costs the same.
+        # Every launch is given the same pstate (and var_est, if the chain uses it), as a stream
+        # of blocks would be. The blocks here are unrelated, so a stateful transform's history
+        # means nothing, but costs the same.
         pstate = cp.zeros(int(chain.pstate_nelts), dtype=cp.float32)
+        var_est = cp.zeros((nbeams, 3, nfreq), dtype=cp.float32) if chain.uses_variance_estimates else None
         # Likewise the block's beam_id and t0 (see GpuTransform): beam 0, and a t0 that advances
         # by nt_unpadded per chunk, as in a stream of consecutive blocks.
         clock = [0]
@@ -2110,7 +2147,8 @@ def cfrb_time_pipeline(args):
                                         intensity0.nbytes, d2d, stream.ptr)
             cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
                                         rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, beam_id=0, t0=clock[0], stream=stream)
+            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, var_est=var_est, beam_id=0, t0=clock[0],
+                         stream=stream)
             clock[0] += nt_unpadded
 
         one_chunk()
@@ -2126,7 +2164,7 @@ def cfrb_time_pipeline(args):
         print(f'{nbeams:7d} {scratch.nbytes/2**20:9.1f}M {dt:8.3f}s'
               f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
 
-        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, chain
+        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, var_est, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 
@@ -2204,7 +2242,9 @@ def parse_cfrb_run_acq(subparsers):
                         help='the dedispersion config (default %(default)s)')
     parser.add_argument('--rfi', default=_chimefrb_config_path('rfi_21_03_07.yml'),
                         help='the RFI chain in the chimefrb yaml format (default %(default)s)')
-    parser.add_argument('--seed', type=int, default=0, help='the mask filler\'s seed (default 0)')
+    parser.add_argument('--seed', type=int, default=None,
+                        help="the mask filler's seed, overriding the root key 'seed' of the RFI chain file (default:"
+                             " the file's, 0 in configs/chimefrb/; refused for a chain without a mask filler)")
     parser.add_argument('--no-prelude', action='store_true',
                         help='start the front end from zero at the first data block, as bonsai did, instead of'
                              ' after the time-reversed prelude')
@@ -2237,15 +2277,17 @@ def cfrb_run_acq(args):
         nfreq = int(config.get_total_nfreq())
         ntime = int(config.time_samples_per_chunk)
         # The chain's transforms keep GPU memory from their construction, on the current
-        # device, so the chain is built on the GPU it will run on.
+        # device, so the chain is built on the GPU it will run on. Its mask filler gets the
+        # config's sample time, and the seed is the file's unless --seed is given.
         with cp.cuda.Device(args.gpu):
             chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
-                                            nt_postpadding=args.nt_postpadding)
+                                            nt_postpadding=args.nt_postpadding,
+                                            dt_sample=config.time_sample_ms * 1e-3, seed=args.seed)
         # The block length is the dedisperser's chunk; the chain file must have been written for it.
         if chain.nt_unpadded != ntime:
             raise ValueError(f'{args.rfi} has nt_unpadded={chain.nt_unpadded}, but {args.config} has'
                              f' time_samples_per_chunk={ntime}; the RFI chain runs on the dedisperser\'s chunks')
-        s = ChimeOfflineDedisperser(config, chain, seed=args.seed, prelude=not args.no_prelude,
+        s = ChimeOfflineDedisperser(config, chain, prelude=not args.no_prelude,
                                     save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
                                     verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:

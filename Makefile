@@ -788,7 +788,9 @@ configs/example_dedispersion_plan.yml: configs/dedispersion/chord_sb2_et.yml $(S
 	$(PYTHON) -m pirate_frb show dedisperser -v $< > $@
 
 # Auto-generated conversion of the old CHIME FRB search's production RFI chain (the json
-# that ran on CHIME on 2021-03-07) to the chimefrb yaml format that Pipeline reads.
+# that ran on CHIME on 2021-03-07) to the chimefrb yaml format that Pipeline reads, with
+# bonsai's production mask filler (BonsaiMaskFiller) appended as its last element and the root
+# key 'seed: 0' (json2yaml's default; the json has no filler, which was bonsai's step).
 # Checked into git and included in the Sphinx docs. The conversion prints notes to stderr
 # (elements skipped because they have no pirate counterpart, the CHIME band assumed for
 # badchannel_mask); they are left visible, since they say what the conversion dropped.

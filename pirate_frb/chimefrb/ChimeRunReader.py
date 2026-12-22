@@ -73,10 +73,11 @@ class ChimeRunReader:
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
-      ``ChimeRunWriter.FORMAT_VERSION``), what was run (files, configs, seed, prescale, the
-      filler's parameters and the running estimator's, and the prelude), the time reference, the
-      per-tree geometry, and per block of the prelude and the data, the number of mask samples
-      where the RFI chain's mask differs from the one saved in the files (in the prelude, both
+      ``ChimeRunWriter.FORMAT_VERSION``), what was run (files, configs, the RFI chain with its
+      mask filler, the seed, prescale, the running estimator's parameters, and the prelude), the
+      time reference, the per-tree geometry, and per block of the prelude and the data, the
+      number of mask samples where the RFI chain's mask differs from the one saved in the files
+      (in the prelude, both
       reversed), or None where a file has no saved mask or one at another resolution; timings,
       GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
       ``tmin=0``); the RFI chain's ``nt_postpadding``, and ``inputs.files_without_postpadding``
@@ -97,7 +98,8 @@ class ChimeRunReader:
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
-      chunk, highest frequency first, laid out like the old pipeline's ``filler.npy``.
+      chunk (rows 2 and 0 of the chain's variance estimates ``var_est[0]``), highest frequency
+      first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record_from_state`), which the running estimator reads.
     - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, where nfreq_rfi is the

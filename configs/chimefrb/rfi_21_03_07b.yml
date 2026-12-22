@@ -1,15 +1,17 @@
-# Created with: pirate_frb cfrb joint_chain configs/chimefrb/rfi_21_03_07.yml --nt-postpadding 1024 --nt-node 512 --nfreq-intervals 6 --mask-if-unconverged false --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 -w 130
+# Created with: pirate_frb cfrb joint_chain configs/chimefrb/rfi_21_03_07.yml --nt-postpadding 1024 --nt-node 512 --nfreq-intervals 6 --mask-if-unconverged false --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --dt-sample 0.00098304 -w 130
 
 # Derived from configs/chimefrb/rfi_21_03_07.yml: the same chain, with each adjacent (GpuPolynomialDetrender axis time,
 # GpuSplineDetrender axis freq) pair replaced by one GpuJointDetrender, and nt_postpadding 1024.
 
 # This is the "pirate" yaml format for a CHIMEFRB transform chain.
 # To read it:
-#   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=...)
+#   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)
+# (dt_sample, the length of a time sample in seconds, is needed if the chain has a BonsaiMaskFiller)
 
 class_name: Pipeline
 nt_unpadded: 4096
 nt_postpadding: 1024
+seed: 0
 transforms:
 -   class_name: RfiMaskPipeline
     transforms:
@@ -135,3 +137,4 @@ transforms:
     - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
     - {class_name: RfiMaskExtractor}
 - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6, mask_if_unconverged: false}
+- {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}

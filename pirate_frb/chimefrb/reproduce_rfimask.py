@@ -8,7 +8,9 @@ side: the files must be consecutive, they are trimmed at either end to whole blo
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
 of the four (saved, new) x (masked, unmasked) combinations. With a chain whose nt_postpadding is
 not 0, the last block has no postpadding and is not processed (see ChimePreDedisperser): its
-files are listed, and not compared.
+files are listed, and not compared. A chain that ends in a mask filler (BonsaiMaskFiller, as in
+configs/chimefrb/) runs it too, at the files' sample length; it does not change the masks, which
+are taken before it.
 """
 
 import os
@@ -88,16 +90,18 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
                       nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different). The chain's time
     geometry is the file's (its root keys), with 'nt_unpadded' and 'nt_postpadding' overriding it
-    if not None. The files of the last block are not compared if the chain has postpadding."""
+    if not None, and its sample length (for a mask filler) that of the first file. The files of
+    the last block are not compared if the chain has postpadding."""
 
     from . import AssembledChunk, AssembledChunkReader, ChimePreDedisperser, Pipeline
+    from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from ..core import SlabAllocator
 
     pairs = list_chunk_files(acqdir)
 
-    # The first file's header fixes the chunk length and the channel counts, which the chain is
-    # built for: the RFI mask has one channel per coarse channel. Every later file must match
-    # (ChimePreDedisperser checks).
+    # The first file's header fixes the chunk length, the channel counts and the sample length,
+    # which the chain is built for: the RFI mask has one channel per coarse channel. Every later
+    # file must match (ChimePreDedisperser checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
     # The chain's transforms keep GPU memory from their construction, on the current device,
@@ -105,7 +109,8 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     import cupy as cp
     with cp.cuda.Device(gpu):
         chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse,
-                                        nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding)
+                                        nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                                        dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT)
     (nt_unpadded, nt_postpadding) = (chain.nt_unpadded, chain.nt_postpadding)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')

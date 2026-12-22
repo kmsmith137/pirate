@@ -25,9 +25,10 @@ namespace chimefrb {
 //
 // ONLY THE UNPADDED PART of the block is filled: the running estimates must see every sample once,
 // in time order, and the postpadding is the start of the next block, which fills it then. The
-// postpadding samples of the intensity and the whole RFI mask are left untouched. Since the filled
-// intensity no longer has zeros where it is masked, BonsaiMaskFiller should be the last transform
-// that changes the intensity (this is not enforced).
+// postpadding samples of the intensity and the whole RFI mask are left untouched. BonsaiMaskFiller
+// should be the last transform that changes the intensity or the mask (this is not enforced): a
+// sample that a later transform masks is not filled, and a later change to the intensity breaks
+// the var_est contract (W^2 V is the predicted variance of the chain's output).
 //
 // The fill noise is a function of (seed, beam_id + b, channel, absolute time sample), so launch()
 // needs the block's beam_id and t0 (-1, "unknown", is refused), and t0 must be a multiple of 128.

@@ -1,4 +1,4 @@
-"""The python side of every pybind11-bound class in pirate_frb.chimefrb, in one file.
+"""The python side of the pybind11-bound classes in pirate_frb.chimefrb, in one file.
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
@@ -22,11 +22,10 @@ that the injections have run.
 
 Not every bound class in the subpackage is here. AssembledChunk and GpuClipperBase have no
 injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11;
-AssembledChunkReader has its own file, since it is the step before the transforms rather
-than part of the transform interface.
+AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel have files of their
+own, since they are not transforms: the reader and the decode kernel are the steps before a
+chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here) runs.
 """
-
-import operator
 
 import ksgpu
 
@@ -37,7 +36,7 @@ from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensity
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
 from ..utils import atomic_print
-from .utils import CHIME_FREQ_RANGE, axis_from_json, check_json_keys
+from .utils import CHIME_FREQ_RANGE, _checked_seed, axis_from_json, check_json_keys
 
 
 # -------------------------------------------------------------------------------------------------
@@ -831,19 +830,16 @@ class BonsaiMaskFillerInjections:
         ------
         ValueError
             If ``seed`` is not an integer in [0, 2**64).
+        TypeError
+            If a time is not a number.
         RuntimeError
             On the other rules of the class docstring (checked by the C++ constructor).
         """
-        try:
-            seed_int = operator.index(seed)     # a python or numpy integer, not a float
-        except TypeError:
-            seed_int = None
-        if isinstance(seed, bool) or (seed_int is None) or not (0 <= seed_int < 2**64):
-            raise ValueError(f'BonsaiMaskFiller: expected seed to be an integer in [0, 2**64), got {seed!r}')
-
+        # The times are passed on unconverted, so that pybind11 refuses a non-number (a yaml
+        # string, say) as the other transforms' constructors do.
+        seed = _checked_seed(seed, 'BonsaiMaskFiller: the seed')
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding),
-                       float(dt_sample), float(variance_timescale), float(reweighting_timescale),
-                       float(prelude_timescale), seed_int)
+                       dt_sample, variance_timescale, reweighting_timescale, prelude_timescale, seed)
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the three timescales. Not

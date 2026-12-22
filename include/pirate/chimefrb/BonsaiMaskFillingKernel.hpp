@@ -12,8 +12,9 @@ namespace chimefrb {
 #endif
 
 
-// BonsaiMaskFillingKernel: the step between the RFI chain and tree gridding. A port of
-// rf_kernels::online_mask_filler, in the form bonsai uses it (mask_fill_and_multiply()).
+// BonsaiMaskFillingKernel: bonsai's mask filler, the last step before tree gridding. A port of
+// rf_kernels::online_mask_filler, in the form bonsai uses it (mask_fill_and_multiply()). In a
+// chain it is run by the transform BonsaiMaskFiller (BonsaiMaskFiller.hpp), in place.
 //
 // For each frequency channel independently, it estimates the variance of the unmasked data,
 // replaces masked samples by noise of that variance, and multiplies by a slowly varying

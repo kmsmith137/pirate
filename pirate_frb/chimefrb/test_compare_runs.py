@@ -21,8 +21,9 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
   - test_prefix_runs(): runs of different lengths, in the old format: a random run, and a run
     written from its first n chunks (n random, sometimes all). check_pair() gives n, and the
     long run's reader cut by first_chunks(n) gives the short run's values through every common
-    accessor. check_pair() refuses the short run with a file renamed, a file more or fewer, or
-    another t0.
+    accessor. check_pair() refuses the short run with a file renamed, a file more or fewer,
+    another t0, or a dt_sample 1e-9 away (relative), and accepts one with a dt_sample 1 ulp away
+    (a pirate run's dt_sample, from milliseconds, is 1 ulp from bonsai's).
 
   - test_end_to_end(): small pirate runs (test_chime_offline_dedisperser's case drawing) through
     compare_runs: a run against itself and against a rerun with the same seed is reported
@@ -554,8 +555,9 @@ def test_prefix_runs(iteration=0, rng=None):
         n = int(rng.integers(1, N + 1))            # n = N: runs of the same length
         dir_short = os.path.join(tmp, 'short', 'beam_0001')
 
-        def write_short(files=w['files'][:4 * n], t0=w['t0']):
-            write_bonsai_run(dir_short, nt_chunk=w['nt_chunk'], dt_sample=w['dt_sample'], t0=t0, trees=w['trees'],
+        def write_short(files=w['files'][:4 * n], t0=w['t0'], dt_sample=w['dt_sample']):
+            shutil.rmtree(dir_short, ignore_errors=True)
+            write_bonsai_run(dir_short, nt_chunk=w['nt_chunk'], dt_sample=dt_sample, t0=t0, trees=w['trees'],
                              triggers=[x[:n] for x in w['triggers']], weights=[x[:n] for x in w['weights']],
                              filler=w['filler'][:n], rfimask=w['rfimask'][:4 * n], files=files,
                              nfreq_bins=w['nfreq_bins'])
@@ -577,13 +579,18 @@ def test_prefix_runs(iteration=0, rng=None):
                 continue
             raise AssertionError(f'{tag}: first_chunks({bad}) of a reader of {n} chunks did not raise')
 
+        # A dt_sample 1 ulp away (either side) is the same time axis.
+        one_ulp = float(np.nextafter(w['dt_sample'], rng.choice([0.0, 1.0])))
+        assert check_pair(rl, write_short(dt_sample=one_ulp)) == n, tag
+
         # Pairs that check_pair() must refuse: a file of the short run renamed, one file more
-        # or fewer than four per chunk, another t0.
+        # or fewer than four per chunk, another t0, a dt_sample 1e-9 away.
         k = int(rng.integers(4 * n))
         d = int(rng.choice([-1, 1])) if (n < N) else -1     # n = N: no file after the short run's
         faults = {'renamed': dict(files=w['files'][:k] + ['other.msg'] + w['files'][k + 1:4 * n]),
                   'file count': dict(files=w['files'][:4 * n + d]),
-                  't0': dict(t0=w['t0'] + float(rng.choice([-1, 1])) * w['dt_sample'])}
+                  't0': dict(t0=w['t0'] + float(rng.choice([-1, 1])) * w['dt_sample']),
+                  'dt_sample': dict(dt_sample=w['dt_sample'] * (1 + float(rng.choice([-1e-9, 1e-9]))))}
         for (name, kw) in faults.items():
             bad = write_short(**kw)
             try:
@@ -634,22 +641,24 @@ def to_bonsai_format(run, rundir, rng):
 def test_end_to_end(iteration=0, rng=None):
     """One random case of compare_runs on small pirate runs (module docstring)."""
     import io
-    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
+    from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .BonsaiRunReader import BonsaiRunReader
     from .compare_runs import compare_beam, compare_runs, identical_runs, _events_beam, ratio_window
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case
+    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, with_filler
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     ntime = chain.nt_unpadded
     cpb = ntime // chunks[0].nt                              # files per block
     p = int(chain.nt_postpadding > 0)                        # with postpadding, the last block is not processed
-    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
-    tau = ntime * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
+    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run. The
+    # seed is the chain's: run 'b' gets a chain of its own, with another seed.
+    tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
+    chains = {sd: with_filler(config, chain, tau, sd) for sd in (seed, seed + 1)}
     prelude = (rng.uniform() < 0.5)
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
     # Run 'c' searches the first k blocks only (at least 2, which tau and postpadding need).
@@ -659,8 +668,8 @@ def test_end_to_end(iteration=0, rng=None):
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
             for (name, sd, nb) in (('a', seed, nblocks), ('a2', seed, nblocks), ('b', seed + 1, nblocks), ('c', seed, k)):
-                s = ChimeOfflineDedisperser(config, chain, sd, prelude=prelude, prescale=prescale,
-                                            reweighting_timescale=tau, nfreq_bins=nfreq_bins, nthreads=1)
+                s = ChimeOfflineDedisperser(config, chains[sd], prelude=prelude, prescale=prescale,
+                                            nfreq_bins=nfreq_bins, nthreads=1)
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 s.run(filenames[:nb * cpb], dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the

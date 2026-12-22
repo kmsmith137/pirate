@@ -14,18 +14,18 @@ ToyStatefulTransform, which keeps state between blocks and changes the intensity
 every sample, the postpadding included), with the beam id and the block's absolute time taken
 from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
 both), with its extractor planted on an array of its own, and sliced per chunk of the unpadded
-part. With a mask filler, the same kernel then runs on the
-unpadded part of the oracle chain's output, block by block, with one state for the whole
-sequence, and with the beam id and the block's absolute time taken from the test's own draw
-rather than from the chunks. What the driver adds on top of that -- the staged copies, the
-decode into a column window of the intensity and of the mask, the decode of the postpadding a
-second time into the next block, the block-by-block handshake, the per-chunk copy out, the
-chain's pstate, the filler's arguments, the blocks dropped at the end -- must change nothing, so
-every comparison is BITWISE: the masks, and the chain's output, the filler's output and its
-state after every block. Those GPU arrays are copied right after the put_chunk() that launched
-the block (the one that returned True), on the CURRENT stream, with no 'with cpd.stream:', and
-compared at the end; the next put_chunk(), which assembles the next block in the same arrays,
-must not have touched them by then. That is how the class's stream
+part. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
+seed), which the oracle's copy runs too, with variance estimates (var_est) of its own, one array
+for the whole sequence. What the driver adds on top of that -- the staged copies, the decode
+into a column window of the intensity and of the mask, the decode of the postpadding a second
+time into the next block, the block-by-block handshake, the per-chunk copy out, the chain's
+pstate and var_est, the blocks dropped at the end -- must change nothing, so every comparison is
+BITWISE: the masks, and the chain's output (filled, with a filler), the dedisperser's input x
+(which must be a view of the driver's intensity, not a copy) and var_est after every block.
+Those GPU arrays are copied right after the put_chunk() that launched the block (the one that
+returned True), on the CURRENT stream, with no 'with cpd.stream:', and compared at the end; the
+next put_chunk(), which assembles the next block in the same arrays, must not have touched them
+by then. That is how the class's stream
 rule says a consumer should use it, in one of three ways drawn at random: a stream passed to
 the constructor and made current around the loop; no stream passed, the class built inside
 'with s:'; or no stream at all (the default stream). A race between the class and its consumer
@@ -42,14 +42,13 @@ import threading
 
 import numpy as np
 
-from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFillingKernel, ChimePreDedisperser,
+from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePreDedisperser,
                ExamplePythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
 from .testutils import ToyClockTransform, ToyStatefulTransform
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_assembled_chunk import Chunk, random_chunk_data
 from .test_assembled_chunk_reader import TempChunkFiles
-from .test_bonsai_mask_filling_kernel import random_config as random_filler_config, random_stream
 from .testutils import default_rng as _default_rng
 from .utils import pack_rfi_mask
 
@@ -195,11 +194,36 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     return Pipeline(outer)
 
 
+def random_filler(rng, chain):
+    """A BonsaiMaskFiller at the geometry of 'chain', with a random sample length (about 1 ms),
+    random timescales, log-uniform in samples -- the variance timescale from about 2100 samples
+    (var_weight just below its limit 0.2) to 10^6, the reweighting timescale from 10 to 10^6
+    (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the state, and a random seed
+    of up to 64 bits. Its prelude_timescale is random too: nothing here reads it."""
+    dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
+    tvar = dt_sample * float(np.exp(rng.uniform(np.log(2100.0), np.log(1.0e6))))
+    trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
+    seed = int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2))
+    G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
+    return BonsaiMaskFiller(*G, dt_sample, tvar, trw, float(rng.uniform(0, 2 * trw)), seed)
+
+
+def append_filler(chain, filler):
+    """A new Pipeline: the elements of 'chain' (a Pipeline), then 'filler', the chain's last
+    element (where a mask filler goes)."""
+    return Pipeline(list(chain.transforms) + [filler])
+
+
 def copy_chain(pipeline):
-    """A second, independent copy of a random_chain() chain, through its yaml form."""
+    """A second, independent copy of a random_chain() chain, with or without a filler at its end
+    (append_filler()), through its yaml form, with the filler's dt_sample and the chain's seed
+    as the reader context (each is None without a filler, which needs neither)."""
+    last = pipeline.transforms[-1]
+    dt_sample = last.dt_sample if isinstance(last, BonsaiMaskFiller) else None
     return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq, pipeline.nfreq_rfi,
                                    pipeline.nt_unpadded, pipeline.nt_postpadding,
-                                   classes=[ToyStatefulTransform, ToyClockTransform])
+                                   classes=[ToyStatefulTransform, ToyClockTransform], dt_sample=dt_sample,
+                                   seed=pipeline.seed)
 
 
 def decode_block(chunks, prescale, reverse=False):
@@ -224,13 +248,17 @@ def decode_block(chunks, prescale, reverse=False):
 
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain (copy_chain()), with its own
-    pstate, zero at the start, carried from block to block, and its extractor planted on an
-    array of its own, with one window per chunk of the unpadded part (cpb windows)."""
+    pstate and var_est (the latter if the chain uses it), zero at the start, carried from block
+    to block, and its extractor planted on an array of its own, with one window per chunk of the
+    unpadded part (cpb windows)."""
 
     def __init__(self, cp, pipeline, cpb):
         self.cp = cp
         self.chain = copy_chain(pipeline)
         self.pstate = cp.zeros(self.chain.pstate_nelts, dtype=cp.float32)
+        self.var_est = None
+        if self.chain.uses_variance_estimates:
+            self.var_est = cp.zeros((1, 3, self.chain.nfreq), dtype=cp.float32)
         ext = self.chain.get_mask_extractor()
         self.dst = cp.full((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), 0xAA, dtype=cp.uint8)
         ext.set_dst_rfi_mask(self.dst)
@@ -240,10 +268,11 @@ class OracleChain:
         launched with the given beam_id and t0 (the absolute index of the block's first sample).
         Returns (masks, intensity, rfi_mask): the per-chunk masks of the unpadded part (numpy),
         and the chain's output on the whole padded block, cupy arrays of shapes (1, nfreq,
-        nt_padded) and (1, nfreq_rfi, nt_padded//32)."""
+        nt_padded) and (1, nfreq_rfi, nt_padded//32). 'var_est' then holds the chain's variance
+        estimates after the block."""
         cp = self.cp
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        self.chain.launch(gi, gm, scratch=None, pstate=self.pstate, beam_id=beam_id, t0=t0)
+        self.chain.launch(gi, gm, scratch=None, pstate=self.pstate, var_est=self.var_est, beam_id=beam_id, t0=t0)
         cp.cuda.get_current_stream().synchronize()
         return ([cp.asnumpy(self.dst[j, 0]) for j in range(self.dst.shape[0])], gi, gm)
 
@@ -269,13 +298,19 @@ def _compare_gpu(cp, got, want, tag):
 
 def snapshot(cp, cpd):
     """What a consumer sees after the put_chunk() that launched a block: (block_t0, beam_id,
-    intensity, rfi_mask, x, state), the arrays copied on the current stream and not
-    synchronized (x and state are None without a filler). The current stream must be the
-    driver's, which is the caller's job (see the module docstring)."""
+    intensity, rfi_mask, x, var_est), the arrays copied on the current stream and not
+    synchronized (x and var_est are None without a filler). The current stream must be the
+    driver's, which is the caller's job (see the module docstring). Also checks that x is the
+    view intensity[:, :, :nt_unpadded], as the class docstring says: the dedisperser reads the
+    filled block in place."""
     assert cp.cuda.get_current_stream().ptr == cpd.stream.ptr, 'snapshot() off the driver\'s stream'
+    if cpd.x is not None:
+        (x, a) = (cpd.x, cpd.intensity)
+        assert (x.data.ptr, x.strides, x.shape) == (a.data.ptr, a.strides, (1, cpd.nfreq, cpd.nt_unpadded)), \
+            f'x is not the view intensity[:, :, :nt_unpadded]: x {x.shape} {x.strides}, intensity {a.shape} {a.strides}'
     copy = lambda a: None if (a is None) else a.copy()
     return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.rfi_mask),
-            copy(cpd.x), copy(cpd.state))
+            copy(cpd.x), copy(cpd.var_est))
 
 
 def run_single_threaded(cp, cpd, filenames, verbose, tag):
@@ -349,15 +384,6 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
     return (got, snaps, launches)
 
 
-def random_filler(rng, nfreq, nfreq_rfi, nt_unpadded):
-    """A BonsaiMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, nt_unpadded), with random
-    parameters and seed (test_bonsai_mask_filling_kernel's generators)."""
-    (var_weight, w_clamp) = random_filler_config(rng)[2:4]
-    seed = random_stream(rng)[0]
-    warps = int(rng.choice([4, 8, 16, 32]))
-    return BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt_unpadded, var_weight, w_clamp, seed, warps)
-
-
 def check_run(cp, rng, verbose):
     """One random stream through one random chain, with or without a mask filler,
     single-threaded or two-threaded, on a stream chosen in one of three ways, against the
@@ -382,7 +408,9 @@ def check_run(cp, rng, verbose):
     stream_context = (lambda: s) if (s is not None) else contextlib.nullcontext
 
     pipeline = random_chain(rng, nfreq, nfreq_coarse, U, P)
-    filler = random_filler(rng, nfreq, nfreq_coarse, U) if (rng.uniform() < 0.5) else None
+    filler = random_filler(rng, pipeline) if (rng.uniform() < 0.5) else None
+    if filler is not None:
+        pipeline = append_filler(pipeline, filler)
     chunks = make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
     tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} p={p} nchunks={nchunks} nproc={nproc} prescale={prescale:g}'
            f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
@@ -390,16 +418,16 @@ def check_run(cp, rng, verbose):
 
     with TempChunkFiles(chunks, rng) as filenames:
         if stream_mode == 'explicit':
-            cpd = ChimePreDedisperser(pipeline, prescale, filler=filler, stream=s)
+            cpd = ChimePreDedisperser(pipeline, prescale, stream=s)
         else:
             with stream_context():
-                cpd = ChimePreDedisperser(pipeline, prescale, filler=filler)
+                cpd = ChimePreDedisperser(pipeline, prescale)
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert cpd.cuda_device_id == cp.cuda.Device().id, tag
         assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt_postpadding, cpd.nt, cpd.chunks_per_block) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
-        assert (cpd.x is None) == (cpd.state is None) == (filler is None)
+        assert (cpd.x is None) == (cpd.var_est is None) == (filler is None), tag
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
@@ -419,8 +447,8 @@ def check_run(cp, rng, verbose):
         assert len(got) == nproc * cpb, f'{tag}: got {len(got)} masks'
         cpd.stream.synchronize()
 
-        # The oracle's filler state: one for the whole sequence, starting at zero.
-        state = filler.make_state() if (filler is not None) else None
+        # The oracle's copy of the chain (filler included) has its own pstate and var_est, one
+        # each for the whole sequence, starting at zero.
         oracle = OracleChain(cp, pipeline, cpb)
         for k in range(nproc):
             t0 = ichunk0 * nt + k * cpb * nt
@@ -429,16 +457,15 @@ def check_run(cp, rng, verbose):
             for (j, want) in enumerate(masks):
                 _compare(got[k*cpb + j], want, f'{tag} block {k} chunk {j}')
 
-            (s_t0, s_beam, s_intensity, s_mask, s_x, s_state) = snaps[k]
+            (s_t0, s_beam, s_intensity, s_mask, s_x, s_var_est) = snaps[k]
             assert (s_t0, s_beam) == (t0, beam_id), f'{tag} block {k}: (block_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
             _compare_gpu(cp, s_intensity, intensity, f'{tag} block {k} intensity')
             _compare_gpu(cp, s_mask, rfi_mask, f'{tag} block {k} rfi_mask')
 
             if filler is not None:
-                x = cp.empty((1, nfreq, U), dtype=cp.float32)
-                filler.launch(x[0], state, intensity[0, :, :U], rfi_mask[0, :, :U//32], beam_id, t0)
-                _compare_gpu(cp, s_x, x, f'{tag} block {k} x')
-                _compare_gpu(cp, s_state, state, f'{tag} block {k} state')
+                # The dedisperser's input, the filled unpadded part, and the variance estimates.
+                _compare_gpu(cp, s_x, intensity[:, :, :U], f'{tag} block {k} x')
+                _compare_gpu(cp, s_var_est, oracle.var_est, f'{tag} block {k} var_est')
 
     if verbose:
         atomic_print(f'    test_chime_pre_dedisperser: {tag}: ok')
@@ -471,12 +498,8 @@ def check_errors(cp, rng):
         _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, cuda_device_id=other)
         assert ChimePreDedisperser(chain_other, 1.0).cuda_device_id == other
 
-    # A filler of the wrong shape, or not a filler.
-    filler = lambda nf, nr, ntm: BonsaiMaskFillingKernel(nf, nr, ntm, 0.01, 1.0e-3, 137)
-    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(2 * nfreq, nfreq_coarse, cpb * nt))
-    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq, cpb * nt))
-    _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq_coarse, cpb * nt + 128))
-    _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, filler='not a filler')
+    # The arguments after prescale are keyword-only.
+    _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, None)
 
     chunks = make_chunk_sequence(rng, 3 * cpb, nfreq_coarse, nupfreq, nt_coarse, ichunk0=4 * cpb)
     other = make_chunk_sequence(rng, 1, nfreq_coarse, nupfreq, nt_coarse, ichunk0=4 * cpb + 1, beam_id=8)[0]
@@ -490,11 +513,13 @@ def check_errors(cp, rng):
     with TempChunkFiles(chunks + [other, wide, odd], rng) as names:
         read = lambda i: AssembledChunk.from_msgpack(names[i])
 
-        # Only a filler needs a whole sample: without one, the chunk is accepted.
-        ChimePreDedisperser(chain(), 1.0).put_chunk(read(len(chunks) + 2))
-        cpd = ChimePreDedisperser(chain(), 1.0, filler=filler(nfreq, nfreq_coarse, cpb * nt))
-        _expect_raise(ValueError, cpd.put_chunk, read(len(chunks) + 2))
-        assert cpd.is_stopped
+        # A block must start at a whole sample, since the chain gets its absolute time t0: with
+        # a filler or without one.
+        G = (1, nfreq, nfreq_coarse, cpb * nt, 0)
+        for c in (chain(), Pipeline([RfiMaskExtractor(*G), BonsaiMaskFiller(*G, 1.0e-3, 10.0, 1.0, 1.0, 137)])):
+            cpd = ChimePreDedisperser(c, 1.0)
+            _expect_raise(ValueError, cpd.put_chunk, read(len(chunks) + 2))
+            assert cpd.is_stopped
 
         # A gap, then the latch: every later call reports the first error.
         cpd = ChimePreDedisperser(chain(), 1.0)

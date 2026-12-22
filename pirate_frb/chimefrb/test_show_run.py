@@ -203,22 +203,23 @@ def test_show_run_bonsai(iteration=0, rng=None):
 
 def test_show_run_pirate(iteration=0, rng=None):
     """One random case on a small pirate run (module docstring)."""
-    from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, ChimeOfflineDedisperser
+    from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _draw_case
+    from .test_chime_offline_dedisperser import _draw_case, with_filler
     from .test_compare_runs import _scratch_dir
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
-    tau = chain.nt_unpadded * BONSAI_DT_SAMPLE * rng.uniform(0.5, 2.0)
+    tau = chain.nt_unpadded * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
+    chain = with_filler(config, chain, tau, seed)
     prelude = (rng.uniform() < 0.5)
     tmp = _scratch_dir('show_run_pirate')
     try:
         rundir = os.path.join(tmp, 'set', 'beam_0007')
         with TempChunkFiles(chunks, rng) as filenames:
-            s = ChimeOfflineDedisperser(config, chain, seed, prelude=prelude, prescale=prescale, reweighting_timescale=tau,
+            s = ChimeOfflineDedisperser(config, chain, prelude=prelude, prescale=prescale,
                                         nfreq_bins=int(rng.integers(1, min(16, chain.nfreq) + 1)),
                                         save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)

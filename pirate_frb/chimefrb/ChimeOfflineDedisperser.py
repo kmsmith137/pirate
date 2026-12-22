@@ -20,13 +20,6 @@ from .ChimeRunReader import _live_rows, _trigger_mask_percentage
 from .ChimeRunWriter import ChimeRunWriter
 
 
-# The mask filler's parameters in CHIME's production bonsai config
-# (bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt); see notes/chimefrb.tex, "The
-# mask filler".
-BONSAI_DT_SAMPLE = 0.00098304
-BONSAI_VARIANCE_TIMESCALE = 200.0
-BONSAI_REWEIGHTING_TIMESCALE = 400.0
-
 # The L1 server's 'intensity_prescale' (ch_frb_l1/l1_configs/l1_production_8beam.yaml).
 REALTIME_PRESCALE = 1.0e-4
 
@@ -54,14 +47,22 @@ def _count_mask_differences(new, saved):
 
 class ChimeOfflineDedisperser:
     """Searches one beam of CHIME's saved data with pirate: the files go through the front end
-    (:class:`ChimePreDedisperser`: decode, RFI chain, mask filler) and the dedisperser
-    (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
+    (:class:`ChimePreDedisperser`: decode, and the RFI chain, which ends in the mask filler) and
+    the dedisperser (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
     (:class:`ChimeRunningWeights`), and the triggers go to a run directory, read by
     :class:`ChimeRunReader`. Usage::
 
-        files = select_files(acqdir)                                  # (pirate_frb.chimefrb.acquisition)
-        s = ChimeOfflineDedisperser(dd_config, rfi_chain, seed=0)     # or prelude=False
+        files = select_files(acqdir)                       # (pirate_frb.chimefrb.acquisition)
+        rfi_chain = Pipeline.read_yaml_file('configs/chimefrb/rfi_21_03_07.yml', nbeams=1, nfreq=16384,
+                                            nfreq_rfi=1024, dt_sample=dd_config.time_sample_ms * 1e-3)
+        s = ChimeOfflineDedisperser(dd_config, rfi_chain)  # or prelude=False
         s.run(files, rundir)
+
+    The chain must end in a mask filler (a :class:`BonsaiMaskFiller`; any chain with
+    ``uses_variance_estimates``), whose output is what is dedispersed, and whose variance
+    estimates the running estimator reads. Its parameters, and the seed that selects the noise
+    put under the mask, are the chain's (in a chain file, the filler's element and the root key
+    ``seed``).
 
     The command line is ``pirate_frb cfrb run_acq``. The class is pirate's
     counterpart of misc/chimefrb/02-run-oldpipe.py, which runs the old search on the same
@@ -79,7 +80,8 @@ class ChimeOfflineDedisperser:
     THE PRELUDE. The mask filler starts from a zero state, and its weight W_f then takes up to
     the reweighting timescale (400 s) to settle, during which the variance of the
     dedisperser's input grows, and the running estimator's stability test fails. So before the
-    data, :meth:`run` feeds the front end a prelude:
+    data, :meth:`run` feeds the front end a prelude, sized by the chain's
+    ``prelude_timescale`` (the filler's, normally equal to its reweighting timescale):
     the first files of the data, played backwards (the files in reverse order, each reversed
     by ``AssembledChunk.time_reversed()``), with timestamps that end exactly where the data
     begin. The front end sees one continuous stream, the mirror image of the data's
@@ -98,24 +100,25 @@ class ChimeOfflineDedisperser:
     :meth:`ChimeRunReader.steady`).
 
     - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks, where T is the length of
-      the selected data (all N blocks, also with postpadding) and tau the reweighting
-      timescale. Data shorter than tau raise ValueError, since W_f could not settle. Longer
-      than 2 tau would only cost time: W_f forgets its start within tau, except in a channel
-      that is fully masked in a large fraction of its 32-sample segments, where it drifts more
-      slowly and can take several tau (see notes/chimefrb.tex, "The mask filler").
+      the selected data (all N blocks, also with postpadding) and tau the chain's
+      ``prelude_timescale`` (no prelude if it is 0). Data shorter than tau raise ValueError,
+      since W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
+      within the reweighting timescale, except in a channel that is fully masked in a large
+      fraction of its 32-sample segments, where it drifts more slowly and can take several
+      times that (see notes/chimefrb.tex, "The mask filler").
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every
-    data block from the variance record (the filler's state) and the dedisperser's ``acc``: its
-    weights apply from the next block, and its trigger mask to the block's own triggers. The
-    weights start at zero, so each DM bin has a startup: its sweeps must lie inside the data,
-    and the prediction must then be stable for 5 blocks. The record and the estimators start at
-    the first data block, as the dedisperser does. With ``prelude=True`` (the default) the
-    filler is settled by then; with ``prelude=False``, the whole search starts from zero at the
-    first data block, as bonsai did, the filler's ramp lengthens the startup, and there is no
-    minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger mask
-    beside it (:meth:`ChimeRunReader.trigger_mask`).
+    THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every data
+    block from the variance record (from the chain's ``var_est``, the filler's state) and the
+    dedisperser's ``acc``: its weights apply from the next block, and its trigger mask to the
+    block's own triggers. The weights start at zero, so each DM bin has a startup: its sweeps must
+    lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
+    estimators start at the first data block, as the dedisperser does. With ``prelude=True`` (the
+    default) the filler is settled by then; with ``prelude=False``, the whole search starts from
+    zero at the first data block, as bonsai did, the filler's ramp lengthens the startup, and there
+    is no minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger
+    mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is
     made by each run and freed afterwards (it has no reset). Everything runs on one
@@ -127,10 +130,11 @@ class ChimeOfflineDedisperser:
     Attributes (read-only):
 
     - ``config`` -- the DedispersionConfig, and ``rfi_chain`` -- the chain (a GpuTransform).
-    - ``seed`` (int) -- the mask filler's seed: it selects the noise put under the mask.
+    - ``seed`` (int or None) -- the chain's ``seed``: it selects the noise put under the mask.
     - ``prescale`` (float) -- multiplies the intensity at decode time.
-    - ``dt_sample``, ``variance_timescale``, ``reweighting_timescale`` (float) -- the mask
-      filler's parameters (see :meth:`BonsaiMaskFillingKernel.from_timescales`).
+    - ``dt_sample`` (float) -- the length of a time sample in seconds, the config's
+      ``time_sample_ms`` in seconds.
+    - ``prelude_timescale`` (float) -- the chain's, in seconds: sets the prelude's length.
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
     - ``nfreq``, ``nfreq_rfi``, ``ntime`` (int) -- channels of the intensity and of the RFI
@@ -141,9 +145,8 @@ class ChimeOfflineDedisperser:
     - ``cuda_device_id`` (int) -- the GPU the run uses: the one the chain was built on.
     """
 
-    def __init__(self, dd_config, rfi_chain, seed=0, *, prelude=True, prescale=REALTIME_PRESCALE,
-                 dt_sample=BONSAI_DT_SAMPLE, variance_timescale=BONSAI_VARIANCE_TIMESCALE,
-                 reweighting_timescale=BONSAI_REWEIGHTING_TIMESCALE, nfreq_bins=NFREQ_BINS, save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
+    def __init__(self, dd_config, rfi_chain, *, prelude=True, prescale=REALTIME_PRESCALE, nfreq_bins=NFREQ_BINS,
+                 save_rfimask=True, nthreads=4, cuda_device_id=None, verbose=False):
         """
         Parameters
         ----------
@@ -156,20 +159,16 @@ class ChimeOfflineDedisperser:
             with ``nbeams = 1``, the config's channels, ``nt_unpadded`` equal to the config's
             ``time_samples_per_chunk`` (one block), ``nt_postpadding`` at most that and a
             multiple of the files' length (see POSTPADDING in the class docstring), and the data
-            files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`.
-            The run uses the GPU the chain was built on (its ``cuda_device_id``): a transform
-            keeps its GPU memory there.
-        seed : int, optional
-            The mask filler's seed.
+            files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`,
+            and end in a mask filler (``uses_variance_estimates`` set): see the class docstring.
+            Its ``prelude_timescale`` sets the prelude's length, and must be 0 or at least half a
+            block. The run uses the GPU the chain was built on (its ``cuda_device_id``): a
+            transform keeps its GPU memory there.
         prelude : bool, optional
             Whether the front end is fed the time-reversed prelude before the data. See the
             class docstring.
         prescale : float, optional
             As in :class:`ChimePreDedisperser`. The default is the L1 server's.
-        dt_sample, variance_timescale, reweighting_timescale : float, optional
-            The mask filler's parameters, in seconds where they are times. The defaults are
-            bonsai's production values. The reweighting timescale also sets the prelude's
-            length, and must be at least half a block.
         nfreq_bins : int, optional
             Frequency bins of the variance record (``record.npy``), which the running
             estimator reads.
@@ -182,6 +181,13 @@ class ChimeOfflineDedisperser:
             None means the chain's device; any other value must equal it.
         verbose : bool, optional
             Print progress.
+
+        Raises
+        ------
+        ValueError
+            If the chain has the wrong geometry (above), no mask filler, or a positive
+            ``prelude_timescale`` shorter than half a block (with ``prelude``), or the config's
+            ``time_sample_ms`` is not positive.
         """
         from . import GpuTransform
 
@@ -203,24 +209,31 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser: the chain has nt_postpadding={rfi_chain.nt_postpadding},'
                              f' more than one block ({ntime}), which ChimePreDedisperser does not support')
 
-        (dt_sample, variance_timescale, reweighting_timescale) = \
-            (float(dt_sample), float(variance_timescale), float(reweighting_timescale))
-        if not (dt_sample > 0) or not (variance_timescale > 0) or not (reweighting_timescale > 0):
-            raise ValueError('ChimeOfflineDedisperser: expected dt_sample, variance_timescale and'
-                             ' reweighting_timescale > 0')
-        if 2 * reweighting_timescale < ntime * dt_sample:
-            raise ValueError(f'ChimeOfflineDedisperser: the reweighting timescale ({reweighting_timescale} s)'
+        # The dedisperser's input and the variance record come from the chain's mask filler.
+        if not rfi_chain.uses_variance_estimates:
+            raise ValueError('ChimeOfflineDedisperser: the chain does not use variance estimates, so it has no'
+                             ' mask filler: nothing would fill the masked samples for the dedisperser, or make the'
+                             ' variance record. Append a BonsaiMaskFiller (pirate_frb cfrb json2yaml does)')
+
+        # The config's sample time, in seconds (it is also the one that run() checks against the
+        # files, through SnrMapWriter).
+        dt_sample = float(dd_config.time_sample_ms) * 1e-3
+        if not (dt_sample > 0) or not np.isfinite(dt_sample):
+            raise ValueError(f'ChimeOfflineDedisperser: expected the config\'s time_sample_ms > 0, got'
+                             f' {dd_config.time_sample_ms}')
+        prelude_timescale = float(rfi_chain.prelude_timescale)
+        if prelude and (prelude_timescale > 0) and (2 * prelude_timescale < ntime * dt_sample):
+            raise ValueError(f'ChimeOfflineDedisperser: the chain\'s prelude_timescale ({prelude_timescale} s)'
                              f' is shorter than half a block ({ntime * dt_sample / 2} s), so the'
                              f' prelude would have no block')
 
         self.config = dd_config
         self.rfi_chain = rfi_chain
-        self.seed = int(seed)
+        self.seed = rfi_chain.seed
         self.prelude = bool(prelude)
         self.prescale = float(prescale)
         self.dt_sample = dt_sample
-        self.variance_timescale = variance_timescale
-        self.reweighting_timescale = reweighting_timescale
+        self.prelude_timescale = prelude_timescale
         self.nfreq_bins = int(nfreq_bins)
         self.save_rfimask = bool(save_rfimask)
         self.nfreq = nfreq
@@ -236,14 +249,19 @@ class ChimeOfflineDedisperser:
 
     def prelude_blocks(self, nblocks):
         """The number of prelude blocks for data of 'nblocks' blocks: ``min(T, 2 tau)`` in whole
-        blocks. Raises ValueError if the data are shorter than tau."""
+        blocks, tau the chain's ``prelude_timescale`` (0 if tau is 0). Raises ValueError if the
+        data are shorter than tau. (Whether :meth:`run` has a prelude at all is the
+        ``prelude`` attribute.)"""
+        tau = self.prelude_timescale
+        if tau == 0:
+            return 0
         t_block = self.ntime * self.dt_sample
-        if nblocks * t_block < self.reweighting_timescale:
+        if nblocks * t_block < tau:
             raise ValueError(f'ChimeOfflineDedisperser: the data are {nblocks} blocks ({nblocks * t_block:.1f} s),'
-                             f' shorter than the reweighting timescale ({self.reweighting_timescale:g} s),'
-                             f' so the mask filler\'s weights could not settle')
+                             f' shorter than the chain\'s prelude timescale ({tau:g} s), so the mask'
+                             f' filler\'s weights could not settle')
         # The small margin keeps an exact multiple of a block from rounding down.
-        return min(int(nblocks), int(np.floor(2 * self.reweighting_timescale / t_block * (1 + 1e-12))))
+        return min(int(nblocks), int(np.floor(2 * tau / t_block * (1 + 1e-12))))
 
     def run(self, files, rundir):
         """Run the prelude (if any), then the search, on one beam's files, and write the run
@@ -345,8 +363,6 @@ class ChimeOfflineDedisperser:
             'rfi_chain': self.rfi_chain.to_yaml_dict(),
             'prescale': self.prescale,
             'seed': self.seed,
-            'filler': {'dt_sample': self.dt_sample, 'variance_timescale': self.variance_timescale,
-                       'reweighting_timescale': self.reweighting_timescale},
             'nfreq_bins': self.nfreq_bins,
             'host': socket.gethostname(),
             'started': datetime.datetime.fromtimestamp(t_start).isoformat(timespec='seconds'),
@@ -378,7 +394,7 @@ class ChimeOfflineDedisperser:
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (cpd.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, BonsaiMaskFillingKernel, ChimePreDedisperser
+        from . import AssembledChunkReader, ChimePreDedisperser
         from .ChimeDedisperser import ChimeDedisperser
         from .ChimeRunningWeights import ChimeRunningWeights
         from .ChimeVarianceRingbuf import variance_record_from_state
@@ -388,9 +404,7 @@ class ChimeOfflineDedisperser:
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        filler = BonsaiMaskFillingKernel.from_timescales(nfreq, self.nfreq_rfi, self.ntime, self.dt_sample,
-                                                         self.variance_timescale, self.reweighting_timescale, self.seed)
-        cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, filler=filler, cuda_device_id=self.cuda_device_id)
+        cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, cuda_device_id=self.cuda_device_id)
         cd = ChimeDedisperser(self.config)
         cd.allocate()
         mask_out = None      # cpd.get_rfimask()'s 'out' arrays, made after the first chunk
@@ -432,9 +446,9 @@ class ChimeOfflineDedisperser:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
                                    f' expected {b0 // fpc + k * self.ntime}')
             cd.process_chunk(cpd.x)
-            state = cpd.state.get()
-            data_filler[k] = (state[2], state[0])
-            record[k] = variance_record_from_state(state, self.nfreq_bins)
+            var_est = cpd.var_est[0].get()          # rows V, D, W
+            data_filler[k] = (var_est[2], var_est[0])
+            record[k] = variance_record_from_state(var_est, self.nfreq_bins)
             t1 = time.time()
             rw.update(record[k], cd.acc)
             t_est += time.time() - t1
