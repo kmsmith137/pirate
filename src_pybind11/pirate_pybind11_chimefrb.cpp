@@ -867,6 +867,19 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_static("stage_names", &GpuJointDetrender::stage_names)
 
+        .def("launch_weighted_for_test",
+            [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, const Array<float> &weights,
+               Array<float> &pstate, Array<float> &scratch, uintptr_t stream_ptr, bool one_pass) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                self.launch_weighted_for_test(intensity, rfi_mask, weights, pstate, scratch, stream, one_pass);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("weights"), py::kw_only(), py::arg("pstate"),
+            py::arg("scratch"), py::arg("stream_ptr"), py::arg("one_pass") = false,
+            py::call_guard<py::gil_scoped_release>(),
+            "FOR TESTS: launch() with weights, shape (nbeams, nfreq, nt_window/32), constant over 32\n"
+            "samples of the window; with one_pass, the time fit and then the frequency fit, not iterated\n"
+            "(and no failure test or counters).")
+
         .def_static("time_selected", &GpuJointDetrender::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks at the two positions of the joint detrender in rfi_21_03_07b.yml\n"

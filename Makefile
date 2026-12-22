@@ -371,6 +371,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/IntensityClipper.cu \
   src_lib/chimefrb/JointDetrender.cu \
   src_lib/chimefrb/JointDetrenderKernels.cu \
+  src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
@@ -684,12 +685,14 @@ HFILES = \
   include/pirate/chimefrb/IntensityClipper.hpp \
   include/pirate/chimefrb/JointDetrender.hpp \
   include/pirate/chimefrb/JointDetrenderKernels.hpp \
+  include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
   include/pirate/chimefrb/Transform.hpp \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
+  include/pirate/chimefrb/bonsai_device.hpp \
   include/pirate/chimefrb/rfi_mask.hpp \
   include/pirate/loose_ends/bitvec.hpp \
   include/pirate/loose_ends/cpu_downsample.hpp \

@@ -1746,6 +1746,20 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('property window: some beams failed', sum(any(p['failed']) for p in props), len(props),
              (3, 60), 'the failure rule beyond a flag; failed beams: only finiteness and the mask rule')
 
+    # ---- Weighted and one-pass fits (test_weighted_joint_fits)
+
+    rep.section('chimefrb.test_joint_detrender: check_weighted_kernels()', subtitle=f'the windows of {nwin} chains of each kind',
+                consumer='test --cfrb: test_weighted_joint_fits')
+    for (one_pass, what) in ((False, 'joint fit'), (True, 'one-pass fit')):
+        recs = []
+        for _ in range(nwin):
+            jdt.check_weighted_kernels(jdt.random_kernel_problem(rng), rng, one_pass, measure=recs)
+        well = [r for r in recs if r['well']]
+        rep.rate(f'{what}: windows well constrained', len(well), len(recs), (30, 90), 'compared with the reference')
+        rep.rate(f'{what}: the other kind of fit differs by more than the tolerance',
+                 sum(r['joint_minus_one_pass'] > r['tol'] for r in well), len(recs), (20, 85),
+                 'weights that vary enough to tell the two apart')
+
     # ---- joint_chain_file_dict()'s cases
 
     rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',

@@ -38,6 +38,10 @@ modes and the reference is no oracle, the properties that still hold (an in-mode
 removed, output variance not above 1, idempotence, mask_if_unconverged). The section comment
 above check_kernels_against_reference() has the details.
 
+``test_weighted_joint_fits()`` checks the options of the same kernels that GpuJointDetrender does not
+use but MaskFillingJointDetrender does (through launch_weighted_for_test()): weights that differ
+per beam, channel and 32-sample segment, and the one-pass fit.
+
 ``test_joint_chain()`` checks joint_chain_file_dict(), the conversion behind ``pirate_frb cfrb
 joint_chain``, on random chain dicts whose expected conversion the test builds independently (see
 random_joint_chain_case()): the dict it returns, its refusal of a broken or missing detrender
@@ -50,7 +54,8 @@ import numpy as np
 import yaml
 
 from . import GpuJointDetrender, Pipeline, RfiMaskPipeline
-from .ReferenceJointDetrender import RCOND, ReferenceJointDetrender, basis, basis_matrix, hermite, joint_detrend
+from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, hermite, joint_detrend,
+                                      one_pass_detrend)
 from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
 from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask,
                     transform_from_yaml_dict, unpack_rfi_mask, yaml_string)
@@ -859,7 +864,9 @@ class KernelWindow:
 
     ``well``: whether it is well constrained (see WELL_SPECTRUM_MIN); ``spectrum_min``, the
     smallest eigenvalue of its per-channel and per-sample Gram matrices (unit diagonal);
-    ``dmax``, the largest |d| at a valid sample; ``nvalid``.
+    ``dmax``, the largest sqrt(x) |d|; ``nvalid``, the number of valid samples. (x is 1 at the valid
+    samples of GpuJointDetrender's windows. With other weights, every norm here and in
+    kernel_tolerance() is the weighted one.)
 
     For a well-constrained window, also ``out`` and ``lam``, joint_detrend()'s output (on the
     window) and spectrum, and the quantities of the kernels' CG, in float64. With u = A_t^T X d
@@ -886,7 +893,7 @@ class KernelWindow:
         Gb = np.einsum('ft,fi,fj->tij', x, Af, Af)
         self.spectrum_min = min(float(np.linalg.eigvalsh(_unit_diagonal(Ga))[:, 0].min()),
                                 float(np.linalg.eigvalsh(_unit_diagonal(Gb))[:, 0].min()))
-        self.dmax = _window_scale(d, x)
+        self.dmax = max(float((np.sqrt(x) * np.abs(np.where(x > 0, d, 0.0))).max()), 1.0e-300)
         self.nvalid = int((x > 0).sum())
         self.well = (self.nvalid > 0) and (self.spectrum_min >= WELL_SPECTRUM_MIN)
         if not self.well:
@@ -924,8 +931,8 @@ class KernelWindow:
 
 
 def kernel_tolerance(w, flagged, niter):
-    """The largest 2-norm (over the block's valid samples) of the kernels' output minus the
-    reference's, on a well-constrained KernelWindow w, given the kernels' flag and iteration
+    """The largest 2-norm (over the block's valid samples, weighted by x) of the kernels' output minus
+    the reference's, on a well-constrained KernelWindow w, given the kernels' flag and iteration
     count. Two terms:
 
     - CG'S STOPPING ERROR, a bound that holds in exact arithmetic. The time coefficients are
@@ -954,7 +961,12 @@ def kernel_tolerance(w, flagged, niter):
         cg = 1.0
     else:
         cg = KERNEL_CG_TOL
-    return (K_CG * cg * scale) + (C_32 * EPS32 * w.dmax * np.sqrt(w.nvalid) / w.spectrum_min)
+    return (K_CG * cg * scale) + float32_tolerance(w)
+
+
+def float32_tolerance(w):
+    """The second term of kernel_tolerance(), the only one for a fit without iteration."""
+    return C_32 * EPS32 * w.dmax * np.sqrt(w.nvalid) / w.spectrum_min
 
 
 def kernel_must_converge(w):
@@ -963,7 +975,7 @@ def kernel_must_converge(w):
     kernels test, is 2 rho^k / sqrt(mu) (rho as in kernel_tolerance())."""
     rho = (1.0 - np.sqrt(w.mu)) / (1.0 + np.sqrt(w.mu))
     cg16 = 2.0 * rho**16 / np.sqrt(w.mu)
-    f32 = EPS32 * w.dmax * np.sqrt(w.nvalid) / w.spectrum_min
+    f32 = float32_tolerance(w) / C_32
     return (cg16 <= 0.1 * KERNEL_CG_TOL) and (f32 <= MUST_CONVERGE_F32 * KERNEL_CG_TOL * np.sqrt(w.rz0 / w.mu))
 
 
@@ -1031,6 +1043,93 @@ def check_kernels_against_reference(prob, measure=None):
                 measure.append(rec)
 
 
+# ------------------------------------------------------------------------------------------------
+#
+# Weighted fits, and the one-pass fit (launch_weighted_for_test()): what MaskFillingJointDetrender
+# asks of the kernels.
+
+
+def random_fit_weights(rng, nbeams, nfreq, nseg):
+    """Weights of shape (nbeams, nfreq, nseg), one per 32-sample segment of the window, float32,
+    different in every beam: a level per channel, log-uniform over a factor of up to 100 (the range
+    of fit 2's weights at mask_fill_variance_floor = 0.01); times a random walk in time with steps of
+    up to 30%; 0 in some channels, and in runs of segments of others."""
+    level = np.exp(rng.uniform(0, rng.uniform(0, np.log(100)), size=(nbeams, nfreq, 1)))
+    step = rng.uniform(0, 0.3)
+    w = level * np.exp(np.cumsum(rng.uniform(-step, step, size=(nbeams, nfreq, nseg)), axis=2))
+    w[rng.uniform(size=(nbeams, nfreq)) < 0.05] = 0.0
+    for b in range(nbeams):
+        for f in np.nonzero(rng.uniform(size=nfreq) < 0.1)[0]:
+            s = int(rng.integers(0, nseg))
+            w[b, f, s:s + int(rng.integers(1, nseg + 1))] = 0.0
+    return w.astype(np.float32)
+
+
+def check_weighted_kernels(prob, rng, one_pass, measure=None):
+    """The blocks of one random_kernel_problem() through launch_weighted_for_test() with
+    random_fit_weights(), the lookback carried in pstate: the joint fit against joint_detrend(), or
+    the one-pass fit against one_pass_detrend(), on the explicit window. Every norm is weighted. With
+    ``measure`` (a list), append a record per window instead of asserting the tolerance."""
+    import cupy as cp
+
+    (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
+                              prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
+    rf = F // C
+    t = GpuJointDetrender(B, F, C, U, P, h, nf, False)
+    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
+    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    look = np.zeros((2, B, F, h))         # the lookback's data and mask, from the test's own copy of the last block
+
+    for (k, (intensity, good)) in enumerate(prob['blocks']):
+        w = random_fit_weights(rng, B, F, (h + U + P) // 32)
+        fine = np.repeat(good, rf, axis=1)
+        (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
+        counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts)]
+        c0 = counts()
+        t.launch_weighted_for_test(x, m, cp.asarray(w), pstate=pstate, scratch=scratch,
+                                   stream_ptr=cp.cuda.get_current_stream().ptr, one_pass=one_pass)
+        (flags, iters) = [c1 - c for (c1, c) in zip(counts(), c0)]
+        out = cp.asnumpy(x).astype(np.float64)
+
+        d = np.where(fine, intensity, 0.0).astype(np.float64)
+        dw = np.concatenate([look[0], d], axis=2)
+        xw = np.concatenate([look[1], fine], axis=2) * np.repeat(w.astype(np.float64), 32, axis=2)
+        look = np.stack([d[:, :, U-h:U], fine[:, :, U-h:U].astype(np.float64)])
+
+        for b in range(B):
+            where = (f'block {k}, beam {b} ({prob["kinds"][b]}), one_pass={one_pass} (nbeams={B}, nfreq={F}, nfreq_rfi={C},'
+                     f' nt_node={h}, nt_unpadded={U}, nt_postpadding={P}, nfreq_intervals={nf})')
+            assert np.isfinite(out[b]).all(), f'weighted fit: non-finite output, {where}'
+            assert (out[b][xw[b, :, h:] == 0] == 0).all(), f'weighted fit: nonzero output where the weight is 0, {where}'
+            win = KernelWindow(dw[b], xw[b], h, nf)
+            if not win.well:
+                if measure is not None:
+                    measure.append(dict(well=False))
+                continue
+            if one_pass:
+                want = one_pass_detrend(dw[b], xw[b], h, nf)
+                tol = float32_tolerance(win)
+            else:
+                want = win.out
+                tol = kernel_tolerance(win, bool(flags[b]), int(iters[b]))
+            err = float(np.sqrt((xw[b, :, h:] * (out[b] - want[:, h:])**2).sum()))
+            if measure is not None:
+                measure.append(dict(well=True, k=k, one_pass=one_pass, err=err, tol=tol, flag=int(flags[b]), iterations=int(iters[b]),
+                                    joint_minus_one_pass=float(np.sqrt((xw[b] * (win.out - one_pass_detrend(
+                                        dw[b], xw[b], h, nf))**2).sum()))))
+                continue
+            assert err <= tol, f'weighted fit: output differs from the reference by {err:.3g} > tolerance {tol:.3g}, {where}'
+
+
+def test_weighted_joint_fits(iteration=0, rng=None):
+    """One random chain of blocks with random weights, fitted jointly, and one in one pass."""
+    rng = _default_rng(rng)
+    for one_pass in (False, True):
+        check_weighted_kernels(random_kernel_problem(rng), rng, one_pass)
+
+
+# ------------------------------------------------------------------------------------------------
+#
 # The edge test (check_kernel_properties()).
 EDGE_MASK_KINDS = ('dead', 'gap', 'stair', 'few', 'random', 'band', 'linked')
 EDGE_NBASE = 32      # beams with an in-model baseline and no noise: the leak

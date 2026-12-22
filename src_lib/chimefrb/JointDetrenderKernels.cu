@@ -1,4 +1,5 @@
-// CUDA kernels of GpuJointDetrender (JointDetrender.hpp). They are a port of the GPU proof of
+// CUDA kernels of the joint spline fit (JointSplineFit.hpp), which GpuJointDetrender and
+// MaskFillingJointDetrender are built on. They are a port of the GPU proof of
 // concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
 // tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback kept in
 // pstate, and the output written on the whole block.
@@ -483,7 +484,7 @@ __global__ void __launch_bounds__(128) jd_pack(const JdArgs a)
         const int f = 16*F + 4*warp + c;
         real[c] = ok && (f >= a.iv0[iv]) && (f < a.iv0[iv+1]);
     }
-    const float *W = a.W + (long)(16*(ok ? F : 0) + 4*warp) * a.ntws;
+    const float *W = a.W + ib * a.W_beam_stride + (long)(16*(ok ? F : 0) + 4*warp) * a.nww;
     float *Wr = a.Wr + (((long)ib * a.ntws + T0) * a.nrs + row) * 16 + 4*warp;
     uint *Mr = a.Mr + ((long)ib * a.ntws + T0) * a.nrs + row;
     const uint *mp = a.mw + ((long)ib * a.nfreq_rfi + (ok ? F : 0)) * a.nww;
@@ -494,7 +495,7 @@ __global__ void __launch_bounds__(128) jd_pack(const JdArgs a)
         float x[4];
         #pragma unroll
         for (int c = 0; c < 4; c++)
-            x[c] = real[c] ? W[(long)c * a.ntws + T] : 0.0f;
+            x[c] = real[c] ? W[(long)c * a.nww + (T >> 1)] : 0.0f;
         *reinterpret_cast<float4 *>(Wr + (long)tl * a.nrs * 16) = make_float4(x[0], x[1], x[2], x[3]);
         if ((RF == 16) && (warp == 0)) {
             const uint m = ok ? ((mp[T >> 1] >> (16*(T & 1))) & 0xffffu) : 0u;
@@ -904,7 +905,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
     const long dstride = in_look ? a.ht : a.nt_padded;
     const float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
                              : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));    // not read unless 'active'
-    const float *W = a.W + (t >> 4);
+    const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     float4 *u = a.u + (long)ib * a.nfreq * a.nit;
     float *v = a.v + ((long)ib * a.ntw + t) * 16;
@@ -950,7 +951,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
             if ((RF == 1) || (r == 0))                     // RF = 16: 8 channels share a mask channel
                 nib = active ? (mb[(long)(f / RF) * a.nww] >> (t & 31)) : 0u;
             const float4 x = active ? *reinterpret_cast<const float4 *>(d + f * dstride) : make_float4(0.f, 0.f, 0.f, 0.f);
-            const float w = active ? W[(long)f * a.ntws] : 0.0f;
+            const float w = active ? W[(long)f * a.nww] : 0.0f;
             const float4 ph = a.Ph[f];
             const bool wp = w > 0.0f;
             float y[4];
@@ -1730,7 +1731,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
     const int nf = min(F1B, a.nfreq - f0);
 
     float *d = a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht);
-    const float *W = a.W + (t >> 4);
+    const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
@@ -1755,7 +1756,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
         }
         const uint nib = mb[(long)(f / RF) * a.nww] >> (t & 31);
         const float4 x = *reinterpret_cast<const float4 *>(d + (long)f * a.nt_padded);
-        const bool wp = W[(long)f * a.ntws] > 0.0f;
+        const bool wp = W[(long)f * a.nww] > 0.0f;
         const float4 ph = a.Ph[f];
         const float2 a0 = ac[(long)f * a.nn], a1 = ac[(long)f * a.nn + 1];
         const float dd[4] = { x.x, x.y, x.z, x.w };

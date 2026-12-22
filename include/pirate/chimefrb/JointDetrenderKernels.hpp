@@ -1,8 +1,9 @@
 #ifndef _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
 #define _PIRATE_CHIMEFRB_JOINT_DETRENDER_KERNELS_HPP
 
-// Internal interface between GpuJointDetrender (JointDetrender.cu, host code) and its CUDA
-// kernels (JointDetrenderKernels.cu). Nothing outside those two files should include this.
+// Internal interface to the CUDA kernels of the joint spline fit (JointDetrenderKernels.cu), for
+// JointSplineFit.cu, which runs them, and for the transforms built on it (JointDetrender.cu,
+// MaskFillingJointDetrender.cu). Nothing else should include this.
 
 #include <cuda_runtime.h>
 
@@ -14,11 +15,11 @@ namespace chimefrb {
 
 
 // Compile-time sizes of the kernels. The runtime sizes (nfreq, nfreq_intervals, nt_node, the
-// number of time intervals, ...) must stay within these; GpuJointDetrender's constructor checks.
+// number of time intervals, ...) must stay within these; JointSplineFit's constructor checks.
 static constexpr int jd_nif_max = 7;     // frequency intervals
 static constexpr int jd_pf = 16;         // per-sample stride of frequency coefficients: 2*(jd_nif_max+1)
 static constexpr int jd_nit_max = 15;    // time intervals of the window (2*(15+1) = 32 time coefficients)
-static constexpr int jd_rt = 16;         // time samples per weight sample (the weights W are constant there)
+static constexpr int jd_rt = 16;         // time samples per weight sample (the weights are constant there)
 
 
 // Per-beam state of the conjugate-gradient iteration, in scratch.
@@ -47,7 +48,8 @@ static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
 //
 // Notation (also in the kernels' comments):
 //   B = nbeams, F = nfreq, FR = nfreq_rfi, NIF = frequency intervals, HT = nt_node,
-//   NTW = window samples (HT + nt_padded), NTWS = NTW/16 weight samples, NWW = NTW/32 mask words,
+//   NTW = window samples (HT + nt_padded), NTWS = NTW/16 weight samples (the kernels' tiles in time;
+//   the weights W are given per 32 samples), NWW = NTW/32 mask words and W's time samples,
 //   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
 //   TPI = HT/16 weight samples per interval, NROW = row-layout stride 'nrs' (a "row" is a group of
 //   16 consecutive channels together with one frequency interval; see JointDetrenderKernels.cu).
@@ -67,11 +69,13 @@ struct JdArgs
     float lam_min;            // the guard: freeze when p.q <= lam_min p.G_b p
     float nothing_rel2;       // nothing to solve if r0.z0 <= nothing_rel2 * v.G_b^- v
 
+    int one_pass;             // the time fit, then the frequency fit, without iteration (see JointSplineFit::solve())
+
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
     uint *rfi_mask;           // (B, FR, nt_padded/32)
     float *pstate;            // (B, pstate_beam_stride): the raw lookback: intensity (F, HT) | mask (FR, HT/32) | pad
-    long pstate_beam_stride;
+    long pstate_beam_stride;  // may be larger than the lookback: what follows it is the transform's business
 
     // Tables (read only).
     const float4 *Ht;         // (HT,): H_j at sample tau of an interval
@@ -79,7 +83,10 @@ struct JdArgs
     const float2 *tab;        // (TPI, 2, 256, 10): masked sums of H_i H_j over a mask byte, double-float
     const float4 *Ph;         // (F,): phi_k at channel f (the 4 functions of its interval)
     const float4 *Cs;         // (F/16, 2, 4): phi of a group's (first, second) interval as cubics in rho
-    const float *W;           // (F, NTWS): the weights (beam stride 0)
+
+    // The weights, constant over 32 samples: finite, >= 0. A sample with weight 0 counts as masked.
+    const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
+    long W_beam_stride;
 
     // Diagnostic counters (B,), cumulative.
     unsigned long long *flag_counts, *iteration_counts, *failed_counts, *slow_counts;

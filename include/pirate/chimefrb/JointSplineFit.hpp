@@ -1,0 +1,125 @@
+#ifndef _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_HPP
+#define _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_HPP
+
+#include <string>
+#include <vector>
+#include <cuda_runtime.h>
+#include <ksgpu/Array.hpp>
+
+namespace pirate {
+namespace chimefrb {
+#if 0
+}}  // editor auto-indent
+#endif
+
+struct JdArgs;         // defined in JointDetrenderKernels.hpp
+class ScratchLayout;   // defined in Transform.hpp
+
+
+// StageTimer: times the stages of a launch, for a transform's launch_timed(). Each mark() records a
+// CUDA event and names the stage that ends there; finish() synchronizes and returns the durations.
+class StageTimer
+{
+public:
+    explicit StageTimer(cudaStream_t stream);    // records the start of the first stage
+    ~StageTimer();
+    StageTimer(const StageTimer &) = delete;
+    StageTimer &operator=(const StageTimer &) = delete;
+
+    void mark(const std::string &stage);
+    std::vector<double> finish() const;          // milliseconds, one per mark()
+
+    std::string prefix;                          // prepended to the names given to mark()
+    std::vector<std::string> names;
+
+private:
+    void _record();
+    const cudaStream_t _stream;
+    std::vector<cudaEvent_t> _events;
+};
+
+
+// JointSplineFit: the joint time + frequency spline fit, for the transforms that are built on it:
+// GpuJointDetrender (JointDetrender.hpp, one fit per launch) and MaskFillingJointDetrender
+// (MaskFillingJointDetrender.hpp, three). Not a transform itself. It owns what the fits of one
+// geometry share: the geometry checks, the tables, the layout of the workspace and the launch
+// sequence of the kernels (JointDetrenderKernels.cu). See JointDetrender.hpp for what is fitted,
+// and notes/detrending.tex for the theory.
+//
+// Everything about one launch is in a JdArgs (JointDetrenderKernels.hpp). Usage, per launch:
+//
+//     JdArgs a;
+//     fit.init_args(a, intensity, rfi_mask, pstate, pstate_beam_stride);
+//     ScratchLayout lay(scratch);
+//     fit.carve(lay, &a);
+//     // ... set the members of 'a' that the caller owns: weights, counters, options
+//
+//     fit.swap_lookback(a, stream);    // once per launch
+//     fit.solve(a, stream);
+//     fit.write_output(a, stream);
+//
+// solve() and write_output() may be called again with other weights, on the same window mask.
+// Between them, a caller that cares whether the solve converged runs jd_launch_failure_test().
+
+class JointSplineFit
+{
+public:
+    // The kernels' iteration cap.
+    static constexpr long max_iterations = 16;
+
+    // The geometry of the transform 'name' (which prefixes the error messages), with the rules in
+    // JointDetrender.hpp. Allocates the tables on the current CUDA device.
+    JointSplineFit(const std::string &name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+                   long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter);
+
+    const long nbeams;
+    const long nfreq;
+    const long nfreq_rfi;
+    const long nt_unpadded;
+    const long nt_padded;
+    const long nt_node;
+    const long nfreq_intervals;
+    const long maxiter;
+
+    const long nt_window;      // nt_node + nt_padded: the samples of the fit window
+    const long nint_t;         // nt_window / nt_node: the time intervals of the window
+    const long nrow_stride;    // array stride of the kernels' row layout
+    const long lookback_nelts; // float32 elements per beam of the raw lookback in pstate, a multiple of 32
+
+    // Fills in the geometry, the constants, the tables and the caller's arrays. The raw lookback is
+    // at the start of each beam's part of 'pstate' (JdArgs says how); parts are pstate_beam_stride
+    // elements apart. The other members get defaults: weights 1, a full solve, no counters.
+    void init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *pstate, long pstate_beam_stride) const;
+
+    // The workspace: sizes it (a == nullptr), or carves it into 'a'.
+    void carve(ScratchLayout &lay, JdArgs *a) const;
+
+    // The window's mask from pstate and rfi_mask, then the old raw lookback from pstate to a.look
+    // and the next one from the block to pstate. To be called ONCE per launch, before anything
+    // overwrites the intensity.
+    void swap_lookback(const JdArgs &a, cudaStream_t stream) const;
+
+    // The fit of a.look and the block, with weights a.W times the window's mask. With a.one_pass,
+    // not the joint fit, but the time fit followed by the frequency fit of what is left, in one pass
+    // without iteration; the flag and the residual then mean nothing.
+    void solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer = nullptr) const;
+
+    // Subtracts the fit, in place.
+    void write_output(const JdArgs &a, cudaStream_t stream) const;
+
+private:
+    // Read-only tables, built in the constructor.
+    ksgpu::Array<float> _Ht;     // (nt_node, 4): the time basis functions within an interval
+    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a 16-sample block
+    ksgpu::Array<float> _tab;    // (nt_node/16, 2, 256, 10, 2): masked sums of products, by mask byte
+    ksgpu::Array<float> _Ph;     // (nfreq, 4): the frequency basis functions at each channel
+    ksgpu::Array<float> _Cs;     // (nfreq/16, 2, 4, 4): the same, as cubics within a group of 16 channels
+    ksgpu::Array<float> _W1;     // (nfreq, nt_window/32): weights 1
+
+    int _iv0[8];                 // first channel of each frequency interval, and nfreq
+};
+
+
+}}  // namespace pirate::chimefrb
+
+#endif  // _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_HPP

@@ -1,4 +1,5 @@
 #include "../../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
+#include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <cmath>
 #include <vector>
@@ -38,37 +39,8 @@ namespace chimefrb {
 // The state update is computed redundantly by all 32 lanes. The lanes must agree exactly, since
 // only lane 0 writes the state back, and the result must not depend on how the data are split
 // into launches. This works because every quantity in the update is a function of values that
-// are bitwise equal on all lanes, starting with the output of warp_sum().
-
-
-// The sum of x over the warp, bitwise equal on all lanes.
-//
-// The two partners in a shuffle compute (x + y) and (y + x), which are equal. The intrinsic
-// __fadd_rn() is needed, since the compiler never fuses it with a multiplication in the caller.
-// A fused multiply-add would give one lane fma(a,b,y) and its partner fma(c,d,x), which are not.
-__device__ __forceinline__ float warp_sum(float x)
-{
-    #pragma unroll
-    for (int d = 16; d >= 1; d >>= 1)
-        x = __fadd_rn(x, __shfl_xor_sync(0xffffffffu, x, d));
-    return x;
-}
-
-
-// The counter-based random number generator Philox4x32-10 (Salmon et al, SC11). Must be kept
-// in sync with philox4x32_10() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
-__device__ __forceinline__ uint4 philox4x32_10(uint4 c, uint2 k)
-{
-    #pragma unroll
-    for (int i = 0; i < 10; i++) {
-        const uint64_t p0 = uint64_t(0xD2511F53U) * c.x;
-        const uint64_t p1 = uint64_t(0xCD9E8D57U) * c.z;
-        c = make_uint4(uint(p1 >> 32) ^ c.y ^ k.x, uint(p1), uint(p0 >> 32) ^ c.w ^ k.y, uint(p0));
-        k.x += 0x9E3779B9U;
-        k.y += 0xBB67AE85U;
-    }
-    return c;
-}
+// are bitwise equal on all lanes, starting with the output of warp_sum(). (The update, warp_sum()
+// and the random number generator are in bonsai_device.hpp.)
 
 
 __global__ void __launch_bounds__(1024)
@@ -127,22 +99,10 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
         for (int j = 0; j < 4; j++) {
             const float ngood = float(__popc(m[j]));
             const float Sv = warp_sum(I[j] * I[j]);      // sum over good samples
+            bonsai_update(V, D, W, ngood, Sv, var_weight, w_clamp);
 
-            const float wbar = ngood * (1.0f / 32.0f);
-            const float a = D - var_weight * D;
-            const float b = var_weight * wbar;
-
-            D = a + b;
-
-            // If b=0, then D can be zero, in a channel that has never been unmasked.
-            if (b > 0.0f)
-                V = (a*V + b*(Sv/ngood)) / D;
-
-            W = fminf(fmaxf(wbar, W - w_clamp), W + w_clamp);
-
-            // The output uses the updated V and W. The factor 2^(-31) converts an int32 to the
-            // range [-1,1].
-            const float u = float(int(rnd[j])) * 4.656612873077392578125e-10f;
+            // The output uses the updated V and W.
+            const float u = uniform_from_word(rnd[j]);
             const float x = good[j] ? I[j] : (sqrtf(3.0f * V) * u);
 
             out[t + 32*j + lane] = W * x;

@@ -153,6 +153,39 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     return (out, lam)
 
 
+def row_fits(y, x, A):
+    """The weighted least-squares fit of each row of ``y`` by the columns of ``A``, row by row.
+
+    ``y`` and ``x`` (the weights, >= 0) have shape (nrows, n), ``A`` has shape (n, p). Returns the
+    fits, shape (nrows, n), defined at every sample. ``y`` is not used where x == 0. The
+    pseudo-inverse is :func:`joint_detrend`'s: per row, eigenvalues of the Gram matrix scaled to unit
+    diagonal, dropped below :data:`RCOND` times the largest."""
+    xy = np.where(x > 0, x * np.where(x > 0, y, 0.0), 0.0)
+    G = np.einsum('rn,ni,nj->rij', x, A, A)
+    g = np.einsum('rii->ri', G)
+    s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
+    (lam, V) = np.linalg.eigh(s[:, :, None] * G * s[:, None, :])
+    keep = lam > RCOND * np.maximum(lam[:, -1:], 1.0e-300)
+    inv = np.where(keep, 1.0 / np.where(keep, lam, 1.0), 0.0)
+    coeffs = s * np.einsum('rij,rj,rkj,rk->ri', V, inv, V, s * (xy @ A))
+    return coeffs @ A.T
+
+
+def one_pass_detrend(d, x, nt_node, nfreq_intervals):
+    """The two families of splines fitted ONE AFTER THE OTHER, in one pass: the time fit of ``d``, per
+    channel, then the frequency fit, per sample, of what the time fit leaves. The arguments are
+    :func:`joint_detrend`'s. Returns ``d`` minus both fits where x > 0, and 0 elsewhere.
+
+    With P_t and P_f the two weighted fits, this is (1 - P_f)(1 - P_t) d. The frequency fit comes
+    last, so its normal equations hold exactly at every sample: A_f^T (x out) = 0. If x is a function
+    of channel times a function of time, the result is the joint fit's."""
+    At = basis_matrix(d.shape[1], d.shape[1] // nt_node)
+    Af = basis_matrix(d.shape[0], nfreq_intervals)
+    valid = (x > 0)
+    r = np.where(valid, np.where(valid, d, 0.0) - row_fits(d, x, At), 0.0)
+    return np.where(valid, r - row_fits(r.T, x.T, Af).T, 0.0)
+
+
 class ReferenceJointDetrender:
     """Numpy reference for GpuJointDetrender: one beam, float64, the exact projection.
 

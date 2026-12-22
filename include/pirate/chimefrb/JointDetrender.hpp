@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
+#include "JointSplineFit.hpp"
 #include "Transform.hpp"
 
 namespace pirate {
@@ -13,8 +14,6 @@ namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-struct JdArgs;   // defined in JointDetrenderKernels.hpp
 
 
 // GpuJointDetrender: the joint time + frequency spline detrender, as a chimefrb transform, computed
@@ -62,12 +61,19 @@ struct JdArgs;   // defined in JointDetrenderKernels.hpp
 // scratch, so one instance may be launched on several streams at once (one scratch and one pstate
 // per stream). The diagnostic counters are updated with atomics, so they stay right then too.
 //
+// The fit itself (geometry rules, tables, workspace, launch sequence) is in JointSplineFit.hpp,
+// which MaskFillingJointDetrender shares.
+//
 // Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
 // beam_id, t0, stream); see GpuTransform in Transform.hpp. The kernels are a port of the GPU proof
 // of concept of the joint detrender (2026-12-19); see JointDetrenderKernels.cu.
 
 struct GpuJointDetrender : public GpuTransform
 {
+private:
+    const JointSplineFit _fit;    // declared first: the members below are initialized from it
+
+public:
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry of the arrays launch()
     // will be given, as in GpuTransform. nt_node: the time node spacing. nfreq_intervals: equal
     // frequency intervals. mask_if_unconverged: clear a failed beam's mask. maxiter: the most CG
@@ -90,10 +96,10 @@ struct GpuJointDetrender : public GpuTransform
     // Derived in the constructor.
     const long nt_window;     // nt_node + nt_padded: the samples of the fit window
     const long nint_t;        // nt_window / nt_node: the time intervals of the window
-    const long nrow_stride;   // array stride of the kernels' row layout (see JointDetrenderKernels.hpp)
+    const long nrow_stride;   // array stride of the kernels' row layout (see JointDetrenderKernels.cu)
 
     // The kernels' iteration cap, and the default of maxiter.
-    static constexpr long max_iterations = 16;
+    static constexpr long max_iterations = JointSplineFit::max_iterations;
 
     // Diagnostic counters, shape (nbeams,), int64 on the GPU, cumulative over the object's life
     // (read them and difference them; a chain shared by several streams adds them up):
@@ -137,28 +143,26 @@ struct GpuJointDetrender : public GpuTransform
     // The names of the stages launch_timed() reports.
     static std::vector<std::string> stage_names();
 
+    // FOR TESTS of the kernels' options that this transform does not use: launch() with weights,
+    // shape (nbeams, nfreq, nt_window/32), finite and >= 0, constant over 32 samples of the window.
+    // With one_pass, not the joint fit but the time fit, then the frequency fit of what it leaves;
+    // no failure test then, and no counters. Does not synchronize.
+    void launch_weighted_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                  const ksgpu::Array<float> &weights, ksgpu::Array<float> &pstate,
+                                  ksgpu::Array<float> &scratch, cudaStream_t stream, bool one_pass) const;
+
 private:
     // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
     void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                     ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch) const;
 
-    // The launch sequence, with an optional event after each stage (launch_timed()).
-    void _launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *events) const;
+    // The launch sequence; 'timer' may be null.
+    void _launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const;
 
-    // Per-launch workspace layout; the same function sizes it (constructor) and carves it
-    // (launch_checked()), see ScratchLayout in Transform.hpp.
-    void _carve(ScratchLayout &lay, JdArgs *a) const;
-
-    // Read-only tables, built in the constructor (see JointDetrender.cu).
-    ksgpu::Array<float> _Ht;     // (nt_node, 4): the time basis functions within an interval
-    ksgpu::Array<float> _Dt;     // (nt_node/16, 4, 4): the same, as cubics within a 16-sample block
-    ksgpu::Array<float> _tab;    // (nt_node/16, 2, 256, 10, 2): masked sums of products, by mask byte
-    ksgpu::Array<float> _Ph;     // (nfreq, 4): the frequency basis functions at each channel
-    ksgpu::Array<float> _Cs;     // (nfreq/16, 2, 4, 4): the same, as cubics within a group of 16 channels
-    ksgpu::Array<float> _W;      // (nfreq, nt_window/16): the weights W, all ones
-
-    int _iv0[8];                 // first channel of each frequency interval, and nfreq
-    const long _pstate_beam_stride;
+    // The checks of the entry points that bypass GpuTransform::launch(): what the launch sequence
+    // relies on (launch()'s device and overlap checks are not repeated).
+    void _check_direct_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
+                              const ksgpu::Array<float> &pstate, const ksgpu::Array<float> &scratch) const;
 };
 
 
