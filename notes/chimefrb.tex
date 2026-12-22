@@ -516,7 +516,8 @@ the 16K polynomial detrender can mask more. The saved mask is taken before this 
 \subsection{Pirate notes}
 
 The yaml file of \S\ref{sec:cf_rfi} contains this stage too: the two detrenders follow {\tt
-RfiMaskPipeline}, at 16K. Step~1 has no counterpart, since pirate has no 16K mask: the 1K mask
+RfiMaskPipeline}, at 16K, and the mask filler (\S\ref{sec:cf_mask_filler}) follows them.
+Step~1 has no counterpart, since pirate has no 16K mask: the 1K mask
 that leaves the chain describes the 16K data directly, each bit covering the 16 channels of its
 coarse channel. When the 16K polynomial detrender finds a fit poorly constrained, it masks the
 whole coarse channel for the chunk. Its test depends on the mask alone, so the 16 channels pass
@@ -684,18 +685,31 @@ system, so two runs on the same data give different outputs.
 
 \subsection{Pirate notes}
 
-{\tt GpuMaskFillingKernel} is a port of the production (AVX2) kernel, with the same parameters.
-The differences:
+{\tt BonsaiMaskFillingKernel} is a port of the production (AVX2) kernel, with the same parameters,
+and {\tt BonsaiMaskFiller} runs it as the last transform of pirate's RFI chain. The differences:
 \begin{itemize}
+\item {\bf A transform in the chain.} The filler is the last element of the chain's yaml file
+(\S\ref{sec:cf_rfi}), whose element holds bonsai's {\tt variance\_timescale} and {\tt
+reweighting\_timescale} (200 and 400 s) and a third key, {\tt prelude\_timescale} (below). The
+filler's random seed is the root key {\tt seed} of the file, and $\Delta t$ is given to the
+reader, since it is a property of the data. The filler writes $x_{ft}$ in place, over the chain's
+own block, from which the dedisperser reads it. It fills only the block's 4096 samples, not the
+postpadding that follows them (\S\ref{sec:cf_decode}): its running estimates must see each sample
+once, in time order, and the postpadding is the start of the next block, which fills it then.
 \item {\bf The fill noise} is a different random sequence. So $x_{ft}$ agrees with bonsai's only
 where the data are unmasked, and two runs of bonsai on the same data differ, since bonsai seeds
-its generator from the operating system (pirate's runs are reproducible).
-\item {\bf The variance record} is not computed inside the filler. The caller owns the filler's
-state $(V_f, D_f, W_f)$, and computes the record from it on the host ({\tt
-variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf}
+its generator from the operating system. Pirate's random numbers are a function of the seed, the
+beam, the channel and the absolute sample index only, so its runs are reproducible, and do not
+depend on where a run starts.
+\item {\bf The variance record} is not computed inside the filler. The filler's state $(V_f, D_f,
+W_f)$ is the chain's {\em variance estimates}, an array of shape $(3, 16384)$ per beam that the
+caller owns and passes to every launch, and the caller computes the record from it on the host
+({\tt variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf}
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
-from zero (the prelude of \S\ref{sec:cf_offline}).
+from zero (the prelude of \S\ref{sec:cf_offline}). The prelude's length is set by the filler's
+{\tt prelude\_timescale} $\tau_{\rm p} = 400$ s, the time $W_f$ needs to settle, normally equal to
+$\tau_{\rm rw}$.
 \item {\bf The mask.} Pirate's filler reads the 1K mask that leaves \S\ref{sec:cf_16k}, and keeps
 its state per 16K channel: $w_{ft}$ in Eqs.~(\ref{eq:cf_mf_x})--(\ref{eq:cf_mf_V}) is the bit of
 channel $f$'s coarse channel, and the threshold $1/2$ has nothing left to decide. On real data
@@ -1305,12 +1319,13 @@ file, an array, or a constant.
 \subsection{Pirate notes}
 
 {\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
-cfrb run\_acq}): the RFI chain and the mask filler ({\tt ChimePreDedisperser}), then
+cfrb run\_acq}): the RFI chain, which ends in the mask filler ({\tt ChimePreDedisperser}), then
 {\tt ChimeDedisperser} with bonsai's running normalization (\S\ref{sec:cf_normalization}), into a
 run directory of triggers (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
 two-pass idea. Before
-the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm rw})$ of the data
-(at most 800 s), played backwards (the files in reverse order, each reversed in time), with
+the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm p})$ of the data
+(at most 800 s, with the filler's $\tau_{\rm p} = 400$ s of \S\ref{sec:cf_mask_filler}), played
+backwards (the files in reverse order, each reversed in time), with
 timestamps that end where the data begin. The mask filler, whose rules work the same either way
 in time, starts from zero at the beginning of the prelude, and has settled by the time the data
 start; the production RFI chain, which keeps no state between blocks, has no postpadding, and
@@ -1363,15 +1378,17 @@ Pirate's port runs the search of \S\ref{sec:cf_decode}--\S\ref{sec:cf_trigger_ma
 one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). For each block $\ell$
 of 4096 samples, the work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
 \begin{itemize}
-\item the {\em pre-dedisperser} ({\tt ChimePreDedisperser}, on the GPU): decoding, the RFI chain at
-1K and 16K, and the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}), with the
-RFI mask at 1K throughout, one bit per coarse channel and sample;
+\item the {\em pre-dedisperser} ({\tt ChimePreDedisperser}, on the GPU): decoding, and the RFI
+chain at 1K and 16K, which ends in the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}),
+with the RFI mask at 1K throughout, one bit per coarse channel and sample; one yaml file
+describes the whole chain, the filler included;
 \item the {\em dedisperser} ({\tt ChimeDedisperser}, on the GPU): the trees, peak finding with the
 weights $\omega_{dsp}$, and coarse-graining (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding});
 \item the {\em normalization} ({\tt ChimeRunningWeights}, on the CPU): the variance record, the
 running estimator and the trigger mask (\S\ref{sec:cf_normalization}--\S\ref{sec:cf_trigger_mask}).
 \end{itemize}
-The mask-filled data $x_{ft}$ stay on the GPU. Between the GPU and the CPU, apart from the input
+The mask-filled data $x_{ft}$ stay on the GPU: the filler writes them in place over the chain's
+block, and the dedisperser reads them from there. Between the GPU and the CPU, apart from the input
 files and the outputs written to disk, only three small arrays cross, once per block: the filler's
 $V_f$ and $W_f$ ($2 \times 16384$ numbers), and per tree the measured mean square
 $m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.

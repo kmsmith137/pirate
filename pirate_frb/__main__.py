@@ -2081,7 +2081,7 @@ def cfrb_time_pipeline(args):
     the stream advances by nt_unpadded per launch.
 
     A chain with a mask filler (uses_variance_estimates) gets one var_est array, carried from
-    chunk to chunk as in a stream, and is built with dt_sample = --tsamp and the file's seed.
+    chunk to chunk as in a stream, and is built with dt_sample = --tsamp * 1e-3 s and the file's seed.
     """
     import cupy as cp
     from .chimefrb.utils import chain_from_yaml_file_dict, read_yaml, yaml_root_geometry

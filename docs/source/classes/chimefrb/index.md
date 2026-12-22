@@ -29,7 +29,7 @@ category here, and in alphabetical order in the toctree at the end of this file.
 
 ## Pre-dedisperser (GPU)
 
-Data files &rarr; (intensity, RFI mask) &rarr; RFI chain &rarr; mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
+Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask filler &rarr; *x*<sub>*ft*</sub>, the array that is dedispersed.
 
 ```{list-table}
 :widths: 36 64
@@ -37,16 +37,14 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain &rarr; mask filler &rar
 :class: chimefrb-classes
 
 * - [`ChimePreDedisperser`](ChimePreDedisperser.md)
-  - Drives a stream of chunks through decode, the RFI chain and (optionally) the mask filler; hands back one RFI mask per chunk. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
+  - Drives a stream of chunks through decode and the RFI chain; hands back one RFI mask per chunk, and, with a chain that ends in the mask filler, the dedisperser's input *x*<sub>*ft*</sub> (a view of the chain's block) and the variance estimates. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
-* - &emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
-  - *Helper (optional).* The mask filler: fills masked samples with noise of variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Port of `rf_kernels::online_mask_filler`.
 ```
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml, whose root records `nt_unpadded` and `nt_postpadding`. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. One that sets `uses_variance_estimates` (the mask filler) also gets the per-beam variance estimates `var_est`, of shape `(nbeams, 3, nfreq)`, also the caller's, passed whole to every element that uses it; and every launch gets the block's `beam_id` and `t0`, the absolute index of its first time sample. The chain's last element is normally the mask filler, `BonsaiMaskFiller`, whose output is what is dedispersed. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -63,6 +61,10 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
   - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection, CUDA kernels), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
+* - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)
+  - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Its state is the chain's variance estimates `var_est`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
+* - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
+  - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -127,7 +129,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 :class: chimefrb-classes
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
-  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser` (after a time-reversed prelude), `ChimeDedisperser` and `ChimeRunningWeights`, into a run directory.
+  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser`, with a chain that ends in the mask filler (after a time-reversed prelude, whose length the chain's `prelude_timescale` sets), `ChimeDedisperser` and `ChimeRunningWeights`, into a run directory.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
   - *Helper.* Writes the run directory's per-chunk arrays (triggers, weights, trigger mask, estimator state).
 ```
@@ -153,18 +155,22 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
 `(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
-`launch(intensity, rfi_mask, scratch, pstate=None, stream=None)`, which the base class supplies and which
+`launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None, stream=None)`
+(keyword-only after `rfi_mask`), which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. A transform that keeps state from one block to the
 next passes its size, `pstate_nelts`, to the base class, and keeps the state in `pstate`, which
-the caller owns (zeroed at the start of a stream of blocks); the `GpuPythonTransform`
-docstring says how. The five ported transforms
+the caller owns (zeroed at the start of a stream of blocks); one that reads or writes the
+variance estimates `var_est` passes `uses_variance_estimates=True`; the `GpuPythonTransform`
+docstring says how. The ported transforms, `GpuJointDetrender` and `BonsaiMaskFiller`
 are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
-`launch_checked(intensity, rfi_mask, scratch, pstate)` that does the work in cupy, in place, and a
-`to_yaml_dict()` / `from_yaml_dict()` pair:
+`launch_checked(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0)` that does the work in
+cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair. Everything after `rfi_mask`
+reaches `launch_checked()` by keyword, so its parameters must have exactly those names (in any
+order); a transform that does not use them ignores them:
 
 ```python
 class MyTransform(GpuPythonTransform):
@@ -172,7 +178,7 @@ class MyTransform(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         ...   # cupy code, in place; the pipeline's stream is current
 
     def to_yaml_dict(self):
@@ -200,11 +206,14 @@ raises `RuntimeError` with a message starting with your class's name
 (`MyTransform.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. A class defined outside
-`pirate_frb.chimefrb` is handed to the yaml reader as `classes=[MyTransform]`.
+`pirate_frb.chimefrb` is handed to the yaml reader as `classes=[MyTransform]`. A factory that
+needs a value that its yaml dict does not hold (the length of a time sample `dt_sample`, or the
+chain's random seed, which a chain file stores at its root) names it in the class attribute
+`yaml_context_keys`, and the reader passes it by keyword, as it does for `BonsaiMaskFiller`.
 
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
-further down. That is how the yaml reader knows to pass `classes` on to it, so that the
-elements it holds are resolved too.
+further down. That is how the yaml reader knows to pass `classes`, and the reader context, on
+to it, so that the elements it holds are resolved and built too.
 
 ```{toctree}
 :hidden:
@@ -212,6 +221,7 @@ elements it holds are resolved too.
 
 AssembledChunk
 AssembledChunkReader
+BonsaiMaskFiller
 BonsaiMaskFillingKernel
 BonsaiRunReader
 ChimeDedisperser

@@ -77,11 +77,10 @@ class ChimeRunReader:
       mask filler, the seed, prescale, the running estimator's parameters, and the prelude), the
       time reference, the per-tree geometry, and per block of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
-      (in the prelude, both
-      reversed), or None where a file has no saved mask or one at another resolution; timings,
-      GPU memory and disk; ``trigger_mask_percentage`` (:meth:`trigger_mask_percentage` with
-      ``tmin=0``); the RFI chain's ``nt_postpadding``, and ``inputs.files_without_postpadding``
-      (attributes of the same names below).
+      (in the prelude, both reversed), or None where a file has no saved mask or one at another
+      resolution; timings, GPU memory and disk; ``trigger_mask_percentage``
+      (:meth:`trigger_mask_percentage` with ``tmin=0``); the RFI chain's ``nt_postpadding``, and
+      ``inputs.files_without_postpadding`` (attributes of the same names below).
     - ``files.txt`` -- the data files of the processed blocks, in order. With postpadding
       (``nt_postpadding`` > 0), the last selected block is not processed, since it has no data
       after it (:class:`ChimeOfflineDedisperser`): such a run has one chunk fewer than a run of

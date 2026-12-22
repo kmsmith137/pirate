@@ -185,9 +185,9 @@ class ChimeOfflineDedisperser:
         Raises
         ------
         ValueError
-            If the chain has the wrong geometry (above), no mask filler, or a positive
-            ``prelude_timescale`` shorter than half a block (with ``prelude``), or the config's
-            ``time_sample_ms`` is not positive.
+            If the chain has the wrong geometry (above), no mask filler, elements with different
+            seeds (from ``rfi_chain.seed``), or a positive ``prelude_timescale`` shorter than half
+            a block (with ``prelude``), or the config's ``time_sample_ms`` is not positive.
         """
         from . import GpuTransform
 

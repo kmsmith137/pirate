@@ -2,20 +2,20 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
-A random small config, a random chain (test_chime_pre_dedisperser.random_chain(), with a
-random postpadding of p chunks, 0 half of the time) ending in a BonsaiMaskFiller with the drawn
-seed and a reweighting timescale (= its prelude timescale) of a few blocks, and a few blocks of
-random chunks (its make_chunk_sequence()) go through ChimeOfflineDedisperser.run(), so that the
-prelude is sometimes the whole of the data and sometimes capped at twice the timescale. Half
-the draws have the prelude, and half start from zero without it. The run directory is then
-compared, BIT FOR BIT, with the same pieces run by hand, which share nothing with the driver but
-the kernels and ChimeRunningWeights (tested on its own). The by-hand filler is
-BonsaiMaskFillingKernel launched directly (not the chain's BonsaiMaskFiller), built from the
-filler's own var_weight and w_clamp, so that the two sides share every number. By hand,
-the prelude and the data are ONE sequence of chunks, block g being the chunks cpb*g ... cpb*g +
-cpb + p - 1 of it, so that with postpadding the last prelude block's postpadding is the data's
-first chunks, and the last data block, which has no postpadding, is not processed (N-1 of the N
-data blocks are):
+A random small config, a random chain (test_chime_pre_dedisperser.random_chain(), with a random
+postpadding of p chunks, 0 half of the time) ending in a BonsaiMaskFiller with the drawn seed
+and a reweighting timescale (= its prelude timescale, except as below) of a few blocks, and a
+few blocks of random chunks (its make_chunk_sequence()) go through
+ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the data and
+sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
+zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
+hand, which share nothing with the driver but the kernels and ChimeRunningWeights (tested on its
+own). The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
+BonsaiMaskFiller), built from the filler's own var_weight and w_clamp, so that the two sides
+share every number. By hand, the prelude and the data are ONE sequence of chunks, block g being
+the chunks cpb*g ... cpb*g + cpb + p - 1 of it, so that with postpadding the last prelude
+block's postpadding is the data's first chunks, and the last data block, which has no
+postpadding, is not processed (N-1 of the N data blocks are):
 
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
@@ -37,8 +37,10 @@ data blocks are):
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
 blocks (T the selected data, all N blocks, whatever the postpadding; tau the chain's
 prelude_timescale), and data shorter than tau raise before anything is written; without the
-prelude, data shorter than tau run. The refusals of a chain without a filler, and (with the
-prelude only) of a prelude timescale shorter than half a block. With
+prelude, data shorter than tau run. In an eighth of the draws the chain's prelude_timescale is 0
+(the filler's reweighting timescale stays tau), which means no prelude even with prelude=True:
+the construction is accepted, and the run has no prelude blocks. The refusals of a chain without
+a filler, and (with the prelude only) of a prelude timescale shorter than half a block. With
 postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last block's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
@@ -49,6 +51,8 @@ every run has is missing, or once a weights file has the wrong shape.
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
 this test alone) that fail. Of the 20 draws, 12 have a prelude, 11 of them of more than one
 file; 14 have nonzero weights in force within the run, and one more after its last update.
+(These counts predate the draw of a zero prelude_timescale, which shifts the later draws; they
+were not measured again.)
 
   - The prelude's files in forward order (each still reversed): 11, every prelude of more
     than one file: the prelude's mask counts, and the filler's state that the data blocks
@@ -147,15 +151,16 @@ def _draw_case(rng):
     return (config, chain, chunks, nblocks, prescale, seed)
 
 
-def with_filler(config, chain, tau, seed):
+def with_filler(config, chain, tau, seed, prelude_timescale=None):
     """'chain' followed by a BonsaiMaskFiller (test_chime_pre_dedisperser.append_filler()), the
     chain a ChimeOfflineDedisperser runs: at the config's sample length (as run_acq reads a chain
-    file), bonsai's variance timescale (200 s), reweighting_timescale = prelude_timescale = tau
-    (seconds), and 'seed'."""
+    file), bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), the given
+    prelude_timescale (tau if None), and 'seed'."""
     from . import BonsaiMaskFiller
     from .test_chime_pre_dedisperser import append_filler
     G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
-    return append_filler(chain, BonsaiMaskFiller(*G, config.time_sample_ms * 1e-3, 200.0, tau, tau, seed))
+    ptau = tau if (prelude_timescale is None) else prelude_timescale
+    return append_filler(chain, BonsaiMaskFiller(*G, config.time_sample_ms * 1e-3, 200.0, tau, ptau, seed))
 
 
 def _mask_diff(new, saved, reverse):
@@ -360,6 +365,8 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     tmax = 2.0 if (rng.uniform() < 2/3) else (nblocks if prelude else 2 * nblocks)
     dt_sample = config.time_sample_ms * 1e-3
     tau = ntime * dt_sample * rng.uniform(0.5, tmax)
+    # Occasionally a prelude timescale of 0: no prelude, even with prelude=True (module docstring).
+    ptau = 0.0 if (rng.uniform() < 1/8) else tau
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
     save_rfimask = (rng.uniform() < 0.8)
     kwds = dict(prelude=prelude, prescale=prescale, nfreq_bins=nfreq_bins, save_rfimask=save_rfimask,
@@ -374,22 +381,25 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     else:
         ChimeOfflineDedisperser(config, short, **kwds)
 
-    chain = with_filler(config, chain, tau, seed)
-    s = ChimeOfflineDedisperser(config, chain, **kwds)
+    chain = with_filler(config, chain, tau, seed, prelude_timescale=ptau)
+    s = ChimeOfflineDedisperser(config, chain, **kwds)     # accepted with ptau = 0 too
     assert (s.prelude, s.save_rfimask, s.seed, s.dt_sample, s.prelude_timescale) == \
-        (prelude, save_rfimask, seed, dt_sample, tau)
+        (prelude, save_rfimask, seed, dt_sample, ptau)
 
-    # The length rules, with the prelude.
+    # The length rules, with the prelude (none at all if ptau is 0).
     t_block = ntime * s.dt_sample
-    nprelude = min(nblocks, int(np.floor(2 * tau / t_block))) if prelude else 0
+    nprelude = min(nblocks, int(np.floor(2 * ptau / t_block))) if prelude else 0
     if prelude:
         assert s.prelude_blocks(nblocks) == nprelude, (s.prelude_blocks(nblocks), nprelude)
-    nshort = int(np.ceil(tau / t_block)) - 1               # the most blocks shorter than tau
+    if ptau == 0:
+        assert (nprelude, s.prelude_blocks(1)) == (0, 0)
+    nshort = int(np.ceil(ptau / t_block)) - 1              # the most blocks shorter than ptau
     if prelude and (nshort >= 1):
         _expect_raise(ValueError, s.prelude_blocks, nshort)
 
     tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={chain.nfreq} nt={nt} cpb={cpb} p={p}'
-           f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks prescale={prescale:g}'
+           f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks'
+           f'{" prelude_timescale=0" if (ptau == 0) else ""} prescale={prescale:g}'
            f' ntrees={config.num_primary_trees}+et subbands={list(config.frequency_subband_counts)}')
 
     d = _SCRATCH_DIR if (_SCRATCH_DIR is not None) else __import__('tempfile').gettempdir()
@@ -409,7 +419,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 
         run = ChimeRunReader(rundir)
-        assert (run.nchunks, run.has_prelude) == (nproc, prelude), tag
+        assert (run.nchunks, run.has_prelude) == (nproc, nprelude > 0), tag
         # The seed and the filler are the chain's: the manifest's seed, and its chain (the filler
         # included); no separate record of the filler's parameters.
         assert (m['inputs']['seed'], m['inputs']['rfi_chain']) == (seed, chain.to_yaml_dict()), tag
@@ -441,7 +451,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         del f
 
         assert None not in want['prelude_masks'] + want['masks'], tag      # the counts are compared
-        if prelude:
+        if nprelude > 0:
             assert m['prelude']['nblocks'] == nprelude, tag
             assert m['prelude']['mask_mismatch_samples'] == want['prelude_masks'], \
                 f"{tag}: prelude mask counts {m['prelude']['mask_mismatch_samples']}, by hand {want['prelude_masks']}"
@@ -569,6 +579,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         shutil.rmtree(rundir, ignore_errors=True)
 
     if verbose:
-        short = (not prelude) and (nproc * t_block < tau)
+        short = (nprelude == 0) and (nproc * t_block < tau)
         atomic_print(f'    test_chime_offline_dedisperser: {tag}: ok'
                      + f'; {nonzero} nonzero weights' + ('; shorter than tau' if short else ''))

@@ -1,12 +1,12 @@
-"""Pieces of the old CHIME FRB search, ported to pirate: a reader for its msgpack data
-files (one at a time with ``AssembledChunk``, or a whole list, several at once, with
-``AssembledChunkReader``), GPU ports of the transforms in its production RFI chain (each
-with a numpy reference), bonsai's mask filler as the chain's last transform
-(``BonsaiMaskFiller``, which runs the kernel ``BonsaiMaskFillingKernel``), and the two
-containers that chain them -- Pipeline and RfiMaskPipeline -- which read the old json configs
-and read/write a yaml format of their own. Also bonsai's running variance estimator (``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``),
-which normalizes the dedisperser's output, its transfer matrix for pirate's trees
-(``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
+"""Pieces of the old CHIME FRB search, ported to pirate: a reader for its msgpack data files (one
+at a time with ``AssembledChunk``, or a whole list, several at once, with
+``AssembledChunkReader``), GPU ports of the transforms in its production RFI chain (each with a
+numpy reference), bonsai's mask filler as the chain's last transform (``BonsaiMaskFiller``,
+which runs the kernel ``BonsaiMaskFillingKernel``), and the two containers that chain them --
+Pipeline and RfiMaskPipeline -- which read the old json configs and read/write a yaml format of
+their own. Also bonsai's running variance estimator (``ChimeVarianceRingbuf``,
+``ChimeVarianceEstimator``), which normalizes the dedisperser's output, its transfer matrix for
+pirate's trees (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
 (``ChimeTreeAdapter``), the dedisperser itself (``ChimeDedisperser``), the estimator wired to it
 one chunk at a time (``ChimeRunningWeights``), and the driver that searches one beam of saved
 data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeRunReader``
