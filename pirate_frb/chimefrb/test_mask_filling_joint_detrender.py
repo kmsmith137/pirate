@@ -11,9 +11,19 @@ float64 precision and without a simulation.
 
 ``test_mask_filling_kernels()`` checks MaskFillingJointDetrender's CUDA kernels against the reference,
 stage by stage, on random chains of blocks: see the comment above check_filling_chain().
+
+``test_mask_filling_properties()`` checks what follows from the design: the estimator against
+BonsaiMaskFillingKernel, real failed fits, and, by a Monte Carlo on the GPU, that the mask is invisible in
+the output's variance.
+
+``test_mask_filling_chain()`` checks the yaml form, the refusals, and mask_filling_chain_file_dict(), the
+conversion behind ``pirate_frb cfrb mask_filling_chain``.
 """
 
+import copy
+
 import numpy as np
+import yaml
 
 from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
 from .ReferenceJointDetrender import RCOND, basis_matrix, joint_detrend
@@ -23,7 +33,9 @@ from .test_bonsai_mask_filling_kernel import random_state, random_stream, state_
 from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KINDS, KERNEL_MASK_PROBS,
                                    WELL_SPECTRUM_MIN, DenseProjection, KernelWindow, _kernel_mask, _unit_diagonal,
                                    _unknowns, float32_tolerance, kernel_tolerance)
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .test_pipeline import _expect_raise
+from .utils import (CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, mask_filling_chain_file_dict,
+                    pack_rfi_mask, unpack_rfi_mask, yaml_string)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -674,3 +686,128 @@ def test_mask_filling_properties(iteration=0, rng=None):
     check_failures(rng)
     if (iteration % 5) == 0:
         check_invisibility(rng)
+
+
+# ------------------------------------------------------------------------------------------------
+#
+# The yaml form, the refusals, and the conversion of a chain (pirate_frb cfrb mask_filling_chain).
+
+
+def _check_refusals(cp):
+    """The constructor's and launch()'s refusals, on fixed small cases."""
+    g = (2, 64, 64, 128, 32)
+    ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, variance_timescale=200.0, reweighting_timescale=400.0,
+              prelude_timescale=400.0, mask_fill_variance_floor=0.02, mask_if_unconverged=True, seed=0)
+    make = lambda g=g, **kw: (lambda: MaskFillingJointDetrender(*g, **{**ok, **kw}))
+    make(mask_fill_variance_floor=1.0)()
+    for bad in (0.0, -0.1, 1.01, float('nan')):
+        _expect_raise(RuntimeError, make(mask_fill_variance_floor=bad), match='mask_fill_variance_floor')
+    _expect_raise(RuntimeError, make((2, 64, 64, 96, 32)), match='multiple of 128')
+    _expect_raise(RuntimeError, make((2, 64, 32, 128, 32)), match='16 or 1')
+    _expect_raise(RuntimeError, make(variance_timescale=0.1), match='var_weight')
+    for (k, bad) in (('dt_sample', 0.0), ('variance_timescale', -1.0), ('reweighting_timescale', float('inf')), ('prelude_timescale', -1.0)):
+        _expect_raise(RuntimeError, make(**{k: bad}), match=k)
+    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('mask_if_unconverged', 1), ('seed', -1), ('maxiter', 0)):
+        _expect_raise(ValueError, make(**{k: bad}), match=k)
+
+    t = make()()
+    assert t.uses_variance_estimates and (t.prelude_timescale == 400.0) and (t.seed == 0)
+    (B, F, C, U, P) = g
+    (x, m) = (cp.zeros((B, F, U + P), dtype=cp.float32), cp.zeros((B, C, (U + P)//32), dtype=cp.uint32))
+    (ve, ps) = (cp.zeros((B, 3, F), dtype=cp.float32), cp.zeros(t.pstate_nelts, dtype=cp.float32))
+    launch = lambda **kw: (lambda: t.launch(x, m, scratch=None, **{**dict(var_est=ve, pstate=ps, beam_id=0, t0=0), **kw}))
+    launch()()
+    _expect_raise(RuntimeError, launch(var_est=None), match='var_est')
+    _expect_raise(RuntimeError, launch(pstate=None), match='pstate')
+    _expect_raise(RuntimeError, launch(beam_id=None), match='known beam_id')
+    _expect_raise(RuntimeError, launch(t0=None), match='known beam_id')
+    _expect_raise(RuntimeError, launch(t0=64), match='multiple of 128')
+    _expect_raise(RuntimeError, launch(beam_id=2**32 - 1), match='2^32')
+
+
+_CHAIN_FAULTS = ('swapped', 'no filler', 'no detrender', 'an element after them', 'extra key', 'missing key', 'root class')
+
+
+def random_mask_filling_chain_case(rng):
+    """A random chain FILE dict that ends in a GpuJointDetrender and a BonsaiMaskFiller, after 0 to 3
+    elements that the conversion must leave alone (other GpuJointDetrenders, also inside an
+    RfiMaskPipeline, and GpuBadChannelMasks), and what mask_filling_chain_file_dict() must make of it. In
+    a third of the cases the chain is broken in one of the ways of _CHAIN_FAULTS, and it must raise.
+    Returns a dict: geom (nbeams, nfreq, nfreq_rfi), args (the floor, mask_if_unconverged), d_in, d_out
+    (None if it must raise), fault."""
+    h = 32 * int(rng.integers(1, 3))
+    (C, B) = (32, int(rng.integers(1, 3)))
+    joint = lambda: {'class_name': 'GpuJointDetrender', 'nt_node': h, 'nfreq_intervals': int(rng.integers(1, 3)),
+                     'mask_if_unconverged': bool(rng.uniform() < 0.5)}
+
+    def other():
+        lo = float(rng.integers(400, 790)) + 0.25
+        bad = {'class_name': 'GpuBadChannelMask', 'freq_range': [400.0, 800.0], 'mask_ranges': [[lo, lo + 5.5]]}
+        return [bad, joint(), {'class_name': 'RfiMaskPipeline', 'transforms': [bad, joint()]}][int(rng.integers(0, 3))]
+
+    (j, others) = (joint(), [other() for _ in range(int(rng.integers(0, 4)))])
+    times = {'variance_timescale': float(rng.uniform(100, 300)), 'reweighting_timescale': float(rng.uniform(100, 500)),
+             'prelude_timescale': float(rng.uniform(0, 500))}
+    args = (float(np.exp(rng.uniform(np.log(0.01), 0))), bool(rng.uniform() < 0.5))
+    root = {'class_name': 'Pipeline', 'nt_unpadded': 128 * int(rng.integers(1, 3)), 'nt_postpadding': h * int(rng.integers(1, 3)),
+            'seed': int(rng.integers(0, 2**40))}
+    ts = others + [j, {'class_name': 'BonsaiMaskFiller', **times}]
+    d_in = copy.deepcopy({**root, 'transforms': ts})
+    new = {'class_name': 'MaskFillingJointDetrender', 'nt_node': h, 'nfreq_intervals': j['nfreq_intervals'], **times,
+           'mask_fill_variance_floor': args[0], 'mask_if_unconverged': args[1]}
+    d_out = copy.deepcopy({**root, 'transforms': others + [new]})
+
+    fault = str(rng.choice(_CHAIN_FAULTS)) if (rng.uniform() < 0.35) else None
+    t = d_in['transforms']
+    if fault == 'swapped':
+        (t[-2], t[-1]) = (t[-1], t[-2])
+    elif fault == 'no filler':
+        del t[-1]
+    elif fault == 'no detrender':
+        t[-2:-1] = [{'class_name': 'RfiMaskPipeline', 'transforms': [joint()]}]
+    elif fault == 'an element after them':
+        t.append(joint())
+    elif fault == 'extra key':
+        t[int(rng.integers(-2, 0))]['maxiter'] = 3
+    elif fault == 'missing key':
+        del t[-1]['prelude_timescale']
+    elif fault == 'root class':
+        d_in['class_name'] = 'RfiMaskPipeline'
+    return dict(geom=(B, 16*C, C), args=args, d_in=d_in, d_out=(None if fault else d_out), fault=fault)
+
+
+def test_mask_filling_chain(iteration=0, rng=None):
+    """mask_filling_chain_file_dict() on one random_mask_filling_chain_case(): the expected dict (and the
+    input untouched), or ValueError on a broken chain; and the result builds, through yaml text, with the
+    reader's dt_sample and the file's seed, and writes back the same dict. On iteration 0 also the
+    refusals."""
+    import cupy as cp
+
+    rng = _default_rng(rng)
+    if iteration == 0:
+        _check_refusals(cp)
+
+    case = random_mask_filling_chain_case(rng)
+    (d_in, d_out, args) = (case['d_in'], case['d_out'], case['args'])
+    saved = copy.deepcopy(d_in)
+    if case['fault'] is not None:
+        _expect_raise(ValueError, mask_filling_chain_file_dict, d_in, *args, match='mask_filling_chain_file_dict')
+        assert d_in == saved, 'mask_filling_chain_file_dict modified its argument'
+        return
+
+    out = mask_filling_chain_file_dict(d_in, *args)
+    assert (d_in == saved) and (out == d_out), f'mask_filling_chain_file_dict:\n got {out}\n expected {d_out}'
+    d = yaml.safe_load(yaml_string(out))
+    dt = float(rng.uniform(0.5e-3, 1.5e-3))
+    chain = chain_from_yaml_file_dict(d, *case['geom'], dt_sample=dt)
+    t = chain.transforms[-1]
+    assert isinstance(t, MaskFillingJointDetrender) and (t.dt_sample, t.seed) == (dt, d['seed']), t
+    assert (chain.seed, chain.prelude_timescale, chain.uses_variance_estimates) == (d['seed'], t.prelude_timescale, True)
+    assert chain_yaml_file_dict(chain) == d_out
+    _expect_raise(ValueError, chain_from_yaml_file_dict, d, *case['geom'], match='dt_sample=')
+    _expect_raise(ValueError, chain_from_yaml_file_dict, {k: v for (k, v) in d.items() if k != 'seed'}, *case['geom'],
+                  dt_sample=dt, match="root key 'seed'")
+    for k in ('nt_node', 'mask_fill_variance_floor', 'mask_if_unconverged'):
+        bad = copy.deepcopy(d)
+        del bad['transforms'][-1][k]
+        _expect_raise(ValueError, chain_from_yaml_file_dict, bad, *case['geom'], dt_sample=dt, match=k)

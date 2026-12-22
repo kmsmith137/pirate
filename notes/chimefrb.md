@@ -71,14 +71,15 @@ explicitly), but if you're unsure, just ask.
 Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuJointDetrender` (not a port), the
-mask filler `BonsaiMaskFiller` (below), and the container classes `Pipeline` (a port of
-`rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
+mask fillers `BonsaiMaskFiller` and `MaskFillingJointDetrender` (below), and the container classes
+`Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
+(`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), the sizes `scratch_nelts` and `pstate_nelts`, the flag `uses_variance_estimates`,
 and the non-virtual `launch(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0,
 stream)`, which checks its arguments and calls the virtual `launch_checked()` -- overridden in
-C++ by the ported transforms, `GpuJointDetrender` and `BonsaiMaskFiller`, and in python by the
+C++ by the ported transforms, `GpuJointDetrender` and the two mask fillers, and in python by the
 pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11 trampoline in
 `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
@@ -106,8 +107,10 @@ old json chain to the yaml form, and appends the mask filler with bonsai's produ
 timescales, since the old json chain has none (`--no-mask-filler` leaves it out);
 `pirate_frb cfrb joint_chain` derives from a yaml chain the same
 chain with each (`GpuPolynomialDetrender`, `GpuSplineDetrender`) pair replaced by one
-`GpuJointDetrender` (that is how `configs/chimefrb/rfi_21_03_07b.yml` is made), and `pirate_frb
-cfrb time_pipeline` times a chain on the GPU.
+`GpuJointDetrender` (that is how `configs/chimefrb/rfi_21_03_07b.yml` is made), `pirate_frb cfrb
+mask_filling_chain` replaces the last two elements of that chain, a `GpuJointDetrender` and the
+mask filler, by one `MaskFillingJointDetrender` (`rfi_21_03_07c.yml`), and `pirate_frb cfrb
+time_pipeline` times a chain on the GPU.
 
 A chain's yaml file records its time geometry, as two keys at the root (after `class_name`):
 `nt_unpadded`, and `nt_postpadding` (0 if absent); and, if and only if a transform of the
@@ -130,8 +133,8 @@ they set the root keys (`--nt-unpadded` defaults to the `nt_chunk` that the lega
 must all agree on), and in `time_pipeline`, `reproduce_rfimask` and `run_acq` (which has only
 `--nt-postpadding`, and refuses a file whose `nt_unpadded` is not the dedisperser config's
 `time_samples_per_chunk`) they override them. The length of a time sample comes from
-`--dt-sample` in `json2yaml` and `joint_chain` (CHIME's 0.00098304 s by default; they build the
-chain with it, and the file they write does not record it), `--tsamp` in `time_pipeline` (in
+`--dt-sample` in `json2yaml`, `joint_chain` and `mask_filling_chain` (CHIME's 0.00098304 s by
+default; they build the chain with it, and the file they write does not record it), `--tsamp` in `time_pipeline` (in
 ms), the files' FPGA counts per sample in `reproduce_rfimask`, and the dedispersion config's
 `time_sample_ms` in `run_acq`, whose `--seed` overrides the file's seed (and is refused for a
 chain with no mask filler).
@@ -219,8 +222,12 @@ output, the per-frequency and total counts of unmasked samples: their consumers 
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
 
-The last element of a chain that feeds the dedisperser is the mask filler, `BonsaiMaskFiller`
-(`include/pirate/chimefrb/BonsaiMaskFiller.hpp`), a C++ transform that runs
+The last element of a chain that feeds the dedisperser is a mask filler: `BonsaiMaskFiller`, which
+is bonsai's, or `MaskFillingJointDetrender`, which is not a port. This paragraph and the next describe
+`BonsaiMaskFiller`, and the one after them the other. What the rest of this note says of "the mask
+filler" (its state, seed and timescales, and what a driver does with them) holds for both.
+
+`BonsaiMaskFiller` (`include/pirate/chimefrb/BonsaiMaskFiller.hpp`) is a C++ transform that runs
 `BonsaiMaskFillingKernel` (`include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp`), the port of
 `rf_kernels::online_mask_filler` in the form bonsai uses it. It turns the chain's intensity and
 RFI mask into the one array that is dedispersed, in place: masked samples are replaced by noise,
@@ -259,6 +266,36 @@ RFI chains made the same masking decisions: W bit for bit, V typically to 2e-6. 
 disagree in about 1% of 4096-sample chunks, on decisions near a clipper's threshold, and V then
 differs by up to 14% (of the larger of the two) for a few chunks in the channels concerned; see
 `misc/chimefrb/README.md`.
+
+`MaskFillingJointDetrender` (`include/pirate/chimefrb/MaskFillingJointDetrender.hpp`) takes the place
+of the last detrender and `BonsaiMaskFiller` together, in `configs/chimefrb/rfi_21_03_07c.yml`. In the
+other chains the detrender runs first and noise is then put under the mask. That noise has not gone
+through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
+new class combines the two steps so that the mask leaves no trace in the variance (exactly, within
+one block and its lookback; see `notes/detrending.tex` for the theory). A launch makes three joint
+spline fits, `GpuJointDetrender`'s on the same window, on the GPU without a host round trip:
+
+- fit 1, weighted by the mask, whose residual feeds bonsai's running estimates of variance and
+  weight, V and W, one value per channel and 32 samples (the arithmetic of `BonsaiMaskFillingKernel`,
+  shared through `bonsai_device.hpp`; `var_est` holds the values at the block end, as for
+  `BonsaiMaskFiller`);
+- fit 2, weighted by the mask over the variance (with a floor, `mask_fill_variance_floor` times the
+  median over channels), on the residual plus simulated noise that makes up for the variance that
+  the fit removes; masked samples then get noise of variance V;
+- fit 3, weighted by W and not by the mask, whose residual times W is the output. It is one pass,
+  the time fit and then the frequency fit, not iterated, so it cannot fail.
+
+So the output carries only the slowly varying weights W. A beam in which fit 1 or 2 fails to converge
+(a residual above 1e-2, or not a number) is treated as fully masked for the block, if
+`mask_if_unconverged` is set: its output is noise, its mask is cleared and the next block gets no
+lookback from it, but W still varies slowly. The counters `failed_counts` and `floored_counts` say how
+often this happens, and how many channels are at the variance floor. As `RfiMaskExtractor` sits
+inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does not show such blocks. The
+raw lookback of `nt_node` samples is part of its pstate (36 MB per beam at 16384 channels). The noise is
+the same function of (seed, beam id, channel, sample) as `BonsaiMaskFiller`'s. The three fits share their
+code with `GpuJointDetrender`, through the helper class `JointSplineFit`. The numpy reference
+`ReferenceMaskFillingJointDetrender` defines the operation, and its test checks it against the theory by
+computing covariances exactly.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.

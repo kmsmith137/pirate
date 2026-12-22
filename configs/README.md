@@ -49,6 +49,13 @@ documentation snapshots (do not edit them by hand; regenerate by running
   only: time nodes every 512 samples (the polynomial detrender's half-power frequency) and 6
   frequency intervals (the spline detrender's bins), and no masking of unconverged beams.
 
+  `rfi_21_03_07c.yml` is auto-generated from `rfi_21_03_07b.yml` by the Makefile (`pirate_frb
+  cfrb mask_filling_chain`), and checked into git too. Its last two elements, the
+  `GpuJointDetrender` at 16384 channels and the `BonsaiMaskFiller`, are replaced by one
+  `MaskFillingJointDetrender`, with the same splines and timescales, whose output does not depend
+  statistically on the RFI mask. The Makefile rule sets its two other parameters: the variance
+  floor (0.02 of the median over channels), and `mask_if_unconverged: true`.
+
   `python -m pirate_frb test --cfrb` builds every chain here at CHIME's channel counts and checks
   that it writes back the file's own contents, which fails if `make` was not rerun after a
   change of the format.

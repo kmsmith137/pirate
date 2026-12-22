@@ -774,13 +774,13 @@ WHEEL_FILES := $(PYFILES) $(CUDAGEN_PYFILES) $(GRPC_PYFILES) $(PIRATE_PYEXT) pir
 WHEEL_FILES += $(HFILES:%=pirate_frb/%)
 
 # Phony targets. The special targets 'build_wheel' and 'build_sdist' are needed by pip/pipmake.
-lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml configs/chimefrb/rfi_21_03_07b.yml
+lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml configs/chimefrb/rfi_21_03_07b.yml configs/chimefrb/rfi_21_03_07c.yml
 build_wheel: check_pyfiles wheel_files.txt $(PIRATE_LIB) $(PIRATE_PYEXT)
 build_sdist: check_pyfiles sdist_files.txt
 
-# The four configs/ snapshots below are written by python code (pirate_frb's command line),
+# The five configs/ snapshots below are written by python code (pirate_frb's command line),
 # running on the compiled library. So they depend on both, and a python-only edit regenerates
-# them too. Note that regenerating them needs a visible GPU (all four allocate GPU or pinned
+# them too. Note that regenerating them needs a visible GPU (all five allocate GPU or pinned
 # memory), so 'make' does too.
 SNAPSHOT_DEPS = $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES) $(PYFILES)
 
@@ -813,6 +813,14 @@ configs/chimefrb/rfi_21_03_07.yml: misc/chimefrb/configs/21-03-07-low-latency-un
 configs/chimefrb/rfi_21_03_07b.yml: configs/chimefrb/rfi_21_03_07.yml $(SNAPSHOT_DEPS)
 	$(PYTHON) -m pirate_frb cfrb joint_chain --nt-postpadding 1024 --nt-node 512 --nfreq-intervals 6 \
 	    --mask-if-unconverged false -w 130 $< > $@
+
+# Auto-generated from 07b: the same chain with its last two elements, the 16384-channel
+# GpuJointDetrender and the mask filler, replaced by one MaskFillingJointDetrender with the same
+# splines and timescales. Checked into git. As above, the flags are the only place the two new
+# parameters are set. (The GpuJointDetrender inside the RfiMaskPipeline is not changed.)
+configs/chimefrb/rfi_21_03_07c.yml: configs/chimefrb/rfi_21_03_07b.yml $(SNAPSHOT_DEPS)
+	$(PYTHON) -m pirate_frb cfrb mask_filling_chain --mask-fill-variance-floor 0.02 --mask-if-unconverged true \
+	    -w 130 $< > $@
 
 # Symlink {include,lib} into python directory 'pirate_frb'.
 pirate_frb/include:

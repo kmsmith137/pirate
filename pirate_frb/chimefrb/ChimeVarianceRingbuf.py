@@ -36,7 +36,7 @@ def variance_record_from_state(state, nfreq_bins):
     ----------
     state : numpy.ndarray or cupy.ndarray
         Shape ``(3, nfreq)``, with rows V, D, W: one beam's variance estimates ``var_est[b]``
-        after the chunk, from a chain that ends in a :class:`BonsaiMaskFiller` (see
+        after the chunk, from a chain that ends in a mask filler (see
         :class:`GpuTransform`; the same array as :class:`BonsaiMaskFillingKernel`'s state). A
         cupy array is reduced on the GPU, and only the result is copied (which synchronizes).
     nfreq_bins : int

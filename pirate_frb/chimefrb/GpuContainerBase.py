@@ -67,7 +67,7 @@ class GpuContainerBase(GpuPythonTransform):
     which is the one way it differs from the signatures in :class:`GpuPythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
     required. A container that does not pass ``**context`` on leaves an element that needs it
-    (a :class:`BonsaiMaskFiller`) to raise, saying what it was not given.
+    (a mask filler) to raise, saying what it was not given.
 
     Attributes (read-only):
 
@@ -301,7 +301,7 @@ class GpuContainerBase(GpuPythonTransform):
             the file's value. ``nt_unpadded`` must come from one of the two.
         dt_sample : float or None, optional
             The length of a time sample, in seconds: required if the chain contains a
-            transform that needs it (a :class:`BonsaiMaskFiller`), and unused otherwise.
+            transform that needs it (a mask filler), and unused otherwise.
         seed : int or None, optional
             The chain's random seed, overriding the file's root key ``seed``. A chain with a
             transform that draws random numbers needs one, from the file or this argument;

@@ -93,7 +93,7 @@ private:
 // for every block of one stream of blocks, zeroed at the start of the stream (all zeros means "no
 // history"). Launches that share a pstate must run in order, on one stream. A transform with
 // pstate_nelts == 0 is stateless across blocks, as the five ported RFI transforms are;
-// GpuJointDetrender (JointDetrender.hpp) keeps a lookback there.
+// GpuJointDetrender (JointDetrender.hpp) and MaskFillingJointDetrender keep a lookback there.
 //
 // A transform constructed with uses_variance_estimates = true also reads or writes (or both) the
 // per-beam VARIANCE ESTIMATES, 'var_est': a float32 array of shape (nbeams, 3, nfreq), at the
@@ -119,9 +119,9 @@ private:
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, the scratch and pstate sizes, and launch(), which checks its arguments and
 // then calls the virtual launch_checked(). A C++ subclass overrides launch_checked() in C++ (the
-// seven C++ transforms: the five ported RFI transforms GpuBadChannelMask, GpuIntensityClipper,
-// GpuStdDevClipper, GpuPolynomialDetrender and GpuSplineDetrender, and GpuJointDetrender and
-// BonsaiMaskFiller); a python subclass overrides it in python, through a pybind11
+// eight C++ transforms: the five ported RFI transforms GpuBadChannelMask, GpuIntensityClipper,
+// GpuStdDevClipper, GpuPolynomialDetrender and GpuSplineDetrender, and GpuJointDetrender,
+// BonsaiMaskFiller and MaskFillingJointDetrender); a python subclass overrides it in python, through a pybind11
 // trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
 // ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
 // modifies is the transform's business, stated in its docstring.

@@ -58,7 +58,8 @@ class ChimeOfflineDedisperser:
         s = ChimeOfflineDedisperser(dd_config, rfi_chain)  # or prelude=False
         s.run(files, rundir)
 
-    The chain must end in a mask filler (a :class:`BonsaiMaskFiller`; any chain with
+    The chain must end in a mask filler (a :class:`BonsaiMaskFiller` or a
+    :class:`MaskFillingJointDetrender`; any chain with
     ``uses_variance_estimates``), whose output is what is dedispersed, and whose variance
     estimates the running estimator reads. Its parameters, and the seed that selects the noise
     put under the mask, are the chain's (in a chain file, the filler's element and the root key

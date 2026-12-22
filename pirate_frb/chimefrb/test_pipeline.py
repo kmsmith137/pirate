@@ -1261,8 +1261,9 @@ def _check_config_files(verbose=False):
     time geometry and seed (its root keys), and write back exactly the dict in the file: so a
     committed chain that 'make' was not rerun on after a change of the format, or of a
     transform's yaml keys, fails here. The production chains (rfi_21_03_07*.yml) must end in a
-    BonsaiMaskFiller whose prelude_timescale is its reweighting_timescale (as long as its weights
-    take to settle), and the chain's prelude_timescale must be the filler's. Any other file there
+    mask filler (rfi_21_03_07c.yml: a MaskFillingJointDetrender, the others a BonsaiMaskFiller) whose
+    prelude_timescale is its reweighting_timescale (as long as its weights take to settle), and the
+    chain's prelude_timescale must be the filler's. Any other file there
     is a dedispersion config (ChimeDedisperser's), which must parse.
 
     The directory is in the source tree, which a non-editable install does not have: then this
@@ -1270,7 +1271,7 @@ def _check_config_files(verbose=False):
 
     import glob
     from ..pirate_pybind11 import DedispersionConfig
-    from . import BonsaiMaskFiller
+    from . import BonsaiMaskFiller, MaskFillingJointDetrender
     from .utils import CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, read_yaml, source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
@@ -1289,7 +1290,8 @@ def _check_config_files(verbose=False):
                 f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
             if os.path.basename(path).startswith('rfi_21_03_07'):
                 f = chain.transforms[-1]
-                assert isinstance(f, BonsaiMaskFiller), f'{path}: expected the chain to end in a BonsaiMaskFiller'
+                cls = MaskFillingJointDetrender if path.endswith('07c.yml') else BonsaiMaskFiller
+                assert isinstance(f, cls), f'{path}: expected the chain to end in a {cls.__name__}'
                 assert f.prelude_timescale == f.reweighting_timescale == chain.prelude_timescale, \
                     (f'{path}: prelude_timescale {f.prelude_timescale} (chain: {chain.prelude_timescale}),'
                      f' reweighting_timescale {f.reweighting_timescale}')
@@ -1299,9 +1301,9 @@ def _check_config_files(verbose=False):
         else:
             DedispersionConfig.from_yaml(path)
 
-    # The two committed chains at least (rfi_21_03_07.yml, rfi_21_03_07b.yml), so that the check
+    # The three committed chains at least (rfi_21_03_07.yml, 07b and 07c), so that the check
     # cannot become vacuous unnoticed (e.g. if the chain files stopped being recognized above).
-    assert nchains >= nproduction >= 2, f'expected at least 2 chain files in {source_configs_dir()}, found {nchains}'
+    assert nchains >= nproduction >= 3, f'expected at least 3 chain files in {source_configs_dir()}, found {nchains}'
 
 
 def test_pipeline(iteration=0, rng=None, verbose=False):

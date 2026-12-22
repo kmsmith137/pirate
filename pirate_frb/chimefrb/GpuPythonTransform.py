@@ -18,10 +18,11 @@ class GpuPythonTransform(GpuTransform):
     A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in
     place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run.
     The block's time axis is ``nt_unpadded`` samples followed by ``nt_postpadding`` samples of
-    the data after them, which the chain sees as context (see :class:`GpuTransform`). Seven
+    the data after them, which the chain sees as context (see :class:`GpuTransform`). Eight
     transforms are C++, on :class:`GpuTransform` directly: the five ported RFI transforms
     (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper, GpuPolynomialDetrender,
-    GpuSplineDetrender), :class:`GpuJointDetrender` and :class:`BonsaiMaskFiller`; the two
+    GpuSplineDetrender), :class:`GpuJointDetrender`, :class:`BonsaiMaskFiller` and
+    :class:`MaskFillingJointDetrender`; the two
     pipeline classes, :class:`ExamplePythonTransform`, and anything you write in python
     are subclasses of this class. To write one::
 

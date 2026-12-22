@@ -1,0 +1,140 @@
+# Created with: pirate_frb cfrb mask_filling_chain configs/chimefrb/rfi_21_03_07b.yml --mask-fill-variance-floor 0.02 --mask-if-unconverged true --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --dt-sample 0.00098304 -w 130
+
+# Derived from configs/chimefrb/rfi_21_03_07b.yml: the same chain, with its last two elements,
+# GpuJointDetrender and BonsaiMaskFiller, replaced by one MaskFillingJointDetrender.
+
+# This is the "pirate" yaml format for a CHIMEFRB transform chain.
+# To read it:
+#   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)
+# (dt_sample, the length of a time sample in seconds, is needed if the chain has a mask filler)
+
+class_name: Pipeline
+nt_unpadded: 4096
+nt_postpadding: 1024
+seed: 0
+transforms:
+-   class_name: RfiMaskPipeline
+    transforms:
+    -   class_name: GpuBadChannelMask
+        freq_range: [400.0, 800.0]
+        mask_ranges:
+        - [440.2099609375, 440.4052734375]
+        - [417.1630859375, 417.626953125]
+        - [418.310546875, 419.2138671875]
+        - [781.8115234375, 786.6943359375]
+        - [627.1728515625, 641.40625]
+        - [449.9755859375, 450.4150390625]
+        - [453.2470703125, 453.3203125]
+        - [730.078125, 755.859375]
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: true}
+    - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6, mask_if_unconverged: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: time, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: time, sigma: 5.0, niter: 9, iter_sigma: 5.0, Df: 1, Dt: 1, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: none, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: GpuIntensityClipper, axis: freq, sigma: 5.0, niter: 9, iter_sigma: 3.0, Df: 2, Dt: 16, two_pass: false}
+    - {class_name: RfiMaskExtractor}
+- {class_name: MaskFillingJointDetrender, nt_node: 512, nfreq_intervals: 6, variance_timescale: 200.0, reweighting_timescale: 400.0,
+    prelude_timescale: 400.0, mask_fill_variance_floor: 0.02, mask_if_unconverged: true}

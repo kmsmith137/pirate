@@ -44,7 +44,7 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask fil
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. One that sets `uses_variance_estimates` (the mask filler) also gets the per-beam variance estimates `var_est`, of shape `(nbeams, 3, nfreq)`, also the caller's, passed whole to every element that uses it; and every launch gets the block's `beam_id` and `t0`, the absolute index of its first time sample. The chain's last element is normally the mask filler, `BonsaiMaskFiller`, whose output is what is dedispersed. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. One that sets `uses_variance_estimates` (the mask filler) also gets the per-beam variance estimates `var_est`, of shape `(nbeams, 3, nfreq)`, also the caller's, passed whole to every element that uses it; and every launch gets the block's `beam_id` and `t0`, the absolute index of its first time sample. The chain's last element is normally a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, whose output is what is dedispersed. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -65,6 +65,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Its state is the chain's variance estimates `var_est`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
+* - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
+  - *Subclass.* The other mask filler, in place of a `GpuJointDetrender` and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Not part of the old code; its numpy reference is `ReferenceMaskFillingJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -164,8 +166,8 @@ transform normally treats them all alike. A transform that keeps state from one 
 next passes its size, `pstate_nelts`, to the base class, and keeps the state in `pstate`, which
 the caller owns (zeroed at the start of a stream of blocks); one that reads or writes the
 variance estimates `var_est` passes `uses_variance_estimates=True`; the `GpuPythonTransform`
-docstring says how. The ported transforms, `GpuJointDetrender` and `BonsaiMaskFiller`
-are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+docstring says how. The ported transforms, `GpuJointDetrender`, `BonsaiMaskFiller` and
+`MaskFillingJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `launch_checked(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair. Everything after `rfi_mask`
@@ -248,6 +250,7 @@ GpuStdDevClipper
 GpuTransform
 GpuWiDownsamplingKernel
 GpuWrmsKernel
+MaskFillingJointDetrender
 Pipeline
 RfiMaskExtractor
 RfiMaskPipeline

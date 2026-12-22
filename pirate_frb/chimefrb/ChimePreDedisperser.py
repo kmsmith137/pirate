@@ -21,7 +21,8 @@ from .ChimeDequantizationKernel import ChimeDequantizationKernel
 class ChimePreDedisperser:
     """Runs a chimefrb transform chain on a stream of AssembledChunks, and hands back, one
     chunk at a time, the RFI mask the chain's :class:`RfiMaskExtractor` produces. With a chain
-    that ends in a mask filler (:class:`BonsaiMaskFiller`), the chain's output is also the input
+    that ends in a mask filler (:class:`BonsaiMaskFiller` or
+    :class:`MaskFillingJointDetrender`), the chain's output is also the input
     of :class:`ChimeDedisperser`.
 
     Chunks go in with :meth:`put_chunk`, masks come out with :meth:`get_rfimask`, each covering

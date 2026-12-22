@@ -4,7 +4,7 @@
 # It was converted from the "rf_pipelines" json format, using 'pirate_frb cfrb json2yaml'.
 # To read it:
 #   pipeline = pirate_frb.chimefrb.Pipeline.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)
-# (dt_sample, the length of a time sample in seconds, is needed if the chain has a BonsaiMaskFiller)
+# (dt_sample, the length of a time sample in seconds, is needed if the chain has a mask filler)
 
 class_name: Pipeline
 nt_unpadded: 4096

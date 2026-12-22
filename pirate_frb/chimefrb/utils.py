@@ -3,10 +3,10 @@ or legacy-json ``class_name`` into a class, the axis strings, and the yaml/json 
 Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Seven are C++, on that class directly:
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Eight are C++, on that class directly:
 the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
-GpuPolynomialDetrender, GpuSplineDetrender), GpuJointDetrender and BonsaiMaskFiller. A
-transform written in python subclasses :class:`GpuPythonTransform`, which
+GpuPolynomialDetrender, GpuSplineDetrender), GpuJointDetrender, BonsaiMaskFiller and
+MaskFillingJointDetrender. A transform written in python subclasses :class:`GpuPythonTransform`, which
 is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
 user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
@@ -111,18 +111,21 @@ SERIALIZATION.
   geometry the chain is meant to run at, and ``seed``, the chain's random seed, present if and
   only if a transform of the chain draws random numbers (:func:`chain_yaml_file_dict`). Only
   the root of a file carries them, and only the file readers (``read_yaml_file()``,
-  ``pirate_frb cfrb joint_chain`` and ``time_pipeline``, through
+  ``pirate_frb cfrb joint_chain``, ``mask_filling_chain`` and ``time_pipeline``, through
   :func:`chain_from_yaml_file_dict`) take them off; arguments of the same names override them.
   A ``from_yaml_dict()`` never sees them, so a nested container that carries them, or a root
   dict handed to ``from_yaml_dict()`` directly, is refused. ``pirate_frb cfrb joint_chain``
   derives a chain file from another, with its detrender pairs replaced by GpuJointDetrender
-  (:func:`joint_chain_file_dict`).
+  (:func:`joint_chain_file_dict`), and ``pirate_frb cfrb mask_filling_chain`` one from that, with
+  its last detrender and mask filler replaced by MaskFillingJointDetrender
+  (:func:`mask_filling_chain_file_dict`).
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
   the geometry) that the reader is given; and the seed, which the file stores once, at its
   root. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
   arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-  *, dt_sample=None, seed=None)`` for :class:`BonsaiMaskFiller`; a container's factory takes
+  *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
+  :class:`MaskFillingJointDetrender`); a container's factory takes
   the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
@@ -528,8 +531,8 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
 
 
 # CHIME's sample length in seconds, 384 FPGA counts of 2.56 us (bonsai's dt_sample). The default
-# --dt-sample of 'pirate_frb cfrb json2yaml' and 'joint_chain', which build a chain only to
-# validate it.
+# --dt-sample of 'pirate_frb cfrb json2yaml', 'joint_chain' and 'mask_filling_chain', which build a
+# chain only to validate it.
 CHIME_DT_SAMPLE = 0.00098304
 
 # The mask filler of CHIME's production bonsai config (bonsai_production_fixed_coarse_graining_
@@ -615,7 +618,7 @@ def pipeline_yaml_header(class_name, from_json=False):
     lines += ['To read it:',
               f'  pipeline = pirate_frb.chimefrb.{class_name}.read_yaml_file'
               '(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)',
-              '(dt_sample, the length of a time sample in seconds, is needed if the chain has a BonsaiMaskFiller)']
+              '(dt_sample, the length of a time sample in seconds, is needed if the chain has a mask filler)']
 
     return ''.join(f'# {line}\n' for line in lines) + '\n'
 
@@ -813,6 +816,46 @@ def joint_chain_file_dict(d, nt_postpadding, nt_node, nfreq_intervals, mask_if_u
     root['nt_postpadding'] = nt_postpadding
     root.update((k, v) for (k, v) in out.items() if k not in root)
     return root
+
+
+def mask_filling_chain_file_dict(d, mask_fill_variance_floor, mask_if_unconverged):
+    """A chain file's dict with its last two elements, a :class:`GpuJointDetrender` and a
+    :class:`BonsaiMaskFiller`, replaced by one :class:`MaskFillingJointDetrender`: the conversion that
+    ``pirate_frb cfrb mask_filling_chain`` writes out (``configs/chimefrb/rfi_21_03_07c.yml`` is made from
+    ``rfi_21_03_07b.yml`` this way).
+
+    ``d`` is the dict of a chain FILE, root keys included. The new element has the detrender's splines
+    (``nt_node``, ``nfreq_intervals``), the filler's three timescales, and the two arguments. The
+    detrender's own ``mask_if_unconverged`` is dropped. Everything else is copied, a GpuJointDetrender
+    inside an RfiMaskPipeline included.
+
+    Raises ValueError if the root is not a Pipeline that ends in these two elements, in this order, each
+    with exactly its yaml keys. ``d`` is not modified, and nothing is built here: the caller builds
+    the result to validate it."""
+    from .cpp_transforms import BONSAI_MASK_FILLER_YAML_KEYS, JOINT_DETRENDER_YAML_KEYS
+
+    def fail(msg):
+        raise ValueError(f'mask_filling_chain_file_dict: {msg}')
+
+    if not isinstance(d, dict):
+        fail(f'expected the dict of a chain file, got {type(d).__name__}')
+    ts = d.get('transforms')
+    if (d.get('class_name') != 'Pipeline') or not isinstance(ts, list):
+        fail(f"expected a chain file whose root is a Pipeline, got class_name {d.get('class_name')!r}")
+    names = [(t.get('class_name') if isinstance(t, dict) else None) for t in ts[-2:]]
+    if names != ['GpuJointDetrender', 'BonsaiMaskFiller']:
+        fail(f'expected the last two elements of the chain to be a GpuJointDetrender and a BonsaiMaskFiller, got {names}')
+    for (t, keys) in zip(ts[-2:], (JOINT_DETRENDER_YAML_KEYS, BONSAI_MASK_FILLER_YAML_KEYS)):
+        if set(t) != {'class_name', *keys}:
+            fail(f"expected the {t['class_name']} to have the keys {sorted(keys)}, got {sorted(set(t) - {'class_name'})}")
+
+    (joint, filler) = ts[-2:]
+    new = {'class_name': 'MaskFillingJointDetrender', 'nt_node': joint['nt_node'], 'nfreq_intervals': joint['nfreq_intervals'],
+           **{k: filler[k] for k in BONSAI_MASK_FILLER_YAML_KEYS},
+           'mask_fill_variance_floor': mask_fill_variance_floor, 'mask_if_unconverged': mask_if_unconverged}
+    out = copy.deepcopy(d)
+    out['transforms'][-2:] = [new]
+    return out
 
 
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml
