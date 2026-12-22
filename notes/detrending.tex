@@ -69,6 +69,9 @@ with something before dedispersion. These notes describe the current plan for bo
 \item \S\ref{sec:jd} describes the projection detrender that pirate now has: {\tt GpuJointDetrender}, a joint
   least-squares fit of cubic splines in time (per channel) and in frequency (per time sample), solved
   iteratively by CUDA kernels. It covers the splines, the solver, every numerical choice, and the kernels.
+\item \S\ref{sec:mf} describes {\tt MaskFillingJointDetrender}, which runs the fill of \S\ref{sec:proj} with the
+  detrender of \S\ref{sec:jd} (designed, not yet implemented). Its central design goal is that the data it
+  outputs carry slowly varying weights (\S\ref{sec:mf_intro}).
 \item \S\ref{sec:bd} lists the known cases where its numerics break down or depart from the exact projection,
   each with a recipe to reproduce it.
 \end{itemize}
@@ -78,7 +81,7 @@ pipeline's two detrender pairs in {\tt configs/chimefrb/rfi\_21\_03\_07b.yml}. I
 detrender's output of \S\ref{sec:proj} with uniform weights, $M D_M d$, which is the inner fit of the
 posterior-sample fill when the noise variance is uniform over the fit window. The fill of \S\ref{sec:proj} is {\em not}
 implemented yet: the CHIME chain still fills masked samples with plain white noise (scheme S\_cur,
-Appendix~\ref{app:other_schemes}).
+Appendix~\ref{app:other_schemes}). Its design, {\tt MaskFillingJointDetrender}, is in \S\ref{sec:mf}.
 
 {\bf The older detrenders.} pirate's earlier detrenders -- the moving local polynomial fit Lps1d, the fixed-lag
 Kalman filter Kf1d, and the 2-d spline detrender Lps2d -- are described in \dtoldnotes{Time detrending algorithm
@@ -549,6 +552,7 @@ splines from \S\ref{sec:jd} (BS in time, CHIME's spline space in frequency); The
   estimates passed to the detrender's weights, through a regularized model $\hat N$ (\S\ref{sec:jd_overview},
   \S\ref{sec:proj_reg}), streaming with SP, and a trigger
   normalization that includes the outer detrender's suppression and its phase dependence (\S\ref{sec:bd_phase}).
+  The design that will do all this, {\tt MaskFillingJointDetrender}, is in \S\ref{sec:mf}.
 \item {\bf Cost of the full fill}, from the proof of concept at CHORD size (32768 channels, 2048-sample chunks,
   L40S): two applications back to back take 3.7--4.2 ms per beam and chunk, 11--12\% of a GPU at 60 beams.
 \end{itemize}
@@ -1188,6 +1192,112 @@ weights and noise of uniform variance, no output sample with variance above the 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
+\section{The mask-filling joint detrender (MaskFillingJointDetrender)}
+\label{sec:mf}
+
+{\bf Status (2026-12-22).} Designed, not implemented. This section records the design as it is decided. The design
+discussion and its evidence (dense numerical checks, and GPU tests on real CHIME data) are in the scratch directories
+\texttt{mask\_filling\_joint\_detrender/} ({\tt plan.md}, issues O1--O11) and \texttt{kappa\_test/}.
+
+\subsection{Inputs, outputs, and the central design goal}
+\label{sec:mf_intro}
+
+{\tt MaskFillingJointDetrender} is a chimefrb transform (a {\tt GpuTransform}). It carries out the posterior-sample
+fill of \S\ref{sec:proj}, with the regularized noise model of \S\ref{sec:proj_reg}, using the joint spline detrender
+of \S\ref{sec:jd} three times. It is the last element of the chain {\tt configs/chimefrb/rfi\_21\_03\_07c.yml}, where
+it replaces the pair {\tt GpuJointDetrender} + {\tt BonsaiMaskFiller} that ends {\tt rfi\_21\_03\_07b.yml}; the
+{\tt RfiMaskPipeline} before it is 07b's.
+
+{\bf Inputs} (per beam and block, through {\tt launch()}):
+\begin{itemize}
+\item the intensity $d$ on the padded block ({\tt nt\_unpadded} + {\tt nt\_postpadding} samples), which is replaced
+  in place;
+\item the RFI mask $M$, bit-packed at the mask resolution, as made by the {\tt RfiMaskPipeline};
+\item {\tt var\_est}, the running variance-estimate state $(V_f, D_f, W_f)$ of each channel, read and updated (the
+  transform sets {\tt uses\_variance\_estimates});
+\item {\tt pstate}: the raw lookback of fit 1's input (the intensity and mask of the last {\tt nt\_node} unpadded
+  samples of the previous block), and the per-segment $V$ and $W$ of those samples;
+\item {\tt beam\_id}, {\tt t0} and the chain file's {\tt seed}, which key the counter-based random numbers, and
+  {\tt dt\_sample}, from the chain reader;
+\item yaml parameters:
+  \begin{itemize}
+  \item the spline geometry: {\tt nt\_node}, {\tt nfreq\_intervals};
+  \item bonsai's timescales: {\tt variance\_timescale}, {\tt reweighting\_timescale}, {\tt prelude\_timescale};
+  \item the variance floor {\tt mask\_fill\_variance\_floor}: $f_{\rm floor}$, which is $1/\kappa$ (0.02 in 07c);
+  \item {\tt mask\_if\_unconverged}.
+  \end{itemize}
+\end{itemize}
+
+{\bf Outputs:}
+\begin{itemize}
+\item the intensity, replaced by $x = W D_W z$ on the padded block (the unpadded part goes on to dedispersion): data
+  whose only weights are the slowly varying $W_{ft}$, and whose statistics do not depend on the mask (Theorems E
+  and W, Proposition R);
+\item {\tt var\_est} after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
+  normalization uses (bonsai's normalization, unchanged for now);
+\item the RFI mask, unchanged except after a failed fit (below);
+\item the next block's {\tt pstate}.
+\end{itemize}
+
+{\bf Inside one launch} (one beam; the window is the lookback followed by the padded block, as in
+\S\ref{sec:jd_window}):
+\begin{enumerate}
+\item {\em Fit 1}, weight $M$, on $d$: the residual $r = M D_M d$ on the whole window, lookback included.
+\item {\em Variance estimation}, bonsai's logic, on $r$ over the unpadded block: the running $V_{ft}$ and $W_{ft}$,
+  updated every 32 samples. Over the postpadding they are held at their block-end values; over the lookback they
+  are the stored ones. The model of \S\ref{sec:proj_reg} is $\hat N_{ft} = \max(V_{ft},\, f_{\rm floor}\, \bar V)$,
+  where $\bar V$ is the exact median of the block-end $V_f$ over the channels that have an estimate.
+\item {\em Fit 2}, the inner fit, weight $M \hat N^{-1}$, on $r + n''$, then the fill
+  $z = M D_{M\hat N^{-1}}(r + n'') - M n'' + (1-M)\, n'$. Here $n'$ has variance $V$ at masked samples and $n''$ has
+  variance $2\hat N - V$ at valid ones (Proposition R); both come from one counter-based field of uniform random
+  numbers. Since $M D_X (M D_M d) = M D_X d$ for $X = M\hat N^{-1}$, fitting $r$ is the same as fitting $d$.
+\item {\em Fit 3}, the outer fit, weight $W = W_{ft}$, on $z$: $x = W D_W z$. It never uses the RFI mask.
+\end{enumerate}
+
+{\bf The central design goal: $W$ varies slowly.} The purpose of the mask filler is to turn irregularly masked data
+into data with {\em slowly varying weights}. The irregular mask is absorbed inside the transform, by the inner fit's
+weights $M\hat N^{-1}$ and by the simulated noise. What leaves the transform carries only $W_{ft}$, which moves by
+at most $32\, {\tt dt\_sample} / {\tt reweighting\_timescale} \approx 7.9\times10^{-5}$ per 32-sample segment (at
+least 400 s to change by 1). Dedispersion, peak finding and the trigger normalization then never need the mask. A
+mechanism that makes $W$ jump is therefore a design error, even where the theorems would allow it. This goal drives
+several decisions:
+\begin{itemize}
+\item {\em Failed fits ({\tt mask\_if\_unconverged}).} With the option set, a beam whose fit is flagged in a block
+  (any of the three fits; \S\ref{sec:jd_solver}) is treated as masked over its whole window: $M = 0$, {\em not}
+  $W = 0$. Then $\hat P = 0$ and $z = n'$, so $x = W D_W n'$ has exactly the covariance of the no-mask reference,
+  $W D_W N D_W^T W$ (Theorem E holds for every mask, the fully masked one included). The block's signal is lost, but
+  the output's statistics and the variance record stay right, and $W$ keeps varying slowly. Details:
+  \begin{itemize}
+  \item Fits 1 and 2 are not rerun, since $z = n'$ does not depend on them. Fit 3 is run on $n'$ over the whole
+    window, lookback included, so that nothing from a failed fit reaches the output.
+  \item If fit 1 failed, the variance estimator treats the block as fully masked: $V$ is frozen, and $W$ moves by
+    at most 1\%.
+  \item The lookback stored for the next block is all-masked (``no history''), so a pathological block cannot seed
+    the next fit.
+  \item The block's RFI mask is cleared, so that the mask reports what the fill did.
+  \end{itemize}
+  Zeroing the output instead would leave a 4-s hole in the effective weights ($W$ jumping to 0 and back) that the
+  variance record does not see. Only if fit 3 fails even on pure noise is the block zeroed, with $W = 0$ written to
+  the record. Outputting $W n'$ without the outer fit is not an option: it lacks the outer detrender's variance
+  suppression, which is large for long kernels at low DM (\S\ref{sec:proj_exact}, the Corollary). Without the option,
+  unconverged results are used as they are.
+\item {\em No zeroing where the floor binds.} Proposition R(c) makes the output exact by setting $W = 0$ where the
+  floor binds. That would switch channels in and out of the output segment by segment, so it is not used: $W =
+  W_{ft}$ there too. By Proposition R(b) the error is then confined to the statistics that involve floored samples.
+  In a dense check (\texttt{mask\_filling\_joint\_detrender/w\_on\_floored\_check.py}: the joint spline basis,
+  64 channels, one or two nearly dead channels floored) the relative error of boxcar variances is at most 0.4\% for
+  an 8-channel subband containing a floored channel, and at most 0.16\% for any other single channel. On real CHIME
+  data the floor binds far more rarely: about $10^{-4}$ of live (channel, chunk) pairs at $f_{\rm floor} = 0.02$.
+\item {\em Weights per 32-sample segment.} $\hat N$ and $W$ follow bonsai's 32-sample updates instead of being
+  held constant over a block, which would make $W$ step at every block boundary.
+\item {\em No mask in the outer fit.} The outer weights are $W_{ft}$ alone. A fit weighted by the current mask,
+  $W D_{WM}$, would make the output's variance depend on the mask sample by sample (\S\ref{sec:proj_weights}).
+\item {\em Dead channels} need no separate step: as in bonsai, a channel that stays masked has its $W_{ft}$ decay to
+  0 at the same slow rate, and a channel that has never been valid has $W = 0$.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
 \section{Known numerical breakdowns and open issues}
 \label{sec:bd}
 
@@ -1686,6 +1796,8 @@ $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_
 $A$, $G_X$ & modes (columns); weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
 $P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
 $n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both; with a regularized model, variances $N$ and $2\hat N - N$ & \ref{sec:proj_notation}, \ref{sec:proj_reg} \\
+$V_{ft}$, $W_{ft}$ & bonsai's running variance estimate and weight, per channel and 32-sample segment & \ref{sec:mf_intro} \\
+$f_{\rm floor}$, $\bar V$ & {\tt mask\_fill\_variance\_floor} ($1/\kappa$); the median of the block-end $V_f$ & \ref{sec:mf_intro} \\
 $\hat N$, $\Delta$ & regularized noise model of the inner weights (e.g.\ a floor); $\hat N - N$ & \ref{sec:proj_reg} \\
 $\hat P$, $\hat z$, ${\cal F}$ & $M B_{M\hat N^{-1}}$; the fill with weights $M\hat N^{-1}$; valid samples with $\Delta \ne 0$ & \ref{sec:proj_reg} \\
 $C'$, $C''$ & covariances of $n'$ and $n''$ in Proposition~R & \ref{sec:proj_reg} \\
