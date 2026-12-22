@@ -1760,6 +1760,26 @@ def _sec_chimefrb(rep, ndraw):
                  sum(r['joint_minus_one_pass'] > r['tol'] for r in well), len(recs), (20, 85),
                  'weights that vary enough to tell the two apart')
 
+    # ---- The mask-filling joint detrender's recipe (test_mask_filling_recipe)
+
+    from ..chimefrb import test_mask_filling_joint_detrender as mft2
+
+    rep.section('chimefrb.test_mask_filling_joint_detrender: random_recipe_problem()', subtitle=f'{ndraw} draws',
+                consumer='test --cfrb: test_mask_filling_recipe')
+    (binds, noest, masked, dead) = (0, 0, 0, 0)
+    for _ in range(ndraw):
+        (ref, m, V, W) = mft2.random_recipe_problem(rng)
+        (vbar, w2, _) = ref.noise_model(V, np.stack([V[:, -1]] * 3))
+        binds += ((V > 0) & (V < ref.variance_floor * vbar)).any()
+        noest += (V == 0).any()
+        masked += (m.mean() < 0.98)
+        dead += (W == 0).any()
+    rep.rate('the variance floor binds somewhere', binds, ndraw, (40, 90),
+             'the variance of n\'\' differs from V and from Nhat only then')
+    rep.rate('a channel without an estimate (V = 0)', noest, ndraw, (12, 40), 'gets the median, not the floor')
+    rep.rate('more than 2% masked', masked, ndraw, (70, 100), 'a mask that could be visible')
+    rep.rate('a dead channel (W = 0)', dead, ndraw, (30, 70), 'left out of the outer fit')
+
     # ---- joint_chain_file_dict()'s cases
 
     rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',

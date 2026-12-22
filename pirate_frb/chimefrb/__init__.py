@@ -72,6 +72,10 @@ from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 # re-exported either.
 from .ReferenceJointDetrender import ReferenceJointDetrender
 
+# The numpy reference of the detrender that also fills the mask: the joint detrender's fits, bonsai's
+# variance estimator and simulated noise, combined so that the output does not depend on the mask.
+from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
+
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
 from .RfiMaskExtractor import RfiMaskExtractor

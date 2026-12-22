@@ -447,6 +447,7 @@ PYFILES = \
   pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceJointDetrender.py \
+  pirate_frb/chimefrb/ReferenceMaskFillingJointDetrender.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
@@ -494,6 +495,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_compare_runs.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_joint_detrender.py \
+  pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \

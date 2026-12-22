@@ -80,8 +80,8 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     Parameters
     ----------
     d : numpy.ndarray
-        Intensity, shape (nfreq, nt), float64. Its values where ``x == 0`` are not used, and may
-        be anything (NaN included).
+        Intensity, shape (..., nfreq, nt), float64: one or many fits with the same weights. Its values
+        where ``x == 0`` are not used, and may be anything (NaN included).
     x : numpy.ndarray
         The weighting X = M W, shape (nfreq, nt), float64, >= 0. A sample is valid where x > 0.
     nt_node : int
@@ -92,20 +92,20 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     Returns
     -------
     (out, lam) : (numpy.ndarray, numpy.ndarray)
-        ``out``, shape (nfreq, nt): ``d`` minus the fitted baseline at valid samples, 0 elsewhere.
+        ``out``, the shape of ``d``: ``d`` minus the fitted baseline at valid samples, 0 elsewhere.
         ``lam``: the eigenvalues of the Gram matrix scaled to unit diagonal, divided by the
         largest, in ascending order; those above :data:`RCOND` were kept. They tell how well the
         valid samples constrain the fit: the smallest kept one sets the precision of ``out``
         (about float64 epsilon divided by it). Empty if no sample is valid.
     """
-    (nfreq, nt) = d.shape
-    assert x.shape == d.shape
+    (nfreq, nt) = x.shape
+    assert d.shape[-2:] == x.shape
     assert (nt_node >= 1) and (nt % nt_node == 0)
     assert nfreq_intervals >= 1
 
     valid = (x > 0)
     if not valid.any():
-        return (np.zeros((nfreq, nt)), np.zeros(0))
+        return (np.zeros(d.shape), np.zeros(0))
 
     # Select, never multiply: 0 * NaN is NaN.
     xd = np.where(valid, x * np.where(valid, d, 0.0), 0.0)
@@ -133,7 +133,8 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     G[na:, :na] = G[:na, na:].T
 
     # The right-hand side A^T X d, in the same order.
-    rhs = np.concatenate([(xd @ At).ravel(), (xd.T @ Af).ravel()])
+    lead = d.shape[:-2]
+    rhs = np.concatenate([(xd @ At).reshape(lead + (na,)), (np.swapaxes(xd, -1, -2) @ Af).reshape(lead + (nt * pf,))], axis=-1)
 
     # Pseudo-inverse. Scaling to unit diagonal first puts the two families of splines, whose
     # norms differ a lot, on the same footing; a column with no valid sample (diagonal 0) gets
@@ -143,12 +144,12 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     (lam, V) = np.linalg.eigh(s[:, None] * G * s[None, :])
     keep = (lam > RCOND * lam[-1])
     Vk = V[:, keep]
-    coeffs = s * (Vk @ ((Vk.T @ (s * rhs)) / lam[keep]))
+    coeffs = s * ((((s * rhs) @ Vk) / lam[keep]) @ Vk.T)
     lam = lam / lam[-1]
 
-    a = coeffs[:na].reshape(nfreq, pt)
-    b = coeffs[na:].reshape(nt, pf)
-    baseline = a @ At.T + Af @ b.T
+    a = coeffs[..., :na].reshape(lead + (nfreq, pt))
+    b = coeffs[..., na:].reshape(lead + (nt, pf))
+    baseline = a @ At.T + Af @ np.swapaxes(b, -1, -2)
     out = np.where(valid, np.where(valid, d, 0.0) - baseline, 0.0)
     return (out, lam)
 
@@ -156,8 +157,8 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
 def row_fits(y, x, A):
     """The weighted least-squares fit of each row of ``y`` by the columns of ``A``, row by row.
 
-    ``y`` and ``x`` (the weights, >= 0) have shape (nrows, n), ``A`` has shape (n, p). Returns the
-    fits, shape (nrows, n), defined at every sample. ``y`` is not used where x == 0. The
+    ``y`` has shape (..., nrows, n), ``x`` (the weights, >= 0) shape (nrows, n), ``A`` shape (n, p). Returns
+    the fits, the shape of ``y``, defined at every sample. ``y`` is not used where x == 0. The
     pseudo-inverse is :func:`joint_detrend`'s: per row, eigenvalues of the Gram matrix scaled to unit
     diagonal, dropped below :data:`RCOND` times the largest."""
     xy = np.where(x > 0, x * np.where(x > 0, y, 0.0), 0.0)
@@ -167,7 +168,7 @@ def row_fits(y, x, A):
     (lam, V) = np.linalg.eigh(s[:, :, None] * G * s[:, None, :])
     keep = lam > RCOND * np.maximum(lam[:, -1:], 1.0e-300)
     inv = np.where(keep, 1.0 / np.where(keep, lam, 1.0), 0.0)
-    coeffs = s * np.einsum('rij,rj,rkj,rk->ri', V, inv, V, s * (xy @ A))
+    coeffs = s * np.einsum('rij,rj,rkj,...rk->...ri', V, inv, V, s * (xy @ A), optimize=True)
     return coeffs @ A.T
 
 
@@ -179,11 +180,11 @@ def one_pass_detrend(d, x, nt_node, nfreq_intervals):
     With P_t and P_f the two weighted fits, this is (1 - P_f)(1 - P_t) d. The frequency fit comes
     last, so its normal equations hold exactly at every sample: A_f^T (x out) = 0. If x is a function
     of channel times a function of time, the result is the joint fit's."""
-    At = basis_matrix(d.shape[1], d.shape[1] // nt_node)
-    Af = basis_matrix(d.shape[0], nfreq_intervals)
+    At = basis_matrix(x.shape[1], x.shape[1] // nt_node)
+    Af = basis_matrix(x.shape[0], nfreq_intervals)
     valid = (x > 0)
     r = np.where(valid, np.where(valid, d, 0.0) - row_fits(d, x, At), 0.0)
-    return np.where(valid, r - row_fits(r.T, x.T, Af).T, 0.0)
+    return np.where(valid, r - np.swapaxes(row_fits(np.swapaxes(r, -1, -2), x.T, Af), -1, -2), 0.0)
 
 
 class ReferenceJointDetrender:
