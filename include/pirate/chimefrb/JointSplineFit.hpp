@@ -58,8 +58,9 @@ private:
 //     fit.solve(a, stream);
 //     fit.write_output(a, stream);
 //
-// solve() and write_output() may be called again with other weights, on the same window mask.
-// Between them, a caller that cares whether the solve converged runs jd_launch_failure_test().
+// solve() and write_output() may be called again with other weights, on the same window mask. After
+// solve(), a caller that cares whether it converged runs jd_launch_failure_test(): before the next
+// solve(), and before write_output() if the output form is jd_out_fill, which depends on it.
 
 class JointSplineFit
 {

@@ -271,9 +271,9 @@ differs by up to 14% (of the larger of the two) for a few chunks in the channels
 of the last detrender and `BonsaiMaskFiller` together, in `configs/chimefrb/rfi_21_03_07c.yml`. In the
 other chains the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
-new class combines the two steps so that the mask leaves no trace in the variance (exactly, within
-one block and its lookback; see `notes/detrending.tex` for the theory). A launch makes three joint
-spline fits, `GpuJointDetrender`'s on the same window, on the GPU without a host round trip:
+new class combines the two steps so that the mask leaves no trace in the variance (within one block and
+its lookback; see `notes/detrending.tex` for the theory, and the limit below). A launch makes three
+joint spline fits, `GpuJointDetrender`'s on the same window, on the GPU without a host round trip:
 
 - fit 1, weighted by the mask, whose residual feeds bonsai's running estimates of variance and
   weight, V and W, one value per channel and 32 samples (the arithmetic of `BonsaiMaskFillingKernel`,
@@ -285,17 +285,24 @@ spline fits, `GpuJointDetrender`'s on the same window, on the GPU without a host
 - fit 3, weighted by W and not by the mask, whose residual times W is the output. It is one pass,
   the time fit and then the frequency fit, not iterated, so it cannot fail.
 
-So the output carries only the slowly varying weights W. A beam in which fit 1 or 2 fails to converge
-(a residual above 1e-2, or not a number) is treated as fully masked for the block, if
-`mask_if_unconverged` is set: its output is noise, its mask is cleared and the next block gets no
-lookback from it, but W still varies slowly. The counters `failed_counts` and `floored_counts` say how
-often this happens, and how many channels are at the variance floor. As `RfiMaskExtractor` sits
-inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does not show such blocks. The
-raw lookback of `nt_node` samples is part of its pstate (36 MB per beam at 16384 channels). The noise is
-the same function of (seed, beam id, channel, sample) as `BonsaiMaskFiller`'s. The three fits share their
-code with `GpuJointDetrender`, through the helper class `JointSplineFit`. The numpy reference
-`ReferenceMaskFillingJointDetrender` defines the operation, and its test checks it against the theory by
-computing covariances exactly.
+So the output carries only the slowly varying weights W. There is one known limit. Fit 2 works on fit
+1's residual, which is equivalent to fitting the data as long as fit 2 keeps every spline that fit 1 has
+removed. The solver drops splines that the valid samples barely constrain, and the two fits have different
+weights: at a time sample where a frequency spline is right at the cutoff, fit 1 can keep it and fit 2
+drop it, and the variance at that sample is then off. This was seen in small tests with one valid mask
+channel out of four, and at none of 2.56 million samples of real CHIME masks.
+
+A beam in which fit 1 or 2 fails (it does not converge, with a relative residual above 1e-2, or
+breaks down numerically on non-finite or huge data) is treated as fully masked for the block, if
+`mask_if_unconverged` is set, and always after a breakdown: its output is noise, its mask is cleared
+and the next block gets no lookback from it, but W still varies slowly. The counters `failed_counts`
+and `floored_counts` say how often this happens, and how many channels are at the variance floor. As
+`RfiMaskExtractor` sits inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does
+not show such blocks. The raw lookback of `nt_node` samples is part of its pstate (36 MB per beam at
+16384 channels). The noise is the same function of (seed, beam id, channel, sample) as
+`BonsaiMaskFiller`'s. The three fits share their code with `GpuJointDetrender`, through the helper
+class `JointSplineFit`. The numpy reference `ReferenceMaskFillingJointDetrender` defines the
+operation, and its test checks it against the theory by computing covariances exactly.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.

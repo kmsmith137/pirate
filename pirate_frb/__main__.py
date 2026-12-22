@@ -2030,7 +2030,7 @@ def parse_cfrb_joint_chain(subparsers):
                         help="GpuJointDetrender's number of equal frequency intervals")
     parser.add_argument('--mask-if-unconverged', required=True, choices=['true', 'false'],
                         help="GpuJointDetrender's mask_if_unconverged (clear a beam's mask for the block if its"
-                             " solve does not converge)")
+                             " solve fails: a relative residual above 1e-2, or a numerical breakdown)")
     _add_derived_chain_args(parser)
 
 

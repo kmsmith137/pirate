@@ -320,7 +320,7 @@ void MaskFillingJointDetrender::_fill_args(MfArgs &m, Array<float> &intensity, A
     JdArgs &a = m.jd;
     _fit.init_args(a, intensity.data, rfi_mask.data, pstate.data, _pstate_beam_stride);
 
-    // A failure takes effect with mask_if_unconverged, and a NaN always does.
+    // A failure takes effect with mask_if_unconverged, and a numerical breakdown (jd_flag_nan) always does.
     a.mask_if_unconverged = mask_if_unconverged ? 1 : 0;
     a.nan_takes_effect = 1;
     a.out_look = 1;

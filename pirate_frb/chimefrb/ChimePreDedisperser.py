@@ -4,7 +4,7 @@ chain that ends in a mask filler, the chain's output is also the dedisperser's i
 
 The driver that turns the pieces of this subpackage into the front half of the old CHIME
 search: chunks in (AssembledChunkReader), decode (ChimeDequantizationKernel), the chain
-(Pipeline, normally ending in the mask filler BonsaiMaskFiller), the mask out
+(Pipeline, normally ending in a mask filler), the mask out
 (RfiMaskExtractor), and the filled block to ChimeDedisperser. See the class docstring for the
 contract, and 'pirate_frb cfrb reproduce_rfimask' for the comparison against the masks the
 telescope saved.
@@ -64,8 +64,8 @@ class ChimePreDedisperser:
     thread blocked in either call. Use it as a context manager to have ``stop()`` called on the
     way out.
 
-    THE MASK FILLER. A chain with ``uses_variance_estimates`` set (one that holds a
-    :class:`BonsaiMaskFiller`, normally as its last element) is launched with the variance
+    THE MASK FILLER. A chain with ``uses_variance_estimates`` set (one that holds a mask filler,
+    normally as its last element) is launched with the variance
     estimates ``var_est`` (see :class:`GpuTransform`), which the class allocates, zero at the
     start and carried from block to block. The filler fills the masked samples of the block's
     unpadded part in place, so ``x``, the unpadded part of the chain's output (a view of

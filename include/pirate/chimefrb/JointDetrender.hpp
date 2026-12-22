@@ -36,8 +36,9 @@ namespace chimefrb {
 // and their factorization, which need more precision. At most 'maxiter' (16) iterations per beam
 // and launch. A beam whose solve does not reach a relative residual of 3e-5 is FLAGGED. That is
 // often harmless (the residual can stall just above 3e-5, at the float32 floor), so a solve has
-// FAILED only if the beam is flagged and its final relative residual is above 1e-2, or is NaN or
-// infinite. With mask_if_unconverged = true, a failed beam has its RFI mask cleared over the whole
+// FAILED only if the beam is flagged and its final relative residual is above 1e-2, or if the solve
+// broke down numerically (its squared residual norm is NaN, infinite or negative, from non-finite or huge
+// data). With mask_if_unconverged = true, a failed beam has its RFI mask cleared over the whole
 // padded block (the only way this class changes the mask), and its lookback reset to "no history".
 //
 // PERSISTENT STATE. pstate holds, per beam, this launch's INPUT, intensity and mask words, at the

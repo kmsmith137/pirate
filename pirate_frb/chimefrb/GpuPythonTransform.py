@@ -103,7 +103,7 @@ class GpuPythonTransform(GpuTransform):
 
     (The time geometry, ``nt_unpadded`` and ``nt_postpadding``, is read from the root of the
     file, and the arguments of those names override it; ``dt_sample``, the length of a time
-    sample in seconds, is needed if the chain has a :class:`BonsaiMaskFiller`.) A transform
+    sample in seconds, is needed if the chain has a mask filler.) A transform
     whose factory needs a value that its yaml dict does not hold -- the length of a time sample
     ``dt_sample``, or the chain's random seed, which a file stores at its root -- names it in the
     class attribute ``yaml_context_keys`` and takes it as a keyword argument of

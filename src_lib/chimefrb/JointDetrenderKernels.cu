@@ -17,8 +17,9 @@
 //      preconditioned conjugate gradients on the frequency coefficients b, at most maxiter
 //      iterations; a beam freezes when converged (and must not iterate further: the system is
 //      singular, and in float32 further iterations diverge). C = A_t^T X A_f is the "coupling".
-//   5. The failure test: which beams' solves failed; the counters.
-//   6. Pass 2: out = M (d - A_t a - A_f b) on the block.
+//   5. Pass 2: out = M (d - A_t a - A_f b) on the block (or another output form, see jd_pass2()).
+//   6. The failure test: which beams' solves failed; the counters. It runs before pass 2 if the output
+//      form is jd_out_fill, the only one that depends on it.
 //   7. If asked for: a failed beam's mask is cleared, in rfi_mask and in pstate.
 //
 // ROWS. A "group" is 16 consecutive channels. A "row" is a group together with one frequency

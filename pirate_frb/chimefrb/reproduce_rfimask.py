@@ -8,8 +8,8 @@ side: the files must be consecutive, they are trimmed at either end to whole blo
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
 of the four (saved, new) x (masked, unmasked) combinations. With a chain whose nt_postpadding is
 not 0, the last block has no postpadding and is not processed (see ChimePreDedisperser): its
-files are listed, and not compared. A chain that ends in a mask filler (BonsaiMaskFiller, as in
-configs/chimefrb/) runs it too, at the files' sample length; it does not change the masks, which
+files are listed, and not compared. A chain that ends in a mask filler (as those in
+configs/chimefrb/ do) runs it too, at the files' sample length; it does not change the masks, which
 are taken before it.
 """
 

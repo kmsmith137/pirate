@@ -44,13 +44,20 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 // So the output carries only the SLOWLY VARYING weights W (at most w_clamp per segment). Anything
 // that made W jump would be a design error.
 //
+// A LIMIT. The mask leaves no trace in the variance as long as fit 2, which works on fit 1's residual,
+// keeps every spline that fit 1 has removed. The solver drops splines that the valid samples barely
+// constrain, and the two fits have different weights. So at a time sample where a frequency spline is right
+// at the dropping cutoff, fit 1 can keep it and fit 2 drop it, and the variance at that sample is then
+// off. This takes a sample with very few valid channels in some part of the band: it was seen with one valid
+// mask channel out of four, and at none of 2.56 million samples of real CHIME masks.
+//
 // FAILED FITS. Fits 1 and 2 are iterative and can fail (GpuJointDetrender says when). With
 // mask_if_unconverged = true, a beam with a failed fit is treated as if the whole block were masked:
 // z = n' everywhere, the RFI mask of the padded block is cleared, and the next block gets no
 // lookback; if fit 1 failed, the estimator sees a masked block too. The output is then still
-// statistically right, and W still varies slowly. With false, a failure is only counted, unless the
-// fit's residual is not a number, which is always treated this way. Fit 3 does not iterate, and
-// cannot fail.
+// statistically right, and W still varies slowly. With false, a failure is only counted, unless it is
+// a numerical breakdown (jd_flag_nan: the squared residual norm is NaN, infinite or negative, from
+// non-finite or huge data), which is always treated this way. Fit 3 does not iterate, and cannot fail.
 //
 // The RFI mask is otherwise unchanged. The intensity is replaced by x on all nt_padded samples; as
 // for every transform, the postpadding's output is not meant to be used (V and W are held there).
