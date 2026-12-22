@@ -52,8 +52,8 @@ import yaml
 from . import GpuJointDetrender, Pipeline, RfiMaskPipeline
 from .ReferenceJointDetrender import RCOND, ReferenceJointDetrender, basis, basis_matrix, hermite, joint_detrend
 from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
-from .utils import (chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask, transform_from_yaml_dict,
-                    unpack_rfi_mask, yaml_root_geometry, yaml_string)
+from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask,
+                    transform_from_yaml_dict, unpack_rfi_mask, yaml_string)
 
 
 # Tolerances of the reference's tests (_tolerance()). A comparison of two float64 projections
@@ -1272,8 +1272,7 @@ def test_joint_chain(iteration=0, rng=None):
     assert yaml.safe_load(yaml_string(out)) == out
 
     (B, F, C, U) = case['geom']
-    (d, U2, P2) = yaml_root_geometry(out)
-    chain = transform_from_yaml_dict(d, B, F, C, U2, P2)
+    chain = chain_from_yaml_file_dict(out, B, F, C)
     assert (chain.nt_unpadded, chain.nt_postpadding) == (U, P)
     joints = _joint_detrenders(chain)
     assert len(joints) == case['npairs']

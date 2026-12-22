@@ -3,14 +3,16 @@ or legacy-json ``class_name`` into a class, the axis strings, and the yaml/json 
 Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Five are C++ (GpuBadChannelMask,
-GpuIntensityClipper, GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), on that
-class directly; a transform written in python subclasses :class:`GpuPythonTransform`, which
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Seven are C++, on that class directly:
+the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
+GpuPolynomialDetrender, GpuSplineDetrender), GpuJointDetrender and BonsaiMaskFiller. A
+transform written in python subclasses :class:`GpuPythonTransform`, which
 is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
 user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
-classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument that the
-dispatcher below forwards to a container and not to a leaf. Every transform has::
+classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument and the
+reader context that the dispatcher below forwards to a container (see SERIALIZATION). Every
+transform has::
 
     nbeams, nfreq            ints: the beams and channels of the block it processes,
                              fixed at construction
@@ -23,6 +25,11 @@ dispatcher below forwards to a container and not to a leaf. Every transform has:
     pstate_nelts             int: float32 elements of persistent state launch() needs;
                              0 for a transform with no state between blocks
     uses_variance_estimates  bool: whether launch() needs the variance estimates var_est
+    yaml_context_keys        tuple of str (class attribute): the reader context its
+                             from_yaml_dict() takes; () for most (see SERIALIZATION)
+    seed                     int or None: the seed of its random numbers; None for most
+    prelude_timescale        float: seconds a driver runs a cold chain before using its
+                             output; 0.0 for most
 
     launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
            stream=None)                                    inherited from GpuTransform
@@ -100,14 +107,24 @@ SERIALIZATION.
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
 - A chain FILE (``write_yaml_file()``, ``pirate_frb cfrb json2yaml``) is the root transform's
-  dict with two more keys after ``class_name``: ``nt_unpadded`` and ``nt_postpadding``, the
-  time geometry the chain is meant to run at (:func:`chain_yaml_file_dict`). Only the root of
-  a file carries them, and only the file readers (``read_yaml_file()``, ``pirate_frb cfrb
-  time_pipeline``, through :func:`yaml_root_geometry`) take them off; arguments of the same
-  names override them. A ``from_yaml_dict()`` never sees them, so a nested container that
-  carries them, or a root dict handed to ``from_yaml_dict()`` directly, is refused.
-  ``pirate_frb cfrb joint_chain`` derives a chain file from another, with its detrender pairs
-  replaced by GpuJointDetrender (:func:`joint_chain_file_dict`).
+  dict with more keys after ``class_name``: ``nt_unpadded`` and ``nt_postpadding``, the time
+  geometry the chain is meant to run at, and ``seed``, the chain's random seed, present if and
+  only if a transform of the chain draws random numbers (:func:`chain_yaml_file_dict`). Only
+  the root of a file carries them, and only the file readers (``read_yaml_file()``,
+  ``pirate_frb cfrb joint_chain`` and ``time_pipeline``, through
+  :func:`chain_from_yaml_file_dict`) take them off; arguments of the same names override them.
+  A ``from_yaml_dict()`` never sees them, so a nested container that carries them, or a root
+  dict handed to ``from_yaml_dict()`` directly, is refused. ``pirate_frb cfrb joint_chain``
+  derives a chain file from another, with its detrender pairs replaced by GpuJointDetrender
+  (:func:`joint_chain_file_dict`).
+- THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
+  dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
+  the geometry) that the reader is given; and the seed, which the file stores once, at its
+  root. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
+  arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+  *, dt_sample=None, seed=None)`` for :class:`BonsaiMaskFiller`; a container's factory takes
+  the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
+  factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
   through :func:`legacy_chain_from_json`, not ``from_json_dict`` directly, because of the
@@ -122,6 +139,7 @@ class names first.
 
 import copy
 import json
+import operator
 import os
 import sys
 
@@ -296,15 +314,28 @@ def _checked_transform_class(cls, class_name):
     return cls
 
 
-def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
+# The READER CONTEXT: values that the reader of a chain file is given (or that the file stores
+# at its root, like the seed), and that some transforms' yaml factories need. A transform names
+# the ones it takes in its class attribute yaml_context_keys (see GpuTransform).
+YAML_CONTEXT_KEYS = ('dt_sample', 'seed')
+
+
+def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, *,
+                             dt_sample=None, seed=None):
     """Build the transform that the yaml dict ``d`` describes, at the given geometry.
 
-    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). A CONTAINER -- a
-    transform that runs other transforms, i.e. a :class:`GpuContainerBase` -- is the only
-    kind whose ``from_yaml_dict`` takes ``classes``, and it is passed only to those, so that
-    a leaf transform's factory keeps the plain signature (d, nbeams, nfreq, nfreq_rfi,
-    nt_unpadded, nt_postpadding). A container needs it in order to resolve its own elements, at
-    any depth.
+    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). Two kinds of argument go
+    only to the factories that take them, so that a leaf transform's factory keeps the plain
+    signature (d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+
+    - ``classes`` goes only to a CONTAINER -- a transform that runs other transforms, i.e. a
+      :class:`GpuContainerBase` -- which needs it in order to resolve its own elements, at
+      any depth.
+    - The reader context, ``dt_sample`` (the length of a time sample, in seconds) and ``seed``
+      (the chain's random seed), keyword-only, goes WHOLE to a container, which passes it on
+      to its elements, and to a leaf only as the keywords named in its class's
+      ``yaml_context_keys``: none, for most transforms. None means "not given"; a factory that
+      needs a value refuses None.
     """
 
     from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle
@@ -312,10 +343,19 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
+    context = {'dt_sample': dt_sample, 'seed': seed}
     cls = resolve_class(d['class_name'], classes)
     if issubclass(cls, GpuContainerBase):
-        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes)
-    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes,
+                                  **context)
+
+    keys = tuple(cls.yaml_context_keys)
+    unknown = [k for k in keys if k not in context]
+    if unknown:
+        raise ValueError(f'{cls.__name__}.yaml_context_keys names {unknown}, which the chain reader does not'
+                         f' provide: the reader context is {YAML_CONTEXT_KEYS}')
+    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+                              **{k: context[k] for k in keys})
 
 
 # -------------------------------------------------------------------------------------------------
@@ -550,30 +590,48 @@ def pipeline_yaml_header(class_name, from_json=False):
 
 
 # The keys that the root of a chain FILE carries besides the root transform's own (the module
-# docstring, SERIALIZATION): the time geometry the chain is meant to run at, in this order.
-YAML_ROOT_KEYS = ('nt_unpadded', 'nt_postpadding')
+# docstring, SERIALIZATION), in this order: the time geometry the chain is meant to run at, and
+# the chain's random seed (only in a chain with a transform that draws random numbers).
+YAML_ROOT_KEYS = ('nt_unpadded', 'nt_postpadding', 'seed')
 
 
 def chain_yaml_file_dict(chain):
-    """What a chain FILE holds: ``chain.to_yaml_dict()`` with the root keys ``nt_unpadded``
-    and ``nt_postpadding`` (the chain's own) inserted after ``class_name``."""
+    """What a chain FILE holds: ``chain.to_yaml_dict()`` with the root keys inserted after
+    ``class_name``: ``nt_unpadded`` and ``nt_postpadding`` (the chain's own), and ``seed``, the
+    chain's ``seed``, if it is not None (see :class:`GpuTransform`)."""
     d = chain.to_yaml_dict()
     root = {'class_name': d['class_name'], 'nt_unpadded': int(chain.nt_unpadded),
             'nt_postpadding': int(chain.nt_postpadding)}
+    if chain.seed is not None:
+        root['seed'] = int(chain.seed)
     root.update((k, v) for (k, v) in d.items() if k != 'class_name')
     return root
 
 
-def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, where='yaml file'):
+def _checked_seed(seed, what):
+    """The seed, from a file's root key or a reader's argument ('what' says which, for the
+    message): an integer in [0, 2**64), as BonsaiMaskFillingKernel takes it."""
+    try:
+        s = operator.index(seed)    # a python or numpy integer, not a float
+    except TypeError:
+        s = None
+    if isinstance(seed, bool) or (s is None) or not (0 <= s < 2**64):
+        raise ValueError(f'{what} must be an integer in [0, 2**64), got {seed!r}')
+    return int(s)
+
+
+def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, seed=None, where='yaml file'):
     """The inverse of :func:`chain_yaml_file_dict`, for the readers of a chain file: returns
-    ``(d2, nt_unpadded, nt_postpadding)``, where ``d2`` is a copy of the root dict ``d`` without
-    the root keys, ready for the root transform's ``from_yaml_dict()``.
+    ``(d2, nt_unpadded, nt_postpadding, seed)``, where ``d2`` is a copy of the root dict ``d``
+    without the root keys, ready for the root transform's ``from_yaml_dict()``. Most readers
+    call :func:`chain_from_yaml_file_dict`, which calls this.
 
     An argument that is not None overrides the file's value. ``nt_unpadded`` is required, from
-    the file or the argument; ``nt_postpadding`` defaults to 0. ``where`` (the file name, say)
-    starts the messages. Raises ValueError if ``d`` is not a dict, a root key is not an
-    integer, or ``nt_unpadded`` is in neither place. The values themselves are checked when
-    the transforms are built (:class:`GpuTransform`)."""
+    the file or the argument; ``nt_postpadding`` defaults to 0, and ``seed`` to None (no seed).
+    ``where`` (the file name, say) starts the messages. Raises ValueError if ``d`` is not a dict,
+    a root key or the ``seed`` argument is not an integer (the seed in [0, 2**64)), or
+    ``nt_unpadded`` is in neither place. The other values are checked when the transforms are
+    built (:class:`GpuTransform`)."""
 
     if not isinstance(d, dict):
         raise ValueError(f'{where}: expected a yaml mapping at the root, got {type(d).__name__}')
@@ -595,8 +653,51 @@ def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, where='yaml fil
                              f" at must come from one of the two")
     if nt_postpadding is None:
         nt_postpadding = found.get('nt_postpadding', 0)
+    if seed is not None:
+        seed = _checked_seed(seed, f'{where}: the seed= argument')
+    elif 'seed' in found:
+        seed = _checked_seed(found['seed'], f"{where}: the root key 'seed'")
 
-    return (d, int(nt_unpadded), int(nt_postpadding))
+    return (d, int(nt_unpadded), int(nt_postpadding), seed)
+
+
+def chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, *, nt_unpadded=None, nt_postpadding=None,
+                              dt_sample=None, seed=None, classes=None, root_class=None, where='yaml file'):
+    """Build the chain that a chain FILE describes, from the file's dict (``read_yaml()`` of
+    the file, root keys included). Every reader of a chain file calls this (``read_yaml_file()``,
+    ``pirate_frb cfrb joint_chain`` and ``time_pipeline``), so that the file's root keys and the
+    reader's arguments meet in one place:
+
+    - The root keys are taken off by :func:`yaml_root_geometry`: an argument that is not None
+      (``nt_unpadded``, ``nt_postpadding``, ``seed``) overrides the file's value.
+    - The chain is built at the geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+      with ``classes`` and the reader context (``dt_sample``, and the seed): by
+      ``root_class.from_yaml_dict()`` if ``root_class`` (a :class:`GpuContainerBase` subclass)
+      is given, which refuses a file whose root is another class, else by
+      :func:`transform_from_yaml_dict`.
+    - The seed is refused if no transform of the chain draws random numbers (``chain.seed`` is
+      None), whether it came from the file or the argument: it would be lost when the chain is
+      written back. A chain with such a transform and no seed is refused by that transform's
+      factory, as is a chain that needs ``dt_sample`` and is not given it.
+
+    ``where`` (the file name, say) starts the messages. Raises ValueError on these refusals,
+    and on whatever :func:`yaml_root_geometry` and the transforms' factories raise.
+    """
+
+    seed_from = "the seed= argument" if (seed is not None) else "the file's root key 'seed'"
+    (d2, nt_unpadded, nt_postpadding, seed) = yaml_root_geometry(d, nt_unpadded, nt_postpadding, seed, where=where)
+    geometry = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+
+    if root_class is not None:
+        chain = root_class.from_yaml_dict(d2, *geometry, classes=classes, dt_sample=dt_sample, seed=seed)
+    else:
+        chain = transform_from_yaml_dict(d2, *geometry, classes, dt_sample=dt_sample, seed=seed)
+
+    if (seed is not None) and (chain.seed is None):
+        raise ValueError(f'{where}: got seed {seed} from {seed_from}, but no transform of the chain draws'
+                         f' random numbers (the chain\'s seed is None), so the seed would be lost when the chain'
+                         f' is written back. Remove it')
+    return chain
 
 
 # The pair of detrenders that joint_chain_file_dict() replaces, as (class_name, axis): the old

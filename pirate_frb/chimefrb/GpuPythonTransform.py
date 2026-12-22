@@ -99,7 +99,12 @@ class GpuPythonTransform(GpuTransform):
         Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, classes=[MyTransform])
 
     (The time geometry, ``nt_unpadded`` and ``nt_postpadding``, is read from the root of the
-    file, and the arguments of those names override it.)
+    file, and the arguments of those names override it.) A transform whose factory needs a
+    value that its yaml dict does not hold -- the length of a time sample ``dt_sample``, or the
+    chain's random seed, which a file stores at its root -- names it in the class attribute
+    ``yaml_context_keys`` and takes it as a keyword argument of ``from_yaml_dict()``; one that
+    draws random numbers also returns its seed from a ``seed`` property (see
+    :class:`GpuTransform` and ``pirate_frb.chimefrb.utils``).
 
     There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
     :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``

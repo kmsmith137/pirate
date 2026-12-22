@@ -1486,6 +1486,58 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
     rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_bonsai_mask_filling_kernel')
 
+    # ---- BonsaiMaskFiller, and the chain reader's context
+
+    from ..chimefrb import test_bonsai_mask_filler as bmf
+
+    rep.section('chimefrb.test_bonsai_mask_filler randomization',
+                subtitle=f'{ndraw} draws each of random_filler_case() and random_context_layout()',
+                consumer='test --cfrb: BonsaiMaskFiller against BonsaiMaskFillingKernel, and the reader context')
+
+    (p0, p128, multi, in_pipe, zero, r1, r16) = (0, 0, 0, 0, 0, 0, 0)
+    (fillers, deep_filler, rfi_spies, ext, no_random) = (0, 0, 0, 0, 0)
+    for _ in range(ndraw):
+        c = bmf.random_filler_case(rng)
+        p0 += (c['P'] == 0)
+        p128 += (c['P'] > 0) and (c['P'] % 128 == 0)
+        multi += (c['B'] > 1)
+        in_pipe += c['in_pipeline']
+        zero += c['zero_state']
+        r1 += (c['F'] == c['C'])
+        r16 += (c['F'] == 16 * c['C'])
+
+        # Walk the layout: (depth below the root, inside an RfiMaskPipeline, the element dict).
+        (stack, kinds) = ([(1, False, e) for e in bmf.random_context_layout(rng)], [])
+        (has_deep, has_rfi_spy) = (False, False)
+        while stack:
+            (depth, in_rfi, e) = stack.pop()
+            kinds.append(e['class_name'])
+            has_deep |= (e['class_name'] == 'BonsaiMaskFiller') and (depth >= 3)
+            has_rfi_spy |= in_rfi and e['class_name'].startswith('_Spy')
+            stack += [(depth + 1, in_rfi or (e['class_name'] == 'RfiMaskPipeline'), x) for x in e.get('transforms', [])]
+        fillers += ('BonsaiMaskFiller' in kinds)
+        deep_filler += has_deep
+        rfi_spies += has_rfi_spy
+        ext += ('_ToyContainer' in kinds)
+        no_random += not any(k in ('BonsaiMaskFiller', '_SpyBoth', '_SpySeed') for k in kinds)
+
+    rep.rate('filler: P = 0', p0, ndraw, (35, 65), 'the plain block')
+    rep.rate('filler: P > 0, a multiple of 128', p128, ndraw, (5, 25),
+             'a filler run on the padded window would still build (planted fault F9)')
+    rep.rate('filler: nbeams > 1', multi, ndraw, (50, 80), 'beam b gets var_est[b] and beam id beam_id + b')
+    rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'var_est passed whole by the container')
+    rep.rate('filler: var_est starts at zero', zero, ndraw, (35, 65), 'a new stream; the rest are random states')
+    rep.rate('filler: nfreq = nfreq_rfi', r1, ndraw, (25, 50), 'the mask at the resolution of the intensity')
+    rep.rate('filler: nfreq = 16 nfreq_rfi', r16, ndraw, (25, 50), "CHIME's ratio")
+    rep.rate('context: a BonsaiMaskFiller in the chain', fillers, ndraw, (50, 90), 'the filler gets dt_sample and seed')
+    rep.rate('context: a BonsaiMaskFiller two containers deep', deep_filler, ndraw, (3, 30),
+             'containers pass the context on (planted fault F23)')
+    rep.rate('context: a spy inside an RfiMaskPipeline', rfi_spies, ndraw, (10, 50),
+             'RfiMaskPipeline passes the context on too')
+    rep.rate('context: a container written outside the package', ext, ndraw, (20, 60), '_ToyContainer')
+    rep.rate('context: nothing draws random numbers', no_random, ndraw, (3, 30),
+             'a seed is refused, from the file or the argument')
+
     # ---- The time geometry (nt_unpadded, nt_postpadding) of the container and extractor tests
 
     from ..chimefrb import test_pipeline as ppt

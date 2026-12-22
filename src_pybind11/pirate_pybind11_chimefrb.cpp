@@ -11,7 +11,9 @@
 //     stream, and let the caller omit the scratch array
 //   - GpuTransform: the python side shared by every transform, C++ or python -- the
 //     keyword-only launch() (its None conventions for var_est, pstate, scratch, beam_id, t0 and
-//     stream), the check_yaml_keys() classmethod, __repr__. The python side specific to
+//     stream), the check_yaml_keys() classmethod, __repr__, and the defaults of three
+//     python-side declarations: yaml_context_keys = (), seed = None and
+//     prelude_timescale = 0.0 (see cpp_transforms.py). The python side specific to
 //     transforms WRITTEN in python (the constructor, the launch_checked() and yaml stubs, the
 //     hook the trampoline below calls) is the plain python class GpuPythonTransform, not an
 //     injection.
@@ -20,6 +22,10 @@
 //     (the yaml form) and from_json_dict() (the old rf_pipelines json form); see
 //     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
 //     its range arguments to python floats.
+//   - GpuJointDetrender: __init__ checks its arguments, and the yaml pair is added.
+//   - BonsaiMaskFiller: __init__ converts its arguments, and the yaml pair is added, with the
+//     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
+//     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
 // the steps that surround a chain rather than links in it -- and each with its injections in
@@ -51,6 +57,7 @@
 #include "../include/pirate/chimefrb/AssembledChunk.hpp"
 #include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
+#include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
@@ -862,6 +869,89 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks at the two positions of the joint detrender in rfi_21_03_07b.yml\n"
             "(called via 'python -m pirate_frb time --cfrb')")
+        ;
+
+    // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument
+    // conversion, the yaml methods and yaml_context_keys; see the top of this file).
+    py::class_<BonsaiMaskFiller, GpuTransform>(m, "BonsaiMaskFiller",
+        "Bonsai's mask filler as a transform, normally the last element of a chain: on each beam,\n"
+        "masked samples are replaced by noise of the channel's running variance, and every sample\n"
+        "is multiplied by the channel's running weight, IN PLACE, by\n"
+        ":class:`BonsaiMaskFillingKernel` (whose docstring has the algorithm).\n"
+        "\n"
+        "The kernel's state, the three numbers (V, D, W) per channel, is the chain's variance\n"
+        "estimates ``var_est`` (see :class:`GpuTransform`): ``uses_variance_estimates`` is True,\n"
+        "and ``var_est[b]`` is beam b's state, read and updated by every launch. After the filler,\n"
+        "``W**2 * V`` is the predicted variance of each channel of the output.\n"
+        "\n"
+        "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
+        "in time order, and the postpadding is the start of the next block, which fills it then.\n"
+        "The postpadding and the RFI mask are left untouched. Since the filled intensity no longer\n"
+        "has zeros where it is masked, the filler should be the last transform that changes the\n"
+        "intensity (this is not enforced).\n"
+        "\n"
+        "**beam_id and t0 are required** (``launch()`` refuses None): the noise is a function of\n"
+        "(seed, beam id, channel, absolute time sample), with beam id ``beam_id + b`` for beam b.\n"
+        "``t0`` must be a multiple of 128.\n"
+        "\n"
+        "The parameters are bonsai's timescales, in seconds. With ``dt_sample`` the length of a\n"
+        "time sample, the kernel's rates are (as in\n"
+        ":meth:`BonsaiMaskFillingKernel.from_timescales`)::\n"
+        "\n"
+        "    var_weight = 32 dt_sample / (variance_timescale**(2/3) * dt_sample**(1/3))\n"
+        "    w_clamp = 32 dt_sample / reweighting_timescale\n"
+        "\n"
+        "``prelude_timescale`` is not used by the filler itself: it is the time a driver that starts\n"
+        "from zeroed ``var_est`` runs the chain before using its output, so that W, which ramps up\n"
+        "by at most 1 per ``reweighting_timescale``, can settle. It is normally equal to\n"
+        "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
+        ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
+        "\n"
+        "In a chain file, ``dt_sample`` and the seed are not keys of the element: ``dt_sample`` is a\n"
+        "property of the data, which the reader is given (``read_yaml_file(..., dt_sample=...)``),\n"
+        "and the seed is the root key ``seed`` of the file (which ``seed=`` overrides)::\n"
+        "\n"
+        "    class_name: BonsaiMaskFiller\n"
+        "    variance_timescale: 200.0\n"
+        "    reweighting_timescale: 400.0\n"
+        "    prelude_timescale: 400.0\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,\n"
+        "  ``scratch_nelts`` (0), ``pstate_nelts`` (0), ``uses_variance_estimates`` (True) -- see\n"
+        "  :class:`GpuTransform`.\n"
+        "- ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale``\n"
+        "  (float, seconds), ``seed`` (int, 64 bits) -- the constructor arguments.\n"
+        "- ``var_weight``, ``w_clamp`` (float) -- the kernel's rates, from the formulas above.\n")
+
+        .def(py::init<long, long, long, long, long, double, double, double, double, uint64_t>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
+            py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("variance_timescale"),
+            py::arg("reweighting_timescale"), py::arg("prelude_timescale"), py::arg("seed"),
+            "Create a BonsaiMaskFiller (the C++ constructor; the python one in cpp_transforms.py\n"
+            "converts the arguments first).\n"
+            "\n"
+            "Args:\n"
+            "    nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding: the geometry (see GpuTransform);\n"
+            "        nt_unpadded must be a multiple of 128.\n"
+            "    dt_sample: the length of a time sample, in seconds.\n"
+            "    variance_timescale, reweighting_timescale, prelude_timescale: in seconds (see the\n"
+            "        class docstring).\n"
+            "    seed: selects the fill noise (64 bits).\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on a geometry that GpuTransform refuses, nt_unpadded not a multiple of\n"
+            "        128, a timescale or dt_sample that is not positive and finite (prelude_timescale\n"
+            "        may be 0), or a var_weight outside (0, 0.2).")
+
+        .def_readonly("dt_sample", &BonsaiMaskFiller::dt_sample)
+        .def_readonly("variance_timescale", &BonsaiMaskFiller::variance_timescale)
+        .def_readonly("reweighting_timescale", &BonsaiMaskFiller::reweighting_timescale)
+        .def_readonly("prelude_timescale", &BonsaiMaskFiller::prelude_timescale)
+        .def_readonly("seed", &BonsaiMaskFiller::seed)
+        .def_readonly("var_weight", &BonsaiMaskFiller::var_weight)
+        .def_readonly("w_clamp", &BonsaiMaskFiller::w_clamp)
         ;
 
     // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and

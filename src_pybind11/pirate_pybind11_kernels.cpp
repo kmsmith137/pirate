@@ -1512,9 +1512,14 @@ void register_kernel_bindings(pybind11::module &m)
                py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
                "GPU kernel launch (async, does not sync stream).\n\n"
                "Args:\n"
-               "    out: cupy array, shape (beams_per_batch, nchan, ntime), kernel dtype, on GPU\n"
-               "    in_: cupy array, shape (beams_per_batch, nfreq, ntime), kernel dtype, on GPU\n"
-               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
+               "    out: cupy array, shape (beams_per_batch, nchan, ntime), kernel dtype, on GPU.\n"
+               "        Each beam's (nchan, ntime) block must be contiguous.\n"
+               "    in_: cupy array, shape (beams_per_batch, nfreq, ntime), kernel dtype, on GPU.\n"
+               "        The time axis must be contiguous, but the frequency stride may exceed ntime\n"
+               "        (e.g. a view of the first ntime samples of a longer array).\n"
+               "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)\n\n"
+               "For float16, the strides must be even and both arrays must start on a 4-byte\n"
+               "boundary. The beam strides are free.")
           .def_readonly("params", &GpuTreeGriddingKernel::params)
           .def_readonly("is_allocated", &GpuTreeGriddingKernel::is_allocated)
           .def_readonly("resource_tracker", &GpuTreeGriddingKernel::resource_tracker)

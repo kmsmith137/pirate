@@ -2,11 +2,13 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. Four kinds of injection appear below,
+needs, with ksgpu.inject_methods, and re-exports them. Five kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
 default on the two compute kernels' launch() and launch_masked(), the yaml / legacy-json
-methods of the five ported RFI transforms, and the constructor checks and yaml methods of
-GpuJointDetrender (which is not a port, and has no legacy json form).
+methods of the five ported RFI transforms, the constructor checks and yaml methods of
+GpuJointDetrender (which is not a port, and has no legacy json form), and the constructor and
+yaml methods of BonsaiMaskFiller, the one transform whose yaml factory takes values from the
+chain reader (dt_sample and the seed).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -24,9 +26,11 @@ AssembledChunkReader has its own file, since it is the step before the transform
 than part of the transform interface.
 """
 
+import operator
+
 import ksgpu
 
-from ..pirate_pybind11 import (GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
+from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
                                GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel)
 
@@ -93,8 +97,8 @@ class GpuTransformInjections:
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
     GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuJointDetrender`,
-    and :class:`GpuPythonTransform`. To write a transform in python, subclass
-    GpuPythonTransform, not this class; its docstring is the how-to.
+    :class:`BonsaiMaskFiller`, and :class:`GpuPythonTransform`. To write a transform in python,
+    subclass GpuPythonTransform, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -110,10 +114,29 @@ class GpuTransformInjections:
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
+
+    Three python-side declarations, with defaults here that a transform overrides if it needs to:
+
+    - ``yaml_context_keys`` (tuple of str, a class attribute) -- the values that the chain
+      reader passes to the class's ``from_yaml_dict()`` as keyword arguments, beyond the yaml
+      dict and the geometry: a subset of ``('dt_sample', 'seed')`` (the "reader context",
+      ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` takes both.
+    - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
+      transform that draws none (the default). A container's is the common value of its
+      elements'. A chain file stores it once, as the root key ``seed``.
+    - ``prelude_timescale`` (float, seconds) -- how long a driver that starts the chain from a
+      cold state (zeroed ``pstate`` and ``var_est``) should run it before using its output.
+      0.0 by default; a container's is the largest of its elements'. Only an offline driver
+      uses it: a real-time driver ignores it.
     """
 
     # Save reference to C++ method
     _cpp_launch = GpuTransform.launch
+
+    # The defaults of the three declarations in the class docstring.
+    yaml_context_keys = ()
+    seed = None
+    prelude_timescale = 0.0
 
     def launch(self, intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
                stream=None):
@@ -232,10 +255,10 @@ class GpuTransformInjections:
             if got - want:
                 parts.append(f"unexpected key(s) {sorted(got - want)}")
             # The root keys of a chain file, met where they do not belong: say where they do.
-            if (got - want) & {'nt_unpadded', 'nt_postpadding'}:
-                parts.append("('nt_unpadded' and 'nt_postpadding' belong at the root of a chain file"
-                             " only, where read_yaml_file() takes them; a nested transform, or a dict"
-                             " handed to from_yaml_dict(), must not carry them)")
+            if (got - want) & {'nt_unpadded', 'nt_postpadding', 'seed'}:
+                parts.append("('nt_unpadded', 'nt_postpadding' and 'seed' belong at the root of a chain"
+                             " file only, where read_yaml_file() takes them; a nested transform, or a"
+                             " dict handed to from_yaml_dict(), must not carry them)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
@@ -762,3 +785,88 @@ class GpuJointDetrenderInjections:
         cls.check_yaml_keys(d, JOINT_DETRENDER_YAML_KEYS)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'],
                    d['mask_if_unconverged'])
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# BonsaiMaskFiller: the mask filler as a transform. Its yaml factory is the one that takes values
+# from the chain reader (its yaml_context_keys): dt_sample, a property of the data that a chain
+# file does not record, and the seed, which a chain file stores once, as its root key 'seed'.
+
+
+# The yaml keys of BonsaiMaskFiller: its constructor's argument names after the geometry and
+# dt_sample, except the seed.
+BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale', 'prelude_timescale')
+
+
+@ksgpu.inject_methods(BonsaiMaskFiller)
+class BonsaiMaskFillerInjections:
+    # No class docstring here: BonsaiMaskFiller's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector
+    # converts the constructor's arguments, and adds the yaml methods (utils.py) with the
+    # reader context they take.
+
+    # Save reference to C++ method
+    _cpp_init = BonsaiMaskFiller.__init__
+
+    # See GpuTransform's docstring: the chain reader passes these to from_yaml_dict().
+    yaml_context_keys = ('dt_sample', 'seed')
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, variance_timescale,
+                 reweighting_timescale, prelude_timescale, seed):
+        """Create a BonsaiMaskFiller.
+
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`); ``nt_unpadded`` must be a multiple of 128.
+        dt_sample : float
+            The length of a time sample, in seconds.
+        variance_timescale, reweighting_timescale, prelude_timescale : float
+            In seconds (see the class docstring). ``prelude_timescale`` may be 0.
+        seed : int
+            Selects the fill noise: an integer in [0, 2**64).
+
+        Raises
+        ------
+        ValueError
+            If ``seed`` is not an integer in [0, 2**64).
+        RuntimeError
+            On the other rules of the class docstring (checked by the C++ constructor).
+        """
+        try:
+            seed_int = operator.index(seed)     # a python or numpy integer, not a float
+        except TypeError:
+            seed_int = None
+        if isinstance(seed, bool) or (seed_int is None) or not (0 <= seed_int < 2**64):
+            raise ValueError(f'BonsaiMaskFiller: expected seed to be an integer in [0, 2**64), got {seed!r}')
+
+        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding),
+                       float(dt_sample), float(variance_timescale), float(reweighting_timescale),
+                       float(prelude_timescale), seed_int)
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name and the three timescales. Not
+        ``dt_sample``, a property of the data, nor the seed, which a chain file stores at its
+        root (``chimefrb.utils.chain_yaml_file_dict``)."""
+        return {'class_name': 'BonsaiMaskFiller', 'variance_timescale': float(self.variance_timescale),
+                'reweighting_timescale': float(self.reweighting_timescale),
+                'prelude_timescale': float(self.prelude_timescale)}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
+        ``dt_sample`` and ``seed`` (keyword-only; see ``yaml_context_keys``). All three keys
+        are required, and so are ``dt_sample`` and ``seed``: None raises ValueError, with a
+        message that says where each comes from."""
+        cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
+        if dt_sample is None:
+            raise ValueError('BonsaiMaskFiller.from_yaml_dict: this chain contains a mask filler (BonsaiMaskFiller),'
+                             ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
+                             ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
+        if seed is None:
+            raise ValueError("BonsaiMaskFiller.from_yaml_dict: this chain contains a mask filler (BonsaiMaskFiller),"
+                             " which needs a random seed: put the root key 'seed' in the chain file, or pass"
+                             " seed= to the reader")
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, d['variance_timescale'],
+                   d['reweighting_timescale'], d['prelude_timescale'], seed)

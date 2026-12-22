@@ -6,9 +6,9 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform
-from .utils import (chain_yaml_file_dict, legacy_chain_from_json, padded_scratch_nelts, pipeline_yaml_header,
-                    read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml,
-                    yaml_root_geometry)
+from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, legacy_chain_from_json, padded_scratch_nelts,
+                    pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict,
+                    write_yaml)
 
 
 class GpuContainerBase(GpuPythonTransform):
@@ -26,8 +26,9 @@ class GpuContainerBase(GpuPythonTransform):
     ``uses_variance_estimates`` for its elements, then sets ``self.transforms``), its
     ``launch_checked()``, and its yaml and legacy-json methods.
     This class supplies the pieces those share: the validation, the sizes, the sequential
-    launch, the yaml list of elements, the two element-building helpers, and the three file
-    methods.
+    launch, the yaml list of elements, the two element-building helpers, the three file
+    methods, and the container's ``seed`` and ``prelude_timescale`` (see :class:`GpuTransform`),
+    which it derives from its elements': their common seed, and the largest prelude.
 
     SCRATCH AND PSTATE. The elements run one after another, so they share one scratch array,
     and a container needs the largest of their ``scratch_nelts`` (:meth:`max_scratch_nelts`),
@@ -41,9 +42,10 @@ class GpuContainerBase(GpuPythonTransform):
     VARIANCE ESTIMATES, BEAM_ID AND T0. The variance estimates ``var_est`` (see
     :class:`GpuTransform`) are NOT sliced: every element with ``uses_variance_estimates`` gets
     the container's whole ``var_est``, in element order, and every other element gets None. So a
-    container whose elements use them must set the flag itself (:meth:`any_uses_variance_estimates`),
-    or it is given no ``var_est`` to pass on. ``beam_id`` and ``t0`` describe the block, and every
-    element gets the container's.
+    container whose elements use them must set the flag itself (:meth:`any_uses_variance_estimates`):
+    setting ``self.transforms`` refuses such elements in a container without the flag, since
+    ``launch()`` would give it no ``var_est`` to pass on. ``beam_id`` and ``t0`` describe the
+    block, and every element gets the container's.
 
     WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
     ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
@@ -54,13 +56,18 @@ class GpuContainerBase(GpuPythonTransform):
     merely LOOKING like a container is not enough: the argument would be dropped, and the
     container's own elements would then fail to resolve.
 
+    The same test decides who gets the READER CONTEXT (``dt_sample`` and the seed, see
+    ``chimefrb.utils``): a container gets all of it, as keyword arguments, and passes it on to
+    :meth:`transforms_from_yaml_list` with ``classes``, whatever its elements need.
+
     So a container's yaml factory signature is::
 
-        from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None)
+        from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context)
 
     which is the one way it differs from the signatures in :class:`GpuPythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
-    required.
+    required. A container that does not pass ``**context`` on leaves an element that needs it
+    (a :class:`BonsaiMaskFiller`) to raise, saying what it was not given.
 
     Attributes (read-only):
 
@@ -68,6 +75,9 @@ class GpuContainerBase(GpuPythonTransform):
       container runs them. Set by the subclass's ``__init__``.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,
       ``scratch_nelts``, ``pstate_nelts``, ``uses_variance_estimates`` -- as for any transform.
+    - ``seed`` -- the common ``seed`` of the elements that have one (at any depth), or None if
+      none has; ``ValueError`` if they disagree, since a chain file stores one seed.
+    - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
     """
 
     # ---------------------------------------------------------------------------------
@@ -166,6 +176,12 @@ class GpuContainerBase(GpuPythonTransform):
             raise ValueError(f'{type(self).__name__}: pstate_nelts={self.pstate_nelts}, but its transforms need'
                              f' {nelts} (GpuContainerBase.pstate_layout()); pass that as pstate_nelts to'
                              f' super().__init__()')
+        # Likewise the flag: without it, launch() refuses a var_est, so the elements that need
+        # one could never be given it.
+        if self.any_uses_variance_estimates(transforms) and not self.uses_variance_estimates:
+            raise ValueError(f'{type(self).__name__}: uses_variance_estimates is false, but some of its transforms'
+                             f' use variance estimates; pass uses_variance_estimates='
+                             f'GpuContainerBase.any_uses_variance_estimates(transforms) to super().__init__()')
         self._transforms = transforms
         self._pstate_slices = tuple((o, t.pstate_nelts) for (o, t) in zip(offsets, transforms))
 
@@ -194,6 +210,23 @@ class GpuContainerBase(GpuPythonTransform):
             v = var_est if t.uses_variance_estimates else None
             t.launch(intensity, rfi_mask, var_est=v, pstate=p, scratch=scratch, beam_id=beam_id, t0=t0)
 
+    @property
+    def seed(self):
+        """The common ``seed`` of the elements that have one, at any depth, or None if none has
+        (see :class:`GpuTransform`). Raises ``ValueError`` if they disagree: a chain file stores
+        one seed, at its root."""
+        seeds = {t.seed for t in self.transforms if t.seed is not None}
+        if len(seeds) > 1:
+            raise ValueError(f'{type(self).__name__}.seed: its transforms have different seeds {sorted(seeds)},'
+                             f' and a chain has one seed (the root key of its file)')
+        return seeds.pop() if seeds else None
+
+    @property
+    def prelude_timescale(self):
+        """The largest ``prelude_timescale`` of the elements, at any depth (see
+        :class:`GpuTransform`): the chain has settled when its slowest element has."""
+        return max(float(t.prelude_timescale) for t in self.transforms)
+
     def get_mask_extractor(self):
         """The unique :class:`RfiMaskExtractor` among this container's elements, at any depth,
         or None; raises ``ValueError`` if there is more than one (see
@@ -215,15 +248,18 @@ class GpuContainerBase(GpuPythonTransform):
         return [t.to_yaml_dict() for t in self.transforms]
 
     @classmethod
-    def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes):
+    def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,
+                                  **context):
         """The inverse: the transforms that ``d['transforms']`` describes, built at the
         given geometry -- which is the geometry the container RUNS them at, so a container
-        that downsamples passes the inner one. ``classes`` is passed down, so that a
-        transform of the caller's own is found at any depth."""
+        that downsamples passes the inner one. ``classes`` and the reader context
+        (``**context``: ``dt_sample`` and ``seed``, see the class docstring) are passed down,
+        so that a transform of the caller's own is found, and a transform that needs the
+        context gets it, at any depth."""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
             raise ValueError(f"{cls.__name__}.from_yaml_dict: 'transforms' must be a non-empty list")
-        return [transform_from_yaml_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes)
+        return [transform_from_yaml_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes, **context)
                 for e in d['transforms']]
 
     @classmethod
@@ -248,7 +284,7 @@ class GpuContainerBase(GpuPythonTransform):
 
     @classmethod
     def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None,
-                       classes=None):
+                       dt_sample=None, seed=None, classes=None):
         """Read a yaml file written by :meth:`write_yaml_file`, building the container for
         the given data geometry.
 
@@ -263,6 +299,13 @@ class GpuContainerBase(GpuPythonTransform):
             The time geometry. The file records it, as the root keys ``nt_unpadded`` and
             ``nt_postpadding`` (the latter 0 if absent); an argument that is not None overrides
             the file's value. ``nt_unpadded`` must come from one of the two.
+        dt_sample : float or None, optional
+            The length of a time sample, in seconds: required if the chain contains a
+            transform that needs it (a :class:`BonsaiMaskFiller`), and unused otherwise.
+        seed : int or None, optional
+            The chain's random seed, overriding the file's root key ``seed``. A chain with a
+            transform that draws random numbers needs one, from the file or this argument;
+            a chain without one refuses both.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
             anything in ``pirate_frb.chimefrb`` is found without this. See
@@ -272,12 +315,14 @@ class GpuContainerBase(GpuPythonTransform):
         ------
         ValueError
             If the file has no ``nt_unpadded`` and none is given, a root key is not an
-            integer, or a nested container carries one; and whatever the transforms' factories
-            raise.
+            integer, or a nested container carries one; on a seed for a chain that draws no
+            random numbers, or none for one that does; on ``dt_sample=None`` for a chain that
+            needs it; and whatever else the transforms' factories raise. See
+            ``chimefrb.utils.chain_from_yaml_file_dict``, which this calls.
         """
-        (d, nt_unpadded, nt_postpadding) = yaml_root_geometry(read_yaml(filename), nt_unpadded, nt_postpadding,
-                                                              where=str(filename))
-        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes)
+        return chain_from_yaml_file_dict(read_yaml(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
+                                         nt_postpadding=nt_postpadding, dt_sample=dt_sample, seed=seed,
+                                         classes=classes, root_class=cls, where=str(filename))
 
     @classmethod
     def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
@@ -296,7 +341,8 @@ class GpuContainerBase(GpuPythonTransform):
 
     def write_yaml_file(self, filename):
         """Write :meth:`to_yaml_dict` to a yaml file, with this container's ``nt_unpadded`` and
-        ``nt_postpadding`` as root keys (``chimefrb.utils.chain_yaml_file_dict``), after a
-        comment saying how to read it (``chimefrb.utils.pipeline_yaml_header``)."""
+        ``nt_postpadding`` as root keys, and its ``seed`` if it has one
+        (``chimefrb.utils.chain_yaml_file_dict``), after a comment saying how to read it
+        (``chimefrb.utils.pipeline_yaml_header``)."""
         header = pipeline_yaml_header(type(self).__name__)
         write_yaml(filename, chain_yaml_file_dict(self), header=header)

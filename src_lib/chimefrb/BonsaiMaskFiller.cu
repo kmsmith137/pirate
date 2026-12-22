@@ -1,0 +1,146 @@
+#include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
+
+#include <cmath>
+#include <sstream>
+#include <ksgpu/xassert.hpp>
+
+using namespace std;
+using namespace ksgpu;
+
+namespace pirate {
+namespace chimefrb {
+#if 0
+}}  // editor auto-indent
+#endif
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// Constructor
+
+
+static void _fail(const string &msg)
+{
+    throw runtime_error("BonsaiMaskFiller: " + msg);
+}
+
+
+// The checks of the class comment that GpuTransform does not do. Returns dt_sample. Called
+// after the base class is constructed (so a bad geometry is reported as such), and before the
+// kernel is, so that a bad rate is reported in terms of the timescales.
+static double _checked_dt_sample(long nt_unpadded, double dt_sample, double variance_timescale,
+                                 double reweighting_timescale, double prelude_timescale)
+{
+    // The tests below are written so that NaN fails.
+    auto positive = [](double x) { return (x > 0.0) && isfinite(x); };
+    stringstream ss;
+
+    if (nt_unpadded % 128)
+        ss << "expected nt_unpadded to be a multiple of 128 (the number of samples that"
+           << " BonsaiMaskFillingKernel processes at a time), got nt_unpadded=" << nt_unpadded;
+    else if (!positive(dt_sample))
+        ss << "expected dt_sample (the length of a time sample, in seconds) to be positive and finite, got "
+           << dt_sample;
+    else if (!positive(variance_timescale))
+        ss << "expected variance_timescale to be positive and finite, got " << variance_timescale;
+    else if (!positive(reweighting_timescale))
+        ss << "expected reweighting_timescale to be positive and finite, got " << reweighting_timescale;
+    else if (!((prelude_timescale >= 0.0) && isfinite(prelude_timescale)))
+        ss << "expected prelude_timescale to be >= 0 and finite, got " << prelude_timescale;
+    else
+        return dt_sample;
+
+    _fail(ss.str());
+    return 0.0;   // not reached
+}
+
+
+// The two rates of the class comment. The expressions are those of
+// BonsaiMaskFillingKernel.from_timescales() (pirate_frb/chimefrb/BonsaiMaskFillingKernel.py),
+// with the operations in the same order, so that the two agree to the last bit or close to it
+// (python's float ** is the C library's pow()). Keep them in sync.
+
+static double _var_weight(double dt_sample, double variance_timescale)
+{
+    const double dt_block = 32 * dt_sample;
+    const double variance_estimation_timescale = pow(variance_timescale, 2.0/3.0) * pow(dt_sample, 1.0/3.0);
+    const double var_weight = dt_block / variance_estimation_timescale;
+
+    // The kernel's own rule (BonsaiMaskFillingKernel's constructor), checked here so that the
+    // message can say which timescale is at fault.
+    if (!((var_weight > 0.0) && (var_weight < 0.2))) {
+        stringstream ss;
+        ss << "variance_timescale=" << variance_timescale << " and dt_sample=" << dt_sample << " give var_weight="
+           << var_weight << ", but BonsaiMaskFillingKernel needs 0 < var_weight < 0.2 (a large var_weight"
+           << " means a variance timescale too short for the time sample)";
+        _fail(ss.str());
+    }
+    return var_weight;
+}
+
+static double _w_clamp(double dt_sample, double reweighting_timescale)
+{
+    const double dt_block = 32 * dt_sample;
+    return dt_block / reweighting_timescale;
+}
+
+
+BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
+                                   double dt_sample_, double variance_timescale_, double reweighting_timescale_,
+                                   double prelude_timescale_, uint64_t seed_) :
+    GpuTransform("BonsaiMaskFiller", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
+                 /*scratch_nelts=*/0, /*pstate_nelts=*/0, /*uses_variance_estimates=*/true),
+    dt_sample(_checked_dt_sample(nt_unpadded_, dt_sample_, variance_timescale_, reweighting_timescale_,
+                                 prelude_timescale_)),
+    variance_timescale(variance_timescale_),
+    reweighting_timescale(reweighting_timescale_),
+    prelude_timescale(prelude_timescale_),
+    seed(seed_),
+    var_weight(_var_weight(dt_sample_, variance_timescale_)),
+    w_clamp(_w_clamp(dt_sample_, reweighting_timescale_)),
+    _kernel(nfreq_, nfreq_rfi_, nt_unpadded_, var_weight, w_clamp, seed_)
+{ }
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// launch_checked()
+
+
+void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+                                      Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                                      cudaStream_t stream) const
+{
+    // GpuTransform::launch() has checked the arrays, and that beam_id and t0 are -1 or valid.
+    // What is left are the kernel's own rules, which are checked here rather than by the kernel
+    // so that the messages name the transform.
+    stringstream ss;
+    ss << name << ".launch(): ";
+
+    if ((beam_id < 0) || (t0 < 0))
+        ss << "expected a known beam_id and t0, got beam_id=" << beam_id << ", t0=" << t0 << " (-1 is"
+           << " unknown): the fill noise is a function of the beam id and the absolute time sample, and"
+           << " a default would repeat the same noise in every block";
+    else if (t0 % 128)
+        ss << "expected t0 to be a multiple of 128 (BonsaiMaskFillingKernel's rule), got t0=" << t0;
+    else if (beam_id + nbeams > (1L << 32))
+        ss << "beam b of the block has beam id beam_id + b, which must be < 2^32, got beam_id=" << beam_id
+           << " and nbeams=" << nbeams;
+    else {
+        // Beam b: the kernel runs in place on the unpadded part of the beam's intensity, a
+        // column window whose frequency stride is nt_padded, with the corresponding window of
+        // the mask. The postpadding is the start of the next block (see the class comment).
+        for (long b = 0; b < nbeams; b++) {
+            Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
+            Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);
+            Array<float> state = var_est.slice(0, b);
+            _kernel.launch(x, state, x, m, beam_id + b, t0, stream);
+        }
+        return;
+    }
+
+    throw runtime_error(ss.str());
+}
+
+
+}}  // namespace pirate::chimefrb

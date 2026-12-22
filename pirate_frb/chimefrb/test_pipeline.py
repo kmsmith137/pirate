@@ -163,9 +163,10 @@ class _ToyContainer(GpuContainerBase):
         return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None):
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
         cls.check_yaml_keys(d, ['transforms'])
-        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes))
+        return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,
+                                                 **context))
 
 
 class _DuckTransform:
@@ -971,6 +972,15 @@ def _check_pstate_layout(cp, rng):
                 self.transforms = transforms
         _expect_raise(ValueError, _Short, list(p.transforms), match='pstate_nelts')
 
+    # Likewise a container without uses_variance_estimates, holding an element that has it.
+    class _NoFlag(_ToyContainer):
+        def __init__(self, transforms):
+            GpuContainerBase.__init__(self, B, F, C, U, P, scratch_nelts=self.max_scratch_nelts(transforms),
+                                      pstate_nelts=self.pstate_layout(transforms)[1])
+            self.transforms = transforms
+    _expect_raise(ValueError, _NoFlag, [_ToySpy(B, F, C, U, P, 0, uses_variance_estimates=True)],
+                  match='uses_variance_estimates')
+
 
 def _check_stateful_toys(cp, rng):
     """Containers carry each stateful element's own state from block to block: a Pipeline
@@ -1202,7 +1212,7 @@ def _check_config_files(verbose=False):
 
     import glob
     from ..pirate_pybind11 import DedispersionConfig
-    from .utils import chain_yaml_file_dict, read_yaml, source_configs_dir, yaml_root_geometry
+    from .utils import chain_from_yaml_file_dict, chain_yaml_file_dict, read_yaml, source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
     if not paths:
@@ -1215,9 +1225,7 @@ def _check_config_files(verbose=False):
     for path in paths:
         d = read_yaml(path)
         if isinstance(d, dict) and ('class_name' in d):
-            (d2, nt_unpadded, nt_postpadding) = yaml_root_geometry(d, where=path)
-            chain = transform_from_yaml_dict(d2, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                             **_CHIME_CHANNELS)
+            chain = chain_from_yaml_file_dict(d, where=path, **_CHIME_CHANNELS)
             assert chain_yaml_file_dict(chain) == d, \
                 f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
             nchains += 1

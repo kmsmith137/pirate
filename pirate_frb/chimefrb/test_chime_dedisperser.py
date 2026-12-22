@@ -23,7 +23,9 @@ contiguous, and its outputs must agree bit for bit (the same kernels, on the sam
 same order).
 
 MEASURED, by mutating ChimeDedisperser by hand: the iterations out of 20 (default seed) that
-fail.
+fail. (Measured before the strided draw above was added: its extra random draw shifts the draws
+after it, so the same mutations would now fail in different iterations, and the counts may
+differ a little. Not re-measured.)
 
   - Skipping the lagged downsampler: 8 (it needs two or more primary trees).
   - ichunk+1, or max(ichunk-1, 0), passed to the stage-1 kernels: 16. (ichunk-1 itself fails a

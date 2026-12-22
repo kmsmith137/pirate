@@ -182,8 +182,8 @@ inline __device__ __half2 _mult(float w, __half2 y) { return __float2half2_rn(w)
 // The 'channel_map' argument is in 32.32 fixed point (see TreeGriddingKernel.hpp).
 //
 // The 'in' argument points to the channel with the lowest frequency, and 'in_fstride32' is
-// the offset from each channel to the next higher one: the input array's frequency stride,
-// which can exceed ntime32. This is how the kernel implements
+// the offset from each channel to the next higher one: the input array's frequency stride in
+// 32-bit words, which can exceed ntime32. This is how the kernel implements
 // TreeGriddingKernelParams::input_freq_descending: if the flag is set, then 'in' points to
 // the last channel of the input array, and 'in_fstride32' is negative.
 
@@ -278,11 +278,13 @@ static void _launch(const GpuTreeGriddingKernel &k, Array<void> &out, const Arra
     int s = xdiv(32, k.params.dtype.nbits);
 
     // Pointer to the channel with the lowest frequency, and the offset from each channel to
-    // the next higher one. The offset is the input's frequency stride (for fp16, xdiv() refuses
-    // an odd stride).
+    // the next higher one. The offset is the input's frequency stride, in 32-bit words (for
+    // fp16, xdiv() refuses an odd stride). The kernel indexes the input channels with this
+    // offset in 32-bit int arithmetic, hence the check.
 
     const T32 *inp = reinterpret_cast<const T32 *> (in.data);
     long in_fstride32 = xdiv(in.strides[1], s);
+    xassert_lt((k.params.nfreq - 1) * in_fstride32, 1L << 31);
 
     if (k.params.input_freq_descending) {
         inp += (k.params.nfreq - 1) * in_fstride32;
@@ -324,16 +326,24 @@ void GpuTreeGriddingKernel::launch(Array<void> &out, const Array<void> &in, cuda
     xassert_eq(in.dtype, params.dtype);
 
     // The input's time axis must be contiguous, but its frequency stride may exceed T (e.g. a
-    // view of the first T samples of a longer array). The kernel indexes the input channels in
-    // 32-bit arithmetic, hence the last check.
+    // view of the first T samples of a longer array). _launch() checks that the stride fits the
+    // kernel's 32-bit channel offsets.
     xassert_eq(in.strides[2], 1);
     xassert_ge(in.strides[1], T);
-    xassert_lt((F-1) * in.strides[1], 1L << 31);
 
     xassert(this->is_allocated);
     
     Dtype fp16(df_float, 16);
     Dtype fp32(df_float, 32);
+
+    // For fp16 the kernel reads pairs of values as __half2, which must be 4-byte aligned. The
+    // strides must then be even (xdiv() in _launch() refuses an odd one), and the arrays must
+    // start on a 4-byte boundary: a view that starts at an odd time sample would pass every
+    // other check, and fail in the kernel with a "misaligned address" error.
+    if (params.dtype == fp16) {
+        xassert((uintptr_t(in.data) & 3) == 0);
+        xassert((uintptr_t(out.data) & 3) == 0);
+    }
 
     if (params.dtype == fp32)
         _launch<float> (*this, out, in, stream);
@@ -377,10 +387,14 @@ void GpuTreeGriddingKernel::test_random()
     }
 
     // The gpu input's frequency stride: half the time T (contiguous rows), otherwise larger, as
-    // when the input is a view of the first T samples of a longer array. For fp16 it is even,
-    // since the kernel reads pairs of fp16 values.
+    // when the input is a view of the first T samples of a longer array. Then half the time the
+    // rows stay on cache lines (T plus whole cache lines, as for ChimeDedisperser's view of a
+    // block with postpadding), and half the time they do not. For fp16 it is even, since the
+    // kernel reads pairs of fp16 values.
     long fs_align = (params.dtype.nbits == 16) ? 2 : 1;
-    long gfs_in = rand_bool() ? T : (T + fs_align * rand_int(1, Ncl));
+    long gfs_in = T;
+    if (rand_bool())
+        gfs_in += rand_bool() ? (Ncl * rand_int(1, 5)) : (fs_align * rand_int(1, Ncl));
 
     long hs_in = rand_int(F*T, 2*F*T);   // host beam stride, input array
     long gs_in = rand_int(F*gfs_in, 2*F*gfs_in);   // gpu beam stride, input array
@@ -491,10 +505,14 @@ void GpuTreeGriddingKernel::time_selected()
     long beams_per_batch = 4;
     long nstreams = 2;  // for latency hiding
 
-    // Time both float32 and float16, with and without input_freq_descending.
-    for (int pass = 0; pass < 4; pass++) {
-        Dtype dtype = (pass < 2) ? fp32 : fp16;
-        bool input_freq_descending = (pass % 2);
+    // Time both float32 and float16, with and without input_freq_descending, and each with a
+    // contiguous input and a strided one: a view of the first ntime samples of rows of ntime+1024
+    // (as ChimeDedisperser reads a block with 1024 samples of postpadding). The strided rows
+    // still start on cache lines, so no difference is expected.
+    for (int pass = 0; pass < 8; pass++) {
+        Dtype dtype = (pass < 4) ? fp32 : fp16;
+        bool input_freq_descending = (pass / 2) % 2;
+        long in_fstride = (pass % 2) ? (ntime + 1024) : ntime;
         
         TreeGriddingKernelParams params;
         params.dtype = dtype;
@@ -509,8 +527,9 @@ void GpuTreeGriddingKernel::time_selected()
         BumpAllocator time_allocator(af_gpu | af_zero, -1);  // dummy allocator
         kernel.allocate(time_allocator);
         
-        // Allocate GPU arrays.
-        Array<void> gsrc(dtype, {nstreams, beams_per_batch, nfreq, ntime}, af_gpu | af_zero);
+        // Allocate GPU arrays. The input is the first ntime samples of rows of in_fstride.
+        Array<void> gsrc_rows(dtype, {nstreams, beams_per_batch, nfreq, in_fstride}, af_gpu | af_zero);
+        Array<void> gsrc = gsrc_rows.slice(3, 0, ntime);
         Array<void> gdst(dtype, {nstreams, beams_per_batch, nchan, ntime}, af_gpu | af_zero);
         
         // Print header.
@@ -525,6 +544,7 @@ void GpuTreeGriddingKernel::time_selected()
              << "    ntime = " << ntime << "\n"
              << "    beams_per_batch = " << beams_per_batch << "\n"
              << "    input_freq_descending = " << input_freq_descending << "\n"
+             << "    input frequency stride = " << in_fstride << ((in_fstride == ntime) ? " (contiguous)" : " (strided)") << "\n"
              << "    input size per batch = " << input_gb << " GB\n"
              << "    output size per batch = " << output_gb << " GB\n"
              << "    bandwidth per launch = " << bw_per_launch << " GB\n"
