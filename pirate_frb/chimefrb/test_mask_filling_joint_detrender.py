@@ -8,14 +8,22 @@ the exact covariance matrix of the filled data z and of the output x, by applyin
 fits to every unit vector, and compares it with what the theorems say, with projections computed
 independently of the reference. This checks every sign, weight and noise variance of the recipe, to
 float64 precision and without a simulation.
+
+``test_mask_filling_kernels()`` checks MaskFillingJointDetrender's CUDA kernels against the reference,
+stage by stage, on random chains of blocks: see the comment above check_filling_chain().
 """
 
 import numpy as np
 
+from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
 from .ReferenceJointDetrender import RCOND, basis_matrix, joint_detrend
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, per_sample
-from .testutils import default_rng as _default_rng, random_good_samples
-from .test_joint_detrender import DOCUMENTED_RCOND, EPS, DenseProjection
+from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
+from .test_bonsai_mask_filling_kernel import random_state, random_stream, state_tolerance
+from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KINDS, KERNEL_MASK_PROBS,
+                                   WELL_SPECTRUM_MIN, DenseProjection, KernelWindow, _kernel_mask, _unit_diagonal,
+                                   _unknowns, float32_tolerance, kernel_tolerance)
+from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 # ------------------------------------------------------------------------------------------------
@@ -168,3 +176,501 @@ def test_mask_filling_recipe(iteration=0, rng=None):
     """One random_recipe_problem() through check_recipe(), and one with a failed fit in ten."""
     rng = _default_rng(rng)
     check_recipe(*random_recipe_problem(rng), failed=(rng.uniform() < 0.1))
+
+
+# ------------------------------------------------------------------------------------------------
+#
+# MaskFillingJointDetrender against the reference, stage by stage.
+#
+# check_filling_chain() runs a random chain of blocks (random_filling_problem()) through the kernels,
+# with launch_for_test(), which returns what the stages hand to each other. Each stage of the
+# reference gets the kernels' output of the stage before, so errors do not pile up, and every beam of
+# every block is checked:
+#
+#   - fit 1's residual, and the filled data at the valid samples (fit 2), within kernel_tolerance() of
+#     test_joint_detrender.py, in the norm of the fit's own weights;
+#   - V, W and var_est within a few float32 roundings (state_tolerance() of
+#     test_bonsai_mask_filling_kernel.py); Vbar exactly; the weights of fit 2 to rounding;
+#   - the filled data at the other samples: the noise, to rounding, from fill_uniform();
+#   - the output within float32_tolerance(), since fit 3 does not iterate; exactly 0 where W = 0;
+#   - A_f^T x = 0 at the samples whose frequency fit is well constrained;
+#   - the RFI mask: cleared for a failed beam, otherwise unchanged; the counters.
+#
+# The comparisons of fits are made on WELL-CONSTRAINED windows only (KernelWindow); the others get the
+# other checks. The lookback that the reference works with is the test's own copy of the previous
+# block, never the kernels' pstate, so that a wrong pstate shows.
+
+
+def _filling_shapes():
+    """Every (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams) that
+    random_filling_shape() draws from: nt_unpadded a multiple of 128, both mask tiles (rf), nt_node 32
+    and 64 (a warp of 128 samples then holds lookback and block, or several time intervals); and nt_node
+    128, the kernels' path for production's node spacings, in the two smallest windows."""
+    shapes = []
+    for rf in (16, 1):
+        for h in (32, 64):
+            for P in (h, 2*h):
+                for m in (1, 2, 3, 4):
+                    for nf in range(1, m + 1):
+                        for nbeams in (1, 2, 3):
+                            shapes.append((rf, h, 128, P, 16*m, nf, nbeams))
+        for m in (1, 2):
+            shapes.append((rf, 128, 128, 128, 16*m, 1, 1))
+    return shapes
+
+
+FILLING_SHAPES = _filling_shapes()
+FILLING_NBLOCKS = 3
+
+
+def _filling_cost(shape):
+    """Time of one draw, in arbitrary units: about three dense eigendecompositions per beam and block."""
+    (rf, h, U, P, F, nf, B) = shape
+    return 3 * B * FILLING_NBLOCKS * _unknowns(F, h, h + U + P, nf)**3
+
+
+# MEASURED: test_mask_filling_kernels() takes about 1.5 s per iteration (8 BLAS threads, cf00). The
+# windows with nt_node 128 cost more than the budget, so they are drawn separately, with probability
+# FILLING_P128.
+FILLING_COST_BUDGET = 4.0e10
+FILLING_P128 = 0.15
+
+
+def random_filling_shape(rng):
+    """A random member of FILLING_SHAPES (see the comment above)."""
+    if rng.uniform() < FILLING_P128:
+        cands = [x for x in FILLING_SHAPES if x[1] == 128]
+        return cands[int(rng.integers(0, len(cands)))]
+    return draw_within_budget(rng, [x for x in FILLING_SHAPES if x[1] < 128], _filling_cost, FILLING_COST_BUDGET)
+
+
+def random_rates(rng):
+    """(var_weight, w_clamp) of the estimator. Half of the time large, so that V and W change a lot from
+    segment to segment (var_weight in [0.05, 0.19], w_clamp in [0.05, 1]); otherwise small, like
+    production's (0.009 and 8e-5). At production's rates W is almost constant in time, and then the
+    order of the two parts of fit 3, for example, makes no visible difference."""
+    if rng.uniform() < 0.5:
+        return (float(rng.uniform(0.05, 0.19)), float(np.exp(rng.uniform(np.log(0.05), 0))))
+    return (float(np.exp(rng.uniform(np.log(5.0e-3), np.log(0.05)))), float(np.exp(rng.uniform(np.log(5.0e-5), np.log(0.01)))))
+
+
+def filler_from_rates(geom, var_weight, w_clamp, floor, mask_if_unconverged, seed, maxiter=None):
+    """A MaskFillingJointDetrender with the given rates per segment, from the timescales that give them;
+    geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
+    dt = 1.0e-3
+    t = MaskFillingJointDetrender(*geom[:5], dt, geom[5], geom[6], dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp,
+                                  0.0, floor, mask_if_unconverged, seed, maxiter=maxiter)
+    assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
+    return t
+
+
+# What a beam's data are (random_filling_problem()): noise, or one of two edge cases with nothing to
+# solve, which must not count as failures.
+BEAM_KINDS = ('noise', 'masked', 'zero')
+BEAM_KIND_PROBS = (0.86, 0.07, 0.07)
+
+
+def random_filling_problem(rng):
+    """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender: a dict with
+    ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
+    (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``var_est`` (the initial state: zero, or random),
+    ``kinds`` (BEAM_KINDS per beam), ``fail`` (nblocks, nbeams, 2: which fits to treat as failed, each with
+    probability 0.12, in half of the draws) and ``blocks``, a list of (intensity, good) as in
+    random_kernel_problem().
+
+    The channels' variances span a factor of 1e3 to 1e5 within a beam (so that the floor binds in most
+    draws). Data: noise, an offset per channel, and a spline baseline in half of the draws. Special
+    channels: one of zeros, in a quarter of the draws; and one that is masked until the postpadding of
+    the first block, in a quarter of the draws that start from zero, so that it has valid samples but
+    no variance estimate."""
+    (rf, h, U, P, F, nf, B) = random_filling_shape(rng)
+    (C, T) = (F // rf, U + P)
+    kinds = [str(rng.choice(BEAM_KINDS, p=BEAM_KIND_PROBS)) for _ in range(B)]
+    masks = [str(rng.choice(KERNEL_MASK_KINDS, p=KERNEL_MASK_PROBS)) for _ in range(B)]
+    sigma = np.exp(0.5 * rng.uniform(0, rng.uniform(np.log(1.0e3), np.log(1.0e5)), size=(B, F)))
+    zero_start = bool(rng.uniform() < 0.5)
+    if zero_start:
+        var_est = np.zeros((B, 3, F), dtype=np.float32)
+    else:
+        var_est = np.stack([random_state(rng, s) for s in sigma])
+        var_est[:, 2] = np.minimum(var_est[:, 2], 1.0)
+    (seed, beam_id, t0) = random_stream(rng)
+    if zero_start and (rng.uniform() < 0.3):
+        t0 = 0                                 # the lookback of the first block is before the time origin
+    zero_channel = int(rng.integers(0, F)) if (rng.uniform() < 0.25) else None
+    late_channel = int(rng.integers(0, C)) if (zero_start and (rng.uniform() < 0.25)) else None
+
+    (At, Af) = (basis_matrix(T, T // h), basis_matrix(F, nf))
+    amp = rng.uniform(0, 3) if (rng.uniform() < 0.5) else 0.0
+    blocks = []
+    for k in range(FILLING_NBLOCKS):
+        d = rng.normal(size=(B, F, T)) + rng.uniform(-10, 10, size=(B, F, 1))
+        d += amp * (rng.normal(size=(B, F, At.shape[1])) @ At.T)
+        d *= sigma[:, :, None]
+        d += amp * np.einsum('fk,bkt->bft', Af, rng.normal(size=(B, Af.shape[1], T)))
+        good = np.stack([_kernel_mask(rng, m, C, T) for m in masks])
+        if zero_channel is not None:
+            d[:, zero_channel] = 0.0
+        if (late_channel is not None) and (k == 0):
+            good[:, late_channel, :U] = False
+            good[:, late_channel, U:] = True
+        for b in range(B):
+            if kinds[b] == 'masked':
+                good[b] = False
+            elif kinds[b] == 'zero':
+                d[b] = 0.0
+        blocks.append((fill_masked_samples(rng, d.astype(np.float32), np.repeat(good, rf, axis=1)), good))
+
+    fail = (rng.uniform(size=(FILLING_NBLOCKS, B, 2)) < 0.12) & (rng.uniform() < 0.5)
+    return dict(geom=(B, F, C, U, P, h, nf), rates=random_rates(rng), floor=float(np.exp(rng.uniform(np.log(0.01), 0))),
+                miu=bool(rng.uniform() < 0.5), seed=seed, beam_id=min(beam_id, 2**32 - B), t0=t0, var_est=var_est,
+                kinds=kinds, masks=masks, fail=fail, blocks=blocks)
+
+
+# Tolerances of check_filling_chain() that are not those of the joint detrender's tests.
+#
+# F32_ROUNDINGS: relative error, in units of EPS32, of quantities that are a few float32 operations
+# (the noise, fit 2's weights) on inputs that the reference shares.
+F32_ROUNDINGS = 8.0
+# A_f^T x at one sample, relative to EPS32 sqrt(sum_f W y^2 sum_f W phi^2) / (the smallest eigenvalue of
+# the sample's frequency Gram matrix, unit diagonal), the largest over the modes phi, where y^2 = z^2 +
+# (x/W)^2: the time fit can be much larger than the data of one sample. MEASURED (360 draws): at most 0.9.
+AFTX_ROUNDINGS = 5.0
+
+
+def _sample_spectrum_min(W, Af):
+    """The smallest eigenvalue of each sample's frequency Gram matrix with weights W (nfreq, nt), scaled
+    to unit diagonal; 0 where a spline has no weight at all (it is dropped, and A_f^T x = 0 then need
+    not hold for its neighbors)."""
+    G = np.einsum('ft,fi,fj->tij', W, Af, Af)
+    lam = np.linalg.eigvalsh(_unit_diagonal(G))[:, 0]
+    return np.where((np.einsum('tii->ti', G) > 0).all(axis=1), lam, 0.0)
+
+
+def check_filling_chain(prob, measure=None):
+    """Run one random_filling_problem() through MaskFillingJointDetrender, and check every stage of every
+    beam and block against the reference (see the section comment). With ``measure`` (a list), append a
+    record per (block, beam) instead of asserting the tolerances of the fits."""
+    import cupy as cp
+
+    (B, F, C, U, P, h, nf) = prob['geom']
+    (rf, T, H) = (F // C, U + P, h // 32)
+    (vw, wc) = prob['rates']
+    (beam_id, t0) = (prob['beam_id'], prob['t0'])
+    t = filler_from_rates(prob['geom'], vw, wc, prob['floor'], prob['miu'], prob['seed'])
+    ref = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, t.var_weight, t.w_clamp, prob['floor'])
+    Af = basis_matrix(F, nf)
+    tag = (f"(geom={prob['geom']}, rates=({vw:.3g}, {wc:.3g}), floor={prob['floor']:.3g}, miu={prob['miu']}, kinds={prob['kinds']},"
+           f" masks={prob['masks']}, t0={t0})")
+
+    scratch = cp.full(t.scratch_nelts, np.nan, dtype=cp.float32)
+    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    var_est = cp.asarray(prob['var_est'])
+    look = [ref.initial_pstate() for _ in range(B)]
+    counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)] + [cp.asnumpy(t.floored_counts)]
+
+    for (k, (intensity, good)) in enumerate(prob['blocks']):
+        ve0 = cp.asnumpy(var_est).astype(np.float64)
+        (gx, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
+        c0 = counts()
+        fail = prob['fail'][k]
+        out = t.launch_for_test(gx, gm, var_est=var_est, pstate=pstate, scratch=scratch, beam_id=beam_id, t0=t0 + k*U,
+                                force_fail=(fail if fail.any() else None))
+        (flags, iters, failed, floored) = [c1 - c for (c1, c) in zip(counts(), c0)]
+        out = {key: cp.asnumpy(v).astype(np.float64) for (key, v) in out.items()}
+        (x, mask) = (cp.asnumpy(gx).astype(np.float64), unpack_rfi_mask(cp.asnumpy(gm)))
+        ve = cp.asnumpy(var_est).astype(np.float64)
+
+        for b in range(B):
+            where = f'block {k}, beam {b} {tag}'
+            (r, V, W, w2, z) = (out[key][b] for key in ('r', 'V', 'W', 'w2', 'z'))
+            rec = dict(k=k, beam=b, kind=prob['kinds'][b])
+
+            def compare(name, err, tol):
+                rec[name] = err / tol
+                if measure is None:
+                    assert err <= tol, f'mask filling: {name}: error {err:.3g} > tolerance {tol:.3g}, {where}'
+
+            # Which failures take effect: made up ones, and real ones if mask_if_unconverged.
+            (fail1, fail2) = [bool(fail[b, i] or (prob['miu'] and failed[b, i])) for i in range(2)]
+            assert (failed[b] <= flags[b]).all(), f'mask filling: an unflagged fit failed, {where}'
+            # Nothing to solve (no valid sample, or no data) must not be flagged. A beam of zeros can still have
+            # n'' to fit, if var_est did not start from zero.
+            if (prob['kinds'][b] == 'masked') or ((prob['kinds'][b] == 'zero') and (out['vbar'][b] == 0)):
+                assert not flags[b].any(), f"mask filling: flags {flags[b]} on a beam with nothing to solve, {where}"
+
+            # Fit 1.
+            (d, m) = ref.window(np.where(np.repeat(good[b], rf, axis=0), intensity[b], 0.0), good[b], look[b])
+            assert (r[~m] == 0).all() and np.isfinite(r).all(), f'mask filling: fit 1 at masked samples, {where}'
+            win = KernelWindow(d, m.astype(np.float64), h, nf)
+            rec['well1'] = win.well
+            if win.well:
+                compare('fit 1', float(np.sqrt(((r - win.out)**2).sum())), kernel_tolerance(win, bool(flags[b, 0]), int(iters[b, 0])))
+
+            # The estimator.
+            (Vr, Wr, ver) = ref.estimate(r, m, look[b], ve0[b], fail1)
+            tol = state_tolerance(m[:, h:h+U].astype(np.float32), ve0[b], ver, t.w_clamp)
+            compare('var_est', float((np.abs(ve[b] - ver) / np.maximum(tol, 1.0e-300)).max()), 1.0)
+            # Every segment's V and W, within the tolerance at the largest value that they take.
+            (Vtol, Wtol) = ((tol[0] / np.maximum(ver[0], 1.0e-300) * Vr.max(axis=1))[:, None] + 1.0e-300, tol[2][:, None] + 1.0e-300)
+            compare('V per segment', float((np.abs(V - Vr) / Vtol).max()), 1.0)
+            compare('W per segment', float((np.abs(W - Wr) / Wtol).max()), 1.0)
+            assert (V[:, H + U//32:] == ve[b, 0][:, None]).all() and (W[:, H + U//32:] == ve[b, 2][:, None]).all(), \
+                f'mask filling: V and W over the postpadding are not the block-end values, {where}'
+
+            # The noise model, from the kernels' V.
+            (vbar, w2r, var2) = ref.noise_model(V, ve[b], fail1)
+            assert out['vbar'][b] == vbar, f"mask filling: Vbar {out['vbar'][b]!r}, not the median {vbar!r}, {where}"
+            assert np.allclose(w2, w2r, rtol=F32_ROUNDINGS*EPS32, atol=0), f'mask filling: the weights of fit 2, {where}'
+            nfloor = int(((ve[b, 0] > 0) & (ve[b, 0] < np.float32(prob['floor']) * np.float32(vbar))).sum())
+            assert abs(int(floored[b]) - nfloor) <= 1, f'mask filling: floored_counts {floored[b]}, not {nfloor}, {where}'
+
+            # Fit 2 and the fill.
+            u = ref.uniform(prob['seed'], beam_id + b, t0 + k*U)
+            zr = ref.fill(r, m, w2, var2, V, u, fail1 or fail2)
+            x2 = np.where(m, np.repeat(w2, 32, axis=1), 0.0) * (not (fail1 or fail2))
+            v = (x2 > 0)
+            assert np.allclose(z[~v], zr[~v], rtol=F32_ROUNDINGS*EPS32, atol=0), f"mask filling: the noise n', {where}"
+            rec['well2'] = False
+            if v.any():
+                n2 = np.where(v, np.sqrt(3 * np.repeat(var2, 32, axis=1)) * u, 0.0)
+                win = KernelWindow(r + n2, x2, h, nf)
+                rec['well2'] = win.well
+                if win.well:
+                    compare('fit 2', float(np.sqrt((x2 * (z - zr)**2).sum())), kernel_tolerance(win, bool(flags[b, 1]), int(iters[b, 1])))
+
+            # Fit 3.
+            w = np.repeat(W, 32, axis=1)
+            wb = w[:, h:]
+            assert np.isfinite(x[b]).all() and (x[b][wb == 0] == 0).all(), f'mask filling: the output where W = 0, {where}'
+            win = KernelWindow(z, w, h, nf, joint=False)
+            rec['well3'] = win.well
+            if win.well and (np.abs(z).max() > 0):
+                xr = ref.outer(z, W)
+                compare('fit 3', float(np.sqrt((np.where(wb > 0, x[b] - xr, 0.0)**2 / np.where(wb > 0, wb, 1.0)).sum())), float32_tolerance(win))
+            elif np.abs(z).max() == 0:
+                assert (x[b] == 0).all(), f'mask filling: nonzero output from z = 0, {where}'
+            lam = _sample_spectrum_min(wb, Af)
+            ok = (lam >= WELL_SPECTRUM_MIN)
+            if ok.any():
+                y2 = z[:, h:]**2 + (x[b] / np.where(wb > 0, wb, 1.0))**2
+                scale = np.sqrt((wb * y2).sum(axis=0))[None, :] * np.sqrt((Af**2).T @ wb) / np.where(ok, lam, 1.0)[None, :]
+                a = np.abs(Af.T @ x[b]) / np.maximum(EPS32 * scale, 1.0e-300)
+                compare('A_f^T x', float(a[:, ok].max()) if (np.abs(z).max() > 0) else 0.0, AFTX_ROUNDINGS)
+
+            # The mask, and the test's own copy of the next lookback.
+            cleared = fail1 or fail2
+            assert np.array_equal(mask[b], good[b] & (not cleared)), f'mask filling: the RFI mask (failed: {cleared}), {where}'
+            seg = slice(U // 32, U // 32 + H)
+            look[b] = dict(d=d[:, U:U+h], m=m[:, U:U+h] & (not cleared), V=V[:, seg], W=W[:, seg])
+            rec.update(fail1=fail1, fail2=fail2, flags=flags[b].tolist(), failed=failed[b].tolist(), floored=nfloor,
+                       vbar=float(vbar), iterations=iters[b].tolist())
+            if measure is not None:
+                measure.append(rec)
+
+
+def test_mask_filling_kernels(iteration=0, rng=None):
+    """One random chain of blocks through MaskFillingJointDetrender, against the reference (see the
+    section comment)."""
+    rng = _default_rng(rng)
+    check_filling_chain(random_filling_problem(rng))
+
+
+# ------------------------------------------------------------------------------------------------
+#
+# Properties, failures, and the point of it all.
+
+
+def check_estimator_against_bonsai(rng):
+    """The estimator of MaskFillingJointDetrender against BonsaiMaskFillingKernel on the same input, the
+    residual of fit 1: V, D and W to a relative 1e-6 (the arithmetic is shared, but the compiler may
+    fuse multiplications and additions differently in the two kernels). Returns whether the two are
+    bitwise equal, which is a diagnostic only. (With no failure, and mask_if_unconverged false.)"""
+    import cupy as cp
+
+    prob = random_filling_problem(rng)
+    (B, F, C, U, P, h, nf) = prob['geom']
+    t = filler_from_rates(prob['geom'], *prob['rates'], prob['floor'], False, prob['seed'])
+    k = BonsaiMaskFillingKernel(F, C, U, t.var_weight, t.w_clamp, prob['seed'])
+    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    var_est = cp.asarray(prob['var_est'])
+    same = True
+    for (i, (intensity, good)) in enumerate(prob['blocks']):
+        want = var_est.copy()
+        t0 = prob['t0'] + i*U
+        out = t.launch_for_test(cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)), var_est=var_est, pstate=pstate,
+                                scratch=cp.zeros(t.scratch_nelts, dtype=cp.float32), beam_id=prob['beam_id'], t0=t0)
+        for b in range(B):
+            r = cp.ascontiguousarray(out['r'][b, :, h:h+U])
+            k.launch(cp.empty((F, U), dtype=cp.float32), want[b], r, cp.asarray(pack_rfi_mask(good[b, :, :U])), prob['beam_id'] + b, t0)
+        (got, want) = (cp.asnumpy(var_est), cp.asnumpy(want))
+        same = same and np.array_equal(got, want)
+        assert np.allclose(got, want, rtol=1.0e-6, atol=0), f"mask filling: var_est against BonsaiMaskFillingKernel, block {i} {prob['geom']}"
+    return same
+
+
+def check_failures(rng):
+    """The failure rule, with real failures: a chain of two blocks in which, in the first block, some
+    beams have a NaN at a valid sample, and the others a mask that one iteration cannot fit, with
+    maxiter = 1. (check_filling_chain() makes failures up, and checks everything that follows from one.)
+
+    A NaN always takes effect: the beam's output is finite, its mask cleared, V unchanged and W smaller
+    by at most the clamp. A slow fit takes effect only with mask_if_unconverged; without it the fit is
+    used as it is. Either way it is counted. A beam's failure does not touch the other beams, and the
+    second block, without NaNs, is finite and keeps its mask unless its own fits fail."""
+    import cupy as cp
+
+    B = int(rng.integers(2, 4))
+    (rf, h) = (int(rng.choice([1, 16])), 32)
+    C = 32
+    geom = (B, C * rf, C, 128, int(rng.choice([32, 64])), h, int(rng.integers(1, 3)))
+    (F, U, T) = (geom[1], 128, 128 + geom[4])
+    miu = bool(rng.uniform() < 0.5)
+    (vw, wc) = random_rates(rng)
+    t = filler_from_rates(geom, vw, wc, 0.02, miu, 1, maxiter=1)
+    nan = rng.uniform(size=B) < 0.5
+    nan[int(rng.integers(0, B))] = True
+    var_est = cp.asarray(np.stack([np.stack([np.ones(F), np.ones(F), np.full(F, 0.7)]) for _ in range(B)]).astype(np.float32))
+    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    tag = f'(geom={geom}, mask_if_unconverged={miu}, nan={nan})'
+
+    for block in range(2):
+        d = rng.normal(size=(B, F, T)).astype(np.float32)
+        good = rng.uniform(size=(B, C, T)) > rng.uniform(0.2, 0.5, size=(B, 1, 1))
+        if block == 0:
+            for b in np.nonzero(nan)[0]:
+                (c, s) = np.argwhere(good[b])[int(rng.integers(0, good[b].sum()))]
+                d[b, c*rf + int(rng.integers(0, rf)), s] = rng.choice([np.nan, np.inf, -np.inf])
+        (x, m) = (cp.asarray(d), cp.asarray(pack_rfi_mask(good)))
+        (ve0, f0) = (cp.asnumpy(var_est), cp.asnumpy(t.failed_counts))
+        t.launch(x, m, var_est=var_est, pstate=pstate, scratch=None, beam_id=3, t0=128 * (7 + block))
+        (ve, failed) = (cp.asnumpy(var_est), cp.asnumpy(t.failed_counts) - f0)
+        (x, mask) = (cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)))
+        assert np.isfinite(x).all() and np.isfinite(ve).all(), f'mask filling: failures: non-finite output or var_est, block {block} {tag}'
+        assert failed[:, 0].all(), f'mask filling: failures: failed_counts {failed.tolist()}, expected fit 1 of every beam to fail {tag}'
+        for b in range(B):
+            takes_effect = miu or (nan[b] and (block == 0))
+            assert np.array_equal(mask[b], good[b] & (not takes_effect)), f'mask filling: failures: the mask of beam {b}, block {block} {tag}'
+            if takes_effect:
+                dw = ve0[b, 2] - ve[b, 2]
+                assert np.array_equal(ve[b, 0], ve0[b, 0]) and (dw >= 0).all() and (dw <= 1.001 * (U // 32) * t.w_clamp).all(), \
+                    f'mask filling: failures: V or W of beam {b} after a failure of fit 1, block {block} {tag}'
+            else:
+                assert (ve[b, 0] != ve0[b, 0]).all(), f'mask filling: failures: V of beam {b} was not updated, block {block} {tag}'
+
+
+# check_invisibility(): beams (realizations of the noise), and the largest deviation, in standard
+# deviations, of the statistics that should be 0. MEASURED (800 draws): their rms is 1.0, the largest 4.1,
+# and 5.8 for the largest single boxcar of a draw.
+INVISIBILITY_NBEAMS = 1024
+INVISIBILITY_NSIGMA = 6.0
+
+
+def check_invisibility(rng, measure=None):
+    """THE POINT OF THE CLASS: the variance of the output's boxcar averages does not depend on the mask.
+    A Monte Carlo on the GPU: the same random mask in every beam, against no mask, with independent noise
+    of the same variances, and with V, W fixed (very long timescales). The second of two blocks is
+    compared, so the mask of the lookback matters too.
+
+    For boxcars of a few widths in time, tiling the block, at every channel: the mean over boxcars of the
+    ratio (variance with the mask) / (variance without) is 1, within its error from splitting the beams
+    into groups; the mean over the boxcars that contain a masked sample, too; and no single ratio is
+    off by more than the error of a ratio of two estimates of a variance.
+
+    LEFT OUT: samples whose frequency fit is close to dropping a mode. Fit 2 works on the residual of fit
+    1, which is equivalent to fitting the data as long as fit 2 keeps every mode that fit 1 has
+    removed. The two have different weights, so at a sample where a mode is near the cutoff of the
+    factorization (here, one with a single valid mask channel out of four), fit 1 may keep it and fit 2 drop it. The
+    variance at that sample is then wrong by up to a factor of 2."""
+    import cupy as cp
+
+    B = INVISIBILITY_NBEAMS
+    (rf, h) = (int(rng.choice([1, 16])), int(rng.choice([32, 64])))
+    (F, nf) = (64 if (rf == 16) else 16, 1)
+    geom = (B, F, F // rf, 128, h, h, nf)
+    (C, U, T) = (F // rf, 128, 128 + h)
+    kind = str(rng.choice(('well', 'gap', 'runs')))
+    floor = 0.01
+    t = filler_from_rates(geom, 1.0e-9, 1.0e-9, floor, True, int(rng.integers(0, 2**63)))
+    var = np.exp(rng.uniform(0, np.log(30), size=F))               # within the floor: the recipe is then exact
+    state = np.stack([var, np.ones(F), rng.uniform(0.3, 1, size=F)]).astype(np.float32)
+
+    def mask():
+        if kind == 'runs':                                         # masked runs of 8 to 40 samples in each mask channel
+            good = np.ones((C, T), dtype=bool)
+            for c in range(C):
+                for _ in range(int(rng.integers(1, 4))):
+                    s = int(rng.integers(0, T))
+                    good[c, s:s + int(rng.integers(8, 41))] = False
+            return good
+        return _kernel_mask(rng, kind, C, T) if (kind == 'gap') else (rng.uniform(size=(C, T)) > 0.3)
+
+    masks = [mask() for _ in range(2)]
+    if not all(m.any() for m in masks):
+        return
+    gen = cp.random.RandomState(int(rng.integers(0, 2**32)))
+    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
+
+    def run(goods):
+        """The output of the second block, on its unpadded part."""
+        pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+        var_est = cp.asarray(np.broadcast_to(state, (B, 3, F)).copy())
+        tail = None
+        t0 = 128 * int(rng.integers(1, 2**30))
+        for (k, good) in enumerate(goods):
+            d = gen.standard_normal((B, F, T), dtype=cp.float32) * cp.asarray(np.sqrt(var), dtype=cp.float32)[None, :, None]
+            if tail is not None:
+                d[:, :, :T-U] = tail          # consecutive blocks share data: this block's start was the last one's postpadding
+            tail = d[:, :, U:].copy()
+            m = cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T))))
+            t.launch(d, m, var_est=var_est, pstate=pstate, scratch=scratch, beam_id=0, t0=t0 + k*U)
+        return d[:, :, :U].astype(cp.float64)
+
+    # Consecutive blocks share samples, so their masks must agree there.
+    masks[1][:, :T-U] = masks[0][:, U:]
+    x = run(masks)
+    y = run([np.ones((C, T), dtype=bool)] * 2)
+    # (A failed fit is no exception to the claim: that beam is treated as fully masked.)
+    nfailed = int(cp.asnumpy(t.failed_counts).max(axis=1).astype(bool).sum())
+
+    fine = np.repeat(masks[1], rf, axis=0)[:, :U]
+    Af = basis_matrix(F, nf)
+    safe = np.minimum(_sample_spectrum_min(fine.astype(np.float64), Af), _sample_spectrum_min(fine / var[:, None], Af)) >= WELL_SPECTRUM_MIN
+    ngroups = 128
+    for width in (1, 8, 32):
+        ok = np.broadcast_to(safe.reshape(U // width, width).all(axis=1), (F, U // width))
+        touched = ok & ~fine.reshape(F, U // width, width).all(axis=2)
+        if not ok.any():
+            continue
+        (vx, vy) = [cp.asnumpy((a.reshape(ngroups, B // ngroups, F, U // width, width).mean(axis=4)**2).mean(axis=1)) for a in (x, y)]
+        # Per boxcar: ratio of variances over all beams; per group of beams: its mean over boxcars.
+        ratio = vx.mean(axis=0) / vy.mean(axis=0) - 1
+        z1 = float(np.abs(ratio[ok]).max() / np.sqrt(4 / B))
+        rec = dict(kind=kind, width=width, max_single=z1, failed=nfailed / B, safe=float(ok.mean()))
+        for (name, sel) in (('all', ok), ('masked', touched)):
+            if sel.sum() == 0:
+                continue
+            g = (vx[:, sel] / vx.mean(axis=0)[sel] - vy[:, sel] / vy.mean(axis=0)[sel]).mean(axis=1)     # its scatter gives the error
+            err = float(np.sqrt(g.var(ddof=1) / ngroups))
+            # Bias of a ratio of estimates: E[1/vy] = 1 + 2/B.
+            rec[name] = float((ratio[sel].mean() - 2 / B) / err)
+            rec['err_' + name] = err
+        if measure is not None:
+            measure.append(rec)
+            continue
+        for name in ('all', 'masked'):
+            assert abs(rec.get(name, 0.0)) <= INVISIBILITY_NSIGMA, \
+                (f'mask filling: the mask is visible: boxcars of {width} samples ({name}): the variance ratio is off by {rec[name]:.1f} standard'
+                 f" deviations ({rec['err_' + name]:.2g}), geom={geom}, mask {kind}")
+        assert z1 <= INVISIBILITY_NSIGMA + 1, \
+            f'mask filling: the mask is visible: a boxcar of {width} samples has a variance ratio off by {z1:.1f} standard deviations, geom={geom}, mask {kind}'
+
+
+def test_mask_filling_properties(iteration=0, rng=None):
+    """The estimator against BonsaiMaskFillingKernel's, real failures, and the mask's invisibility
+    (every fifth iteration)."""
+    rng = _default_rng(rng)
+    check_estimator_against_bonsai(rng)
+    check_failures(rng)
+    if (iteration % 5) == 0:
+        check_invisibility(rng)

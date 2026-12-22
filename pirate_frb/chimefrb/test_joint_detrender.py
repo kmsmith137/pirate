@@ -885,7 +885,9 @@ class KernelWindow:
       why).
     """
 
-    def __init__(self, d, x, nt_node, nfreq_intervals):
+    def __init__(self, d, x, nt_node, nfreq_intervals, joint=True):
+        """With joint=False, stop before the joint fit's quantities, which are slow: enough for
+        float32_tolerance()."""
         (F, T) = x.shape
         At = basis_matrix(T, T // nt_node)
         Af = basis_matrix(F, nfreq_intervals)
@@ -896,7 +898,7 @@ class KernelWindow:
         self.dmax = max(float((np.sqrt(x) * np.abs(np.where(x > 0, d, 0.0))).max()), 1.0e-300)
         self.nvalid = int((x > 0).sum())
         self.well = (self.nvalid > 0) and (self.spectrum_min >= WELL_SPECTRUM_MIN)
-        if not self.well:
+        if not (self.well and joint):
             return
 
         (self.out, self.lam) = joint_detrend(d, x, nt_node, nfreq_intervals)

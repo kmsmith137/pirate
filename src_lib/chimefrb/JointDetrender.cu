@@ -75,7 +75,7 @@ void GpuJointDetrender::_launch(const JdArgs &a, cudaStream_t stream, StageTimer
     if (timer)
         timer->mark("pass2");
     if (!a.one_pass) {        // a one-pass fit has no residual to test
-        jd_launch_failure_test(a, stream);
+        jd_launch_failure_test(a, 0, stream);
         if (mask_if_unconverged)
             jd_launch_clear_failed(a, stream);
     }

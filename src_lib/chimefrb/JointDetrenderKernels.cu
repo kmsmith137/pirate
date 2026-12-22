@@ -38,6 +38,7 @@
 // sums over channels, so results are not reproducible bit for bit.
 
 #include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <algorithm>
 #include <ksgpu/cuda_utils.hpp>   // CUDA_CALL, CUDA_PEEK
@@ -885,7 +886,9 @@ __global__ void __launch_bounds__(64) jd_factor_b(const JdArgs a)
 // warps of the block are combined in shared memory; with nt_node = 32 or 64 a warp holds 4 or 2
 // whole intervals (R = 3 or 4). Partial sums go to u by atomics (u was zeroed), since an interval
 // can span blocks. v accumulates in registers per frequency interval, flushed by atomics.
-template<int RF>
+//
+// NOISE: d is the data plus simulated noise of amplitude 'amp', generated here and never stored.
+template<int RF, bool NOISE>
 __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
 {
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
@@ -954,11 +957,16 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
             const float w = active ? W[(long)f * a.nww] : 0.0f;
             const float4 ph = a.Ph[f];
             const bool wp = w > 0.0f;
-            float y[4];
-            y[0] = (wp && (nib & 1u)) ? w*x.x : 0.0f;
-            y[1] = (wp && (nib & 2u)) ? w*x.y : 0.0f;
-            y[2] = (wp && (nib & 4u)) ? w*x.z : 0.0f;
-            y[3] = (wp && (nib & 8u)) ? w*x.w : 0.0f;
+            float y[4] = { x.x, x.y, x.z, x.w };
+            if constexpr (NOISE) {
+                if (wp && ((nib & 15u) != 0u)) {
+                    const float amp = a.amp[((long)ib * a.nfreq + f) * a.nww + (t >> 5)];
+                    #pragma unroll
+                    for (int i = 0; i < 4; i++) y[i] += amp * fill_uniform(a.key, a.beam_id + ib, f, a.s0 + t + i);
+                }
+            }
+            #pragma unroll
+            for (int i = 0; i < 4; i++) y[i] = (wp && (nib & (1u << i))) ? w*y[i] : 0.0f;
             #pragma unroll
             for (int j = 0; j < 4; j++) U[4*r+j] = H[0][j]*y[0] + H[1][j]*y[1] + H[2][j]*y[2] + H[3][j]*y[3];
             #pragma unroll
@@ -1716,25 +1724,30 @@ __global__ void __launch_bounds__(128) jd_cg_samp_r(const JdArgs a, const int k)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Pass 2: out = d - A_t a - A_f b at the valid samples of the block, 0 at the others, written in
-// place over the intensity. Same block structure as pass 1; each thread reads, then writes, its own
-// 4 samples per channel.
-template<int RF>
+// Pass 2: the data minus A_t a + A_f b, written in place over the data in one of three forms (jd_out_*
+// in JointDetrenderKernels.hpp): on the block, and with out_look on the lookback too. Same block
+// structure as pass 1; each thread reads, then writes, its own 4 samples per channel.
+template<int RF, int MODE>
 __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 {
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int t = 512*blockIdx.y + 128*warp + 4*lane;
-    if ((t < a.ht) || (t >= a.ntw))
+    const bool in_look = (t < a.ht);
+    if ((in_look && !a.out_look) || (t >= a.ntw))
         return;
     const int I = t / a.ht, tau = t - I * a.ht;
     const int nf = min(F1B, a.nfreq - f0);
 
-    float *d = a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht);
+    const long dstride = in_look ? a.ht : a.nt_padded;
+    float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
+                       : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));
     const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
+    const float *V = a.V + (long)ib * a.nfreq * a.nww + (t >> 5);      // MODE = jd_out_fill only
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
+    const bool failed = (MODE == jd_out_fill) && (a.failed[ib] != 0);
 
     float4 H[4];
     #pragma unroll
@@ -1754,9 +1767,11 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
             #pragma unroll
             for (int i = 0; i < 4; i++) { B[i][0] = B[i][1]; B[i][1] = reinterpret_cast<const float2 *>(b + 16*i)[iv+1]; }
         }
-        const uint nib = mb[(long)(f / RF) * a.nww] >> (t & 31);
-        const float4 x = *reinterpret_cast<const float4 *>(d + (long)f * a.nt_padded);
-        const bool wp = W[(long)f * a.nww] > 0.0f;
+        const float w = W[(long)f * a.nww];
+        uint nib = (MODE == jd_out_weighted) ? 15u : ((mb[(long)(f / RF) * a.nww] >> (t & 31)) & 15u);    // the valid samples
+        if (!(w > 0.0f) || failed)
+            nib = 0u;
+        const float4 x = *reinterpret_cast<const float4 *>(d + f * dstride);
         const float4 ph = a.Ph[f];
         const float2 a0 = ac[(long)f * a.nn], a1 = ac[(long)f * a.nn + 1];
         const float dd[4] = { x.x, x.y, x.z, x.w };
@@ -1765,9 +1780,18 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
         for (int i = 0; i < 4; i++) {
             const float base = (a0.x*H[i].x + a0.y*H[i].y + a1.x*H[i].z + a1.y*H[i].w)
                              + (ph.x*B[i][0].x + ph.y*B[i][0].y + ph.z*B[i][1].x + ph.w*B[i][1].y);
-            y[i] = (wp && (nib & (1u << i))) ? (dd[i] - base) : 0.0f;
+            const float res = (MODE == jd_out_weighted) ? (w * (dd[i] - base)) : (dd[i] - base);
+            y[i] = (nib & (1u << i)) ? res : 0.0f;
         }
-        *reinterpret_cast<float4 *>(d + (long)f * a.nt_padded) = make_float4(y[0], y[1], y[2], y[3]);
+        if constexpr (MODE == jd_out_fill) {
+            if (nib != 15u) {
+                const float amp = sqrtf(3.0f * V[(long)f * a.nww]);
+                #pragma unroll
+                for (int i = 0; i < 4; i++)
+                    if (!(nib & (1u << i))) y[i] = amp * fill_uniform(a.key, a.beam_id + ib, f, a.s0 + t + i);
+            }
+        }
+        *reinterpret_cast<float4 *>(d + f * dstride) = make_float4(y[0], y[1], y[2], y[3]);
     }
 }
 
@@ -1778,19 +1802,23 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 
 
 // Thread = beam. Whether the solve failed (jd_failed_relres2 has the rule), into the counters; and
-// 'failed', whether that takes effect: only with mask_if_unconverged.
-__global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a)
+// 'failed', whether this fit or an earlier one of the launch (fit = 0, 1, ...) has a failure that takes
+// effect (see JdArgs).
+__global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int fit)
 {
     for (int ib = threadIdx.x; ib < a.nbeams; ib += 128) {
         const JdCgState s = a.st[ib];
         const int fl = a.flag[ib];
-        // Written so that a NaN residual fails.
-        const bool failed = ((fl & jd_flag_nan) != 0) || ((fl != 0) && !(s.rz <= jd_failed_relres2 * s.rz0));
-        a.failed[ib] = (failed && a.mask_if_unconverged) ? 1 : 0;
-        atomicAdd(a.flag_counts + ib, (unsigned long long) (fl != 0));
-        atomicAdd(a.iteration_counts + ib, (unsigned long long) s.it);
-        atomicAdd(a.failed_counts + ib, (unsigned long long) failed);
-        atomicAdd(a.slow_counts + ib, (unsigned long long) ((fl & jd_flag_tol) != 0));
+        const long i = (long)ib * a.ncount + fit;
+        const bool nan = (fl & jd_flag_nan) != 0;
+        const bool failed = nan || ((fl != 0) && !(s.rz <= jd_failed_relres2 * s.rz0));    // a NaN residual fails
+        const bool act = (failed && a.mask_if_unconverged) || (nan && a.nan_takes_effect) || (a.force_fail && a.force_fail[i]);
+        a.failed[ib] = (act || ((fit > 0) && a.failed[ib])) ? 1 : 0;
+        atomicAdd(a.flag_counts + i, (unsigned long long) (fl != 0));
+        atomicAdd(a.iteration_counts + i, (unsigned long long) s.it);
+        atomicAdd(a.failed_counts + i, (unsigned long long) failed);
+        if (a.slow_counts)
+            atomicAdd(a.slow_counts + i, (unsigned long long) ((fl & jd_flag_tol) != 0));
     }
 }
 
@@ -1880,10 +1908,18 @@ void jd_launch_factor(const JdArgs &a, cudaStream_t stream)
 void jd_launch_pass1(const JdArgs &a, int rf, cudaStream_t stream)
 {
     const dim3 grid(cdiv(a.nfreq, F1B), cdiv(a.ntw, 512), a.nbeams);
-    if (rf == 16)
-        jd_pass1<16> <<< grid, 128, 0, stream >>> (a);
-    else
-        jd_pass1<1> <<< grid, 128, 0, stream >>> (a);
+    if (a.amp) {
+        if (rf == 16)
+            jd_pass1<16,true> <<< grid, 128, 0, stream >>> (a);
+        else
+            jd_pass1<1,true> <<< grid, 128, 0, stream >>> (a);
+    }
+    else {
+        if (rf == 16)
+            jd_pass1<16,false> <<< grid, 128, 0, stream >>> (a);
+        else
+            jd_pass1<1,false> <<< grid, 128, 0, stream >>> (a);
+    }
     CUDA_PEEK("jd_pass1");
 }
 
@@ -1932,20 +1968,32 @@ void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream)
 }
 
 
-void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream)
+template<int RF>
+static void _launch_pass2(const JdArgs &a, cudaStream_t stream)
 {
     const dim3 grid(cdiv(a.nfreq, F1B), cdiv(a.ntw, 512), a.nbeams);
-    if (rf == 16)
-        jd_pass2<16> <<< grid, 128, 0, stream >>> (a);
+    if (a.out_mode == jd_out_fill)
+        jd_pass2<RF,jd_out_fill> <<< grid, 128, 0, stream >>> (a);
+    else if (a.out_mode == jd_out_weighted)
+        jd_pass2<RF,jd_out_weighted> <<< grid, 128, 0, stream >>> (a);
     else
-        jd_pass2<1> <<< grid, 128, 0, stream >>> (a);
+        jd_pass2<RF,jd_out_residual> <<< grid, 128, 0, stream >>> (a);
+}
+
+
+void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream)
+{
+    if (rf == 16)
+        _launch_pass2<16>(a, stream);
+    else
+        _launch_pass2<1>(a, stream);
     CUDA_PEEK("jd_pass2");
 }
 
 
-void jd_launch_failure_test(const JdArgs &a, cudaStream_t stream)
+void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream)
 {
-    jd_failure_test<<< 1, 128, 0, stream >>> (a);
+    jd_failure_test<<< 1, 128, 0, stream >>> (a, fit);
     CUDA_PEEK("jd_failure_test");
 }
 

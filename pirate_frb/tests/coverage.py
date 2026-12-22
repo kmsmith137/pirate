@@ -1780,6 +1780,34 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('more than 2% masked', masked, ndraw, (70, 100), 'a mask that could be visible')
     rep.rate('a dead channel (W = 0)', dead, ndraw, (30, 70), 'left out of the outer fit')
 
+    # ---- The mask-filling joint detrender's kernels (test_mask_filling_kernels, test_mask_filling_properties)
+
+    rep.section('chimefrb.test_mask_filling_joint_detrender: random_filling_problem(), check_filling_chain()',
+                subtitle=f'{ndraw} draws; the windows of {nwin} chains through the kernels',
+                consumer='test --cfrb: test_mask_filling_kernels, test_mask_filling_properties')
+    probs = [mft2.random_filling_problem(rng) for _ in range(ndraw)]
+    rep.rate('nt_node = 32', sum(p['geom'][5] == 32 for p in probs), ndraw, (25, 75), 'a warp of pass 1 holds lookback and block')
+    rep.rate('nt_node = 64', sum(p['geom'][5] == 64 for p in probs), ndraw, (15, 55), '')
+    rep.rate('nt_node = 128', sum(p['geom'][5] == 128 for p in probs), ndraw, (3, 35), 'the kernels\' path for production\'s spacings')
+    rep.rate('2 or more beams', sum(p['geom'][0] > 1 for p in probs), ndraw, (30, 85), 'failed and good beams in one launch')
+    rep.rate('fast rates (w_clamp >= 0.05)', sum(p['rates'][1] >= 0.05 for p in probs), ndraw, (35, 65), 'V and W vary within a window')
+    rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (30, 60), 'what follows a failure')
+    rep.rate('a beam with nothing to solve', sum(any(k != 'noise' for k in p['kinds']) for p in probs), ndraw, (10, 40), 'must not be flagged')
+    rep.rate('t0 = 0', sum(p['t0'] == 0 for p in probs), ndraw, (7, 25), 'a lookback before the time origin')
+    recs = []
+    for p in probs[:nwin]:
+        mft2.check_filling_chain(p, measure=recs)
+    for (i, band) in ((1, (45, 90)), (2, (30, 80)), (3, (65, 100))):
+        rep.rate(f'windows where fit {i} is well constrained', sum(r[f'well{i}'] for r in recs), len(recs), band, 'compared with the reference')
+    rep.rate('windows with a channel at the variance floor', sum(r['floored'] > 0 for r in recs), len(recs), (20, 65),
+             'Nhat and V differ')
+    rep.rate('windows without a median variance', sum(r['vbar'] == 0 for r in recs), len(recs), (4, 35), 'no channel has an estimate: output 0')
+    recs = []
+    for _ in range(nwin):
+        mft2.check_invisibility(rng, measure=recs)
+    rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100),
+             'the others touch a sample whose frequency fit may drop a mode')
+
     # ---- joint_chain_file_dict()'s cases
 
     rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',

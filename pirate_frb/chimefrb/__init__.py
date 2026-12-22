@@ -39,7 +39,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender,
-                             BonsaiMaskFiller)
+                             BonsaiMaskFiller, MaskFillingJointDetrender)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
 # (iteration, the context manager) and the kernel that turns a chunk into the (intensity,

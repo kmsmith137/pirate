@@ -7,8 +7,8 @@ one section each: the python side shared by EVERY transform (GpuTransform), a st
 default on the two compute kernels' launch() and launch_masked(), the yaml / legacy-json
 methods of the five ported RFI transforms, the constructor checks and yaml methods of
 GpuJointDetrender (which is not a port, and has no legacy json form), and the constructor and
-yaml methods of BonsaiMaskFiller, the one transform whose yaml factory takes values from the
-chain reader (dt_sample and the seed).
+yaml methods of BonsaiMaskFiller and MaskFillingJointDetrender, the two transforms whose yaml
+factories take values from the chain reader (dt_sample and the seed).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -31,7 +31,7 @@ import ksgpu
 
 from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
                                GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel)
+                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -96,7 +96,7 @@ class GpuTransformInjections:
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
     GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuJointDetrender`,
-    :class:`BonsaiMaskFiller`, and :class:`GpuPythonTransform`. To write a transform in python,
+    :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender`, and :class:`GpuPythonTransform`. To write a transform in python,
     subclass GpuPythonTransform, not this class; its docstring is the how-to.
 
     Attributes (read-only):
@@ -119,7 +119,8 @@ class GpuTransformInjections:
     - ``yaml_context_keys`` (tuple of str, a class attribute) -- the values that the chain
       reader passes to the class's ``from_yaml_dict()`` as keyword arguments, beyond the yaml
       dict and the geometry: a subset of ``('dt_sample', 'seed')`` (the "reader context",
-      ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` takes both.
+      ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
+      :class:`MaskFillingJointDetrender` take both.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
       elements'. A chain file stores it once, as the root key ``seed``.
@@ -714,6 +715,22 @@ def _is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
+def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged, maxiter):
+    """The checks on the arguments that GpuJointDetrender and MaskFillingJointDetrender (``name``) share."""
+    if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
+        raise ValueError(f'{name}: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
+    if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
+        raise ValueError(f'{name}: expected nt_unpadded and nt_postpadding to be multiples of'
+                         f' nt_node={nt_node}, with nt_postpadding >= nt_node, got nt_unpadded={nt_unpadded},'
+                         f' nt_postpadding={nt_postpadding}')
+    if not (_is_int(nfreq_intervals) and (nfreq_intervals >= 1)):
+        raise ValueError(f'{name}: expected nfreq_intervals to be an integer >= 1, got {nfreq_intervals!r}')
+    if not isinstance(mask_if_unconverged, bool):
+        raise ValueError(f'{name}: expected mask_if_unconverged to be a bool, got {mask_if_unconverged!r}')
+    if not ((maxiter is None) or (_is_int(maxiter) and (maxiter >= 1))):
+        raise ValueError(f'{name}: expected maxiter to be None or an integer >= 1, got {maxiter!r}')
+
+
 @ksgpu.inject_methods(GpuJointDetrender)
 class GpuJointDetrenderInjections:
     # No class docstring here: GpuJointDetrender's docstring lives in the pybind11 binding
@@ -752,19 +769,8 @@ class GpuJointDetrenderInjections:
         RuntimeError
             On the other geometry rules of the class docstring (checked by the C++ constructor).
         """
-        if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
-            raise ValueError(f'GpuJointDetrender: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
-        if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
-            raise ValueError(f'GpuJointDetrender: expected nt_unpadded and nt_postpadding to be multiples of'
-                             f' nt_node={nt_node}, with nt_postpadding >= nt_node, got nt_unpadded={nt_unpadded},'
-                             f' nt_postpadding={nt_postpadding}')
-        if not (_is_int(nfreq_intervals) and (nfreq_intervals >= 1)):
-            raise ValueError(f'GpuJointDetrender: expected nfreq_intervals to be an integer >= 1, got {nfreq_intervals!r}')
-        if not isinstance(mask_if_unconverged, bool):
-            raise ValueError(f'GpuJointDetrender: expected mask_if_unconverged to be a bool, got {mask_if_unconverged!r}')
-        if not ((maxiter is None) or (_is_int(maxiter) and (maxiter >= 1))):
-            raise ValueError(f'GpuJointDetrender: expected maxiter to be None or an integer >= 1, got {maxiter!r}')
-
+        _check_joint_fit_args('GpuJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
+                              mask_if_unconverged, maxiter)
         args = (int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
                 nfreq_intervals, mask_if_unconverged)
         if maxiter is None:
@@ -789,9 +795,23 @@ class GpuJointDetrenderInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# BonsaiMaskFiller: the mask filler as a transform. Its yaml factory is the one that takes values
-# from the chain reader (its yaml_context_keys): dt_sample, a property of the data that a chain
-# file does not record, and the seed, which a chain file stores once, as its root key 'seed'.
+# BonsaiMaskFiller and MaskFillingJointDetrender: the transforms that fill the mask with noise. Their
+# yaml factories take values from the chain reader (yaml_context_keys): dt_sample, a property of the
+# data that a chain file does not record, and the seed, which a chain file stores once, as its root
+# key 'seed'.
+
+
+def _check_filler_context(name, dt_sample, seed):
+    """The reader context that the yaml factory of the mask filler ``name`` needs: neither value may be
+    None. The messages say where each comes from."""
+    if dt_sample is None:
+        raise ValueError(f'{name}.from_yaml_dict: this chain contains a mask filler ({name}),'
+                         ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
+                         ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
+    if seed is None:
+        raise ValueError(f"{name}.from_yaml_dict: this chain contains a mask filler ({name}),"
+                         " which needs a random seed: put the root key 'seed' in the chain file, or pass"
+                         " seed= to the reader")
 
 
 # The yaml keys of BonsaiMaskFiller: its constructor's argument names after the geometry and
@@ -857,13 +877,105 @@ class BonsaiMaskFillerInjections:
         are required, and so are ``dt_sample`` and ``seed``: None raises ValueError, with a
         message that says where each comes from."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
-        if dt_sample is None:
-            raise ValueError('BonsaiMaskFiller.from_yaml_dict: this chain contains a mask filler (BonsaiMaskFiller),'
-                             ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
-                             ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
-        if seed is None:
-            raise ValueError("BonsaiMaskFiller.from_yaml_dict: this chain contains a mask filler (BonsaiMaskFiller),"
-                             " which needs a random seed: put the root key 'seed' in the chain file, or pass"
-                             " seed= to the reader")
+        _check_filler_context('BonsaiMaskFiller', dt_sample, seed)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, d['variance_timescale'],
                    d['reweighting_timescale'], d['prelude_timescale'], seed)
+
+
+# The yaml keys of MaskFillingJointDetrender: its constructor's argument names after the geometry and
+# dt_sample, except the seed.
+MASK_FILLING_JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'reweighting_timescale',
+                                          'prelude_timescale', 'mask_fill_variance_floor', 'mask_if_unconverged')
+
+
+@ksgpu.inject_methods(MaskFillingJointDetrender)
+class MaskFillingJointDetrenderInjections:
+    # No class docstring here: MaskFillingJointDetrender's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks
+    # the constructor's arguments, adds the yaml methods (utils.py) with the reader context they take,
+    # and gives launch_for_test() its python form.
+
+    # Save references to C++ methods
+    _cpp_init = MaskFillingJointDetrender.__init__
+    _cpp_launch_for_test = MaskFillingJointDetrender.launch_for_test
+
+    # See GpuTransform's docstring: the chain reader passes these to from_yaml_dict().
+    yaml_context_keys = ('dt_sample', 'seed')
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_node, nfreq_intervals,
+                 variance_timescale, reweighting_timescale, prelude_timescale, mask_fill_variance_floor,
+                 mask_if_unconverged, seed, *, maxiter=None):
+        """Create a MaskFillingJointDetrender.
+
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
+        dt_sample : float
+            The length of a time sample, in seconds.
+        nt_node, nfreq_intervals : int
+            The splines, as in :class:`GpuJointDetrender`.
+        variance_timescale, reweighting_timescale, prelude_timescale : float
+            In seconds, as in :class:`BonsaiMaskFiller`.
+        mask_fill_variance_floor : float
+            In (0, 1] (see the class docstring).
+        mask_if_unconverged : bool
+            Whether a beam with a failed fit is treated as fully masked for the block.
+        seed : int
+            Selects the noise: an integer in [0, 2**64).
+        maxiter : int or None, optional, keyword-only
+            FOR TESTS, as in GpuJointDetrender. Not in the yaml.
+
+        Raises
+        ------
+        ValueError
+            On the checks that GpuJointDetrender's constructor makes, and if ``seed`` is not an
+            integer in [0, 2**64).
+        TypeError
+            If a time or the floor is not a number.
+        RuntimeError
+            On the other rules of the class docstring (checked by the C++ constructor).
+        """
+        _check_joint_fit_args('MaskFillingJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
+                              mask_if_unconverged, maxiter)
+        seed = _checked_seed(seed, 'MaskFillingJointDetrender: the seed')
+        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: the kernels' cap
+        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
+                       nt_node, nfreq_intervals, variance_timescale, reweighting_timescale, prelude_timescale,
+                       mask_fill_variance_floor, mask_if_unconverged, seed, **kwargs)
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters, without ``dt_sample``
+        and the seed (as for :class:`BonsaiMaskFiller`) and ``maxiter`` (for tests)."""
+        return {'class_name': 'MaskFillingJointDetrender', 'nt_node': int(self.nt_node),
+                'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
+                'reweighting_timescale': float(self.reweighting_timescale),
+                'prelude_timescale': float(self.prelude_timescale),
+                'mask_fill_variance_floor': float(self.mask_fill_variance_floor),
+                'mask_if_unconverged': bool(self.mask_if_unconverged)}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
+        ``dt_sample`` and ``seed``. Every key is required, and so are the two values, as for
+        :class:`BonsaiMaskFiller`."""
+        cls.check_yaml_keys(d, MASK_FILLING_JOINT_DETRENDER_YAML_KEYS)
+        _check_filler_context('MaskFillingJointDetrender', dt_sample, seed)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
+                   *(d[k] for k in MASK_FILLING_JOINT_DETRENDER_YAML_KEYS), seed)
+
+    def launch_for_test(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0, force_fail=None, stream=None):
+        """FOR TESTS: :meth:`launch` (whose arguments these are, all required), which also returns what the
+        stages hand to each other, as a dict of new cupy arrays: ``r`` and ``z``, shape (nbeams, nfreq,
+        nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and ``w2``, shape (nbeams, nfreq,
+        nt_window/32), the estimates per segment and fit 2's weights before the mask; ``vbar``, shape
+        (nbeams,), the median variance, 0 if there is none.
+
+        ``force_fail``, an array of shape (nbeams, 2), treats fit 1 or fit 2 of a beam as failed where it is
+        nonzero (the counters do not count it)."""
+        import cupy as cp
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
+        return self._cpp_launch_for_test(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+                                         beam_id=beam_id, t0=t0, stream_ptr=stream.ptr, force_fail=force_fail)

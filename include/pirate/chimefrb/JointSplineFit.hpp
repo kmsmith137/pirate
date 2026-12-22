@@ -88,7 +88,8 @@ public:
 
     // Fills in the geometry, the constants, the tables and the caller's arrays. The raw lookback is
     // at the start of each beam's part of 'pstate' (JdArgs says how); parts are pstate_beam_stride
-    // elements apart. The other members get defaults: weights 1, a full solve, no counters.
+    // elements apart. The other members get defaults: weights 1, a full solve, no noise, and the
+    // residual on the block as output. The counters are left null: the caller must set them.
     void init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *pstate, long pstate_beam_stride) const;
 
     // The workspace: sizes it (a == nullptr), or carves it into 'a'.
@@ -99,12 +100,13 @@ public:
     // overwrites the intensity.
     void swap_lookback(const JdArgs &a, cudaStream_t stream) const;
 
-    // The fit of a.look and the block, with weights a.W times the window's mask. With a.one_pass,
+    // The fit of a.look and the block, with weights a.W times the window's mask (plus simulated noise,
+    // if a.amp is set). With a.one_pass,
     // not the joint fit, but the time fit followed by the frequency fit of what is left, in one pass
     // without iteration; the flag and the residual then mean nothing.
     void solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer = nullptr) const;
 
-    // Subtracts the fit, in place.
+    // Subtracts the fit, in place, in the form a.out_mode says (jd_out_* in JointDetrenderKernels.hpp).
     void write_output(const JdArgs &a, cudaStream_t stream) const;
 
 private:

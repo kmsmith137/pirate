@@ -71,6 +71,20 @@ __device__ __forceinline__ float uniform_from_word(uint r)
 }
 
 
+// The random field of mask_filling_kernel(), at any single sample: a function of (key, beam_id, channel
+// f, absolute time sample s), uniform on [-1, 1]. One Philox call makes four words, for samples 32
+// apart, so this uses a quarter of its work. Must be kept in sync with mask_filling_kernel()
+// and with fill_uniform() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py. (For s < 0, which
+// they do not have, the result is an arbitrary value.)
+__device__ __forceinline__ float fill_uniform(const uint2 key, const uint beam_id, const uint f, const long s)
+{
+    const uint64_t c = (uint64_t(s >> 7) << 5) + uint64_t(s & 31);
+    const uint4 r = philox4x32_10(make_uint4(uint(c), uint(c >> 32), f, beam_id), key);
+    const int j = int(s >> 5) & 3;
+    return uniform_from_word((j < 2) ? ((j == 0) ? r.x : r.y) : ((j == 2) ? r.z : r.w));
+}
+
+
 }}  // namespace pirate::chimefrb
 
 #endif  // _PIRATE_CHIMEFRB_BONSAI_DEVICE_HPP

@@ -1,6 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_BONSAI_MASK_FILLER_HPP
 #define _PIRATE_CHIMEFRB_BONSAI_MASK_FILLER_HPP
 
+#include <string>
 #include <cstdint>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
@@ -84,6 +85,16 @@ struct BonsaiMaskFiller : public GpuTransform
                         ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
+
+    // The rules and formulas above, for transforms that also run bonsai's estimator and draw its noise
+    // (MaskFillingJointDetrender): the checks on nt_unpadded and the times, the two rates (var_weight
+    // is checked), and launch()'s checks on beam_id and t0. They throw std::runtime_error, with
+    // messages prefixed by 'name'. checked_dt_sample() returns dt_sample.
+    static double checked_dt_sample(const std::string &name, long nt_unpadded, double dt_sample, double variance_timescale,
+                                    double reweighting_timescale, double prelude_timescale);
+    static double checked_var_weight(const std::string &name, double dt_sample, double variance_timescale);
+    static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);
+    static void check_beam_id_and_t0(const std::string &name, long nbeams, long beam_id, long t0);
 
 private:
     // One kernel for every beam: its launches differ only in their arrays and beam id.

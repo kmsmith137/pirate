@@ -367,7 +367,7 @@ void JointSplineFit::carve(ScratchLayout &lay, JdArgs *a) const
 
 void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *pstate, long pstate_beam_stride) const
 {
-    a = JdArgs();     // zeroes everything not set below: no counters, a full solve, no effect on the mask
+    a = JdArgs();     // zeroes everything not set below: a full solve, no noise, output mode jd_out_residual
 
     a.nbeams = int(nbeams);
     a.nfreq = int(nfreq);
@@ -397,7 +397,9 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
     a.intensity = intensity;
     a.rfi_mask = rfi_mask;
     a.pstate = pstate;
+    a.lookback_nelts = lookback_nelts;
     a.pstate_beam_stride = pstate_beam_stride;
+    a.ncount = 1;
 
     a.Ht = reinterpret_cast<const float4 *>(_Ht.data);
     a.Dt = reinterpret_cast<const float4 *>(_Dt.data);

@@ -42,6 +42,13 @@ static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
 // failed: with "nothing to solve", rz stays at rz0 although the result is right.
 static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
 
+// What pass 2 writes over the data (JdArgs::out_mode), with 'fit' the sum of both families' fits, and
+// valid samples those that the mask keeps and whose weight is not 0.
+static constexpr int jd_out_residual = 0;   // data - fit at valid samples, 0 at the others
+static constexpr int jd_out_fill = 1;       // data - fit at valid samples, noise of variance V at the others,
+                                            //   and at every sample of a beam that has 'failed'
+static constexpr int jd_out_weighted = 2;   // W (data - fit); no mask (every sample counts as valid)
+
 
 // Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
 // VALUE to every kernel (it lives in the kernel-parameter constant bank).
@@ -61,7 +68,11 @@ struct JdArgs
     int ht, tpi, nit, nn, pt, ntw, ntws, nww;
     int nt_unpadded, nt_padded;
     int nrs, ngroup;          // nrs: the row-layout stride NROW, a multiple of 32
-    int mask_if_unconverged;
+
+    // Which failures take effect, i.e. set 'failed' (see jd_failure_test()).
+    int mask_if_unconverged;  // any
+    int nan_takes_effect;     // those with jd_flag_nan
+    const int *force_fail;    // (B, ncount), for tests: nonzero to make one up. May be null.
 
     double eps_a;             // mode-dropping cutoff of the per-channel (time) factorization
     float eps_b;              // same, per-sample (frequency) factorization
@@ -70,11 +81,14 @@ struct JdArgs
     float nothing_rel2;       // nothing to solve if r0.z0 <= nothing_rel2 * v.G_b^- v
 
     int one_pass;             // the time fit, then the frequency fit, without iteration (see JointSplineFit::solve())
+    int out_mode;             // jd_out_*
+    int out_look;             // pass 2 also writes the lookback's output, over 'look'
 
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
     uint *rfi_mask;           // (B, FR, nt_padded/32)
     float *pstate;            // (B, pstate_beam_stride): the raw lookback: intensity (F, HT) | mask (FR, HT/32) | pad
+    long lookback_nelts;      // the size of that, padding included
     long pstate_beam_stride;  // may be larger than the lookback: what follows it is the transform's business
 
     // Tables (read only).
@@ -88,8 +102,18 @@ struct JdArgs
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
 
-    // Diagnostic counters (B,), cumulative.
-    unsigned long long *flag_counts, *iteration_counts, *failed_counts, *slow_counts;
+    // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), whose beam id is
+    // beam_id + ib, at absolute time s0 + t for window sample t.
+    uint2 key;
+    uint beam_id;
+    long s0;                  // may be negative
+    const float *amp;         // (B, F, NWW): pass 1 adds noise of this amplitude to the data. May be null.
+    const float *V;           // (B, F, NWW): the noise variance in jd_out_fill
+
+    // Diagnostic counters (B, ncount), cumulative: a column per fit of a launch.
+    int ncount;
+    unsigned long long *flag_counts, *iteration_counts, *failed_counts;
+    unsigned long long *slow_counts;    // may be null
 
     // Scratch.
     float *look;              // (B, F, HT): the lookback's intensity, copied from pstate by jd_swap_lookback()
@@ -111,7 +135,7 @@ struct JdArgs
     JdCgState *st;            // (B,)
     float2 *part;             // (B, NTW/128 rounded up): partial dot products
     int *cnt, *flag;          // (B,)
-    int *failed;              // (B,): a failure that takes effect (see jd_failure_test())
+    int *failed;              // (B,): a failure of this launch's fits so far that takes effect (jd_failure_test())
 };
 
 
@@ -124,7 +148,7 @@ void jd_launch_pass1(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_solve_init(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_iteration(const JdArgs &a, int rf, int k, cudaStream_t stream);
 void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
-void jd_launch_failure_test(const JdArgs &a, cudaStream_t stream);         // after solve_final: 'failed', and the counters
+void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);   // after solve_final: 'failed', and the counters
 void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream);         // a failed beam's mask, in rfi_mask and pstate
 
