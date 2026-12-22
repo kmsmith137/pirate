@@ -778,11 +778,14 @@ void register_chimefrb_bindings(pybind11::module &m)
         "class computes it with CUDA kernels, iteratively and in float32 (with float64 where the\n"
         "precision needs it), to a relative residual of 3e-5.\n"
         "\n"
-        "The mask is not modified, unless ``mask_if_unconverged`` is true: a beam whose solve does\n"
-        "not converge within 16 iterations (relative residual above 3e-5) then has its mask cleared\n"
-        "for the whole block. Either way, the beam's flag is counted in ``flag_counts``.\n"
+        "The mask is not modified, unless ``mask_if_unconverged`` is true: a beam whose solve FAILED\n"
+        "then has its mask cleared for the whole block. A beam whose solve stops above a relative\n"
+        "residual of 3e-5 (after 16 iterations, or earlier on a numerical breakdown) is flagged; that\n"
+        "is often harmless, and it has failed only if the final relative residual is above 1e-2, or\n"
+        "not a number. Both are counted, whatever ``mask_if_unconverged`` is (``flag_counts``,\n"
+        "``failed_counts``).\n"
         "\n"
-        "**Persistent state.** ``pstate`` holds summaries of the lookback: of the transform's INPUT\n"
+        "**Persistent state.** ``pstate`` holds the lookback: a copy of the transform's INPUT\n"
         "intensity and mask at the last ``nt_node`` samples of the block's UNPADDED part, which are\n"
         "the samples just before the next block. So the launches of one ``pstate`` must be\n"
         "consecutive blocks of one stream (a transform cannot check that: unrelated blocks give a\n"
@@ -817,8 +820,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  converge, cumulative over the object's life (the caller reads and differences it; a\n"
         "  chain shared by several streams adds them up).\n"
         "- ``iteration_counts`` -- the same shape: the solver's iterations, summed over launches.\n"
-        "- ``tol_iteration_counts`` -- the iterations needed to reach a relative residual of 3e-5,\n"
-        "  summed over launches: the same as ``iteration_counts``, since the kernels stop there.\n"
+        "- ``failed_counts`` -- the launches whose solve failed (see above).\n"
         "- ``slow_counts`` -- the launches that did not reach 3e-5 within ``maxiter`` iterations.\n")
 
         .def(py::init<long, long, long, long, long, long, long, bool, long>(),
@@ -833,7 +835,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "        with the rules of the class docstring.\n"
             "    nt_node: the time node spacing.\n"
             "    nfreq_intervals: equal frequency intervals.\n"
-            "    mask_if_unconverged: clear a flagged beam's mask for the block.\n"
+            "    mask_if_unconverged: clear a failed beam's mask for the block.\n"
             "    maxiter (keyword): FOR TESTS, the most iterations per beam and launch, 1 .. 16.\n"
             "\n"
             "Raises:\n"
@@ -848,7 +850,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nrow_stride", &GpuJointDetrender::nrow_stride)
         .def_readonly("flag_counts", &GpuJointDetrender::flag_counts)
         .def_readonly("iteration_counts", &GpuJointDetrender::iteration_counts)
-        .def_readonly("tol_iteration_counts", &GpuJointDetrender::tol_iteration_counts)
+        .def_readonly("failed_counts", &GpuJointDetrender::failed_counts)
         .def_readonly("slow_counts", &GpuJointDetrender::slow_counts)
 
         .def("launch_timed",

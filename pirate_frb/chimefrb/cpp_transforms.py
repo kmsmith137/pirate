@@ -736,7 +736,8 @@ class GpuJointDetrenderInjections:
         nfreq_intervals : int
             The number of equal frequency intervals, 1 to 7.
         mask_if_unconverged : bool
-            If True, a beam whose solve does not converge has its mask cleared for the block.
+            If True, a beam whose solve fails (see the class docstring) has its mask cleared for
+            the block.
         maxiter : int or None, optional, keyword-only
             FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16, the
             kernels' cap); ``maxiter=1`` forces a flag on a mask that needs iterations. Not in

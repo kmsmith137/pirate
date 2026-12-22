@@ -35,6 +35,12 @@ static constexpr int jd_flag_guard = 1;   // p.q <= lam_min p.G_b p: stopped bef
 static constexpr int jd_flag_tol = 2;     // tolerance not reached after the last iteration
 static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
 
+// A flag alone is often harmless: a solve can stall just above the stopping tolerance, at the
+// float32 floor. A fit has FAILED if it is flagged and its final relative residual sqrt(rz/rz0)
+// is above 1e-2, or if it has jd_flag_nan (see jd_failure_test()). An unflagged fit has never
+// failed: with "nothing to solve", rz stays at rz0 although the result is right.
+static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
+
 
 // Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
 // VALUE to every kernel (it lives in the kernel-parameter constant bank).
@@ -51,8 +57,8 @@ struct JdArgs
     int nbeams, nfreq, nfreq_rfi, nif;
     int iv0[8];               // iv0[i] = first channel of frequency interval i; iv0[nif] = nfreq
     int ht, tpi, nit, nn, pt, ntw, ntws, nww;
-    int nt_padded, nrs, ngroup;   // nrs: the row-layout stride NROW, a multiple of 32
-    int i_save;               // the window interval whose summaries go to pstate: nt_unpadded/HT
+    int nt_unpadded, nt_padded;
+    int nrs, ngroup;          // nrs: the row-layout stride NROW, a multiple of 32
     int mask_if_unconverged;
 
     double eps_a;             // mode-dropping cutoff of the per-channel (time) factorization
@@ -64,7 +70,7 @@ struct JdArgs
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
     uint *rfi_mask;           // (B, FR, nt_padded/32)
-    float *pstate;            // (B, pstate_beam_stride): u_look (F,4) | v_look (HT,16) | mask (FR, HT/32) | pad
+    float *pstate;            // (B, pstate_beam_stride): the raw lookback: intensity (F, HT) | mask (FR, HT/32) | pad
     long pstate_beam_stride;
 
     // Tables (read only).
@@ -76,9 +82,10 @@ struct JdArgs
     const float *W;           // (F, NTWS): the weights (beam stride 0)
 
     // Diagnostic counters (B,), cumulative.
-    unsigned long long *flag_counts, *iteration_counts, *tol_iteration_counts, *slow_counts;
+    unsigned long long *flag_counts, *iteration_counts, *failed_counts, *slow_counts;
 
     // Scratch.
+    float *look;              // (B, F, HT): the lookback's intensity, copied from pstate by jd_swap_lookback()
     uint *mw;                 // (B, FR, NWW): the window's mask (lookback words from pstate, then rfi_mask)
     unsigned char *alive;     // (B, FR): mask channel has a valid sample in the window
     int *rowF, *rowI, *nrow;  // (B, NROW): group of 16 channels (-1: padding row), frequency interval; (B,) rows used
@@ -97,19 +104,22 @@ struct JdArgs
     JdCgState *st;            // (B,)
     float2 *part;             // (B, NTW/128 rounded up): partial dot products
     int *cnt, *flag;          // (B,)
+    int *failed;              // (B,): a failure that takes effect (see jd_failure_test())
 };
 
 
 // The launchers, one per stage (JointDetrenderKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
-void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);
+void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then pstate -> look -> next pstate
+void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);             // zeroes the targets of atomics
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // rows, packing, Gram matrices
 void jd_launch_factor(const JdArgs &a, cudaStream_t stream);               // both factorizations
 void jd_launch_pass1(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_solve_init(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_iteration(const JdArgs &a, int rf, int k, cudaStream_t stream);
 void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
+void jd_launch_failure_test(const JdArgs &a, cudaStream_t stream);         // after solve_final: 'failed', and the counters
 void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream);
-void jd_launch_epilogue(const JdArgs &a, cudaStream_t stream);
+void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream);         // a failed beam's mask, in rfi_mask and pstate
 
 
 }}  // namespace pirate::chimefrb

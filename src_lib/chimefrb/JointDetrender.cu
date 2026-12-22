@@ -120,9 +120,9 @@ static long _nrow_stride(long nfreq, long nif)
 
 static long _pstate_stride(long nfreq, long nfreq_rfi, long nt_node)
 {
-    // u_look (nfreq, 4), v_look (nt_node, 16), the lookback's mask words (nfreq_rfi, nt_node/32);
-    // padded so that every beam's part starts 128-byte aligned (the kernels read it as float4).
-    return align_up(4*nfreq + 16*nt_node + nfreq_rfi * (nt_node/32), 32L);
+    // The lookback's intensity (nfreq, nt_node) and mask words (nfreq_rfi, nt_node/32), padded so
+    // that every beam's part starts 128-byte aligned (the kernels read it as float4).
+    return align_up(nfreq * nt_node + nfreq_rfi * (nt_node/32), 32L);
 }
 
 
@@ -240,7 +240,7 @@ GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_,
 
     flag_counts = Array<long>({nbeams}, af_gpu | af_zero);
     iteration_counts = Array<long>({nbeams}, af_gpu | af_zero);
-    tol_iteration_counts = Array<long>({nbeams}, af_gpu | af_zero);
+    failed_counts = Array<long>({nbeams}, af_gpu | af_zero);
     slow_counts = Array<long>({nbeams}, af_gpu | af_zero);
 }
 
@@ -262,6 +262,7 @@ void GpuJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
     };
     auto words = [](long nbytes) { return (nbytes + 3) / 4; };
 
+    float *look = carve(B*F*nt_node);
     float *mw = carve(B*FR*nww);
     float *alive = carve(words(B*FR));
     float *rowF = carve(B*nrs);
@@ -291,10 +292,12 @@ void GpuJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
     float *part = carve(B*nsb*2);
     float *cnt = carve(B);
     float *flag = carve(B);
+    float *failed = carve(B);
 
     if (!a)
         return;
 
+    a->look = look;
     a->mw = reinterpret_cast<uint *>(mw);
     a->alive = reinterpret_cast<unsigned char *>(alive);
     a->rowF = reinterpret_cast<int *>(rowF);
@@ -318,6 +321,7 @@ void GpuJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
     a->part = reinterpret_cast<float2 *>(part);
     a->cnt = reinterpret_cast<int *>(cnt);
     a->flag = reinterpret_cast<int *>(flag);
+    a->failed = reinterpret_cast<int *>(failed);
 }
 
 
@@ -338,10 +342,10 @@ void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uin
     a.ntw = int(nt_window);
     a.ntws = int(nt_window / 16);
     a.nww = int(nt_window / 32);
+    a.nt_unpadded = int(nt_unpadded);
     a.nt_padded = int(nt_padded);
     a.nrs = int(nrow_stride);
     a.ngroup = int(nfreq / 16);
-    a.i_save = int(nt_unpadded / nt_node);
     a.mask_if_unconverged = mask_if_unconverged ? 1 : 0;
 
     a.eps_a = eps_a;
@@ -365,7 +369,7 @@ void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uin
     static_assert(sizeof(long) == sizeof(unsigned long long));
     a.flag_counts = reinterpret_cast<unsigned long long *>(flag_counts.data);
     a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
-    a.tol_iteration_counts = reinterpret_cast<unsigned long long *>(tol_iteration_counts.data);
+    a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
     a.slow_counts = reinterpret_cast<unsigned long long *>(slow_counts.data);
 
     ScratchLayout lay(scratch);
@@ -383,6 +387,7 @@ void GpuJointDetrender::_launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *eve
     auto mark = [&]() { if (events) CUDA_CALL(cudaEventRecord(events[ie++], stream)); };
 
     mark();
+    jd_launch_swap_lookback(a, stream);
     jd_launch_prologue(a, stream);
     mark();
     jd_launch_setup(a, rf, stream);
@@ -398,7 +403,9 @@ void GpuJointDetrender::_launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *eve
     mark();
     jd_launch_pass2(a, rf, stream);
     mark();
-    jd_launch_epilogue(a, stream);
+    jd_launch_failure_test(a, stream);
+    if (mask_if_unconverged)
+        jd_launch_clear_failed(a, stream);
     mark();
 }
 

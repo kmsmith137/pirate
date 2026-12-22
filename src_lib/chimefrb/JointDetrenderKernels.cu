@@ -1,22 +1,24 @@
 // CUDA kernels of GpuJointDetrender (JointDetrender.hpp). They are a port of the GPU proof of
 // concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
-// tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback taken
-// from summaries in pstate, and the output written on the whole block.
+// tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback kept in
+// pstate, and the output written on the whole block.
 //
 // THE ALGORITHM, per beam (X = M W, the mask times the weights; A_t the time splines of each
 // channel, A_f the frequency splines of each time sample):
 //
+//   0. The window's mask is put together from pstate and rfi_mask, and the raw lookback is
+//      swapped: the old one from pstate to scratch ('look'), the next one from the block to pstate.
 //   1. Setup: the list of "rows", the weights in row layout, and the two families of Gram
 //      matrices: G_a = A_t^T X A_t per channel (in double-float) and G_b = A_f^T X A_f per sample.
 //   2. Factor both, by a banded Cholesky that drops weakly constrained modes (G_a in float64).
-//   3. Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, over the block;
-//      the lookback interval's u and v come from pstate.
+//   3. Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, over the window.
 //   4. Solve: eliminate the time coefficients a exactly (a = G_a^- (u - C b)), and run
 //      preconditioned conjugate gradients on the frequency coefficients b, at most maxiter
 //      iterations; a beam freezes when converged (and must not iterate further: the system is
 //      singular, and in float32 further iterations diverge). C = A_t^T X A_f is the "coupling".
-//   5. Pass 2: out = M (d - A_t a - A_f b) on the block.
-//   6. Epilogue: the next lookback's summaries into pstate; flags; counters.
+//   5. The failure test: which beams' solves failed; the counters.
+//   6. Pass 2: out = M (d - A_t a - A_f b) on the block.
+//   7. If asked for: a failed beam's mask is cleared, in rfi_mask and in pstate.
 //
 // ROWS. A "group" is 16 consecutive channels. A "row" is a group together with one frequency
 // interval: a group that straddles a frequency node gives two rows, whose channels of the other
@@ -335,11 +337,17 @@ __device__ __forceinline__ void jd_solve_a(const float4 *L, long cs, int P, floa
 
 // -------------------------------------------------------------------------------------------------
 //
-// Prologue: the window's mask, and the lookback's summaries copied in from pstate.
+// The raw lookback, and the window's mask.
+//
+// pstate holds, per beam, the block's intensity and mask words at its samples nt_unpadded - ht ..
+// nt_unpadded - 1, the ones just before the next block. They are raw INPUT, so they must be saved
+// before pass 2 overwrites the intensity. Both kernels below read an element of the old lookback
+// and then overwrite it with the new one, so each may run only once per launch.
 
 
 // Warp = one mask channel of one beam: the window's mask words (lookback from pstate, then the
-// block's rfi_mask), and whether the mask channel has any valid sample in the window.
+// block's rfi_mask), and whether the mask channel has any valid sample in the window. Then the
+// next lookback's words into pstate.
 __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
 {
     const int ib = blockIdx.y, lane = threadIdx.x & 31;
@@ -348,7 +356,7 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
         return;
 
     const int nlw = a.ht / 32, nbw = a.nt_padded / 32;
-    const uint *ps = reinterpret_cast<const uint *>(a.pstate + ib * a.pstate_beam_stride + 4L*a.nfreq + 16L*a.ht) + (long)F*nlw;
+    uint *ps = reinterpret_cast<uint *>(a.pstate + ib * a.pstate_beam_stride + (long)a.nfreq * a.ht) + (long)F*nlw;
     const uint *bm = a.rfi_mask + ((long)ib * a.nfreq_rfi + F) * nbw;
     uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
 
@@ -361,24 +369,26 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
     const bool any = __any_sync(~0u, acc != 0u);
     if (lane == 0)
         a.alive[(long)ib * a.nfreq_rfi + F] = any ? 1 : 0;
+
+    for (int w = lane; w < nlw; w += 32)
+        ps[w] = bm[a.nt_unpadded/32 - nlw + w];
 }
 
 
-// u of the lookback interval (window interval 0) and v of its samples, from pstate.
-__global__ void __launch_bounds__(128) jd_copy_lookback(const JdArgs a)
+// Warp = one channel of one beam, lane = 4 consecutive samples: the old lookback's intensity from
+// pstate to 'look', and the next one's from the block to pstate. Copied as it is, masked samples
+// included (they may be NaN; nothing reads a masked sample).
+__global__ void __launch_bounds__(128) jd_swap_lookback(const JdArgs a)
 {
-    const long nu = (long)a.nbeams * a.nfreq, nv = (long)a.nbeams * a.ht * 4;
-    for (long i = blockIdx.x * 128L + threadIdx.x; i < nu + nv; i += gridDim.x * 128L) {
-        if (i < nu) {
-            const long ib = i / a.nfreq, f = i - ib * a.nfreq;
-            const float4 *ps = reinterpret_cast<const float4 *>(a.pstate + ib * a.pstate_beam_stride);
-            a.u[(ib * a.nfreq + f) * a.nit] = ps[f];
-        }
-        else {
-            const long e = i - nu, ib = e / (4L * a.ht), k = e - ib * 4L * a.ht;   // k: float4 index in v_look
-            const float4 *ps = reinterpret_cast<const float4 *>(a.pstate + ib * a.pstate_beam_stride + 4L*a.nfreq);
-            reinterpret_cast<float4 *>(a.v + ib * a.ntw * 16L)[k] = ps[k];
-        }
+    const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5);
+    if (f >= a.nfreq)
+        return;
+    float4 *ps = reinterpret_cast<float4 *>(a.pstate + ib * a.pstate_beam_stride + (long)f * a.ht);
+    float4 *lk = reinterpret_cast<float4 *>(a.look + ((long)ib * a.nfreq + f) * a.ht);
+    const float4 *d = reinterpret_cast<const float4 *>(a.intensity + ((long)ib * a.nfreq + f) * a.nt_padded + a.nt_unpadded - a.ht);
+    for (int i = threadIdx.x & 31; i < a.ht/4; i += 32) {
+        lk[i] = ps[i];
+        ps[i] = d[i];
     }
 }
 
@@ -862,11 +872,12 @@ __global__ void __launch_bounds__(64) jd_factor_b(const JdArgs a)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, on the block's
-// samples (window samples ht .. ntw-1; the lookback's u and v come from pstate).
+// Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, on the whole window
+// (the lookback's data are in 'look', the block's in the intensity).
 //
 // Block = (F1B channels, 512 window samples, beam); warp = 128 samples, lane = 4 consecutive
-// samples (128-bit loads). Per 8 channels each thread has 32 partial sums U[4c+j] of u, which are
+// samples (128-bit loads). A lane's samples are all in the lookback or all in the block, but with
+// nt_node < 128 a warp holds both, so the data pointer and its stride are chosen per thread. Per 8 channels each thread has 32 partial sums U[4c+j] of u, which are
 // reduced over the lanes of one time interval by a transposing butterfly (lane bit b exchanges
 // half of the array with lane ^ b; after R rounds each lane holds 32 >> R sums, of the R low lane
 // bits' lanes). With nt_node >= 128 a warp lies in one interval (R = 5: one sum per lane) and the
@@ -877,13 +888,9 @@ template<int RF>
 __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
 {
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
-    const int tb0 = 512 * blockIdx.y;
-    if ((tb0 + 512 <= a.ht) || (tb0 >= a.ntw))
-        return;                                           // nothing of the block in this window chunk
-
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-    const int t = tb0 + 128*warp + 4*lane;
-    const bool active = (t >= a.ht) && (t < a.ntw);
+    const int t = 512*blockIdx.y + 128*warp + 4*lane;
+    const bool active = (t < a.ntw);
     const int I = t / a.ht, tau = t - I * a.ht;
     const int R = (a.ht >= 128) ? 5 : ((a.ht == 64) ? 4 : 3);
     const int nf = min(F1B, a.nfreq - f0), nc8 = nf / 8;
@@ -893,7 +900,10 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
     if (lane == 0)
         UI[warp] = active ? I : -1;                        // with R = 5, 'active' is warp-uniform
 
-    const float *d = a.intensity + (long)ib * a.nfreq * a.nt_padded + (active ? (t - a.ht) : 0);
+    const bool in_look = (t < a.ht);
+    const long dstride = in_look ? a.ht : a.nt_padded;
+    const float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
+                             : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));    // not read unless 'active'
     const float *W = a.W + (t >> 4);
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     float4 *u = a.u + (long)ib * a.nfreq * a.nit;
@@ -939,7 +949,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
             }
             if ((RF == 1) || (r == 0))                     // RF = 16: 8 channels share a mask channel
                 nib = active ? (mb[(long)(f / RF) * a.nww] >> (t & 31)) : 0u;
-            const float4 x = active ? *reinterpret_cast<const float4 *>(d + (long)f * a.nt_padded) : make_float4(0.f, 0.f, 0.f, 0.f);
+            const float4 x = active ? *reinterpret_cast<const float4 *>(d + f * dstride) : make_float4(0.f, 0.f, 0.f, 0.f);
             const float w = active ? W[(long)f * a.ntws] : 0.0f;
             const float4 ph = a.Ph[f];
             const bool wp = w > 0.0f;
@@ -981,14 +991,14 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
                     for (int w2 = 0; w2 < 4; w2++) {      // the warps of one interval are summed first
                         const int Iw = UI[w2];
                         if (Iw != Icur) {
-                            if (Icur > 0)
+                            if (Icur >= 0)
                                 atomicAdd(&u[(long)(f0 + 8*(cbase + qq) + c) * a.nit + Icur].x + j, sum);
                             sum = 0.0f;
                             Icur = Iw;
                         }
                         sum += US[w2][qq][lane];
                     }
-                    if (Icur > 0)
+                    if (Icur >= 0)
                         atomicAdd(&u[(long)(f0 + 8*(cbase + qq) + c) * a.nit + Icur].x + j, sum);
                 }
                 __syncthreads();
@@ -1763,57 +1773,41 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Epilogue
+// Failures
 
 
-// The next lookback into pstate: u of window interval i_save, v of its samples, its mask words,
-// taken from this launch's input (pass 1 has run; the old pstate was copied out by the prologue).
-// A flagged beam with mask_if_unconverged gets zeros, "no history", which is the summary of the
-// cleared mask.
-__global__ void __launch_bounds__(128) jd_save_pstate(const JdArgs a)
+// Thread = beam. Whether the solve failed (jd_failed_relres2 has the rule), into the counters; and
+// 'failed', whether that takes effect: only with mask_if_unconverged.
+__global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a)
 {
-    const long PS = a.pstate_beam_stride;
-    const long nu = 4L * a.nfreq, nv = 16L * a.ht, nm = (long)a.nfreq_rfi * (a.ht / 32);
-    const int nlw = a.ht / 32;
-    for (long i = blockIdx.x * 128L + threadIdx.x; i < a.nbeams * PS; i += gridDim.x * 128L) {
-        const long ib = i / PS, e = i - ib * PS;
-        float x = 0.0f;
-        if (!(a.mask_if_unconverged && a.flag[ib])) {
-            if (e < nu) {
-                const long f = e >> 2;
-                x = reinterpret_cast<const float *>(a.u)[((ib * a.nfreq + f) * a.nit + a.i_save) * 4 + (e & 3)];
-            }
-            else if (e < nu + nv) {
-                const long e2 = e - nu;
-                x = a.v[(ib * a.ntw + (long)a.i_save * a.ht) * 16 + e2];
-            }
-            else if (e < nu + nv + nm) {
-                const long e3 = e - nu - nv, F = e3 / nlw, w = e3 - F * nlw;
-                x = __uint_as_float(a.mw[(ib * a.nfreq_rfi + F) * a.nww + (long)a.i_save * nlw + w]);
-            }
-        }
-        a.pstate[i] = x;
+    for (int ib = threadIdx.x; ib < a.nbeams; ib += 128) {
+        const JdCgState s = a.st[ib];
+        const int fl = a.flag[ib];
+        // Written so that a NaN residual fails.
+        const bool failed = ((fl & jd_flag_nan) != 0) || ((fl != 0) && !(s.rz <= jd_failed_relres2 * s.rz0));
+        a.failed[ib] = (failed && a.mask_if_unconverged) ? 1 : 0;
+        atomicAdd(a.flag_counts + ib, (unsigned long long) (fl != 0));
+        atomicAdd(a.iteration_counts + ib, (unsigned long long) s.it);
+        atomicAdd(a.failed_counts + ib, (unsigned long long) failed);
+        atomicAdd(a.slow_counts + ib, (unsigned long long) ((fl & jd_flag_tol) != 0));
     }
 }
 
 
-__global__ void __launch_bounds__(128) jd_clear_mask(const JdArgs a)
+// Clears a failed beam's mask words, in rfi_mask and in the lookback just saved in pstate: the next
+// block then sees "no history" (the intensity there does not matter, once it is all masked).
+__global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
 {
-    const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32);
-    for (long i = blockIdx.x * 128L + threadIdx.x; i < a.nbeams * nb; i += gridDim.x * 128L)
-        if (a.flag[i / nb])
-            a.rfi_mask[i] = 0u;
-}
-
-
-__global__ void __launch_bounds__(128) jd_count(const JdArgs a)
-{
-    for (int ib = threadIdx.x; ib < a.nbeams; ib += 128) {
-        const int fl = a.flag[ib], it = a.st[ib].it;
-        atomicAdd(a.flag_counts + ib, (unsigned long long) (fl != 0));
-        atomicAdd(a.iteration_counts + ib, (unsigned long long) it);
-        atomicAdd(a.tol_iteration_counts + ib, (unsigned long long) it);
-        atomicAdd(a.slow_counts + ib, (unsigned long long) ((fl & jd_flag_tol) != 0));
+    const int ib = blockIdx.y;
+    if (!a.failed[ib])
+        return;
+    const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32), nl = (long)a.nfreq_rfi * (a.ht / 32);
+    uint *bm = a.rfi_mask + ib * nb;
+    uint *ps = reinterpret_cast<uint *>(a.pstate + ib * a.pstate_beam_stride + (long)a.nfreq * a.ht);
+    for (long i = blockIdx.x * 128L + threadIdx.x; i < nb; i += gridDim.x * 128L) {
+        bm[i] = 0u;
+        if (i < nl)                                        // nl <= nb, since ht <= nt_padded
+            ps[i] = 0u;
     }
 }
 
@@ -1826,21 +1820,24 @@ __global__ void __launch_bounds__(128) jd_count(const JdArgs a)
 static inline int cdiv(long n, long d) { return int((n + d - 1) / d); }
 
 
+void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream)
+{
+    jd_window_mask<<< dim3(cdiv(a.nfreq_rfi, 4), a.nbeams), 128, 0, stream >>> (a);
+    CUDA_PEEK("jd_window_mask");
+    jd_swap_lookback<<< dim3(cdiv(a.nfreq, 4), a.nbeams), 128, 0, stream >>> (a);
+    CUDA_PEEK("jd_swap_lookback");
+}
+
+
 void jd_launch_prologue(const JdArgs &a, cudaStream_t stream)
 {
-    // Zeroed targets of atomics: u (pass 1; interval 0 is then copied in), v (pass 1; the lookback
-    // samples are copied in), Gf (Gram blocks), ctw (adjoint coupling); and the dot-product counters.
+    // Zeroed targets of atomics: u and v (pass 1), Gf (Gram blocks), ctw (adjoint coupling); and the
+    // dot-product counters.
     CUDA_CALL(cudaMemsetAsync(a.u, 0, sizeof(float4) * a.nbeams * a.nfreq * a.nit, stream));
     CUDA_CALL(cudaMemsetAsync(a.v, 0, sizeof(float) * a.nbeams * a.ntw * 16L, stream));
     CUDA_CALL(cudaMemsetAsync(a.Gf, 0, sizeof(float) * a.nbeams * a.ntw * 70L, stream));
     CUDA_CALL(cudaMemsetAsync(a.ctw, 0, sizeof(float) * a.nbeams * a.ntw * 16L, stream));
     CUDA_CALL(cudaMemsetAsync(a.cnt, 0, sizeof(int) * a.nbeams, stream));
-
-    jd_window_mask<<< dim3(cdiv(a.nfreq_rfi, 4), a.nbeams), 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_window_mask");
-    const long n = (long)a.nbeams * (a.nfreq + 4L * a.ht);
-    jd_copy_lookback<<< cdiv(n, 128), 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_copy_lookback");
 }
 
 
@@ -1945,18 +1942,18 @@ void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream)
 }
 
 
-void jd_launch_epilogue(const JdArgs &a, cudaStream_t stream)
+void jd_launch_failure_test(const JdArgs &a, cudaStream_t stream)
 {
-    const long np = (long)a.nbeams * a.pstate_beam_stride;
-    jd_save_pstate<<< std::min(cdiv(np, 128), 4096), 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_save_pstate");
-    if (a.mask_if_unconverged) {
-        const long nm = (long)a.nbeams * a.nfreq_rfi * (a.nt_padded / 32);
-        jd_clear_mask<<< std::min(cdiv(nm, 128), 4096), 128, 0, stream >>> (a);
-        CUDA_PEEK("jd_clear_mask");
-    }
-    jd_count<<< 1, 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_count");
+    jd_failure_test<<< 1, 128, 0, stream >>> (a);
+    CUDA_PEEK("jd_failure_test");
+}
+
+
+void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream)
+{
+    const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32);
+    jd_clear_failed<<< dim3(std::min(cdiv(nb, 128), 1024), a.nbeams), 128, 0, stream >>> (a);
+    CUDA_PEEK("jd_clear_failed");
 }
 
 

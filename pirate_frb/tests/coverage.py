@@ -1674,6 +1674,23 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('an eigenvalue dropped above the roundoff level', dropped, nspec, (0, 30),
              'the cutoff of the pseudo-inverse acts on a real direction')
 
+    # ---- GpuJointDetrender's forced flag (test_gpu_joint_detrender)
+
+    rep.section('chimefrb.test_joint_detrender: _check_forced_flag()', subtitle=f'{ndraw} draws',
+                consumer='test --cfrb: test_gpu_joint_detrender')
+    (nfail, nflag) = (0, 0)
+    for _ in range(ndraw):
+        geom = jdt.random_gpu_geometry(rng)
+        (B, F, C, U, P, h, nf) = geom
+        maxiter = jdt.random_forced_maxiter(rng)
+        good = rng.uniform(size=(C, U + P)) >= rng.uniform(0.2, 0.5)      # as _random_block()'s masked beams
+        x = np.repeat(good, F // C, axis=0).astype(np.float64)
+        rel = jdt.solver_relative_residual(rng.normal(size=(F, U + P)), x, h, nf, maxiter)
+        nflag += (rel > jdt.KERNEL_CG_TOL)
+        nfail += (rel > jdt.KERNEL_FAILED_RELRES)
+    rep.rate('flagged', nflag, ndraw, (99, 100), 'the forced flag (maxiter 1 or 2)')
+    rep.rate('failed', nfail, ndraw, (55, 90), 'above the failure threshold; the others are flagged only')
+
     # ---- The CUDA kernels' problems (test_joint_detrender_kernels)
 
     # The window rows run the test's own comparison (the kernels on the GPU and the reference's
@@ -1702,7 +1719,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('2 or more beams', multi, ndraw, (12, 40), 'beams with different masks in one launch')
     rep.rate('nfreq_intervals >= 2', nf2, ndraw, (50, 85), 'interior frequency nodes (rows straddling a node)')
     rep.rate('nfreq_intervals >= 5', nf5, ndraw, (4, 20), 'up to the kernels\' 7 (production: 6)')
-    rep.rate('mask_if_unconverged', miu, ndraw, (35, 65), 'a flagged beam\'s mask and lookback cleared')
+    rep.rate('mask_if_unconverged', miu, ndraw, (35, 65), 'a failed beam\'s mask and lookback cleared')
     for (k, band) in zip(jdt.KERNEL_MASK_KINDS, ((35, 65), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15))):
         rep.rate(f'beam 0 mask: {k}', kinds[k], ndraw, band, 'a mask family of the comparison')
 
@@ -1713,7 +1730,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('windows well constrained (compared with the reference)', len(well), len(recs), (45, 90),
              'held to the stopping rule\'s bound')
     rep.rate('well constrained, with a lookback (block 2 or 3)', sum(r['k'] > 0 for r in well), len(recs), (25, 70),
-             'the kernels\' pstate summaries against the explicit lookback')
+             'the kernels\' lookback in pstate against the explicit one')
     rep.rate('well constrained and flagged', sum(r['flag'] > 0 for r in well), len(recs), (1, 15),
              'a slow window (CG did not converge in 16): CG\'s bound after 16 iterations')
     rep.rate('well constrained, must not be flagged', sum(r['must_converge'] for r in well), len(recs), (20, 70),
@@ -1725,7 +1742,9 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('property window: variance checked (64 or more unflagged noise beams)',
              sum(p['nconv'] >= 64 for p in props), len(props), (40, 90), 'the Monte Carlo variance bound')
     rep.rate('property window: some beams flagged', sum(any(p['flags']) for p in props), len(props),
-             (15, 95), 'flagged beams: only finiteness and the mask rule are checked')
+             (15, 95), 'flagged beams: only finiteness, the mask rule and the output norm are checked')
+    rep.rate('property window: some beams failed', sum(any(p['failed']) for p in props), len(props),
+             (3, 60), 'the failure rule beyond a flag; failed beams: only finiteness and the mask rule')
 
     # ---- joint_chain_file_dict()'s cases
 

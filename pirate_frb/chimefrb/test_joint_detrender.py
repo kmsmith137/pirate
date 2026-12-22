@@ -26,8 +26,8 @@ direction nearly unconstrained, as dense linear algebra must.
 
 ``test_gpu_joint_detrender()`` checks what GpuJointDetrender promises whatever computes it: the
 yaml round trip and the keys it refuses, the constructor's checks, a forced convergence flag
-(``maxiter=1``) and ``mask_if_unconverged``, and running inside a Pipeline and an
-RfiMaskPipeline. GpuJointDetrender is never put in the random chains of the container and driver
+(a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and
+``mask_if_unconverged``, and running inside a Pipeline and an RfiMaskPipeline. GpuJointDetrender is never put in the random chains of the container and driver
 tests (test_pipeline, test_chime_pre_dedisperser), whose comparisons are bitwise.
 
 ``test_joint_detrender_kernels()`` checks GpuJointDetrender's CUDA kernels against the
@@ -455,36 +455,94 @@ def _close(cp, a, b, what):
     assert err <= 1.0e-5 * scale, f'GpuJointDetrender {what}: max difference {err:.3g}, scale {scale:.3g}'
 
 
+def solver_relative_residual(d, x, nt_node, nfreq_intervals, niter):
+    """The relative residual sqrt(r.z / r0.z0) that GpuJointDetrender's solver reaches after
+    'niter' iterations on the window (d, x), from the same conjugate gradients in float64: on the
+    frequency coefficients, with the time coefficients eliminated, and the per-sample Gram
+    matrices as preconditioner (KernelWindow has the notation)."""
+    At = basis_matrix(x.shape[1], x.shape[1] // nt_node)
+    Af = basis_matrix(x.shape[0], nfreq_intervals)
+    Gai = np.linalg.pinv(np.einsum('ft,ti,tj->fij', x, At, At), hermitian=True)
+    Gb = np.einsum('ft,fi,fj->tij', x, Af, Af)
+    Gbi = np.linalg.pinv(Gb, hermitian=True)
+    xd = np.where(x > 0, x * np.where(x > 0, d, 0.0), 0.0)
+
+    def time_fit(y):         # y (nfreq, nt), already weighted -> its weighted time fit
+        return x * (np.einsum('fij,fj->fi', Gai, y @ At) @ At.T)
+
+    r = (xd - time_fit(xd)).T @ Af
+    z = np.einsum('tij,tj->ti', Gbi, r)
+    (p, rz0) = (z, np.sum(r * z))
+    rz = rz0
+    for _ in range(niter):
+        y = x * (Af @ p.T)
+        q = np.einsum('tij,tj->ti', Gb, p) - time_fit(y).T @ Af
+        alpha = rz / np.sum(p * q)
+        r = r - alpha * q
+        z = np.einsum('tij,tj->ti', Gbi, r)
+        (rz, beta) = (np.sum(r * z), np.sum(r * z) / rz)
+        p = z + beta * p
+    return float(np.sqrt(max(rz, 0.0) / rz0))
+
+
+# A flagged solve has failed if its final relative residual is above this (jd_failed_relres2, the
+# square, in JointDetrenderKernels.hpp). Keep in sync. The kernels compute the residual in
+# float32: a solve within FAILED_MARGIN of the threshold (relative) may go either way. MEASURED
+# (3400 beams, the closest 4e-4 from the threshold): no disagreement at all.
+KERNEL_FAILED_RELRES = 1.0e-2
+FAILED_MARGIN = 0.01
+
+
+def random_forced_maxiter(rng):
+    """The maxiter of _check_forced_flag(), 1 or 2. MEASURED (450 beams with a random mask): after 1
+    iteration the relative residual is 0.02 to 0.12, so every beam fails; after 2 it is 1e-3 to
+    0.06, and about half fail; every one is flagged (above 3e-5) either way."""
+    return int(rng.integers(1, 3))
+
+
 def _check_forced_flag(cp, rng, geom):
-    """maxiter=1 flags every beam with a random mask, and not the all-good beam 0 (one iteration
-    solves a mask that is a product of a channel and a time pattern). With mask_if_unconverged
-    the flagged beams' masks are cleared, and so is the lookback they save: the next block then
-    sees no history. The unflagged beam's lookback does change the next block's output."""
+    """A small maxiter flags every beam with a random mask, and not the all-good beam 0 (one
+    iteration solves a mask that is a product of a channel and a time pattern). The flagged beams
+    that have FAILED are the ones whose residual is still above the threshold, as the same solver in
+    float64 says. With mask_if_unconverged the failed beams' masks are cleared, and so is the
+    lookback they save: the next block then sees no history. The other beams keep their mask, and
+    beam 0's lookback does change the next block's output."""
     (B, F, C, U, P, h, nf) = geom
     flag = bool(rng.uniform() < 0.5)
-    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, flag, maxiter=1)
+    maxiter = random_forced_maxiter(rng)
+    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, flag, maxiter=maxiter)
     pstate = cp.zeros(t1.pstate_nelts, dtype=cp.float32)
 
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
-    mask_in = rfi_mask.copy()
+    (mask_in, d_in) = (rfi_mask.copy(), cp.asnumpy(intensity).astype(np.float64))
     t1.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
-    flags = cp.asnumpy(t1.flag_counts)
-    assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags}'
-    assert (cp.asnumpy(t1.iteration_counts) <= 1).all()
+    (flags, failed) = (cp.asnumpy(t1.flag_counts), cp.asnumpy(t1.failed_counts))
+    assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags} (maxiter {maxiter})'
+    assert (cp.asnumpy(t1.iteration_counts) <= maxiter).all()
+    assert failed[0] == 0, 'GpuJointDetrender forced flag: an unflagged beam failed'
+    for b in range(1, B):
+        x = np.repeat(good[b], F // C, axis=0).astype(np.float64)       # the lookback is empty
+        rel = solver_relative_residual(d_in[b], x, h, nf, maxiter)
+        if abs(rel / KERNEL_FAILED_RELRES - 1.0) > FAILED_MARGIN:
+            assert failed[b] == (rel > KERNEL_FAILED_RELRES), \
+                f'GpuJointDetrender: failed_counts {failed[b]} at relative residual {rel:.3g} (maxiter {maxiter})'
+    failed = failed.astype(bool)
+
     want = cp.asnumpy(mask_in)
     if flag:
-        want[1:] = 0
-    assert np.array_equal(cp.asnumpy(rfi_mask), want), f'GpuJointDetrender forced flag: mask (mask_if_unconverged={flag})'
+        want[failed] = 0
+    assert np.array_equal(cp.asnumpy(rfi_mask), want), \
+        f'GpuJointDetrender forced flag: mask (mask_if_unconverged={flag}, failed {failed})'
 
     # The next block, at the default iteration cap: from t1's pstate, and from a zero pstate.
-    # With the flagged beams' lookback saved with a cleared mask, the two agree there.
+    # With the failed beams' lookback saved with a cleared mask, the two agree there.
     t2 = GpuJointDetrender(B, F, C, U, P, h, nf, flag)
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
     t2.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
     t2.launch(i_zero, m_zero, scratch=None, pstate=cp.zeros(t2.pstate_nelts, dtype=cp.float32))
-    if flag:
-        _close(cp, intensity[1:], i_zero[1:], 'after a cleared mask, against a zero pstate')
+    if flag and failed.any():
+        _close(cp, intensity[failed], i_zero[failed], 'after a cleared mask, against a zero pstate')
 
     # Beam 0 was not flagged, so its lookback (all good data) is in the fit: the state persists.
     diff = float(cp.abs(intensity[0] - i_zero[0]).max())
@@ -494,7 +552,7 @@ def _check_forced_flag(cp, rng, geom):
 
 def _check_containers(cp, rng, geom):
     """Inside a Pipeline, block after block, it gives what it gives alone (its pstate slice
-    persists); inside an RfiMaskPipeline, at the mask's resolution, a forced flag clears the
+    persists); inside an RfiMaskPipeline, at the mask's resolution, a failed solve clears the
     caller's mask and leaves the full-resolution intensity alone."""
     (B, F, C, U, P, h, nf) = geom
 
@@ -519,7 +577,7 @@ def _check_containers(cp, rng, geom):
     (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
     sub.launch(intensity, rfi_mask, scratch=None, pstate=cp.zeros(sub.pstate_nelts, dtype=cp.float32))
     assert list(cp.asnumpy(inner.flag_counts)) == [0] + [1] * (B - 1)
-    m_in[1:] = 0
+    m_in[cp.asnumpy(inner.failed_counts) > 0] = 0
     assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'GpuJointDetrender in an RfiMaskPipeline: mask'
     assert np.array_equal(cp.asnumpy(intensity), cp.asnumpy(i_in), equal_nan=True), \
         'RfiMaskPipeline changed the full-resolution intensity'
@@ -543,11 +601,11 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # reference is not the oracle.
 #
 # check_kernels_against_reference() runs a random chain of blocks (random_kernel_problem())
-# through the kernels, carrying their pstate (summaries of the lookback), and checks every block
-# and beam:
+# through the kernels, carrying their pstate (the lookback), and checks every block and beam:
 #
-#   - always: the output is finite and exactly 0 at masked samples; the mask is unchanged,
-#     except that with mask_if_unconverged a flagged beam's mask is cleared (and only its own);
+#   - always: the output is finite and exactly 0 at masked samples; only a flagged solve can have
+#     failed; the mask is unchanged, except that with mask_if_unconverged a failed beam's mask is
+#     cleared (and only its own);
 #   - on a WELL-CONSTRAINED window (KernelWindow), against joint_detrend() on the explicit window
 #     that the test builds (the previous block's input at its last unpadded node interval, then
 #     the block; no lookback at the start of the chain, or after a cleared mask): the 2-norm of
@@ -563,8 +621,8 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # staircases, diagonal bands, few valid samples, two halves linked by short runs), where the
 # kernels drop modes and the reference is no oracle, shared by many beams, and checks what holds
 # whatever modes are dropped, for the beams the kernels did not flag: an in-model baseline is
-# removed (the leak bound below); the output's 2-norm is not above the input's; the output
-# variance per sample, over beams of white noise, is not above 1 (Monte Carlo, with a bound for
+# removed (the leak bound below); the output's 2-norm is not above the input's (this for every beam
+# that has not failed); the output variance per sample, over beams of white noise, is not above 1 (Monte Carlo, with a bound for
 # the number of beams); the detrender applied twice changes little (idempotence). For every
 # beam: finite output, 0 at masked samples, mask_if_unconverged as above.
 
@@ -747,18 +805,19 @@ def random_kernel_problem(rng):
 
 
 def _launch_counted(t, x, m, scratch, pstate):
-    """t.launch() on cupy arrays, and the launch's flags and iterations per beam (numpy), from
-    the differences of the cumulative counters."""
+    """t.launch() on cupy arrays, and the launch's flags, iterations and failures per beam (numpy),
+    from the differences of the cumulative counters."""
     import cupy as cp
-    (f0, i0) = (cp.asnumpy(t.flag_counts), cp.asnumpy(t.iteration_counts))
+    counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
+    c0 = counts()
     t.launch(x, m, scratch=scratch, pstate=pstate)
-    return (cp.asnumpy(t.flag_counts) - f0, cp.asnumpy(t.iteration_counts) - i0)
+    return tuple(c1 - c for (c1, c) in zip(counts(), c0))
 
 
 def run_kernel_chain(prob, mask_if_unconverged):
     """Launch a fresh GpuJointDetrender on the problem's blocks in order, carrying one pstate.
-    Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations),
-    numpy arrays, the last two per beam."""
+    Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations,
+    failures), numpy arrays, the last three per beam."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
@@ -769,8 +828,8 @@ def run_kernel_chain(prob, mask_if_unconverged):
     res = []
     for (intensity, good) in prob['blocks']:
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        (flags, iters) = _launch_counted(t, x, m, scratch, pstate)
-        res.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)), flags, iters))
+        counts = _launch_counted(t, x, m, scratch, pstate)
+        res.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m))) + counts)
     return res
 
 
@@ -922,23 +981,24 @@ def check_kernels_against_reference(prob, measure=None):
     runs = [run_kernel_chain(prob, miu), run_kernel_chain(prob, miu)]
 
     # Each beam's lookback for the next block, as (d, x): the input at the last unpadded node
-    # interval; none (x = 0) at the start, and after a flag that cleared the mask (the kernels
+    # interval; none (x = 0) at the start, and after a failure that cleared the mask (the kernels
     # then keep the lookback with the cleared mask).
     look = [(np.zeros((F, h)), np.zeros((F, h))) for _ in range(B)]
-    same_flags = np.ones(B, dtype=bool)     # the two runs flagged the same blocks so far
+    same_flags = np.ones(B, dtype=bool)     # the two runs flagged (and failed) the same blocks so far
 
     for (k, (intensity, good)) in enumerate(prob['blocks']):
-        (out, mask, flags, iters) = runs[0][k]
-        (out2, _, flags2, _) = runs[1][k]
+        (out, mask, flags, iters, failed) = runs[0][k]
+        (out2, _, flags2, _, failed2) = runs[1][k]
         fine = np.repeat(good, rf, axis=1)
 
         for b in range(B):
             where = f'block {k}, beam {b} ({prob["kinds"][b]}) {tag}'
             assert np.isfinite(out[b]).all(), f'GpuJointDetrender: non-finite output, {where}'
             assert (out[b][~fine[b]] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample, {where}'
-            cleared = bool(miu and flags[b])
+            assert failed[b] <= flags[b], f'GpuJointDetrender: an unflagged solve failed, {where}'
+            cleared = bool(miu and failed[b])
             want = np.zeros_like(good[b]) if cleared else good[b]
-            assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask (flag {flags[b]}), {where}'
+            assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask (failed {failed[b]}), {where}'
 
             # The explicit window: the lookback, then the block.
             dw = np.concatenate([look[b][0], np.where(fine[b], intensity[b], 0.0)], axis=1)
@@ -946,11 +1006,11 @@ def check_kernels_against_reference(prob, measure=None):
             look[b] = (dw[:, U:U+h].copy(), (0.0 if cleared else 1.0) * xw[:, U:U+h])
 
             w = KernelWindow(dw, xw, h, nf)
-            same_flags[b] &= (flags[b] == flags2[b])
+            same_flags[b] &= (flags[b] == flags2[b]) and (failed[b] == failed2[b])
             rec = dict(k=k, beam=b, kind=prob['kinds'][b], rf=rf, nfreq=F, nt_node=h, nt_unpadded=U,
                        nt_postpadding=P, nfreq_intervals=nf, nbeams=B, well=w.well, spectrum_min=w.spectrum_min,
-                       flag=int(flags[b]), flag2=int(flags2[b]), iterations=int(iters[b]), dmax=w.dmax,
-                       nvalid=w.nvalid)
+                       flag=int(flags[b]), flag2=int(flags2[b]), failed=int(failed[b]), iterations=int(iters[b]),
+                       dmax=w.dmax, nvalid=w.nvalid)
             if w.well:
                 err = out[b].astype(np.float64) - w.out[:, h:]
                 e = float(np.sqrt((err**2).sum()))
@@ -986,10 +1046,11 @@ LEAK_CONVERGED = 0.05
 # An unflagged beam's output has a 2-norm at most its input's: in exact arithmetic every CG
 # iterate does (the error decreases in the energy norm, which here is the 2-norm of the output's
 # error, starting from the time fit alone, whose output is a projection of the input), whatever
-# modes are dropped. MEASURED (2000 windows, 357000 unflagged beams): at most 0.94. A FLAGGED
-# beam has no such bound: on extreme masks (a narrow diagonal band, 7 frequency intervals over 7
-# mask channels) the float32 iterations can amplify before they stop, which is why the beam is
-# flagged (measured: 70 of 219000 flagged beams above 1, up to 3.2).
+# modes are dropped. MEASURED (2000 windows, 357000 unflagged beams): at most 0.94. The same holds
+# for a flagged beam that has not failed (175000 beams: at most 1). A FAILED beam has no such
+# bound: on extreme masks (a narrow diagonal band, 7 frequency intervals over 7 mask channels) the
+# float32 iterations can amplify before they stop (measured: 97 of 64000 failed beams above 1, up
+# to 7.5).
 NONEXPANSIVE_TOL = 1.0
 
 # Idempotence: the change of a noise beam's output when it goes through the detrender again,
@@ -1064,20 +1125,21 @@ def check_kernel_properties(rng, measure=None):
     pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
     mbits = pack_rfi_mask(np.broadcast_to(good, (B, C, T)))
     (x, m) = (cp.asarray(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape))), cp.asarray(mbits))
-    (flags, iters) = _launch_counted(t, x, m, scratch, pstate)
+    (flags, iters, failed) = _launch_counted(t, x, m, scratch, pstate)
     out = cp.asnumpy(x).astype(np.float64)
     mask = unpack_rfi_mask(cp.asnumpy(m))
 
     # Idempotence: the output through the detrender again, from a zero pstate and the input mask.
     pstate[:] = 0
-    (flags2, _) = _launch_counted(t, x, cp.asarray(mbits), scratch, pstate)
+    (flags2, _, _) = _launch_counted(t, x, cp.asarray(mbits), scratch, pstate)
     out2 = cp.asnumpy(x).astype(np.float64)
 
     assert np.isfinite(out).all() and np.isfinite(out2).all(), f'GpuJointDetrender: non-finite output {tag}'
     assert (out[:, ~fine] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample {tag}'
+    assert (failed <= flags).all(), f'GpuJointDetrender: an unflagged solve failed {tag}'
     for b in range(B):
-        want = np.zeros_like(good) if (miu and flags[b]) else good
-        assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask of beam {b} (flag {flags[b]}) {tag}'
+        want = np.zeros_like(good) if (miu and failed[b]) else good
+        assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask of beam {b} (failed {failed[b]}) {tag}'
 
     def norm(a):
         return np.sqrt((a[..., fine]**2).sum(axis=-1)) if fine.any() else np.zeros(a.shape[:-2])
@@ -1094,7 +1156,7 @@ def check_kernel_properties(rng, measure=None):
     if measure is not None:
         measure.append(dict(kind=kind, rf=rf, nfreq=F, nt_node=h, nt_unpadded=U, nt_postpadding=P,
                             nfreq_intervals=nf, miu=miu, valid=float(good.mean()), flags=flags.tolist(),
-                            flags2=flags2.tolist(), iterations=iters.tolist(), leak=leak.tolist(),
+                            failed=failed.tolist(), flags2=flags2.tolist(), iterations=iters.tolist(), leak=leak.tolist(),
                             expand=expand.tolist(), idem=idem.tolist(), nconv=int(conv.sum()),
                             var_max=(float(var.max()) if var.size else 0.0), var_bound=var_bound))
         return
@@ -1104,9 +1166,9 @@ def check_kernel_properties(rng, measure=None):
         i = int(np.argmax(np.where(unflagged, leak, 0.0)))
         assert leak[i] <= LEAK_CONVERGED, \
             f'GpuJointDetrender: beam {i} leaks {leak[i]:.3g} of an in-model baseline {tag}'
-    i = int(np.argmax(np.where(flags == 0, expand, 0.0)))
-    assert expand[i] <= NONEXPANSIVE_TOL, \
-        f'GpuJointDetrender: unflagged beam {i}\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
+    i = int(np.argmax(np.where(failed == 0, expand, 0.0)))
+    assert (failed[i] > 0) or (expand[i] <= NONEXPANSIVE_TOL), \
+        f'GpuJointDetrender: beam {i} (not failed)\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
     if conv.any():
         i = int(np.argmax(np.where(conv, idem, 0.0)))
         assert idem[i] <= IDEMPOTENCE_TOL, \

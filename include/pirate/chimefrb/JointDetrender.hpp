@@ -21,9 +21,10 @@ struct JdArgs;   // defined in JointDetrenderKernels.hpp
 // by CUDA kernels. Its python side (argument checks, the yaml methods) is in
 // pirate_frb/chimefrb/cpp_transforms.py, and its docstring for users in the pybind11 binding; the
 // operator itself is defined by the numpy reference pirate_frb.chimefrb.ReferenceJointDetrender.
+// Theory, solver and numerics: notes/detrending.tex.
 //
 // Per beam, the detrender fits a WINDOW of nt_node + nt_padded samples -- the nt_node samples
-// before the block (the "lookback", summarized in pstate by the previous launch), then the whole
+// before the block (the "lookback", kept in pstate by the previous launch), then the whole
 // block -- with two families of cubic C^1 splines at once: in time, per channel, with a node every
 // nt_node samples of the window; in frequency, per time sample, with nfreq_intervals equal
 // intervals over the band. The fit is a weighted least-squares projection with weights X = M W (M
@@ -34,14 +35,15 @@ struct JdArgs;   // defined in JointDetrenderKernels.hpp
 // The projection is solved iteratively (conjugate gradients on the frequency coefficients, with the
 // time coefficients eliminated exactly), in float32 except for the per-channel time Gram matrices
 // and their factorization, which need more precision. At most 'maxiter' (16) iterations per beam
-// and launch. A beam whose solve does not reach a relative residual of 3e-5 is FLAGGED; with
-// mask_if_unconverged = true, a flagged beam has its RFI mask cleared over the whole padded block
-// (the only way this class changes the mask), and its pstate is reset to "no history".
+// and launch. A beam whose solve does not reach a relative residual of 3e-5 is FLAGGED. That is
+// often harmless (the residual can stall just above 3e-5, at the float32 floor), so a solve has
+// FAILED only if the beam is flagged and its final relative residual is above 1e-2, or is NaN or
+// infinite. With mask_if_unconverged = true, a failed beam has its RFI mask cleared over the whole
+// padded block (the only way this class changes the mask), and its lookback reset to "no history".
 //
-// PERSISTENT STATE. pstate holds, per beam, summaries of the last nt_node samples of the block's
-// UNPADDED part (the samples just before the next block): the projections of the input onto the
-// splines there (u per channel, v per sample) and the mask words. They are taken from this launch's
-// INPUT. So consecutive launches sharing a pstate must be consecutive blocks of one stream (a
+// PERSISTENT STATE. pstate holds, per beam, this launch's INPUT, intensity and mask words, at the
+// last nt_node samples of the block's UNPADDED part (the samples just before the next block). So
+// consecutive launches sharing a pstate must be consecutive blocks of one stream (a
 // transform cannot check that); all zeros is a fully masked lookback, the right start of a stream.
 //
 // NOT REPRODUCIBLE BIT FOR BIT: sums over channels use float atomics, so two runs differ at the
@@ -68,7 +70,7 @@ struct GpuJointDetrender : public GpuTransform
 {
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry of the arrays launch()
     // will be given, as in GpuTransform. nt_node: the time node spacing. nfreq_intervals: equal
-    // frequency intervals. mask_if_unconverged: clear a flagged beam's mask. maxiter: the most CG
+    // frequency intervals. mask_if_unconverged: clear a failed beam's mask. maxiter: the most CG
     // iterations per beam and launch, 1 .. 16; values below 16 are for tests (maxiter = 1 forces a
     // flag on a mask that needs iterations).
     //
@@ -95,14 +97,14 @@ struct GpuJointDetrender : public GpuTransform
 
     // Diagnostic counters, shape (nbeams,), int64 on the GPU, cumulative over the object's life
     // (read them and difference them; a chain shared by several streams adds them up):
-    //   flag_counts           launches whose solve was flagged;
-    //   iteration_counts      CG iterations done, summed over launches;
-    //   tol_iteration_counts  iterations needed to reach the tolerance, summed (the same as
-    //                         iteration_counts here: the kernels stop at the tolerance);
-    //   slow_counts           launches that did not reach the tolerance within maxiter iterations.
+    //   flag_counts       launches whose solve was flagged;
+    //   iteration_counts  CG iterations done, summed over launches;
+    //   failed_counts     launches whose solve failed (see the class comment), whatever
+    //                     mask_if_unconverged is;
+    //   slow_counts       launches that did not reach the tolerance within maxiter iterations.
     ksgpu::Array<long> flag_counts;
     ksgpu::Array<long> iteration_counts;
-    ksgpu::Array<long> tol_iteration_counts;
+    ksgpu::Array<long> failed_counts;
     ksgpu::Array<long> slow_counts;
 
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing.
@@ -110,7 +112,7 @@ struct GpuJointDetrender : public GpuTransform
     //
     //   intensity  shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
     //              minus the fit at valid samples, 0 at masked ones.
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a flagged beam if
+    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
     //              mask_if_unconverged.
     //   var_est    unused: empty (uses_variance_estimates is false).
     //   pstate     exactly pstate_nelts elements; read, then overwritten with the next lookback.
@@ -126,8 +128,8 @@ struct GpuJointDetrender : public GpuTransform
     static void time_selected();
 
     // For timing runs: the same as launch(), but records CUDA events between the stages of the
-    // computation (setup, factorizations, pass 1, solve, pass 2, epilogue) and returns their
-    // durations in milliseconds, synchronizing the stream.
+    // computation (stage_names()) and returns their durations in milliseconds, synchronizing the
+    // stream.
     std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                                      ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch,
                                      cudaStream_t stream) const;

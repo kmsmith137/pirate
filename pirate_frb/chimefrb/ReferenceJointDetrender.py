@@ -1,6 +1,7 @@
 """Numpy reference for GpuJointDetrender: the joint time + frequency spline detrender, computed
 as an exact weighted least-squares projection, in float64, and written for clarity rather than
-speed. It is the oracle that GpuJointDetrender's implementations are tested against.
+speed. It is the oracle that GpuJointDetrender's implementations are tested against. The theory
+is in notes/detrending.tex.
 
 The spline basis (``hermite()``, ``basis()``, ``basis_matrix()``) is defined here, and every
 implementation of the detrender imports it from this file, so that they all fit the same
@@ -192,7 +193,7 @@ class ReferenceJointDetrender:
     "no history": a fully masked lookback, whose splines the pseudo-inverse drops, so that the
     result is the fit of the block alone. ``pstate`` is a float64 array of shape (2, nfreq,
     nt_node): ``pstate[0]`` the lookback's intensity (0 where masked), ``pstate[1]`` its
-    weighting X. (GpuJointDetrender keeps its lookback in a layout of its own.)
+    weighting X. (GpuJointDetrender keeps the same data in a layout of its own.)
 
     Unlike GpuJointDetrender, the reference has no convergence flag: the projection is computed
     exactly. It forms the whole Gram matrix, of ``nfreq*2*(nint_t+1) + (nt_node+nt_padded)*
