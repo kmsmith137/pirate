@@ -264,7 +264,7 @@ def _run_gpu(cp, sd, in_i, good):
 
     g_i = cp.asarray(in_i)
     g_m = cp.asarray(pack_rfi_mask(good))
-    sd.launch(g_i, g_m, None)
+    sd.launch(g_i, g_m, scratch=None)
     cp.cuda.get_current_stream().synchronize()
 
     assert_same_bits(cp.asnumpy(g_i), in_i, 'GpuStdDevClipper modified the intensity')

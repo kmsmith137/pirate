@@ -322,7 +322,7 @@ void GpuJointDetrender::_carve(ScratchLayout &lay, JdArgs *a) const
 
 
 void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask,
-                                    Array<float> &scratch, Array<float> &pstate) const
+                                    Array<float> &pstate, Array<float> &scratch) const
 {
     a.nbeams = int(nbeams);
     a.nfreq = int(nfreq);
@@ -409,17 +409,18 @@ vector<string> GpuJointDetrender::stage_names()
 }
 
 
-void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                        Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
+void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+                                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                                        cudaStream_t stream) const
 {
     JdArgs a;
-    _fill_args(a, intensity, rfi_mask, scratch, pstate);
+    _fill_args(a, intensity, rfi_mask, pstate, scratch);
     _launch(a, stream, nullptr);
 }
 
 
 vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask,
-                                                Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
+                                                Array<float> &pstate, Array<float> &scratch, cudaStream_t stream) const
 {
     // launch() is the normal entry point; this one is for timing runs, and checks only what the
     // launch sequence relies on (launch()'s device and overlap checks are not repeated).
@@ -427,13 +428,13 @@ vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<ui
     xassert_shape_eq(rfi_mask, ({nbeams, nfreq_rfi, nt_padded/32}));
     xassert(intensity.is_fully_contiguous() && intensity.on_gpu());
     xassert(rfi_mask.is_fully_contiguous() && rfi_mask.on_gpu());
-    xassert((scratch.ndim == 1) && scratch.on_gpu() && (scratch.shape[0] >= scratch_nelts));
     xassert((pstate.ndim == 1) && pstate.on_gpu() && (pstate.shape[0] >= pstate_nelts));
+    xassert((scratch.ndim == 1) && scratch.on_gpu() && (scratch.shape[0] >= scratch_nelts));
 
-    Array<float> s = scratch.slice(0, 0, scratch_nelts);
     Array<float> p = pstate.slice(0, 0, pstate_nelts);
+    Array<float> s = scratch.slice(0, 0, scratch_nelts);
     JdArgs a;
-    _fill_args(a, intensity, rfi_mask, s, p);
+    _fill_args(a, intensity, rfi_mask, p, s);
 
     const long ns = stage_names().size();
     vector<cudaEvent_t> ev(ns + 1);
@@ -503,7 +504,7 @@ void GpuJointDetrender::time_selected()
             for (long i = 0; i < niter; i++) {
                 intensity.fill(d0);
                 mask.fill(m0);
-                vector<double> dt = det.launch_timed(intensity, mask, scratch, pstate, nullptr);
+                vector<double> dt = det.launch_timed(intensity, mask, pstate, scratch, nullptr);
                 if (i < 2)
                     continue;    // warm-up
                 for (size_t s = 0; s < dt.size(); s++)

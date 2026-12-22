@@ -9,11 +9,12 @@
 //     cupy stream, and launch_masked() converts out_w=None to an empty array
 //   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
 //     stream, and let the caller omit the scratch array
-//   - GpuTransform: the python side shared by every transform, C++ or python -- launch()
-//     with stream=None, scratch=None and pstate=None handling, the check_yaml_keys() classmethod,
-//     __repr__. The python side specific to transforms WRITTEN in python (the constructor,
-//     the launch_checked() and yaml stubs, the hook the trampoline below calls) is the
-//     plain python class GpuPythonTransform, not an injection.
+//   - GpuTransform: the python side shared by every transform, C++ or python -- the
+//     keyword-only launch() (its None conventions for var_est, pstate, scratch, beam_id, t0 and
+//     stream), the check_yaml_keys() classmethod, __repr__. The python side specific to
+//     transforms WRITTEN in python (the constructor, the launch_checked() and yaml stubs, the
+//     hook the trampoline below calls) is the plain python class GpuPythonTransform, not an
+//     injection.
 //   - The five "transforms" -- GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 //     GpuPolynomialDetrender, GpuSplineDetrender -- add to_yaml_dict() / from_yaml_dict()
 //     (the yaml form) and from_json_dict() (the old rf_pipelines json form); see
@@ -142,21 +143,24 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 // reaches the python subclass. It hands everything to ONE python method,
 // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
 // which makes the stream current and calls the subclass's launch_checked(intensity,
-// rfi_mask, scratch, pstate). Keeping the stream, scratch and pstate handling in python keeps
-// it readable from python. A python class that subclasses GpuTransform directly, rather than
-// GpuPythonTransform, has no such method, and its first launch() is refused here.
+// rfi_mask, var_est=..., pstate=..., scratch=..., beam_id=..., t0=...). Keeping that handling
+// in python keeps it readable from python. A python class that subclasses GpuTransform
+// directly, rather than GpuPythonTransform, has no such method, and its first launch() is
+// refused here.
 //
-// The four arrays reach python as new cupy objects on the caller's memory (the ksgpu
-// caster's DLPack export), so in-place writes in launch_checked() land in the caller's
-// arrays. 'scratch' is passed as None when scratch_nelts == 0, and 'pstate' when
-// pstate_nelts == 0. The argument order below must match _dispatch_launch_checked()'s:
-// scratch and pstate are both float32 arrays, so a swap would not be caught by any type.
+// The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
+// DLPack export), so in-place writes in launch_checked() land in the caller's arrays.
+// 'var_est' is passed as None when uses_variance_estimates is false, 'pstate' when
+// pstate_nelts == 0, and 'scratch' when scratch_nelts == 0. Everything after rfi_mask is
+// passed BY KEYWORD: var_est, pstate and scratch are all float32 arrays, and beam_id and t0
+// both integers, so a swap in a positional call would not be caught by any type.
 struct PyGpuTransform : public GpuTransform
 {
     using GpuTransform::GpuTransform;
 
-    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                        Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const override
+    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                        cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
 
@@ -167,9 +171,12 @@ struct PyGpuTransform : public GpuTransform
                                      " GpuPythonTransform (pirate_frb.chimefrb), not from"
                                      " GpuTransform directly; see GpuPythonTransform.py");
 
-        py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
+        py::object v = uses_variance_estimates ? py::cast(var_est) : py::object(py::none());
         py::object p = (pstate_nelts > 0) ? py::cast(pstate) : py::object(py::none());
-        f(intensity, rfi_mask, s, p, reinterpret_cast<uintptr_t>(stream));
+        py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
+        f(intensity, rfi_mask, py::arg("var_est") = v, py::arg("pstate") = p, py::arg("scratch") = s,
+          py::arg("beam_id") = beam_id, py::arg("t0") = t0,
+          py::arg("stream_ptr") = reinterpret_cast<uintptr_t>(stream));
     }
 };
 
@@ -628,14 +635,19 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuTransform: the base class of every transform. Python injections in
     // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
-    // (option 2 in notes/docstrings.md): launch() with stream=None, scratch=None and
-    // pstate=None handling, the check_yaml_keys() classmethod, and __repr__. The python-only side is
-    // GpuPythonTransform (see the trampoline above).
+    // (option 2 in notes/docstrings.md): the keyword-only launch() and its None conventions, the
+    // check_yaml_keys() classmethod, and __repr__. The python-only side is GpuPythonTransform
+    // (see the trampoline above).
+    //
+    // The py::arg names of the constructor and of launch() must stay in step with the C++
+    // argument lists: python callers pass most of them by keyword (GpuPythonTransform.__init__(),
+    // the injected launch()), so a stale name on a reordered slot would bind a value to the
+    // wrong argument.
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        .def(py::init<const std::string &, long, long, long, long, long, long, long>(),
+        .def(py::init<const std::string &, long, long, long, long, long, long, long, bool>(),
             py::arg("name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
             py::arg("nt_unpadded"), py::arg("nt_postpadding"), py::arg("scratch_nelts"),
-            py::arg("pstate_nelts"),
+            py::arg("pstate_nelts"), py::arg("uses_variance_estimates") = false,
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
             "name. Not for direct use: a bare GpuTransform has no computation to launch.")
 
@@ -648,21 +660,26 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
         .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
         .def_readonly("pstate_nelts", &GpuTransform::pstate_nelts)
+        .def_readonly("uses_variance_estimates", &GpuTransform::uses_variance_estimates)
 
-        // 'pstate' None is an empty array here, so that the injected launch() need not
-        // allocate one per launch of a stateless transform (most of a chain).
+        // 'var_est' and 'pstate' None are empty arrays here, so that the injected launch() need
+        // not allocate one per launch of a transform that does not use them (most of a chain).
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               Array<float> &scratch, optional<Array<float>> &pstate, uintptr_t stream_ptr) {
+               optional<Array<float>> &var_est, optional<Array<float>> &pstate, Array<float> &scratch,
+               long beam_id, long t0, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                Array<float> v = var_est ? *var_est : Array<float>();
                 Array<float> p = pstate ? *pstate : Array<float>();
-                self.launch(intensity, rfi_mask, scratch, p, stream);
+                self.launch(intensity, rfi_mask, v, p, scratch, beam_id, t0, stream);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("pstate"), py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("var_est"), py::arg("pstate"),
+            py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
-            "The raw form of launch(): stream_ptr is an integer, and pstate may be None (an empty\n"
-            "array). Python callers use the injected launch(intensity, rfi_mask, scratch, pstate=None,\n"
-            "stream=None), which wraps this.")
+            "The raw form of launch(), keyword-only after rfi_mask: stream_ptr is an integer, var_est\n"
+            "and pstate may be None (an empty array), and beam_id and t0 are integers (-1 for unknown).\n"
+            "Python callers use the injected launch(intensity, rfi_mask, *, scratch, var_est=None,\n"
+            "pstate=None, beam_id=None, t0=None, stream=None), which wraps this.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and
@@ -829,11 +846,12 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("launch_timed",
             [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               Array<float> &scratch, Array<float> &pstate, uintptr_t stream_ptr) {
+               Array<float> &pstate, Array<float> &scratch, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                return self.launch_timed(intensity, rfi_mask, scratch, pstate, stream);
+                return self.launch_timed(intensity, rfi_mask, pstate, scratch, stream);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("scratch"), py::arg("pstate"), py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("pstate"), py::arg("scratch"),
+            py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),
             "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
             "the stages' durations in milliseconds (names: stage_names()).")

@@ -320,7 +320,7 @@ def _run_gpu(cp, det, intensity, good):
     det.nfreq_rfi channels. Returns (intensity, good) after the launch."""
     gi = cp.asarray(intensity)          # copies: the kernel works in place on both
     gm = cp.asarray(pack_rfi_mask(good))
-    det.launch(gi, gm, None)
+    det.launch(gi, gm, scratch=None)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 

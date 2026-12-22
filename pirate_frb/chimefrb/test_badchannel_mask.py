@@ -192,7 +192,7 @@ def _check_kernel(cp, rng, verbose):
                                     np.repeat(good, r, axis=1))
     i_gpu = cp.asarray(intensity)
     m_gpu = cp.asarray(pack_rfi_mask(good))
-    g.launch(i_gpu, m_gpu, None)
+    g.launch(i_gpu, m_gpu, scratch=None)
 
     got = cp.asnumpy(m_gpu)
     want = pack_rfi_mask(ReferenceBadChannelMask(c['keep']).apply(good.astype(np.float32)) != 0)
@@ -384,10 +384,15 @@ def _check_keep(cp, rng, verbose):
 # Deterministic checks, run on iteration 0 only.
 
 
-def _expect_raise(exc, f, *args, **kwargs):
+def _expect_raise(exc, f, *args, match=None, **kwargs):
+    """f(*args, **kwargs) must raise 'exc', with 'match' in its message if given. ('match' is
+    this helper's own keyword: every other keyword goes to f.)"""
     try:
         f(*args, **kwargs)
-    except exc:
+    except exc as e:
+        if (match is not None) and (match not in str(e)):
+            raise AssertionError(f'test_badchannel_mask: expected the {exc.__name__} from {f.__name__}'
+                                 f' to mention {match!r}, got: {e}')
         return
     raise AssertionError(f'test_badchannel_mask: expected {exc.__name__} from {f.__name__}{args!r}')
 
@@ -412,7 +417,7 @@ def _check_production(cp):
     # The production chain: 16384 channels of intensity and 1024 of the mask, which is masked
     # in exactly those 129 channels.
     m = cp.full((1, 1024, 2), 0xffffffff, dtype=cp.uint32)
-    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, None)
+    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, scratch=None)
     good = np.ones((1, 1024, 64), dtype=bool)
     good[:, expected == 0] = False
     assert np.array_equal(cp.asnumpy(m), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
@@ -467,16 +472,22 @@ def _check_arguments(cp):
 
     i = cp.zeros((2, 16, 64), dtype=cp.float32)
     m = cp.zeros((2, 8, 2), dtype=cp.uint32)
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), None)     # wrong nfreq_rfi
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), None)     # wrong nt_padded/32
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), None)       # 2-d
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], None)
-    _expect_raise(RuntimeError, g.launch, cp.zeros((3, 16, 64), dtype=cp.float32), m, None)  # wrong nbeams
-    _expect_raise(RuntimeError, g.launch, i, cp.asnumpy(m), None)                            # host
-    _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), None)      # float32 weights
-    _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), None)   # overlap
-    g.launch(i, m, cp.empty(0, dtype=cp.float32))                                            # empty scratch is fine
-    g.launch(i, m, None)
+    # Everything after rfi_mask is keyword-only: a positional scratch is a TypeError.
+    _expect_raise(TypeError, g.launch, i, m, None, match='positional')
+    s = dict(scratch=None)
+    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_rfi
+    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
+    _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
+    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], **s)
+    _expect_raise(RuntimeError, g.launch, cp.zeros((3, 16, 64), dtype=cp.float32), m, **s)  # wrong nbeams
+    _expect_raise(RuntimeError, g.launch, i, cp.asnumpy(m), **s)                            # host
+    _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
+                  match='expects dtype uint32')
+    _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
+    _expect_raise(RuntimeError, g.launch, i, m, **s, var_est=cp.zeros((2, 3, 16), dtype=cp.float32),
+                  match="'var_est' must be empty")                                         # not a user of var_est
+    g.launch(i, m, scratch=cp.empty(0, dtype=cp.float32))                                   # empty scratch is fine
+    g.launch(i, m, scratch=None)
 
 
 # -------------------------------------------------------------------------------------------------

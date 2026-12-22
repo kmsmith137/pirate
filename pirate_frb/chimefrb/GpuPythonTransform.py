@@ -30,7 +30,7 @@ class GpuPythonTransform(GpuTransform):
                 super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                 self.sigma = float(sigma)
 
-            def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+            def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
                 ...   # cupy code, in place on 'intensity' and 'rfi_mask'
 
             def to_yaml_dict(self):
@@ -63,12 +63,14 @@ class GpuPythonTransform(GpuTransform):
       divide by zero.
     - The arrays are VIEWS of the caller's arrays (new python objects on the same memory), so
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
-    - ``scratch`` is a 1-d cupy float32 array of exactly ``scratch_nelts`` elements, garbage
-      on entry and on exit. Most transforms should leave ``scratch_nelts`` at 0 and ignore it:
-      cupy's memory pool makes ordinary temporaries cheap. The mechanism exists for a
-      transform that calls a raw kernel needing a workspace, or that must not allocate; such
-      a transform passes its ``scratch_nelts`` to this constructor (by keyword) and carves
-      what it needs out of the array it is handed.
+    - ``launch_checked()`` is called with ``intensity`` and ``rfi_mask`` by position and
+      everything else BY KEYWORD, so its parameters must have exactly the names ``var_est``,
+      ``pstate``, ``scratch``, ``beam_id`` and ``t0`` (in any order). A misnamed one is a
+      TypeError at the first launch.
+    - ``var_est`` is the caller's (nbeams, 3, nfreq) float32 cupy array of variance estimates
+      (see :class:`GpuTransform`) if the transform was constructed with
+      ``uses_variance_estimates=True``, and an empty array otherwise. It is the WHOLE array,
+      shared with every other transform of the chain that uses it; read or update it in place.
     - ``pstate`` is a 1-d cupy float32 array of exactly ``pstate_nelts`` elements: the
       transform's persistent state, which it reads and updates in place, and which is all
       zeros at the start of a stream of blocks ("no history"). The caller passes the same array
@@ -77,6 +79,15 @@ class GpuPythonTransform(GpuTransform):
       constructor (by keyword); everything else leaves it at 0 and gets an empty array. Since
       the state lives in the caller's array, not in the transform, one instance can still run
       several streams, each with its own ``pstate``.
+    - ``scratch`` is a 1-d cupy float32 array of exactly ``scratch_nelts`` elements, garbage
+      on entry and on exit. Most transforms should leave ``scratch_nelts`` at 0 and ignore it:
+      cupy's memory pool makes ordinary temporaries cheap. The mechanism exists for a
+      transform that calls a raw kernel needing a workspace, or that must not allocate; such
+      a transform passes its ``scratch_nelts`` to this constructor (by keyword) and carves
+      what it needs out of the array it is handed.
+    - ``beam_id`` and ``t0`` are python ints: the id of the block's beam 0 and the absolute
+      index of its first time sample (see :class:`GpuTransform`), each -1 when the caller did
+      not give it. A transform that needs them must refuse -1.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
 
@@ -110,11 +121,14 @@ class GpuPythonTransform(GpuTransform):
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
       constructor.
+    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``var_est``, from the
+      constructor.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0, pstate_nelts=0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0, pstate_nelts=0,
+                 uses_variance_estimates=False):
         """Create the base of a transform. A subclass's ``__init__`` calls this first.
 
         Parameters
@@ -131,6 +145,9 @@ class GpuPythonTransform(GpuTransform):
         pstate_nelts : int, optional, keyword-only
             Float32 elements of persistent state ``launch_checked()`` needs (see the class
             docstring); 0 for a transform with no state between blocks.
+        uses_variance_estimates : bool, optional, keyword-only
+            True if ``launch_checked()`` reads or writes the variance estimates ``var_est`` (see
+            :class:`GpuTransform`); every launch must then be given them.
 
         Raises
         ------
@@ -141,31 +158,31 @@ class GpuPythonTransform(GpuTransform):
         # The C++ base class also takes the class name, which prefixes its messages. Everything
         # after nfreq_rfi goes by keyword: four adjacent integers are easy to swap.
         super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts, pstate_nelts=pstate_nelts)
+                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts, pstate_nelts=pstate_nelts,
+                         uses_variance_estimates=bool(uses_variance_estimates))
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         """The computation, defined by the subclass. Called by :meth:`launch` after the
-        arguments have been validated, with the pipeline's stream made current, ``scratch``
-        cut to exactly ``scratch_nelts`` elements and ``pstate`` to exactly ``pstate_nelts``.
-        See the class docstring for the contract."""
+        arguments have been validated, with the pipeline's stream made current, ``pstate`` cut
+        to exactly ``pstate_nelts`` elements and ``scratch`` to exactly ``scratch_nelts``, and
+        everything after ``rfi_mask`` passed by keyword. See the class docstring for the
+        contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
 
-    def _dispatch_launch_checked(self, intensity, rfi_mask, scratch, pstate, stream_ptr):
+    def _dispatch_launch_checked(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0, stream_ptr):
         # Called from C++ -- GpuTransform::launch(), through the pybind11 trampoline in
-        # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked.
-        # 'scratch' is None when scratch_nelts is 0, and 'pstate' when pstate_nelts is 0. The
-        # argument order must match the trampoline's call: both are float32 arrays, so a swap
-        # would pass every type check. Making the stream current is what lets cupy code in
+        # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked,
+        # with everything after rfi_mask by keyword (var_est, pstate and scratch are all float32
+        # arrays, so a positional swap would pass every type check). 'var_est' is None when
+        # uses_variance_estimates is false, 'pstate' when pstate_nelts is 0, and 'scratch' when
+        # scratch_nelts is 0. Making the stream current is what lets cupy code in
         # launch_checked() run in order with the rest of the chain.
         import cupy as cp
 
-        if scratch is None:
-            scratch = cp.empty(0, dtype=cp.float32)
-        if pstate is None:
-            pstate = cp.empty(0, dtype=cp.float32)
-
+        empty = lambda a: cp.empty(0, dtype=cp.float32) if (a is None) else a
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(intensity, rfi_mask, scratch, pstate)
+            self.launch_checked(intensity, rfi_mask, var_est=empty(var_est), pstate=empty(pstate),
+                                scratch=empty(scratch), beam_id=int(beam_id), t0=int(t0))
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.

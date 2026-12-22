@@ -33,7 +33,7 @@ namespace chimefrb {
 //
 // The kernel writes only the masked channels, so its cost is proportional to their number. The
 // intensity is never touched: it is a launch() argument only because every chimefrb transform
-// takes the same five (see GpuTransform in Transform.hpp).
+// takes the same arguments (see GpuTransform in Transform.hpp).
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
@@ -84,15 +84,20 @@ struct GpuBadChannelMask : public GpuTransform
     //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
     //              PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
-    //   scratch    Unused: scratch_nelts == 0.
+    //   var_est    Unused: empty (uses_variance_estimates is false).
     //
     //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //
+    //   scratch    Unused: scratch_nelts == 0.
+    //
+    //   beam_id, t0  Unused.
     //
     //   stream     CUDA stream.
     //
     // When nmasked == 0, returns without launching.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').

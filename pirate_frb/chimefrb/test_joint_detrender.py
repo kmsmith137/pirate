@@ -467,7 +467,7 @@ def _check_forced_flag(cp, rng, geom):
 
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     mask_in = rfi_mask.copy()
-    t1.launch(intensity, rfi_mask, None, pstate)
+    t1.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
     flags = cp.asnumpy(t1.flag_counts)
     assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags}'
     assert (cp.asnumpy(t1.iteration_counts) <= 1).all()
@@ -481,8 +481,8 @@ def _check_forced_flag(cp, rng, geom):
     t2 = GpuJointDetrender(B, F, C, U, P, h, nf, flag)
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
-    t2.launch(intensity, rfi_mask, None, pstate)
-    t2.launch(i_zero, m_zero, None, cp.zeros(t2.pstate_nelts, dtype=cp.float32))
+    t2.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
+    t2.launch(i_zero, m_zero, scratch=None, pstate=cp.zeros(t2.pstate_nelts, dtype=cp.float32))
     if flag:
         _close(cp, intensity[1:], i_zero[1:], 'after a cleared mask, against a zero pstate')
 
@@ -505,8 +505,8 @@ def _check_containers(cp, rng, geom):
     for k in range(2):
         (intensity, rfi_mask, _) = _random_block(cp, rng, geom, good_beam0=False)
         (i2, m2) = (intensity.copy(), rfi_mask.copy())
-        t.launch(intensity, rfi_mask, None, ps)
-        chain.launch(i2, m2, None, pc)
+        t.launch(intensity, rfi_mask, scratch=None, pstate=ps)
+        chain.launch(i2, m2, scratch=None, pstate=pc)
         _close(cp, i2, intensity, f'in a Pipeline, block {k}')
         assert np.array_equal(cp.asnumpy(m2), cp.asnumpy(rfi_mask)), f'GpuJointDetrender in a Pipeline, block {k}: mask'
 
@@ -517,7 +517,7 @@ def _check_containers(cp, rng, geom):
     assert sub.pstate_nelts >= inner.pstate_nelts
     (intensity, rfi_mask, _) = _random_block(cp, rng, (B, Ff, C, U, P, h, nf))
     (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
-    sub.launch(intensity, rfi_mask, None, cp.zeros(sub.pstate_nelts, dtype=cp.float32))
+    sub.launch(intensity, rfi_mask, scratch=None, pstate=cp.zeros(sub.pstate_nelts, dtype=cp.float32))
     assert list(cp.asnumpy(inner.flag_counts)) == [0] + [1] * (B - 1)
     m_in[1:] = 0
     assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'GpuJointDetrender in an RfiMaskPipeline: mask'
@@ -751,7 +751,7 @@ def _launch_counted(t, x, m, scratch, pstate):
     the differences of the cumulative counters."""
     import cupy as cp
     (f0, i0) = (cp.asnumpy(t.flag_counts), cp.asnumpy(t.iteration_counts))
-    t.launch(x, m, scratch, pstate)
+    t.launch(x, m, scratch=scratch, pstate=pstate)
     return (cp.asnumpy(t.flag_counts) - f0, cp.asnumpy(t.iteration_counts) - i0)
 
 

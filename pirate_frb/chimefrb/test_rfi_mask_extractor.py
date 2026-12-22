@@ -41,7 +41,7 @@ class ToyClipper(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         (B, C, T) = (self.nbeams, self.nfreq_rfi, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
         rfi_mask &= pack_rfi_mask(~bad)
@@ -59,7 +59,7 @@ class ToyMaskEveryOther(GpuPythonTransform):
     """Masks every other channel of the mask, starting at channel 1. The transform AFTER the
     extractor in the tests: its effect must not be in the extracted mask."""
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         rfi_mask[:, 1::2, :] = 0
 
     def to_yaml_dict(self):
@@ -102,7 +102,7 @@ def random_intensity(rng, shape):
 def _run(cp, pipeline, intensity, good):
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    pipeline.launch(gi, gm, None)
+    pipeline.launch(gi, gm, scratch=None)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 
@@ -245,7 +245,7 @@ def _check_arguments(cp, rng):
     good = random_good_samples(rng, B, C, T + P)
     rfi_mask = cp.asarray(pack_rfi_mask(good))
 
-    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, None)              # nothing planted
+    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, scratch=None)      # nothing planted
     assert ext.dst_rfi_mask is None
 
     ok = lambda shape: cp.zeros(shape, dtype=cp.uint8)
@@ -263,16 +263,16 @@ def _check_arguments(cp, rng):
 
     # Plant one window, launch; replant as three windows, launch: same bytes, rearranged.
     d1 = _planted(cp, ext, 1)
-    ext.launch(intensity, rfi_mask, None)
+    ext.launch(intensity, rfi_mask, scratch=None)
     d3 = _planted(cp, ext, 3)
-    ext.launch(intensity, rfi_mask, None)
+    ext.launch(intensity, rfi_mask, scratch=None)
     cp.cuda.get_current_stream().synchronize()
     assert np.array_equal(cp.asnumpy(d1), packed_reference(good, 1, T))
     assert np.array_equal(cp.asnumpy(d3), packed_reference(good, 3, T))
 
     ext.set_dst_rfi_mask(None)
     assert ext.dst_rfi_mask is None
-    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, None)
+    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, scratch=None)
 
 
 def _check_get_mask_extractor():

@@ -211,9 +211,11 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
         """Block g of the sequence, postpadding included, through the chain, and the filler on
         its unpadded part. Returns (x, masks, state, its unpadded chunks)."""
         cs = seq[cpb*g : cpb*g + cpb + p]
-        (masks, gi, gm) = oracle.launch(*decode_block([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]))
+        t0 = t_prelude + g * ntime
+        (masks, gi, gm) = oracle.launch(*decode_block([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]),
+                                        beam_id, t0)
         x = cp.empty((1, nfreq, ntime), dtype=cp.float32)
-        filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t_prelude + g * ntime)
+        filler.launch(x[0], state, gi[0, :, :ntime], gm[0, :, :ntime//32], beam_id, t0)
         return (x, masks, cp.asnumpy(state), [c for (c, _) in cs[:cpb]])
 
     ret = {'prelude_masks': []}

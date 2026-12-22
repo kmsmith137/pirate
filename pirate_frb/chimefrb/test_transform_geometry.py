@@ -88,7 +88,7 @@ def _launch(cp, t, intensity, good):
     """Launch 't' on numpy inputs; returns (intensity, good) after the launch."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    t.launch(gi, gm, None)
+    t.launch(gi, gm, scratch=None)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 

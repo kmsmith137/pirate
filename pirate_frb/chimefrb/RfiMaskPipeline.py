@@ -27,6 +27,10 @@ class RfiMaskPipeline(GpuContainerBase):
 
     Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
     and whatever the transforms do to the downsampled intensity is discarded with the scratch.
+    For the same reason, a transform that uses the variance estimates (``uses_variance_estimates``,
+    see :class:`GpuTransform`), which are per channel of the full-resolution intensity, is
+    refused: the pipeline itself never uses them, and its transforms are launched without them.
+    The block's ``beam_id`` and ``t0`` are passed on to the transforms.
     The transforms' geometry is (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding); the
     pipeline's own is (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). The downsampled
     intensity covers all ``nt_padded`` samples.
@@ -46,6 +50,7 @@ class RfiMaskPipeline(GpuContainerBase):
       intensity plus what the transforms need.
     - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
       sum of the transforms' (see :class:`GpuContainerBase`); the pipeline keeps none of its own.
+    - ``uses_variance_estimates`` (bool) -- always False.
     """
 
     def __init__(self, transforms, nfreq):
@@ -61,6 +66,12 @@ class RfiMaskPipeline(GpuContainerBase):
             The channels of the full-resolution intensity: a multiple of ``nfreq_rfi``, and
             not equal to it. (With nothing to downsample, the pipeline would only copy the
             intensity, and discard the transforms' changes to it; a Pipeline is what to use.)
+
+        Raises
+        ------
+        ValueError
+            On a geometry that breaks those rules, or a transform with
+            ``uses_variance_estimates`` (see the class docstring).
         """
         (transforms, (nbeams, nfreq_in, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
 
@@ -80,6 +91,13 @@ class RfiMaskPipeline(GpuContainerBase):
         if nfreq_rfi % 32:
             raise ValueError(f'RfiMaskPipeline: nfreq_rfi={nfreq_rfi} must be a multiple of 32, the'
                              f' output tile of GpuWiDownsamplingKernel')
+        for (i, t) in enumerate(transforms):
+            if t.uses_variance_estimates:
+                raise ValueError(f'RfiMaskPipeline: transforms[{i}] ({type(t).__name__}) uses variance'
+                                 f' estimates, which an RfiMaskPipeline cannot give it: its transforms run on'
+                                 f' a discarded copy of the intensity downsampled to nfreq_rfi channels, and'
+                                 f' var_est is per channel of the full-resolution intensity. Put it in the'
+                                 f' enclosing Pipeline instead')
 
         # Scratch layout: the downsampled intensity, then the transforms' own scratch. The first
         # piece is padded to a 128-byte boundary (padded_scratch_nelts()), so that the second
@@ -97,14 +115,16 @@ class RfiMaskPipeline(GpuContainerBase):
         self._ds_nelts = ds_nelts
         self._sub_offset = sub_offset
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         # Steps 1-2 of the class docstring. The pipeline's stream is current
-        # (GpuTransform.launch() made it so), and every launch below defaults to it.
+        # (GpuTransform.launch() made it so), and every launch below defaults to it. 'var_est'
+        # is empty (the pipeline's uses_variance_estimates is false), and no transform here
+        # uses it, so none is passed in.
         i_ds = scratch[:self._ds_nelts].reshape(self._ds_shape)
         sub = scratch[self._sub_offset:]
 
         self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
-        self.launch_transforms(i_ds, rfi_mask, sub, pstate)
+        self.launch_transforms(i_ds, rfi_mask, var_est=None, pstate=pstate, scratch=sub, beam_id=beam_id, t0=t0)
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""

@@ -93,14 +93,19 @@ struct GpuStdDevClipper : public GpuClipperBase
     //              PLACE: bits are cleared in whole rows where the clip fires, and no bit is
     //              ever set.
     //
-    //   scratch    1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
-    //              and on exit are garbage.
+    //   var_est    Unused: empty (uses_variance_estimates is false).
     //
     //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
     //
+    //   scratch    1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
+    //              and on exit are garbage.
+    //
+    //   beam_id, t0  Unused.
+    //
     //   stream     CUDA stream.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the two

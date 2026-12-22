@@ -84,7 +84,8 @@ static int _current_device()
 
 
 GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long nfreq_rfi_,
-                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_) :
+                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_,
+                           bool uses_variance_estimates_) :
     name(name_),
     nbeams(_checked_positive(name_, "nbeams", nbeams_)),
     nfreq(_checked_positive(name_, "nfreq", nfreq_)),
@@ -94,7 +95,8 @@ GpuTransform::GpuTransform(const string &name_, long nbeams_, long nfreq_, long 
     nt_padded(checked_nt_padded(name_, nt_unpadded_, nt_postpadding_)),
     cuda_device_id(_current_device()),
     scratch_nelts(_checked_nelts(name_, "scratch_nelts", scratch_nelts_)),
-    pstate_nelts(_checked_nelts(name_, "pstate_nelts", pstate_nelts_))
+    pstate_nelts(_checked_nelts(name_, "pstate_nelts", pstate_nelts_)),
+    uses_variance_estimates(uses_variance_estimates_)
 { }
 
 
@@ -166,8 +168,45 @@ static void _check_work_array(const string &name, const char *what, const Array<
 }
 
 
-void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask,
-                          Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
+// The checks on 'var_est': the (nbeams, 3, nfreq) array of the class comment if the transform
+// uses it, and otherwise nothing at all (size 0). (Overlaps are checked by the caller.)
+static void _check_var_est(const string &name, const Array<float> &a, bool used, long nbeams, long nfreq)
+{
+    if (!used) {
+        if (a.size != 0)
+            throw runtime_error(name + ".launch(): this transform does not use variance estimates"
+                                " (uses_variance_estimates is false), so 'var_est' must be empty"
+                                " (None in python), got shape " + _shape_str(a));
+        return;
+    }
+
+    if (a.size == 0)
+        throw runtime_error(name + ".launch(): this transform uses variance estimates, so 'var_est'"
+                            " must be the caller's (nbeams, 3, nfreq) = (" + to_string(nbeams) + ", 3, "
+                            + to_string(nfreq) + ") array, got an empty one");
+    _check_data_array(name, "var_est", a, nbeams, 3, nfreq);
+}
+
+
+// The checks on beam_id and t0: -1 means "unknown", anything else must be a valid value.
+static void _check_beam_id_and_t0(const string &name, long beam_id, long t0)
+{
+    if ((beam_id < -1) || (beam_id >= (1L << 32))) {
+        stringstream ss;
+        ss << name << ".launch(): expected beam_id to be -1 (unknown) or in [0, 2^32), got " << beam_id;
+        throw runtime_error(ss.str());
+    }
+    if (t0 < -1) {
+        stringstream ss;
+        ss << name << ".launch(): expected t0 to be -1 (unknown) or >= 0, got " << t0;
+        throw runtime_error(ss.str());
+    }
+}
+
+
+void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                          cudaStream_t stream) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(name + ".launch(): " + msg); };
 
@@ -186,31 +225,42 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask,
     _check_data_array(name, "intensity", intensity, nbeams, nfreq, nt_padded);
     _check_data_array(name, "rfi_mask", rfi_mask, nbeams, nfreq_rfi, nt_padded/32);
 
+    _check_var_est(name, var_est, uses_variance_estimates, nbeams, nfreq);
+    _check_work_array(name, "pstate", pstate, pstate_nelts);
+    _check_work_array(name, "scratch", scratch, scratch_nelts);
+    _check_beam_id_and_t0(name, beam_id, t0);
+
+    // Every pair of the five arrays; each message names the later argument first. An empty
+    // array overlaps nothing (see _overlaps()), so this needs no special case for a transform
+    // that uses no var_est, pstate or scratch.
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
-
-    // An empty array overlaps nothing (see _overlaps()), so the overlap checks need no
-    // special case for a transform that uses no scratch or no pstate.
-    _check_work_array(name, "scratch", scratch, scratch_nelts);
-    _check_work_array(name, "pstate", pstate, pstate_nelts);
-
-    if (_overlaps(scratch, intensity))
-        fail("'scratch' overlaps 'intensity'");
-    if (_overlaps(scratch, rfi_mask))
-        fail("'scratch' overlaps 'rfi_mask'");
+    if (_overlaps(var_est, intensity))
+        fail("'var_est' overlaps 'intensity'");
+    if (_overlaps(var_est, rfi_mask))
+        fail("'var_est' overlaps 'rfi_mask'");
     if (_overlaps(pstate, intensity))
         fail("'pstate' overlaps 'intensity'");
     if (_overlaps(pstate, rfi_mask))
         fail("'pstate' overlaps 'rfi_mask'");
-    if (_overlaps(pstate, scratch))
-        fail("'pstate' overlaps 'scratch'");
+    if (_overlaps(pstate, var_est))
+        fail("'pstate' overlaps 'var_est'");
+    if (_overlaps(scratch, intensity))
+        fail("'scratch' overlaps 'intensity'");
+    if (_overlaps(scratch, rfi_mask))
+        fail("'scratch' overlaps 'rfi_mask'");
+    if (_overlaps(scratch, var_est))
+        fail("'scratch' overlaps 'var_est'");
+    if (_overlaps(scratch, pstate))
+        fail("'scratch' overlaps 'pstate'");
 
-    // Hand the subclass exactly scratch_nelts and pstate_nelts elements, so that a subclass
-    // which carves its workspace or its state out of the arrays is checked against its own
-    // declared sizes, not against whatever the caller happened to pass.
-    Array<float> s = (scratch_nelts > 0) ? scratch.slice(0, 0, scratch_nelts) : Array<float>();
+    // Hand the subclass exactly pstate_nelts and scratch_nelts elements, so that a subclass
+    // which carves its state or its workspace out of the arrays is checked against its own
+    // declared sizes, not against whatever the caller happened to pass. 'var_est' is passed
+    // whole: it is shared by every transform that uses it, and has a fixed shape.
     Array<float> p = (pstate_nelts > 0) ? pstate.slice(0, 0, pstate_nelts) : Array<float>();
-    launch_checked(intensity, rfi_mask, s, p, stream);
+    Array<float> s = (scratch_nelts > 0) ? scratch.slice(0, 0, scratch_nelts) : Array<float>();
+    launch_checked(intensity, rfi_mask, var_est, p, s, beam_id, t0, stream);
 }
 
 

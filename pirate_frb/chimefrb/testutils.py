@@ -283,7 +283,7 @@ class ToyStatefulTransform(GpuPythonTransform):
             raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
         self.period = int(period)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         import cupy as cp
 
         (B, F, C, T, U) = (self.nbeams, self.nfreq, self.nfreq_rfi, self.nt_padded, self.nt_unpadded)
@@ -308,3 +308,55 @@ class ToyStatefulTransform(GpuPythonTransform):
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         cls.check_yaml_keys(d, ['period'])
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['period'])
+
+
+class ToyClockTransform(GpuPythonTransform):
+    """A deterministic transform whose output depends on the block's ``beam_id`` and ``t0``
+    (see :class:`GpuTransform`), for the tests that check that the right ones reach a chain: the
+    drivers' (test_chime_pre_dedisperser.py, test_chime_offline_dedisperser.py). It is not an
+    RFI algorithm.
+
+    A launch adds c(beam_id + b, t0 + t) to the intensity of beam b at time t (counted from the
+    start of the block, postpadding included), in every channel, masked samples included, where
+    t0 + t is the sample's absolute index and
+
+        c(beam, s) = ((s % 8191) * 37 + (beam % 8191) * 101) % 8191 / 8192,
+
+    a number in [0, 1), exact in float32. It depends only on the absolute indices, so a
+    block's postpadding gets the values that the next block's first samples get. Since 8191 is
+    prime, any shift of t0 by less than 8191 samples (a neighbouring block's t0, say) changes
+    every sample. The mask is not touched, and there is no state.
+
+    Refuses an unknown ``beam_id`` or ``t0`` (-1) with a RuntimeError: a driver that launches
+    without them fails loudly here. Not part of pirate_frb.chimefrb, so a yaml reader needs
+    ``classes=[ToyClockTransform]``.
+    """
+
+    PERIOD = 8191
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+
+    def clock(self, beam_id, t0):
+        """The cupy float32 array (nbeams, nt_padded) that a launch with these ``beam_id`` and
+        ``t0`` adds to every channel (see the class docstring)."""
+        import cupy as cp
+
+        n = self.PERIOD
+        s = (t0 % n + cp.arange(self.nt_padded, dtype=cp.int64)) % n
+        b = (beam_id + cp.arange(self.nbeams, dtype=cp.int64)) % n
+        return ((s[None, :] * 37 + b[:, None] * 101) % n).astype(cp.float32) * cp.float32(1.0 / 8192)
+
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+        if (beam_id < 0) or (t0 < 0):
+            raise RuntimeError(f'ToyClockTransform: expected a known beam_id and t0, got beam_id={beam_id},'
+                               f' t0={t0} (-1 means that the caller did not pass it)')
+        intensity += self.clock(beam_id, t0)[:, None, :]
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToyClockTransform'}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        cls.check_yaml_keys(d, [])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)

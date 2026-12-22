@@ -57,8 +57,9 @@ namespace chimefrb {
 // workspace is carved from the caller's scratch array, so one instance may be used from any
 // number of streams at once (with one scratch per stream).
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, scratch, pstate, stream); see
-// GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting rules this class follows.
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
+// beam_id, t0, stream); see GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting
+// rules this class follows.
 
 struct GpuSplineDetrender : public GpuTransform
 {
@@ -101,12 +102,17 @@ struct GpuSplineDetrender : public GpuTransform
     //
     //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
     //
+    //   var_est    Unused: empty (uses_variance_estimates is false).
+    //
+    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //
     //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
     //              on exit are garbage.
     //
-    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //   beam_id, t0  Unused.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the

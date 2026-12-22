@@ -22,9 +22,10 @@ dispatcher below forwards to a container and not to a leaf. Every transform has:
     scratch_nelts            int: float32 scratch elements launch() needs; may be 0
     pstate_nelts             int: float32 elements of persistent state launch() needs;
                              0 for a transform with no state between blocks
+    uses_variance_estimates  bool: whether launch() needs the variance estimates var_est
 
-    launch(intensity, rfi_mask, scratch, pstate=None, stream=None)
-                                                           inherited from GpuTransform
+    launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
+           stream=None)                                    inherited from GpuTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                                                            classmethod -> instance
@@ -45,7 +46,9 @@ A clipper's mask has the resolution of the intensity, so its constructor takes n
 
 THE launch() CONTRACT. ``launch()`` is GpuTransform's; it checks everything below and
 raises RuntimeError, naming the transform, on a violation, before running the transform's
-``launch_checked()``.
+``launch_checked()``. Everything after ``rfi_mask`` is KEYWORD-ONLY (a positional call raises
+TypeError): three of the arguments are float32 arrays and two are integers, so a positional
+call could swap them unnoticed.
 
 - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
   can be anything, including NaN, at a masked sample.
@@ -54,7 +57,7 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
   bit means good data. Each mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
   business, stated in its docstring.
-- ``scratch`` is a REQUIRED positional argument: a 1-d C-contiguous cupy float32 array with
+- ``scratch`` is a REQUIRED keyword argument: a 1-d C-contiguous cupy float32 array with
   at least ``scratch_nelts`` elements (any array, even an empty one, when scratch_nelts is
   0), or the literal ``None``, which allocates one. There is deliberately no default, so
   that a caller who wants the allocation says ``scratch=None`` and can see it in the call.
@@ -71,10 +74,17 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
   only when ``pstate_nelts`` is 0, and is never a fresh array: a stateful transform given None
   raises. A container holds its elements' state in slices of its own ``pstate``
   (:class:`GpuContainerBase`).
-- No two of the four arrays may overlap.
-- ``stream`` is a cupy stream, or None for the current cupy stream, passed BY KEYWORD (in the
-  fourth position it would be ``pstate``, and raises TypeError). The launch is asynchronous on
-  that stream; nothing synchronizes.
+- ``var_est`` holds the per-beam VARIANCE ESTIMATES (:class:`GpuTransform` has their contract):
+  a C-contiguous cupy float32 array of shape (nbeams, 3, nfreq), read and/or updated in place,
+  which the caller owns like ``pstate``. It is required, and never None, if the transform's
+  ``uses_variance_estimates`` is set, and must be None (or empty) otherwise. A container passes
+  it WHOLE to each element that uses it, rather than slicing it.
+- ``beam_id`` is the id of the block's beam 0, in [0, 2**32), and ``t0`` the absolute index of
+  the time sample ``intensity[..., 0]``, >= 0; None (the default) means unknown, which
+  ``launch_checked()`` sees as -1, and which a transform that needs them refuses.
+- No two of the five arrays may overlap.
+- ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
+  on that stream; nothing synchronizes.
 
 SERIALIZATION.
 

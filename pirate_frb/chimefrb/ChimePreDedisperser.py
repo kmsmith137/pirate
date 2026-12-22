@@ -30,9 +30,10 @@ class ChimePreDedisperser:
     ``k * chunks_per_block`` (its unpadded part), followed by the ``chunks_postpadding =
     pipeline.nt_postpadding // nt`` chunks after them (its postpadding, which the chain sees as
     context), so that consecutive blocks overlap by the postpadding. The chain runs on a block
-    once its last postpadding chunk has arrived, and the extractor copies each chunk's window of
-    the unpadded part's mask into its own slice of one GPU array, from which :meth:`get_rfimask`
-    copies. So chunks must arrive in time order, without gaps, and by default the first chunk of
+    once its last postpadding chunk has arrived (launched with the block's ``beam_id``, and its
+    ``block_t0`` as ``t0``: see :class:`GpuTransform`), and the extractor copies each chunk's
+    window of the unpadded part's mask into its own slice of one GPU array, from which
+    :meth:`get_rfimask` copies. So chunks must arrive in time order, without gaps, and by default the first chunk of
     every block must be aligned the way the CHIME L1 server aligned its 4096-sample blocks
     (``ichunk % chunks_per_block == 0``, with ``ichunk = fpga_begin // (fpga_counts_per_sample *
     nt)``) -- all of which is checked, so that a mistake is an exception rather than a silently
@@ -128,8 +129,8 @@ class ChimePreDedisperser:
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample (the first
       of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first chunk: the
-      ``t0`` the filler gets, and the time reference of anything computed from the block. None
-      until the first block is launched.
+      ``t0`` the chain and the filler get, and the time reference of anything computed from the
+      block. None until the first block is launched.
     - ``nt``, ``chunks_per_block``, ``chunks_postpadding`` -- samples per chunk, chunks per
       block (its unpadded part) and chunks of postpadding; None until the first chunk, which
       fixes them (and the chunk parameters every later one must match).
@@ -557,9 +558,12 @@ class ChimePreDedisperser:
                         while self._blocks_consumed < b:
                             self._raise_if_unusable('put_chunk')
                             self._cond.wait()
-                    self.pipeline.launch(self.intensity, self.rfi_mask, self._scratch, self._pstate, stream=s)
-                    self._event.record(s)       # before the filler: get_rfimask() needs only the chain
+                    # Block b's own t0, taken BEFORE the launch: with postpadding, block b+1's first
+                    # chunk has been put by now, and 'block_t0' still holds block b-1's.
                     t0 = self._t0_by_block.pop(b)
+                    self.pipeline.launch(self.intensity, self.rfi_mask, scratch=self._scratch, pstate=self._pstate,
+                                         beam_id=self.beam_id, t0=t0, stream=s)
+                    self._event.record(s)       # before the filler: get_rfimask() needs only the chain
                     if self.filler is not None:
                         # On the unpadded part: a column window of the block.
                         U = self.nt_unpadded

@@ -183,8 +183,9 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
 { }
 
 
-void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask,
-                                       Array<float> &scratch, Array<float> &pstate, cudaStream_t stream) const
+void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+                                       Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                                       cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)
@@ -254,6 +255,7 @@ void GpuBadChannelMask::time_selected()
     Array<float> intensity({B, F, T}, af_gpu | af_zero);
     Array<uint> rfi_mask({B, F, T/32}, af_gpu | af_zero);
     Array<float> scratch({1}, af_gpu | af_zero);
+    Array<float> var_est;    // empty: uses_variance_estimates is false
     Array<float> pstate;     // empty: pstate_nelts == 0
     const double full = 4.0 * rfi_mask.size;
 
@@ -276,7 +278,7 @@ void GpuBadChannelMask::time_selected()
             double dt = 0.0;
 
             while (kt.next()) {
-                bcm.launch(intensity, rfi_mask, scratch, pstate, kt.stream);
+                bcm.launch(intensity, rfi_mask, var_est, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

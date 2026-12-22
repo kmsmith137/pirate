@@ -40,7 +40,7 @@ class ExamplePythonTransform(GpuPythonTransform):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         import cupy as cp
 
         good = unpack_rfi_mask(rfi_mask)                                   # bool, like 'intensity'

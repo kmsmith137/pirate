@@ -65,6 +65,25 @@ class GpuTransformInjections:
     in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as the five
     ported RFI transforms are; :class:`GpuJointDetrender` keeps a lookback there.
 
+    A transform with ``uses_variance_estimates`` set also reads or writes (or both) the per-beam
+    VARIANCE ESTIMATES ``var_est``: a float32 array of shape (nbeams, 3, nfreq), at the intensity's
+    channel resolution, which the caller owns like ``pstate`` (zeroed at the start of a stream,
+    passed to every launch of it). Its rows per beam are ``V_f``, a running variance per channel;
+    ``D_f``, its denominator (0 means "no estimate yet", where ``V_f`` is meaningless); and
+    ``W_f``, a running weight in [0, 1] -- the state of :class:`BonsaiMaskFillingKernel`. After
+    the chain, ``W_f**2 * V_f`` is the predicted variance of channel ``f`` of the chain's output, on
+    the unpadded part. Unlike ``pstate``, which a container slices so that each element has its
+    own, ``var_est`` is ONE array, passed whole, in chain order, to every element that uses it: an
+    element that reads it sees what the elements before it wrote in this block, and what the
+    elements after it wrote in the previous block.
+
+    Every launch also gets the block's ``beam_id`` (beam b of the block is ``beam_id + b``) and
+    ``t0``, the absolute index (counted from FPGA count 0) of the time sample ``intensity[..., 0]``,
+    the first of the unpadded part; postpadding sample j is then ``t0 + nt_unpadded + j``, the
+    index the next block gives it. Either may be unknown (None, which the transform sees as -1);
+    a transform that needs them refuses that. They are launch arguments, not constructor state,
+    because one transform can run several streams of blocks.
+
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
     data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
     channels, a divisor of ``nfreq``, and each mask channel covers ``nfreq/nfreq_rfi``
@@ -86,6 +105,8 @@ class GpuTransformInjections:
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
       constructor; 0 for a stateless transform.
+    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``var_est``, from the
+      constructor: the transform reads it, writes it, or both.
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
@@ -94,12 +115,15 @@ class GpuTransformInjections:
     # Save reference to C++ method
     _cpp_launch = GpuTransform.launch
 
-    def launch(self, intensity, rfi_mask, scratch, pstate=None, stream=None):
+    def launch(self, intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
+               stream=None):
         """Run the transform on one block (async; does not sync the stream).
 
         Checks the arguments (see the class docstring for what must hold), then runs the
         transform's ``launch_checked()`` on ``stream``. Which of the two arrays a transform
-        modifies is stated in its class docstring.
+        modifies is stated in its class docstring. Everything after ``rfi_mask`` is
+        keyword-only: ``var_est``, ``pstate`` and ``scratch`` are all float32 arrays, and
+        ``beam_id`` and ``t0`` both integers, so a positional call could swap them unnoticed.
 
         Parameters
         ----------
@@ -109,49 +133,72 @@ class GpuTransformInjections:
         rfi_mask : cupy.ndarray
             Shape (nbeams, nfreq_rfi, nt_padded//32), uint32, C-contiguous
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
-        scratch : cupy.ndarray or None
+        scratch : cupy.ndarray or None, keyword-only, required
             1-d float32 with at least ``scratch_nelts`` elements (any array when that is 0),
             or None to allocate one -- convenient interactively, wasteful in a loop, since the
-            point of the argument is to share one allocation across a whole chain. The caller
-            is responsible for 128-byte alignment, which is not checked (a cupy allocation
-            always is): a transform's internal sub-arrays are aligned relative to the base.
+            point of the argument is to share one allocation across a whole chain. There is no
+            default, so a caller who wants the allocation says ``scratch=None``. The caller is
+            responsible for 128-byte alignment, which is not checked (a cupy allocation always
+            is): a transform's internal sub-arrays are aligned relative to the base.
+        var_est : cupy.ndarray or None, optional
+            The variance estimates (see the class docstring): float32, shape (nbeams, 3, nfreq),
+            C-contiguous, read and/or updated in place. Required if ``uses_variance_estimates``,
+            and then never None: a fresh array at every block would silently restart the
+            estimates every block. Must be None (or empty) otherwise.
         pstate : cupy.ndarray or None, optional
             The transform's persistent state (see the class docstring): 1-d float32 with at
             least ``pstate_nelts`` elements, read and updated in place. The same array for every
             launch of one stream of blocks, zeroed at its start; the same alignment rule as
             ``scratch``. None is allowed only when ``pstate_nelts == 0``: a stateful transform
             given None raises, rather than silently starting from no history every time.
+        beam_id : int or None, optional
+            The id of the block's beam 0, in [0, 2**32), or None for unknown (-1 in C++).
+        t0 : int or None, optional
+            The absolute index of the time sample ``intensity[..., 0]`` (see the class
+            docstring), >= 0, or None for unknown (-1 in C++).
         stream : cupy.cuda.Stream or None, optional
-            CUDA stream to use. If None, uses current cupy stream. Pass it by keyword: in the
-            fourth position it would be taken for ``pstate`` (which raises TypeError).
+            CUDA stream to use. If None, uses current cupy stream.
 
         Raises
         ------
         RuntimeError
             If the current CUDA device is not ``cuda_device_id``; if an argument has the wrong
             shape, is not C-contiguous, is not on the GPU, or overlaps another; if ``scratch``
-            or ``pstate`` is too small; or if ``pstate`` is None and ``pstate_nelts > 0``.
+            or ``pstate`` is too small; if ``pstate`` is None and ``pstate_nelts > 0``; if
+            ``var_est`` is None and ``uses_variance_estimates``, or given when it is not; or if
+            ``beam_id`` or ``t0`` is out of range.
         TypeError
-            If an argument is not a cupy array, or has the wrong dtype.
+            If an argument is not a cupy array, or has the wrong dtype, or is passed by
+            position after ``rfi_mask``.
         """
         import cupy as cp
 
+        who = f'{type(self).__name__}.launch()'
+        if var_est is None:
+            if self.uses_variance_estimates:
+                raise RuntimeError(f'{who}: var_est=None, but this transform uses variance estimates;'
+                                   f' pass the same float32 array of shape (nbeams, 3, nfreq) ='
+                                   f' ({self.nbeams}, 3, {self.nfreq}), zeroed at the start of the stream,'
+                                   f' to every launch')
+        elif not isinstance(var_est, cp.ndarray):
+            raise TypeError(f'{who}: expected \'var_est\' to be a cupy array or None, got {type(var_est).__name__}')
         if pstate is None:
             if self.pstate_nelts > 0:
-                raise RuntimeError(f'{type(self).__name__}.launch(): pstate=None, but this transform keeps'
+                raise RuntimeError(f'{who}: pstate=None, but this transform keeps'
                                    f' {self.pstate_nelts} elements of state between blocks; pass the same'
                                    f' float32 array of at least that many elements, zeroed at the start of'
                                    f' the stream, to every launch')
         elif not isinstance(pstate, cp.ndarray):
-            raise TypeError(f'{type(self).__name__}.launch(): expected \'pstate\' to be a cupy array (or None'
-                            f' when pstate_nelts == 0), got {type(pstate).__name__}; note that the stream is'
-                            f' passed by keyword, stream=...')
+            raise TypeError(f'{who}: expected \'pstate\' to be a cupy array (or None when pstate_nelts == 0),'
+                            f' got {type(pstate).__name__}')
         if stream is None:
             stream = cp.cuda.get_current_stream()
         if scratch is None:
             scratch = cp.empty(self.scratch_nelts, dtype=cp.float32)
 
-        self._cpp_launch(intensity, rfi_mask, scratch, pstate, stream.ptr)
+        self._cpp_launch(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+                         beam_id=(-1 if (beam_id is None) else beam_id), t0=(-1 if (t0 is None) else t0),
+                         stream_ptr=stream.ptr)
 
     def get_mask_extractor(self):
         """The :class:`RfiMaskExtractor` in this transform, if there is exactly one.

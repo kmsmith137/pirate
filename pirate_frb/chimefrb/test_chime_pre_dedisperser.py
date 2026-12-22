@@ -11,8 +11,10 @@ CPU's weights, a coarse channel masked wherever any of its fine channels has wei
 concatenated along time, run through a second copy of the pipeline, built once for the whole
 sequence and launched block by block with a pstate of its own (the chain sometimes holds a
 ToyStatefulTransform, which keeps state between blocks and changes the intensity and the mask on
-every sample, the postpadding included), with its extractor planted on an array of its own, and
-sliced per chunk of the unpadded part. With a mask filler, the same kernel then runs on the
+every sample, the postpadding included), with the beam id and the block's absolute time taken
+from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
+both), with its extractor planted on an array of its own, and sliced per chunk of the unpadded
+part. With a mask filler, the same kernel then runs on the
 unpadded part of the oracle chain's output, block by block, with one state for the whole
 sequence, and with the beam id and the block's absolute time taken from the test's own draw
 rather than from the chunks. What the driver adds on top of that -- the staged copies, the
@@ -42,7 +44,7 @@ import numpy as np
 
 from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFillingKernel, ChimePreDedisperser,
                ExamplePythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
-from .testutils import ToyStatefulTransform
+from .testutils import ToyClockTransform, ToyStatefulTransform
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_assembled_chunk import Chunk, random_chunk_data
@@ -134,15 +136,18 @@ def random_coarse_geometry(rng):
 
 
 def random_chain_layout(rng, sub_pipeline):
-    """Where random_chain() puts its pieces: (toy, extractor), where 'toy' is None, 'outer' or
-    'inner' (a ToyStatefulTransform in the Pipeline, inside the RfiMaskPipeline, or none) and
-    'extractor' is 'outer' or 'inner'. Without a sub-pipeline both are 'outer' or None. The
-    toy is in two thirds of the draws ('pirate_frb dev coverage --cfrb' reports the rates)."""
+    """Where random_chain() puts its pieces: (toy, extractor, clock), where 'toy' is None, 'outer'
+    or 'inner' (a ToyStatefulTransform in the Pipeline, inside the RfiMaskPipeline, or none),
+    'extractor' is 'outer' or 'inner', and 'clock' is a bool (a ToyClockTransform in the
+    Pipeline, or none). Without a sub-pipeline 'toy' and 'extractor' are 'outer' or None. The
+    stateful toy is in two thirds of the draws and the clock in half ('pirate_frb dev coverage
+    --cfrb' reports the rates)."""
     places = ['outer', 'inner'] if sub_pipeline else ['outer']
     u = rng.uniform()
     toy = None if (u < 1/3) else places[int(rng.integers(len(places)))]
     extractor = str(rng.choice(places))
-    return (toy, extractor)
+    clock = bool(rng.uniform() < 0.5)
+    return (toy, extractor, clock)
 
 
 def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
@@ -153,9 +158,12 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     two thirds of the draws a ToyStatefulTransform (testutils), which keeps state between blocks
     and changes the intensity and the mask on every sample, sits at a random position in the
     Pipeline (before or after the extractor) or in the RfiMaskPipeline (random_chain_layout()).
-    Its period is random, 2 to 11."""
+    Its period is random, 2 to 11. In half of the draws a ToyClockTransform (testutils), whose
+    output depends on the launch's beam_id and t0, sits at a random position in the Pipeline
+    (where its change to the intensity is visible: inside the RfiMaskPipeline it would be
+    discarded)."""
 
-    (toy, extractor) = random_chain_layout(rng, nfreq != nfreq_rfi)
+    (toy, extractor, clock) = random_chain_layout(rng, nfreq != nfreq_rfi)
     period = int(rng.integers(2, 12))
 
     def insert(elements, t):
@@ -167,6 +175,8 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         outer = [ExamplePythonTransform(*G, sigma=3.0), RfiMaskExtractor(*G)]
         if toy == 'outer':
             outer = insert(outer, ToyStatefulTransform(*G, period))
+        if clock:
+            outer = insert(outer, ToyClockTransform(*G))
         return Pipeline(outer)
 
     g = (1, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -180,13 +190,16 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         outer.append(RfiMaskExtractor(*G))
     if toy == 'outer':
         outer = insert(outer, ToyStatefulTransform(*G, period))
+    if clock:
+        outer = insert(outer, ToyClockTransform(*G))
     return Pipeline(outer)
 
 
 def copy_chain(pipeline):
     """A second, independent copy of a random_chain() chain, through its yaml form."""
     return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq, pipeline.nfreq_rfi,
-                                   pipeline.nt_unpadded, pipeline.nt_postpadding, classes=[ToyStatefulTransform])
+                                   pipeline.nt_unpadded, pipeline.nt_postpadding,
+                                   classes=[ToyStatefulTransform, ToyClockTransform])
 
 
 def decode_block(chunks, prescale, reverse=False):
@@ -222,14 +235,15 @@ class OracleChain:
         self.dst = cp.full((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), 0xAA, dtype=cp.uint8)
         ext.set_dst_rfi_mask(self.dst)
 
-    def launch(self, intensity, good):
-        """One padded block, numpy (intensity, good) from decode_block(), through the chain.
+    def launch(self, intensity, good, beam_id, t0):
+        """One padded block, numpy (intensity, good) from decode_block(), through the chain,
+        launched with the given beam_id and t0 (the absolute index of the block's first sample).
         Returns (masks, intensity, rfi_mask): the per-chunk masks of the unpadded part (numpy),
         and the chain's output on the whole padded block, cupy arrays of shapes (1, nfreq,
         nt_padded) and (1, nfreq_rfi, nt_padded//32)."""
         cp = self.cp
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        self.chain.launch(gi, gm, None, self.pstate)
+        self.chain.launch(gi, gm, scratch=None, pstate=self.pstate, beam_id=beam_id, t0=t0)
         cp.cuda.get_current_stream().synchronize()
         return ([cp.asnumpy(self.dst[j, 0]) for j in range(self.dst.shape[0])], gi, gm)
 
@@ -409,12 +423,12 @@ def check_run(cp, rng, verbose):
         state = filler.make_state() if (filler is not None) else None
         oracle = OracleChain(cp, pipeline, cpb)
         for k in range(nproc):
+            t0 = ichunk0 * nt + k * cpb * nt
             block = [AssembledChunk.from_msgpack(fn) for fn in filenames[cpb*k : cpb*k + cpb + p]]
-            (masks, intensity, rfi_mask) = oracle.launch(*decode_block(block, prescale))
+            (masks, intensity, rfi_mask) = oracle.launch(*decode_block(block, prescale), beam_id, t0)
             for (j, want) in enumerate(masks):
                 _compare(got[k*cpb + j], want, f'{tag} block {k} chunk {j}')
 
-            t0 = ichunk0 * nt + k * cpb * nt
             (s_t0, s_beam, s_intensity, s_mask, s_x, s_state) = snaps[k]
             assert (s_t0, s_beam) == (t0, beam_id), f'{tag} block {k}: (block_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
             _compare_gpu(cp, s_intensity, intensity, f'{tag} block {k} intensity')

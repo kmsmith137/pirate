@@ -24,15 +24,16 @@ class RfiMaskExtractor(GpuPythonTransform):
     json2yaml`` turns that element into one of these and skips the others, which only fed
     monitoring statistics (see ``pirate_frb.chimefrb.utils``).
 
-    WHERE THE MASK GOES. A transform's ``launch()`` carries only (intensity, rfi_mask, scratch,
-    pstate, stream), so the destination is PLANTED beforehand with :meth:`set_dst_rfi_mask`: a
-    cupy uint8 array of shape ``(m, nbeams, nfreq_rfi, nt_unpadded // (8*m))``, C-contiguous. A launch copies
-    window ``i`` of the UNPADDED part of the block's time axis, ``nt_unpadded/m`` samples wide,
-    into slice ``i``, so that a driver feeding the chain from 1024-sample chunks plants ``m =
-    nt_unpadded/1024`` and gets one contiguous mask per chunk without this transform knowing what
-    a chunk is; ``m = 1`` is the whole block's mask. The postpadding (the last ``nt_postpadding``
-    samples, see :class:`GpuTransform`) is never copied: it is the next block's data, whose mask
-    comes from that block. Each window must be a multiple of 32 samples (one word of the mask).
+    WHERE THE MASK GOES. A transform's ``launch()`` carries only the block and what describes it
+    (see :class:`GpuTransform`), so the destination is PLANTED beforehand with
+    :meth:`set_dst_rfi_mask`: a cupy uint8 array of shape ``(m, nbeams, nfreq_rfi, nt_unpadded //
+    (8*m))``, C-contiguous. A launch copies window ``i`` of the UNPADDED part of the block's time
+    axis, ``nt_unpadded/m`` samples wide, into slice ``i``, so that a driver feeding the chain
+    from 1024-sample chunks plants ``m = nt_unpadded/1024`` and gets one contiguous mask per chunk
+    without this transform knowing what a chunk is; ``m = 1`` is the whole block's mask. The
+    postpadding (the last ``nt_postpadding`` samples, see :class:`GpuTransform`) is never copied:
+    it is the next block's data, whose mask comes from that block. Each window must be a multiple
+    of 32 samples (one word of the mask).
     Launching with nothing planted raises: the mask is this transform's only output, so a chain
     containing one is always run by something that wants the mask, or that plants a throwaway
     array to say it does not (``pirate_frb cfrb time_pipeline`` does the latter).
@@ -113,7 +114,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
         self._dst_rfi_mask = dst_rfi_mask
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         dst = self._dst_rfi_mask
         if dst is None:
             raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_dst_rfi_mask()'

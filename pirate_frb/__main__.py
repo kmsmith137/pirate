@@ -2097,13 +2097,17 @@ def cfrb_time_pipeline(args):
         # Every launch is given the same pstate, as a stream of blocks would be. The blocks here
         # are unrelated, so a stateful transform's history means nothing, but costs the same.
         pstate = cp.zeros(int(chain.pstate_nelts), dtype=cp.float32)
+        # Likewise the block's beam_id and t0 (see GpuTransform): beam 0, and a t0 that advances
+        # by nt_unpadded per chunk, as in a stream of consecutive blocks.
+        clock = [0]
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
                                         intensity0.nbytes, d2d, stream.ptr)
             cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
                                         rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, scratch, pstate, stream=stream)
+            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, beam_id=0, t0=clock[0], stream=stream)
+            clock[0] += nt_unpadded
 
         one_chunk()
         stream.synchronize()

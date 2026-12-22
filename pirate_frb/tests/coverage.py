@@ -1518,6 +1518,26 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
              '(U, P) against (U+P, 0) with a postpadding longer than the block')
 
+    # ---- test_pipeline's nested spies: who gets var_est
+
+    rep.section('chimefrb.test_pipeline: random_spy_layout()',
+                subtitle=f'{ndraw} draws',
+                consumer='test --cfrb: test_pipeline (_check_launch_arguments: var_est, beam_id and t0'
+                         ' in nested containers)')
+
+    (no_users, deep_users) = (0, 0)
+    for _ in range(ndraw):
+        layout = ppt.random_spy_layout(rng)
+        flags = [f for (kind, x) in layout if kind == 'spy' for f in [x]]
+        nested = [f for (kind, x) in layout if kind == 'pipeline' for f in x]
+        no_users += not any(flags + nested)
+        deep_users += any(nested)
+    # (3/8)^2 = 14% by construction (one or two spies of each kind, each flagged with p = 1/2).
+    rep.rate('random_spy_layout: no spy uses var_est', no_users, ndraw, (5, 30),
+             'the chain is given var_est=None, and must not need it')
+    rep.rate('random_spy_layout: a spy in the nested Pipeline uses var_est', deep_users, ndraw, (45, 80),
+             'var_est passed whole two containers deep, after and before the outer spies')
+
     # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
 
     from ..chimefrb import test_chime_pre_dedisperser as cpdt
@@ -1545,17 +1565,20 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_run_geometry: no block processed', none, ndraw, (1, 20),
              'too few chunks for one block and its postpadding: no mask at all')
 
-    (none_, outer, inner) = (0, 0, 0)
+    (none_, outer, inner, clock) = (0, 0, 0, 0)
     for _ in range(ndraw):
-        (toy, _) = cpdt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
+        (toy, _, c) = cpdt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
         none_ += (toy is None)
         outer += (toy == 'outer')
         inner += (toy == 'inner')
+        clock += c
     rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as the production chain rfi_21_03_07.yml')
     rep.rate('random_chain_layout: stateful toy in the Pipeline', outer, ndraw, (30, 70),
              'it changes the full-resolution intensity and the mask, postpadding included')
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
              'its pstate slice nested two containers deep')
+    rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
+             'the driver must launch the chain with the block\'s own beam_id and t0')
 
     # ---- ReferenceJointDetrender's problems
 

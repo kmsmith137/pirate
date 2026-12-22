@@ -60,9 +60,9 @@ struct JdArgs;   // defined in JointDetrenderKernels.hpp
 // scratch, so one instance may be launched on several streams at once (one scratch and one pstate
 // per stream). The diagnostic counters are updated with atomics, so they stay right then too.
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, scratch, pstate, stream); see
-// GpuTransform in Transform.hpp. The kernels are a port of the GPU proof of concept of the joint
-// detrender (2026-12-19); see JointDetrenderKernels.cu.
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
+// beam_id, t0, stream); see GpuTransform in Transform.hpp. The kernels are a port of the GPU proof
+// of concept of the joint detrender (2026-12-19); see JointDetrenderKernels.cu.
 
 struct GpuJointDetrender : public GpuTransform
 {
@@ -112,10 +112,13 @@ struct GpuJointDetrender : public GpuTransform
     //              minus the fit at valid samples, 0 at masked ones.
     //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a flagged beam if
     //              mask_if_unconverged.
-    //   scratch    exactly scratch_nelts elements; garbage on entry and on exit.
+    //   var_est    unused: empty (uses_variance_estimates is false).
     //   pstate     exactly pstate_nelts elements; read, then overwritten with the next lookback.
+    //   scratch    exactly scratch_nelts elements; garbage on entry and on exit.
+    //   beam_id, t0  unused.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'): the two CHIME
@@ -126,7 +129,7 @@ struct GpuJointDetrender : public GpuTransform
     // computation (setup, factorizations, pass 1, solve, pass 2, epilogue) and returns their
     // durations in milliseconds, synchronizing the stream.
     std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                     ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate,
+                                     ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch,
                                      cudaStream_t stream) const;
 
     // The names of the stages launch_timed() reports.
@@ -135,7 +138,7 @@ struct GpuJointDetrender : public GpuTransform
 private:
     // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
     void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    ksgpu::Array<float> &scratch, ksgpu::Array<float> &pstate) const;
+                    ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch) const;
 
     // The launch sequence, with an optional event after each stage (launch_timed()).
     void _launch(JdArgs &a, cudaStream_t stream, cudaEvent_t *events) const;

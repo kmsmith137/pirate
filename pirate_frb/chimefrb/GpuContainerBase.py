@@ -22,8 +22,9 @@ class GpuContainerBase(GpuPythonTransform):
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__()``, passing ``scratch_nelts`` and ``pstate_nelts`` for its elements, then
-    sets ``self.transforms``), its ``launch_checked()``, and its yaml and legacy-json methods.
+    ``super().__init__()``, passing ``scratch_nelts``, ``pstate_nelts`` and
+    ``uses_variance_estimates`` for its elements, then sets ``self.transforms``), its
+    ``launch_checked()``, and its yaml and legacy-json methods.
     This class supplies the pieces those share: the validation, the sizes, the sequential
     launch, the yaml list of elements, the two element-building helpers, and the three file
     methods.
@@ -36,6 +37,13 @@ class GpuContainerBase(GpuPythonTransform):
     container's ``pstate_nelts`` is the SUM (:meth:`pstate_layout`). Two elements never share
     state, and an element with ``pstate_nelts == 0`` gets None. Setting ``self.transforms`` lays
     the slices out, and refuses a container whose ``pstate_nelts`` is too small for them.
+
+    VARIANCE ESTIMATES, BEAM_ID AND T0. The variance estimates ``var_est`` (see
+    :class:`GpuTransform`) are NOT sliced: every element with ``uses_variance_estimates`` gets
+    the container's whole ``var_est``, in element order, and every other element gets None. So a
+    container whose elements use them must set the flag itself (:meth:`any_uses_variance_estimates`),
+    or it is given no ``var_est`` to pass on. ``beam_id`` and ``t0`` describe the block, and every
+    element gets the container's.
 
     WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
     ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
@@ -59,7 +67,7 @@ class GpuContainerBase(GpuPythonTransform):
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
       container runs them. Set by the subclass's ``__init__``.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,
-      ``scratch_nelts``, ``pstate_nelts`` -- as for any transform.
+      ``scratch_nelts``, ``pstate_nelts``, ``uses_variance_estimates`` -- as for any transform.
     """
 
     # ---------------------------------------------------------------------------------
@@ -124,6 +132,12 @@ class GpuContainerBase(GpuPythonTransform):
         return max(t.scratch_nelts for t in transforms)
 
     @staticmethod
+    def any_uses_variance_estimates(transforms):
+        """Whether any of ``transforms`` uses the variance estimates: what a container that
+        passes ``var_est`` on to its elements needs as its own ``uses_variance_estimates``."""
+        return any(t.uses_variance_estimates for t in transforms)
+
+    @staticmethod
     def pstate_layout(transforms):
         """Where each of ``transforms`` keeps its persistent state in a container's ``pstate``
         (see the class docstring): returns ``(offsets, pstate_nelts)``, a tuple of one offset
@@ -166,17 +180,19 @@ class GpuContainerBase(GpuPythonTransform):
         :meth:`launch_transforms` does, e.g. to look at the data between them."""
         return [(pstate[o:o+n] if n else None) for (o, n) in self._pstate_slices]
 
-    def launch_transforms(self, intensity, rfi_mask, scratch, pstate):
+    def launch_transforms(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0):
         """Launch every element of ``self.transforms``, in order, on the current stream, each
-        with the whole of ``scratch`` and its own slice of ``pstate`` (see the class
-        docstring).
+        with the whole of ``scratch``, its own slice of ``pstate``, the whole of ``var_est`` if
+        it uses the variance estimates (None otherwise), and ``beam_id`` and ``t0`` (see the
+        class docstring). The arguments are those of the subclass's ``launch_checked()``.
 
         Called from a subclass's ``launch_checked()``, so the stream is already current.
         Each element checks its own arguments, which is why a container does not check them
         again: a too-small scratch or a wrong-shaped array is reported by the first element,
         naming that element."""
         for (t, p) in zip(self._transforms, self.element_pstates(pstate)):
-            t.launch(intensity, rfi_mask, scratch, p)
+            v = var_est if t.uses_variance_estimates else None
+            t.launch(intensity, rfi_mask, var_est=v, pstate=p, scratch=scratch, beam_id=beam_id, t0=t0)
 
     def get_mask_extractor(self):
         """The unique :class:`RfiMaskExtractor` among this container's elements, at any depth,

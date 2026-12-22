@@ -69,7 +69,7 @@ class _ToyAdd(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts=self.SCRATCH_NELTS)
         self.c = float(c)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         assert scratch.shape == (self.SCRATCH_NELTS,)
         intensity += self.c
 
@@ -89,7 +89,7 @@ class _ToyScale(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.m = float(m)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         intensity *= self.m
 
     def to_yaml_dict(self):
@@ -108,7 +108,7 @@ class _ToyZeroChannels(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.step = int(step)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         rfi_mask[:, ::self.step, :] = 0
 
     def to_yaml_dict(self):
@@ -128,7 +128,7 @@ class _ToyThreshold(GpuPythonTransform):
         assert nfreq == nfreq_rfi
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         rfi_mask &= pack_rfi_mask(~(intensity > self.cutoff))
 
     def to_yaml_dict(self):
@@ -151,11 +151,13 @@ class _ToyContainer(GpuContainerBase):
         (transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
                          scratch_nelts=self.max_scratch_nelts(transforms),
-                         pstate_nelts=self.pstate_layout(transforms)[1])
+                         pstate_nelts=self.pstate_layout(transforms)[1],
+                         uses_variance_estimates=self.any_uses_variance_estimates(transforms))
         self.transforms = transforms
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
-        self.launch_transforms(intensity, rfi_mask, scratch, pstate)
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+        self.launch_transforms(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+                               beam_id=beam_id, t0=t0)
 
     def to_yaml_dict(self):
         return {'class_name': '_ToyContainer', 'transforms': self.transforms_yaml_list()}
@@ -174,9 +176,9 @@ class _DuckTransform:
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         (self.nbeams, self.nfreq, self.nfreq_rfi) = (nbeams, nfreq, nfreq_rfi)
         (self.nt_unpadded, self.nt_postpadding, self.nt_padded) = (nt_unpadded, nt_postpadding, nt_unpadded + nt_postpadding)
-        (self.scratch_nelts, self.pstate_nelts) = (0, 0)
+        (self.scratch_nelts, self.pstate_nelts, self.uses_variance_estimates) = (0, 0, False)
 
-    def launch(self, intensity, rfi_mask, scratch, pstate=None, stream=None):
+    def launch(self, intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None, stream=None):
         pass
 
     def to_yaml_dict(self):
@@ -185,24 +187,33 @@ class _DuckTransform:
 
 class _ToySpy(GpuPythonTransform):
     """Records what its launch_checked() was handed -- the current stream, the shapes and
-    dtypes of scratch and pstate, the mask's dtype, and the four arrays' device pointers -- and
-    adds 1 to every element of its pstate, which is how a test sees that the state persists
-    from launch to launch and that no other transform writes it. Modifies nothing else. This
-    is the check of the base class's contract for a python subclass; give it distinct
-    scratch_nelts and pstate_nelts, so that the two arrays cannot be mistaken for each other."""
+    dtypes of var_est, pstate and scratch, the mask's dtype, the five arrays' device pointers,
+    beam_id and t0, and the first element of var_est on entry -- then adds 1 to every element of
+    its pstate, and of var_est if it uses it, which is how a test sees that the state persists
+    from launch to launch, that no other transform writes a pstate slice, and that var_est is
+    one array shared in chain order. Modifies nothing else. This is the check of the base
+    class's contract for a python subclass; give it distinct scratch_nelts and pstate_nelts, so
+    that the two arrays cannot be mistaken for each other."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts, pstate_nelts=0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts, pstate_nelts=0,
+                 uses_variance_estimates=False):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, scratch_nelts=scratch_nelts,
-                         pstate_nelts=pstate_nelts)
+                         pstate_nelts=pstate_nelts, uses_variance_estimates=uses_variance_estimates)
         self.seen = None
 
-    def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
         import cupy as cp
         self.seen = dict(stream_ptr=cp.cuda.get_current_stream().ptr,
                          scratch_shape=scratch.shape, scratch_dtype=scratch.dtype, mask_dtype=rfi_mask.dtype,
                          pstate_shape=pstate.shape, pstate_dtype=pstate.dtype,
-                         ptrs=(intensity.data.ptr, rfi_mask.data.ptr, scratch.data.ptr, pstate.data.ptr))
+                         var_est_shape=var_est.shape, var_est_dtype=var_est.dtype,
+                         ptrs=(intensity.data.ptr, rfi_mask.data.ptr, var_est.data.ptr, pstate.data.ptr,
+                               scratch.data.ptr),
+                         beam_id=beam_id, t0=t0,
+                         var_est_first=(float(var_est.ravel()[0]) if (var_est.size > 0) else None))
         pstate += 1
+        if self.uses_variance_estimates:
+            var_est += 1
 
 
 TOY_CLASSES = [_ToyAdd, _ToyScale, _ToyZeroChannels, _ToyThreshold, _ToyContainer]
@@ -309,7 +320,7 @@ def _run(cp, pipeline, intensity, good, scratch):
     """Launch on numpy inputs; returns (intensity, good) after the launch."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    pipeline.launch(gi, gm, scratch)
+    pipeline.launch(gi, gm, scratch=scratch)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 
@@ -615,10 +626,12 @@ def _check_arguments():
 def _check_base_class(cp):
     """GpuPythonTransform's contract for a python transform, which goes through the C++ base
     class and back: launch_checked() runs on the launch stream, sees exactly scratch_nelts
-    elements of scratch, and sees the caller's arrays (not copies); a failed check names the
-    subclass; a missing launch_checked() is a NotImplementedError; a python class that skips
-    GpuPythonTransform is refused at its first launch; check_yaml_keys() checks by class name;
-    and every transform, C++ or python, is a GpuTransform."""
+    elements of scratch and pstate_nelts of pstate, the caller's whole var_est (or an empty
+    array), beam_id and t0 exactly (-1 for None), and the caller's arrays (not copies); a failed
+    check names the subclass; a missing launch_checked() is a NotImplementedError; a python class
+    that skips GpuPythonTransform is refused at its first launch; the C++ constructor takes every
+    argument by keyword; check_yaml_keys() checks by class name; and every transform, C++ or
+    python, is a GpuTransform."""
 
     # The arrays are (B, F, T) with T = U + P = nt_padded: a transform with postpadding sees it.
     (B, F, C, U, P) = (2, 64, 16, 96, 32)
@@ -628,65 +641,88 @@ def _check_base_class(cp):
 
     # The stream and the arrays. The scratch and the pstate are oversized on purpose, and of
     # distinct sizes: launch_checked() must see exactly scratch_nelts elements of the one and
-    # pstate_nelts of the other, each where it belongs (a swap in the trampoline or in
-    # _dispatch_launch_checked() would show here). Two launches: the state persists, and only
-    # the pstate_nelts elements are touched.
-    spy = _ToySpy(B, F, C, U, P, 100, 37)
+    # pstate_nelts of the other, each where it belongs, and var_est whole (a swap in the
+    # trampoline or in _dispatch_launch_checked() would show here). Two launches: the state
+    # persists, and only the pstate_nelts elements are touched. beam_id and t0 are distinct, so
+    # that a swap of the two shows too.
+    spy = _ToySpy(B, F, C, U, P, 100, 37, uses_variance_estimates=True)
+    assert spy.uses_variance_estimates and not _ToySpy(B, F, C, U, P, 100, 37).uses_variance_estimates
     scratch = cp.empty(137, dtype=cp.float32)
     pstate = cp.zeros(53, dtype=cp.float32)
+    var_est = cp.zeros((B, 3, F), dtype=cp.float32)
     stream = cp.cuda.Stream()
     for n in (1, 2):
-        spy.launch(intensity, rfi_mask, scratch, pstate, stream=stream)
+        spy.launch(intensity, rfi_mask, scratch=scratch, var_est=var_est, pstate=pstate, beam_id=7, t0=3 * 4096,
+                   stream=stream)
         stream.synchronize()
         assert spy.seen is not None, 'a python launch_checked() was not called'
         assert spy.seen['stream_ptr'] == stream.ptr, 'launch_checked() did not run with the launch stream current'
         assert spy.seen['scratch_shape'] == (100,) and spy.seen['scratch_dtype'] == cp.float32, spy.seen
         assert spy.seen['pstate_shape'] == (37,) and spy.seen['pstate_dtype'] == cp.float32, spy.seen
+        assert spy.seen['var_est_shape'] == (B, 3, F) and spy.seen['var_est_dtype'] == cp.float32, spy.seen
         assert spy.seen['mask_dtype'] == cp.uint32
-        assert spy.seen['ptrs'] == (intensity.data.ptr, rfi_mask.data.ptr, scratch.data.ptr, pstate.data.ptr), \
-            'launch_checked() did not receive views of the caller\'s arrays'
+        assert spy.seen['ptrs'] == (intensity.data.ptr, rfi_mask.data.ptr, var_est.data.ptr, pstate.data.ptr,
+                                    scratch.data.ptr), 'launch_checked() did not receive views of the caller\'s arrays'
+        assert (spy.seen['beam_id'], spy.seen['t0']) == (7, 3 * 4096), spy.seen
+        assert all(type(spy.seen[k]) is int for k in ('beam_id', 't0')), spy.seen
         want = np.concatenate([np.full(37, n), np.zeros(16)]).astype(np.float32)
         assert np.array_equal(cp.asnumpy(pstate), want), f'pstate after {n} launch(es): {cp.asnumpy(pstate)}'
+        assert np.array_equal(cp.asnumpy(var_est), np.full((B, 3, F), n, dtype=np.float32)), 'var_est'
 
+    # Nothing to give: empty arrays, and -1 for an unknown beam_id and t0.
     spy0 = _ToySpy(B, F, C, U, P, 0)
-    spy0.launch(intensity, rfi_mask, None)
+    spy0.launch(intensity, rfi_mask, scratch=None)
     assert spy0.seen['scratch_shape'] == (0,) and spy0.seen['scratch_dtype'] == cp.float32
     assert spy0.seen['pstate_shape'] == (0,) and spy0.seen['pstate_dtype'] == cp.float32
+    assert spy0.seen['var_est_shape'] == (0,) and spy0.seen['var_est_dtype'] == cp.float32
+    assert (spy0.seen['beam_id'], spy0.seen['t0']) == (-1, -1), spy0.seen
 
     # A failed check is a RuntimeError from C++, worded for a python reader, naming the class.
     try:
-        spy.launch(intensity, cp.ones((B, C, T // 64), dtype=cp.uint32), None, pstate)
+        spy.launch(intensity, cp.ones((B, C, T // 64), dtype=cp.uint32), scratch=None, var_est=var_est, pstate=pstate)
     except RuntimeError as e:
         msg = str(e)
         assert msg.startswith('_ToySpy.launch():') and "'rfi_mask'" in msg and '(2, 16, 4)' in msg, msg
     else:
         raise AssertionError('a wrong-shaped mask was accepted')
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, cp.empty(5, dtype=cp.float32), pstate)  # too small
+    ok = dict(var_est=var_est, pstate=pstate)
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=cp.empty(5, dtype=cp.float32), **ok,
+                  match="'scratch' has 5")                                                          # too small
     _expect_raise(RuntimeError, spy.launch, intensity,
-                  intensity.ravel()[:rfi_mask.size].view(cp.uint32).reshape(rfi_mask.shape), None, pstate)   # overlap
-    _expect_raise(RuntimeError, spy.launch, intensity, cp.asnumpy(rfi_mask), None, pstate)                   # host array
-    _expect_raise(TypeError, spy.launch, intensity, cp.ones((B, C, T // 32), dtype=cp.float32), None, pstate)  # weights
-    _check_pstate_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, stream)
+                  intensity.ravel()[:rfi_mask.size].view(cp.uint32).reshape(rfi_mask.shape), scratch=None, **ok,
+                  match="'rfi_mask' overlaps 'intensity'")
+    _expect_raise(RuntimeError, spy.launch, intensity, cp.asnumpy(rfi_mask), scratch=None, **ok)       # host array
+    _expect_raise(TypeError, spy.launch, intensity, cp.ones((B, C, T // 32), dtype=cp.float32), scratch=None, **ok,
+                  match='expects dtype uint32')                                                     # weights
+    _check_pstate_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, var_est, stream)
+    _check_var_est_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, var_est)
 
     # The stubs a subclass must replace, reached through the trampoline (launch_checked) or
     # directly (to_yaml_dict).
     bare = GpuPythonTransform(B, F, C, U, P)
-    _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, None)
+    _expect_raise(NotImplementedError, bare.launch, intensity, rfi_mask, scratch=None)
     _expect_raise(NotImplementedError, bare.to_yaml_dict)
 
     # A python class that subclasses the C++ base directly, skipping GpuPythonTransform, is
     # constructible but has no dispatcher for the trampoline to call: its first launch is a
     # RuntimeError that says where to derive from, and its launch_checked() is never reached.
+    # Its constructor passes every argument of the C++ constructor BY KEYWORD, with distinct
+    # values, so that a py::arg name left stale by a change of the C++ argument list is a
+    # TypeError, or a wrong attribute, here.
     class _Direct(GpuTransform):
         def __init__(self):
-            super().__init__('_Direct', B, F, C, nt_unpadded=U, nt_postpadding=P, scratch_nelts=0, pstate_nelts=0)
+            super().__init__(name='_Direct', nbeams=B, nfreq=F, nfreq_rfi=C, nt_unpadded=U, nt_postpadding=P,
+                             scratch_nelts=3, pstate_nelts=5, uses_variance_estimates=True)
 
-        def launch_checked(self, intensity, rfi_mask, scratch, pstate):
+        def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
             raise AssertionError('a launch_checked() defined outside GpuPythonTransform was called')
 
-    for t in (GpuTransform('Bare', B, F, C, U, P, 0, 0), _Direct()):
+    d = _Direct()
+    assert (d.nbeams, d.nfreq, d.nfreq_rfi, d.nt_unpadded, d.nt_postpadding, d.nt_padded, d.scratch_nelts,
+            d.pstate_nelts, d.uses_variance_estimates) == (B, F, C, U, P, T, 3, 5, True), repr(d)
+    for (t, kw) in ((GpuTransform('Bare', B, F, C, U, P, 0, 0), {}), (d, ok)):
         try:
-            t.launch(intensity, rfi_mask, None)
+            t.launch(intensity, rfi_mask, scratch=None, **kw)
         except RuntimeError as e:
             assert 'GpuPythonTransform' in str(e), str(e)
         else:
@@ -699,38 +735,176 @@ def _check_base_class(cp):
     _expect_raise(ValueError, _ToyAdd.check_yaml_keys, 'not a dict', ['c'])
 
     bcm = GpuBadChannelMask(B, F, C, U, P, [(500.0, 520.0)], (400.0, 800.0))
+    assert not bcm.uses_variance_estimates
     for t in (bcm, spy, Pipeline([spy]), RfiMaskPipeline([_ToyAdd(B, 32, 32, U, P, 1.0)], 64)):
         assert isinstance(t, GpuTransform), f'{type(t).__name__} is not a GpuTransform'
     assert isinstance(spy, GpuPythonTransform) and isinstance(Pipeline([spy]), GpuPythonTransform)
     assert not isinstance(bcm, GpuPythonTransform)
 
 
-def _check_pstate_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, stream):
-    """launch()'s checks on 'pstate', with the arrays of _check_base_class(): 'spy' has
-    pstate_nelts == 37, 'spy0' none. None is refused when there is state to keep (never a fresh
-    array); a stream passed in pstate's position is a TypeError that names pstate, for a
-    stateless transform too (the realistic mistake: an old caller passing the stream fourth);
-    too small, not 1-d, on the host, the wrong dtype, or overlapping another array, refused;
-    any array is fine when pstate_nelts == 0."""
+def _check_pstate_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, var_est, stream):
+    """launch()'s checks on 'pstate' and its keyword-only arguments, with the arrays of
+    _check_base_class(): 'spy' has pstate_nelts == 37 and uses var_est, 'spy0' neither. None is
+    refused when there is state to keep (never a fresh array); anything after rfi_mask passed by
+    position is a TypeError, for a C++ transform too (the realistic mistake: an old caller
+    passing scratch third and pstate fourth); a pstate too small, not 1-d, on the host, of the
+    wrong dtype, or overlapping another array, refused; any array is fine when pstate_nelts == 0."""
 
     (B, F, C, U, P) = (spy.nbeams, spy.nfreq, spy.nfreq_rfi, spy.nt_unpadded, spy.nt_postpadding)
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, match='pstate=None')
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, None, match='pstate=None')
+    v = dict(var_est=var_est)
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, **v, match='pstate=None')
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=None, **v, match='pstate=None')
     for t in (spy, spy0, GpuBadChannelMask(B, F, C, U, P, [(500.0, 520.0)], (400.0, 800.0))):
-        _expect_raise(TypeError, t.launch, intensity, rfi_mask, scratch, stream, match='pstate')
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, pstate[:36], match="'pstate' has 36")
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, cp.zeros((2, 37), dtype=cp.float32),
-                  match='1-d')
-    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch, cp.asnumpy(pstate), match='pstate')
-    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch, cp.zeros(37, dtype=cp.float64))
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, intensity.ravel()[:37],
+        _expect_raise(TypeError, t.launch, intensity, rfi_mask, scratch, match='positional')
+        _expect_raise(TypeError, t.launch, intensity, rfi_mask, scratch, pstate, match='positional')
+        _expect_raise(TypeError, t.launch, intensity, rfi_mask, scratch, pstate, stream=stream, match='positional')
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, match='scratch')           # scratch is required
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=pstate[:36], **v,
+                  match="'pstate' has 36")
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch,
+                  pstate=cp.zeros((2, 37), dtype=cp.float32), **v, match='1-d')
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=cp.asnumpy(pstate), **v,
+                  match='pstate')
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=cp.zeros(37, dtype=cp.float64),
+                  **v, match='expects dtype float32')
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=intensity.ravel()[:37], **v,
                   match="'pstate' overlaps 'intensity'")
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, rfi_mask.ravel()[:37].view(cp.float32),
-                  match="'pstate' overlaps 'rfi_mask'")
-    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch, scratch[90:],
-                  match="'pstate' overlaps 'scratch'")
-    spy0.launch(intensity, rfi_mask, None, cp.zeros(5, dtype=cp.float32))       # any array when there is no state
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch,
+                  pstate=rfi_mask.ravel()[:37].view(cp.float32), **v, match="'pstate' overlaps 'rfi_mask'")
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, pstate=scratch[90:], **v,
+                  match="'scratch' overlaps 'pstate'")
+    spy0.launch(intensity, rfi_mask, scratch=None, pstate=cp.zeros(5, dtype=cp.float32))   # any array: no state
     _expect_raise(RuntimeError, _ToySpy, B, F, C, U, P, 0, -1, match='pstate_nelts')
+
+
+def _check_var_est_arguments(cp, spy, spy0, intensity, rfi_mask, scratch, pstate, var_est):
+    """launch()'s checks on 'var_est', 'beam_id' and 't0', with the arrays of
+    _check_base_class(): 'spy' uses var_est, 'spy0' does not. A transform that uses var_est must
+    get the (nbeams, 3, nfreq) array, never None; one that does not must get None (or an empty
+    array), never an array it would ignore; var_est must not overlap another array; beam_id is
+    -1 or in [0, 2^32), and t0 is -1 or >= 0."""
+
+    (B, F) = (spy.nbeams, spy.nfreq)
+    p = dict(pstate=pstate)
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, **p, match='var_est=None')
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, var_est=cp.empty(0, dtype=cp.float32),
+                  **p, match="'var_est' must be the caller's")
+    _expect_raise(RuntimeError, spy0.launch, intensity, rfi_mask, scratch=None, var_est=var_est,
+                  match="'var_est' must be empty")
+    spy0.launch(intensity, rfi_mask, scratch=None, var_est=cp.empty(0, dtype=cp.float32))     # empty is None
+    for bad in (cp.zeros((B, 2, F), dtype=cp.float32), cp.zeros((B, 3, F + 1), dtype=cp.float32),
+                cp.zeros((B + 1, 3, F), dtype=cp.float32), cp.zeros(3 * B * F, dtype=cp.float32)):
+        _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, var_est=bad, **p,
+                      match="'var_est' of shape")
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch,
+                  var_est=cp.zeros((B, 3, 2 * F), dtype=cp.float32)[:, :, ::2], **p, match='C-contiguous')
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch=scratch, var_est=cp.asnumpy(var_est), **p,
+                  match='var_est')
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, scratch=scratch,
+                  var_est=cp.zeros((B, 3, F), dtype=cp.float64), **p, match='expects dtype float32')
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch,
+                  var_est=intensity.ravel()[:3*B*F].reshape(B, 3, F), **p, match="'var_est' overlaps 'intensity'")
+    flat = cp.zeros(3 * B * F + spy.scratch_nelts, dtype=cp.float32)     # the tail is big enough for either
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=scratch, var_est=flat[:3*B*F].reshape(B, 3, F),
+                  pstate=flat[3*B*F - 1:], match="'pstate' overlaps 'var_est'")
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, scratch=flat[3*B*F - 1:],
+                  var_est=flat[:3*B*F].reshape(B, 3, F), **p, match="'scratch' overlaps 'var_est'")
+
+    v = dict(scratch=scratch, var_est=var_est, pstate=pstate)
+    for (beam_id, t0) in ((-2, 0), (1 << 32, 0), (0, -2)):
+        _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, **v, beam_id=beam_id, t0=t0,
+                      match=('t0' if (t0 < -1) else 'beam_id'))
+    _expect_raise(TypeError, spy.launch, intensity, rfi_mask, **v, beam_id=1.5, t0=0,
+                  match='incompatible function arguments')
+    spy.launch(intensity, rfi_mask, **v, beam_id=(1 << 32) - 1, t0=(1 << 62))
+    cp.cuda.get_current_stream().synchronize()
+    assert (spy.seen['beam_id'], spy.seen['t0']) == ((1 << 32) - 1, 1 << 62), spy.seen
+
+
+def random_spy_layout(rng):
+    """The chain of _check_launch_arguments(), as a list of elements in launch order: ('spy',
+    flag) is a _ToySpy whose uses_variance_estimates is 'flag'; ('pipeline', flags) a nested
+    Pipeline of spies with those flags; ('rmp', n) an RfiMaskPipeline of n spies (never flagged:
+    it refuses them) and a nested Pipeline of one more. One or two of each kind of spy, in a
+    random order, each flagged with probability 1/2 ('pirate_frb dev coverage --cfrb' reports
+    the rates)."""
+    flags = lambda: [bool(rng.uniform() < 0.5) for _ in range(int(rng.integers(1, 3)))]
+    elements = [('spy', f) for f in flags()] + [('pipeline', flags()), ('rmp', int(rng.integers(1, 3)))]
+    return [elements[k] for k in rng.permutation(len(elements))]
+
+
+def _check_launch_arguments(cp, rng):
+    """What every element of a nested chain is handed, over several blocks: a Pipeline holding
+    spies, a nested Pipeline of spies, and an RfiMaskPipeline holding spies and a Pipeline of
+    one more (random_spy_layout()), with random scratch and pstate sizes. A container uses
+    var_est if and only if an element at any depth does (any()), every spy that uses it gets the
+    caller's WHOLE array, in chain order -- each adds 1 to it, so the j-th of n such spies sees
+    k*n + j on entry at block k -- and every other spy an empty one; every spy gets the block's
+    beam_id and t0 exactly (-1 when the caller gives None), however deep. An RfiMaskPipeline
+    refuses a spy that uses var_est, at any depth."""
+
+    (B, C, r) = (1, 32, 2)
+    F = r * C
+    (U, P) = random_time_geometry(rng)
+    T = U + P
+    draw = lambda: int(rng.choice([0, 1, 33, 100]))
+    spy = lambda f, nfreq=F: _ToySpy(B, nfreq, C, U, P, draw(), draw(), uses_variance_estimates=f)
+
+    layout = random_spy_layout(rng)
+    (elements, users, others) = ([], [], [])         # users: the spies with the flag, in launch order
+    for (kind, x) in layout:
+        if kind == 'spy':
+            elements.append(spy(x))
+            (users if x else others).append(elements[-1])
+        elif kind == 'pipeline':
+            sub = [spy(f) for f in x]
+            elements.append(Pipeline(sub))
+            assert elements[-1].uses_variance_estimates == any(x)
+            users += [t for t in sub if t.uses_variance_estimates]
+            others += [t for t in sub if not t.uses_variance_estimates]
+        else:
+            sub = [spy(False, C) for _ in range(x)] + [Pipeline([spy(False, C)])]
+            elements.append(RfiMaskPipeline(sub, F))
+            assert not elements[-1].uses_variance_estimates
+            others += sub[:-1] + list(sub[-1].transforms)
+    chain = Pipeline(elements)
+    tag = f'_check_launch_arguments: U={U} P={P} layout={layout}'
+    assert chain.uses_variance_estimates == (len(users) > 0), tag
+
+    # Refused at any depth: a flagged spy in an RfiMaskPipeline, directly or in a Pipeline.
+    for sub in ([spy(True, C)], [spy(False, C), Pipeline([spy(True, C)])]):
+        _expect_raise(ValueError, RfiMaskPipeline, sub, F, match='uses variance estimates')
+
+    intensity = cp.zeros((B, F, T), dtype=cp.float32)
+    rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
+    var_est = cp.zeros((B, 3, F), dtype=cp.float32) if users else None
+    pstate = cp.zeros(chain.pstate_nelts, dtype=cp.float32)
+    scratch = cp.empty(chain.scratch_nelts, dtype=cp.float32)
+    nblocks = int(rng.integers(2, 4))
+    for k in range(nblocks):
+        # The block's beam_id and t0: distinct values, or unknown in a quarter of the blocks.
+        known = bool(rng.uniform() < 0.75)
+        (beam_id, t0) = (int(rng.integers(0, 1 << 32)), int(rng.integers(0, 1 << 40)) * U) if known else (None, None)
+        for t in users + others:
+            t.seen = None
+        chain.launch(intensity, rfi_mask, scratch=scratch, var_est=var_est, pstate=pstate, beam_id=beam_id, t0=t0)
+        cp.cuda.get_current_stream().synchronize()
+
+        want = (beam_id, t0) if known else (-1, -1)
+        for t in users + others:
+            assert t.seen is not None, f'{tag}: a spy was not launched'
+            got = (t.seen['beam_id'], t.seen['t0'])
+            assert got == want, f'{tag}: block {k}: (beam_id, t0) = {got}, want {want}'
+            assert (t.seen['scratch_shape'], t.seen['pstate_shape']) == ((t.scratch_nelts,), (t.pstate_nelts,)), tag
+        for (j, t) in enumerate(users):
+            assert (t.seen['var_est_shape'], t.seen['ptrs'][2]) == ((B, 3, F), var_est.data.ptr), \
+                f'{tag}: a spy that uses var_est was not given the whole of the caller\'s'
+            assert t.seen['var_est_first'] == k * len(users) + j, \
+                f'{tag}: block {k}, spy {j} of {len(users)} saw var_est = {t.seen["var_est_first"]} on entry'
+        for t in others:
+            assert t.seen['var_est_shape'] == (0,), f'{tag}: a spy that does not use var_est was given one'
+    if users:
+        assert np.array_equal(cp.asnumpy(var_est), np.full((B, 3, F), nblocks * len(users), dtype=np.float32)), tag
 
 
 def _check_pstate_layout(cp, rng):
@@ -775,7 +949,7 @@ def _check_pstate_layout(cp, rng):
     intensity = cp.zeros((B, F, T), dtype=cp.float32)
     rfi_mask = cp.full((B, C, T // 32), 0xffffffff, dtype=cp.uint32)
     for _ in range(2):
-        p.launch(intensity, rfi_mask, None, pstate)
+        p.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
     expected = np.zeros(pstate.size, dtype=np.float32)
     for t in inner + outer:
         (o, n) = want[id(t)]
@@ -832,16 +1006,16 @@ def _check_stateful_toys(cp, rng):
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         (hi, hm) = (gi.copy(), gm.copy())
 
-        p.launch(gi, gm, None, pstate)
+        p.launch(gi, gm, scratch=None, pstate=pstate)
 
         for t in outer:
             if isinstance(t, RfiMaskPipeline):
                 i_ds = cp.empty((B, C, T), dtype=cp.float32)
                 downsampler.launch_masked(i_ds, None, hi, hm)
                 for u in inner:
-                    u.launch(i_ds, hm, None, own.get(id(u)))
+                    u.launch(i_ds, hm, scratch=None, pstate=own.get(id(u)))
             else:
-                t.launch(hi, hm, None, own[id(t)])
+                t.launch(hi, hm, scratch=None, pstate=own[id(t)])
 
         _assert_equal(cp.asnumpy(gi), cp.asnumpy(hi), f'{tag}: block {k} intensity')
         assert np.array_equal(cp.asnumpy(gm), cp.asnumpy(hm)), f'{tag}: block {k} mask'
@@ -874,7 +1048,7 @@ def _check_devices(cp):
     with cp.cuda.Device(other):
         t = _ToySpy(B, F, C, T, 0, 0)
         p = Pipeline([t])
-        p.launch(*arrays(), None)       # its own device: fine
+        p.launch(*arrays(), scratch=None)       # its own device: fine
         cp.cuda.get_current_stream().synchronize()
     assert (t.cuda_device_id, p.cuda_device_id) == (other, other)
 
@@ -883,7 +1057,7 @@ def _check_devices(cp):
     # transform's own memory, which is on 'other': without the check, an illegal memory access.
     for x in (t, p):
         try:
-            x.launch(*arrays(), None)
+            x.launch(*arrays(), scratch=None)
         except RuntimeError as e:
             assert f'current CUDA device is {here}' in str(e) and f'device {other}' in str(e), str(e)
         else:
@@ -1102,9 +1276,11 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
     _assert_equal(gg, want_g, f'mask after yaml round trip {tag}')
     _expect_raise(ValueError, Pipeline.from_yaml_dict, d2, *shape)
 
-    # The persistent state: the containers' layout, and stateful transforms over several blocks.
+    # The persistent state: the containers' layout, and stateful transforms over several blocks;
+    # what the elements of a nested chain are handed (var_est, beam_id, t0) over several blocks.
     _check_pstate_layout(cp, rng)
     _check_stateful_toys(cp, rng)
+    _check_launch_arguments(cp, rng)
 
     if iteration == 0:
         _check_legacy_json()

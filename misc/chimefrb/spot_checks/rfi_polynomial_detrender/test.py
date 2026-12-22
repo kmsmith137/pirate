@@ -198,7 +198,7 @@ def main():
             det = Gpu(1, F, F, T, 0, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
-            det.launch(gi, gm, None)
+            det.launch(gi, gm, scratch=None)
             cp.cuda.get_current_stream().synchronize()
             (gi, gw) = (cp.asnumpy(gi)[0], unpack_rfi_mask(cp.asnumpy(gm))[0].astype(np.float32))
             gpu_masked = compare(t, "GPU vs reference", x, gi, gw, ref, model)
