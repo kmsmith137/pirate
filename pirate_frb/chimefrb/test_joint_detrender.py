@@ -16,6 +16,7 @@ nfreq/nfreq_rfi > 1), weights W (often None, i.e. 1), and intensity. It checks
   - the normal equations A^T X out = 0, idempotence, and that an in-model baseline is removed,
     the first and last in the span the cutoff retains (DenseProjection says why);
   - that the intensity at masked samples (NaN, infinities, 1e30) changes nothing;
+  - joint_detrend_cg(), the reference for windows too large for a dense solve, against it;
   - the spline basis on its own (cubics reproduced exactly, C^1 at the nodes), which the dense
     solve shares with the reference.
 
@@ -27,8 +28,9 @@ direction nearly unconstrained, as dense linear algebra must.
 ``test_gpu_joint_detrender()`` checks what GpuJointDetrender promises whatever computes it: the
 yaml round trip and the keys it refuses, the constructor's checks, a forced convergence flag
 (a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and
-``mask_if_unconverged``, and running inside a Pipeline and an RfiMaskPipeline. GpuJointDetrender is never put in the random chains of the container and driver
-tests (test_pipeline, test_chime_pre_dedisperser), whose comparisons are bitwise.
+``mask_if_unconverged``, and running inside a Pipeline and an RfiMaskPipeline. GpuJointDetrender is
+never put in the random chains of the container and driver tests (test_pipeline,
+test_chime_pre_dedisperser), whose comparisons are bitwise.
 
 ``test_joint_detrender_kernels()`` checks GpuJointDetrender's CUDA kernels against the
 reference: random chains of blocks with the kernels' pstate carried, compared block by block
@@ -37,6 +39,10 @@ stopping rule and float32 rounding (kernel_tolerance()); and, on hard masks wher
 modes and the reference is no oracle, the properties that still hold (an in-model baseline
 removed, output variance not above 1, idempotence, mask_if_unconverged). The section comment
 above check_kernels_against_reference() has the details.
+
+``test_joint_detrender_large()`` repeats the comparison with the reference on windows of thousands of
+samples and up to about 1000 channels (LARGE_SHAPES). The kernels split their work into blocks of 512
+samples or 256 channels, and have loops over 32 mask words or segments, which the small windows never leave.
 
 ``test_weighted_joint_fits()`` checks the options of the same kernels that GpuJointDetrender does not
 use but MaskFillingJointDetrender does (through launch_weighted_for_test()): weights that differ
@@ -54,8 +60,8 @@ import numpy as np
 import yaml
 
 from . import GpuJointDetrender, Pipeline, RfiMaskPipeline
-from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, hermite, joint_detrend,
-                                      one_pass_detrend)
+from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, gram_matrices, hermite,
+                                      joint_detrend, joint_detrend_cg, one_pass_detrend)
 from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
 from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask,
                     transform_from_yaml_dict, unpack_rfi_mask, yaml_string)
@@ -177,6 +183,17 @@ def random_reference_problem(rng):
 # ------------------------------------------------------------------------------------------------
 #
 # Independent checks.
+
+
+# joint_detrend_cg() must agree with joint_detrend() on a window whose spectrum_min (KernelWindow) is at
+# least WELL_SPECTRUM_MIN, below, and whose joint spectrum has no eigenvalue between ROUNDOFF_NULL and
+# CG_JOINT_MIN. On others, rounding can stop it early (LargeKernelWindow then does not use the result), and
+# which directions the two drop is arbitrary. CG_RELRES: the relative residual that it must reach (3e-5
+# is the kernels'). CG_TOL: the largest difference of the outputs, relative to _window_scale().
+# MEASURED (263 windows of 2000 draws): at most 1.2e-11 and 2.3e-11.
+CG_JOINT_MIN = 1.0e-5
+CG_RELRES = 1.0e-8
+CG_TOL = 1.0e-9
 
 
 # The cutoff of the pseudo-inverse that ReferenceJointDetrender documents (its RCOND), restated
@@ -349,6 +366,15 @@ def check_reference_joint_detrender(prob, rng, measure=None):
         check('dense solve', float(np.abs(out_w - dense.apply(dw)).max()) / scale, lam)
     check('normal equations', dense.normal_residual(out_w, dw), lam)
 
+    if KernelWindow(dw, xw, h, nf, joint=False).well and not ((lam > ROUNDOFF_NULL) & (lam < CG_JOINT_MIN)).any():
+        (out_cg, info) = joint_detrend_cg(dw, xw, h, nf)
+        err = float(np.abs(out_cg - out_w).max()) / scale
+        if measure is not None:
+            measure.setdefault('conjugate gradients', []).append((err, CG_TOL, info['relres'], len(info['history'])))
+        else:
+            assert (info['relres'] <= CG_RELRES) and (err <= CG_TOL), \
+                f"joint_detrend_cg: error {err:.3g} > {CG_TOL:.3g}, relative residual {info['relres']:.3g} {tag}"
+
     (out2, _) = joint_detrend(out_w, xw, h, nf)
     check('idempotence', float(np.abs(out2 - out_w).max()) / scale, lam)
 
@@ -465,29 +491,7 @@ def solver_relative_residual(d, x, nt_node, nfreq_intervals, niter):
     'niter' iterations on the window (d, x), from the same conjugate gradients in float64: on the
     frequency coefficients, with the time coefficients eliminated, and the per-sample Gram
     matrices as preconditioner (KernelWindow has the notation)."""
-    At = basis_matrix(x.shape[1], x.shape[1] // nt_node)
-    Af = basis_matrix(x.shape[0], nfreq_intervals)
-    Gai = np.linalg.pinv(np.einsum('ft,ti,tj->fij', x, At, At), hermitian=True)
-    Gb = np.einsum('ft,fi,fj->tij', x, Af, Af)
-    Gbi = np.linalg.pinv(Gb, hermitian=True)
-    xd = np.where(x > 0, x * np.where(x > 0, d, 0.0), 0.0)
-
-    def time_fit(y):         # y (nfreq, nt), already weighted -> its weighted time fit
-        return x * (np.einsum('fij,fj->fi', Gai, y @ At) @ At.T)
-
-    r = (xd - time_fit(xd)).T @ Af
-    z = np.einsum('tij,tj->ti', Gbi, r)
-    (p, rz0) = (z, np.sum(r * z))
-    rz = rz0
-    for _ in range(niter):
-        y = x * (Af @ p.T)
-        q = np.einsum('tij,tj->ti', Gb, p) - time_fit(y).T @ Af
-        alpha = rz / np.sum(p * q)
-        r = r - alpha * q
-        z = np.einsum('tij,tj->ti', Gbi, r)
-        (rz, beta) = (np.sum(r * z), np.sum(r * z) / rz)
-        p = z + beta * p
-    return float(np.sqrt(max(rz, 0.0) / rz0))
+    return float(joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=0.0, maxiter=niter)[1]['history'][-1])
 
 
 # A flagged solve has failed if its final relative residual is above this (jd_failed_relres2, the
@@ -632,7 +636,7 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # beam: finite output, 0 at masked samples, mask_if_unconverged as above.
 
 
-# The kernels' constants that the tolerances below derive from (JointDetrender.cu). Keep in sync.
+# The kernels' constants that the tolerances below derive from (JointSplineFit.cu). Keep in sync.
 KERNEL_CG_TOL = 3.0e-5          # cg_tol: CG stops once sqrt(r.G_b^- r) <= this * sqrt(rz0)
 KERNEL_NOTHING_REL = 1.0e-4     # cg_nothing_rel: no iteration if sqrt(rz0) <= this * sqrt(v.G_b^- v)
 EPS32 = float(np.finfo(np.float32).eps)
@@ -746,6 +750,13 @@ def random_kernel_shape(rng):
 # dead rows, runs, all good and all masked; the others are the hard families of the edge test.
 KERNEL_MASK_KINDS = ('well', 'random', 'dead', 'gap', 'stair', 'few')
 KERNEL_MASK_PROBS = (0.5, 0.2, 0.075, 0.075, 0.075, 0.075)
+# The same for LARGE_SHAPES, where a 'random' or 'stair' mask is never well constrained.
+LARGE_MASK_PROBS = (0.6, 0.05, 0.1, 0.1, 0.05, 0.1)
+
+
+def kernel_mask_probs(shape):
+    """The probabilities of KERNEL_MASK_KINDS for a problem of this shape (None: a small one)."""
+    return LARGE_MASK_PROBS if (shape in LARGE_SHAPES) else KERNEL_MASK_PROBS
 
 
 def _kernel_mask(rng, kind, nfreq_rfi, nt):
@@ -772,8 +783,27 @@ def _kernel_mask(rng, kind, nfreq_rfi, nt):
     return good
 
 
-def random_kernel_problem(rng):
-    """A random chain of KERNEL_NBLOCKS blocks for GpuJointDetrender: a dict with the geometry
+# Shapes far beyond the smallest code paths, in the format of KERNEL_SHAPES, for the tests that use
+# LargeKernelWindow (here and in test_mask_filling_joint_detrender.py): windows of 1536 to 2560 samples (the
+# kernels' blocks have 512, a warp's 32 mask words or segments cover 1024), 272 to 1040 channels (blocks of
+# 256, not always filled), nt_node 256 to 512 as in production, both mask tiles, nt_unpadded a multiple of 128.
+LARGE_SHAPES = [(rf, h, U, P, F, nf, B)
+                for (rf, F) in ((16, 272), (16, 528), (16, 1040), (1, 272), (1, 528))
+                for (h, U, P) in ((256, 1024, 256), (256, 1280, 512), (384, 1152, 384), (384, 1536, 384), (512, 1536, 512))
+                for nf in (2, 3, 4, 6) for B in (1, 2)]
+
+# The tests at LARGE_SHAPES run on one iteration in this many, since they are slow. MEASURED (8 BLAS threads,
+# cf00): test_joint_detrender_large() takes 0.6 s per draw, test_mask_filling_large() 1.8 s.
+LARGE_EVERY = 5
+
+
+def random_large_shape(rng):
+    return LARGE_SHAPES[int(rng.integers(0, len(LARGE_SHAPES)))]
+
+
+def random_kernel_problem(rng, shape=None):
+    """A random chain of KERNEL_NBLOCKS blocks for GpuJointDetrender, of the given shape (as in
+    KERNEL_SHAPES) or of a random_kernel_shape(): a dict with the geometry
     (``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_node``, ``nt_unpadded``, ``nt_postpadding``,
     ``nfreq_intervals``), ``kinds`` (each beam's mask family, from KERNEL_MASK_KINDS),
     ``mask_if_unconverged``, and ``blocks``, a list of (intensity, good) per block: float32
@@ -786,10 +816,9 @@ def random_kernel_problem(rng):
     baseline in the splines (time splines per channel and frequency splines per sample, random
     coefficients of rms up to 3).
     """
-    shape = random_kernel_shape(rng)
-    (rf, h, U, P, F, nf, B) = shape
+    (rf, h, U, P, F, nf, B) = random_kernel_shape(rng) if (shape is None) else shape
     (C, T) = (F // rf, U + P)
-    kinds = [str(rng.choice(KERNEL_MASK_KINDS, p=KERNEL_MASK_PROBS)) for _ in range(B)]
+    kinds = [str(rng.choice(KERNEL_MASK_KINDS, p=kernel_mask_probs(shape))) for _ in range(B)]
 
     At = basis_matrix(T, T // h)
     Af = basis_matrix(F, nf)
@@ -885,22 +914,28 @@ class KernelWindow:
       why).
     """
 
+    # The reference's joint fit, for windows of the size that this class is meant for.
+    joint_fit = staticmethod(joint_detrend)
+
     def __init__(self, d, x, nt_node, nfreq_intervals, joint=True):
         """With joint=False, stop before the joint fit's quantities, which are slow: enough for
         float32_tolerance()."""
         (F, T) = x.shape
         At = basis_matrix(T, T // nt_node)
         Af = basis_matrix(F, nfreq_intervals)
-        Ga = np.einsum('ft,ti,tj->fij', x, At, At)
-        Gb = np.einsum('ft,fi,fj->tij', x, Af, Af)
+        Ga = gram_matrices(x, At)
+        Gb = gram_matrices(x.T, Af)
         self.spectrum_min = min(float(np.linalg.eigvalsh(_unit_diagonal(Ga))[:, 0].min()),
                                 float(np.linalg.eigvalsh(_unit_diagonal(Gb))[:, 0].min()))
         self.dmax = max(float((np.sqrt(x) * np.abs(np.where(x > 0, d, 0.0))).max()), 1.0e-300)
         self.nvalid = int((x > 0).sum())
         self.well = (self.nvalid > 0) and (self.spectrum_min >= WELL_SPECTRUM_MIN)
-        if not (self.well and joint):
-            return
+        if self.well and joint:
+            self._solve(d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb)
 
+    def _solve(self, d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb):
+        """The reference's output, and what kernel_tolerance() needs; may clear ``well``."""
+        (F, T) = x.shape
         (self.out, self.lam) = joint_detrend(d, x, nt_node, nfreq_intervals)
         self.lam_min = float(self.lam[self.lam > RCOND].min())
         self.well = not ((self.lam > ROUNDOFF_NULL) & (self.lam < WELL_JOINT_MIN)).any()
@@ -930,6 +965,20 @@ class KernelWindow:
             s2 = np.linalg.eigvalsh(K @ K.T if (F * pt <= T * pf) else K.T @ K)
             s2 = s2[s2 < 1.0 - MU_NULL]
             self.mu = max(self.lam_min, float(1.0 - s2.max()) if s2.size else 1.0)
+
+
+class LargeKernelWindow(KernelWindow):
+    """KernelWindow for windows that are too large for its dense linear algebra (LARGE_SHAPES): the reference
+    is joint_detrend_cg(), and ``mu`` is the smallest eigenvalue that its iterations saw. That is an upper
+    bound for the mu of KernelWindow, but close to it (or to the part of the spectrum that the data excite,
+    which is what the kernels' error depends on). ``well`` also requires that the reference converged."""
+
+    joint_fit = staticmethod(joint_detrend_cg)
+
+    def _solve(self, d, x, nt_node, nfreq_intervals, At, Af, Ga, Gb):
+        (self.out, info) = joint_detrend_cg(d, x, nt_node, nfreq_intervals)
+        (self.rz0, self.vv, self.mu) = (info['rz0'], info['vv'], info['mu'])
+        self.well = (info['relres'] <= CG_RELRES)
 
 
 def kernel_tolerance(w, flagged, niter):
@@ -981,9 +1030,10 @@ def kernel_must_converge(w):
     return (cg16 <= 0.1 * KERNEL_CG_TOL) and (f32 <= MUST_CONVERGE_F32 * KERNEL_CG_TOL * np.sqrt(w.rz0 / w.mu))
 
 
-def check_kernels_against_reference(prob, measure=None):
+def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
     """Run one random_kernel_problem() through GpuJointDetrender twice (two instances), and check
-    every block and beam (see the section comment). With ``measure`` (a list), append a record
+    every block and beam (see the section comment). ``window``: KernelWindow, or LargeKernelWindow for a
+    problem of one of LARGE_SHAPES. With ``measure`` (a list), append a record
     per (block, beam) instead of asserting the tolerances: how the constants were calibrated."""
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
@@ -1019,7 +1069,7 @@ def check_kernels_against_reference(prob, measure=None):
             xw = np.concatenate([look[b][1], fine[b].astype(np.float64)], axis=1)
             look[b] = (dw[:, U:U+h].copy(), (0.0 if cleared else 1.0) * xw[:, U:U+h])
 
-            w = KernelWindow(dw, xw, h, nf)
+            w = window(dw, xw, h, nf)
             same_flags[b] &= (flags[b] == flags2[b]) and (failed[b] == failed2[b])
             rec = dict(k=k, beam=b, kind=prob['kinds'][b], rf=rf, nfreq=F, nt_node=h, nt_unpadded=U,
                        nt_postpadding=P, nfreq_intervals=nf, nbeams=B, well=w.well, spectrum_min=w.spectrum_min,
@@ -1032,7 +1082,7 @@ def check_kernels_against_reference(prob, measure=None):
                 tol = kernel_tolerance(w, bool(flags[b]), int(iters[b]))
                 must = kernel_must_converge(w)
                 rec.update(err=e, err_max=float(np.abs(err).max()), run2=e2, tol=tol, rz0=w.rz0, vv=w.vv, mu=w.mu,
-                           lam_min=w.lam_min, must_converge=bool(must))
+                           must_converge=bool(must))
                 if measure is None:
                     assert not (must and flags[b]), (f'GpuJointDetrender: flagged a window that converges in a few'
                                                      f' iterations ({iters[b]} done), {where}')
@@ -1285,6 +1335,15 @@ def test_joint_detrender_kernels(iteration=0, rng=None):
     rng = _default_rng(rng)
     check_kernels_against_reference(random_kernel_problem(rng))
     check_kernel_properties(rng)
+
+
+def test_joint_detrender_large(iteration=0, rng=None):
+    """On one iteration in LARGE_EVERY, one random chain of blocks of one of LARGE_SHAPES through
+    GpuJointDetrender, against the reference (see the module docstring)."""
+    if iteration % LARGE_EVERY:
+        return
+    rng = _default_rng(rng)
+    check_kernels_against_reference(random_kernel_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
 
 
 # ------------------------------------------------------------------------------------------------

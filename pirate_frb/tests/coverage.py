@@ -1808,6 +1808,27 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100),
              'the others touch a sample whose frequency fit may drop a mode')
 
+    # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
+
+    nlarge = max(1, nwin // 4)
+    rep.section('chimefrb.test_joint_detrender: random_large_shape()',
+                subtitle=f'{ndraw} draws; the windows of {nlarge} chains of each kind through the kernels',
+                consumer=f'test --cfrb: test_joint_detrender_large, test_mask_filling_large (1 iteration in {jdt.LARGE_EVERY})')
+    shapes = [jdt.random_large_shape(rng) for _ in range(ndraw)]
+    big = [(rf, h, h + U + Pp, F) for (rf, h, U, Pp, F, nf, B) in shapes]
+    rep.rate('window > 1024 samples, nfreq > 256, nt_node > 128', sum((T > 1024) and (F > 256) and (h > 128) for (rf, h, T, F) in big),
+             ndraw, (100, 100), 'the second block of every kernel in time and frequency; more than 32 mask words, segments')
+    rep.rate('nfreq not a multiple of 256', sum((F % 256) > 0 for (rf, h, T, F) in big), ndraw, (100, 100), 'a last block that is not full')
+    rep.rate('nfreq > 1000', sum(F > 1000 for (rf, h, T, F) in big), ndraw, (10, 35), '')
+    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', sum(rf == 1 for (rf, h, T, F) in big), ndraw, (25, 55), '')
+    (recs, recs2) = ([], [])
+    for _ in range(nlarge):
+        jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng, jdt.random_large_shape(rng)), measure=recs, window=jdt.LargeKernelWindow)
+        mft2.check_filling_chain(mft2.random_filling_problem(rng, jdt.random_large_shape(rng)), measure=recs2, window=jdt.LargeKernelWindow)
+    rep.rate('GpuJointDetrender: windows compared with the reference', sum(r['well'] for r in recs), len(recs), (50, 100), 'LargeKernelWindow.well')
+    for i in (1, 2, 3):
+        rep.rate(f'MaskFillingJointDetrender: windows where fit {i} is compared', sum(r[f'well{i}'] for r in recs2), len(recs2), (35, 100), '')
+
     # ---- joint_chain_file_dict()'s cases
 
     rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',

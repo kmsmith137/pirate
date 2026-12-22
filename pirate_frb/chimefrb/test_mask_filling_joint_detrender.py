@@ -12,6 +12,9 @@ float64 precision and without a simulation.
 ``test_mask_filling_kernels()`` checks MaskFillingJointDetrender's CUDA kernels against the reference,
 stage by stage, on random chains of blocks: see the comment above check_filling_chain().
 
+``test_mask_filling_large()`` does the same at LARGE_SHAPES of test_joint_detrender.py, windows of thousands of
+samples and up to about 1000 channels, which reach code paths that small windows do not.
+
 ``test_mask_filling_properties()`` checks what follows from the design: the estimator against
 BonsaiMaskFillingKernel, real failed fits, and, by a Monte Carlo on the GPU, that the mask is invisible in
 the output's variance.
@@ -26,13 +29,13 @@ import numpy as np
 import yaml
 
 from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
-from .ReferenceJointDetrender import RCOND, basis_matrix, joint_detrend
+from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, joint_detrend
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, per_sample
 from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
 from .test_bonsai_mask_filling_kernel import random_state, random_stream, state_tolerance
-from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KINDS, KERNEL_MASK_PROBS,
-                                   WELL_SPECTRUM_MIN, DenseProjection, KernelWindow, _kernel_mask, _unit_diagonal,
-                                   _unknowns, float32_tolerance, kernel_tolerance)
+from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KINDS, LARGE_EVERY, WELL_SPECTRUM_MIN,
+                                   DenseProjection, KernelWindow, LargeKernelWindow, _kernel_mask, _unit_diagonal, _unknowns,
+                                   float32_tolerance, kernel_mask_probs, kernel_tolerance, random_large_shape)
 from .test_pipeline import _expect_raise
 from .utils import (CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, mask_filling_chain_file_dict,
                     pack_rfi_mask, unpack_rfi_mask, yaml_string)
@@ -282,8 +285,9 @@ BEAM_KINDS = ('noise', 'masked', 'zero')
 BEAM_KIND_PROBS = (0.86, 0.07, 0.07)
 
 
-def random_filling_problem(rng):
-    """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender: a dict with
+def random_filling_problem(rng, shape=None):
+    """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender, of the given
+    shape (as in FILLING_SHAPES) or of a random_filling_shape(): a dict with
     ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
     (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``var_est`` (the initial state: zero, or random),
     ``kinds`` (BEAM_KINDS per beam), ``fail`` (nblocks, nbeams, 2: which fits to treat as failed, each with
@@ -295,10 +299,10 @@ def random_filling_problem(rng):
     channels: one of zeros, in a quarter of the draws; and one that is masked until the postpadding of
     the first block, in a quarter of the draws that start from zero, so that it has valid samples but
     no variance estimate."""
-    (rf, h, U, P, F, nf, B) = random_filling_shape(rng)
+    (rf, h, U, P, F, nf, B) = random_filling_shape(rng) if (shape is None) else shape
     (C, T) = (F // rf, U + P)
     kinds = [str(rng.choice(BEAM_KINDS, p=BEAM_KIND_PROBS)) for _ in range(B)]
-    masks = [str(rng.choice(KERNEL_MASK_KINDS, p=KERNEL_MASK_PROBS)) for _ in range(B)]
+    masks = [str(rng.choice(KERNEL_MASK_KINDS, p=kernel_mask_probs(shape))) for _ in range(B)]
     sigma = np.exp(0.5 * rng.uniform(0, rng.uniform(np.log(1.0e3), np.log(1.0e5)), size=(B, F)))
     zero_start = bool(rng.uniform() < 0.5)
     if zero_start:
@@ -354,14 +358,15 @@ def _sample_spectrum_min(W, Af):
     """The smallest eigenvalue of each sample's frequency Gram matrix with weights W (nfreq, nt), scaled
     to unit diagonal; 0 where a spline has no weight at all (it is dropped, and A_f^T x = 0 then need
     not hold for its neighbors)."""
-    G = np.einsum('ft,fi,fj->tij', W, Af, Af)
+    G = gram_matrices(W.T, Af)
     lam = np.linalg.eigvalsh(_unit_diagonal(G))[:, 0]
     return np.where((np.einsum('tii->ti', G) > 0).all(axis=1), lam, 0.0)
 
 
-def check_filling_chain(prob, measure=None):
+def check_filling_chain(prob, measure=None, window=KernelWindow):
     """Run one random_filling_problem() through MaskFillingJointDetrender, and check every stage of every
-    beam and block against the reference (see the section comment). With ``measure`` (a list), append a
+    beam and block against the reference (see the section comment). ``window``: KernelWindow, or
+    LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure`` (a list), append a
     record per (block, beam) instead of asserting the tolerances of the fits."""
     import cupy as cp
 
@@ -370,7 +375,7 @@ def check_filling_chain(prob, measure=None):
     (vw, wc) = prob['rates']
     (beam_id, t0) = (prob['beam_id'], prob['t0'])
     t = filler_from_rates(prob['geom'], vw, wc, prob['floor'], prob['miu'], prob['seed'])
-    ref = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, t.var_weight, t.w_clamp, prob['floor'])
+    ref = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, t.var_weight, t.w_clamp, prob['floor'], window.joint_fit)
     Af = basis_matrix(F, nf)
     tag = (f"(geom={prob['geom']}, rates=({vw:.3g}, {wc:.3g}), floor={prob['floor']:.3g}, miu={prob['miu']}, kinds={prob['kinds']},"
            f" masks={prob['masks']}, t0={t0})")
@@ -414,7 +419,7 @@ def check_filling_chain(prob, measure=None):
             # Fit 1.
             (d, m) = ref.window(np.where(np.repeat(good[b], rf, axis=0), intensity[b], 0.0), good[b], look[b])
             assert (r[~m] == 0).all() and np.isfinite(r).all(), f'mask filling: fit 1 at masked samples, {where}'
-            win = KernelWindow(d, m.astype(np.float64), h, nf)
+            win = window(d, m.astype(np.float64), h, nf)
             rec['well1'] = win.well
             if win.well:
                 compare('fit 1', float(np.sqrt(((r - win.out)**2).sum())), kernel_tolerance(win, bool(flags[b, 0]), int(iters[b, 0])))
@@ -446,7 +451,7 @@ def check_filling_chain(prob, measure=None):
             rec['well2'] = False
             if v.any():
                 n2 = np.where(v, np.sqrt(3 * np.repeat(var2, 32, axis=1)) * u, 0.0)
-                win = KernelWindow(r + n2, x2, h, nf)
+                win = window(r + n2, x2, h, nf)
                 rec['well2'] = win.well
                 if win.well:
                     compare('fit 2', float(np.sqrt((x2 * (z - zr)**2).sum())), kernel_tolerance(win, bool(flags[b, 1]), int(iters[b, 1])))
@@ -455,7 +460,7 @@ def check_filling_chain(prob, measure=None):
             w = np.repeat(W, 32, axis=1)
             wb = w[:, h:]
             assert np.isfinite(x[b]).all() and (x[b][wb == 0] == 0).all(), f'mask filling: the output where W = 0, {where}'
-            win = KernelWindow(z, w, h, nf, joint=False)
+            win = window(z, w, h, nf, joint=False)
             rec['well3'] = win.well
             if win.well and (np.abs(z).max() > 0):
                 xr = ref.outer(z, W)
@@ -486,6 +491,15 @@ def test_mask_filling_kernels(iteration=0, rng=None):
     section comment)."""
     rng = _default_rng(rng)
     check_filling_chain(random_filling_problem(rng))
+
+
+def test_mask_filling_large(iteration=0, rng=None):
+    """On one iteration in LARGE_EVERY, one random chain of blocks of one of LARGE_SHAPES through
+    MaskFillingJointDetrender, against the reference."""
+    if iteration % LARGE_EVERY:
+        return
+    rng = _default_rng(rng)
+    check_filling_chain(random_filling_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
 
 
 # ------------------------------------------------------------------------------------------------

@@ -154,21 +154,32 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
     return (out, lam)
 
 
-def row_fits(y, x, A):
-    """The weighted least-squares fit of each row of ``y`` by the columns of ``A``, row by row.
+def gram_matrices(x, A):
+    """The weighted Gram matrices A^T diag(x[r]) A, for every row r of the weights ``x`` (nrows, n) and
+    the columns of ``A`` (n, p): an array of shape (nrows, p, p)."""
+    (n, p) = A.shape
+    return (x @ (A[:, :, None] * A[:, None, :]).reshape(n, p*p)).reshape(-1, p, p)
 
-    ``y`` has shape (..., nrows, n), ``x`` (the weights, >= 0) shape (nrows, n), ``A`` shape (n, p). Returns
-    the fits, the shape of ``y``, defined at every sample. ``y`` is not used where x == 0. The
-    pseudo-inverse is :func:`joint_detrend`'s: per row, eigenvalues of the Gram matrix scaled to unit
-    diagonal, dropped below :data:`RCOND` times the largest."""
-    xy = np.where(x > 0, x * np.where(x > 0, y, 0.0), 0.0)
-    G = np.einsum('rn,ni,nj->rij', x, A, A)
+
+def gram_pinv(G):
+    """The pseudo-inverse of each symmetric matrix of ``G`` (n, p, p), by :func:`joint_detrend`'s rule:
+    eigenvalues of the matrix scaled to unit diagonal, dropped below :data:`RCOND` times the largest."""
     g = np.einsum('rii->ri', G)
     s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
     (lam, V) = np.linalg.eigh(s[:, :, None] * G * s[:, None, :])
     keep = lam > RCOND * np.maximum(lam[:, -1:], 1.0e-300)
     inv = np.where(keep, 1.0 / np.where(keep, lam, 1.0), 0.0)
-    coeffs = s * np.einsum('rij,rj,rkj,...rk->...ri', V, inv, V, s * (xy @ A), optimize=True)
+    return s[:, :, None] * ((V * inv[:, None, :]) @ np.swapaxes(V, 1, 2)) * s[:, None, :]
+
+
+def row_fits(y, x, A):
+    """The weighted least-squares fit of each row of ``y`` by the columns of ``A``, row by row.
+
+    ``y`` has shape (..., nrows, n), ``x`` (the weights, >= 0) shape (nrows, n), ``A`` shape (n, p). Returns
+    the fits, the shape of ``y``, defined at every sample. ``y`` is not used where x == 0. A direction
+    that the weights do not constrain is dropped (:func:`gram_pinv`)."""
+    xy = np.where(x > 0, x * np.where(x > 0, y, 0.0), 0.0)
+    coeffs = np.einsum('rij,...rj->...ri', gram_pinv(gram_matrices(x, A)), xy @ A, optimize=True)
     return coeffs @ A.T
 
 
@@ -185,6 +196,78 @@ def one_pass_detrend(d, x, nt_node, nfreq_intervals):
     valid = (x > 0)
     r = np.where(valid, np.where(valid, d, 0.0) - row_fits(d, x, At), 0.0)
     return np.where(valid, r - np.swapaxes(row_fits(np.swapaxes(r, -1, -2), x.T, Af), -1, -2), 0.0)
+
+
+def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
+    """:func:`joint_detrend` for windows that are too large for its dense Gram matrix (thousands of samples,
+    1000 channels), by conjugate gradients in float64.
+
+    The time coefficients are eliminated, ``a = G_a^+ A_t^T X (d - A_f b)``, which leaves the linear system
+    ``S b = A_f^T X (1 - P_t) d`` for the frequency coefficients, with P_t the time fit alone and ``S = G_b -
+    A_f^T X P_t A_f``. It is solved with the per-sample Gram matrices G_b as preconditioner, until the
+    relative residual, in the norm of ``G_b^+``, is at most ``tol``. S is singular, but the right-hand side
+    has no part in its null space, so the fitted baseline at valid samples is the projection's. (Rounding
+    puts a little there, on which the iterations diverge in the end: the best iterate is kept.)
+
+    The arguments are :func:`joint_detrend`'s, for one fit (``d`` of shape (nfreq, nt)). Returns
+    ``(out, info)``: ``out`` as there, and a dict with
+
+    - ``relres``: the relative residual of the result, 0 if there was nothing to solve. It can be above
+      ``tol`` on a poorly constrained window: the caller must check;
+    - ``history``: the relative residual after each iteration;
+    - ``rz0``, ``vv``: the squared norms, r.G_b^+ r, of the right-hand side, and of A_f^T X d;
+    - ``mu``: the smallest eigenvalue of ``G_b^+ S`` that the iterations saw (a Ritz value: an upper bound
+      for the smallest nonzero one, and close to it if the data excite it); 1 without iterations.
+    """
+    valid = (x > 0)
+    At = basis_matrix(x.shape[1], x.shape[1] // nt_node)
+    Af = basis_matrix(x.shape[0], nfreq_intervals)
+    Gb = gram_matrices(x.T, Af)
+    (Gai, Gbi) = (gram_pinv(gram_matrices(x, At)), gram_pinv(Gb))
+    d = np.where(valid, d, 0.0)
+
+    def time_fit(y):             # of data that the weights have been applied to: y = x * data
+        return np.einsum('fij,fj->fi', Gai, y @ At) @ At.T
+    def precondition(r):
+        return np.einsum('tij,tj->ti', Gbi, r)
+
+    v = (x * d).T @ Af
+    vv = float(np.sum(v * precondition(v)))
+    r = v - (x * time_fit(x * d)).T @ Af
+    z = precondition(r)
+    (b, p, rz0) = (np.zeros_like(r), z, float(np.sum(r * z)))
+    (rz, best) = (rz0, (rz0, b, 0))                    # best: its residual, coefficients and iteration count
+    (alphas, betas) = ([], [])
+    # If the time fit explains the data, the right-hand side is rounding (a relative 1e-13 at most, here
+    # squared): nothing to solve.
+    floor = 1.0e-26 * vv
+    while (rz > tol**2 * rz0 + floor) and (len(alphas) < maxiter) and (rz < 1.0e4 * best[0]):
+        q = np.einsum('tij,tj->ti', Gb, p) - (x * time_fit(x * (Af @ p.T))).T @ Af
+        pq = float(np.sum(p * q))
+        if pq <= 0:
+            break
+        alphas.append(rz / pq)
+        b = b + alphas[-1] * p
+        r = r - alphas[-1] * q
+        z = precondition(r)
+        rz_new = float(np.sum(r * z))
+        betas.append(rz_new / rz)
+        p = z + betas[-1] * p
+        rz = rz_new
+        if rz < best[0]:
+            best = (rz, b, len(alphas))
+
+    (rz, b, n) = best
+    freq = Af @ b.T
+    out = np.where(valid, d - freq - time_fit(x * (d - freq)), 0.0)
+
+    # The tridiagonal (Lanczos) matrix of the first n iterations, whose eigenvalues are the Ritz values.
+    (al, be) = (np.array(alphas), np.maximum(betas, 0.0))
+    ritz = np.diag(1/al[:n] + np.append(0.0, be[:n-1] / al[:n-1])) if (n > 0) else np.eye(1)
+    off = np.sqrt(be[:max(n-1, 0)]) / al[:max(n-1, 0)]
+    mu = float(np.linalg.eigvalsh(ritz + np.diag(off, 1) + np.diag(off, -1))[0])
+    relres = float(np.sqrt(max(rz, 0.0) / rz0)) if (rz > floor) else 0.0
+    return (out, dict(relres=relres, history=np.sqrt(np.cumprod(be)), rz0=rz0, vv=vv, mu=mu))
 
 
 class ReferenceJointDetrender:

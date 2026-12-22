@@ -49,10 +49,12 @@ class ReferenceMaskFillingJointDetrender:
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, w_clamp,
-                 variance_floor):
+                 variance_floor, joint_fit=joint_detrend):
         """The geometry is :class:`ReferenceJointDetrender`'s, with every length a multiple of 32.
         ``var_weight`` and ``w_clamp`` are the estimator's rates per segment (BonsaiMaskFiller has the
-        formulas from the timescales); ``variance_floor`` is in (0, 1]."""
+        formulas from the timescales); ``variance_floor`` is in (0, 1]. ``joint_fit`` computes the first two
+        fits: :func:`joint_detrend`, or :func:`joint_detrend_cg` for windows too large for it (which takes
+        no leading axes)."""
         # Checks the geometry, and builds the window.
         self.jd = ReferenceJointDetrender(nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
         if any(n % BLOCK for n in (nt_unpadded, nt_postpadding, nt_node)):
@@ -63,6 +65,7 @@ class ReferenceMaskFillingJointDetrender:
         (self.nfreq, self.nt_node, self.nfreq_intervals) = (self.jd.nfreq, self.jd.nt_node, self.jd.nfreq_intervals)
         (self.nt_unpadded, self.nt_padded, self.nt_window) = (self.jd.nt_unpadded, self.jd.nt_padded, self.jd.nt_window)
         self.variance_floor = float(variance_floor)
+        self.joint_fit = joint_fit
         # Only its running estimates are used: its fill, and so its seed, do not matter.
         self.estimator = ReferenceBonsaiMaskFillingKernel(self.nfreq, BLOCK, var_weight, w_clamp, 0.5, seed=0)
 
@@ -93,7 +96,7 @@ class ReferenceMaskFillingJointDetrender:
 
     def fit1(self, d, m):
         """The residual of the first fit: 0 at masked samples."""
-        return joint_detrend(d, m.astype(np.float64), self.nt_node, self.nfreq_intervals)[0]
+        return self.joint_fit(d, m.astype(np.float64), self.nt_node, self.nfreq_intervals)[0]
 
     def estimate(self, r, m, pstate, var_est, failed1=False):
         """Bonsai's estimator over the unpadded block. Returns (V, W, new_var_est), V and W per segment
@@ -133,8 +136,8 @@ class ReferenceMaskFillingJointDetrender:
             return n1 + 0 * r
         x2 = np.where(m, per_sample(w2), 0.0)
         n2 = np.where(m, np.sqrt(3 * per_sample(var2)) * u, 0.0)
-        # joint_detrend() returns r + n2 - fit at valid samples.
-        (res, _) = joint_detrend(r + n2, x2, self.nt_node, self.nfreq_intervals)
+        # joint_fit() returns r + n2 - fit at valid samples.
+        (res, _) = self.joint_fit(r + n2, x2, self.nt_node, self.nfreq_intervals)
         return np.where(x2 > 0, res - n2, n1)
 
     def outer(self, z, W):
