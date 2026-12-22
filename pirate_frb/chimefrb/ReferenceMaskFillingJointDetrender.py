@@ -29,8 +29,8 @@ class ReferenceMaskFillingJointDetrender:
     4. :meth:`fill`: the joint fit with weights M/Nhat, on ``r`` plus noise ``n''`` of variance ``2 Nhat -
        V``. At valid samples ``z = r - fit``; at masked ones ``z`` is noise ``n'`` of variance V. If V is
        the true variance, z has the covariance of unmasked, detrended noise, whatever the mask.
-    5. :meth:`outer`: ``x = W (1 - P_f)(1 - P_t) z``, with P_t and P_f the time fit and the frequency fit
-       alone, weighted by W (never by the mask). x on the padded block is the output.
+    5. :meth:`outer`: ``x = W D_W^(f) D_W^(t) z``, where ``D_W^(t)`` subtracts the time fit alone and ``D_W^(f)``
+       the frequency fit alone, both weighted by W (never by the mask). x on the padded block is the output.
 
     :meth:`apply` runs them on one block. Each can also be called on its own; :meth:`fit1`, :meth:`fill`
     and :meth:`outer` are linear in the data and the noise, and take any number of leading axes there.

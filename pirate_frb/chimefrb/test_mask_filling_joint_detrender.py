@@ -90,18 +90,19 @@ def _row_projections(x, A):
 
 
 def _outer_matrix(w, h, nf):
-    """W (1 - P_f)(1 - P_t) as a dense matrix over the samples (f, t), f major, for weights w (nfreq, nt)."""
+    """The outer operator W D_W^(f) D_W^(t) (the time fit, then the frequency fit of what it leaves) as a dense
+    matrix over the samples (f, t), f major, for weights w (nfreq, nt)."""
     (F, T) = w.shape
-    Pt = _row_projections(w, basis_matrix(T, T // h))         # (F, T, T)
-    Pf = _row_projections(w.T, basis_matrix(F, nf))           # (T, F, F)
+    Bt = _row_projections(w, basis_matrix(T, T // h))         # B_W^(t), per channel: (F, T, T)
+    Bf = _row_projections(w.T, basis_matrix(F, nf))           # B_W^(f), per sample: (T, F, F)
     (i, j) = (np.arange(F), np.arange(T))
-    Qt = np.zeros((F, T, F, T))
-    Qt[i, :, i, :] = np.eye(T) - Pt
-    Qf = np.zeros((F, T, F, T))
-    Qf[:, j, :, j] = np.eye(F) - Pf
+    Dt = np.zeros((F, T, F, T))
+    Dt[i, :, i, :] = np.eye(T) - Bt
+    Df = np.zeros((F, T, F, T))
+    Df[:, j, :, j] = np.eye(F) - Bf
     n = F * T
-    left = (w > 0).reshape(n, 1) * Qt.reshape(n, n)           # what the time fit leaves; 0 where w is 0
-    return w.reshape(n, 1) * (Qf.reshape(n, n) @ left)
+    left = (w > 0).reshape(n, 1) * Dt.reshape(n, n)           # what the time fit leaves; 0 where w is 0
+    return w.reshape(n, 1) * (Df.reshape(n, n) @ left)
 
 
 # Tolerances of check_recipe(): errors of covariances of order 1 (see there), in float64. The pseudo-
@@ -118,7 +119,7 @@ def check_recipe(ref, m, V, W, failed=False, measure=None):
       - Proposition R(b): Cov(z) = N + M Delta P^T + P Delta M, with N = diag(V), Delta = Nhat - N, and P
         the masked fit with weights M/Nhat. Where no floor binds, this is N (Theorem E): the mask is
         invisible;
-      - Theorem E(ii): Cov(x) = O Cov(z) O^T, for O = W (1 - P_f)(1 - P_t);
+      - Theorem E(ii): Cov(x) = O Cov(z) O^T, for O = W D_W^(f) D_W^(t);
       - Theorem E(iii): a spline baseline in d does not reach z;
       - A_f^T x = 0 at every sample, which holds because the frequency fit of O comes last.
 

@@ -86,8 +86,8 @@ public:
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry, as in GpuTransform.
     // dt_sample, the three timescales (seconds) and seed: as in BonsaiMaskFiller (BonsaiMaskFiller.hpp).
     // nt_node, nfreq_intervals: as in GpuJointDetrender. mask_fill_variance_floor: 'floor' above, in
-    // (0, 1]; values below 0.01 are untested, and strain the solver of fit 2. maxiter: for tests, as in
-    // GpuJointDetrender.
+    // (0, 1]; below about 0.003, some solves of fit 2 on heavily masked blocks need more than 16
+    // iterations. maxiter: for tests, as in GpuJointDetrender.
     //
     // Throws on whatever GpuTransform throws on, and on arguments that break the rules above.
     MaskFillingJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
