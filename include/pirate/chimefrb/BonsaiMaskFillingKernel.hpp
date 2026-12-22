@@ -12,7 +12,7 @@ namespace chimefrb {
 #endif
 
 
-// GpuMaskFillingKernel: the step between the RFI chain and tree gridding. A port of
+// BonsaiMaskFillingKernel: the step between the RFI chain and tree gridding. A port of
 // rf_kernels::online_mask_filler, in the form bonsai uses it (mask_fill_and_multiply()).
 //
 // For each frequency channel independently, it estimates the variance of the unmasked data,
@@ -47,7 +47,7 @@ namespace chimefrb {
 //
 //   - Random numbers are a function of (seed, beam_id, channel, absolute time sample). So the
 //     output is reproducible, and does not depend on how the data are split into launches. It
-//     agrees with fill_uniform() in pirate_frb/chimefrb/ReferenceMaskFillingKernel.py.
+//     agrees with fill_uniform() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
 //
 // The old code's random numbers come from a sequential generator, seeded from the operating
 // system, so the filled samples agree with the old code only statistically. The old code also
@@ -62,14 +62,14 @@ namespace chimefrb {
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
-struct GpuMaskFillingKernel
+struct BonsaiMaskFillingKernel
 {
     // The semantic parameters are as in the formulas above. In python, the classmethod
-    // GpuMaskFillingKernel.from_timescales() computes them from bonsai's timescales.
+    // BonsaiMaskFillingKernel.from_timescales() computes them from bonsai's timescales.
     //
     // 'warps_per_block' is a performance knob, and does not change the result.
-    GpuMaskFillingKernel(long nfreq, long nfreq_rfi, long nt, double var_weight, double w_clamp,
-                         uint64_t seed, long warps_per_block = 32);
+    BonsaiMaskFillingKernel(long nfreq, long nfreq_rfi, long nt, double var_weight, double w_clamp,
+                            uint64_t seed, long warps_per_block = 32);
 
     const long nfreq;              // frequency channels of the intensity
     const long nfreq_rfi;          // frequency channels of the RFI mask, a divisor of nfreq

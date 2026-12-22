@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Spot test: the mask filler, pirate vs rf_kernels.
 
-Compares pirate_frb.chimefrb.ReferenceMaskFillingKernel -- and GpuMaskFillingKernel, when cupy
+Compares pirate_frb.chimefrb.ReferenceBonsaiMaskFillingKernel -- and BonsaiMaskFillingKernel, when cupy
 is available, on weights 0 and 1, which its RFI mask can express -- against the AVX2 kernel of
 rf_kernels::online_mask_filler, the code that bonsai runs between the RFI chain and the
 dedispersion transform.
@@ -14,7 +14,7 @@ WHAT IS COMPARED, starting from a zero state, at the production parameters and a
 
   - the state (V, D, W) after every block of 32 samples (or every fourth block, on the GPU),
     to roundoff. The old code and the GPU are float32 and the reference is float64, so the
-    tolerances are those of the unit test (pirate_frb/chimefrb/test_mask_filling_kernel.py).
+    tolerances are those of the unit test (pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py).
     For weights 0 and 1, the block average of the weights has no rounding. Then the old code
     and the GPU do the same float32 operations on W, and W is compared exactly. If w_clamp is
     also a power of two, then W has no rounding anywhere, and the old code is compared with
@@ -41,9 +41,10 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
-from pirate_frb.chimefrb import ReferenceMaskFillingKernel
-from pirate_frb.chimefrb.test_mask_filling_kernel import (EPS, random_config, random_intensity, random_weights,
-                                                          reference_history, state_tolerance, uniform_sigmas)
+from pirate_frb.chimefrb import ReferenceBonsaiMaskFillingKernel
+from pirate_frb.chimefrb.test_bonsai_mask_filling_kernel import (EPS, random_config, random_intensity,
+                                                                 random_weights, reference_history, state_tolerance,
+                                                                 uniform_sigmas)
 from pirate_frb.chimefrb.utils import pack_rfi_mask
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -65,7 +66,7 @@ CONFIGS = ([('production', VAR_WEIGHT, W_CLAMP, 0.5, True),
 
 
 def run_gpu(cp, Gpu, intensity, weights, params, seed, beam_id):
-    """Runs GpuMaskFillingKernel 128 samples at a time, from a zero state, with the RFI mask that
+    """Runs BonsaiMaskFillingKernel 128 samples at a time, from a zero state, with the RFI mask that
     has a good sample where the weight is 1 (the weights must be 0 or 1). 'params' is
     (var_weight, w_clamp). Returns (out, hist), where 'hist' is the state after every fourth
     block, (3, F, NB/4)."""
@@ -136,8 +137,8 @@ def main():
     gpu = None
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuMaskFillingKernel
-        gpu = (cp, GpuMaskFillingKernel)
+        from pirate_frb.chimefrb import BonsaiMaskFillingKernel
+        gpu = (cp, BonsaiMaskFillingKernel)
     except ImportError:
         t.note("cupy not available: comparing the numpy reference only")
 
@@ -162,7 +163,7 @@ def main():
 
         # ---- The state history.
         state0 = np.zeros((3, F))
-        ref1 = ReferenceMaskFillingKernel(F, 32, lam, c, cut, seed)
+        ref1 = ReferenceBonsaiMaskFillingKernel(F, 32, lam, c, cut, seed)
         (out, hist) = reference_history(ref1, state0, intensity, weights, beam_id, 0)
         dyadic = binary and (np.log2(c) % 1 == 0)
         check_state(t, 'old vs reference', old_hist, hist, weights, c, 1, dyadic)

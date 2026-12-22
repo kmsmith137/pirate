@@ -1,5 +1,5 @@
-"""Python method injections for GpuMaskFillingKernel (a C++ class, see
-src_lib/chimefrb/MaskFillingKernel.cu).
+"""Python method injections for BonsaiMaskFillingKernel (a C++ class, see
+src_lib/chimefrb/BonsaiMaskFillingKernel.cu).
 
 In a file of its own, rather than in cpp_transforms.py with the other kernels, because this
 is a step AFTER the transforms -- it turns the (intensity, rfi_mask) pair that a chain leaves
@@ -8,16 +8,16 @@ behind into the one array that is dedispersed -- rather than part of the transfo
 
 import ksgpu
 
-from ..pirate_pybind11 import GpuMaskFillingKernel
+from ..pirate_pybind11 import BonsaiMaskFillingKernel
 
 
-@ksgpu.inject_methods(GpuMaskFillingKernel)
-class GpuMaskFillingKernelInjections:
-    # No class docstring here: GpuMaskFillingKernel's docstring lives in the pybind11 binding
+@ksgpu.inject_methods(BonsaiMaskFillingKernel)
+class BonsaiMaskFillingKernelInjections:
+    # No class docstring here: BonsaiMaskFillingKernel's docstring lives in the pybind11 binding
     # (option 1 in notes/docstrings.md).
 
     # Save reference to C++ method
-    _cpp_launch = GpuMaskFillingKernel.launch
+    _cpp_launch = BonsaiMaskFillingKernel.launch
 
     def launch(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None):
         """GPU kernel launch (async, does not sync stream).
@@ -65,7 +65,7 @@ class GpuMaskFillingKernelInjections:
 
     @classmethod
     def from_timescales(cls, nfreq, nfreq_rfi, nt, dt_sample, variance_timescale, reweighting_timescale, seed):
-        """Constructs a GpuMaskFillingKernel from the parameters in a bonsai config file. All
+        """Constructs a BonsaiMaskFillingKernel from the parameters in a bonsai config file. All
         times are in seconds.
 
         The production CHIME config has ``dt_sample=0.00098304``, ``variance_timescale=200``

@@ -40,14 +40,14 @@ import threading
 
 import numpy as np
 
-from . import (AssembledChunk, AssembledChunkReader, ChimePreDedisperser, ExamplePythonTransform,
-               GpuMaskFillingKernel, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
+from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFillingKernel, ChimePreDedisperser,
+               ExamplePythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
 from .testutils import ToyStatefulTransform
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_assembled_chunk import Chunk, random_chunk_data
 from .test_assembled_chunk_reader import TempChunkFiles
-from .test_mask_filling_kernel import random_config as random_filler_config, random_stream
+from .test_bonsai_mask_filling_kernel import random_config as random_filler_config, random_stream
 from .testutils import default_rng as _default_rng
 from .utils import pack_rfi_mask
 
@@ -336,12 +336,12 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
 
 
 def random_filler(rng, nfreq, nfreq_rfi, nt_unpadded):
-    """A GpuMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, nt_unpadded), with random
-    parameters and seed (test_mask_filling_kernel's generators)."""
+    """A BonsaiMaskFillingKernel for a chain of geometry (nfreq, nfreq_rfi, nt_unpadded), with random
+    parameters and seed (test_bonsai_mask_filling_kernel's generators)."""
     (var_weight, w_clamp) = random_filler_config(rng)[2:4]
     seed = random_stream(rng)[0]
     warps = int(rng.choice([4, 8, 16, 32]))
-    return GpuMaskFillingKernel(nfreq, nfreq_rfi, nt_unpadded, var_weight, w_clamp, seed, warps)
+    return BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt_unpadded, var_weight, w_clamp, seed, warps)
 
 
 def check_run(cp, rng, verbose):
@@ -458,7 +458,7 @@ def check_errors(cp, rng):
         assert ChimePreDedisperser(chain_other, 1.0).cuda_device_id == other
 
     # A filler of the wrong shape, or not a filler.
-    filler = lambda nf, nr, ntm: GpuMaskFillingKernel(nf, nr, ntm, 0.01, 1.0e-3, 137)
+    filler = lambda nf, nr, ntm: BonsaiMaskFillingKernel(nf, nr, ntm, 0.01, 1.0e-3, 137)
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(2 * nfreq, nfreq_coarse, cpb * nt))
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq, cpb * nt))
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, filler=filler(nfreq, nfreq_coarse, cpb * nt + 128))

@@ -1,4 +1,4 @@
-#include "../../include/pirate/chimefrb/MaskFillingKernel.hpp"
+#include "../../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 
 #include <cmath>
 #include <vector>
@@ -56,7 +56,7 @@ __device__ __forceinline__ float warp_sum(float x)
 
 
 // The counter-based random number generator Philox4x32-10 (Salmon et al, SC11). Must be kept
-// in sync with philox4x32_10() in pirate_frb/chimefrb/ReferenceMaskFillingKernel.py.
+// in sync with philox4x32_10() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
 __device__ __forceinline__ uint4 philox4x32_10(uint4 c, uint2 k)
 {
     #pragma unroll
@@ -117,7 +117,7 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
         // This lane processes absolute time samples 128*q + 32*j + lane, with 0 <= j < 4. The
         // Philox counter is 64 bits of time (32*q + lane), 32 bits of frequency, and 32 bits of
         // beam, and 'j' selects one of the four random words. Must be kept in sync with
-        // fill_uniform() in pirate_frb/chimefrb/ReferenceMaskFillingKernel.py.
+        // fill_uniform() in pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py.
 
         const uint64_t c = ((t0 + t) >> 2) + lane;
         const uint4 r4 = philox4x32_10(make_uint4(uint(c), uint(c >> 32), uint(f), beam_id), key);
@@ -194,12 +194,12 @@ static long _checked_nfreq(long nfreq, long nfreq_rfi, long nt, double var_weigh
     else
         return nfreq;
 
-    throw runtime_error("GpuMaskFillingKernel: " + ss.str());
+    throw runtime_error("BonsaiMaskFillingKernel: " + ss.str());
 }
 
 
-GpuMaskFillingKernel::GpuMaskFillingKernel(long nfreq_, long nfreq_rfi_, long nt_, double var_weight_,
-                                           double w_clamp_, uint64_t seed_, long warps_per_block_) :
+BonsaiMaskFillingKernel::BonsaiMaskFillingKernel(long nfreq_, long nfreq_rfi_, long nt_, double var_weight_,
+                                                 double w_clamp_, uint64_t seed_, long warps_per_block_) :
     nfreq(_checked_nfreq(nfreq_, nfreq_rfi_, nt_, var_weight_, w_clamp_, warps_per_block_)),
     nfreq_rfi(nfreq_rfi_),
     nt(nt_),
@@ -239,13 +239,13 @@ static void _check_array(const Array<T> &arr, const char *name, long nrows, long
     else
         return;
 
-    throw runtime_error("GpuMaskFillingKernel: " + ss.str());
+    throw runtime_error("BonsaiMaskFillingKernel: " + ss.str());
 }
 
 
-void GpuMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
-                                  const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                  long beam_id, long t0, cudaStream_t stream) const
+void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
+                                     const Array<float> &intensity, const Array<uint> &rfi_mask,
+                                     long beam_id, long t0, cudaStream_t stream) const
 {
     _check_array(out, "out", nfreq, nt);
     _check_array(intensity, "intensity", nfreq, nt);
@@ -304,8 +304,8 @@ static void _time_one(const string &what, long warps_per_block, Array<float> &ou
     const double nbytes = 4.0 * (intensity.size + out.size + rfi_mask.size);
 
     // The production parameters, rounded. They do not affect the timing.
-    GpuMaskFillingKernel k(nfreq, nfreq_rfi, nt, /*var_weight=*/0.01, /*w_clamp=*/1.0e-4,
-                           /*seed=*/137, warps_per_block);
+    BonsaiMaskFillingKernel k(nfreq, nfreq_rfi, nt, /*var_weight=*/0.01, /*w_clamp=*/1.0e-4,
+                              /*seed=*/137, warps_per_block);
 
     KernelTimer kt(niter_timing, 1);
     double dt = 0.0;
@@ -323,7 +323,7 @@ static void _time_one(const string &what, long warps_per_block, Array<float> &ou
 }
 
 
-void GpuMaskFillingKernel::time_selected()
+void BonsaiMaskFillingKernel::time_selected()
 {
     // The production geometry: one beam, and one 4096-sample block of the RFI chain. The arrays
     // are much larger than the L40S's 96 MB L2, so the bandwidths are for DRAM.
@@ -331,7 +331,7 @@ void GpuMaskFillingKernel::time_selected()
     const long nfreq_rfi = 1024;
     const long nt = 4096;
 
-    cout << "\nGpuMaskFillingKernel::time_selected()\n"
+    cout << "\nBonsaiMaskFillingKernel::time_selected()\n"
          << "    (nfreq, nfreq_rfi, nt) = (" << nfreq << ", " << nfreq_rfi << ", " << nt
          << "), half of the samples masked" << endl;
 

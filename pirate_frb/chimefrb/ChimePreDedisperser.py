@@ -4,7 +4,7 @@ runs the mask filler on the chain's output, making the dedisperser's input.
 
 The driver that turns the pieces of this subpackage into the front half of the old CHIME
 search: chunks in (AssembledChunkReader), decode (ChimeDequantizationKernel), the chain
-(Pipeline), the mask out (RfiMaskExtractor), and the mask filler (GpuMaskFillingKernel), whose
+(Pipeline), the mask out (RfiMaskExtractor), and the mask filler (BonsaiMaskFillingKernel), whose
 output goes to ChimeDedisperser. See the class docstring for the contract, and
 'pirate_frb cfrb reproduce_rfimask' for the comparison against the masks the telescope saved.
 """
@@ -15,7 +15,7 @@ import numpy as np
 
 from .cpp_transforms import GpuTransform
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from .GpuMaskFillingKernel import GpuMaskFillingKernel
+from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
 
 class ChimePreDedisperser:
@@ -59,7 +59,7 @@ class ChimePreDedisperser:
     thread blocked in either call. Use it as a context manager to have ``stop()`` called on the
     way out.
 
-    THE MASK FILLER. With a ``filler`` (a :class:`GpuMaskFillingKernel`), every block's chain
+    THE MASK FILLER. With a ``filler`` (a :class:`BonsaiMaskFillingKernel`), every block's chain
     is followed by one launch of the filler on the block's unpadded part, with the block's beam
     id and absolute time (``beam_id``, ``block_t0``), and a ``state`` that is zero at the start
     and carried from block to block. Its output ``x`` is what :meth:`ChimeDedisperser.process_chunk`
@@ -112,7 +112,7 @@ class ChimePreDedisperser:
     Attributes (read-only):
 
     - ``pipeline`` -- the chain, and ``extractor`` -- its RfiMaskExtractor.
-    - ``filler`` -- the GpuMaskFillingKernel, or None.
+    - ``filler`` -- the BonsaiMaskFillingKernel, or None.
     - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``,
       ``nt_padded`` -- the block's geometry, from the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
@@ -154,7 +154,7 @@ class ChimePreDedisperser:
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
             pass 1e-4 to reproduce the real-time masks, 1 to see whether they reproduce
             without it.
-        filler : GpuMaskFillingKernel or None, optional
+        filler : BonsaiMaskFillingKernel or None, optional
             The mask filler to run after the chain on every block (see the class docstring),
             with ``(nfreq, nfreq_rfi, nt)`` equal to the chain's ``(nfreq, nfreq_rfi, nt_unpadded)``,
             since it runs on the block's unpadded part. Its seed is the caller's choice. With a
@@ -212,8 +212,8 @@ class ChimePreDedisperser:
             raise ValueError(f'ChimePreDedisperser: expected a positive finite prescale, got {prescale!r}')
 
         if filler is not None:
-            if not isinstance(filler, GpuMaskFillingKernel):
-                raise TypeError(f'ChimePreDedisperser: expected filler to be a GpuMaskFillingKernel'
+            if not isinstance(filler, BonsaiMaskFillingKernel):
+                raise TypeError(f'ChimePreDedisperser: expected filler to be a BonsaiMaskFillingKernel'
                                 f' or None, got {type(filler).__name__}')
             if (filler.nfreq, filler.nfreq_rfi, filler.nt) != (pipeline.nfreq, pipeline.nfreq_rfi, pipeline.nt_unpadded):
                 raise ValueError(f'ChimePreDedisperser: the filler has (nfreq, nfreq_rfi, nt) = ({filler.nfreq},'

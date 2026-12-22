@@ -180,8 +180,8 @@ output, the per-frequency and total counts of unmasked samples: their consumers 
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
 
-The other step after a chain is `GpuMaskFillingKernel`
-(`include/pirate/chimefrb/MaskFillingKernel.hpp`), the port of `rf_kernels::online_mask_filler`
+The other step after a chain is `BonsaiMaskFillingKernel`
+(`include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp`), the port of `rf_kernels::online_mask_filler`
 in the form bonsai uses it. It turns the chain's intensity and RFI mask into the one array
 that is dedispersed: masked samples are replaced by noise, with a running estimate of the
 channel's variance, and the result is multiplied by a slowly varying weight. It reads the mask
@@ -370,7 +370,7 @@ number of chunks, and at most one block. The class also owns the chain's pstate,
 construction. `pirate_frb cfrb reproduce_rfimask` runs it over an acquisition and compares
 against the saved masks (of the processed files: with postpadding, it lists the last block's
 files as not compared).
-Given a `GpuMaskFillingKernel`, it is the whole front end of a search: after the chain, every
+Given a `BonsaiMaskFillingKernel`, it is the whole front end of a search: after the chain, every
 block goes through the filler, whose state the class owns, and whose output `x` is
 `ChimeDedisperser`'s input. The class runs on the stream it is given (`stream=`), by default the
 cupy stream current when it is built, as `ChimeDedisperser` does; its GPU arrays (`x`, `state`,

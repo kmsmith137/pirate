@@ -35,7 +35,7 @@ def variance_record_from_state(state, nfreq_bins):
     ----------
     state : numpy.ndarray or cupy.ndarray
         Shape ``(3, nfreq)``, with rows V, D, W: the state array of
-        :class:`GpuMaskFillingKernel`, after the chunk. A cupy array is reduced on the GPU, and
+        :class:`BonsaiMaskFillingKernel`, after the chunk. A cupy array is reduced on the GPU, and
         only the result is copied (which synchronizes).
     nfreq_bins : int
         Number of frequency bins, ``1 <= nfreq_bins <= nfreq``.

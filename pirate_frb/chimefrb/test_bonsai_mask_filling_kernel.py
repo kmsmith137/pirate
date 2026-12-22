@@ -1,9 +1,9 @@
-"""Randomized unit tests for GpuMaskFillingKernel, and the data generators they share with
+"""Randomized unit tests for BonsaiMaskFillingKernel, and the data generators they share with
 misc/chimefrb/spot_checks/rfi_mask_fill/.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
-The kernel is compared with ReferenceMaskFillingKernel, in every element of the state and of
+The kernel is compared with ReferenceBonsaiMaskFillingKernel, in every element of the state and of
 the output, including the filled samples, since the two use the same random numbers. The
 kernel takes an RFI mask with nfreq_rfi channels, each covering r = nfreq/nfreq_rfi channels of
 the intensity (r is drawn from 1 to 16), and the reference takes float32 weights: it gets weight
@@ -50,8 +50,8 @@ draws was 0.02 to 0.04 for each of the four.
 
 import numpy as np
 
-from . import GpuMaskFillingKernel
-from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel, fill_uniform, philox4x32_10
+from . import BonsaiMaskFillingKernel
+from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel, fill_uniform, philox4x32_10
 from ..utils import atomic_print
 from .test_assembled_chunk import _expect_raise
 from .testutils import (BASE_KINDS, assert_same_bits, default_rng as _default_rng, fill_masked_samples,
@@ -123,8 +123,8 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
     'ones' and 'binary', so that many 32-sample blocks have no masked sample, as in real data.
     Otherwise half of the channels are rescaled, and a few percent of the weights are set to
     exactly float32(w_cutoff), or to one of its two neighbors: 'w > w_cutoff' is the only sharp
-    decision that ReferenceMaskFillingKernel makes. (The unit tests use binary=True, since
-    GpuMaskFillingKernel takes a mask; the spot check rfi_mask_fill uses both.)
+    decision that ReferenceBonsaiMaskFillingKernel makes. (The unit tests use binary=True, since
+    BonsaiMaskFillingKernel takes a mask; the spot check rfi_mask_fill uses both.)
     """
     w = np.empty((nfreq, nt), dtype=np.float32)
     names = list(WEIGHT_PATTERNS)
@@ -206,7 +206,7 @@ def state_tolerance(weights, state0, want, w_clamp):
 
 
 def reference_history(ref1, state0, intensity, weights, beam_id, t0):
-    """Runs the reference block by block. 'ref1' is a ReferenceMaskFillingKernel with nt=32,
+    """Runs the reference block by block. 'ref1' is a ReferenceBonsaiMaskFillingKernel with nt=32,
     and the arrays have any number of blocks.
 
     Returns (out, hist), both float64: the output (nfreq, nt), and the state after every block,
@@ -300,7 +300,7 @@ def _random_window(cp, rng, arr):
 
 
 def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_place):
-    """Runs k, a GpuMaskFillingKernel with any nt, on numpy arrays, in pieces of the time axis: the
+    """Runs k, a BonsaiMaskFillingKernel with any nt, on numpy arrays, in pieces of the time axis: the
     pieces are between consecutive elements of 'edges'. The arrays are windows of larger arrays
     (_random_window()), and 'out' is the intensity if 'in_place'. Returns numpy arrays (out,
     state), and checks that nothing else is written."""
@@ -313,7 +313,7 @@ def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_pl
     big_state[1:4] = cp.asarray(state)
 
     for (a, b) in zip(edges[:-1], edges[1:]):
-        kab = GpuMaskFillingKernel(k.nfreq, k.nfreq_rfi, b-a, k.var_weight, k.w_clamp, k.seed, k.warps_per_block)
+        kab = BonsaiMaskFillingKernel(k.nfreq, k.nfreq_rfi, b-a, k.var_weight, k.w_clamp, k.seed, k.warps_per_block)
         kab.launch(go[:, a:b], big_state[1:4], gi[:, a:b], gm[:, a//32:b//32], beam_id, t0+a)
     cp.cuda.get_current_stream().synchronize()
 
@@ -332,7 +332,7 @@ def _assert_equal(got, want, what, tag):
         bad = ~(g == w)        # true for NaN
         if bad.any():
             i = tuple(int(n) for n in np.argwhere(bad)[0])
-            raise AssertionError(f'test_mask_filling_kernel: {what}: {name} differs in {int(bad.sum())} of'
+            raise AssertionError(f'test_bonsai_mask_filling_kernel: {what}: {name} differs in {int(bad.sum())} of'
                                  f' {bad.size} elements, first at {i}: {g[i]} vs {w[i]} {tag}')
 
 
@@ -345,7 +345,7 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
     (nfreq, nt) = intensity.shape
     nblocks = nt // 32
 
-    ref1 = ReferenceMaskFillingKernel(nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
+    ref1 = ReferenceBonsaiMaskFillingKernel(nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
     (want_out, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
     want_state = hist[:, :, -1]
 
@@ -371,7 +371,7 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
         bad = err > tol
         if bad.any():
             i = tuple(int(n) for n in np.argwhere(bad)[0])
-            raise AssertionError(f'test_mask_filling_kernel: {name} disagrees with the reference in'
+            raise AssertionError(f'test_bonsai_mask_filling_kernel: {name} disagrees with the reference in'
                                  f' {int(bad.sum())} of {bad.size} elements, first at {i}: got {g[i]},'
                                  f' want {w[i]}, tolerance {tol[i]:.3g} {tag}')
         ret.append(float(np.max(err / np.where(tol > 0, tol, 1.0))))
@@ -405,7 +405,7 @@ def _check_random(cp, rng, verbose):
            f' seed={seed}, beam_id={beam_id}, t0={t0}, warps={warps})')
 
     def kernel(nt_, warps_):
-        return GpuMaskFillingKernel(nfreq, nfreq_rfi, nt_, var_weight, w_clamp, seed, warps_)
+        return BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt_, var_weight, w_clamp, seed, warps_)
 
     k = kernel(nt, warps)
     base = _launch(cp, k, state0, intensity, good, beam_id, t0)
@@ -452,7 +452,7 @@ def _check_random(cp, rng, verbose):
     _check_reference(got, k, state0[:, p], intensity[p], weights[p], w_cutoff, beam_id, t0, tag)
 
     if verbose:
-        atomic_print(f'    test_mask_filling_kernel: {tag}: max error in (V,D,W,out), as a fraction of the'
+        atomic_print(f'    test_bonsai_mask_filling_kernel: {tag}: max error in (V,D,W,out), as a fraction of the'
                      f' tolerance: ' + ', '.join('%.3g' % e for e in errs))
     return errs
 
@@ -473,7 +473,7 @@ def _check_fill_statistics(cp, rng):
     state0[0] = sigma**2
     intensity = np.full((nfreq, nt), np.nan, dtype=np.float32)
     good = np.zeros((nfreq_rfi, nt), dtype=bool)
-    k = GpuMaskFillingKernel(nfreq, nfreq_rfi, nt, 0.01, 1.0e-12, seed)
+    k = BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt, 0.01, 1.0e-12, seed)
 
     u = []
     for b in (beam_id, beam_id + 1):
@@ -488,7 +488,7 @@ def _check_fill_statistics(cp, rng):
     tag = f'(seed={seed}, beam_id={beam_id}, t0={t0}, sigma={sigma:.4g})'
     assert np.abs(u[0]).max() <= 1.0 + 8*EPS, f'fill is out of range {tag}'
     for (name, s) in sigmas.items():
-        assert abs(s) < 6.0, f'test_mask_filling_kernel: fill statistics: {name} is {s:.3g} sigma off {tag}'
+        assert abs(s) < 6.0, f'test_bonsai_mask_filling_kernel: fill statistics: {name} is {s:.3g} sigma off {tag}'
 
 
 def _check_production_size(cp, rng):
@@ -497,7 +497,7 @@ def _check_production_size(cp, rng):
 
     (nfreq, nfreq_rfi, nt) = (16384, 1024, 4096)
     (seed, beam_id, t0) = random_stream(rng)
-    k = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, nt, 0.00098304, 200.0, 400.0, seed)
+    k = BonsaiMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, nt, 0.00098304, 200.0, 400.0, seed)
 
     gi = cp.random.RandomState(int(rng.integers(1 << 31))).normal(size=(nfreq, nt), dtype=cp.float32)
     good = random_weights(rng, nfreq_rfi, nt, 0.5, binary=True) > 0
@@ -510,7 +510,7 @@ def _check_production_size(cp, rng):
     # In pieces, since the reference is slow if its arrays do not fit in cache. Its cutoff is
     # bonsai's (any value in [0,1) has the same effect on weights 0 and 1).
     n = 128
-    ref = ReferenceMaskFillingKernel(nfreq, n, k.var_weight, k.w_clamp, 0.5, seed)
+    ref = ReferenceBonsaiMaskFillingKernel(nfreq, n, k.var_weight, k.w_clamp, 0.5, seed)
     for t in range(0, nt, n):
         s = slice(t, t+n)
         (want, state) = ref.apply(state, intensity[:, s], weights[:, s], beam_id, t0+t)
@@ -526,18 +526,18 @@ def _check_production_size(cp, rng):
 def _check_arguments(cp):
     """Constructor and launch() arguments. Runs on iteration 0 only."""
 
-    k = GpuMaskFillingKernel.from_timescales(8, 4, 256, 0.00098304, 200.0, 400.0, 2**63 + 137)
+    k = BonsaiMaskFillingKernel.from_timescales(8, 4, 256, 0.00098304, 200.0, 400.0, 2**63 + 137)
     assert (k.nfreq, k.nfreq_rfi, k.nt, k.seed, k.warps_per_block) == (8, 4, 256, 2**63 + 137, 32)
     assert np.allclose([k.var_weight, k.w_clamp], [0.0092508, 7.86432e-5], rtol=1.0e-5)
 
     good = dict(nfreq=8, nfreq_rfi=4, nt=256, var_weight=0.01, w_clamp=0.1, seed=0, warps_per_block=8)
-    GpuMaskFillingKernel(**good)
+    BonsaiMaskFillingKernel(**good)
     for (key, values) in (('nfreq', [0, -1, 6]), ('nfreq_rfi', [0, -1, 3, 16]), ('nt', [0, 64, 192, -128]),
                           ('var_weight', [0.0, -0.1, 0.2, np.nan]),
                           ('w_clamp', [0.0, -0.1, np.nan, np.inf]),
                           ('warps_per_block', [0, 2, 5, 64])):
         for v in values:
-            _expect_raise(f'{key} = {v}', lambda: GpuMaskFillingKernel(**{**good, key: v}))
+            _expect_raise(f'{key} = {v}', lambda: BonsaiMaskFillingKernel(**{**good, key: v}))
 
     (F, nt) = (12, 256)
 
@@ -545,10 +545,10 @@ def _check_arguments(cp):
         return cp.zeros(shape, dtype=dtype)
 
     for nfreq_rfi in (1, 2, 3, 4, 6, 12):
-        k = GpuMaskFillingKernel(F, nfreq_rfi, nt, 0.01, 0.1, 0)
+        k = BonsaiMaskFillingKernel(F, nfreq_rfi, nt, 0.01, 0.1, 0)
         k.launch(zeros(F, nt), k.make_state(), zeros(F, nt), zeros(nfreq_rfi, nt//32, dtype=cp.uint32), 0, 0)
 
-    k = GpuMaskFillingKernel(F, 4, nt, 0.01, 0.1, 0)
+    k = BonsaiMaskFillingKernel(F, 4, nt, 0.01, 0.1, 0)
 
     def launch(**kw):
         args = dict(out=zeros(F, nt), state=k.make_state(), intensity=zeros(F, nt),
@@ -600,7 +600,7 @@ def _check_arguments(cp):
         _expect_raise(f'{name} is the state', launch(**{'state': s, name: buf[:F]}))
 
 
-def test_mask_filling_kernel(iteration=0, rng=None, verbose=False):
+def test_bonsai_mask_filling_kernel(iteration=0, rng=None, verbose=False):
     import cupy as cp
 
     rng = _default_rng(rng)
@@ -609,7 +609,7 @@ def test_mask_filling_kernel(iteration=0, rng=None, verbose=False):
         _check_philox()
         _check_arguments(cp)
         _check_production_size(cp, rng)
-        atomic_print('    test_mask_filling_kernel: production (16384 x 4096) draw passed')
+        atomic_print('    test_bonsai_mask_filling_kernel: production (16384 x 4096) draw passed')
 
     _check_fill_uniform(rng)
     _check_fill_statistics(cp, rng)

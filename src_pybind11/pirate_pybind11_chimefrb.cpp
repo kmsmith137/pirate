@@ -31,7 +31,7 @@
 //   - ChimeDequantizationKernel (pirate_frb/chimefrb/ChimeDequantizationKernel.py), the step
 //     BEFORE a chain: launch() converts stream=None to the current cupy stream. Its class
 //     docstring is here (option 1), like the other kernels'.
-//   - GpuMaskFillingKernel (pirate_frb/chimefrb/GpuMaskFillingKernel.py), the step AFTER
+//   - BonsaiMaskFillingKernel (pirate_frb/chimefrb/BonsaiMaskFillingKernel.py), the step AFTER
 //     a chain: launch() converts stream=None to the current cupy stream, and the methods
 //     make_state() and from_timescales() are added.
 //
@@ -50,12 +50,12 @@
 #include "../include/pirate/chimefrb/AssembledChunk.hpp"
 #include "../include/pirate/chimefrb/AssembledChunkReader.hpp"
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
+#include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../include/pirate/chimefrb/JointDetrender.hpp"
-#include "../include/pirate/chimefrb/MaskFillingKernel.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
@@ -1247,11 +1247,11 @@ void register_chimefrb_bindings(pybind11::module &m)
             "'stream'.")
         ;
 
-    // GpuMaskFillingKernel: Python injections in GpuMaskFillingKernel.py:
+    // BonsaiMaskFillingKernel: Python injections in BonsaiMaskFillingKernel.py:
     //   - launch: converts stream=None to the current cupy stream
     //   - make_state: allocates a zeroed state array
     //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
-    py::class_<GpuMaskFillingKernel>(m, "GpuMaskFillingKernel",
+    py::class_<BonsaiMaskFillingKernel>(m, "BonsaiMaskFillingKernel",
         "The step between the RFI chain and tree gridding: turns the (intensity, rfi_mask) pair\n"
         "that a chain leaves behind into the one array that is dedispersed, on the GPU. A port\n"
         "of ``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
@@ -1301,7 +1301,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def(py::init<long, long, long, double, double, uint64_t, long>(),
             py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
             py::arg("seed"), py::arg("warps_per_block") = 32,
-            "Create a GpuMaskFillingKernel. See also :meth:`from_timescales`.\n"
+            "Create a BonsaiMaskFillingKernel. See also :meth:`from_timescales`.\n"
             "\n"
             "Args:\n"
             "    nfreq: frequency channels of the intensity\n"
@@ -1316,21 +1316,21 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Raises:\n"
             "    RuntimeError: if an argument is invalid.")
 
-        .def_readonly("nfreq", &GpuMaskFillingKernel::nfreq)
-        .def_readonly("nfreq_rfi", &GpuMaskFillingKernel::nfreq_rfi)
-        .def_readonly("nt", &GpuMaskFillingKernel::nt)
-        .def_readonly("var_weight", &GpuMaskFillingKernel::var_weight)
-        .def_readonly("w_clamp", &GpuMaskFillingKernel::w_clamp)
-        .def_readonly("seed", &GpuMaskFillingKernel::seed)
-        .def_readonly("warps_per_block", &GpuMaskFillingKernel::warps_per_block)
+        .def_readonly("nfreq", &BonsaiMaskFillingKernel::nfreq)
+        .def_readonly("nfreq_rfi", &BonsaiMaskFillingKernel::nfreq_rfi)
+        .def_readonly("nt", &BonsaiMaskFillingKernel::nt)
+        .def_readonly("var_weight", &BonsaiMaskFillingKernel::var_weight)
+        .def_readonly("w_clamp", &BonsaiMaskFillingKernel::w_clamp)
+        .def_readonly("seed", &BonsaiMaskFillingKernel::seed)
+        .def_readonly("warps_per_block", &BonsaiMaskFillingKernel::warps_per_block)
 
-        .def_static("time_selected", &GpuMaskFillingKernel::time_selected,
+        .def_static("time_selected", &BonsaiMaskFillingKernel::time_selected,
             py::call_guard<py::gil_scoped_release>(),
             "Run timing benchmarks at the production CHIME geometry (called via\n"
             "'python -m pirate_frb time --cfrb')")
 
         .def("launch",
-            [](const GpuMaskFillingKernel &self, Array<float> &out, Array<float> &state,
+            [](const BonsaiMaskFillingKernel &self, Array<float> &out, Array<float> &state,
                const Array<float> &intensity, const Array<uint> &rfi_mask, long beam_id, long t0,
                uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
@@ -1340,7 +1340,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
             "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
-            "GpuMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
+            "BonsaiMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
             "'stream'.")
         ;
 }

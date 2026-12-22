@@ -364,12 +364,12 @@ LIB_SRCFILES = \
   src_lib/chimefrb/AssembledChunk.cpp \
   src_lib/chimefrb/AssembledChunkReader.cpp \
   src_lib/chimefrb/BadChannelMask.cu \
+  src_lib/chimefrb/BonsaiMaskFillingKernel.cu \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
   src_lib/chimefrb/JointDetrender.cu \
   src_lib/chimefrb/JointDetrenderKernels.cu \
-  src_lib/chimefrb/MaskFillingKernel.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
@@ -439,12 +439,12 @@ PYFILES = \
   pirate_frb/chime/__init__.py \
   pirate_frb/chimefrb/__init__.py \
   pirate_frb/chimefrb/AssembledChunkReader.py \
+  pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
-  pirate_frb/chimefrb/GpuMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
+  pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceJointDetrender.py \
-  pirate_frb/chimefrb/ReferenceMaskFillingKernel.py \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
@@ -479,6 +479,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_assembled_chunk.py \
   pirate_frb/chimefrb/test_assembled_chunk_reader.py \
   pirate_frb/chimefrb/test_badchannel_mask.py \
+  pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_chime_dedisperser.py \
   pirate_frb/chimefrb/test_chime_dedisperser_kernels.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \
@@ -490,7 +491,6 @@ PYFILES = \
   pirate_frb/chimefrb/test_compare_runs.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_joint_detrender.py \
-  pirate_frb/chimefrb/test_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_pipeline.py \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
@@ -674,13 +674,13 @@ HFILES = \
   include/pirate/chimefrb/AssembledChunk.hpp \
   include/pirate/chimefrb/AssembledChunkReader.hpp \
   include/pirate/chimefrb/BadChannelMask.hpp \
+  include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp \
   include/pirate/chimefrb/ChimeDequantizationKernel.hpp \
   include/pirate/chimefrb/ClipperAxis.hpp \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
   include/pirate/chimefrb/JointDetrender.hpp \
   include/pirate/chimefrb/JointDetrenderKernels.hpp \
-  include/pirate/chimefrb/MaskFillingKernel.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \

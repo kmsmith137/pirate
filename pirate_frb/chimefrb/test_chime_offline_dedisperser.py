@@ -17,7 +17,7 @@ data blocks are):
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
     AssembledChunk.time_reversed()), through a second copy of the chain (with one pstate, which
-    the data blocks continue from too) and a second GpuMaskFillingKernel on each block's
+    the data blocks continue from too) and a second BonsaiMaskFillingKernel on each block's
     unpadded part, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
@@ -180,7 +180,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     none), on data of 'nblocks' blocks, of which all but the last are processed if the chain
     has postpadding. Returns a dict of what the run directory should hold."""
 
-    from . import AssembledChunk, ChimeRunningWeights, GpuMaskFillingKernel
+    from . import AssembledChunk, BonsaiMaskFillingKernel, ChimeRunningWeights
     from .ChimeDedisperser import ChimeDedisperser
     from .ChimeOfflineDedisperser import BONSAI_DT_SAMPLE, BONSAI_VARIANCE_TIMESCALE
     from .ChimeVarianceRingbuf import variance_record_from_state
@@ -198,8 +198,8 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, tau, prescale
     nproc = nblocks - (1 if (p > 0) else 0)
     # One copy of the chain for the whole sequence, prelude and data: its pstate carries over.
     oracle = OracleChain(cp, chain, cpb)
-    filler = GpuMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
-                                                  BONSAI_VARIANCE_TIMESCALE, tau, seed)
+    filler = BonsaiMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, ntime, BONSAI_DT_SAMPLE,
+                                                     BONSAI_VARIANCE_TIMESCALE, tau, seed)
     state = filler.make_state()
 
     # The sequence: the prelude's files (the first n, in reverse order, each reversed in time),

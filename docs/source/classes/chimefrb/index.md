@@ -40,7 +40,7 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain &rarr; mask filler &rar
   - Drives a stream of chunks through decode, the RFI chain and (optionally) the mask filler; hands back one RFI mask per chunk. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
-* - &emsp;&#8627;&nbsp;[`GpuMaskFillingKernel`](GpuMaskFillingKernel.md)
+* - &emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper (optional).* The mask filler: fills masked samples with noise of variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Port of `rf_kernels::online_mask_filler`.
 ```
 
@@ -212,6 +212,7 @@ elements it holds are resolved too.
 
 AssembledChunk
 AssembledChunkReader
+BonsaiMaskFillingKernel
 BonsaiRunReader
 ChimeDedisperser
 ChimeDequantizationKernel
@@ -230,7 +231,6 @@ GpuClipperBase
 GpuContainerBase
 GpuIntensityClipper
 GpuJointDetrender
-GpuMaskFillingKernel
 GpuPolynomialDetrender
 GpuPythonTransform
 GpuSplineDetrender

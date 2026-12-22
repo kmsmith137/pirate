@@ -124,7 +124,7 @@ class ChimeDedisperser:
 
     **Arrays.** All are cupy, and keep the kernels' leading beam axis, of length 1. The input
     ``x`` has frequency channel 0 at the HIGHEST frequency, as CHIME's data and
-    ``GpuMaskFillingKernel``'s output do (the plan is built with
+    ``BonsaiMaskFillingKernel``'s output do (the plan is built with
     ``input_freq_descending=True``). ``acc`` is the last chunk's sum of squares, not a running
     total: pass ``nsamples = nt_ds`` with it to :meth:`ChimeTransferMatrix.binned_mean_square`.
     :meth:`normalized_mean_square` turns it into the variance of the SNR per weight element.

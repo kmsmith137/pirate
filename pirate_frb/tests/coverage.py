@@ -1414,16 +1414,16 @@ def _sec_chimefrb(rep, ndraw):
     rep.dist('fraction of rows inside the gate band', band_frac, ('p90', 0.0, 0.35),
              'test_polynomial_detrender: accepted either way (see GATE_BAND)', fmt='{:.3g}')
 
-    # ---- GpuMaskFillingKernel
+    # ---- BonsaiMaskFillingKernel
 
-    from ..chimefrb import test_mask_filling_kernel as mft
-    from ..chimefrb import ReferenceMaskFillingKernel
+    from ..chimefrb import test_bonsai_mask_filling_kernel as mft
+    from ..chimefrb import ReferenceBonsaiMaskFillingKernel
     from ..chimefrb.testutils import random_good
 
-    rep.section('chimefrb.test_mask_filling_kernel randomization',
+    rep.section('chimefrb.test_bonsai_mask_filling_kernel randomization',
                 subtitle=f'{ndraw} draws of random_config() + random_r() + random_stream()'
                          f' + random_weights(binary=True) + random_good() + random_intensity() + random_state()',
-                consumer='test --cfrb: GpuMaskFillingKernel against ReferenceMaskFillingKernel')
+                consumer='test --cfrb: BonsaiMaskFillingKernel against ReferenceBonsaiMaskFillingKernel')
 
     big_t0, zero_state, per_r = 0, 0, {'1': 0, '16': 0, 'other': 0}
     nblocks, masked, unmasked, first, up, down = 0, 0, 0, 0, 0, 0
@@ -1449,7 +1449,7 @@ def _sec_chimefrb(rep, ndraw):
         # The state before and after every block, and the mask of every block. The rates below
         # depend on the mask of a channel alone, so the reference runs at the mask's channels,
         # as if r = 1.
-        ref1 = ReferenceMaskFillingKernel(nfreq_rfi, 32, var_weight, w_clamp, 0.5, seed)
+        ref1 = ReferenceBonsaiMaskFillingKernel(nfreq_rfi, 32, var_weight, w_clamp, 0.5, seed)
         (_, after) = mft.reference_history(ref1, state0, intensity, w, beam_id, t0)
         before = np.concatenate([state0[:, :, None], after[:, :, :-1]], axis=2)
         wb = w.reshape(nfreq_rfi, nt//32, 32).astype(np.float64)
@@ -1484,7 +1484,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('block: W not clamped', nblocks - up - down, nblocks, (10, 60), 'the weight update')
     rep.rate('channel: entirely masked', dead, nchan, (5, 30), 'never unmasked: V = D = W = 0 if the state was')
     rep.rate('channel: live, masked for >= 2 blocks, live', revived, nchan, (10, 50), 'a channel that comes back')
-    rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_mask_filling_kernel')
+    rep.rate('sample: filled', filled, nsamp, (30, 80), 'test_bonsai_mask_filling_kernel')
 
     # ---- The time geometry (nt_unpadded, nt_postpadding) of the container and extractor tests
 

@@ -1,4 +1,4 @@
-"""Numpy reference for GpuMaskFillingKernel.
+"""Numpy reference for BonsaiMaskFillingKernel.
 
 The mask filler is transcribed from the AVX2 kernel _online_mask_fill() in
 ../../extern/rf_kernels/online_mask_filler.cpp, NOT from the scalar function
@@ -58,7 +58,7 @@ def fill_uniform(seed, beam_id, freqs, t0, nt):
 
     Each element is a function of (seed, beam_id, frequency channel, absolute time sample)
     and nothing else, so the result does not depend on how the time axis is split into calls.
-    GpuMaskFillingKernel uses exactly these values (bit for bit, before it scales them).
+    BonsaiMaskFillingKernel uses exactly these values (bit for bit, before it scales them).
 
     Parameters
     ----------
@@ -104,8 +104,8 @@ def fill_uniform(seed, beam_id, freqs, t0, nt):
     return r.astype(np.int32).astype(np.float32) * np.float32(2.0**-31)
 
 
-class ReferenceMaskFillingKernel:
-    """Numpy reference for GpuMaskFillingKernel, whose docstring defines the operation and
+class ReferenceBonsaiMaskFillingKernel:
+    """Numpy reference for BonsaiMaskFillingKernel, whose docstring defines the operation and
     the constructor arguments.
 
     float64 arithmetic, except that the comparison of a weight with the cutoff is made in

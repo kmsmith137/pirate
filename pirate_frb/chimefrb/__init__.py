@@ -45,7 +45,7 @@ from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClippe
 # makes the one array that is dedispersed.
 from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
-from .GpuMaskFillingKernel import GpuMaskFillingKernel
+from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
 # GpuPythonTransform, the base class of a transform written in python, is plain python on
 # top of GpuTransform.
@@ -63,7 +63,7 @@ from .ReferenceStdDevClipper import ReferenceStdDevClipper
 from .ReferenceBadChannelMask import ReferenceBadChannelMask
 from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
-from .ReferenceMaskFillingKernel import ReferenceMaskFillingKernel
+from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 
 # The numpy reference of the joint time + frequency detrender, GpuJointDetrender: the oracle its
 # implementations are tested against. Its basis functions (basis_matrix() and friends) are not
@@ -88,7 +88,7 @@ from .ChimePreDedisperser import ChimePreDedisperser
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are
-# computed from GpuMaskFillingKernel's state by variance_record_from_state(), which is not
+# computed from BonsaiMaskFillingKernel's state by variance_record_from_state(), which is not
 # re-exported: import it from pirate_frb.chimefrb.ChimeVarianceRingbuf.
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 from .ChimeVarianceEstimator import ChimeVarianceEstimator

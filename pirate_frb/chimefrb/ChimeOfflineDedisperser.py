@@ -130,7 +130,7 @@ class ChimeOfflineDedisperser:
     - ``seed`` (int) -- the mask filler's seed: it selects the noise put under the mask.
     - ``prescale`` (float) -- multiplies the intensity at decode time.
     - ``dt_sample``, ``variance_timescale``, ``reweighting_timescale`` (float) -- the mask
-      filler's parameters (see :meth:`GpuMaskFillingKernel.from_timescales`).
+      filler's parameters (see :meth:`BonsaiMaskFillingKernel.from_timescales`).
     - ``nfreq_bins`` (int) -- frequency bins of the variance record.
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI chain's masks.
     - ``nfreq``, ``nfreq_rfi``, ``ntime`` (int) -- channels of the intensity and of the RFI
@@ -378,7 +378,7 @@ class ChimeOfflineDedisperser:
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (cpd.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, ChimePreDedisperser, GpuMaskFillingKernel
+        from . import AssembledChunkReader, BonsaiMaskFillingKernel, ChimePreDedisperser
         from .ChimeDedisperser import ChimeDedisperser
         from .ChimeRunningWeights import ChimeRunningWeights
         from .ChimeVarianceRingbuf import variance_record_from_state
@@ -388,8 +388,8 @@ class ChimeOfflineDedisperser:
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        filler = GpuMaskFillingKernel.from_timescales(nfreq, self.nfreq_rfi, self.ntime, self.dt_sample,
-                                                      self.variance_timescale, self.reweighting_timescale, self.seed)
+        filler = BonsaiMaskFillingKernel.from_timescales(nfreq, self.nfreq_rfi, self.ntime, self.dt_sample,
+                                                         self.variance_timescale, self.reweighting_timescale, self.seed)
         cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, filler=filler, cuda_device_id=self.cuda_device_id)
         cd = ChimeDedisperser(self.config)
         cd.allocate()
