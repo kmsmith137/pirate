@@ -51,8 +51,8 @@ every run has is missing, or once a weights file has the wrong shape.
 MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
 this test alone) that fail. Of the 20 draws, 12 have a prelude, 11 of them of more than one
 file; 14 have nonzero weights in force within the run, and one more after its last update.
-(These counts predate the draw of a zero prelude_timescale, which shifts the later draws; they
-were not measured again.)
+(Approximate: the draws have shifted since these were measured, so the same mutations may now
+fail in other iterations, and the counts may differ a little.)
 
   - The prelude's files in forward order (each still reversed): 11, every prelude of more
     than one file: the prelude's mask counts, and the filler's state that the data blocks

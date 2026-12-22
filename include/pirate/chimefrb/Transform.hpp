@@ -118,8 +118,10 @@ private:
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, the scratch and pstate sizes, and launch(), which checks its arguments and
-// then calls the virtual launch_checked(). A C++ subclass overrides launch_checked() in C++ (the five
-// ported RFI transforms); a python subclass overrides it in python, through a pybind11
+// then calls the virtual launch_checked(). A C++ subclass overrides launch_checked() in C++ (the
+// seven C++ transforms: the five ported RFI transforms GpuBadChannelMask, GpuIntensityClipper,
+// GpuStdDevClipper, GpuPolynomialDetrender and GpuSplineDetrender, and GpuJointDetrender and
+// BonsaiMaskFiller); a python subclass overrides it in python, through a pybind11
 // trampoline in src_pybind11/pirate_pybind11_chimefrb.cpp (the two pipeline classes,
 // ExamplePythonTransform, and whatever a user writes). Which of the two arrays a transform
 // modifies is the transform's business, stated in its docstring.

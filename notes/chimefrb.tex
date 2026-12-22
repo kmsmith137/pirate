@@ -717,8 +717,9 @@ this is the old filler's input.
 \end{itemize}
 On real data (12 beams of B0458+46, 195 blocks each, against bonsai run offline) the state agrees
 with bonsai's wherever the two RFI chains make the same masking decisions: $W_f$ bit for bit,
-$V_f$ typically to $10^{-6}$. The chains disagree in about 1\% of blocks, near a clipper's
-threshold, and $V_f$ then differs by up to 17\% for a few blocks in the channels concerned.
+$V_f$ typically to $2 \times 10^{-6}$. The chains disagree in about 1\% of blocks, near a clipper's
+threshold, and $V_f$ then differs by up to 14\% (of the larger of the two) for a few blocks in the
+channels concerned.
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
@@ -1390,8 +1391,8 @@ running estimator and the trigger mask (\S\ref{sec:cf_normalization}--\S\ref{sec
 The mask-filled data $x_{ft}$ stay on the GPU: the filler writes them in place over the chain's
 block, and the dedisperser reads them from there. Between the GPU and the CPU, apart from the input
 files and the outputs written to disk, only three small arrays cross, once per block: the filler's
-$V_f$ and $W_f$ ($2 \times 16384$ numbers), and per tree the measured mean square
-$m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.
+state $V_f$, $D_f$, $W_f$ ($3 \times 16384$ numbers, of which the CPU uses $V_f$ and $W_f$), and
+per tree the measured mean square $m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.
 
 \begin{figure}[ht]
 \centering
@@ -1418,7 +1419,7 @@ $m^{(\ell)}_{\bar d sp}$ and the weights $\omega_{dsp}$.
 \node[gray, font=\footnotesize] at (5.35,2.5) {CPU};
 \draw[arr] (in) -- (pre);
 \draw[arr] (pre) -- node[right,lab]{$x_{ft}$} (dd);
-\draw[arr] (pre.east) -| node[pos=0.3,above,lab]{$V_f$, $W_f$} (cpu.north);
+\draw[arr] (pre.east) -| node[pos=0.3,above,lab]{$V_f$, $D_f$, $W_f$} (cpu.north);
 \draw[arr] ([yshift=3mm]dd.east) -- node[above,lab]{$m^{(\ell)}_{\bar d sp}$} ([yshift=3mm]cpu.west);
 \draw[arr] ([yshift=-3mm]cpu.west) -- node[below,lab]{$\omega_{dsp}$, for block $\ell+1$} ([yshift=-3mm]dd.east);
 \draw[arr] (dd) -- (out);

@@ -131,9 +131,10 @@ must all agree on), and in `time_pipeline`, `reproduce_rfimask` and `run_acq` (w
 `--nt-postpadding`, and refuses a file whose `nt_unpadded` is not the dedisperser config's
 `time_samples_per_chunk`) they override them. The length of a time sample comes from
 `--dt-sample` in `json2yaml` and `joint_chain` (CHIME's 0.00098304 s by default; they build the
-chain only to validate it), `--tsamp` in `time_pipeline` (in ms), the files' FPGA counts per
-sample in `reproduce_rfimask`, and the dedispersion config's `time_sample_ms` in `run_acq`,
-whose `--seed` overrides the file's seed (and is refused for a chain with no mask filler).
+chain with it, and the file they write does not record it), `--tsamp` in `time_pipeline` (in
+ms), the files' FPGA counts per sample in `reproduce_rfimask`, and the dedispersion config's
+`time_sample_ms` in `run_acq`, whose `--seed` overrides the file's seed (and is refused for a
+chain with no mask filler).
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
@@ -256,7 +257,8 @@ input, highest first, so whatever consumes it needs to set
 12 beams of B0458+46 against bonsai run offline), the state agrees with bonsai's wherever the two
 RFI chains made the same masking decisions: W bit for bit, V typically to 2e-6. The two chains
 disagree in about 1% of 4096-sample chunks, on decisions near a clipper's threshold, and V then
-differs by up to 14% for a few chunks in the channels concerned; see `misc/chimefrb/README.md`.
+differs by up to 14% (of the larger of the two) for a few chunks in the channels concerned; see
+`misc/chimefrb/README.md`.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.
@@ -453,11 +455,12 @@ the chain's device. (CUDA's current device is per thread, and a new thread start
 
 `ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
 search on one beam of saved data: files -> `ChimePreDedisperser` (whose chain must end in
-the mask filler: its timescales and seed are the chain file's, bonsai's production ones in
-`configs/chimefrb/`) -> `ChimeDedisperser`, normalized by `ChimeRunningWeights`, into a run
-directory that `ChimeRunReader` reads (`pirate_frb cfrb run_acq`; it is pirate's
-counterpart of `02-run-oldpipe.py`, and both choose their files with
-`acquisition.select_files()`, so block k of one is block k of the other). The class takes no
+the mask filler: its timescales are the chain file's, bonsai's production ones in
+`configs/chimefrb/`, and its seed is the file's root `seed`) -> `ChimeDedisperser`, normalized
+by `ChimeRunningWeights`, into a run directory that `ChimeRunReader` reads
+(`pirate_frb cfrb run_acq`; it is pirate's counterpart of `02-run-oldpipe.py`, and both choose
+their files with `acquisition.select_files()`, so block k of one is block k of the other). The
+class takes no
 seed: its read-only `seed` is the chain's (`rfi_chain.seed`, the filler's seed, which selects
 the fill noise; the manifest's `inputs.seed`), set by the chain file's root key `seed`, by
 `read_yaml_file(..., seed=N)` (what `run_acq --seed N` does; it overrides the file, and raises

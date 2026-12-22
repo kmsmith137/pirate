@@ -23,7 +23,7 @@ contiguous, and its outputs must agree bit for bit (the same kernels, on the sam
 same order).
 
 MEASURED, by mutating ChimeDedisperser by hand: the iterations out of 20 (default seed) that
-fail. (Approximate: measured with an earlier sequence of random draws, so the same mutations
+fail. (Approximate: the draws have shifted since these were measured, so the same mutations
 may now fail in other iterations, and the counts may differ a little.)
 
   - Skipping the lagged downsampler: 8 (it needs two or more primary trees).

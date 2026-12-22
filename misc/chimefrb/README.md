@@ -329,10 +329,10 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 ## Pirate's whole search of saved data
 
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
-(`ChimeOfflineDedisperser`): decode, the RFI chain and the mask filler (`ChimePreDedisperser`),
-then `ChimeDedisperser` normalized by bonsai's running estimator (`ChimeRunningWeights`, updated
-every block, with its trigger mask), into one run directory per beam that `ChimeRunReader`
-reads:
+(`ChimeOfflineDedisperser`): decode and the RFI chain, which ends in the mask filler
+(`ChimePreDedisperser`), then `ChimeDedisperser` normalized by bonsai's running estimator
+(`ChimeRunningWeights`, updated every block, with its trigger mask), into one run directory per
+beam that `ChimeRunReader` reads:
 
     python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]
             [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--nt-postpadding P]
@@ -346,13 +346,15 @@ reads:
 
 The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
 pirate's block k is the old pipeline's chunk k.  The defaults are `dedisperser_nosb.yml`, the
-production RFI chain (`rfi_21_03_07.yml`), the prescale 1e-4, and bonsai's production mask
-filler.  Before the data, the front end is fed a time-reversed prelude (the data's first
-min(T, 800 s), played backwards), so that the filler's slow weights have settled when the
-data start; `--no-prelude` starts the whole search from zero at the first data block, as
-bonsai did.  With postpadding (`--nt-postpadding P`, or the chain file's root key
-`nt_postpadding`), the RFI chain sees each block followed by the P samples after it, so the
-last block, which has none, is not searched: the run has one chunk fewer than the old
+production RFI chain (`rfi_21_03_07.yml`), and the prescale 1e-4.  The mask filler is the last
+element of the `--rfi` chain (`BonsaiMaskFiller`, with bonsai's production timescales in
+`configs/chimefrb/`), and a chain without one is refused.  Before the data, the front end is fed
+a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played backwards: 800 s
+for the default chain, whose filler has a prelude_timescale of 400 s), so that the filler's slow
+weights have settled when the data start; `--no-prelude` starts the whole search from zero at
+the first data block, as bonsai did.  With postpadding (`--nt-postpadding P`, or the chain
+file's root key `nt_postpadding`), the RFI chain sees each block followed by the P samples after
+it, so the last block, which has none, is not searched: the run has one chunk fewer than the old
 pipeline's, its `files.txt` and `rfimask.npy` cover the searched blocks, and the manifest lists
 the last block's files (`inputs.files_without_postpadding`).  The run directory keeps
 `coarse_snr` unmasked, with the argmax tokens, in `snrmap.asdf` (pirate's snrmap file,

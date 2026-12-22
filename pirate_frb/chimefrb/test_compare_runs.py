@@ -23,7 +23,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
     long run's reader cut by first_chunks(n) gives the short run's values through every common
     accessor. check_pair() refuses the short run with a file renamed, a file more or fewer,
     another t0, or a dt_sample 1e-9 away (relative), and accepts one with a dt_sample 1 ulp away
-    (a pirate run's dt_sample, from milliseconds, is 1 ulp from bonsai's).
+    (a pirate run's dt_sample, from milliseconds, is 1 ulp from bonsai's). It also refuses a
+    NaN dt_sample on either side, and an infinite one against a finite one.
 
   - test_end_to_end(): small pirate runs (test_chime_offline_dedisperser's case drawing) through
     compare_runs: a run against itself and against a rerun with the same seed is reported
@@ -46,6 +47,7 @@ run directory that test makes.)
 """
 
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -598,6 +600,19 @@ def test_prefix_runs(iteration=0, rng=None):
             except RunError:
                 continue
             raise AssertionError(f'{tag}: check_pair() accepted a pair with the fault "{name}"')
+
+        # A non-finite dt_sample on either side: a NaN, or an infinity against a finite value. The
+        # reader itself fails on a NaN in the manifest, so the value is set on a constructed reader.
+        for (name, val) in (('NaN dt_sample', math.nan), ('infinite dt_sample', float(rng.choice([-1, 1])) * math.inf)):
+            bad = write_short()
+            bad.dt_sample = val
+            for pair in ((rl, bad), (bad, rl)):
+                try:
+                    check_pair(*pair)
+                except RunError:
+                    continue
+                raise AssertionError(f'{tag}: check_pair() accepted a pair with the fault "{name}"'
+                                     f' (dt_sample {pair[0].dt_sample!r} and {pair[1].dt_sample!r})')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

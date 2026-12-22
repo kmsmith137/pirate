@@ -161,9 +161,9 @@ class ChimeOfflineDedisperser:
             multiple of the files' length (see POSTPADDING in the class docstring), and the data
             files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`,
             and end in a mask filler (``uses_variance_estimates`` set): see the class docstring.
-            Its ``prelude_timescale`` sets the prelude's length, and must be 0 or at least half a
-            block. The run uses the GPU the chain was built on (its ``cuda_device_id``): a
-            transform keeps its GPU memory there.
+            Its ``prelude_timescale`` sets the prelude's length, and with ``prelude=True`` must be
+            0 or at least half a block. The run uses the GPU the chain was built on (its
+            ``cuda_device_id``): a transform keeps its GPU memory there.
         prelude : bool, optional
             Whether the front end is fed the time-reversed prelude before the data. See the
             class docstring.
@@ -184,10 +184,13 @@ class ChimeOfflineDedisperser:
 
         Raises
         ------
+        TypeError
+            If ``rfi_chain`` is not a :class:`GpuTransform`.
         ValueError
             If the chain has the wrong geometry (above), no mask filler, elements with different
             seeds (from ``rfi_chain.seed``), or a positive ``prelude_timescale`` shorter than half
-            a block (with ``prelude``), or the config's ``time_sample_ms`` is not positive.
+            a block (with ``prelude``), or the config's ``time_sample_ms`` is not positive, or
+            ``cuda_device_id`` is not None and not the chain's device.
         """
         from . import GpuTransform
 
