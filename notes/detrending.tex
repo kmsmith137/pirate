@@ -378,6 +378,108 @@ samples, and blind to baselines in the span of $A$, can reach.
 per-sample variance $(MN - PN)_{ii} \le N_{ii}$, since $PN$ is positive semidefinite. A fit whose inner weights are
 not proportional to $N^{-1}$ can exceed $N_{ii}$, at samples of small weight (\S\ref{sec:bd_weights}).
 
+\subsection{A regularized noise model}
+\label{sec:proj_reg}
+
+In practice $N$ comes from a running estimate of each channel's variance, and some estimates can be zero or nearly
+so: a channel that has never been valid has no estimate, and an unmasked channel of zeros (or of constant data) has
+an estimate that decays toward 0. Inner weights $MN^{-1}$ would then be infinite, or span a huge range. One infinite
+or NaN weight spoils the whole beam, since the frequency modes of \S\ref{sec:jd} couple all channels; a large but
+finite range strains the float32 frequency Gram matrices and the solver (\S\ref{sec:jd_numerics}). So the inner fit
+should use a {\em regularized} model $\hat N$: diagonal, equal to $N$ at most samples, and larger where $N$ is too
+small, for example a floor $\hat N = \max(N, N_{\rm min})$. This subsection says how the simulated noise must then be
+drawn. How to choose $\hat N$ is open (end of the subsection).
+
+{\bf Setting.} $\hat N$ is diagonal and positive, and $\Delta = \hat N - N$ (diagonal; $\Delta \ge 0$ for a floor).
+The inner fit is weighted by $M \hat N^{-1}$:
+\begin{equation}
+\hat P = M B_{M\hat N^{-1}} , \qquad
+\hat z = M D_{M\hat N^{-1}}\, d - M B_{M\hat N^{-1}}\, n'' + (1-M)\, n' ,
+\label{eq:proj_zhat}
+\end{equation}
+where $n'$ and $n''$ are independent of each other and of $\eta$, with mean 0 and diagonal covariances $C'$ and $C''$
+that need not be $N$. Lemma~2 holds with $\hat N$ in place of $N$, since its proof uses only that the covariance is
+diagonal and positive: $\hat P^2 = \hat P$, $M \hat P = \hat P M = \hat P$, and $\hat P \hat N$ is symmetric. Let
+${\cal F} = \{ i : M_i = 1,\ \Delta_i \ne 0 \}$ be the valid samples at which the model differs from $N$.
+
+{\bf Proposition R (a regularized inner fit).} Let $B$ be a projection detrender with modes $A$, $M$ any mask, $N$
+and $\hat N$ diagonal and positive, and $d = Ac + \eta$ with ${\rm Cov}(\eta) = N$. Then
+\begin{itemize}
+\item[(a)] ${\rm Cov}(\hat z) - N = \hat P\, (C'' - N - 2\Delta)\, \hat P^T + (M \Delta \hat P^T + \hat P \Delta M) +
+  (1-M)(C' - N)(1-M)$;
+\item[(b)] with $C' = N$ and $C'' = N + 2\Delta = 2\hat N - N$ (a covariance if $\hat N \ge N/2$ at valid samples,
+  which a floor satisfies),
+  \begin{equation}
+  {\rm Cov}(\hat z) = N + M \Delta \hat P^T + \hat P \Delta M ,
+  \label{eq:proj_reg}
+  \end{equation}
+  so ${\rm Cov}(\hat z)_{ij} = N_{ij}$ whenever neither $i$ nor $j$ is in ${\cal F}$: the error is confined to the
+  rows and columns of the samples where the model is wrong;
+\item[(c)] if, in addition, the outer weights vanish wherever $\Delta \ne 0$ (valid or masked, so that $W$ does not
+  depend on the mask), then $x = W D_W \hat z$ has ${\rm Cov}(x) = W D_W N D_W^T W = {\rm Cov}(W D_W \eta)$, and for
+  Gaussian $\eta$, $n'$, $n''$ it has the distribution of the unmasked weighted output $W D_W d$, as in Theorem~W;
+\item[(d)] unless $\hat P = P$, no choice of $C'$ and $C''$, and indeed no noise $e$ independent of $\eta$, gives
+  ${\rm Cov}(\hat z) = N$: this is Proposition~I(c) with $W_{\rm in} = \hat N^{-1}$. Some error must remain, and (b)
+  confines it to the rows and columns of ${\cal F}$.
+\end{itemize}
+
+{\em Proof.} By Lemma~1(b), $M D_{M\hat N^{-1}} A = 0$, so the three terms of $\hat z$ are $(M - \hat P)\eta$, $-\hat P
+n''$ and $(1-M)n'$, which are independent. As in the proof of Theorem~E (with $\hat N$), $(M - \hat P)\hat N(M - \hat
+P)^T = M\hat N - \hat P \hat N$ and $\hat P \hat N = \hat P \hat N \hat P^T$. With $N = \hat N - \Delta$ and $M\Delta M
+= M\Delta$,
+\begin{align*}
+(M - \hat P)\, N\, (M - \hat P)^T &= M\hat N - \hat P\hat N - (M - \hat P)\,\Delta\,(M - \hat P)^T \\
+&= MN - \hat P (N + 2\Delta) \hat P^T + M\Delta \hat P^T + \hat P \Delta M .
+\end{align*}
+Adding $\hat P C'' \hat P^T$ and $(1-M)C'(1-M)$, and subtracting $N = MN + (1-M)N(1-M)$, gives (a), and (b) follows
+by substitution. In (\ref{eq:proj_reg}), $(M\Delta\hat P^T)_{ij} = M_i \Delta_i \hat P_{ji}$ vanishes unless $i \in
+{\cal F}$, and $(\hat P \Delta M)_{ij}$ unless $j \in {\cal F}$. For (c): $W M \Delta = 0$, since the two diagonals
+have disjoint supports, so $W D_W M \Delta = W M \Delta - W A G_W^+ A^T W M \Delta = 0$. Hence $W D_W M\Delta\hat P^T
+D_W^T W = 0$, and its transpose $W D_W \hat P \Delta M D_W^T W = 0$; so ${\rm Cov}(x) = W D_W N D_W^T W$. Both $x$
+and $W D_W d = W D_W \eta$ have mean 0, which gives the statement about distributions. (d) is Proposition~I(c).
+$\square$
+
+{\bf Remarks.}
+\begin{itemize}
+\item {\em The two draws are chosen separately.} $n'$ enters only at masked samples, and $n''$ only through $\hat P
+  n''$, which reads only valid samples ($\hat P = \hat P M$). So $C'$ matters only at masked samples and $C''$ only
+  at valid ones. One field still supplies both, with variance $N$ at masked samples and $2\hat N - N$ at valid ones.
+\item {\em Other draws are worse.} By (a), with $C' = N$: drawing $n''$ from $N$ adds $2\hat P \Delta \hat P^T$ to
+  (\ref{eq:proj_reg}), and drawing it from $\hat N$ adds $\hat P \Delta \hat P^T$. Both reach every sample that the
+  fit couples to ${\cal F}$. Drawing $n'$ from $\hat N$ gives the masked samples of a channel whose variance is nearly
+  zero the variance of the floor instead. {\em Exact}, from \texttt{detrending\_notes/regularized\_n\_check.py}, with
+  a floor at $1/100$ of the median variance: the largest $|{\rm Cov}(\hat z) - N|_{ij}/\sqrt{N_{ii}N_{jj}}$ over
+  samples outside ${\cal F}$ is $6.5\times10^{-3}$ ($n''$ from $N$), $3.2\times10^{-3}$ (from $\hat N$) and
+  $2\times10^{-8}$, roundoff (from $2\hat N - N$) on the joint spline basis (8 channels $\times$ 64 samples, two
+  nearly dead channels and one quiet one); on random 40-sample problems with 7 modes and three floored samples,
+  $0.21$, $0.11$ and $4\times10^{-14}$. The same script checks (a)--(c) on 300 random problems (rank-deficient bases
+  and fully masked modes included) to $8\times10^{-13}$, and on the joint spline basis to $4\times10^{-9}$.
+\item {\em Baseline removal does not depend on $\hat N$} (Lemma~1(b) holds for every weighting), and the outer
+  weights stay free, except that (c) needs them to vanish wherever $\Delta \ne 0$.
+\item {\em $N$ is itself an estimate.} The weights and the draws then use the estimate $N_{\rm est}$: weights $M\hat
+  N^{-1}$, $n'$ of variance $N_{\rm est}$, $n''$ of variance $2\hat N - N_{\rm est}$. Formula (a) still applies with
+  the true $N$: the estimate's error appears as $\hat P (N - N_{\rm est}) \hat P^T + (1-M)(N_{\rm est} - N)(1-M)$,
+  and $\Delta = \hat N - N$ is then nonzero wherever the estimate is off.
+\item {\em Streaming.} The lookback summaries of {\tt GpuJointDetrender} are computed with the weights baked in
+  (\S\ref{sec:jd_window}), so $\hat N$ at a lookback sample must be the value that the previous launch used.
+\end{itemize}
+
+{\bf Choosing $\hat N$ (open).} Proposition~R asks of $\hat N$:
+\begin{itemize}
+\item[(i)] $\hat N \ge N/2$ at valid samples, so that $2\hat N - N$ is a variance (a floor gives $\hat N \ge N$);
+\item[(ii)] $\hat N = N$ at as many samples as possible: the samples of ${\cal F}$ carry the error of
+  (\ref{eq:proj_reg}), or are lost to the output if they get outer weight 0 as in (c);
+\item[(iii)] a bounded range of $\hat N$ over a fit window, for the float32 frequency Gram matrices and the solver
+  (\S\ref{sec:jd_numerics});
+\item[(iv)] no division by a zero estimate: the weight is a select ($1/\hat N$ at valid samples, $0$ at masked ones,
+  never the product $M \cdot \hat N^{-1}$), with a fallback where there is no estimate at all (for example uniform
+  weights, a zero fill and outer weight 0);
+\item[(v)] in streaming, one value per sample, fixed once used (previous remark).
+\end{itemize}
+Candidates, not yet decided: a floor at a fraction $1/\kappa$ (say $\kappa = 100$) of a robust reference, either the
+beam's median of $N$ over channels or a running median in frequency (where the bandpass makes the variance vary
+legitimately); and treating channels far below the reference as dead (masked, outer weight 0).
+
 \subsection{What breaks exactness}
 \label{sec:proj_breaks}
 
@@ -388,7 +490,8 @@ not proportional to $N^{-1}$ can exceed $N_{ii}$, at samples of small weight (\S
   projection: two fits in sequence, and a penalized spline) and BS followed by CHIME's spline are indistinguishable
   from exact with SP on real masks (MC: mean deficit $10^{-3}$). (These simulations used noise of uniform variance.)
 \item {\bf Inner weights not proportional to $N^{-1}$} (Proposition I), in particular uniform weights when the noise
-  variance varies across the fit window.
+  variance varies across the fit window. A regularized model $\hat N$ in the weights, with matching noise draws,
+  confines the error to the samples where $\hat N \ne N$ (Proposition~R, \S\ref{sec:proj_reg}).
 \item {\bf Simulated noise of the wrong covariance.} If $n'$ and $n''$ have covariance $N_{\rm sim} = N + \Delta N$
   (for example an inaccurate variance estimate), then ${\rm Cov}({\cal O} z) - {\rm Cov}({\cal O}\eta) = {\cal O}\,[P\,
   \Delta N\, P^T + (1 - M)\,\Delta N]\,{\cal O}^T$: the error of the variance model, propagated through the
@@ -443,7 +546,8 @@ splines from \S\ref{sec:jd} (BS in time, CHIME's spline space in frequency); The
   filler}; Appendix~\ref{app:other_schemes}). SP needs the noise field of covariance $N$, the residual form
   (\ref{eq:proj_z}), and an outer pass of the same detrender with fixed weights (persistently dead channels at
   weight 0; filling and refitting them gave a spurious low-DM excess in the study). Also not done: variance
-  estimates $N$ passed to the detrender's weights (\S\ref{sec:jd_overview}), streaming with SP, and a trigger
+  estimates passed to the detrender's weights, through a regularized model $\hat N$ (\S\ref{sec:jd_overview},
+  \S\ref{sec:proj_reg}), streaming with SP, and a trigger
   normalization that includes the outer detrender's suppression and its phase dependence (\S\ref{sec:bd_phase}).
 \item {\bf Cost of the full fill}, from the proof of concept at CHORD size (32768 channels, 2048-sample chunks,
   L40S): two applications back to back take 3.7--4.2 ms per beam and chunk, 11--12\% of a GPU at 60 beams.
@@ -490,7 +594,8 @@ constant for the whole window. The natural source is the running per-channel var
 (\cfnotes{The mask filler}), which pirate does not pass to the detrender yet. Two things to keep in mind when it does:
 the lookback summaries in {\tt pstate} are computed with the previous launch's weights, while the lookback's Gram
 matrices are recomputed with the current launch's (\S\ref{sec:jd_window}), so the weights of the lookback samples must
-agree between the two launches; and the same $N$ must set the variance of the simulated noise $n'$, $n''$.
+agree between the two launches; and the simulated noise must match the weights: with weights $M\hat N^{-1}$ from a
+regularized model, $n'$ has variance $N$ and $n''$ variance $2\hat N - N$ (\S\ref{sec:proj_reg}).
 
 {\bf Where it runs.} In {\tt configs/chimefrb/rfi\_21\_03\_07b.yml}, generated from {\tt rfi\_21\_03\_07.yml} by
 {\tt pirate\_frb cfrb joint\_chain}, at the two places where the CHIME chain had a polynomial detrender in time
@@ -1580,7 +1685,10 @@ ${\cal O}$ & the outer operator, a fixed linear map (for example $W D_W$) & \ref
 $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_notation} \\
 $A$, $G_X$ & modes (columns); weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
 $P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
-$n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both & \ref{sec:proj_notation} \\
+$n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both; with a regularized model, variances $N$ and $2\hat N - N$ & \ref{sec:proj_notation}, \ref{sec:proj_reg} \\
+$\hat N$, $\Delta$ & regularized noise model of the inner weights (e.g.\ a floor); $\hat N - N$ & \ref{sec:proj_reg} \\
+$\hat P$, $\hat z$, ${\cal F}$ & $M B_{M\hat N^{-1}}$; the fill with weights $M\hat N^{-1}$; valid samples with $\Delta \ne 0$ & \ref{sec:proj_reg} \\
+$C'$, $C''$ & covariances of $n'$ and $n''$ in Proposition~R & \ref{sec:proj_reg} \\
 $z$ & the vector of the posterior-sample fill, covariance $N$ & \ref{sec:proj_sp} \\
 $W_{\rm in}$, $Q$ & inner weights of a fit that is not inverse-variance weighted; its $M B_{MW_{\rm in}}$ & \ref{sec:proj_weights} \\
 $U$, $V$, $R$ & peak-finder variance without and with the mask; $R = V/U$ & \ref{sec:proj_notation} \\
