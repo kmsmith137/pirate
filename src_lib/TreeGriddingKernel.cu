@@ -182,7 +182,8 @@ inline __device__ __half2 _mult(float w, __half2 y) { return __float2half2_rn(w)
 // The 'channel_map' argument is in 32.32 fixed point (see TreeGriddingKernel.hpp).
 //
 // The 'in' argument points to the channel with the lowest frequency, and 'in_fstride32' is
-// the offset from each channel to the next higher one. This is how the kernel implements
+// the offset from each channel to the next higher one: the input array's frequency stride,
+// which can exceed ntime32. This is how the kernel implements
 // TreeGriddingKernelParams::input_freq_descending: if the flag is set, then 'in' points to
 // the last channel of the input array, and 'in_fstride32' is negative.
 
@@ -193,7 +194,7 @@ __global__ void gpu_tree_gridding_kernel(
     const ulong *channel_map,
     long out_bstride32,
     long in_bstride32,
-    int in_fstride32,       // either (ntime32) or (-ntime32), see above
+    int in_fstride32,       // the input's frequency stride, negated if descending, see above
     int nchan_per_thread,   // must be <= 31
     int nbeams,  // beams per batch
     int nchan,   // number of tree channels
@@ -277,17 +278,18 @@ static void _launch(const GpuTreeGriddingKernel &k, Array<void> &out, const Arra
     int s = xdiv(32, k.params.dtype.nbits);
 
     // Pointer to the channel with the lowest frequency, and the offset from each channel to
-    // the next higher one.
+    // the next higher one. The offset is the input's frequency stride (for fp16, xdiv() refuses
+    // an odd stride).
 
     const T32 *inp = reinterpret_cast<const T32 *> (in.data);
-    long in_fstride32 = xdiv(k.params.ntime, s);
+    long in_fstride32 = xdiv(in.strides[1], s);
 
     if (k.params.input_freq_descending) {
         inp += (k.params.nfreq - 1) * in_fstride32;
         in_fstride32 = -in_fstride32;
     }
 
-    // Note that beam_strides and 'ntime' get divided by s.
+    // Note that the strides and 'ntime' get divided by s.
     
     gpu_tree_gridding_kernel<T32>
         <<< k.nblocks, k.nthreads, 0, stream >>>
@@ -320,7 +322,13 @@ void GpuTreeGriddingKernel::launch(Array<void> &out, const Array<void> &in, cuda
     xassert(in.on_gpu());
     xassert_shape_eq(in, ({B,F,T}));
     xassert_eq(in.dtype, params.dtype);
-    xassert(in.get_ncontig() >= 2);
+
+    // The input's time axis must be contiguous, but its frequency stride may exceed T (e.g. a
+    // view of the first T samples of a longer array). The kernel indexes the input channels in
+    // 32-bit arithmetic, hence the last check.
+    xassert_eq(in.strides[2], 1);
+    xassert_ge(in.strides[1], T);
+    xassert_lt((F-1) * in.strides[1], 1L << 31);
 
     xassert(this->is_allocated);
     
@@ -368,8 +376,14 @@ void GpuTreeGriddingKernel::test_random()
         T = Ncl;
     }
 
+    // The gpu input's frequency stride: half the time T (contiguous rows), otherwise larger, as
+    // when the input is a view of the first T samples of a longer array. For fp16 it is even,
+    // since the kernel reads pairs of fp16 values.
+    long fs_align = (params.dtype.nbits == 16) ? 2 : 1;
+    long gfs_in = rand_bool() ? T : (T + fs_align * rand_int(1, Ncl));
+
     long hs_in = rand_int(F*T, 2*F*T);   // host beam stride, input array
-    long gs_in = rand_int(F*T, 2*F*T);   // gpu beam stride, input array
+    long gs_in = rand_int(F*gfs_in, 2*F*gfs_in);   // gpu beam stride, input array
     long hs_out = rand_int(N*T, 2*N*T);  // host beam stride, output array
     long gs_out = rand_int(N*T, 2*N*T);  // gpu beam stride, output array
 
@@ -392,6 +406,7 @@ void GpuTreeGriddingKernel::test_random()
          << "    host_src_beam_stride = " << hs_in << "\n"
          << "    host_dst_beam_stride = " << hs_out << "\n"
          << "    gpu_src_beam_stride = " << gs_in << "\n"
+         << "    gpu_src_freq_stride = " << gfs_in << "\n"
          << "    gpu_dst_beam_stride = " << gs_out << endl;
     
     // Generate a monotonically decreasing channel_map: cvec[0]=F, cvec[N]=0.
@@ -409,7 +424,7 @@ void GpuTreeGriddingKernel::test_random()
     Array<float> hsrc({B,F,T}, {hs_in,T,1}, af_uhost | af_random | af_guard);
     Array<float> hdst({B,N,T}, {hs_out,T,1}, af_uhost | af_zero | af_guard);
 
-    Array<void> gsrc(params.dtype, {B,F,T}, {gs_in,T,1}, af_gpu | af_zero | af_guard);
+    Array<void> gsrc(params.dtype, {B,F,T}, {gs_in,gfs_in,1}, af_gpu | af_zero | af_guard);
     Array<void> gdst(params.dtype, {B,N,T}, {gs_out,T,1}, af_gpu | af_zero | af_guard);
     gsrc.fill(hsrc.convert(params.dtype));
 
@@ -438,7 +453,7 @@ void GpuTreeGriddingKernel::test_random()
         for (long f = 0; f < F; f++)
             memcpy(&hfsrc.at({b,F-1-f,0}), &hsrc.at({b,f,0}), T * sizeof(float));
 
-    Array<void> gfsrc(params.dtype, {B,F,T}, {gs_in,T,1}, af_gpu | af_zero | af_guard);
+    Array<void> gfsrc(params.dtype, {B,F,T}, {gs_in,gfs_in,1}, af_gpu | af_zero | af_guard);
     Array<void> gfdst(params.dtype, {B,N,T}, {gs_out,T,1}, af_gpu | af_zero | af_guard);
     gfsrc.fill(hfsrc.convert(params.dtype));
 

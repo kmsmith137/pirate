@@ -81,6 +81,11 @@ struct GpuTreeGriddingKernel
 
     // launch(): asynchronously launch kernel, and return without synchronizing stream.
     // Note: stream=NULL is allowed, but is not the default.
+    //
+    // 'in' has shape (beams_per_batch, nfreq, ntime), and 'out' (beams_per_batch, nchan, ntime).
+    // The input's time axis must be contiguous, but its frequency stride may exceed ntime: e.g.
+    // a view of the first ntime samples of a longer array. (For float16, the strides must be
+    // even.) The output's (nchan, ntime) rows must be contiguous. Both beam strides are free.
     void launch(ksgpu::Array<void> &out, const ksgpu::Array<void> &in, cudaStream_t stream);
 
     // Reminder: contains 'channel_map', which lives in host memory.

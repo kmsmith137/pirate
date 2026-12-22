@@ -17,6 +17,11 @@ buffer, then CoalescedDdKernel2 in place of ChimeDedisperser's GpuSbDedispersion
 GpuPeakFindingKernel, and has no sb_out or acc. ReferenceDedisperser (on the CPU) has an sb_out,
 and ReferencePfSquare on it gives the reference acc.
 
+In half the draws, ChimeDedisperser's input is strided: a view of the first nt_in samples of a
+longer array, whose other samples are NaN. A second ChimeDedisperser then gets the same data
+contiguous, and its outputs must agree bit for bit (the same kernels, on the same data, in the
+same order).
+
 MEASURED, by mutating ChimeDedisperser by hand: the iterations out of 20 (default seed) that
 fail.
 
@@ -112,6 +117,9 @@ def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, ve
       through the reference peak-finder's ``eval_tokens()`` (ties make token equality too
       strict); ``sb_out`` with the reference's ``out_sb``; and ``acc`` with ReferencePfSquare on
       ``out_sb``.
+    - In half the draws (per run), ChimeDedisperser gets a strided ``x`` (module docstring), and
+      its four outputs must equal, bit for bit, those of a second ChimeDedisperser given the
+      same data contiguous. At CHIME's size, the second one doubles ChimeDedisperser's memory.
 
     Everything runs on a new non-blocking cupy stream, so that work left on the legacy default
     stream by mistake would race. GpuDedisperser is driven serially, one chunk in and one out,
@@ -164,6 +172,15 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
 
     cd.allocate()
 
+    # Half the runs give cd a strided x: a view of the first nt_in samples of a longer array,
+    # padded with NaN so that reading the padding would show. cd_contig gets the same data
+    # contiguous, and must agree with cd bit for bit.
+    pad = int(rng.integers(1, 65)) if (rng.uniform() < 0.5) else 0
+    cd_contig = None
+    if pad > 0:
+        cd_contig = ChimeDedisperser(config)
+        cd_contig.allocate()
+
     # nbatches_out = nbatches_wt = 1: one chunk in flight, one weight slot.
     gdd = GpuDedisperser(plan, CudaStreamPool(1), cuda_device_id=cp.cuda.Device().id,
                          num_consumers=1, nbatches_out=1, nbatches_wt=1, initial_chunk=0)
@@ -204,6 +221,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             wt = _random_weights(rng, cd.wt_shapes[itree])
             # set_weights() takes either kind of array, and checks a cupy one on the GPU.
             cd.set_weights(itree, wt if (rng.uniform() < 0.5) else cp.asarray(wt))
+            if cd_contig is not None:
+                cd_contig.set_weights(itree, wt)
             gdd.fill_all_weights(itree, wt[None])           # (nbatches_wt, 1, ...)
             np.asarray(rdd.wt_arrays[itree])[...] = wt
         nchanges += (len(change) > 0) and (ichunk > 0)
@@ -212,7 +231,13 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         x = rng.uniform(-1.0, 1.0, size=(1, cd.nfreq, cd.nt_in)).astype(np.float32)
         x_gpu = cp.asarray(x)
 
-        cd.process_chunk(x_gpu)
+        if pad > 0:
+            x_padded = cp.full((1, cd.nfreq, cd.nt_in + pad), np.nan, dtype=cp.float32)
+            x_padded[:, :, :cd.nt_in] = x_gpu
+            cd.process_chunk(x_padded[:, :, :cd.nt_in])
+            cd_contig.process_chunk(x_gpu)
+        else:
+            cd.process_chunk(x_gpu)
 
         with gdd.get_input(ichunk, stream) as arr:
             arr[...] = x_gpu
@@ -264,6 +289,14 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             _assert_equal(acc_ref[itree], cd_acc, f'ReferencePfSquare acc ({where})', 'cd acc',
                           ['beam', 'row', 'p'], ACC_EPS, ACC_EPS)
 
+            if cd_contig is not None:
+                for (name, a, b) in [('coarse_snr', cd_coarse_snr, cd_contig.coarse_snr[itree]),
+                                     ('argmax_token', cd_argmax_token, cd_contig.argmax_token[itree]),
+                                     ('sb_out', cd_sb, cd_contig.sb_out[itree]),
+                                     ('acc', cd_acc, cd_contig.acc[itree])]:
+                    assert np.array_equal(a, cp.asnumpy(b)), \
+                        f'{where}: {name} from the strided x (pad {pad}) differs from the contiguous x'
+
             stats['coarse_snr_ref'].add(cd_coarse_snr, ref_coarse_snr)
             stats['coarse_snr_gdd'].add(cd_coarse_snr, gdd_coarse_snr[itree])
             stats['sb_out_ref'].add(cd_sb, ref_sb)
@@ -283,7 +316,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
                      f' npri={cd.npri}, ntrees={ntrees}, K={K},'
                      f' subbands={list(config.frequency_subband_counts)},'
                      f' nfreq={cd.nfreq}, nt_in={cd.nt_in}, nchunks={nchunks},'
-                     f' sophistication={sophistication}, weight changes={nchanges}:'
+                     f' sophistication={sophistication}, weight changes={nchanges},'
+                     f' x {"strided (pad " + str(pad) + ")" if pad else "contiguous"}:'
                      f' max rel diff coarse_snr'
                      f' {ret["coarse_snr_ref"]:.2g} (ref), {ret["coarse_snr_gdd"]:.2g} (gdd,'
                      f' {"bit for bit" if coarse_snr_exact else "not bit for bit"}),'
@@ -601,8 +635,9 @@ def test_chime_configs(config_dir, nchunks=8, sophistication=None):
     loads to the same config as the in-code copy in test_chime_dedisperser_kernels.py, so that
     the two cannot drift apart.
 
-    Each config takes 6 or 7 GB of GPU memory for ChimeDedisperser, and 5.6 GB for the
-    GpuDedisperser beside it. Returns {filename: test_chime_dedisperser()'s dict, plus 'seconds'}.
+    Each config takes 6 or 7 GB of GPU memory for ChimeDedisperser (twice that in a draw with a
+    strided input), and 5.6 GB for the GpuDedisperser beside it. Returns {filename:
+    test_chime_dedisperser()'s dict, plus 'seconds'}.
     """
 
     import os

@@ -414,9 +414,11 @@ class ChimeDedisperser:
         Parameters
         ----------
         x : cupy.ndarray
-            float32, shape ``(1, nfreq, nt_in)``, highest frequency first. The kernels read
-            it later, on the stream, so it must not change until the stream has caught up
-            (writes queued on the same stream are fine).
+            float32, shape ``(1, nfreq, nt_in)``, highest frequency first. The time axis must
+            be contiguous, but the frequency stride may exceed ``nt_in``: e.g. a view of the
+            first ``nt_in`` samples of a longer array. The kernels read it later, on the
+            stream, so it must not change until the stream has caught up (writes queued on the
+            same stream are fine).
         """
 
         import cupy as cp

@@ -1,5 +1,5 @@
-#ifndef _PIRATE_CHIMEFRB_MASK_FILLING_KERNEL_HPP
-#define _PIRATE_CHIMEFRB_MASK_FILLING_KERNEL_HPP
+#ifndef _PIRATE_CHIMEFRB_BONSAI_MASK_FILLING_KERNEL_HPP
+#define _PIRATE_CHIMEFRB_BONSAI_MASK_FILLING_KERNEL_HPP
 
 #include <cstdint>
 #include <cuda_runtime.h>
@@ -118,4 +118,4 @@ struct BonsaiMaskFillingKernel
 
 }}  // namespace pirate::chimefrb
 
-#endif // _PIRATE_CHIMEFRB_MASK_FILLING_KERNEL_HPP
+#endif // _PIRATE_CHIMEFRB_BONSAI_MASK_FILLING_KERNEL_HPP
