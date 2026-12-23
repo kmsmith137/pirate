@@ -1406,8 +1406,8 @@ file & contents \\
   in place;
 \item the RFI mask $M$, bit-packed at the mask resolution, as made by the {\tt RfiMaskPipeline};
 \item {\tt var\_est}, the running variance-estimate state $(V_f, D_f, W_f)$ of each channel, read and updated (the
-  transform sets {\tt uses\_variance\_estimates}). $V_f$ is the variance, $W_f$ the unmasked fraction, and $D_f$ the
-  estimator's denominator (\cfnotes{The mask filler});
+  transform sets {\tt uses\_variance\_estimates}). $V_f$ is the variance, $W_f$ follows the unmasked
+  fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler});
 \item {\tt pstate}: the raw lookback (\S\ref{sec:jd_window}), and $V$ and $W$ on the lookback's 32-sample segments;
 \item {\tt beam\_id}, {\tt t0} and the chain file's {\tt seed}, which key the counter-based random numbers, and
   {\tt dt\_sample}, from the chain reader;

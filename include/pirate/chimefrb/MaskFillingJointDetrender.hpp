@@ -32,7 +32,8 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 //   1. FIT 1: a joint fit (GpuJointDetrender's, on the same window: the lookback, then the padded
 //      block) with weights M, the RFI mask. r = its residual.
 //   2. THE ESTIMATOR of BonsaiMaskFillingKernel, on r over the unpadded block: per channel and
-//      32-sample SEGMENT, a running variance V and a running weight W, the unmasked fraction.
+//      32-sample SEGMENT, a running variance V, and a running weight W that moves toward the
+//      segment's unmasked fraction by at most w_clamp per segment.
 //   3. FIT 2: a joint fit with inverse-variance weights M/Nhat, on r + n''. Nhat = max(V, floor * Vbar)
 //      is V with a floor, Vbar the median of V over channels, and n'' simulated noise of variance
 //      2 Nhat - V, which makes up for the variance that the fit takes from the data. At valid

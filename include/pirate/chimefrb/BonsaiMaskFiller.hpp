@@ -40,6 +40,10 @@ namespace chimefrb {
 //     var_weight = 32 dt_sample / (variance_timescale^(2/3) dt_sample^(1/3))
 //     w_clamp = 32 dt_sample / reweighting_timescale
 //
+// The memory of the running variance is therefore NOT variance_timescale, but the much shorter
+// variance_timescale^(2/3) dt_sample^(1/3): 3.4 seconds for variance_timescale = 200 and
+// dt_sample = 0.983e-3.
+//
 // 'prelude_timescale' is not used by the transform: it is the time a driver that starts from a
 // cold state (var_est all zeros) should run the chain before its output is used, so that W settles
 // (see the python property GpuTransform.prelude_timescale). Normally equal to reweighting_timescale.
