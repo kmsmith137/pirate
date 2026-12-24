@@ -3170,7 +3170,8 @@ def run_server_command(args):
 
 def parse_run_grouper(subparsers):
     help_text = ("Grouper process(es): receive an FrbServer's S/N maps (from 'run server -x'), run a grouper"
-                 " on them (the FrbServer's, or with -c another one), and send the events to a sifter")
+                 " on them (the FrbServer's, or with -c another one), and send the events to a sifter; the"
+                 " grouper prints one line per chunk")
     parser = subparsers.add_parser("grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_grouper_command)
     parser.add_argument('grouper_addrs', nargs='+', metavar='grouper_addr',
@@ -3180,9 +3181,7 @@ def parse_run_grouper(subparsers):
     parser.add_argument('-c', '--grouper', metavar='YAML',
                         help="The grouper to run: any yaml file with a 'grouper:' block, e.g. "
                              "configs/grouper/toy.yml or a dedispersion config. Default: the server's "
-                             "grouper (the 'grouper:' block of its dedispersion config). Every grouper "
-                             "prints one line per chunk: the largest coarse_snr_max over the beams, "
-                             "the event count, and the strongest event.")
+                             "grouper (the 'grouper:' block of its dedispersion config).")
     parser.add_argument('-t', '--snr-threshold', type=float, default=None, metavar='SNR_THRESHOLD',
                         help="Override the grouper's S/N threshold (any grouper).")
     parser.add_argument('-d', '--delay', type=float, default=0.0, metavar='SECONDS',
@@ -3249,8 +3248,7 @@ def run_grouper_command(args):
 
 def parse_run_offline_dedisperser(subparsers):
     help_text = ("Offline dedispersion of an acqdir of .asdf frames, beam by beam, followed by a grouper (the"
-                 " config's, or with -c another one): one line per beam and chunk, with the largest"
-                 " coarse_snr_max, the event count and the strongest event")
+                 " config's, or with -c another one), which prints one line per beam and chunk")
     parser = subparsers.add_parser("offline_dedisperser", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_dedisperser_command)
     parser.add_argument("acqdir",
@@ -3292,9 +3290,8 @@ def run_offline_dedisperser_command(args):
 
 
 def parse_run_offline_grouper(subparsers):
-    help_text = ("Replay snrmap files through a grouper (the files' own, or with -c another one): one line per"
-                 " beam and chunk, with the largest coarse_snr_max (the sifter's coarsegrain_snr), the event"
-                 " count and the strongest event")
+    help_text = ("Replay snrmap files through a grouper (the files' own, or with -c another one), which prints"
+                 " one line per beam and chunk")
     parser = subparsers.add_parser("offline_grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_offline_grouper_command)
     parser.add_argument("paths", nargs="+", metavar="PATH",

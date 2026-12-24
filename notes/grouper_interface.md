@@ -178,7 +178,7 @@ To run it:
    batch (an `FrbSnrMap`, e.g. from `FrbSnrMap.from_arrays()`), and read each call's event
    list with `get_events()` (see the `GpuGrouperBase` docstring).
 
-Chunk lines. With `print_chunks` set (`grouper.print_chunks = True`, before the first
+**Chunk lines.** With `print_chunks` set (`grouper.print_chunks = True`, before the first
 `process_batch()`), any grouper prints one line per chunk, after the chunk's last batch:
 ```
 beam 100  chunk 46  coarse_snr_max  31.20  events 1  best: snr 31.20  dm 1310.4  width 3.99 ms  band 400.0-800.0 MHz
@@ -186,7 +186,8 @@ beam 100  chunk 46  coarse_snr_max  31.20  events 1  best: snr 31.20  dm 1310.4 
 That is: the chunk (absolute), the largest `coarse_snr_max` over the beams, the event count,
 and the strongest event (with its beam id, for a grouper with several beams, whose lines start
 with `beamset <b>`). The events of chunk C's line can come from earlier chunks (e.g. the
-bowtie's are a few columns late). `run grouper` and the offline commands turn it on.
+bowtie's are a few columns late). `run grouper` and the offline commands turn it on. The
+exact format is in "Chunk lines" in `include/pirate/GpuGrouperBase.hpp`.
 
 `pirate_frb run grouper`, `pirate_frb run offline_grouper` and `pirate_frb run offline_dedisperser`
 run any registered grouper type, selected by its config. To add a python grouper:

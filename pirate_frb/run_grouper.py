@@ -58,8 +58,7 @@ def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold
       values to '<histogram_stem>.pkl', and a plot to '<histogram_stem>.pdf' (see
       ToyGrouper.write_histogram()). Must not contain a '.'.
 
-    Every grouper prints one line per chunk (GpuGrouperBase's ``print_chunks``): the largest
-    coarse_snr_max over the beams, the event count, and the strongest event.
+    Every grouper prints its chunk lines (GpuGrouperBase's ``print_chunks``).
     """
 
     # Imported here (not at module top) so 'import pirate_frb' stays light.

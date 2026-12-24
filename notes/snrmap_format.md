@@ -324,12 +324,9 @@ dedisperser's warm-up, and `SnrMapFile.chunk_time_unix_ns()` gives absolute time
 malformed or incompatible is a ValueError naming the file.
 
 **Through the grouper.** `pirate_frb run offline_grouper PATH ...` replays snrmap files (or
-directories of them) through a grouper, as the live server would have run it, and prints the
-grouper's chunk lines (one per beam and chunk: the largest `coarse_snr_max`, the event count and
-the strongest event). With `-e FILE.npz`, it saves every event list in an event file
-(`pirate_frb.event_file`). The grouper is the one that the stored config names (its `grouper:`
-block), or with `-c YAML` the one in another yaml file (e.g. `configs/grouper/toy.yml`). CHIME
-runs store no grouper, so they need `-c`.
+directories of them) through a grouper, as the live server would have run it (see "Example
+code" in `notes/grouper_interface.md`). By default it runs the grouper that the stored config
+names (its `grouper:` block); CHIME runs store no grouper, so they need `-c YAML`.
 
 **With python asdf.** `asdf.open(path, memmap=True)` gives the arrays as memory maps, under
 `af['pirate_snrmap']['trees'][itree]['coarse_snr']` (and `'argmax_token'`). Without

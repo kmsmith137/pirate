@@ -146,12 +146,11 @@ pirate_frb run offline_dedisperser \
     configs/dedispersion/chord_sb2.yml
 ```
 The offline dedisperser runs the config's grouper (the bowtie, in these configs) on each
-beam, and prints one line per beam and time-chunk: the largest `coarse_snr_max`, the number
-of events, and the strongest event (snr, dm, width, frequency band). Add `-v` for one line
-per event, `-e events.npz` to save the events in an event file (`pirate_frb.event_file`),
-and `-c configs/grouper/toy.yml` to run another grouper. With `-G` (no grouper), it just
-prints the max snr in each time-chunk of data, and each injected pulse shows up in multiple
-time-chunks.
+beam, and prints the grouper's chunk lines, one per beam and time-chunk (see "Chunk lines" in
+`notes/grouper_interface.md`). Add `-v` for one line per event, `-e events.npz` to save the
+events in an event file (`pirate_frb.event_file`), and `-c configs/grouper/toy.yml` to run
+another grouper. With `-G` (no grouper), it just prints the max snr in each time-chunk of
+data, and each injected pulse shows up in multiple time-chunks.
 Additionally, there may be boundary effects near the beginning of the acquisition.
 
 The offline dedisperser should be a useful starting point for further development, and a

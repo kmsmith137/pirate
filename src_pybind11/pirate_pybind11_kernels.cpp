@@ -1225,11 +1225,9 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``zeroed_scratch_nelts`` (int) -- the length of the ``zeroed_scratch`` array.\n\n"
         "Writable attribute, until the first ``process_batch()`` or ``flush()``:\n\n"
         "- ``print_chunks`` (bool, default False) -- if True, print one line per chunk, after\n"
-        "  the chunk's last list: the largest ``coarse_snr_max`` over its lists, the event count,\n"
-        "  and the strongest event, e.g. ``beam 100  chunk 46  coarse_snr_max  31.20  events 1\n"
-        "  best: snr 31.20  dm 1310.4  width 3.99 ms  band 400.0-800.0 MHz``. (Format: \"Chunk\n"
-        "  lines\" in include/pirate/GpuGrouperBase.hpp.) The line comes before its list is\n"
-        "  handed off, so output printed after ``get_events()`` follows it.")
+        "  the chunk's last list (see \"Chunk lines\" in notes/grouper_interface.md). The line\n"
+        "  comes before its list is handed off, so output printed after ``get_events()`` follows\n"
+        "  it.")
           .def_property("print_chunks",
                [](const GpuGrouperBase &self) { return self.print_chunks; },
                &GpuGrouperBase::set_print_chunks)
