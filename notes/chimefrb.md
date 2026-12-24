@@ -71,7 +71,8 @@ explicitly), but if you're unsure, just ask.
 Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
-`GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and `MaskFillingJointDetrender` (below), and the container classes
+`GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and
+`MaskFillingJointDetrender` (below), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
@@ -80,8 +81,8 @@ paragraphs), the sizes `scratch_nelts` and `pstate_nelts`, the flag `uses_varian
 and the non-virtual `launch(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0,
 stream)`, which checks its arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender` and the two mask fillers,
-and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11 trampoline in
-`src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
+and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
+trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
 `launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
 stream=None)`, keyword-only after `rfi_mask` (three of those arguments are float32 arrays and
@@ -137,7 +138,8 @@ must all agree on), and in `time_pipeline`, `reproduce_rfimask` and `run_acq` (w
 `time_samples_per_chunk`) they override them. The length of a time sample comes from
 `--dt-sample` in `json2yaml`, `joint_chain`, `mask_filling_chain` and `insert_transforms` (CHIME's
 0.00098304 s by default; they build the chain with it, and the file they write does not record it),
-`--tsamp` in `time_pipeline` (in ms), the files' FPGA counts per sample in `reproduce_rfimask`, and the dedispersion config's
+`--tsamp` in `time_pipeline` (in ms), the files' FPGA counts per sample in `reproduce_rfimask`, and
+the dedispersion config's
 `time_sample_ms` in `run_acq`, whose `--seed` overrides the file's seed (and is refused for a
 chain with no mask filler).
 
@@ -195,32 +197,39 @@ resolution, never in time, and has no weight cutoff. The legacy-json reader refu
 `wi_sub_pipeline` that does anything else, and a clipper outside one (unless `nfreq ==
 nfreq_rfi`), with a message that names the element; the production chain is not affected.
 
-`GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not a
-port. The ported clippers look at single samples (possibly downsampled), or at the variance of whole
-channels and time samples. Digital TV is too weak for that, but it fills a few MHz for a second or more, and
-is coherent over tens of milliseconds, so the dedisperser adds it up. The new clipper divides the
-(frequency, time) plane into overlapping "outer" boxes, each outer box into "inner" boxes, and asks
-whether the sums of the inner boxes look like independent noise. The significance has mean 0 and
-variance 1 for such noise, whatever the mask, so there is one threshold, `sigma`, and nothing in it
-depends on the detrender or the dedisperser. But the data must be detrended, so it goes after a
-detrender. Two options protect short pulses. With `lags`, the significance comes from products of inner
-boxes at different times, which a pulse shorter than the smallest lag can't reach. With `memory`, a box is
-masked only in a part of the band where boxes have been flagged repeatedly, over about a minute. The
-numpy reference `ReferenceNestedBoxClipper` defines the operation.
+`GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not
+a port. The ported clippers look at single samples (possibly downsampled), or at the variance of
+whole channels and time samples. Digital TV is too weak for that, but it fills a few MHz for a
+second or more, and is coherent over tens of milliseconds, so the dedisperser adds it up. The
+new clipper divides the (frequency, time) plane into overlapping "outer" boxes, each outer box
+into "inner" boxes, and asks whether the sums of the inner boxes look like independent noise.
+The significance has mean 0 and variance 1 for such noise, whatever the mask, so there is one
+threshold, `sigma`, and nothing in it depends on the detrender or the dedisperser. But the data
+must be detrended, so it goes after a detrender. Two options protect short pulses. With `lags`,
+the significance comes from products of inner boxes at different times. A pulse that is too
+short to be in two such boxes contributes nothing (the class docstring has the limit: it is a
+bit less than the smallest lag). With `memory`, a box is masked only in a part of the band where
+boxes have been flagged repeatedly, over about a minute. The numpy reference
+`ReferenceNestedBoxClipper` defines the operation.
 
-The chain `configs/chimefrb/rfi_21_03_07d.yml` has four of them, at the end of its `RfiMaskPipeline`. Two
-have small outer boxes and a memory, for broadband RFI and short bursts that come back. The other two
-have outer boxes of 1 second: one without lags at a high threshold, which also sees an increase of the
-noise, and one with lags of 12 to 48 samples at a lower threshold. The settings were chosen on 6.8 hours
-of CHIME data, and then tested on 8.4 other hours, from the same two days (2026-05-22 and 2026-07-08).
-There, the search has 54 events above 7 sigma (52 are expected from noise) and none above 8. (This was
-measured with a python prototype of the clipper, whose masks are the same, and with predicted
-peak-finding weights, not with `ChimeRunningWeights`.) The four boxes mask 2.5% of the data that are good
-after the rest of the chain. The known cost is that a very bright
-pulsar can switch on the memory: B0329+54 loses 72% of its signal-to-noise (median over pulses). Things that
-matter if the chain is changed: without the overlap of the outer boxes, several times more events are left;
-the boxes also work right after the chain's detrender, but they mask more there; and before any
-detrender, they mask more than a third of the data.
+The chain `configs/chimefrb/rfi_21_03_07d.yml` has four of them, at the end of its
+`RfiMaskPipeline`. Two have small outer boxes and a memory, for broadband RFI and short bursts
+that come back. The other two have outer boxes of 1 second: one without lags at a high
+threshold, which also sees an increase of the noise, and one with lags of 12 to 48 samples at a
+lower threshold, to which pulses of up to 9 samples contribute nothing. The settings were chosen
+on 6.8 beam-hours of CHIME data, and then tested on 8.4 others, from the same two days
+(2026-05-22 and 2026-07-08). There, the search has 54 events above 7 sigma (52 are expected from
+noise) and none above 8. (This was measured with a python prototype of the clipper, whose masks
+are the same, and with predicted peak-finding weights, not with `ChimeRunningWeights`.) The four
+boxes mask 2.5% of the data that are good after the rest of the chain.
+
+Known costs: of bright simulated pulses in the first data set, 1 of 168 with a width of 1-3 ms
+is lost, and 12 of 177 with 10-40 ms. And a very bright pulsar can switch on the memory by
+itself: B0329+54 loses 72% of its signal-to-noise (median over pulses), four fainter pulsars at
+most 5%. Things that matter if the chain is changed: without the overlap of the outer boxes,
+several times more events are left; the boxes also work right after the chain's detrender, but
+they mask more there; and before any detrender, an earlier version of the boxes masked 38% of
+the data.
 
 Feeding a chain from real data means reading a lot of `.msg` files, so `AssembledChunkReader`
 (`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping
