@@ -778,13 +778,13 @@ WHEEL_FILES := $(PYFILES) $(CUDAGEN_PYFILES) $(GRPC_PYFILES) $(PIRATE_PYEXT) pir
 WHEEL_FILES += $(HFILES:%=pirate_frb/%)
 
 # Phony targets. The special targets 'build_wheel' and 'build_sdist' are needed by pip/pipmake.
-lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml configs/chimefrb/rfi_21_03_07b.yml configs/chimefrb/rfi_21_03_07c.yml
+lib: $(PIRATE_LIB) $(PIRATE_PYEXT) configs/example_asdf_header.yml configs/example_dedispersion_plan.yml configs/chimefrb/rfi_21_03_07.yml configs/chimefrb/rfi_21_03_07b.yml configs/chimefrb/rfi_21_03_07c.yml configs/chimefrb/rfi_21_03_07d.yml
 build_wheel: check_pyfiles wheel_files.txt $(PIRATE_LIB) $(PIRATE_PYEXT)
 build_sdist: check_pyfiles sdist_files.txt
 
-# The five configs/ snapshots below are written by python code (pirate_frb's command line),
+# The six configs/ snapshots below are written by python code (pirate_frb's command line),
 # running on the compiled library. So they depend on both, and a python-only edit regenerates
-# them too. Note that regenerating them needs a visible GPU (all five allocate GPU or pinned
+# them too. Note that regenerating them needs a visible GPU (all six allocate GPU or pinned
 # memory), so 'make' does too.
 SNAPSHOT_DEPS = $(PIRATE_PYEXT) $(PIRATE_LIB) $(GRPC_PYFILES) $(PYFILES)
 
@@ -824,6 +824,18 @@ configs/chimefrb/rfi_21_03_07b.yml: configs/chimefrb/rfi_21_03_07.yml $(SNAPSHOT
 # parameters are set. (The GpuJointDetrender inside the RfiMaskPipeline is not changed.)
 configs/chimefrb/rfi_21_03_07c.yml: configs/chimefrb/rfi_21_03_07b.yml $(SNAPSHOT_DEPS)
 	$(PYTHON) -m pirate_frb cfrb mask_filling_chain --mask-fill-variance-floor 0.02 --mask-if-unconverged true \
+	    -w 130 $< > $@
+
+# Auto-generated from 07c: the same chain with four GpuNestedBoxClippers at the end of the RfiMaskPipeline,
+# which mask digital TV and similar weak RFI (see notes/chimefrb.md). Checked into git. The flags are the
+# only place their parameters are set. The two boxes with a memory go first, as in the runs that
+# this chain was tested with.
+configs/chimefrb/rfi_21_03_07d.yml: configs/chimefrb/rfi_21_03_07c.yml $(SNAPSHOT_DEPS)
+	$(PYTHON) -m pirate_frb cfrb insert_transforms --before RfiMaskExtractor \
+	    --transform '{class_name: GpuNestedBoxClipper, outer: [16, 16], inner: [16, 1], sigma: 4.5, lags: null, memory: [60.0, 0.003]}' \
+	    --transform '{class_name: GpuNestedBoxClipper, outer: [64, 64], inner: [64, 4], sigma: 4.5, lags: null, memory: [60.0, 0.003]}' \
+	    --transform '{class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 64], sigma: 7.0, lags: null, memory: null}' \
+	    --transform '{class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 4], sigma: 4.5, lags: [3, 12], memory: null}' \
 	    -w 130 $< > $@
 
 # Symlink {include,lib} into python directory 'pirate_frb'.

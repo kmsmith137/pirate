@@ -1261,10 +1261,11 @@ def _check_config_files(verbose=False):
     time geometry and seed (its root keys), and write back exactly the dict in the file: so a
     committed chain that 'make' was not rerun on after a change of the format, or of a
     transform's yaml keys, fails here. The production chains (rfi_21_03_07*.yml) must end in a
-    mask filler (rfi_21_03_07c.yml: a MaskFillingJointDetrender, the others a BonsaiMaskFiller) whose
-    prelude_timescale is its reweighting_timescale (as long as its weights take to settle), and the
-    chain's prelude_timescale must be the filler's. Any other file there
-    is a dedispersion config (ChimeDedisperser's), which must parse.
+    mask filler (rfi_21_03_07c.yml and 07d: a MaskFillingJointDetrender, the others a BonsaiMaskFiller)
+    whose prelude_timescale is its reweighting_timescale (as long as its weights take to settle), and the
+    chain's prelude_timescale must be the filler's. rfi_21_03_07d.yml must be 07c plus four
+    GpuNestedBoxClippers. Any other file there is a dedispersion config (ChimeDedisperser's), which
+    must parse.
 
     The directory is in the source tree, which a non-editable install does not have: then this
     says so (with ``verbose``) and checks nothing."""
@@ -1290,7 +1291,7 @@ def _check_config_files(verbose=False):
                 f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
             if os.path.basename(path).startswith('rfi_21_03_07'):
                 f = chain.transforms[-1]
-                cls = MaskFillingJointDetrender if path.endswith('07c.yml') else BonsaiMaskFiller
+                cls = MaskFillingJointDetrender if path.endswith(('07c.yml', '07d.yml')) else BonsaiMaskFiller
                 assert isinstance(f, cls), f'{path}: expected the chain to end in a {cls.__name__}'
                 assert f.prelude_timescale == f.reweighting_timescale == chain.prelude_timescale, \
                     (f'{path}: prelude_timescale {f.prelude_timescale} (chain: {chain.prelude_timescale}),'
@@ -1301,9 +1302,15 @@ def _check_config_files(verbose=False):
         else:
             DedispersionConfig.from_yaml(path)
 
-    # The three committed chains at least (rfi_21_03_07.yml, 07b and 07c), so that the check
+    # The four committed chains at least (rfi_21_03_07.yml, 07b, 07c and 07d), so that the check
     # cannot become vacuous unnoticed (e.g. if the chain files stopped being recognized above).
-    assert nchains >= nproduction >= 3, f'expected at least 3 chain files in {source_configs_dir()}, found {nchains}'
+    assert nchains >= nproduction >= 4, f'expected at least 4 chain files in {source_configs_dir()}, found {nchains}'
+
+    (c, d) = (read_yaml(os.path.join(source_configs_dir(), f'rfi_21_03_07{x}.yml')) for x in 'cd')
+    ts = d['transforms'][0]['transforms']
+    assert [t['class_name'] for t in ts[-5:]] == 4*['GpuNestedBoxClipper'] + ['RfiMaskExtractor']
+    del ts[-5:-1]
+    assert c == d, 'rfi_21_03_07d.yml is not rfi_21_03_07c.yml plus four GpuNestedBoxClippers'
 
 
 def test_pipeline(iteration=0, rng=None, verbose=False):

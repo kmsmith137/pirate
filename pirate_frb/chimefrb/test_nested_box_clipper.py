@@ -9,7 +9,12 @@ and with lags, a narrow pulse has significance 0.
 ``test_gpu_nested_box_clipper()`` compares GpuNestedBoxClipper with the reference. The two can disagree
 on a box whose significance is within rounding of the threshold. So the reference is run twice, with
 a slightly lower and a slightly higher threshold, and the GPU's mask must lie between the two results.
+
+``test_insert_transforms()`` checks insert_transforms_file_dict(), the conversion behind ``pirate_frb cfrb
+insert_transforms``, which adds GpuNestedBoxClippers to a chain.
 """
+
+import copy
 
 import numpy as np
 import yaml
@@ -19,7 +24,8 @@ from . import GpuNestedBoxClipper
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
 from .testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples,
                         random_good_samples)
-from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, unpack_rfi_mask
+from .utils import (CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, insert_transforms_file_dict,
+                    pack_rfi_mask, unpack_rfi_mask, yaml_string)
 
 
 def _random_power_of_two(rng, lo, hi):
@@ -319,3 +325,59 @@ def test_gpu_nested_box_clipper(iteration=0, rng=None, verbose=False):
 
     if iteration == 0:
         _check_refusals()
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# insert_transforms_file_dict() (pirate_frb cfrb insert_transforms).
+
+
+def test_insert_transforms(iteration=0, rng=None):
+    """insert_transforms_file_dict() on a random chain: the expected dict (and the arguments untouched), or
+    ValueError if the chain doesn't have exactly one element to insert before. The result builds, through yaml
+    text, and writes back the same dict."""
+
+    from .test_pipeline import _expect_raise
+
+    rng = _default_rng(rng)
+    (B, C, U, P) = (int(rng.integers(1, 3)), 64, 64, 32 * int(rng.integers(0, 3)))
+    F = C     # channels of the intensity; C is the channels of the mask
+
+    def box():
+        memory = [float(rng.uniform(10, 100)), float(rng.uniform(0, 0.1))] if (rng.uniform() < 0.5) else None
+        return {'class_name': 'GpuNestedBoxClipper', 'outer': [16, 32], 'inner': [int(rng.choice([1, 4, 16])), 4],
+                'sigma': float(rng.uniform(3, 6)), 'lags': [1, 5] if (rng.uniform() < 0.5) else None, 'memory': memory}
+
+    other = {'class_name': 'GpuBadChannelMask', 'freq_range': [400.0, 800.0], 'mask_ranges': [[500.0, 510.0]]}
+    others = lambda: int(rng.integers(0, 3)) * [other]
+    target = {'class_name': 'RfiMaskExtractor'}
+    new = [box() for _ in range(int(rng.integers(1, 4)))]
+
+    # The element is at the root, or in a nested pipeline.
+    ntargets = int(rng.choice([0, 1, 1, 1, 1, 2]))
+    (head, tail) = (others(), others())
+    (seq_in, seq_out) = (head + ntargets*[target] + tail, head + new + [target] + tail)
+    if rng.uniform() < 0.5:
+        F = 2*C
+        (before, after) = (others(), others())
+        (seq_in, seq_out) = (before + [{'class_name': 'RfiMaskPipeline', 'transforms': s}] + after for s in (seq_in, seq_out))
+
+    root = {'class_name': 'Pipeline', 'nt_unpadded': U, 'nt_postpadding': P}
+    d_in = copy.deepcopy({**root, 'transforms': seq_in})
+    (saved, saved_new) = (copy.deepcopy(d_in), copy.deepcopy(new))
+    if ntargets != 1:
+        _expect_raise(ValueError, insert_transforms_file_dict, d_in, 'RfiMaskExtractor', new, match=f'found {ntargets}')
+        return
+
+    d_out = insert_transforms_file_dict(d_in, 'RfiMaskExtractor', new)
+    assert (d_in, new) == (saved, saved_new), 'insert_transforms_file_dict modified its arguments'
+    assert d_out == {**root, 'transforms': seq_out}
+
+    # The yaml writer puts each box on a line of its own.
+    text = yaml_string(d_out, width=200)
+    assert text.count('{class_name: GpuNestedBoxClipper, outer: [16, 32], inner: [') == len(new), text
+    chain = chain_from_yaml_file_dict(yaml.safe_load(text), B, F, C, dt_sample=CHIME_DT_SAMPLE)
+    assert chain_yaml_file_dict(chain) == d_out
+
+    for bad in ([], [{'outer': [16, 32]}], ['GpuNestedBoxClipper']):
+        _expect_raise(ValueError, insert_transforms_file_dict, d_in, 'RfiMaskExtractor', bad, match='insert')

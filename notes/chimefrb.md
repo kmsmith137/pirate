@@ -109,8 +109,9 @@ timescales, since the old json chain has none (`--no-mask-filler` leaves it out)
 chain with each (`GpuPolynomialDetrender`, `GpuSplineDetrender`) pair replaced by one
 `GpuJointDetrender` (that is how `configs/chimefrb/rfi_21_03_07b.yml` is made), `pirate_frb cfrb
 mask_filling_chain` replaces the last two elements of that chain, a `GpuJointDetrender` and the
-mask filler, by one `MaskFillingJointDetrender` (`rfi_21_03_07c.yml`), and `pirate_frb cfrb
-time_pipeline` times a chain on the GPU.
+mask filler, by one `MaskFillingJointDetrender` (`rfi_21_03_07c.yml`), `pirate_frb cfrb
+insert_transforms` adds transforms to a chain (`rfi_21_03_07d.yml`, which is 07c with four
+`GpuNestedBoxClipper`s), and `pirate_frb cfrb time_pipeline` times a chain on the GPU.
 
 A chain's yaml file records its time geometry, as two keys at the root (after `class_name`):
 `nt_unpadded`, and `nt_postpadding` (0 if absent); and, if and only if a transform of the
@@ -134,9 +135,9 @@ they set the root keys (`--nt-unpadded` defaults to the `nt_chunk` that the lega
 must all agree on), and in `time_pipeline`, `reproduce_rfimask` and `run_acq` (which has only
 `--nt-postpadding`, and refuses a file whose `nt_unpadded` is not the dedisperser config's
 `time_samples_per_chunk`) they override them. The length of a time sample comes from
-`--dt-sample` in `json2yaml`, `joint_chain` and `mask_filling_chain` (CHIME's 0.00098304 s by
-default; they build the chain with it, and the file they write does not record it), `--tsamp` in `time_pipeline` (in
-ms), the files' FPGA counts per sample in `reproduce_rfimask`, and the dedispersion config's
+`--dt-sample` in `json2yaml`, `joint_chain`, `mask_filling_chain` and `insert_transforms` (CHIME's
+0.00098304 s by default; they build the chain with it, and the file they write does not record it),
+`--tsamp` in `time_pipeline` (in ms), the files' FPGA counts per sample in `reproduce_rfimask`, and the dedispersion config's
 `time_sample_ms` in `run_acq`, whose `--seed` overrides the file's seed (and is refused for a
 chain with no mask filler).
 
@@ -206,6 +207,20 @@ detrender. Two options protect short pulses. With `lags`, the significance comes
 boxes at different times, which a pulse shorter than the smallest lag can't reach. With `memory`, a box is
 masked only in a part of the band where boxes have been flagged repeatedly, over about a minute. The
 numpy reference `ReferenceNestedBoxClipper` defines the operation.
+
+The chain `configs/chimefrb/rfi_21_03_07d.yml` has four of them, at the end of its `RfiMaskPipeline`. Two
+have small outer boxes and a memory, for broadband RFI and short bursts that come back. The other two
+have outer boxes of 1 second: one without lags at a high threshold, which also sees an increase of the
+noise, and one with lags of 12 to 48 samples at a lower threshold. The settings were chosen on 6.8 hours
+of CHIME data, and then tested on 8.4 other hours, from the same two days (2026-05-22 and 2026-07-08).
+There, the search has 54 events above 7 sigma (52 are expected from noise) and none above 8. (This was
+measured with a python prototype of the clipper, whose masks are the same, and with predicted
+peak-finding weights, not with `ChimeRunningWeights`.) The four boxes mask 2.5% of the data that are good
+after the rest of the chain. The known cost is that a very bright
+pulsar can switch on the memory: B0329+54 loses 72% of its signal-to-noise (median over pulses). Things that
+matter if the chain is changed: without the overlap of the outer boxes, several times more events are left;
+the boxes also work right after the chain's detrender, but they mask more there; and before any
+detrender, they mask more than a third of the data.
 
 Feeding a chain from real data means reading a lot of `.msg` files, so `AssembledChunkReader`
 (`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping

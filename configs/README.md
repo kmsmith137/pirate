@@ -55,6 +55,12 @@ documentation snapshots (do not edit them by hand; regenerate by running
   statistically on the RFI mask. The Makefile rule sets its two other parameters: the variance
   floor (0.02 of the median over channels), and `mask_if_unconverged: true`.
 
+  `rfi_21_03_07d.yml` is auto-generated from `rfi_21_03_07c.yml` by the Makefile (`pirate_frb
+  cfrb insert_transforms`), and checked into git too. It is the same chain with four
+  `GpuNestedBoxClipper`s before the `RfiMaskExtractor`, which mask weak RFI such as digital TV. Their
+  parameters are set in the Makefile rule only. `notes/chimefrb.md` says what each is for, and what was
+  found in tests.
+
   `python -m pirate_frb test --cfrb` builds every chain here at CHIME's channel counts and checks
   that it writes back the file's own contents, which fails if `make` was not rerun after a
   change of the format.

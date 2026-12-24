@@ -379,6 +379,7 @@ def test(args):
             chimefrb_sd_tests.test_std_dev_clipper(i)
             chimefrb_nb_tests.test_reference_nested_box_clipper(i)
             chimefrb_nb_tests.test_gpu_nested_box_clipper(i)
+            chimefrb_nb_tests.test_insert_transforms(i)
             chimefrb_bcm_tests.test_badchannel_mask(i)
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)
@@ -1796,6 +1797,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_json2yaml(sub)
     parse_cfrb_joint_chain(sub)
     parse_cfrb_mask_filling_chain(sub)
+    parse_cfrb_insert_transforms(sub)
     parse_cfrb_time_pipeline(sub)
     parse_cfrb_reproduce_rfimask(sub)
     parse_cfrb_run_acq(sub)
@@ -1977,8 +1979,8 @@ def cfrb_json2yaml(args):
 
 
 def _add_derived_chain_args(parser):
-    """The flags that joint_chain and mask_filling_chain share: what the output chain is built at, to
-    validate it, and the width of the text."""
+    """The flags that joint_chain, mask_filling_chain and insert_transforms share: what the output chain is
+    built at, to validate it, and the width of the text."""
     from .chimefrb.utils import CHIME_DT_SAMPLE, YAML_WIDTH
 
     parser.add_argument('--nbeams', type=int, default=1, help='beams the output chain is BUILT at, to validate it (default 1)')
@@ -1994,7 +1996,7 @@ def _add_derived_chain_args(parser):
 
 
 def _write_derived_chain(args, command, flags, convert, derived):
-    """The common part of joint_chain and mask_filling_chain: read args.yaml_file, convert(dict) -> dict,
+    """The common part of joint_chain, mask_filling_chain and insert_transforms: read args.yaml_file, convert(dict) -> dict,
     BUILD the result at the flags of _add_derived_chain_args() and the file's time geometry, so that a
     chain that a transform's rules refuse never gets written, and write the built chain's own yaml to
     stdout, as json2yaml does. The first header line regenerates the file: 'command', the file, 'flags'
@@ -2092,6 +2094,43 @@ def cfrb_mask_filling_chain(args):
                f' BonsaiMaskFiller, replaced by one MaskFillingJointDetrender.\n')
     convert = lambda d: mask_filling_chain_file_dict(d, args.mask_fill_variance_floor, mask_if_unconverged)
     _write_derived_chain(args, 'mask_filling_chain', flags, convert, derived)
+
+
+#################################   cfrb insert_transforms command  ################################
+
+
+def parse_cfrb_insert_transforms(subparsers):
+    help_text = "Derive a chimefrb yaml chain with extra transforms, inserted before a given element (on stdout)"
+    parser = subparsers.add_parser("insert_transforms", help=help_text, description=help_text)
+    parser.set_defaults(func=cfrb_insert_transforms)
+    parser.add_argument('yaml_file', metavar='PIPELINE_YML',
+                        help='a chain in the chimefrb yaml format (e.g. configs/chimefrb/rfi_21_03_07c.yml)')
+    parser.add_argument('--before', required=True, metavar='CLASS_NAME',
+                        help='insert before the element of this class (there must be exactly one, at any depth)')
+    parser.add_argument('--transform', required=True, action='append', metavar='YAML', dest='transforms',
+                        help="a transform in yaml form, on one line: '{class_name: ..., ...}'. Repeat the flag to insert"
+                             " several, in this order")
+    _add_derived_chain_args(parser)
+
+
+def cfrb_insert_transforms(args):
+    """A chain file -> the same chain with extra transforms, written to stdout.
+
+    chimefrb.utils.insert_transforms_file_dict() does the conversion.
+    """
+    import yaml
+    from .chimefrb.utils import insert_transforms_file_dict
+
+    try:
+        new = [yaml.safe_load(t) for t in args.transforms]
+    except yaml.YAMLError as e:
+        sys.exit(f'pirate_frb cfrb insert_transforms: --transform is not valid yaml: {e}')
+
+    flags = f'--before {shlex.quote(args.before)} ' + ' '.join(f'--transform {shlex.quote(t)}' for t in args.transforms)
+    derived = (f'# Derived from {args.yaml_file}: the same chain, with the {len(new)} transform(s) above inserted'
+               f' before the {args.before}.\n')
+    convert = lambda d: insert_transforms_file_dict(d, args.before, new)
+    _write_derived_chain(args, 'insert_transforms', flags, convert, derived)
 
 
 ####################################   cfrb time_pipeline command  ##################################

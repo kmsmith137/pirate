@@ -118,7 +118,8 @@ SERIALIZATION.
   derives a chain file from another, with its detrender pairs replaced by GpuJointDetrender
   (:func:`joint_chain_file_dict`), and ``pirate_frb cfrb mask_filling_chain`` one from that, with
   its last detrender and mask filler replaced by MaskFillingJointDetrender
-  (:func:`mask_filling_chain_file_dict`).
+  (:func:`mask_filling_chain_file_dict`). ``pirate_frb cfrb insert_transforms`` derives one with
+  extra transforms (:func:`insert_transforms_file_dict`).
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
   the geometry) that the reader is given; and the seed, which the file stores once, at its
@@ -858,6 +859,47 @@ def mask_filling_chain_file_dict(d, mask_fill_variance_floor, mask_if_unconverge
     return out
 
 
+def insert_transforms_file_dict(d, before, new):
+    """A chain file's dict with the transforms ``new`` (a list of yaml dicts) inserted just before the element
+    whose ``class_name`` is ``before``, in the same container: the conversion that ``pirate_frb cfrb
+    insert_transforms`` writes out (``configs/chimefrb/rfi_21_03_07d.yml`` is made from
+    ``rfi_21_03_07c.yml`` this way).
+
+    ``d`` is the dict of a chain FILE, root keys included. The element can be at any depth, and there must be
+    exactly one. Raises ValueError otherwise, and if an entry of ``new`` is not a dict with a
+    ``class_name``. ``d`` and ``new`` are not modified, and nothing is built here: the caller builds the
+    result to validate it."""
+
+    def fail(msg):
+        raise ValueError(f'insert_transforms_file_dict: {msg}')
+
+    if not isinstance(d, dict):
+        fail(f'expected the dict of a chain file, got {type(d).__name__}')
+    if not new:
+        fail('expected at least one transform to insert')
+    for t in new:
+        if not (isinstance(t, dict) and isinstance(t.get('class_name'), str)):
+            fail(f"expected each transform to be a dict with a 'class_name', got {t!r}")
+
+    out = copy.deepcopy(d)
+    places = []       # (list of transforms, index)
+
+    def visit(node):
+        ts = node.get('transforms') if isinstance(node, dict) else None
+        for (i, t) in enumerate(ts if isinstance(ts, list) else []):
+            if isinstance(t, dict) and (t.get('class_name') == before):
+                places.append((ts, i))
+            visit(t)
+
+    visit(out)
+    if len(places) != 1:
+        fail(f'expected exactly one {before} in the chain, found {len(places)}')
+
+    (ts, i) = places[0]
+    ts[i:i] = copy.deepcopy(new)
+    return out
+
+
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml
 # breaks at the last comma that fits, so a line can overshoot it a little (to 105 columns
 # on the old search's production chain, whose longest transform would be 136 on one line).
@@ -869,28 +911,31 @@ YAML_INDENT = 4
 
 
 class _YamlDumper(yaml.SafeDumper):
-    """yaml.SafeDumper, except that anything whose entries are all scalars is written inline:
-    a list (``freq_range: [400.0, 800.0]``, one ``[lo, hi]`` per mask range), and a mapping,
-    which is how a transform's parameters end up on one line
+    """yaml.SafeDumper, except that a list of scalars is written inline (``freq_range: [400.0,
+    800.0]``, one ``[lo, hi]`` per mask range), and so is a mapping whose values are scalars or
+    lists of scalars, which is how a transform's parameters end up on one line
 
         - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
 
-    rather than nine. Anything holding a list or another mapping -- the two pipeline classes,
-    and GpuBadChannelMask with its list of mask ranges -- stays in block style, so the
-    structure of a chain is still one element per line."""
+    rather than nine. Anything that holds something deeper -- the two pipeline classes, and
+    GpuBadChannelMask with its list of mask ranges -- stays in block style, so the structure of
+    a chain is still one element per line."""
 
 
 def _is_scalar(x):
     return isinstance(x, (int, float, str, bool)) or (x is None)
 
 
+def _is_scalar_list(x):
+    return isinstance(x, list) and (len(x) > 0) and all(_is_scalar(y) for y in x)
+
+
 def _represent_list(dumper, data):
-    flow = (len(data) > 0) and all(_is_scalar(x) for x in data)
-    return dumper.represent_sequence('tag:yaml.org,2002:seq', data, flow_style=flow)
+    return dumper.represent_sequence('tag:yaml.org,2002:seq', data, flow_style=_is_scalar_list(data))
 
 
 def _represent_dict(dumper, data):
-    flow = (len(data) > 0) and all(_is_scalar(v) for v in data.values())
+    flow = (len(data) > 0) and all(_is_scalar(v) or _is_scalar_list(v) for v in data.values())
     return dumper.represent_mapping('tag:yaml.org,2002:map', data, flow_style=flow)
 
 
