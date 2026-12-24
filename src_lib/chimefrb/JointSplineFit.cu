@@ -33,7 +33,11 @@ namespace chimefrb {
 static constexpr double eps_a = 1.0e-6;          // mode-dropping cutoff, per-channel (time) factorization in float64
 static constexpr float eps_b = 3.0e-6f;          // the same, per-sample (frequency) factorization in float32
 static constexpr float cg_tol = 3.0e-5f;         // relative residual at which a beam has converged
-static constexpr float cg_lam_min = 1.0e-3f;     // the guard: freeze when p.q <= lam_min p.G_b p
+
+// The guard: a beam freezes when p.q <= lam_min p.G_b p. With few good samples (strong RFI) the fit is ill-conditioned,
+// and CG in float32 starts to diverge before it has converged: this ratio falls from 0.05 to below 1e-3 in about 3
+// iterations, while the residual grows tenfold. At 0.03 the beam freezes while the residual is still near its minimum.
+static constexpr float cg_lam_min = 3.0e-2f;
 
 // "Nothing to solve": the CG right-hand side, relative to what it would be without the time fit,
 // below which the frequency fit is skipped (unflagged). Data with noise give 1e-3 and more; a window

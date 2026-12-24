@@ -932,7 +932,7 @@ for $k = 1, \ldots, 16$: \\
 \> $p \leftarrow z + \beta p$ \\
 \> $g \leftarrow C p$; \quad $y \leftarrow G_a^- g$ \hspace{2em} (forward coupling; per-channel solves) \\
 \> $q \leftarrow G_b\, p - C^T y$ \hspace{2em} (adjoint coupling; $q = Sp$) \\
-\> if not ($p^T G_b\, p > 0$ and $p^T q > 10^{-3}\, p^T G_b\, p$): stop, flag ``guard'' \hspace{1em} (no update) \\
+\> if not ($p^T G_b\, p > 0$ and $p^T q > 0.03\, p^T G_b\, p$): stop, flag ``guard'' \hspace{1em} (no update) \\
 \> $\alpha \leftarrow r^T z / p^T q$; \quad $b \leftarrow b + \alpha p$; \quad $a \leftarrow a - \alpha y$; \quad
 $r \leftarrow r - \alpha q$ \\
 \> $z \leftarrow G_b^- r$; \quad $\beta \leftarrow (r^T z)_{\rm new} / (r^T z)_{\rm old}$ \\
@@ -1019,12 +1019,23 @@ $10^{-5}$ would lower most of the remaining leaks by a factor 2--5 for 1--2 more
 float32 floor when the offsets are large (\S\ref{sec:bd_floor}); $3\times10^{-6}$ is too small.
 
 {\bf The guard.} The ratio $p^Tq / p^T G_b p = p^T S p / p^T G_b p$ is the Rayleigh quotient of $G_b^{-1}S$ in the
-direction $p$; in exact arithmetic it lies in $[0,1]$. A beam whose ratio is not above $10^{-3}$ ({\tt cg\_lam\_min})
+direction $p$; in exact arithmetic it lies in $[0,1]$. A beam whose ratio is not above $0.03$ ({\tt cg\_lam\_min})
 is frozen {\em before} the step is applied, and flagged. It catches a breakdown (a computed $S$ that is indefinite
 gives negative ratios, as low as $-2900$ before the fix of \S\ref{sec:bd_hist_basis}) and stops the divergence above
-if it begins before the tolerance is reached. Genuine eigenvalues can be smaller than $10^{-3}$ ($1.4\times10^{-4}$
-was seen with stress weights) without firing it, because $p$ is never dominated by one such mode: the smallest ratio
-in 3000 runs of the proof of concept on real windows was 0.13.
+if it begins before the tolerance is reached. Genuine eigenvalues can be smaller than $0.03$ ($1.4\times10^{-4}$
+was seen with stress weights) without firing it, because $p$ is rarely dominated by one such mode: the smallest ratio
+in 3000 runs of the proof of concept on real windows was 0.13. (The iteration counts in \S\ref{sec:bd} were measured
+with a guard at $10^{-3}$.)
+
+The value $0.03$ matters in strong RFI. In the few blocks of chain 07d with less than about 35\% good samples, the exact
+fit needs 40 to more than 250 iterations, and float32 CG starts to diverge after 8--14, at residuals $\sqrt{r^Tz/\rho_0}$ of
+0.003--0.008. The ratio then falls from 0.05 to below $10^{-3}$ in about 3 iterations, while the residual grows tenfold.
+With a guard at $10^{-3}$ such a fit ended above or below the failure threshold (\ref{eq:jd_failed}), depending on the order
+of the atomic additions: identical runs differed, and 3 of 9328 blocks per pass were lost, although their fits were wrong
+by only about 1\% of the noise rms. At $0.03$ the beam freezes near its smallest residual: no failure in 4392 replays of the hard
+blocks, and 23 of 18656 fits that would have converged stop early, at residuals below 0.006. It is not a guarantee: with
+other noise in one of these blocks, 3 of 60 replays still failed. More iterations make it worse
+({\tt variance\_estimation/tasks/fit2fail/}).
 
 {\bf Nothing to solve.} If the time fit alone already explains the data's frequency content (for example, no valid
 sample at all), $r_0$ is pure rounding, and CG would iterate on it, break down, and flag a window whose output is
@@ -1057,7 +1068,8 @@ above 0.3 & 572 & 97 (up to 7.5 times) & 4.7 \\
 \end{tabular}
 \end{center}
 On real CHIME blocks, every flagged fit of a kind that pirate runs was below $10^{-2}$, with an error of at most 0.4\% of
-the output rms. No fit has failed on real data so far (\S\ref{sec:mf_validation}).
+the output rms. With 07c no fit failed on real data (\S\ref{sec:mf_validation}); chain 07d masks more, and there a fit can
+fail in strong RFI (see ``The guard'').
 
 {\bf {\tt mask\_if\_unconverged} and the counters.} With this option, a failed beam's RFI mask is cleared over the whole
 padded block (the only way {\tt GpuJointDetrender} changes the mask), and so are the mask words in its {\tt pstate}: the
