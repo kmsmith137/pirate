@@ -20,11 +20,11 @@ class ToyGrouper(PythonGrouper):
 
     For each chunk and beam, it makes at most one event, at the beam's best candidate over all
     trees, DMs and times. A cell is a candidate if its S/N is finite and ``>= snr_threshold``
-    (compared in float32), and its argmax token was written by a peak-finder (nonzero Dcore
-    field): the bowtie grouper's rule. Its config is a GrouperConfig of type 'toy', whose only
-    param is ``snr_threshold`` (e.g. configs/grouper/toy.yml). The best candidate has the largest S/N; ties go to the
-    lowest tree, then to the first cell in (DM, time) order. Each beam's ``coarse_snr_max`` is
-    its largest finite positive S/N in the chunk (0 if none), whatever the threshold.
+    (compared in float32): the bowtie grouper's rule. Its config is a GrouperConfig of type
+    'toy', whose only param is ``snr_threshold`` (e.g. configs/grouper/toy.yml). The best
+    candidate has the largest S/N; ties go to the lowest tree, then to the first cell in (DM,
+    time) order. Each beam's ``coarse_snr_max`` is its largest finite positive S/N in the chunk
+    (0 if none), whatever the threshold.
 
     The toy decides each chunk as it arrives, so ``flush_nchunks`` is 0.
 
@@ -109,7 +109,7 @@ class ToyGrouper(PythonGrouper):
             # Each beam's best candidate in this tree (argmax: the first cell, if tied), and
             # whether it beats the earlier trees' (strictly, so the lowest tree wins ties).
             # A beam with no candidate gets -inf, which never wins.
-            x = cp.where(finite & (s >= tau) & (((t >> 13) & 7) != 0), s, -cp.inf)
+            x = cp.where(finite & (s >= tau), s, -cp.inf)
             i = x.argmax(axis=1)
             v = x[ib, i]
             upd = v > best_snr

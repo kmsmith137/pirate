@@ -35,12 +35,6 @@ def encode_token(*, dcore, t=0, p=0, m=0, mu=0):
     return (t | (p << 8) | (c << 13) | (m << 16) | (mu << 24)).astype(np.uint32)
 
 
-def token_has_dcore(tok):
-    """Whether a peak-finder wrote each token (a nonzero Dcore field): what makes a cell a
-    candidate for the bowtie grouper and the toy. Numpy arrays or ints."""
-    return ((np.asarray(tok) >> 13) & 7) != 0
-
-
 def draw_dcores(plan):
     """Per-tree peak-finder core factors: a random power of two dividing each tree's Dout (with
     python's 'random').
@@ -80,17 +74,11 @@ def random_valid_tokens(rng, plan, itree, shape, dcore=None):
 def random_token_arrays(rng, plan, n):
     """Random argmax tokens for every tree, as a dedisperser makes them: one uint32 array per tree,
     of shape (n, ndm_out, nt_out). The tokens are valid (random_valid_tokens()), with one Dcore per
-    tree (draw_dcores()). In some calls, a fraction of them are 0 (Dcore field 0: a cell that no
-    peak-finder wrote), which a grouper never makes an event of."""
+    tree (draw_dcores())."""
 
     dcores = draw_dcores(plan)
-    p_unwritten = float(rng.choice([0, 0, 0.01, 0.3]))
-    ret = []
-    for (itree, t) in enumerate(plan.trees):
-        tok = random_valid_tokens(rng, plan, itree, (n, t.ndm_out, t.nt_out), dcore=dcores[itree])
-        tok[rng.uniform(size=tok.shape) < p_unwritten] = 0
-        ret.append(tok)
-    return ret
+    return [random_valid_tokens(rng, plan, itree, (n, t.ndm_out, t.nt_out), dcore=dcores[itree])
+            for (itree, t) in enumerate(plan.trees)]
 
 
 ####################################################################################################

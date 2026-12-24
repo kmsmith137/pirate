@@ -682,7 +682,7 @@ struct BgRank
 
 static bool is_candidate(const BgCell &c, float tau)
 {
-    return std::isfinite(c.snr) && (c.snr >= tau) && (parse_argmax_token(c.argmax_token).Dcore != 0);
+    return std::isfinite(c.snr) && (c.snr >= tau);
 }
 
 
@@ -1160,10 +1160,6 @@ __device__ __forceinline__ ulong bg_key(const BgView<T> &v, int r, int rc, const
     float s = in_ring ? bg_load(v.ring_coarse_snr + i) : bg_load(v.in_coarse_snr + i);
     snr = s;
     if (!((s >= ca.tau) && (s <= 3.402823466e38f)))   // excludes NaN and +inf
-        return 0;
-
-    uint token = in_ring ? __ldg(v.ring_argmax_token + i) : __ldg(v.in_argmax_token + i);
-    if (((token >> 13) & 7u) == 0)   // Dcore field
         return 0;
 
     uint t2 = (2u * uint(rc + v.hcn) + 1u) * uint(v.mt);
@@ -2379,20 +2375,15 @@ static void add_random_pairs(BowtieTestInstance &ti, const BowtieGrouperGeometry
         long ib = std::clamp(ia + rand_int(-1,2), 2L, nlevels - 1);
         ti.coarse_snr[ta].at({ibeam, ja, ita}) = levels[ia];
         ti.coarse_snr[tb].at({ibeam, jb, itb}) = levels[ib];
-
-        // Valid argmax tokens (nonzero Dcore field).
-        uint &tok_a = ti.argmax_token[ta].at({ibeam, ja, ita});
-        uint &tok_b = ti.argmax_token[tb].at({ibeam, jb, itb});
-        tok_a = (tok_a & ~(7u << 13)) | (uint(rand_int(1,8)) << 13);
-        tok_b = (tok_b & ~(7u << 13)) | (uint(rand_int(1,8)) << 13);
     }
 }
 
 
 // Fills the whole-stream maps. A mixture of the cases that matter for the grouper: exact ties
 // (discrete S/N levels, plateaus, all-equal maps), blobs placed on seam rows and chunk edges,
-// isolated pairs on the edges of each other's footprint, invalid argmax tokens, and non-finite
-// or negative S/N.
+// isolated pairs on the edges of each other's footprint, and non-finite or negative S/N. The
+// argmax tokens are random (the grouper doesn't look at them, and the raw calls don't decode
+// them).
 static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry &g, long total_beams, bool fp16)
 {
     std::mt19937 &rng = default_rng();
@@ -2412,7 +2403,6 @@ static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry
     double density = std::clamp(rand_uniform(-0.15, 1.15), 0.0, 1.0);
     density = density * density * density;
 
-    double p_invalid = rand_element({ 0.0, 0.0, 0.01, 0.3, rand_uniform() });
     double p_special = rand_element({ 0.0, 0.003, 0.03 });
     float level0 = rand_element(levels);
     float level1 = rand_element(levels);
@@ -2477,11 +2467,8 @@ static void make_random_data(BowtieTestInstance &ti, const BowtieGrouperGeometry
             }
         }
 
-        // Invalid argmax tokens (Dcore field 0), and special S/N values.
+        // Special S/N values.
         for (long i = 0; i < coarse_snr.size; i++) {
-            uint dcore = rand_bool(p_invalid) ? 0 : rand_int(1,8);
-            argmax_token.data[i] = (argmax_token.data[i] & ~(7u << 13)) | (dcore << 13);
-
             if (rand_bool(p_special)) {
                 float specials[4] = { NAN, INFINITY, -INFINITY, -20.0f * tau };
                 coarse_snr.data[i] = specials[rand_int(0,4)];
@@ -3051,7 +3038,7 @@ static void fill_timing_input(Array<float> &coarse_snr, Array<uint> &argmax_toke
 
                 long ix = (b*ndm + i) * nt + j;
                 coarse_snr.data[ix] = x;
-                argmax_token.data[ix] = (uint(rng.next()) & ~(7u << 13)) | (uint(1 + rng.next() % 7) << 13);
+                argmax_token.data[ix] = uint(rng.next());
             }
         }
     }

@@ -52,7 +52,7 @@ from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
 from .grouper_utils import (expected_chunk_line, grouper_file_text, make_xmd, random_timing,
-                            random_token_arrays, token_has_dcore)
+                            random_token_arrays)
 from .utils import CaptureFd
 
 
@@ -519,7 +519,7 @@ def _toy_oracle(case, sp):
             tok = sp.tok[itree][k].ravel()
             finite = np.isfinite(s)
             cg = max(cg, np.where(finite & (s > 0), s, 0).max())
-            x = np.where(finite & (s >= tau) & token_has_dcore(tok), s, -np.inf)
+            x = np.where(finite & (s >= tau), s, -np.inf)
             i = int(x.argmax())
             if x[i] > best[0]:                # strictly: the lowest tree wins ties
                 best = (x[i], itree, i // t.nt_out, i % t.nt_out, tok[i])

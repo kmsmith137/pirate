@@ -70,8 +70,7 @@ class ToyGrouper(PythonGrouper):
     # The toy grouper does minimal thresholding (no real peak-finding or classification):
     # for each time chunk it emits one event per beam, at the beam's best candidate over
     # all trees, DMs and times, so a chunk produces between 0 and nbeams events. A cell is
-    # a candidate if its S/N is finite and >= snr_threshold, and a peak-finder wrote its
-    # argmax token (nonzero Dcore field): the bowtie grouper's rule.
+    # a candidate if its S/N is finite and >= snr_threshold: the bowtie grouper's rule.
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None,
                  grouper_config=None):
@@ -125,7 +124,7 @@ class ToyGrouper(PythonGrouper):
             # Each beam's best candidate in this tree (argmax: the first cell, if tied), and
             # whether it beats the earlier trees' (strictly, so the lowest tree wins ties).
             # A beam with no candidate gets -inf, which never wins.
-            x = cp.where(finite & (s >= tau) & (((t >> 13) & 7) != 0), s, -cp.inf)
+            x = cp.where(finite & (s >= tau), s, -cp.inf)
             i = x.argmax(axis=1)
             v = x[ib, i]
             upd = v > best_snr

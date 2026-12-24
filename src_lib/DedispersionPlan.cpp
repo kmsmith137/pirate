@@ -4,7 +4,7 @@
 #include "../include/pirate/YamlFile.hpp"  // used in from_yaml()
 #include "../include/pirate/constants.hpp"
 #include "../include/pirate/inlines.hpp"  // pow2(), xdiv(), is_power_of_two(), integer_log2()
-#include "../include/pirate/utils.hpp"    // rb_lag()
+#include "../include/pirate/utils.hpp"    // rb_lag(), hex_str()
 
 #include <sstream>
 #include <iomanip>
@@ -915,7 +915,14 @@ void DedispersionPlan::decode_argmax(
     long t     = f.t;
     long Dcore = f.Dcore;
 
-    xassert(Dcore != 0);           // token has no Dcore field
+    // The groupers don't look at tokens, so this is where an unwritten token (an upstream bug)
+    // is caught, when an event is decoded.
+    if (Dcore == 0) {
+        stringstream ss;
+        ss << "DedispersionPlan::decode_argmax(): argmax token " << hex_str(argmax_token) << " (tree " << itree
+           << ", idm " << idm_coarse << ", itime " << itime_coarse << ") has no Dcore field: no peak-finder wrote it";
+        throw runtime_error(ss.str());
+    }
     validate_dcore(Dcore, Dout);
 
     // Each field is bounded on its own: unlike a packed (m << K) | mu field, 'm' being in

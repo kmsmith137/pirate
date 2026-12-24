@@ -46,8 +46,9 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // it = ichunk * nt_out + j. Columns before chunk 0 count as S/N 0.
 //
 // CANDIDATES. A cell is a candidate if its S/N is finite and >= snr_threshold (compared in
-// float32, after widening float16 exactly), and its token's Dcore field is nonzero (Dcore 0
-// marks an argmax_token element that no peak-finder wrote).
+// float32, after widening float16 exactly). Its argmax token is not looked at: an event's token
+// is decoded later (DedispersionPlan::decode_argmax(), which rejects a token that no
+// peak-finder wrote).
 //
 // NEIGHBOURS. Two cells A, B of the same tree are neighbours if the offset B-A = (dy,dt),
 // in (DM rows, time columns) of that tree, lies in the "bowtie"
@@ -84,8 +85,8 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // different trees and rows, and each event carries its own (itree, idm, it). At the end of the
 // stream, the last cells are decided by flush_nchunks more chunks of zeros (which
 // GpuGrouperBase::flush() processes). Zero data is never a candidate (its S/N is below the
-// threshold, and its token has Dcore 0), so these calls decide the remaining cells as if the
-// stream continued with S/N 0, and report no events of their own.
+// threshold, which is > 0), so these calls decide the remaining cells as if the stream
+// continued with S/N 0, and report no events of their own.
 //
 // COARSE SNR MAX. For each beam, each call also reports 'coarse_snr_max': the largest S/N
 // among the cells that the call decides, over all trees. Those are the cells that the call's
