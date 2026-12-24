@@ -73,6 +73,10 @@ struct GpuNestedBoxClipper : public GpuTransform
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
+    // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the four settings
+    // of the chain configs/chimefrb/rfi_21_03_07d.yml.
+    static void time_selected();
+
     // The sizes that the kernels need, in NestedBoxClipper.cu.
     struct Geometry;
 

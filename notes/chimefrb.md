@@ -70,8 +70,8 @@ explicitly), but if you're unsure, just ask.
 
 Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
-(`include/pirate/chimefrb/Transform.hpp`), and so are `GpuJointDetrender` (not a port), the
-mask fillers `BonsaiMaskFiller` and `MaskFillingJointDetrender` (below), and the container classes
+(`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
+`GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and `MaskFillingJointDetrender` (below), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
@@ -79,8 +79,8 @@ members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_pad
 paragraphs), the sizes `scratch_nelts` and `pstate_nelts`, the flag `uses_variance_estimates`,
 and the non-virtual `launch(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0,
 stream)`, which checks its arguments and calls the virtual `launch_checked()` -- overridden in
-C++ by the ported transforms, `GpuJointDetrender` and the two mask fillers, and in python by the
-pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11 trampoline in
+C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender` and the two mask fillers,
+and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11 trampoline in
 `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
 `launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
@@ -119,14 +119,15 @@ chain draws random numbers (the mask filler), the chain's random seed, as the ro
 or `dt_sample`, the length of a time sample in seconds, which are properties of the data, so
 its readers take those
 (`Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, dt_sample=0.00098304)`
-for CHIME; only a chain with a mask filler needs `dt_sample`), with `nt_unpadded=` /
+for CHIME; `dt_sample` is needed by a chain with a mask filler, or with a `GpuNestedBoxClipper` that
+has a memory), with `nt_unpadded=` /
 `nt_postpadding=` / `seed=` arguments that override the file's. A transform's factory gets the
 values that its yaml dict does not hold, `dt_sample` and the seed (the "reader context"), as
 keyword arguments: the reader passes each transform the ones that its class names in
 `yaml_context_keys`, and passes a container all of them, to forward. Every reader of a chain
 file goes through one function, `chain_from_yaml_file_dict()` in `pirate_frb/chimefrb/utils.py`,
 which also refuses a root `seed` in a chain that draws no random numbers (it would be lost when
-the chain is written back); the mask filler's factory refuses a missing seed or `dt_sample`.
+the chain is written back); a factory that needs a seed or `dt_sample` refuses a missing one.
 The commands take
 `--nfreq-rfi` (1024 by default), and `--nt-unpadded` / `--nt-postpadding`: in `json2yaml`
 they set the root keys (`--nt-unpadded` defaults to the `nt_chunk` that the legacy clippers
@@ -168,7 +169,7 @@ elements that the CALLER owns, the same array for every block of one stream of b
 the start of the stream, and launched in order. A container keeps each element's pstate in a
 slice of its own (`GpuContainerBase`). The ported transforms keep none (`pstate_nelts == 0`);
 `GpuJointDetrender` keeps a lookback there (its input at the last `nt_node` samples of the
-unpadded part).
+unpadded part), and `GpuNestedBoxClipper` a running average of what it flags, if its `memory` is on.
 A transform constructed with `uses_variance_estimates` set (the mask filler) also gets the
 per-beam variance estimates `var_est`, a float32 array of shape (nbeams, 3, nfreq) with rows
 V_f, D_f, W_f (the mask filler's state, below), which the caller owns like pstate. Unlike
@@ -192,6 +193,19 @@ class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples 
 resolution, never in time, and has no weight cutoff. The legacy-json reader refuses a
 `wi_sub_pipeline` that does anything else, and a clipper outside one (unless `nfreq ==
 nfreq_rfi`), with a message that names the element; the production chain is not affected.
+
+`GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not a
+port. The ported clippers look at single samples (possibly downsampled), or at the variance of whole
+channels and time samples. Digital TV is too weak for that, but it fills a few MHz for a second or more, and
+is coherent over tens of milliseconds, so the dedisperser adds it up. The new clipper divides the
+(frequency, time) plane into overlapping "outer" boxes, each outer box into "inner" boxes, and asks
+whether the sums of the inner boxes look like independent noise. The significance has mean 0 and
+variance 1 for such noise, whatever the mask, so there is one threshold, `sigma`, and nothing in it
+depends on the detrender or the dedisperser. But the data must be detrended, so it goes after a
+detrender. Two options protect short pulses. With `lags`, the significance comes from products of inner
+boxes at different times, which a pulse shorter than the smallest lag can't reach. With `memory`, a box is
+masked only in a part of the band where boxes have been flagged repeatedly, over about a minute. The
+numpy reference `ReferenceNestedBoxClipper` defines the operation.
 
 Feeding a chain from real data means reading a lot of `.msg` files, so `AssembledChunkReader`
 (`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping

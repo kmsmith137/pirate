@@ -67,7 +67,8 @@ class GpuTransformInjections:
     stream of blocks (one beam's consecutive blocks, say), zeroes it at the start of the stream
     (all zeros means "no history"), and passes that same array to every launch of the stream,
     in order. A transform with ``pstate_nelts == 0`` is stateless across blocks, as the five
-    ported RFI transforms are; :class:`GpuJointDetrender` keeps a lookback there.
+    ported RFI transforms are; :class:`GpuJointDetrender` keeps a lookback there, and
+    :class:`GpuNestedBoxClipper` a running average.
 
     A transform with ``uses_variance_estimates`` set also reads or writes (or both) the per-beam
     VARIANCE ESTIMATES ``var_est``: a float32 array of shape (nbeams, 3, nfreq), at the intensity's
@@ -96,9 +97,10 @@ class GpuTransformInjections:
 
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
-    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuJointDetrender`,
-    :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender`, and :class:`GpuPythonTransform`. To write a transform in python,
-    subclass GpuPythonTransform, not this class; its docstring is the how-to.
+    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuNestedBoxClipper`,
+    :class:`GpuJointDetrender`, :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender`, and
+    :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform, not this
+    class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -121,7 +123,7 @@ class GpuTransformInjections:
       reader passes to the class's ``from_yaml_dict()`` as keyword arguments, beyond the yaml
       dict and the geometry: a subset of ``('dt_sample', 'seed')`` (the "reader context",
       ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
-      :class:`MaskFillingJointDetrender` take both.
+      :class:`MaskFillingJointDetrender` take both, and :class:`GpuNestedBoxClipper` ``dt_sample``.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
       elements'. A chain file stores it once, as the root key ``seed``.

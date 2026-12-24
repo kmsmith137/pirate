@@ -3,9 +3,11 @@
 
 #include <cmath>
 #include <sstream>
+#include <iostream>
 #include <algorithm>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
+#include <ksgpu/KernelTimer.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -489,6 +491,73 @@ void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &r
     nested_box_apply_kernel <<< nblocks(nbeams * g.P), nthreads, 0, stream >>>
         (rfi_mask.data, ws.flags.data, memory ? pstate.data : nullptr, float(weight), float(threshold), g);
     CUDA_PEEK("nested_box_apply_kernel");
+}
+
+
+// -------------------------------------------------------------------------------------------------
+
+
+void GpuNestedBoxClipper::time_selected()
+{
+    struct Setting {
+        array<long,2> outer, inner;
+        double sigma;
+        optional<array<long,2>> lags;
+        optional<array<double,2>> memory;
+    };
+
+    const vector<Setting> settings = {
+        { {16,16}, {16,1}, 4.5, nullopt, array<double,2>{60.0,0.003} },
+        { {64,64}, {64,4}, 4.5, nullopt, array<double,2>{60.0,0.003} },
+        { {16,1024}, {4,64}, 7.0, nullopt, nullopt },
+        { {16,1024}, {4,4}, 4.5, array<long,2>{3,12}, nullopt }
+    };
+
+    const long F = 1024, U = 4096, P = 1024, T = U + P;
+    const double dt_sample = 0.98304e-3;
+    const int niter_timing = 50;
+
+    for (long B: {1L, 8L}) {
+        Array<float> intensity({B, F, T}, af_gpu);
+        {
+            Array<float> hi({B, F, T}, af_uhost);
+            hi.randomize();   // uniform in [-1,1]
+            intensity.fill(hi);
+        }
+
+        // On this noise, almost nothing is flagged. So one mask can be used for all launches.
+        Array<uint> rfi_mask({B, F, T/32}, af_gpu);
+        CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
+
+        // The intensity and the mask are read twice, by GpuWrmsKernel and by nested_box_cells_kernel.
+        const double nbytes = 2.0 * (4.0 + 1.0/8.0) * B * F * T;
+        double dt_tot = 0.0;
+
+        cout << "\nGpuNestedBoxClipper::time_selected()\n"
+             << "    (B, F, T) = (" << B << ", " << F << ", " << T << ")\n"
+             << "    two passes over the intensity and the mask = " << (nbytes / 1.0e9) << " GB" << endl;
+
+        for (const Setting &s: settings) {
+            GpuNestedBoxClipper c(B, F, U, P, s.outer, s.inner, s.sigma, s.lags, s.memory, dt_sample);
+            Array<float> scratch({c.scratch_nelts}, af_gpu | af_zero);
+            Array<float> pstate;
+            Array<float> var_est;   // empty: uses_variance_estimates is false
+            if (c.pstate_nelts > 0)
+                pstate = Array<float> ({c.pstate_nelts}, af_gpu | af_zero);
+
+            KernelTimer kt(niter_timing, 1);
+            while (kt.next())
+                c.launch(intensity, rfi_mask, var_est, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+
+            cout << "    outer = (" << s.outer[0] << "," << s.outer[1] << "), inner = (" << s.inner[0] << ","
+                 << s.inner[1] << ")" << (s.lags ? ", lags" : "") << (s.memory ? ", memory" : "")
+                 << ":  dt = " << (kt.dt * 1.0e3) << " ms,  " << (kt.dt * 1.0e3 / B) << " ms per beam"
+                 << ",  bandwidth = " << (nbytes / kt.dt / 1.0e9) << " GB/s" << endl;
+            dt_tot += kt.dt;
+        }
+
+        cout << "    all four:  dt = " << (dt_tot * 1.0e3) << " ms,  " << (dt_tot * 1.0e3 / B) << " ms per beam" << endl;
+    }
 }
 
 

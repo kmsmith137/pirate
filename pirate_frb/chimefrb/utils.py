@@ -3,10 +3,10 @@ or legacy-json ``class_name`` into a class, the axis strings, and the yaml/json 
 Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Eight are C++, on that class directly:
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Nine are C++, on that class directly:
 the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
-GpuPolynomialDetrender, GpuSplineDetrender), GpuJointDetrender, BonsaiMaskFiller and
-MaskFillingJointDetrender. A transform written in python subclasses :class:`GpuPythonTransform`, which
+GpuPolynomialDetrender, GpuSplineDetrender), GpuNestedBoxClipper, GpuJointDetrender,
+BonsaiMaskFiller and MaskFillingJointDetrender. A transform written in python subclasses :class:`GpuPythonTransform`, which
 is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
 user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
@@ -125,8 +125,8 @@ SERIALIZATION.
   root. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
   arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
-  :class:`MaskFillingJointDetrender`); a container's factory takes
-  the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
+  :class:`MaskFillingJointDetrender`), and only ``dt_sample`` for :class:`GpuNestedBoxClipper`; a
+  container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes

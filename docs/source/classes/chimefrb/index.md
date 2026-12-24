@@ -68,7 +68,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a `GpuJointDetrender` and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Not part of the old code; its numpy reference is `ReferenceMaskFillingJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
-  - *Subclass.* What the two clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
+  - *Subclass.* What the two ported clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
   - *Subclass.* Masks samples more than sigma standard deviations from a weighted mean; the chain's principal flagger. Port of `rf_kernels::intensity_clipper`.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuStdDevClipper`](GpuStdDevClipper.md)
@@ -77,6 +77,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Helper.* Weighted mean and variance of each row, refined by iterated sigma clipping: the statistic both clippers use. Port of `rf_kernels::weighted_mean_rms`.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
   - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
+* - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](GpuNestedBoxClipper.md)
+  - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise. Not part of the old code; its numpy reference is `ReferenceNestedBoxClipper`.
 * - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
@@ -166,8 +168,8 @@ transform normally treats them all alike. A transform that keeps state from one 
 next passes its size, `pstate_nelts`, to the base class, and keeps the state in `pstate`, which
 the caller owns (zeroed at the start of a stream of blocks); one that reads or writes the
 variance estimates `var_est` passes `uses_variance_estimates=True`; the `GpuPythonTransform`
-docstring says how. The ported transforms, `GpuJointDetrender`, `BonsaiMaskFiller` and
-`MaskFillingJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+docstring says how. The ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`,
+`BonsaiMaskFiller` and `MaskFillingJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `launch_checked(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair. Everything after `rfi_mask`
@@ -243,6 +245,7 @@ GpuClipperBase
 GpuContainerBase
 GpuIntensityClipper
 GpuJointDetrender
+GpuNestedBoxClipper
 GpuPolynomialDetrender
 GpuPythonTransform
 GpuSplineDetrender

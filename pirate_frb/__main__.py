@@ -852,7 +852,7 @@ def parse_time(subparsers):
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() timing')
     parser.add_argument('--dtl1', action='store_true', help='Runs GpuDetrenderLps1d.time_selected() (1-d local-polynomial detrender kernel)')
     parser.add_argument('--dtl2', action='store_true', help='Runs GpuDetrenderLps2d.time_selected() (2-d spline detrender kernel)')
-    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, ChimeDequantizationKernel, BonsaiMaskFillingKernel, GpuJointDetrender, MaskFillingJointDetrender)')
+    parser.add_argument('--cfrb', action='store_true', help='Runs time_selected() for the chimefrb port\'s kernels (GpuWiDownsamplingKernel, GpuWrmsKernel, GpuIntensityClipper, GpuStdDevClipper, GpuNestedBoxClipper, GpuBadChannelMask, GpuSplineDetrender, GpuPolynomialDetrender, ChimeDequantizationKernel, BonsaiMaskFillingKernel, GpuJointDetrender, MaskFillingJointDetrender)')
 
 def time_command(args):
     timing_flags = [ 'gldk', 'gddk', 'casm', 'chime', 'cfrb', 'zomb', 'cdd2', 'gdqk', 'gtgk', 'gbg', 'sim', 'dtl1', 'dtl2' ]
@@ -894,6 +894,7 @@ def time_command(args):
         chimefrb_wrms_tests.GpuWrmsKernel.time_selected()
         chimefrb_ic_tests.GpuIntensityClipper.time_selected()
         chimefrb_sd_tests.GpuStdDevClipper.time_selected()
+        chimefrb_nb_tests.GpuNestedBoxClipper.time_selected()
         chimefrb_bcm_tests.GpuBadChannelMask.time_selected()
         chimefrb_spd_tests.GpuSplineDetrender.time_selected()
         chimefrb_pd_tests.GpuPolynomialDetrender.time_selected()

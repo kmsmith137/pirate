@@ -1459,6 +1459,12 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("lags", &GpuNestedBoxClipper::lags)
         .def_readonly("memory", &GpuNestedBoxClipper::memory)
         .def_readonly("dt_sample", &GpuNestedBoxClipper::dt_sample)
+
+        .def_static("time_selected", &GpuNestedBoxClipper::time_selected,
+            py::call_guard<py::gil_scoped_release>(),
+            "Run timing benchmarks, for the four settings of configs/chimefrb/rfi_21_03_07d.yml\n"
+            "(called via 'python -m pirate_frb time --cfrb')")
+
         ;
 
     // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml and legacy-json
