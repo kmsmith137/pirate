@@ -68,11 +68,12 @@ struct BowtieGpuLayout;         // defined in GpuBowtieGrouper.cu (implementatio
 // neighbours.
 //
 // ORDER. Cells are compared by: higher S/N; then earlier time; then lower DM; then lower e.
-// Time and DM are measured in native samples at the cell centres: with cell side
-// s = 2^p * time_downsampling, the time is (2*it+1)*s and the DM coordinate is
-// 2*y_lo + (2*idm+1)*s, where y_lo is the dispersion delay (in samples, across the group's
-// band) at the bottom of the tree's DM range. Within a group no two cells tie, so the order is
-// strict; the last comparison (e) only orders events from different groups.
+// Time and DM are measured at the cell centres, in units of half a native sample (so that they
+// are integers): with cell side s = 2^p * time_downsampling, the time is (2*it+1)*s and the DM
+// coordinate is 2*y_lo + (2*idm+1)*s, where y_lo is the dispersion delay (in native samples,
+// across the group's band) at the bottom of the tree's DM range. Within a group no two cells
+// tie, so the order is strict; the last comparison (e) only orders events from different
+// groups.
 //
 // EVENTS. A candidate is an event if it beats every one of its neighbours.
 //
@@ -200,12 +201,13 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // event thread. The host allocator may be shared with other threads.
     void allocate(BumpAllocator &gpu_allocator, BumpAllocator &host_allocator) override;
 
-    // GpuGrouperBase::process_batch(), for this grouper: processes one chunk of one batch of
-    // beams, and produces its events (see "OUTPUT" above), which the event thread converts and
-    // hands off (GpuGrouperBase::_put_events()). The batch's per-tree arrays have shape
-    // (beams_per_batch, ndm_out, nt_out), with coarse_snr in dtype plan->dtype. Each beam's
-    // (ndm_out, nt_out) block must be contiguous; the stride between beams may be anything.
-    // 'zeroed_scratch' has shape (zeroed_scratch_nelts,). The stream must belong to
+    // Not declared here: process_batch() is inherited from GpuGrouperBase, and implemented by
+    // _process_batch() (protected, below). For this grouper, it processes one chunk of one
+    // batch of beams, and produces its events (see "OUTPUT" above), which the event thread
+    // converts and hands off (GpuGrouperBase::_put_events()). The batch's per-tree arrays have
+    // shape (beams_per_batch, ndm_out, nt_out), with coarse_snr in dtype plan->dtype. Each
+    // beam's (ndm_out, nt_out) block must be contiguous; the stride between beams may be
+    // anything. 'zeroed_scratch' has shape (zeroed_scratch_nelts,). The stream must belong to
     // cuda_device_id. Requires Params::xmd.
     //
     // Blocks only if the event thread is 'nevent_slots' calls behind (back-pressure).

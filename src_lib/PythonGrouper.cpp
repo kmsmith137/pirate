@@ -29,10 +29,10 @@ void PythonGrouper::set_flush_nchunks(long flush_nchunks_)
 {
     xassert_ge(flush_nchunks_, 0L);
 
-    // Under the mutex: flush() sets 'flushed' under it, before it reads flush_nchunks.
+    // Under the mutex: flush() sets flush_seq_id under it, before it reads flush_nchunks.
     std::lock_guard<std::mutex> lock(mutex);
 
-    if ((next_seq_id > 0) || flushed)
+    if ((next_seq_id > 0) || (flush_seq_id >= 0))
         throw runtime_error("PythonGrouper: flush_nchunks can only be set before the first process_batch() or flush()");
 
     this->flush_nchunks = flush_nchunks_;

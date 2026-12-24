@@ -782,11 +782,12 @@ void FrbGrouper::_receive_loop()
             lock_guard<std::mutex> lock(mutex);
             xassert_eq(n, rb_produced);   // producer sends in order 0,1,2,...
             // Producer back-pressure invariant (mirrors the producer side:
-            // GpuDedisperser launches batch n only after waiting on
-            // release_output(n - nbatches_out)): produced(n) implies the
-            // producer RECEIVED our consumed(n - num_batch_slots), which
-            // implies the send thread claimed that id first (rb_consumed_sent
-            // is advanced BEFORE the Write -- see _send_loop). The counter
+            // GpuDedisperser writes batch n only after
+            // GpuExternalGrouper::wait_until_released(n - nbatches_out) has
+            // returned): produced(n) implies the producer RECEIVED our
+            // consumed(n - num_batch_slots), which implies the send thread
+            // claimed that id first (rb_consumed_sent is advanced BEFORE the
+            // Write -- see _send_loop). The counter
             // only advances, so this cannot false-positive. A violation means
             // the producer is overwriting a ring slot the consumer may still
             // be reading -- fail loudly instead of silently reading corrupted
@@ -893,10 +894,9 @@ bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &ou
         xassert(seq_id >= 0);
         unique_lock<std::mutex> lock(mutex);
 
-        // Defensive: acquire_output() must be called consecutively (seq_id = 0,1,2,...).
-        // (The producer-side GpuDedisperser enforces the analogous invariant on its
-        // own acquire cursor; we duplicate it here so a misbehaving consumer fails
-        // loudly rather than silently reading the wrong ring slot.)
+        // Defensive: acquire_output() must be called consecutively (seq_id = 0,1,2,...),
+        // so that a misbehaving consumer fails loudly rather than silently reading the
+        // wrong ring slot.
         xassert_eq(seq_id, rb_acquired);
 
         // Defensive: at most one acquire_output() may be in flight. The cursor
@@ -935,8 +935,8 @@ bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &ou
         // Set the chunk/beam identity fields on the returned slice. These override
         // the values slice() copied from snrmap_ringbuf: the ring slot 'iout'
         // (= seq_id % num_batch_slots) is NOT the true chunk/beam index. Reconstruct
-        // them from seq_id = ichunk*nbatches + ibatch (the producer-side mapping in
-        // GpuDedisperser::acquire_output()), using initial_chunk from the handshake.
+        // them from seq_id = ichunk*nbatches + ibatch, using initial_chunk from the
+        // handshake. Must agree with the producer's mapping, GpuDedisperser::_output_batch().
         snrmap.ichunk_zero_based = seq_id / nbatches;
         snrmap.ichunk_fpga_based = snrmap.ichunk_zero_based + initial_chunk;
         snrmap.ibeam = (seq_id % nbatches) * beams_per_batch;
@@ -955,7 +955,7 @@ void FrbGrouper::release_output(long seq_id)
         unique_lock<std::mutex> lock(mutex);
         _throw_if_stopped("FrbGrouper::release_output");
 
-        // Defensive cursor checks (mirroring the producer-side GpuDedisperser checks):
+        // Defensive cursor checks:
         //   - release_output() called consecutively (seq_id = 0,1,2,...);
         //   - release stays strictly BEHIND acquire (a batch can't be released
         //     before it has been acquired), i.e. rb_consumed < rb_acquired.
