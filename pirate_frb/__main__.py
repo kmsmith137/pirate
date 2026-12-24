@@ -34,6 +34,7 @@ from .chimefrb import test_wi_downsampling_kernel as chimefrb_wi_tests
 from .chimefrb import test_wrms_kernel as chimefrb_wrms_tests
 from .chimefrb import test_intensity_clipper as chimefrb_ic_tests
 from .chimefrb import test_std_dev_clipper as chimefrb_sd_tests
+from .chimefrb import test_nested_box_clipper as chimefrb_nb_tests
 from .chimefrb import test_badchannel_mask as chimefrb_bcm_tests
 from .chimefrb import test_spline_detrender as chimefrb_spd_tests
 from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
@@ -376,6 +377,7 @@ def test(args):
             chimefrb_wrms_tests.test_wrms_kernel_masked(i)
             chimefrb_ic_tests.test_intensity_clipper(i)
             chimefrb_sd_tests.test_std_dev_clipper(i)
+            chimefrb_nb_tests.test_reference_nested_box_clipper(i)
             chimefrb_bcm_tests.test_badchannel_mask(i)
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)

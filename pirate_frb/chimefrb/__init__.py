@@ -67,6 +67,7 @@ from .ReferenceBadChannelMask import ReferenceBadChannelMask
 from .ReferenceSplineDetrender import ReferenceSplineDetrender
 from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
+from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
 # The numpy reference of the joint time + frequency detrender, GpuJointDetrender: the oracle its
 # implementations are tested against. Its basis functions (basis_matrix() and friends) are not
