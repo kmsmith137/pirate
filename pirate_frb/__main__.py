@@ -378,6 +378,7 @@ def test(args):
             chimefrb_ic_tests.test_intensity_clipper(i)
             chimefrb_sd_tests.test_std_dev_clipper(i)
             chimefrb_nb_tests.test_reference_nested_box_clipper(i)
+            chimefrb_nb_tests.test_gpu_nested_box_clipper(i)
             chimefrb_bcm_tests.test_badchannel_mask(i)
             chimefrb_spd_tests.test_spline_detrender(i)
             chimefrb_pd_tests.test_polynomial_detrender(i)

@@ -23,6 +23,8 @@
 //     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
 //     its range arguments to python floats.
 //   - GpuJointDetrender: __init__ checks its arguments, and the yaml pair is added.
+//   - GpuNestedBoxClipper: the yaml pair is added, with the class attribute yaml_context_keys =
+//     ('dt_sample',).
 //   - BonsaiMaskFiller: __init__ converts its arguments, and the yaml pair is added, with the
 //     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
 //     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
@@ -51,6 +53,7 @@
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 
+#include <array>
 #include <optional>
 #include <pybind11/stl.h>
 #include <ksgpu/pybind11.hpp>
@@ -66,6 +69,7 @@
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../include/pirate/chimefrb/JointDetrender.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
+#include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
@@ -1372,6 +1376,89 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Run timing benchmarks, for the two configurations the old search's production\n"
             "RFI chain uses (called via 'python -m pirate_frb time --cfrb')")
 
+        ;
+
+    // GpuNestedBoxClipper: Python injections in cpp_transforms.py (the yaml methods, and
+    // yaml_context_keys; see the top of this file).
+    py::class_<GpuNestedBoxClipper, GpuTransform>(m, "GpuNestedBoxClipper",
+        "Masks boxes in the (frequency, time) plane that contain RFI too weak to be seen in single\n"
+        "samples, such as digital TV. Not a port: the old CHIME FRB search has no counterpart.\n"
+        "\n"
+        "**What it does.** Each channel is divided by its rms. The plane is divided into *outer*\n"
+        "boxes, which overlap by half along both axes, and each outer box into *inner* boxes. The\n"
+        "significance of an outer box is computed from the sums of the samples in its inner boxes. For\n"
+        "independent noise it has mean 0 and variance 1, whatever the RFI mask. The box is masked if it is\n"
+        "above ``sigma``. There are two kinds of significance:\n"
+        "\n"
+        "- Without ``lags``: the excess of the mean square of the inner boxes. It sees any RFI that is\n"
+        "  coherent within an inner box, and also an increase of the noise.\n"
+        "- With ``lags = (first, last)``: the products of inner boxes in the same channels, separated in\n"
+        "  time by ``first`` to ``last`` inner boxes. It sees RFI that is coherent for at least that long.\n"
+        "  A pulse of at most ``(first - 1) * inner[1] + 1`` samples contributes nothing.\n"
+        "\n"
+        "**Memory.** With ``memory = (timescale, fraction)``, a box is only masked in a part of the band\n"
+        "where boxes have been flagged repeatedly: the fraction of flagged samples, averaged over\n"
+        "about ``timescale`` seconds, must be above ``fraction``. (The average is kept for each half outer\n"
+        "box in frequency, and includes the present block.) This spares isolated bright pulses. But a\n"
+        "pulsar with frequent bright pulses can switch on the masking by itself.\n"
+        "\n"
+        "The numpy class :class:`ReferenceNestedBoxClipper` has the exact definition.\n"
+        "\n"
+        "**The intensity must be detrended,** since no mean is subtracted. As for the other clippers, the\n"
+        "RFI mask has one channel per channel of the intensity, so in a CHIME chain it goes inside an\n"
+        ":class:`RfiMaskPipeline`. The statistics cover the whole block, all ``nt_padded`` samples, and\n"
+        "boxes don't extend into the previous block. The time samples after the last box that fits into\n"
+        "the block are not masked: this only happens in the postpadding, if it is not a multiple of\n"
+        "``outer[1]/2``.\n"
+        "\n"
+        "launch() modifies ``rfi_mask`` only; ``intensity`` is read.\n"
+        "\n"
+        "In a chain file, all keys are required, and ``lags`` and ``memory`` can be null. If ``memory`` is\n"
+        "not null, then the reader needs ``dt_sample``, the length of a time sample::\n"
+        "\n"
+        "    class_name: GpuNestedBoxClipper\n"
+        "    outer: [16, 16]             # channels, time samples\n"
+        "    inner: [16, 1]\n"
+        "    sigma: 4.5\n"
+        "    lags: null                  # or [first, last]\n"
+        "    memory: [60.0, 0.003]       # seconds, fraction; or null\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``outer``, ``inner``, ``sigma``, ``lags``, ``memory``, ``dt_sample`` -- the constructor\n"
+        "  arguments (None if not given).\n"
+        "- ``pstate_nelts`` (int) -- one number per beam and half outer box in frequency with\n"
+        "  ``memory``, and otherwise 0.\n")
+
+        .def(py::init<long, long, long, long, const std::array<long,2> &, const std::array<long,2> &, double,
+                      const std::optional<std::array<long,2>> &, const std::optional<std::array<double,2>> &,
+                      const std::optional<double> &>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
+            py::arg("outer"), py::arg("inner"), py::arg("sigma"), py::arg("lags"), py::arg("memory"),
+            py::arg("dt_sample") = py::none(),
+            "Create a GpuNestedBoxClipper.\n"
+            "\n"
+            "Args:\n"
+            "    nbeams, nfreq, nt_unpadded, nt_postpadding: the geometry launch() will be given\n"
+            "        (see GpuTransform), fixed at construction. The mask has nfreq channels too.\n"
+            "    outer: size of an outer box, (channels, time samples). Two powers of two, at least 2.\n"
+            "        nfreq must be a multiple of outer[0], and nt_unpadded of outer[1].\n"
+            "    inner: size of an inner box. Two powers of two, at most outer.\n"
+            "    sigma: threshold on the significance, > 0.\n"
+            "    lags: None, or (first, last) in inner boxes, with 1 <= first <= last < outer[1]/inner[1].\n"
+            "    memory: None, or (timescale, fraction): the timescale in seconds, > 0, and the fraction\n"
+            "        in [0, 1).\n"
+            "    dt_sample: the length of a time sample in seconds. Needed for the memory only.\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: if an argument breaks these rules, or those of GpuTransform.")
+
+        .def_readonly("outer", &GpuNestedBoxClipper::outer)
+        .def_readonly("inner", &GpuNestedBoxClipper::inner)
+        .def_readonly("sigma", &GpuNestedBoxClipper::sigma)
+        .def_readonly("lags", &GpuNestedBoxClipper::lags)
+        .def_readonly("memory", &GpuNestedBoxClipper::memory)
+        .def_readonly("dt_sample", &GpuNestedBoxClipper::dt_sample)
         ;
 
     // GpuBadChannelMask: Python injections in cpp_transforms.py (the yaml and legacy-json

@@ -24,7 +24,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 import numpy as np
 
-from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper,
+from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuNestedBoxClipper,
                GpuPolynomialDetrender, GpuPythonTransform, GpuSplineDetrender, GpuStdDevClipper,
                GpuTransform, Pipeline, RfiMaskPipeline)
 from ..utils import atomic_print
@@ -73,11 +73,13 @@ def _random_leaves(rng, B, C, T):
     poly_chunk = int(rng.choice(divisors_64(T)))
     nbins = int(rng.integers(1, 5))
     ranges = [(500.0, 520.0), (650.0 + 10.0 * rng.uniform(), 700.0)]
+    (nb_Fo, nb_Fi, nb_Ti) = (int(rng.choice([8, 16, 32])), int(rng.choice([1, 4, 8])), int(rng.choice([1, 8, 32])))
 
     return [
         ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(B, C, C, U, P, ranges, (400.0, 800.0))),
         ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(B, C, U, P, ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
         ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(B, C, U, P, sd_axis, 2.0, 1, 1, True)),
+        ('GpuNestedBoxClipper', lambda U, P: GpuNestedBoxClipper(B, C, U, P, (nb_Fo, 32), (nb_Fi, nb_Ti), 1.0, None, None)),
         ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(B, C, C, U, P, 2, 0.01, poly_chunk)),
         ('GpuSplineDetrender', lambda U, P: GpuSplineDetrender(B, C, C, U, P, nbins, 3.0e-4)),
         ('ExamplePythonTransform', lambda U, P: ExamplePythonTransform(B, C, C, U, P, sigma=2.0)),
@@ -179,6 +181,7 @@ def _check_keyword_construction(rng):
         GpuPolynomialDetrender(nfreq_rfi=C, polydeg=2, epsilon=0.01, nt_chunk=64, **common),
         GpuSplineDetrender(nfreq_rfi=C, nbins=3, epsilon=3.0e-4, **common),
         ExamplePythonTransform(nfreq_rfi=C, sigma=2.0, **common),
+        GpuNestedBoxClipper(outer=(8, 32), inner=(4, 8), sigma=4.0, lags=None, memory=None, **common),
     ]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
@@ -201,6 +204,7 @@ def _check_constructor_args():
         'GpuBadChannelMask': lambda *g: GpuBadChannelMask(B, C, C, *g, ranges, (400.0, 800.0)),
         'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, 'time', 3.0, 1, 1, 2, 3.0, True),
         'GpuStdDevClipper': lambda *g: GpuStdDevClipper(B, C, *g, 'time', 3.0, 1, 1, True),
+        'GpuNestedBoxClipper': lambda *g: GpuNestedBoxClipper(B, C, *g, (8, 32), (4, 8), 4.0, None, None),
         'GpuPolynomialDetrender': lambda *g: GpuPolynomialDetrender(B, C, C, *g, 2, 0.01, 64),
         'GpuSplineDetrender': lambda *g: GpuSplineDetrender(B, C, C, *g, 3, 3.0e-4),
         'ExamplePythonTransform': lambda *g: ExamplePythonTransform(B, C, C, *g, 2.0),
@@ -224,6 +228,7 @@ def _check_constructor_args():
     _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64)
     _expect_raise(TypeError, GpuTransform, 'Bare', B, C, C, 64, 0)
     _expect_raise(TypeError, GpuBadChannelMask, B, C, C, 64, ranges, (400.0, 800.0))
+    _expect_raise(TypeError, GpuNestedBoxClipper, B, C, 64, (8, 32), (4, 8), 4.0, None, None)
     _expect_raise(TypeError, GpuPolynomialDetrender, B, C, C, 64, 2, 0.01, 64)
     _expect_raise(TypeError, GpuSplineDetrender, B, C, C, 64, 3, 3.0e-4)
     _expect_raise(TypeError, ExamplePythonTransform, B, C, C, 64)

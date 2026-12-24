@@ -2,13 +2,14 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. Five kinds of injection appear below,
+needs, with ksgpu.inject_methods, and re-exports them. Six kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
 default on the two compute kernels' launch() and launch_masked(), the yaml / legacy-json
-methods of the five ported RFI transforms, the constructor checks and yaml methods of
-GpuJointDetrender (which is not a port, and has no legacy json form), and the constructor and
-yaml methods of BonsaiMaskFiller and MaskFillingJointDetrender, the two transforms whose yaml
-factories take values from the chain reader (dt_sample and the seed).
+methods of the five ported RFI transforms, the yaml methods of GpuNestedBoxClipper, the
+constructor checks and yaml methods of GpuJointDetrender (these two are not ports, and have no
+legacy json form), and the constructor and yaml methods of the two mask fillers, BonsaiMaskFiller
+and MaskFillingJointDetrender. Some yaml factories take values from the chain reader: dt_sample
+(the mask fillers and GpuNestedBoxClipper) and the seed (the mask fillers).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -30,7 +31,7 @@ chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here)
 import ksgpu
 
 from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
-                               GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
+                               GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
@@ -697,6 +698,49 @@ class GpuSplineDetrenderInjections:
         if d['nt_chunk'] < 0:
             raise ValueError(f"GpuSplineDetrender.from_json_dict: nt_chunk={d['nt_chunk']} < 0")
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nbins'], d['epsilon'])
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# GpuNestedBoxClipper: not a port, so it has no legacy json form. The injection adds the yaml pair.
+# The factory takes dt_sample from the chain reader (yaml_context_keys), for the memory.
+
+
+# The yaml keys of GpuNestedBoxClipper, which are also its constructor's argument names after the
+# geometry.
+NESTED_BOX_CLIPPER_YAML_KEYS = ('outer', 'inner', 'sigma', 'lags', 'memory')
+
+
+@ksgpu.inject_methods(GpuNestedBoxClipper)
+class GpuNestedBoxClipperInjections:
+    # No class docstring here: GpuNestedBoxClipper's docstring lives in the pybind11 binding
+    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform.
+
+    # See GpuTransform's docstring: the chain reader passes this to from_yaml_dict().
+    yaml_context_keys = ('dt_sample',)
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name, ``outer``, ``inner``, ``sigma``, ``lags``
+        and ``memory``. Not ``dt_sample``, which is a property of the data."""
+        return {'class_name': 'GpuNestedBoxClipper',
+                'outer': [int(n) for n in self.outer], 'inner': [int(n) for n in self.inner],
+                'sigma': float(self.sigma),
+                'lags': None if (self.lags is None) else [int(l) for l in self.lags],
+                'memory': None if (self.memory is None) else [float(x) for x in self.memory]}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
+        ``dt_sample``. All keys are required. Raises unless ``nfreq == nfreq_rfi``, and if ``memory`` is
+        not None but ``dt_sample`` is."""
+        cls.check_yaml_keys(d, NESTED_BOX_CLIPPER_YAML_KEYS)
+        _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
+        if (d['memory'] is not None) and (dt_sample is None):
+            raise ValueError('GpuNestedBoxClipper.from_yaml_dict: this chain contains a GpuNestedBoxClipper with'
+                             ' a memory, which needs the length of a time sample: pass dt_sample= (in seconds)'
+                             ' to the reader (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
+        return cls(nbeams, nfreq, nt_unpadded, nt_postpadding, *(d[k] for k in NESTED_BOX_CLIPPER_YAML_KEYS),
+                   dt_sample=dt_sample)
 
 
 # -------------------------------------------------------------------------------------------------

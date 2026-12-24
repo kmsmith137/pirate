@@ -373,6 +373,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/JointDetrenderKernels.cu \
   src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
+  src_lib/chimefrb/NestedBoxClipper.cu \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
@@ -692,6 +693,7 @@ HFILES = \
   include/pirate/chimefrb/JointDetrenderKernels.hpp \
   include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \
+  include/pirate/chimefrb/NestedBoxClipper.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \
