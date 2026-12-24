@@ -28,7 +28,8 @@ namespace chimefrb {
 //
 //   3. nested_box_flags_kernel computes one flag per outer box.
 //
-//   4. nested_box_apply_kernel clears the bits of the flagged boxes in the RFI mask.
+//   4. nested_box_apply_kernel updates the memory (if there is one), and clears the bits of the
+//      flagged boxes in the RFI mask.
 //
 // The intensity is read twice (steps 1 and 2). A single pass would need the sums per channel to be
 // kept until the rms is known. That is more complicated, and the gain is about 1% of the running
@@ -40,7 +41,7 @@ namespace chimefrb {
 static constexpr int warps_per_block = 8;
 
 
-// All of the sizes, except nbeams, F, T, P, Q, NF and NT, are powers of two.
+// The box and cell sizes (the 'int' members) are powers of two.
 struct GpuNestedBoxClipper::Geometry
 {
     long nbeams;
@@ -50,6 +51,7 @@ struct GpuNestedBoxClipper::Geometry
     // and exists if p <= P-2 and q <= Q-2.
     int hf, ht;    // half of an outer box: channels, samples
     long P, Q;     // half boxes in the block: F/hf, T/ht (rounded down)
+    long Q_unpadded;   // half boxes in the first nt_unpadded samples
 
     int cf, ct;    // cell: channels, samples
     long NF, NT;   // cells in the block: F/cf, T/ct (rounded down)
@@ -157,8 +159,72 @@ __device__ __forceinline__ float2 sum_inner_box(const float2 *cells, const GpuNe
 }
 
 
+// The significance of an outer box, on all lanes of a warp, or 0 if it has no data. 'cells' points to the
+// box's first cell. This version uses the mean square of the inner boxes.
+__device__ __forceinline__ float mean_square_significance(const float2 *cells, const GpuNestedBoxClipper::Geometry &g)
+{
+    float sum_S2 = 0.0f;
+    float sum_n = 0.0f;
+    float sum_n2 = 0.0f;
+
+    for (int k = threadIdx.x; k < g.mf * g.mt; k += 32) {
+        const int i = k / g.mt;
+        const int j = k % g.mt;
+        const float2 x = sum_inner_box(cells + i*g.df*g.NT + j*g.dt, g);
+
+        sum_S2 += x.x * x.x;
+        sum_n += x.y;
+        sum_n2 += x.y * x.y;
+    }
+
+    sum_S2 = warp_sum(sum_S2);
+    sum_n = warp_sum(sum_n);
+    sum_n2 = warp_sum(sum_n2);
+
+    if (sum_n == 0.0f)
+        return 0.0f;
+
+    const float ndof = sum_n * sum_n / sum_n2;   // effective number of inner boxes
+    return (sum_S2 / sum_n - 1.0f) * sqrtf(0.5f * ndof);
+}
+
+
+// The same, from the products of inner boxes at time lags lag0 <= lag <= lag1.
+__device__ __forceinline__ float lagged_significance(const float2 *cells, int lag0, int lag1,
+                                                     const GpuNestedBoxClipper::Geometry &g)
+{
+    float sum_SS = 0.0f;
+    float sum_nn = 0.0f;
+
+    for (int k = threadIdx.x; k < g.mf * g.mt; k += 32) {
+        const int i = k / g.mt;
+        const int j = k % g.mt;
+        const float2 *row = cells + i*g.df*g.NT;
+        const int jmax = min(j + lag1, g.mt - 1);
+
+        // Sum over the later boxes first, and then multiply once.
+        float2 y = make_float2(0.0f, 0.0f);
+        for (int j2 = j + lag0; j2 <= jmax; j2++) {
+            const float2 t = sum_inner_box(row + j2*g.dt, g);
+            y.x += t.x;
+            y.y += t.y;
+        }
+
+        const float2 x = sum_inner_box(row + j*g.dt, g);
+        sum_SS += x.x * y.x;
+        sum_nn += x.y * y.y;
+    }
+
+    sum_SS = warp_sum(sum_SS);
+    sum_nn = warp_sum(sum_nn);
+    return (sum_nn > 0.0f) ? (sum_SS / sqrtf(sum_nn)) : 0.0f;
+}
+
+
+// If lag0 is 0, then there are no lags.
 __global__ void __launch_bounds__(32 * warps_per_block)
-nested_box_flags_kernel(uint *flags, const float2 *cells, float sigma, GpuNestedBoxClipper::Geometry g)
+nested_box_flags_kernel(uint *flags, const float2 *cells, float sigma, int lag0, int lag1,
+                        GpuNestedBoxClipper::Geometry g)
 {
     const long w = long(blockIdx.x) * blockDim.y + threadIdx.y;
     if (w >= g.nbeams * g.P * g.Q)
@@ -175,29 +241,9 @@ nested_box_flags_kernel(uint *flags, const float2 *cells, float sigma, GpuNested
         //   after: shape (mf*df, mt*dt), strides (NT, 1): the cells of the outer box
         cells += (b*g.NF + p*(g.hf/g.cf)) * g.NT + q*(g.ht/g.ct);
 
-        float sum_S2 = 0.0f;
-        float sum_n = 0.0f;
-        float sum_n2 = 0.0f;
-
-        for (int k = threadIdx.x; k < g.mf * g.mt; k += 32) {
-            const int i = k / g.mt;
-            const int j = k % g.mt;
-            const float2 x = sum_inner_box(cells + i*g.df*g.NT + j*g.dt, g);
-
-            sum_S2 += x.x * x.x;
-            sum_n += x.y;
-            sum_n2 += x.y * x.y;
-        }
-
-        sum_S2 = warp_sum(sum_S2);
-        sum_n = warp_sum(sum_n);
-        sum_n2 = warp_sum(sum_n2);
-
-        if (sum_n > 0.0f) {
-            const float ndof = sum_n * sum_n / sum_n2;   // effective number of inner boxes
-            const float significance = (sum_S2 / sum_n - 1.0f) * sqrtf(0.5f * ndof);
-            flag = (significance > sigma);
-        }
+        const float significance = (lag0 > 0) ? lagged_significance(cells, lag0, lag1, g)
+                                              : mean_square_significance(cells, g);
+        flag = (significance > sigma);   // note that sigma > 0
     }
 
     if (threadIdx.x == 0)
@@ -207,9 +253,13 @@ nested_box_flags_kernel(uint *flags, const float2 *cells, float sigma, GpuNested
 
 // -------------------------------------------------------------------------------------------------
 //
-// Step 4: clear the bits of the flagged boxes. One warp per beam and half box in frequency, which
-// handles all of the half box's channels and times. So no two warps share a word of the RFI mask, as
-// needed for a read-modify-write without atomics.
+// Step 4: update the memory, and clear the bits of the flagged boxes. One warp per beam and half box in
+// frequency, which handles all of the half box's channels and times. So no two warps share a word of the
+// RFI mask, as needed for a read-modify-write without atomics.
+//
+// The memory is one number per warp: a running average, over blocks, of the fraction of the unpadded
+// time that is in flagged boxes. (All channels of a half box are in the same boxes.) The flags are
+// only used if it is above a threshold.
 
 
 // Is half box (p,q) in a flagged box? Up to four outer boxes contain it. 'flags' has shape (P,Q).
@@ -227,7 +277,8 @@ __device__ __forceinline__ bool half_box_flagged(const uint *flags, long p, long
 
 
 __global__ void __launch_bounds__(32 * warps_per_block)
-nested_box_apply_kernel(uint *rfi_mask, const uint *flags, GpuNestedBoxClipper::Geometry g)
+nested_box_apply_kernel(uint *rfi_mask, const uint *flags, float *memory, float memory_weight,
+                        float memory_threshold, GpuNestedBoxClipper::Geometry g)
 {
     const long w = long(blockIdx.x) * blockDim.y + threadIdx.y;
     if (w >= g.nbeams * g.P)
@@ -242,6 +293,24 @@ nested_box_apply_kernel(uint *rfi_mask, const uint *flags, GpuNestedBoxClipper::
     //   rfi_mask:  (B, F, T/32) contiguous  ->  (hf, T/32) contiguous
     flags += b * g.P * g.Q;
     rfi_mask += w * g.hf * nw;
+
+    // If there is no memory, then the pointer is NULL.
+    if (memory) {
+        float count = 0.0f;
+        for (long q = threadIdx.x; q < g.Q_unpadded; q += 32)
+            count += half_box_flagged(flags, p, q, g.Q) ? 1.0f : 0.0f;
+
+        const float fraction = warp_sum(count) / float(g.Q_unpadded);
+        const float m = memory[w] + memory_weight * (fraction - memory[w]);
+
+        // Every lane has read the old value.
+        __syncwarp();
+        if (threadIdx.x == 0)
+            memory[w] = m;
+
+        if (!(m > memory_threshold))
+            return;
+    }
 
     for (long iw = threadIdx.x; iw < nw; iw += 32) {
         uint bits = 0;   // samples to mask, in word iw
@@ -278,7 +347,8 @@ static bool _is_power_of_two(long n)
 }
 
 
-// Called after the base class is constructed, so that a bad nt_unpadded is reported as such.
+// Checks all arguments of the constructor, and returns sigma. Called after the base class is constructed,
+// so that a bad nt_unpadded is reported as such.
 static double _checked_sigma(const string &name, long nfreq, long nt_unpadded, const array<long,2> &outer,
                              const array<long,2> &inner, double sigma, const optional<array<long,2>> &lags,
                              const optional<array<double,2>> &memory, const optional<double> &dt_sample)
@@ -301,10 +371,17 @@ static double _checked_sigma(const string &name, long nfreq, long nt_unpadded, c
            << nt_unpadded << " and outer=(" << outer[0] << "," << outer[1] << ")";
     else if (!((sigma > 0.0) && isfinite(sigma)))
         ss << "expected sigma to be positive and finite, got " << sigma;
-    else if (lags)
-        ss << "'lags' is not implemented yet";
-    else if (memory)
-        ss << "'memory' is not implemented yet";
+    else if (lags && !((1 <= (*lags)[0]) && ((*lags)[0] <= (*lags)[1]) && ((*lags)[1] < outer[1]/inner[1])))
+        ss << "expected 'lags' (first, last) to satisfy 1 <= first <= last < " << (outer[1]/inner[1])
+           << " (the inner boxes along time in an outer box), got (" << (*lags)[0] << "," << (*lags)[1] << ")";
+    else if (memory && !(((*memory)[0] > 0.0) && isfinite((*memory)[0])))
+        ss << "expected the time constant of 'memory' (seconds) to be positive and finite, got " << (*memory)[0];
+    else if (memory && !(((*memory)[1] >= 0.0) && ((*memory)[1] < 1.0)))
+        ss << "expected the flagged fraction of 'memory' to be in [0,1), got " << (*memory)[1];
+    else if (memory && !dt_sample)
+        ss << "'memory' needs dt_sample, the length of a time sample in seconds";
+    else if (dt_sample && !((*dt_sample > 0.0) && isfinite(*dt_sample)))
+        ss << "expected dt_sample to be positive and finite, got " << *dt_sample;
     else
         return sigma;
 
@@ -329,6 +406,9 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(long nbeams_, long nfreq_, long nt_unpa
     ScratchLayout lay;
     _carve(lay);
     scratch_nelts = lay.nelts();
+
+    if (memory)
+        pstate_nelts = nbeams * _geometry().P;
 }
 
 
@@ -342,6 +422,7 @@ GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
     g.ht = outer[1] / 2;
     g.P = g.F / g.hf;
     g.Q = g.T / g.ht;
+    g.Q_unpadded = nt_unpadded / g.ht;
     g.cf = min(inner[0], outer[0]/2);
     g.ct = min(inner[1], outer[1]/2);
     g.NF = g.F / g.cf;
@@ -399,12 +480,14 @@ void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &r
 
     // Step 3.
     nested_box_flags_kernel <<< nblocks(nbeams * g.P * g.Q), nthreads, 0, stream >>>
-        (ws.flags.data, cells, float(sigma), g);
+        (ws.flags.data, cells, float(sigma), lags ? (*lags)[0] : 0, lags ? (*lags)[1] : 0, g);
     CUDA_PEEK("nested_box_flags_kernel");
 
-    // Step 4.
+    // Step 4. The weight of the present block in the running average is 1 - exp(-block/timescale).
+    const double weight = memory ? -expm1(-nt_unpadded * (*dt_sample) / (*memory)[0]) : 0.0;
+    const double threshold = memory ? (*memory)[1] : 0.0;
     nested_box_apply_kernel <<< nblocks(nbeams * g.P), nthreads, 0, stream >>>
-        (rfi_mask.data, ws.flags.data, g);
+        (rfi_mask.data, ws.flags.data, memory ? pstate.data : nullptr, float(weight), float(threshold), g);
     CUDA_PEEK("nested_box_apply_kernel");
 }
 

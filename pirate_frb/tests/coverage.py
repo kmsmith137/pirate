@@ -974,6 +974,56 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nupfreq = 1', single, ndraw, (2, 15), 'one fine channel per coarse channel')
     rep.rate('nupfreq odd and > 1', odd, ndraw, (25, 65), 'nupfreq is 16 in real data')
 
+    # ---- GpuNestedBoxClipper
+
+    from ..chimefrb import test_nested_box_clipper as nbt
+    from ..chimefrb import ReferenceNestedBoxClipper
+
+    rep.section('chimefrb.test_nested_box_clipper randomization',
+                subtitle=f'{ndraw} draws of random_clipper(), and streams of random_block(), run through the reference',
+                consumer='test --cfrb: GpuNestedBoxClipper against ReferenceNestedBoxClipper')
+
+    has_lags, has_memory, two_cells, small_boxes, leftover = 0, 0, 0, 0, 0
+    some_masked, none_masked, memory_mixed = 0, 0, 0
+
+    for _ in range(ndraw):
+        (a, nblocks) = nbt.random_clipper(rng)
+        (B, F, T) = (a['nbeams'], a['nfreq'], a['nt_unpadded'] + a['nt_postpadding'])
+        (outer, inner) = (a['outer'], a['inner'])
+        has_lags += (a['lags'] is not None)
+        has_memory += (a['memory'] is not None)
+        two_cells += (inner[0] == outer[0]) or (inner[1] == outer[1])
+        small_boxes += (outer[1] < 64)
+        leftover += (T % (outer[1] // 2)) != 0
+
+        # The same data with and without the memory.
+        box_args = (a['nt_unpadded'], outer, inner, a['sigma'], a['lags'])
+        ref = ReferenceNestedBoxClipper(*box_args, a['memory'], a['dt_sample'])
+        ref0 = ReferenceNestedBoxClipper(*box_args)
+        state = ref.new_state(B, F)
+        gain = nbt.random_gain(rng, B, F)
+        (ngood, nmasked, nflagged) = (0, 0, 0)
+        for _ in range(nblocks):
+            (x, good) = nbt.random_block(rng, B, F, T, gain)
+            (out, state) = ref.apply(x, good, state)
+            ngood += int(good.sum())
+            nmasked += int((good & ~out).sum())
+            nflagged += int((good & ~ref0.apply(x, good)[0]).sum())
+        some_masked += (0 < nmasked < ngood)
+        none_masked += (nmasked == 0)
+        memory_mixed += (a['memory'] is not None) and (0 < nmasked < nflagged)
+
+    rep.rate('lags', has_lags, ndraw, (25, 65), 'the products of inner boxes at different times')
+    rep.rate('memory', has_memory, ndraw, (35, 65), 'state between blocks')
+    rep.rate('some good samples masked, but not all', some_masked, ndraw, (45, 95), 'the case with both decisions')
+    rep.rate('nothing masked', none_masked, ndraw, (3, 50), 'the ordinary case in clean data')
+    rep.rate('memory: some of the flags are ignored', memory_mixed, has_memory, (25, 90),
+             'the running average is above the threshold only later in the stream, or in a part of the band')
+    rep.rate('an inner box as large as the outer one, along an axis', two_cells, ndraw, (20, 80),
+             'an inner box is then two cells, since outer boxes overlap by half')
+    rep.rate('outer box shorter than 64 samples', small_boxes, ndraw, (15, 65), 'several half boxes in a mask word')
+    rep.rate('samples after the last half box', leftover, ndraw, (5, 50), 'they are not masked')
+
     # ---- GpuIntensityClipper
 
     from ..chimefrb import test_intensity_clipper as ict

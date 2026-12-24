@@ -65,7 +65,9 @@ struct GpuNestedBoxClipper : public GpuTransform
     const std::optional<double> dt_sample;
 
     // See GpuTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
-    // 'var_est', 'beam_id' and 't0' are not used.
+    // 'var_est', 'beam_id' and 't0' are not used. With 'memory', pstate has shape
+    // (nbeams, nfreq/(outer[0]/2)): the running average of the flagged fraction, per half outer box in
+    // frequency. Otherwise it is empty.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
