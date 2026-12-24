@@ -1,20 +1,7 @@
 """FrbSifterClient method injections, plus re-export of the pybind11 class."""
 
-import yaml
-
 import ksgpu
 from ..pirate_pybind11 import FrbSifterClient
-
-
-def _to_yaml(name, value):
-    """Return 'value' unchanged if it is a str, else yaml.dump() it to a string."""
-    if isinstance(value, str):
-        return value
-    try:
-        return yaml.dump(value)
-    except Exception as e:
-        raise RuntimeError(f"FrbSifterClient: argument {name!r} (type {type(value).__name__}) is "
-                           f"neither a str nor yaml-serializable: {e}") from e
 
 
 @ksgpu.inject_methods(FrbSifterClient)
@@ -56,7 +43,7 @@ class FrbSifterClientInjections:
 
     Usage::
 
-        with FrbSifterClient('127.0.0.1:7100') as sifter:
+        with FrbSifterClient('127.0.0.1:7500') as sifter:
             sifter.send_configuration(xengine_metadata, time_samples_per_chunk, ...)
             for ichunk in ...:
                 events = ...   # an FrbEventList
@@ -92,10 +79,9 @@ class FrbSifterClientInjections:
         (without waiting for it to come up), or rejects the configuration.
 
         The metadata supplies the beam set id, the beam ids (whose count is the number of
-        beams that ``send_events()`` must cover per chunk) and the X-engine yaml. Each yaml
-        argument may be a str (sent unmodified), or any yaml-serializable object (sent as
-        ``yaml.dump(obj)``). The fake X-engine sends only the metadata, and leaves the other
-        arguments empty.
+        beams that ``send_events()`` must cover per chunk) and the X-engine yaml. The other
+        arguments are strings, sent as-is. The fake X-engine sends only the metadata, and leaves
+        them empty.
 
         Parameters
         ----------
@@ -104,20 +90,20 @@ class FrbSifterClientInjections:
         time_samples_per_chunk : int
             With the metadata's ``seq_per_frb_time_sample``, gives the chunk length in FPGA
             counts.
-        pirate_yaml : str or object
-            The dedispersion config.
-        dedispersion_plan_yaml : str or object
-            The dedispersion plan.
-        grouper_yaml : str or object
-            Grouper-specific configuration.
+        pirate_yaml : str
+            The dedispersion config (yaml).
+        dedispersion_plan_yaml : str
+            The dedispersion plan (yaml).
+        grouper_yaml : str
+            Grouper-specific configuration (yaml).
         search_ip_addr : str
             The producer FrbServer's FrbSearch RPC endpoint (``ip:port``), so that the sifter
-            can call back to pirate. Sent as-is (not yaml-serialized).
+            can call back to pirate.
         """
         self._send_configuration(
             xengine_metadata,
             int(time_samples_per_chunk),
-            _to_yaml("pirate_yaml", pirate_yaml),
-            _to_yaml("dedispersion_plan_yaml", dedispersion_plan_yaml),
-            _to_yaml("grouper_yaml", grouper_yaml),
+            pirate_yaml,
+            dedispersion_plan_yaml,
+            grouper_yaml,
             search_ip_addr)

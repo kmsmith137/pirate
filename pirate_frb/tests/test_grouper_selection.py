@@ -40,7 +40,6 @@ def test_grouper_selection():
     assert set(_EXAMPLE_BLOCKS) == set(GROUPER_CLASSES), (sorted(_EXAMPLE_BLOCKS), sorted(GROUPER_CLASSES))
 
     config = DedispersionConfig.make_random(max_toplevel_rank=8, single_beam=True)
-    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
     xmd = make_xmd(config, [7], {'seq_per_frb_time_sample': 1, 'dt_ns_per_seq': int(round(config.time_sample_ms * 1.0e6))})
     config.time_sample_ms = xmd.dt_ns_per_seq / 1.0e6
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)

@@ -211,6 +211,7 @@ def _check_read_back(path, case, rng):
                 'timestamp_samp': tsamp, 'arrival_seq': seq,
                 'arrival_unix_s': (kw['unix_ns_at_seq_0'] + seq * kw['dt_ns_per_seq']) * 1.0e-9}
         assert r.decode(itree, c, idm, it) == want, (r.decode(itree, c, idm, it), want)
+        expect_raises(IndexError, r.decode, itree, int(rng.choice([-1, case.nchunks])), idm, it, words='ichunk')
 
         nt_out = int(plan.trees[itree].nt_out)
         lag = kw['ichunk_first'] - kw['ichunk_producer_start']

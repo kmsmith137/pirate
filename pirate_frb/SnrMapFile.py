@@ -16,6 +16,7 @@ import yaml
 
 from .pirate_pybind11 import DedispersionConfig, DedispersionPlan, XEngineMetadata
 from .provenance import file_provenance
+from .utils import TIMING_KEYS
 
 
 _ASDF_HEADER = b'#ASDF 1.0.0\n#ASDF_STANDARD 1.6.0\n'
@@ -110,16 +111,13 @@ def _pwrite_all(fd, buf, offset):
         (buf, offset) = (buf[n:], offset + n)
 
 
-_TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')
-
-
 def _check_xengine_metadata(who, xmd, beam_id, timing):
     """Checks that X-engine metadata stored in (or for) a snrmap file is its beam's: its beam_ids
     is [beam_id], and its timing is 'timing' (a dict). Raises ValueError."""
     if list(xmd.beam_ids) != [beam_id]:
         raise ValueError(f"{who}: the X-engine metadata has beam_ids {list(xmd.beam_ids)}, expected [{beam_id}]"
                          f" (the file's beam_id)")
-    for k in _TIMING_KEYS:
+    for k in TIMING_KEYS:
         if int(getattr(xmd, k)) != timing[k]:
             raise ValueError(f"{who}: the X-engine metadata has {k}={getattr(xmd, k)}, but the file's timing has"
                              f" {k}={timing[k]}")
@@ -602,7 +600,7 @@ class SnrMapFile:
         self.ntrees = int(self.plan.ntrees)
         (self.beam_id, self.ichunk_first, self.nchunks, self.ichunk_producer_start) = \
             (int(s['beam_id']), int(s['ichunk_first']), int(s['nchunks']), int(s['ichunk_producer_start']))
-        self.timing = {k: int(s['timing'][k]) for k in _TIMING_KEYS}
+        self.timing = {k: int(s['timing'][k]) for k in TIMING_KEYS}
         self.xengine_metadata_yaml = s['xengine_metadata']
         self.provenance = s['provenance']
         if (self.nchunks <= 0) or not (0 <= self.ichunk_producer_start <= self.ichunk_first):
@@ -690,7 +688,7 @@ class SnrMapFile:
         xmd.zone_nfreq = list(self.config.zone_nfreq)
         xmd.zone_freq_edges = list(self.config.zone_freq_edges)
         xmd.beam_ids = [self.beam_id]
-        for k in _TIMING_KEYS:
+        for k in TIMING_KEYS:
             setattr(xmd, k, self.timing[k])
         return xmd
 
@@ -710,7 +708,7 @@ class SnrMapFile:
         """The trial that won element ``[ichunk, idm, itime]`` of tree ``itree``.
 
         Decodes the stored token with DedispersionPlan.decode_argmax() and decode_argmax2(), and
-        adds the arrival time.
+        adds the arrival time. Raises IndexError for an index out of range (no negative indices).
 
         Returns
         -------
@@ -721,6 +719,10 @@ class SnrMapFile:
             (float, ``chunk_seq(ichunk) + timestamp_samp * seq_per_frb_time_sample``) and
             ``arrival_unix_s`` (float, the same time as a unix time in seconds).
         """
+        # Checked here, since numpy would read a negative ichunk from the end of the array, while
+        # chunk_seq(ichunk) below would not. (decode_argmax() checks idm and itime.)
+        if not (0 <= int(ichunk) < self.nchunks):
+            raise IndexError(f'SnrMapFile.decode(): ichunk={ichunk}, expected 0 <= ichunk < {self.nchunks}')
         token = int(self.argmax_token(itree)[ichunk, idm, itime])
         (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, int(itree), int(idm), int(itime))
         (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(int(itree), fmin, fmax, tlo, thi, p)

@@ -29,6 +29,7 @@ import numpy as np
 from ..pirate_pybind11 import DedispersionConfig, FrbEventList
 from .. import event_file
 from ..event_file import write_event_lists, read_event_lists
+from ..utils import TIMING_KEYS
 from .grouper_utils import make_xmd
 from .utils import random_events
 
@@ -218,8 +219,8 @@ def test_event_file():
         xmd9 = _random_xmd([7, 8, 9])
         _check_write_refused(refused, [], ValueError, 'coverage_beam_ids', xengine_metadata_yaml=xmd9.to_yaml_string(),
                              coverage_beam_ids=random.choice([[7, 9, 8], [7, 8], [7, 8, 9, 10]]))
-        t = {k: int(getattr(xmd9, k)) for k in event_file._TIMING_KEYS}
-        t[random.choice(event_file._TIMING_KEYS)] += 1
+        t = {k: int(getattr(xmd9, k)) for k in TIMING_KEYS}
+        t[random.choice(TIMING_KEYS)] += 1
         _check_write_refused(refused, [], ValueError, 'timing', xengine_metadata_yaml=xmd9.to_yaml_string(), timing=t)
         _check_write_refused(refused, [], ValueError, 'repeated', coverage_beam_ids=[7, 8, 7])
         _check_write_refused(refused, [], TypeError, 'coverage_beam_ids', coverage_beam_ids=random.choice([[], [7.0, 8.0], 7]))

@@ -65,6 +65,7 @@ import yaml
 
 from .pirate_pybind11 import FrbEventList
 from .provenance import file_provenance
+from .utils import TIMING_KEYS
 
 
 _FORMAT_VERSION = 3
@@ -75,8 +76,6 @@ _READABLE_VERSIONS = (2, 3)
 _STANDARD_KEYS = ('config_yaml', 'xengine_metadata_yaml', 'coverage_beam_ids', 'timing', 'ichunk_producer_start',
                   'provenance')
 
-# The keys of the 'timing' entry: the XEngineMetadata fields that convert FPGA counts to times.
-_TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')
 
 # The per-event array members of FrbEventList, which the file saves. If FrbEventList gets a new
 # per-event member (include/pirate/FrbEventList.hpp), it must be added here too: the round-trip
@@ -396,7 +395,7 @@ def _parse_xengine_metadata_yaml(filename, xengine_metadata_yaml):
 
 def _from_xengine_metadata(xmd):
     # The coverage_beam_ids (int64 array) and timing (dict) of an XEngineMetadata.
-    return (np.asarray(list(xmd.beam_ids), dtype=np.int64), {k: int(getattr(xmd, k)) for k in _TIMING_KEYS})
+    return (np.asarray(list(xmd.beam_ids), dtype=np.int64), {k: int(getattr(xmd, k)) for k in TIMING_KEYS})
 
 
 def _check_coverage_beam_ids(who, coverage_beam_ids):
@@ -414,10 +413,10 @@ def _check_coverage_beam_ids(who, coverage_beam_ids):
 def _check_timing(who, timing):
     # Returns the timing as a dict of python ints, after checking its keys and values. 'who' starts
     # the error messages.
-    if (not isinstance(timing, dict)) or (set(timing) != set(_TIMING_KEYS)):
-        raise ValueError(f"{who}: timing must be a dict with the keys {', '.join(_TIMING_KEYS)}, got {timing!r}")
+    if (not isinstance(timing, dict)) or (set(timing) != set(TIMING_KEYS)):
+        raise ValueError(f"{who}: timing must be a dict with the keys {', '.join(TIMING_KEYS)}, got {timing!r}")
     ret = {}
-    for k in _TIMING_KEYS:
+    for k in TIMING_KEYS:
         v = timing[k]
         if isinstance(v, (bool, np.bool_)) or not isinstance(v, (int, np.integer)):
             raise TypeError(f'{who}: timing[{k!r}] must be an int, got {v!r}')

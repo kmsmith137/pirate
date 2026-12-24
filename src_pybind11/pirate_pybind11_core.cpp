@@ -1804,7 +1804,7 @@ void register_core_bindings(pybind11::module &m)
     // FrbSifterClient: thread-backed client of the sifter (grpc/frb_sifter.proto).
     // The class docstring lives in the Python injector pirate_frb/rpc/FrbSifterClient.py
     // (option 2 in notes/docstrings.md), since much of its python interface is the injections:
-    // a context manager, and send_configuration(), which converts its arguments and calls
+    // a context manager, and send_configuration(), which gives its arguments defaults and calls
     // _send_configuration() below. The constructor's defaults are FrbSifterClient::Params's.
     // send_events() is bound directly. The blocking methods release the GIL: 'test --sifter'
     // runs a python sifter in the same process, whose handlers need the GIL to reply while a
@@ -1835,7 +1835,7 @@ void register_core_bindings(pybind11::module &m)
                py::arg("xengine_metadata"), py::arg("time_samples_per_chunk"), py::arg("pirate_yaml"),
                py::arg("dedispersion_plan_yaml"), py::arg("grouper_yaml"), py::arg("search_ip_addr"),
                py::call_guard<py::gil_scoped_release>(),
-               "Wrapped by the send_configuration() injection, which converts the yaml arguments.")
+               "Wrapped by the send_configuration() injection, which documents it.")
           .def("send_events", &FrbSifterClient::send_events, py::arg("events"),
                "Hand off the events of one time chunk, for a range of beams. Doesn't block.\n\n"
                "``events`` (an FrbEventList) must have coverage (``FrbEventList.set_coverage()``):\n"

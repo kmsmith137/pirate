@@ -3196,7 +3196,7 @@ def parse_run_grouper(subparsers):
     # Exactly one of -s/-S is required.
     sifter_group = parser.add_mutually_exclusive_group(required=True)
     sifter_group.add_argument('-s', '--sifter', metavar='SIFTER_ADDR',
-                              help="Report to the FrbSifter at this 'ip:port' (e.g. 127.0.0.1:7100).")
+                              help="Report to the FrbSifter at this 'ip:port' (e.g. 127.0.0.1:7500).")
     sifter_group.add_argument('-S', '--no-sifter', action='store_true',
                               help="Run without a sifter (don't send any sifter RPCs).")
 
@@ -3327,7 +3327,7 @@ def parse_run_toy_sifter(subparsers):
     parser.set_defaults(func=run_toy_sifter_command)
     parser.add_argument('addr', metavar='ADDR',
                         help="Listen address 'ip:port' for the sifter gRPC server "
-                             "(e.g. 127.0.0.1:7100; use [::]:7100 or 0.0.0.0:7100 for all interfaces).")
+                             "(e.g. 127.0.0.1:7500; use [::]:7500 or 0.0.0.0:7500 for all interfaces).")
 
 
 def run_toy_sifter_command(args):

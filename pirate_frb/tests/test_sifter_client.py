@@ -279,7 +279,7 @@ def _test_merging():
 
     with SifterServer() as server:
         with FrbSifterClient(server.addr, from_simulator=from_simulator) as client:
-            client.send_configuration(xmd, tspc, pirate_yaml={'a': 1}, grouper_yaml='g: 2',
+            client.send_configuration(xmd, tspc, pirate_yaml='a: 1\n', grouper_yaml='g: 2',
                                       search_ip_addr='1.2.3.4:5')
 
             for ichunk in ichunks:

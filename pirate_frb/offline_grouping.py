@@ -8,10 +8,7 @@ for what they mean), and their event files and output-path checks.
 import datetime
 import os
 
-from .utils import atomic_print
-
-
-_TIMING_KEYS = ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')
+from .utils import TIMING_KEYS, atomic_print
 
 
 class OfflineGrouperDriver:
@@ -221,7 +218,7 @@ def write_offline_event_file(filename, drivers, config_yaml):
             ev2.set_coverage(ev.ichunk, k, k + 1, csm)
             lists.append(ev2)
 
-    timings = [{k: int(getattr(d.xmd, k)) for k in _TIMING_KEYS} for d in drivers]
+    timings = [{k: int(getattr(d.xmd, k)) for k in TIMING_KEYS} for d in drivers]
     if any(t != timings[0] for t in timings):
         raise ValueError(f'write_offline_event_file({filename!r}): the beams have different timings, {timings}')
 

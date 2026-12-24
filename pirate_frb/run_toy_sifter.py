@@ -90,7 +90,7 @@ class ToyFrbSifterServicer(frb_sifter_pb2_grpc.FrbSifterServicer):
 
 
 def run_toy_sifter(addr, max_workers=4):
-    """Run a toy FrbSifter gRPC server listening at 'addr' (e.g. '127.0.0.1:7100').
+    """Run a toy FrbSifter gRPC server listening at 'addr' (e.g. '127.0.0.1:7500').
 
     Implements the FrbSifter service (CheckConfiguration, FrbEvents) in pure
     Python. For each received RPC, prints a one-line summary of the message, then
