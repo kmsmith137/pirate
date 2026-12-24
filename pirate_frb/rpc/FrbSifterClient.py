@@ -1,7 +1,5 @@
 """FrbSifterClient method injections, plus re-export of the pybind11 class."""
 
-import math
-
 import yaml
 
 import ksgpu
@@ -36,15 +34,15 @@ class FrbSifterClientInjections:
 
     Constructor::
 
-        FrbSifterClient(sifter_ip_addr, from_simulator=False, timeout=1.0,
+        FrbSifterClient(sifter_ip_addr, from_simulator=False, rpc_timeout_ms=1000,
                         drop_on_failure=False, max_queued_messages=16)
 
     where:
 
     - ``sifter_ip_addr`` (str) is the sifter's ``ip:port`` address.
     - ``from_simulator`` (bool) is sent in each FrbEventsMessage.
-    - ``timeout`` (float) is the deadline of each FrbEvents RPC, in seconds. Until it expires,
-      an unreachable sifter is waited for.
+    - ``rpc_timeout_ms`` (int) is the deadline of each FrbEvents RPC, in milliseconds. Until it
+      expires, an unreachable sifter is waited for.
     - ``drop_on_failure`` (bool): if False (the default), a message whose RPC fails or expires
       stops the client, and the next ``send_events()`` or ``wait_until_sent()`` raises the
       error. If True, the message is dropped, counted by ``get_num_dropped()``, and reported
@@ -76,20 +74,6 @@ class FrbSifterClientInjections:
     # This class docstring (above) is the FrbSifterClient docstring: the pybind11 binding
     # deliberately sets none, and ksgpu.inject_methods copies this one onto the class
     # (option 2 in notes/docstrings.md).
-
-    # Save the pybind11 C++ constructor, so that the python __init__ below can call it (the
-    # ksgpu.inject_methods constructor-override pattern).
-    _cpp_init = FrbSifterClient.__init__
-
-    def __init__(self, sifter_ip_addr, from_simulator=False, timeout=1.0, drop_on_failure=False,
-                 max_queued_messages=16):
-        timeout = float(timeout)
-        if not (math.isfinite(timeout) and (timeout > 0)):
-            raise ValueError(f"FrbSifterClient: timeout must be a finite number of seconds > 0, "
-                             f"got {timeout!r}")
-        rpc_timeout_ms = max(1, round(1000 * timeout))
-        self._cpp_init(sifter_ip_addr, bool(from_simulator), rpc_timeout_ms, bool(drop_on_failure),
-                       int(max_queued_messages))
 
     def __enter__(self):
         return self

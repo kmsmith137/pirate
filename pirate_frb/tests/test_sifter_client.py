@@ -465,7 +465,8 @@ def _test_failures():
     ibad = random.randrange(nchunks)   # the chunk whose RPC stalls, or is rejected
 
     # The deadline is far longer than a loopback RPC, so that only the stalled one expires.
-    timeout = 0.25
+    rpc_timeout_ms = 250
+    stall_sec = 3 * rpc_timeout_ms / 1000
 
     def send_all(c):
         c.send_configuration(xmd, tspc)
@@ -474,16 +475,16 @@ def _test_failures():
 
     # A stall longer than the deadline, with drop_on_failure=False: wait_until_sent() raises.
     with SifterServer() as server:
-        server.servicer.stall[ibad * fpc] = 3 * timeout
-        with FrbSifterClient(server.addr, timeout=timeout) as c:
+        server.servicer.stall[ibad * fpc] = stall_sec
+        with FrbSifterClient(server.addr, rpc_timeout_ms=rpc_timeout_ms) as c:
             send_all(c)
             expect_raises(Exception, c.wait_until_sent, words="was not delivered")
         del c
 
     # With drop_on_failure=True, the message is dropped and counted, and later messages arrive.
     with SifterServer() as server:
-        server.servicer.stall[ibad * fpc] = 3 * timeout
-        with FrbSifterClient(server.addr, timeout=timeout, drop_on_failure=True) as c:
+        server.servicer.stall[ibad * fpc] = stall_sec
+        with FrbSifterClient(server.addr, rpc_timeout_ms=rpc_timeout_ms, drop_on_failure=True) as c:
             with CaptureFd(1) as cap:
                 send_all(c)
                 c.wait_until_sent()
@@ -526,7 +527,7 @@ def _test_shutdown():
         c.send_events(_with_coverage(FrbEventList(), nchunks, 0, 1))   # a partial chunk
 
         with CaptureFd(2) as cap:
-            c.close(drain_timeout=10.0)
+            c.close(drain_timeout_sec=10.0)
         assert 'abandoning chunk' in cap.text, cap.text
         assert [m.chunk_fpga_start for m in server.servicer.get_messages()] == [i * fpc for i in range(nchunks)]
 

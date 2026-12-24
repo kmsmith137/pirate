@@ -1804,10 +1804,11 @@ void register_core_bindings(pybind11::module &m)
     // FrbSifterClient: thread-backed client of the sifter (grpc/frb_sifter.proto).
     // The class docstring lives in the Python injector pirate_frb/rpc/FrbSifterClient.py
     // (option 2 in notes/docstrings.md), since much of its python interface is the injections:
-    // a context manager, an __init__ that takes 'timeout' in seconds, and send_configuration(),
-    // which converts its arguments and calls _send_configuration() below. send_events() is
-    // bound directly. The blocking methods release the GIL: 'test --sifter' runs a python sifter
-    // in the same process, whose handlers need the GIL to reply while a caller waits.
+    // a context manager, and send_configuration(), which converts its arguments and calls
+    // _send_configuration() below. The constructor's defaults are FrbSifterClient::Params's.
+    // send_events() is bound directly. The blocking methods release the GIL: 'test --sifter'
+    // runs a python sifter in the same process, whose handlers need the GIL to reply while a
+    // caller waits.
     py::class_<FrbSifterClient, std::shared_ptr<FrbSifterClient>>(m, "FrbSifterClient")
           .def(py::init([](const std::string &sifter_ip_addr, bool from_simulator, long rpc_timeout_ms,
                            bool drop_on_failure, long max_queued_messages) {
@@ -1819,8 +1820,11 @@ void register_core_bindings(pybind11::module &m)
                    params.max_queued_messages = max_queued_messages;
                    return FrbSifterClient::create(params);
                }),
-               py::arg("sifter_ip_addr"), py::arg("from_simulator"), py::arg("rpc_timeout_ms"),
-               py::arg("drop_on_failure"), py::arg("max_queued_messages"))
+               py::arg("sifter_ip_addr"),
+               py::arg("from_simulator") = FrbSifterClient::Params().from_simulator,
+               py::arg("rpc_timeout_ms") = FrbSifterClient::Params().rpc_timeout_ms,
+               py::arg("drop_on_failure") = FrbSifterClient::Params().drop_on_failure,
+               py::arg("max_queued_messages") = FrbSifterClient::Params().max_queued_messages)
           .def("ping", &FrbSifterClient::ping,
                py::arg("timeout_ms") = constants::sifter_ping_timeout_ms,
                py::call_guard<py::gil_scoped_release>(),   // blocks up to timeout_ms when the sifter is down
@@ -1854,9 +1858,9 @@ void register_core_bindings(pybind11::module &m)
                "Block until every queued message has been sent and answered (or dropped, with\n"
                "drop_on_failure=True). A partly handed-off chunk isn't waited for. Raises the\n"
                "saved error if the client has stopped.")
-          .def("close", &FrbSifterClient::close, py::arg("drain_timeout") = 2.0,
+          .def("close", &FrbSifterClient::close, py::arg("drain_timeout_sec") = 2.0,
                py::call_guard<py::gil_scoped_release>(),
-               "Wait up to ``drain_timeout`` seconds for queued messages to be sent, then stop the\n"
+               "Wait up to ``drain_timeout_sec`` seconds for queued messages to be sent, then stop the\n"
                "client. Never raises the saved error: prints it instead, unless a method has already\n"
                "raised it. If the client wasn't stopped by an error, also prints a warning if a partly\n"
                "handed-off chunk or undelivered messages are abandoned. Idempotent; called by\n"
