@@ -146,7 +146,8 @@ dedisperser, two facts the analytic algorithm rests on are false: Proposition 2 
 the monotonicity theorem of \S\ref{sec:dyadic_block} (the maximum over a coarse-grained cell is
 attained at its first row). The sparse propagation of \S\ref{sec:avar_sparsetile} would also lose
 its efficiency. Nothing in the code computes the variance map with a detrender. For the detrender
-that CHIME's pipeline now uses, \S\ref{sec:detrended_weights} proposes a different algorithm.
+that CHIME's pipeline now uses, \S\ref{sec:detrended_weights} proposes a different algorithm (that
+section describes ``newpipe v1'', and may be out of date).
 
 \end{itemize}
 
@@ -155,6 +156,17 @@ that CHIME's pipeline now uses, \S\ref{sec:detrended_weights} proposes a differe
 \section{Output weights with a detrender (proposed)}
 \label{sec:detrended_weights}
 
+\noindent
+\fbox{\parbox{0.97\textwidth}{
+{\bf Note, 2026-12-24: this section describes ``newpipe v1'', and may be out of date.} Newpipe v1 is
+the state of the CHIME pipeline on 2026-12-23. The pipeline is changing quickly. In newpipe v2
+(2026-12-24), the output weights are computed from $V$, $W$ and the RFI mask alone, without the
+measured power of $x$, and masked samples are no longer filled with simulated noise. The current
+description of all versions is in {\tt \~{}/ch/scratch/newpipe/README.md}. The file {\tt v1.md} next
+to it lists where the tested v1 code differs from this section.
+}}
+
+\medskip
 {\bf Status.} This section describes a proposed algorithm. None of it is implemented in pirate.
 The accuracy and cost figures come from a python prototype, tested on CHIME data.
 
