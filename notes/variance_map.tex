@@ -262,7 +262,7 @@ The numbers are those of the CHIME chain. In this section, $A$ always means the 
 {\em no} detrender, and $L$ with two indices, $L_{Ft}$, is a matrix element of the dedispersion
 transform.
 
-{\bf The mask fill} (\dtnotes{The posterior-sample fill}). The intensity is $I_{Ft} = $ (smooth
+{\bf The mask fill} (\dtnotes{Mask filling}). The intensity is $I_{Ft} = $ (smooth
 baseline) $+$ (independent noise of variance $V_F$). A smooth baseline is a sum of time splines,
 with separate coefficients in each channel, and of frequency splines, with separate coefficients
 at each time sample. Let $B_{\rm in}$ be the linear operator that fits such a baseline to the
@@ -277,7 +277,7 @@ z \;=\; {\cal M} (1 - B_{\rm in}) \, I \;-\; {\cal M} B_{\rm in} \, n'' \;+\; (1
 where ${\cal M}$ acts as a diagonal matrix. In words: a valid sample gets the intensity minus the
 fitted baseline, minus a random baseline; a masked sample gets simulated noise.
 
-{\bf Theorem} (\dtnotes{Exactness of the posterior-sample fill}). {\em For every mask,}
+{\bf Theorem} (\dtnotes{Mask filling}). {\em For every mask,}
 \begin{equation}
 {\rm Cov}\big( z_{Ft}, \, z_{F't'} \big) \;=\; V_F \, \delta_{FF'} \, \delta_{tt'} ,
 \label{eq:dw_covz}

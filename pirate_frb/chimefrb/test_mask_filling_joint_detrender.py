@@ -119,8 +119,8 @@ def check_recipe(ref, m, V, W, failed=False, measure=None):
       - Proposition R(b): Cov(z) = N + M Delta P^T + P Delta M, with N = diag(V), Delta = Nhat - N, and P
         the masked fit with weights M/Nhat. Where no floor binds, this is N (Theorem E): the mask is
         invisible;
-      - Theorem E(ii): Cov(x) = O Cov(z) O^T, for O = W D_W^(f) D_W^(t);
-      - Theorem E(iii): a spline baseline in d does not reach z;
+      - Cov(x) = O Cov(z) O^T, for O = W D_W^(f) D_W^(t), a fixed linear map;
+      - Theorem E: a spline baseline in d does not reach z;
       - A_f^T x = 0 at every sample, which holds because the frequency fit of O comes last.
 
     After a failure (``failed``), Cov(z) = N exactly. With ``measure`` (a dict), record each check's (error,
