@@ -52,6 +52,8 @@
 \section{Tree dedispersion}
 \label{sec:tree_dedispersion_top}
 
+Appendix~\ref{app:notation} collects the notation.
+
 \subsection{Tree gridding kernel}
 \label{sec:gridding}
 
@@ -203,6 +205,7 @@ This would be suboptimal since real FRBs do not always cover the full frequency 
 Next, we introduce a ``sub-band'' search for searching a configurable set of subbands.
 
 \subsubsection{Parameterization of subbands}
+\label{sssec:subband_params}
 
 Our dedispersion config files contain a length-$(R+1)$ integer-valued array of subband counts $C_l$.\footnote{In 
 the code, $R$ is denoted {\tt pf\_rank}, $l$ is denoted {\tt pf\_level}, and $C_l$ is denoted {\tt frequency\_subband\_counts}.}
@@ -398,6 +401,7 @@ $2^{R+K} = 2^{\tt rank1}$ from its own ranks, and asserts that the caller's
 {\tt dm\_downsampling} agrees. See comments in code.}
 
 \subsubsection{Peak-finding kernels}
+\label{sssec:pf_kernels}
 
 There is always one profile ($p=0$) consisting of a single unsmoothed sample. The remaining
 kernels are organized into $\Lambda \equiv \log_2 W_{\rm max}$ {\em levels} $0 \le \lambda < \Lambda$,\footnote{We use $\lambda$ and $\Lambda$ here to avoid ambiguity with the subband level $l$ in \S\ref{sec:subband_search}. In the code, the level index appears as {\tt l} in {\tt PfVarianceConvolver.peak\_finding\_kernels()} and as {\tt lgw} in the kernel generator {\tt PeakFinder}.} where
@@ -548,6 +552,7 @@ indexed by {\tt (dm,time)}. (In the code, an SNR map is represented by class \ve
 The purpose of this section is to describe these arrays in a little more detail.
 
 \subsubsection{Parameter definitions}
+\label{sssec:output_params}
 
 The pirate \verb|DedispersionPlan| defines the following global (i.e.\ not per-tree) parameters:
 \begin{align}
@@ -571,6 +576,7 @@ you should put asserts in your code, in case the values change in the future. Th
 I hope to improve soon!
 
 \subsubsection{Output array shapes}
+\label{sssec:output_shapes}
 
 The \verb|coarse_snr| and \verb|argmax_token| arrays (for a fixed tree and beam), have the same
 shape $({\tt ndm\_out}, {\tt nt\_out})$, given by:
@@ -584,15 +590,15 @@ shape $({\tt ndm\_out}, {\tt nt\_out})$, given by:
 The {\em full-band} delay range searched by each tree (expressed as an integer number samples, 
 before any per-tree time downsampling has been done) is:
 \begin{equation}
-d_{\rm lo} = \begin{cases}
+d_{\rm min} = \begin{cases}
   0 & \mbox{ if } \gamma=0 \\
   2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma\ge 1
 \end{cases}
 \hspace{1.5cm}
-d_{\rm hi} = 2^{r_{\rm top} + \gamma}
-\label{eq:dlo_dhi}
+d_{\rm max} = 2^{r_{\rm top} + \gamma}
+\label{eq:dmin_dmax}
 \end{equation}
-To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dlo_dhi}) come from, we walk through steps in the code:
+To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dmin_dmax}) come from, we walk through steps in the code:
 \begin{itemize}
 
 \item On the time axis, we start with a length-$T_{\rm in}$ input array,
@@ -603,23 +609,23 @@ To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dlo_dhi}) come from, we walk
 \item The DM axis is a bit more complicated. First consider the base tree (no downsampling
   or early triggers), and assume $D_{\rm ds}=1$ for simplicity. We have:
   \begin{equation}
-   d_{\rm lo} = 0
+   d_{\rm min} = 0
      \hspace{1.5cm}
-   d_{\rm hi} = 2^{r_{\rm top}}
+   d_{\rm max} = 2^{r_{\rm top}}
      \hspace{1.5cm}
    {\tt ndm\_out} = 2^{r_{\rm top}}
   \end{equation}
   Then we include additional complications one at a time.
-  If we downsample the input by $2^\gamma$, then $d_{\rm hi}$ gets multiplied by $2^\gamma$.
+  If we downsample the input by $2^\gamma$, then $d_{\rm max}$ gets multiplied by $2^\gamma$.
   Recall that for $\gamma > 0$, we also discard the lower half of the output DMs (which was already searched by primary tree $(\gamma-1)$).
   Therefore:
   \begin{equation}
-   d_{\rm lo} = \begin{cases}
+   d_{\rm min} = \begin{cases}
         0 & \mbox{ if } \gamma = 0 \\
         2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma > 0
    \end{cases}
      \hspace{1cm}
-   d_{\rm hi} = 2^{r_{\rm top} + \gamma}
+   d_{\rm max} = 2^{r_{\rm top} + \gamma}
      \hspace{1cm}
    {\tt ndm\_out} = \begin{cases}
      2^{r_{\rm top}} & \mbox{ if } \gamma = 0 \\
@@ -630,12 +636,12 @@ To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dlo_dhi}) come from, we walk
   range is unchanged, but the spacing between trial DMs increases by $2^e$, so
   {\tt ndm\_out} decreases by the same factor:
   \begin{equation}
-   d_{\rm lo} = \begin{cases}
+   d_{\rm min} = \begin{cases}
         0 & \mbox{ if } \gamma = 0 \\
         2^{r_{\rm top} + \gamma - 1} & \mbox{ if } \gamma > 0
    \end{cases}
      \hspace{1cm}
-   d_{\rm hi} = 2^{r_{\rm top} + \gamma}
+   d_{\rm max} = 2^{r_{\rm top} + \gamma}
      \hspace{1cm}
    {\tt ndm\_out} = \begin{cases}
      2^{r_{\rm top}-e} & \mbox{ if } \gamma = 0 \\
@@ -643,11 +649,12 @@ To explain where Eqs.\ (\ref{eq:ndm_out})--(\ref{eq:dlo_dhi}) come from, we walk
   \end{cases}
   \end{equation}
   Finally, we downsample the output (max-ing, not averaging!) by $D_{\rm ds}$.
-  This decreases {\tt ndm\_out} by a factor $D_{\rm ds}$, leaving $d_{\rm lo}$, $d_{\rm hi}$
-  unchanged. This implies Eqs.\ (\ref{eq:ndm_out}), (\ref{eq:dlo_dhi}).
+  This decreases {\tt ndm\_out} by a factor $D_{\rm ds}$, leaving $d_{\rm min}$, $d_{\rm max}$
+  unchanged. This implies Eqs.\ (\ref{eq:ndm_out}), (\ref{eq:dmin_dmax}).
 \end{itemize}
 
 \subsubsection{The argmax token array}
+\label{sssec:argmax_token}
 
 Each element of the \verb|coarse_snr| array is a {\em coarse SNR}, defined by taking
 a maximum over a certain set of parameters: frequency subbands, pulse widths, fine-grained DMs,
@@ -673,8 +680,8 @@ the previous paragraph. Note that $m$ and $\mu$ occupy separate bytes, so decodi
 does not require knowing $K$.
 The arrival time $t$ has a small $p$-dependent time shift applied (see code for details).
 
-The arrival time $t$ is also quantized: at peak-finding level $\ell$ (boxcar length $2^\ell$),
-it is a multiple of $\min(D_{\rm core}, 2^\ell)$, where $D_{\rm core}$ is an internal
+The arrival time $t$ is also quantized: at peak-finding level $\lambda$ (boxcar length $2^\lambda$),
+it is a multiple of $\min(D_{\rm core}, 2^\lambda)$, where $D_{\rm core}$ is an internal
 time-downsampling factor of the peak-finding kernel. $D_{\rm core}$ is a property of the
 compiled kernel, not of the dedispersion plan, so the token records it, in the field
 $c = \log_2(D_{\rm core}) + 1$ (thus $1 \le c \le 7$, and $D_{\rm core} \le 64$). A token
@@ -700,6 +707,7 @@ kernels.
 \section{Implementation}
 
 \subsection{Non-recursive formulation of tree dedispersion}
+\label{ssec:nonrecursive}
 
 Recall from \S\ref{sec:tree_dedispersion} that tree dedispersion $\DD(r)$ is a linear operator
 whose inputs and outputs are both $(2^r,N_{\rm time})$, defined recursively via
@@ -1510,5 +1518,97 @@ sees the same one-sample offset, so the pair can be collapsed by $\LS$ before th
 resolved.
 
 \clearpage
+
+\section{Summary of notation}
+\label{app:notation}
+
+Symbols used only within a single derivation in Appendix~\ref{app:derivations} are not listed.
+A few symbols have different meanings in different sections; these are noted in the tables.
+
+% \notationtable{title}{rows}. The minipage keeps the title on the same page as its table.
+\newcommand{\notationtable}[2]{%
+\par\bigskip\noindent
+\begin{minipage}{\textwidth}
+{\bf #1}
+\begin{center}
+\small
+\begin{tabular}{p{0.16\textwidth} p{0.65\textwidth} p{0.08\textwidth}}
+\toprule
+Symbol & Meaning & \S \\
+\midrule
+#2
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}}
+
+\notationtable{Operators.}{
+$\DDS(k)$ & dedispersion step $k$, which merges pairs of coarse-freq channels & \ref{sec:tree_dedispersion} \\
+$\DD(r)$ & rank-$r$ tree dedispersion, $\DDS(r-1) \circ \cdots \circ \DDS(0)$ & \ref{sec:tree_dedispersion} \\
+$\LAG[\lambda]$ & time lag: ${\tt out}[\cdots,t] = {\tt in}[\cdots,t-\lambda]$, where $\lambda$ depends on the non-time indices & \ref{ssec:splitting_identity} \\
+$1$, $1_n$ & identity operator on a spectator axis (of length $n$) & \ref{ssec:splitting_identity}, \ref{ssec:gpu_implementation} \\
+$A \otimes B$ & $A$ acts on the first (coarse) axis, $B$ on the second (fine) axis & \ref{ssec:splitting_identity} \\
+${\mathcal D}_1$, ${\mathcal D}_2$ & first and second stages of a split $\DD(r)$ & \ref{ssec:gpu_implementation} \\
+$\TDS(\gamma)$ & time downsampling by $2^\gamma$, normalized by $2^{-\gamma/2}$ & \ref{ssec:lagged_downsampler} \\
+$U$ & ``upper half'': keeps delays $d \ge 2^{r-1}$ & \ref{ssec:lagged_downsampler} \\
+$\LS$ & lagged sum of adjacent tree-freq channels & \ref{ssec:lagged_downsampler} \\
+$\LDS(r',\gamma)$ & lagged downsampling kernel, $\LAG[2^{r'}-1-f'] \circ \LS \circ \TDS(\gamma)$ & \ref{ssec:lagged_downsampler} \\
+}
+
+\notationtable{Tree gridding and tree dedispersion.}{
+$N_{\rm freq}$, $F$ & number of input frequency channels; channel index (in \S\ref{ssec:subband_extraction}, $F$ is a coarse-freq index, $0 \le F < 2^R$) & \ref{sec:gridding} \\
+$N_{\rm time}$, $t$ & number of time samples (per chunk, in the real-time system); time index, the arrival time at the highest tree-freq & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
+$r$, $N_{\rm tree}$ & tree rank; number of tree-freq channels, $2^r$ & \ref{sec:gridding} \\
+$f$ & tree-freq index, $0 \le f < 2^r$, where $f=0$ is the {\em highest} radio frequency; or a coarse-freq index, for blocks of tree-freq channels & \ref{sec:gridding}, \ref{sec:tree_dedispersion} \\
+$d$ & delay (or DM) index: delay across the band (or coarse-freq channel), in time samples & \ref{sec:tree_dedispersion} \\
+$\nu_{\rm lo}$, $\nu_{\rm hi}$ & radio frequency range of the full band & \ref{sec:gridding} \\
+$\nu_f$; $\nu_F^-$, $\nu_F^+$ & tree-freq channel edge, $0 \le f \le N_{\rm tree}$; edges of frequency channel $F$ & \ref{sec:gridding} \\
+$w_{fF}$ & tree gridding weights & \ref{sec:gridding} \\
+$c_f$, $I_f$ & {\tt channel\_map}, the position of edge $\nu_f$ in frequency channel units; interval $[c_{f+1},c_f)$ & \ref{sec:gridding} \\
+$s_f$ & $c_f - F$ if edge $\nu_f$ is in frequency channel $F$: the fraction of channel $F$ below the edge & \ref{sec:gridding} \\
+}
+
+\notationtable{Subbands.}{
+$R$ & subband rank ({\tt pf\_rank}), $0 \le R \le r$ & \ref{sssec:subband_params} \\
+$l$, $s$ & subband level ({\tt pf\_level}), $0 \le l \le R$; subband index within a level, $0 \le s < C_l$ & \ref{sssec:subband_params} \\
+$C_l$ & number of subbands at level $l$ ({\tt frequency\_subband\_counts}) & \ref{sssec:subband_params} \\
+$N$, $n$ & total number of subbands, $\sum_l C_l$; flattened subband index & \ref{sssec:subband_params} \\
+$M$, $m$ & number of multiplets, $\sum_l 2^l C_l$; multiplet index, i.e.\ a (subband, $d_{\rm lo}$) pair (in \S\ref{ssec:gpu_implementation}, a generic spectator axis) & \ref{sssec:subbanded_dedispersion} \\
+$d_{\rm hi}$, $d_{\rm lo}$ & coarse and fine parts of the delay across a subband & \ref{sssec:subbanded_dedispersion} \\
+$T$, $T_0$, $T_1$ & time lags which refer a subband's arrival time to the highest tree-freq in the full band & \ref{sssec:subbanded_dedispersion} \\
+}
+
+\notationtable{Peak-finding.}{
+$W_{\rm max}$ & {\tt max\_kernel\_width}, a power of two & \ref{sssec:pf_kernels} \\
+$P$, $p$ & number of peak-finding profiles, $3 \log_2 W_{\rm max} + 1$; profile index, $p = 3\lambda+q$ & \ref{sssec:pf_kernels} \\
+$\Lambda$, $\lambda$ & number of peak-finding levels, $\log_2 W_{\rm max}$; level index & \ref{sssec:pf_kernels} \\
+$b_\lambda[t]$ & unnormalized running boxcar sum of width $2^\lambda$ & \ref{sssec:pf_kernels} \\
+$h_{\lambda,q}$ & peak-finding kernels at level $\lambda$, $0 \le q \le 3$ & \ref{sssec:pf_kernels} \\
+$\xi_3$, $\xi_4$ & tapers of the 3-block and 4-block kernels, $1/3$ and $1/2$ & \ref{sssec:pf_kernels} \\
+$K$, $\mu$ & number of extra DM bits which are max-ed over in peak-finding; their value, $0 \le \mu < 2^K$ & \ref{sec:peak_finding}, \ref{sssec:argmax_token} \\
+}
+
+\notationtable{Multiple trees, and output arrays.}{
+$\gamma$, $\gamma_{\rm max}$ & primary tree index (input is time-downsampled by $2^\gamma$); its largest value & \ref{sec:downsampled_early}, \ref{ssec:lagged_downsampler} \\
+$e$ & early trigger level: the tree searches the first $2^{r-e}$ tree-freqs & \ref{sec:downsampled_early} \\
+$r_{\rm top}$ & {\tt toplevel\_tree\_rank}, the rank of the $\gamma=e=0$ tree & \ref{sssec:output_params} \\
+$T_{\rm in}$ & {\tt nt\_in}, input time samples per chunk & \ref{sssec:output_params} \\
+$T_{\rm ds}$, $D_{\rm ds}$ & {\tt time\_downsampling}, {\tt dm\_downsampling}: coarse-graining factors in peak-finding, with $D_{\rm ds} = 2^{R+K}$ & \ref{sssec:output_params} \\
+$d_{\rm min}$, $d_{\rm max}$ & full-band delay range searched by a tree, in time samples before downsampling & \ref{sssec:output_shapes} \\
+{\tt ndm\_out}, {\tt nt\_out} & shape of the {\tt coarse\_snr} and {\tt argmax\_token} arrays & \ref{sssec:output_shapes} \\
+$D_{\rm core}$, $c$ & internal time-downsampling factor of the peak-finding kernel; token field $\log_2(D_{\rm core})+1$ & \ref{sssec:argmax_token} \\
+}
+
+\notationtable{Implementation.}{
+$L_r(f,d)$ & time lag of tree-freq $f$ in delay $d$ of $\DD(r)$ & \ref{ssec:nonrecursive} \\
+$\Omega_n$ & coefficients in $L_r$: $2^n$ for $n \ge 0$, 1 for $n=-1$, 0 for $n<-1$ & \ref{ssec:nonrecursive} \\
+$f_i$, $d_j$ & base-2 digits of $f$ and $d$ & \ref{ssec:nonrecursive} \\
+$r'$, $r''$ & ranks of the first and second stages, $r = r'+r''$ ($r_0$, $r_1$ in \S\ref{ssec:subband_extraction}; for downsampled trees, $r-1 = r'+r''$) & \ref{ssec:splitting_identity}, \ref{ssec:lagged_downsampler} \\
+$f'$, $f''$ & fine and coarse parts of $f = 2^{r'}f''+f'$ & \ref{ssec:splitting_identity} \\
+$d'$, $d''$ & {\em coarse} and {\em fine} parts of $d = 2^{r''}d'+d''$ & \ref{ssec:splitting_identity} \\
+$P_r$ & persistent state size of a rank-$r$ dedispersion kernel, in elements & \ref{ssec:gpu_implementation} \\
+$E$ & segment size: elements per 128-byte cache line & \ref{ssec:dd_alignment} \\
+$\lambda(f'',d')$, $\lambda_a$, $\lambda_r$ & lag between stages; its aligned part (a multiple of $E$) and residual part & \ref{ssec:dd_alignment}, \ref{ssec:lagged_downsampler} \\
+}
 
 \end{document}
