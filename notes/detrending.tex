@@ -62,13 +62,13 @@ have been implemented in pirate.
 
 \begin{itemize}
 \item \S\ref{sec:proj} is mathematical. It introduces {\em projection detrenders}, which subtract a weighted
-  least-squares fit of a fixed set of slowly varying modes, and derives their properties (\S\ref{sec:proj_def}). It then
+  least-squares fit of a fixed set of slowly varying modes, and derives their properties (\S\ref{sec:proj_def}). It
+  defines the modes that we use by default, cubic splines in time and in frequency (\S\ref{sec:proj_splines}). It then
   shows how to fill masked data so that the result has exactly the statistics of unmasked noise (\S\ref{sec:proj_fill}),
-  lists what can spoil this in practice (\S\ref{sec:proj_breaks}), and discusses a second detrender that is applied after
-  the fill (\S\ref{sec:proj_outer}).
+  and discusses a second detrender that is applied after the fill (\S\ref{sec:proj_outer}).
 \item \S\ref{sec:jd} describes the projection detrender that pirate has: {\tt GpuJointDetrender}, a joint
   least-squares fit of cubic splines in time (per channel) and in frequency (per time sample), solved
-  iteratively by CUDA kernels. It covers the splines, the solver, every numerical choice, and the kernels.
+  iteratively by CUDA kernels. It covers the fit window, the solver, every numerical choice, and the kernels.
 \item \S\ref{sec:mf} describes {\tt MaskFillingJointDetrender}, which fills the mask as in \S\ref{sec:proj_fill}, with the
   fits of \S\ref{sec:jd}. Its central design goal is that the data it outputs carry slowly varying weights
   (\S\ref{sec:mf_intro}).
@@ -149,7 +149,7 @@ unconstrained); the pseudo-inverse drops those directions. Of its properties, on
 the symmetry of $G^+$ are used below.
 
 {\bf Two families of modes.} In pirate the modes are two families, $A = (A_t, A_f)$: smooth functions of time, for each
-channel separately, and smooth functions of frequency, for each time sample separately (\S\ref{sec:jd_splines}). Fitting
+channel separately, and smooth functions of frequency, for each time sample separately (\S\ref{sec:proj_splines}). Fitting
 one family alone is a projection detrender too. It is written with a superscript, $(t)$ or $(f)$:
 \begin{equation}
 B_X^{(t)} = A_t\, (A_t^T X A_t)^{+} A_t^T X , \qquad D_X^{(t)} = 1 - B_X^{(t)} ,
@@ -197,6 +197,85 @@ $\Delta_2$ the second-difference matrix), CHIME's frequency spline (its {\tt eps
 with $\eta > 0$, Lps1d (a moving local fit), and any composition of two detrenders with general weights, such as
 CHIME's sequential pair $D_M^{(f)} D_M^{(t)}$ (time, then frequency).
 
+\subsection{Spline modes}
+\label{sec:proj_splines}
+
+The results of \S\ref{sec:proj} hold for any choice of the modes $A$ (where they involve the two families, for any
+functions of time and any functions of frequency). But unless otherwise specified, $A$ is defined by the cubic splines of
+this subsection.
+
+{\bf The baseline.} Suppose that the fit covers $N_f$ frequency channels $f = 0, \ldots, N_f-1$ and $N_w$ time samples $t =
+0, \ldots, N_w-1$. The baseline is a sum of splines in time and splines in frequency:
+\begin{equation}
+(Ac)_{ft} = \sum_{j=0}^{N_a - 1} a_{fj}\, \psi_j(t) \;+\; \sum_{k=0}^{N_b - 1} b_{tk}\, \phi_k(f) ,
+\qquad c = (a, b) .
+\label{eq:proj_model}
+\end{equation}
+\begin{itemize}
+\item The $\psi_j(t)$ are a basis for cubic splines in time, with nodes $h$ samples apart. Each channel $f$ has its own
+  coefficients $a_{fj}$. In matrix language, the columns of $A_t$ are the functions $\delta_{ff'} \psi_j(t)$.
+\item The $\phi_k(f)$ are a basis for cubic splines in frequency, with nodes that divide the band into $J_f$ equal
+  intervals. Each time sample $t$ has its own coefficients $b_{tk}$. The columns of $A_f$ are the functions
+  $\phi_k(f) \delta_{tt'}$.
+\end{itemize}
+The fit with weighting $X$ chooses the coefficients $a_{fj}$ and $b_{tk}$ to minimize
+\begin{equation}
+\sum_{ft} X_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 ,
+\label{eq:proj_chi2}
+\end{equation}
+and $D_X d$ is the quantity in parentheses.
+
+{\bf Hermite functions.} A spline is parameterized by its values and slopes at the nodes. On an interval between two
+nodes, at position $u \in [0,1]$ in units of the node spacing, let
+\begin{equation}
+H_0 = 2u^3 - 3u^2 + 1, \qquad H_1 = u^3 - 2u^2 + u, \qquad H_2 = -2u^3 + 3u^2, \qquad H_3 = u^3 - u^2 .
+\label{eq:proj_hermite}
+\end{equation}
+Then the cubic $c_0 H_0 + c_1 H_1 + c_2 H_2 + c_3 H_3$ has value $c_0$ and slope $c_1$ at the left node, and value $c_2$
+and slope $c_3$ at the right node (slopes are with respect to $u$). Neighboring intervals share the value and the slope at
+their common node, so the spline is continuous, with a continuous first derivative ($C^1$). Its second derivative can jump
+at the nodes. With $J$ intervals there are $J+1$ nodes, hence $2(J+1)$ coefficients.
+
+{\bf Time splines.} $N_w$ is a multiple of $h$. There are $J_t = N_w/h$ intervals, with nodes at $nh$ for $n = 0, \ldots,
+J_t$, and $N_a = 2(J_t + 1)$ basis functions. Sample $t$ is at position $t + \frac12$. For $t$ in interval $n$, i.e.\ $nh
+\le t < (n+1)h$, four basis functions are nonzero:
+\begin{equation}
+\psi_{2n+i}(t) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{t + \frac12}{h} - n .
+\label{eq:proj_psi}
+\end{equation}
+So the coefficient of $\psi_{2n}$ is the value of the spline at node $n$, and the coefficient of $\psi_{2n+1}$ is $h$ times
+its slope there (per sample).
+
+{\bf Frequency splines.} These are defined in the same way. There are $J_f$ intervals of $h_f = N_f/J_f$ channels (not
+necessarily an integer), with nodes at $n h_f$ for $n = 0, \ldots, J_f$, and $N_b = 2(J_f + 1)$ basis functions. Channel
+$f$ is at position $f + \frac12$. For $f$ in interval $n$, i.e.\ $n h_f \le f + \frac12 < (n+1) h_f$, the nonzero basis
+functions are
+\begin{equation}
+\phi_{2n+i}(f) = H_i(u) \quad (i = 0,1,2,3), \qquad u = \frac{f + \frac12}{h_f} - n .
+\label{eq:proj_phi}
+\end{equation}
+
+{\bf The two families are fitted jointly.} Fitting the time splines first, and then the frequency splines to what is left,
+would give $D_X^{(f)} D_X^{(t)} d$, which is a different operator from $D_X$ (and not a projection in general).
+
+{\bf The two families overlap.} A product $\phi_k(f)\, \psi_j(t)$ belongs to both, so it can be added to the time splines and
+subtracted from the frequency splines without changing the baseline. So $G_X = A^T X A$ is always singular, with at least
+$N_a N_b$ null directions. The coefficients $a_{fj}$, $b_{tk}$ are not unique, but the fitted baseline is unique at every
+sample with $X_{ft} > 0$.
+
+{\bf Matching spline parameters to CHIME.} The old CHIME search fits a degree-4 polynomial in time, on chunks of 1024
+samples, and then a 6-bin cubic spline in frequency (\cfnotes{Back to 16K: applying the mask, and detrending}). The choice
+$h = 512$, $J_f = 6$ removes nearly the same modes:
+\begin{itemize}
+\item {\em Time.} We compare half-power frequencies: the angular frequency at which an unmasked detrender keeps half
+  of the power of a sinusoid, averaged over time samples. It is $0.0122$ rad/sample for CHIME's polynomials, and 1\% higher
+  for our splines, averaged over a block of 4096 samples. In the first node interval of a block it is 5\% higher, because the
+  fit window starts only one node interval before the block (\S\ref{sec:jd_window}).
+\item {\em Frequency.} The splines with $J_f = 6$ span exactly the same functions of frequency as CHIME's 6-bin spline. The
+  only difference is that CHIME's fit has a small penalty on the slope.
+\end{itemize}
+(Measured in \texttt{joint\_detrender\_pirate/matching/README.md}.)
+
 \subsection{Mask filling}
 \label{sec:proj_fill}
 
@@ -232,7 +311,7 @@ z = M D_{MN^{-1}}\, d - M B_{MN^{-1}}\, n'' + (1-M)\, n' .
 \end{equation}
 In words: a valid sample gets the data minus the fitted baseline, minus a random baseline; a masked sample gets
 simulated noise. The fit has removed some of the noise from the valid samples, along with the baseline, and the random
-baseline $B_{MN^{-1}} n''$ puts back exactly what is missing. We call this the {\em posterior-sample fill} (SP), since
+baseline $B_{MN^{-1}} n''$ puts back exactly what is missing. We call this the {\em posterior-sample fill}, since
 $B_{MN^{-1}} (d + n'')$ is a random sample from the posterior distribution of the baseline given the valid data (for
 Gaussian noise and a flat prior on $c$).
 
@@ -270,70 +349,32 @@ since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\ep
 {\bf Terminology.} If $z$ is detrended again before dedispersion (\S\ref{sec:proj_outer}), we call the fit in
 (\ref{eq:proj_z}) the {\em inner} fit, and the second detrender the {\em outer} one.
 
-\subsection{What breaks exactness}
-\label{sec:proj_breaks}
-
+{\bf Mask filling in practice.} Three results that are useful when $z$ is computed from real data:
 \begin{itemize}
-\item {\bf A detrender that is not a projection.} With SP, Kf1d reaches $R = 1.06$--$1.11$ deep inside long gaps
-  (64-sample kernel, $\tau = 102.4$ and $64$; exact, 1-d), and the pair Lps1d + Lps2d reaches a worst 1024-sample
-  window of $1.13$ after dedispersion (MC). The sequential CHIME pair (not a
-  projection: two fits in sequence, and a penalized spline) and BS followed by CHIME's spline are indistinguishable
-  from exact with SP on real masks (MC: mean deficit $10^{-3}$). (These simulations used noise of uniform variance.)
-\item {\bf Inner weights not proportional to $N^{-1}$} (\S\ref{sec:proj_fill}). A regularized model $\hat N$ in the weights,
-  with matching noise draws, confines the error to the samples where $\hat N \ne N$ (Proposition~R,
-  Appendix~\ref{app:reg}).
-\item {\bf Simulated noise of the wrong covariance.} If $n'$ and $n''$ have covariance $N_{\rm sim} = N + \Delta N$
-  (for example an inaccurate variance estimate), then ${\rm Cov}(z) = N + P\, \Delta N\, P^T + (1 - M)\,\Delta N$: the
-  error of the variance model, in the simulated share of $z$. ({\em Proof:} only the covariances of the last two terms
-  of $z$ change.)
-\item {\bf The solver} departs from an exact projection in three ways (\S\ref{sec:jd}):
-  (a) it drops weakly constrained modes, so its fit is an exact projection onto a slightly smaller space that
-  depends on the mask. ${\rm Cov}(z) = N$ still holds exactly (\S\ref{sec:proj_fill}); baseline
-  removal holds only up to a small leak of the dropped modes (\S\ref{sec:jd_numerics}). (b) It stops its
-  iterative solve at a relative residual of $3\times10^{-5}$ or after 16 iterations: the inner operator is then not
-  exactly a projection, with an error bounded in \S\ref{sec:jd_solver}. (c) It computes in float32: on real masks the
-  rms difference from the exact projection is $3\times10^{-6}$ to $2\times10^{-5}$ of the output rms
-  (\S\ref{sec:jd_validation}). A {\em failed} fit (\S\ref{sec:jd_solver}) has no useful error bound; its block is
-  treated as fully masked (\S\ref{sec:mf_failed}), and Theorem~E then applies again.
-\item {\bf An inner fit that runs on another fit's residual.} pirate estimates $N$ from the residual $r = M D_M d$ of a
-  first fit, and then runs the inner fit on $r$ instead of $d$. With exact projections this changes nothing: $r$ is
-  $Md$ minus a baseline on the valid samples, and the inner fit removes every baseline (Lemma~1(b)), so $M
-  D_{MN^{-1}} r = M D_{MN^{-1}} d$. But the two fits have different weights, and may {\em drop} different modes. If the
-  first fit removes a mode that the inner fit drops, the noise in that mode is lost and is not put back. This takes a
-  time sample at which a frequency mode sits right at the solver's cutoff. In small synthetic cases, the variance of
-  single channels at such a sample was off by factors of 0.6 to 1.7; it occurred at none of 2.56 million samples of
-  real CHIME masks (\S\ref{sec:bd_mismatch}).
-\item {\bf Block boundaries.} The theorem concerns one fit. pirate fits overlapping windows (lookback, block and
-  postpadding, \S\ref{sec:jd_window}) and keeps a different part of each; a dedispersion sweep or peak-finding
-  kernel that straddles two blocks sees the outputs of two fits, which the theorem does not cover. The effect is small.
-  For the time fit alone, with real masks, $|R - 1| \le 0.3\%$ near a boundary in a strong RFI episode, and about 0.1\%
-  or less in ordinary blocks; it is confined to the boundary, and a lookback twice as long makes it 10 times smaller
-  (exact, \texttt{mask\_filling\_joint\_detrender/seam/}). Simulations through the full GPU code agree
-  (\S\ref{sec:mf_validation}).
-\item {\bf Noise that is correlated between samples} (a non-diagonal $N$) is outside the theorem, and the statement
-  about distributions (not just covariances) assumes Gaussian noise. (pirate draws $n'$ and $n''$ from a uniform
-  distribution, as bonsai did; the covariances are right, and sums over many samples are close to Gaussian.)
+\item {\em If $N$ is only an estimate.} Suppose that an estimate $N_{\rm est} = N + \Delta N$ is used in place of $N$,
+  both in the weights of the fit and as the covariance of $n'$ and $n''$. Then
+  \begin{equation}
+  {\rm Cov}(z) = N + \Delta N - (M-P)\, \Delta N\, (M-P)^T ,
+  \label{eq:proj_nest}
+  \end{equation}
+  where $P$ is computed with $N_{\rm est}$. ({\em Proof:} if $\eta$ had covariance $N_{\rm est}$, then ${\rm Cov}(z)$ would
+  be $N_{\rm est}$ by Theorem~E. But $\eta$ has covariance $N_{\rm est} - \Delta N$, and it enters $z$ as $(M-P)\eta$.)
+  In particular, the variance at a masked sample is $N_{\rm est}$, not $N$.
+\item {\em Detrending twice.} Let $X$ and $X'$ be two weightings that are positive at valid samples and 0 at masked ones.
+  Then
+  \begin{equation}
+  M D_X (M D_{X'}\, d) = M D_X\, d .
+  \label{eq:proj_twice}
+  \end{equation}
+  ({\em Proof:} at valid samples, the first fit only subtracts a baseline, which the second fit would remove anyway, by
+  Lemma~1(b).) So $N$ can be estimated from the residual of a first fit with other weights, and the fit with weights
+  $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If a solver drops different
+  modes in the two fits, there can be a small error (\S\ref{sec:bd_mismatch}).
+\item {\em Block boundaries.} Theorem~E is about a single fit. In a real-time search, each time block has its own fit, and a
+  dispersion track can cross several blocks. Then the variance can depend on the mask near a block boundary. The effect
+  is a few tenths of a percent or less, if the fits of consecutive blocks overlap as in \S\ref{sec:jd_window}
+  (measurements in \S\ref{sec:mf_validation}).
 \end{itemize}
-
-{\bf Measured sizes of SP} (MC, simulated noise of uniform variance; from the study's 2-d part, six real CHIME 16K
-masks, four of them for the last two rows, after dedispersion at $\delta \ge 64$ samples, all 16 kernels; ``worst
-window'' is the largest mean $R$ over any 1024-sample window, which carries a positive selection bias of about $0.015$ at 256 noise draws and $0.007$ at
-2048).
-\begin{center}
-\small
-\begin{tabular}{llll}
-\toprule
-detrender & recipe & mean $R$ (range over masks) & worst window \\
-\midrule
-CHIME pair & SP & 0.992 -- 1.002 & 1.012 \\
-Lps1d + Lps2d & SP & 0.999 -- 1.12 & 1.13 \\
-JP (joint projection) & SP (exact by Theorem E) & 0.998 -- 1.002 & 1.015 \\
-\bottomrule
-\end{tabular}
-\end{center}
-The JP of the study used different
-splines from \S\ref{sec:jd} (BS in time, CHIME's spline space in frequency); Theorem E does not depend on them.
-{\tt MaskFillingJointDetrender} itself: \S\ref{sec:mf_validation}.
 
 \subsection{The outer operator}
 \label{sec:proj_outer}
@@ -509,25 +550,10 @@ Here $D_M = 1 - B_M$ is the detrending operator of \S\ref{sec:proj_notation} wit
 samples have equal weight in the fit. In words: a baseline is fitted to the valid samples, and subtracted from them.
 Masked samples are set to 0.
 
-{\bf The modes.} This is a projection detrender (\S\ref{sec:proj_def}), so it is defined by its modes, the columns of the
-matrix $A$. There are two families, $A = (A_t, A_f)$:
-\begin{itemize}
-\item $A_t$: cubic splines in time, with independent coefficients $a_{fj}$ in each channel $f$. The spline nodes are $h$
-  time samples apart.
-\item $A_f$: cubic splines in frequency, with independent coefficients $b_{tk}$ at each time sample $t$. The spline nodes
-  divide the band into $J_f$ equal intervals.
-\end{itemize}
-Let $\psi_j(t)$ and $\phi_k(f)$ be the spline basis functions in time and in frequency (defined in
-\S\ref{sec:jd_splines}). Then the transform chooses the coefficients $a_{fj}$ and $b_{tk}$ to minimize
-\begin{equation}
-\sum_{ft} M_{ft} \bigg( d_{ft} - \sum_j a_{fj}\, \psi_j(t) - \sum_k b_{tk}\, \phi_k(f) \bigg)^2 ,
-\label{eq:jd_chi2}
-\end{equation}
-and replaces $d_{ft}$ by the quantity in parentheses (or by 0, if the sample is masked).
-
-The two families are fitted {\em jointly}. Fitting the time splines first, and then the frequency splines to what is left,
-would give $M D_M^{(f)} D_M^{(t)} d$, which is a different operator (and not a projection in general). The price of the
-joint fit is that it couples all channels and time samples, so it needs an iterative solver (\S\ref{sec:jd_solver}).
+This is a projection detrender (\S\ref{sec:proj_def}), and its modes are the splines of \S\ref{sec:proj_splines}. So the
+transform minimizes (\ref{eq:proj_chi2}) with $X = M$ over the spline coefficients $a_{fj}$ and $b_{tk}$, and replaces
+$d_{ft}$ by the quantity in parentheses (or by 0, if the sample is masked). The joint fit of the two families couples all
+channels and time samples, so it needs an iterative solver (\S\ref{sec:jd_solver}).
 
 {\bf The mask} has lower frequency resolution than the intensity. There are $N_f$ frequency channels but only $N_r$ mask
 channels, and each mask channel covers $R_F = N_f/N_r$ consecutive frequency channels. In the equations, $M_{ft}$ is the
@@ -535,8 +561,8 @@ mask after expanding it to $N_f$ channels. In time, the mask has the same resolu
 
 {\bf Time blocks.} The data arrive in blocks of $N_u$ time samples. The array $d$ that is detrended in place is a {\em
 padded} block, with $N_{\rm pad} = N_u + N_p$ samples: the block itself, then the first $N_p$ samples of the next
-block (the {\em postpadding}). The fit also uses the $h$ samples before the block (the {\em lookback}), which the transform
-saves from the previous launch in its persistent state. So in Eqs.\ (\ref{eq:jd_transform}) and (\ref{eq:jd_chi2}), $t$
+block (the {\em postpadding}). The fit also uses the $h$ samples before the block (prepadding, which we call the {\em
+lookback}), which the transform saves from the previous launch in its persistent state. So in Eqs.\ (\ref{eq:jd_transform}) and (\ref{eq:proj_chi2}), $t$
 runs over a window of $N_w = h + N_u + N_p$ samples, but only the last $N_{\rm pad}$ are written. The extra samples on
 both sides are there because a spline fit is poorly constrained near its ends (\S\ref{sec:jd_window}).
 
@@ -568,85 +594,9 @@ $J_f$ & {\tt nfreq\_intervals} & intervals of the frequency splines & 6 \\
 \end{tabular}
 \end{center}
 
-\subsection{The splines}
-\label{sec:jd_splines}
-
-{\bf Hermite functions.} On an interval between two nodes, at position $u \in [0,1]$ in units of the node spacing,
-\begin{equation}
-H_0 = 2u^3 - 3u^2 + 1, \qquad H_1 = u^3 - 2u^2 + u, \qquad H_2 = -2u^3 + 3u^2, \qquad H_3 = u^3 - u^2 .
-\label{eq:jd_hermite}
-\end{equation}
-$H_0$ and $H_2$ are 1 at the left and right node respectively, with zero slope at both nodes; $H_1$ and $H_3$ vanish
-at both nodes and have unit slope (in $u$) at the left and right node. So a piecewise cubic $s(u) = c_0 H_0 + c_1 H_1 +
-c_2 H_2 + c_3 H_3$ has values $c_0$, $c_2$ at the two nodes and slopes $c_1/h$, $c_3/h$ (per sample), for node spacing
-$h$. Sharing $(c_0,c_1)$ of an interval with $(c_2,c_3)$ of the interval to its left makes the spline continuous
-with a continuous first derivative ($C^1$). The space of $C^1$ piecewise cubics with $J$ intervals has dimension
-$2(J+1)$, and it is the span of the cubic B-splines with every interior knot doubled (and the end knots
-quadrupled).
-
-{\bf Time splines} (the same for every channel). The fit window has $N_w$ samples, $t = 0, \ldots, N_w - 1$,
-sample $t$ at position $t + \frac12$. There are $J_t = N_w/h$ intervals, nodes at $nh$ for $n = 0,\ldots,J_t$, and
-$N_a = 2(J_t + 1)$ basis functions $\psi_j(t)$: for $t$ in interval $n$ ($nh \le t < (n+1)h$) and $u = (t +
-\frac12 - nh)/h$,
-\begin{equation}
-\psi_{2n+i}(t) = H_i(u) \quad (i = 0,1,2,3), \qquad \psi_j(t) = 0 \ \mbox{otherwise} .
-\end{equation}
-So $\psi_{2n}$ belongs to the value at node $n$ and $\psi_{2n+1}$ to $h$ times the slope there. No sample sits on a
-node.
-
-{\bf Frequency splines} (the same for every time sample). Channel $f = 0, \ldots, N_f - 1$ is at position $f +
-\frac12$; there are $J_f$ equal intervals of $h_f = N_f/J_f$ channels (not necessarily an integer), nodes at $i
-h_f$, and $N_b = 2(J_f + 1)$ basis functions $\phi_k(f)$, defined exactly as above with $u = (f + \frac12)/h_f -
-i(f)$. The interval $i(f) = \lfloor (2f+1) J_f / (2N_f) \rfloor$ is computed in exact integer arithmetic, both in
-the reference ({\tt basis()}) and in the kernels' tables, so that every implementation puts each channel in the
-same interval. With $N_f$ a multiple of 16 and $J_f \le 7$, no channel sits on a node either.
-
-{\bf The joint model.} With coefficients $c = (a, b)$, the baseline is
-\begin{equation}
-(Ac)_{ft} = \sum_{j=0}^{N_a - 1} a_{fj}\, \psi_j(t) \;+\; \sum_{k=0}^{N_b - 1} b_{tk}\, \phi_k(f) ,
-\label{eq:jd_model}
-\end{equation}
-with $a_{fj}$ the time coefficients of channel $f$ and $b_{tk}$ the frequency coefficients of sample $t$. In the
-language of \S\ref{sec:proj}, the columns of $A$ are the functions $\delta_{ff'}\psi_j(t)$ (the matrix $A_t$, $N_f
-N_a$ columns) and $\phi_k(f)\delta_{tt'}$ (the matrix $A_f$, $N_w N_b$ columns). For the CHIME parameters, $J_t =
-5632/512 = 11$, $N_a = 24$ and $N_b = 14$: $393{,}216$ time and $78{,}848$ frequency coefficients at 16384
-channels.
-
-{\bf The two families overlap.} A product $\phi_k(f)\psi_j(t)$ belongs to both: $a_{fj} = c\,\phi_k(f)$ and $b_{tk}
-= -c\,\psi_j(t)$ give the zero baseline. So $G_X = A^T X A$ is always singular, with at least $N_a N_b$ null
-directions on a fully valid window (336 for the CHIME parameters; 224 in the proof of concept, which had 14 time
-and 16 frequency coefficients). The coefficients are not unique; the fitted baseline at valid samples is.
-
-{\bf How the parameters were chosen.} The proof of concept's specification (agreed 2026-12-19) asked for splines
-matched to CHIME's detrenders: in time, a cutoff equal to that of CHIME's degree-4 polynomial on 1024-sample chunks;
-in frequency, the function space of CHIME's 6-bin spline. Let $P(\omega) = \langle |\sum_s (D_1)_{ts}
-e^{-i\omega s}|^2 \rangle_t$ be the power transfer of the unmasked detrender, averaged over output samples $t$
-(the detrender is not stationary), and $\omega_h$ the {\em half-power frequency}, $P(\omega_h) = \frac12$. On a fully
-valid window the joint projection factorizes, $(1 - H_f)\, d\, (1 - H_t)$ with $H_t$, $H_f$ the plain projections
-on the two bases (checked to $2\times10^{-14}$ in float64, $4\times10^{-7}$ on the GPU), so the time and frequency
-responses can be measured separately (\texttt{joint\_detrender\_pirate/matching/README.md}):
-\begin{center}
-\small
-\begin{tabular}{lll}
-\toprule
-time detrender & $\omega_h$ (rad/sample) & ratio to CHIME \\
-\midrule
-CHIME, degree 4 on 1024-sample chunks (all phases) & 0.01217 & 1 \\
-joint, $h = 512$, chain b's window, averaged over the unpadded block & 0.01234 & 1.014 \\
-joint, whole-stream fit (steady state) & 0.01225 & 1.006 \\
-joint, first node interval of the block only & 0.01276 & 1.049 \\
-joint, middle node interval / last node interval & 0.01225 / 0.01238 & 1.006 / 1.017 \\
-\bottomrule
-\end{tabular}
-\end{center}
-(Quadratic pieces with the same nodes would cut at 0.0062.) The first node interval of a block, which has only one
-node interval of lookback, cuts 5\% higher. The mean leverage (variance removed per sample) is $3.9\times10^{-3}$
-for the joint fit and $4.9\times10^{-3}$ for CHIME's: the two criteria disagree because CHIME's $P$ rises as
-$\omega^{10}$ and the spline's differently. In frequency, 6 equal intervals span {\em exactly} the space of CHIME's
-6-bin spline (sine of the largest principal angle $2\times10^{-15}$); the two linear maps differ only by CHIME's
-slope penalty, by at most $1.0\times10^{-4}$ per entry at 16384 channels ($1.6\times10^{-3}$ at 1024), 1.1\% in
-Frobenius norm, with traces 13.903 (CHIME) and 14. A smoother alternative, the $C^2$ cubic B-spline with knots every
-258 samples (BS of the study), has nearly the same phase dependence (\S\ref{sec:bd_phase}).
+With these values, the fit window has $N_w = 5632$ samples and $J_t = 11$ time intervals. There are $N_a = 24$ time
+coefficients per channel and $N_b = 14$ frequency coefficients per sample: at 16384 channels, $393{,}216$ and $78{,}848$
+in total.
 
 \subsection{The fit window and the persistent state}
 \label{sec:jd_window}
@@ -691,7 +641,7 @@ meaningless but harmless lookback.
 \subsection{The normal equations}
 \label{sec:jd_normal}
 
-Minimizing $\sum_{ft} X_{ft}(d_{ft} - (Ac)_{ft})^2$ over the coefficients of (\ref{eq:jd_model}) gives
+Minimizing $\sum_{ft} X_{ft}(d_{ft} - (Ac)_{ft})^2$ over the coefficients of (\ref{eq:proj_model}) gives
 \begin{equation}
 \begin{pmatrix} G_a & C \\ C^T & G_b \end{pmatrix}
 \begin{pmatrix} a \\ b \end{pmatrix} =
@@ -907,7 +857,7 @@ iteration ends with an update of $a$, i.e.\ with a time fit, so the frequency pr
 The only departure from (\ref{eq:proj_def}) is that the two families of small banded matrices, $G_a$ per channel and
 $G_b$ per sample, are factored by a Cholesky factorization that {\em drops} weakly constrained modes. A dropped mode
 gets coefficient 0, so the result is the exact projection onto the span of the modes that are kept: a projection
-detrender with a slightly smaller, mask-dependent basis (\S\ref{sec:proj_breaks}).
+detrender with a slightly smaller, mask-dependent basis (\S\ref{sec:proj_fill}).
 
 {\bf Unit-diagonal scaling.} Each matrix is factored as $\tilde G = \Sigma G \Sigma$ with $\Sigma = {\rm diag}(G_{jj}^{-1/2})$
 (and $0$ where $G_{jj} = 0$: a mode with no valid sample is absent). This puts every mode on the same footing --
@@ -1061,6 +1011,10 @@ samples directly.
 {\bf Geometry rules} (checked by the constructor; they come from the tiling above). $R_F = N_f/N_r$ is 16 or 1, and $N_f$ is a multiple of 16. $1 \le J_f \le 7$ and $N_f \ge 16 J_f$, so
 that every group of 16 consecutive channels straddles at most one frequency node. $h$ is 32, 64 or a multiple of
 128. $N_u$ and $N_p$ are multiples of $h$, $N_p \ge h$, and the fit window has at most 15 time intervals.
+
+{\bf Channels near a frequency node.} The interval of channel $f$, $\lfloor (2f+1) J_f / (2N_f) \rfloor$, is computed in
+exact integer arithmetic, both in the reference ({\tt basis()}) and in the kernels' tables, so that every implementation
+puts each channel in the same interval. With the rules above, no channel sits exactly on a node.
 
 {\bf The launch sequence} (about 100 kernel launches per call). The lookback swap runs once per launch of the transform;
 stages 2--6 are one fit, {\tt JointSplineFit::solve()} and {\tt write\_output()}, and can be repeated with other weights:
@@ -1303,7 +1257,7 @@ The fit window is the lookback followed by the padded block, as in \S\ref{sec:jd
   {\rm Var}(n') = V , \quad {\rm Var}(n'') = 2\hat N - V .
   \end{equation}
   The variances are those of Proposition~R(b), with $V$ in the role of $N$. Fitting $r$ instead of $d$ makes no
-  difference, except in one rare case (\S\ref{sec:proj_breaks}, \S\ref{sec:bd_mismatch}).
+  difference, except in one rare case (Eq.\ (\ref{eq:proj_twice}), \S\ref{sec:bd_mismatch}).
 \item {\em Fit 3}, the outer detrender, weights $W = W_{ft}$, no mask, one pass: $x = W D_W^{(f)} D_W^{(t)} z$.
 \item {\em Epilogue}: $V$ and $W$ of the next lookback go to {\tt pstate}.
 \end{enumerate}
@@ -1690,7 +1644,7 @@ the port's last step.)
 \label{sec:bd_mismatch}
 
 {\bf What happens.} In {\tt MaskFillingJointDetrender}, fit 2 works on the residual of fit 1
-(\S\ref{sec:proj_breaks}). At a time sample with few valid channels in some part of the band, a frequency mode can sit right
+(see Eq.\ (\ref{eq:proj_twice})). At a time sample with few valid channels in some part of the band, a frequency mode can sit right
 at the dropping cutoff $\varepsilon_b = 3\times10^{-6}$. The two fits have different weights ($M$ and $M\hat N^{-1}$), so
 fit 1 can keep the mode and fit 2 drop it. The noise that fit 1 removed in that mode is then not put back correctly, and the
 variance at that sample depends on the mask. The opposite case, a mode that only fit 2 keeps, is harmless.
@@ -1777,7 +1731,7 @@ samples gives nearly the same numbers; CHIME's polynomial on 1024-sample chunks 
 64-sample kernel). After dedispersion the effect averages out over channels except at low DM (for the full CHORD band,
 down to about 1/8 at DM 10; narrow subbands need DM 100--250). pirate's block geometry adds a second
 non-stationarity of period $N_u$: the first node interval of each block, with only one interval of lookback, has a
-5\% higher cutoff (\S\ref{sec:jd_splines}). In simulations through {\tt MaskFillingJointDetrender} without a mask, the
+5\% higher cutoff (\S\ref{sec:proj_splines}). In simulations through {\tt MaskFillingJointDetrender} without a mask, the
 variance after dedispersion varies by at most 1.5\% (maximum over minimum, statistical errors included) with the position in
 the block, for DM $\le 10$ and widths up to 48 samples (\texttt{mask\_filling\_joint\_detrender/impl/step6/seam\_analyze.log}). The cure for both is a
 normalization by a fixed table of $U$ against the phase, which Theorem~E makes independent of the mask.
@@ -1974,13 +1928,13 @@ $\hat P$, $\hat z$, ${\cal F}$ & $M B_{M\hat N^{-1}}$; the fill with weights $M\
 $C'$, $C''$ & covariances of $n'$ and $n''$ in Proposition~R & \ref{app:reg} \\
 $z$ & the vector of the posterior-sample fill, covariance $N$ & \ref{sec:proj_fill} \\
 $U$, $V$, $R$ & peak-finder variance for pure noise, and with the mask and the recipe; $R = V/U$ & \ref{sec:proj_fill} \\
-$H_0..H_3$ & cubic Hermite functions & \ref{sec:jd_splines} \\
-$\psi_j(t)$, $\phi_k(f)$ & time and frequency spline basis functions & \ref{sec:jd_splines} \\
-$h$, $J_t$, $N_a$ & time node spacing ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:jd_splines} \\
-$J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_f/J_f$; $2(J_f+1)$ & \ref{sec:jd_splines} \\
+$H_0..H_3$ & cubic Hermite functions & \ref{sec:proj_splines} \\
+$\psi_j(t)$, $\phi_k(f)$ & time and frequency spline basis functions & \ref{sec:proj_splines} \\
+$h$, $J_t$, $N_a$ & time node spacing ({\tt nt\_node}); time intervals of the window; $2(J_t+1)$ & \ref{sec:proj_splines} \\
+$J_f$, $h_f$, $N_b$ & frequency intervals ({\tt nfreq\_intervals}); $N_f/J_f$; $2(J_f+1)$ & \ref{sec:proj_splines} \\
 $N_f$, $N_r$, $R_F$ & channels, mask channels, $N_f/N_r \in \{1, 16\}$ & \ref{sec:jd_overview} \\
 $N_u$, $N_p$, $N_{\rm pad}$, $N_w$ & unpadded block, postpadding, padded block, window ($h + N_{\rm pad}$) & \ref{sec:jd_overview} \\
-$a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per sample & \ref{sec:jd_splines} \\
+$a_{fj}$, $b_{tk}$ & time coefficients per channel; frequency coefficients per sample & \ref{sec:proj_splines} \\
 $u$, $v$ & $A_t^T X d$, $A_f^T X d$ & \ref{sec:jd_window} \\
 $G_a$, $G_b$, $C$ & per-channel and per-sample Gram matrices; coupling & \ref{sec:jd_normal} \\
 $V_t$, $V_f$ & the ranges of $A_t$ and $A_f$ (in \S\ref{sec:mf} and Appendix~\ref{app:reg}, $V_f$ is channel $f$'s variance estimate) & \ref{sec:jd_normal} \\

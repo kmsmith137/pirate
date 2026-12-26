@@ -292,7 +292,7 @@ three terms of (\ref{eq:dw_z}) are then independent, with covariances ${\cal M} 
 ${\cal P} V$ and $(1 - {\cal M}) V$, and these add up to $V$: the random baseline puts back
 exactly the noise that the fit removed. $\square$
 
-In practice there are small deviations (\dtnotes{What breaks exactness}). The seams between
+In practice there are small deviations (\dtnotes{Mask filling}). The seams between
 blocks, and channels whose estimated variance is nearly 0, change the output variance by a few
 tenths of a percent at most. Also, the simulated noise at masked samples has the {\em estimated}
 variance, which can differ from the true one.
@@ -309,7 +309,7 @@ weights $W_F$, and the leading $W$ multiplies channel $F$ by $W_F$. The mask doe
 ${\cal O}$ is a fixed linear map, as long as the $W_F$ are fixed. In pirate, $W_F$ follows the
 unmasked fraction of the channel, and it changes by at most 0.01 per block.
 
-{\em Splines} (\dtnotes{The splines}). Both families consist of cubic polynomials between equally
+{\em Splines} (\dtnotes{Spline modes}). Both families consist of cubic polynomials between equally
 spaced nodes, with a continuous first derivative. The time splines have a node every $N_h = 512$
 samples. The frequency splines have 6 intervals across the band, equally spaced in channel index.
 All we need below is that they are fixed functions, and that the constant function is in the span
