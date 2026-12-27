@@ -66,6 +66,8 @@ have been implemented in pirate.
   defines the modes that we use by default, cubic splines in time and in frequency (\S\ref{sec:proj_splines}). It then
   shows how to fill masked data so that the result has exactly the statistics of unmasked noise (\S\ref{sec:proj_fill}),
   and discusses a second detrender that is applied after the fill (\S\ref{sec:proj_outer}).
+\item \S\ref{sec:pipeline} outlines the steps of the real-time pipeline, and the different approaches that we are currently
+  experimenting with.
 \item \S\ref{sec:jd} describes the projection detrender that pirate has: {\tt GpuJointDetrender}, a joint
   least-squares fit of cubic splines in time (per channel) and in frequency (per time sample), solved
   iteratively by CUDA kernels. It covers the fit window, the solver, every numerical choice, and the kernels.
@@ -530,6 +532,81 @@ variance would then depend on the mask: in the RFI episode it would be up to 7.5
 L}$ including ${\cal O}$. The outer operator suppresses it strongly at low DM and for wide kernels. (For a 64-sample
 kernel after CHIME's detrenders, $U$ is 1\% of its value without detrending at DM 3.2, and 30\% at DM 52.) How far
 bonsai's running normalization accounts for this is in \S\ref{sec:mf_validation}.
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{Global structure of the real-time pipeline}
+\label{sec:pipeline}
+
+\subsection{Overview}
+
+The real-time pipeline is currently in a state of experimentation, where I'm trying different ideas.
+However, the general sequence of steps is pinned down pretty well:
+\begin{enumerate}
+
+\item {\bf RFI removal.} Starting from the raw intensity $I_{ft}$, compute a boolean RFI mask $M_{\bar f t}$.
+The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
+for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
+
+\item {\bf Variance and weight estimation.} Starting from $I_{ft}$ and $M_{\bar f t}$, we estimate the variance
+$V_{f \bar t}$, and assign data weights $W_{f \bar t}$ that will be applied to the data before dedispersing.
+The $V,W$ arrays are downsampled in time, relative to the intensity (currently by a factor 32).
+The 32-sample time bin in which V and W are constant is called a ``vbin''.
+
+This step is more complicated than it sounds! Some issues to think about include the following.
+Should we try to weight channels by inverse variance (more optimal) or not (more robust to dead channels)?
+How should we handle vbins where the variance estimate is unreliable (too much RFI masking or dead channel detected)?
+(One approach is to set $W=0$ for the vbin, which we refer to as ``zero-weighting'', since we try to reserve
+the term  ``masking'' to refer to the RFI mask.)
+Zero-weighting is critical if we're inverse variance weighting.
+Must $V$ and $W$ be slowly varying in time?
+
+\item {\bf Final detrend.}
+We go back to the original raw intensity data $I_{ft}$ and apply a detrending operation that depends
+on the mask $M_{\bar f t}$ and the weights $W_{f \bar t}$. Here there are a few possibilities. The
+simplest choice is just the joint detrender:
+\begin{equation}
+x = MW D_{MW} I
+\end{equation}
+Another possibility is to detrend in time, then detrend in frequency, without doing the full-blown joint fit.
+\begin{equation}
+x = MW D_{MW}^{(f)} D_{MW}^{(t)} I
+\end{equation}
+Finally, another possibility is to perform the ``mask fill'' and add Gaussian noise, as 
+\begin{equation}
+x = {\mathcal O} z  \hspace{1.5cm} \mbox{where } z = M D_{MN^{-1}} d - M B_{MN^{-1}} n'' + (1-M) n'
+\end{equation}
+where $\mathcal O = W D_W$ or $\mathcal O = W D_W^{(f)} D_W^{(t)}$. Note that $\mathcal O$ does not contain the mask
+(\S\ref{sec:proj_outer}).
+
+\item {\bf Snrmap weights and dedispersion.}
+We pass the $x_{ft}$ array to the dedispersion transform, and compute the output array (or ``coarse-grained snrmap'')
+$y_{\bar d \bar t}$, where $(\bar d,\bar t)$ are downsampled DM and time. (The level of time downsampling
+here is independent of the level of downsampling in the variance estimation stage.)
+
+There is a major challenge here: figuring out how to normalize the dedispersion output to ``sigmas''.
+Indeed, this is the hardest problem that we need to solve, and it isn't solved yet!
+I'm experimenting with two basic approaches: ``weight prediction'', and ``running estimates''.
+
+In the ``weight prediction approach'', we try to predict the snrmap weights $w_{\beta \bar t}$ that are
+applied in the current dedispersion kernels (\ddnotes{Peak-finding}), so that the dedispersion
+kernel output is an snrmap which is automatically normalized to sigmas.
+(We'll sometimes call $W_{f \bar t}$ the ``data'' weights, and $w_{\beta \bar t}$ the ``snrmap'' weights,
+to avoid confusion.)
+This is appealing and efficient, but requires us to find an algorithm for computing  $w_{\beta \bar t}$
+from the arrays $M$, $V$, $W$, $\cdots$.
+We're experimenting with candidates for such an algorithm, but I wouldn't say we've solved this
+problem yet.
+Generally speaking, it's okay if we underestimate $w_{\beta \bar t}$ in ``atypical'' situations,
+as long as $w_{\beta \bar t}$ is accurate in typical situations, but overestimating $w_{\beta \bar t}$
+leads to false positives.
+
+In the ``running estimates approach'', we keep running estimates of the dedispersion transform output
+variances, which are used to normalize the outputs.
+One challenge is keeping the statistics sufficiently slowly varying that running estimates are valid.
+The mask-filling machinery from \S\ref{sec:proj_fill} is intended to help with this.
+
+\end{enumerate}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
