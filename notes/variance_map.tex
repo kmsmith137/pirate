@@ -145,7 +145,9 @@ the monotonicity theorem of \S\ref{sec:dyadic_block} (the maximum over a coarse-
 attained at its first row). The sparse propagation of \S\ref{sec:avar_sparsetile} would also lose
 its efficiency. Nothing in the code computes the variance map with a detrender. For the detrender
 that CHIME's pipeline now uses, \S\ref{sec:detrended_weights} proposes a different algorithm (that
-section describes ``newpipe v1'', and may be out of date).
+section describes ``newpipe v1'', and may be out of date). For a detrender with equal
+weights in all channels, \S\ref{sec:lr_varmap} describes a fast approximate algorithm, which exists
+as a python prototype.
 
 \end{itemize}
 
@@ -1158,6 +1160,791 @@ one weight covers a cell in which $\sigma$ varies.
 
 {\bf Not tested.} CHORD needs its own tables $\kappa$, $S$ and $s$. They were not built, and CHORD
 has no final detrender configuration yet. The real data come from two dates.
+
+\clearpage
+
+\section{Variance map with a detrender: a fast low-rank algorithm}
+\label{sec:lr_varmap}
+
+{\bf Status.} This is a python prototype, not in pirate: the module {\tt lowrank\_varmap.py} in {\tt
+\~{}/ch/scratch/\allowbreak detrended\_varmap/rt/final2/}. The sizes and accuracies below are for
+CHIME ({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), unless stated otherwise.
+
+{\bf Relation to the previous section.} \S\ref{sec:detrended_weights} allows arbitrary input
+weights $W_F$, so that the detrender depends on the state of the noise. Here we assume a simpler
+pipeline: the data are first rescaled, so that channel $F$ has a variance $v_F$ that we choose, and
+then detrended with equal weights, $W_F = 1$. The detrender is now a fixed linear operator, and the
+output variances are $y_\alpha = \sum_F A_{\alpha F} v_F$, as in \S\ref{sec:variance_map}. In the
+present section, $A$ {\em includes} the detrender. We will find an approximation to $A$ that takes
+4 seconds to compute, starting from nothing but the config, and in which the 16384 numbers $v_F$
+enter only through 512 sums.
+
+\subsection{Overview}
+\label{ssec:lr_overview}
+
+{\bf What is computed.} The input is independent noise with variance $v_F$ in channel $F$,
+constant in time. It passes through the detrender (time splines with nodes every $N_h = 512$
+samples, frequency splines with 6 intervals; \S\ref{ssec:dw_review}), and then through the
+dedisperser. For every element $\beta$ of the peak-finder's weights array, we want one number
+$\hat y_\beta$ that is close to the largest variance $y_\alpha$ of the outputs $\alpha$ that $\beta$
+covers. All variances are averaged over the position of the output time in the detrender's block.
+
+{\bf Why it is possible.}
+\begin{enumerate}
+\item {\em Inside the subband, the detrender subtracts a smooth function.} Its time fit acts on
+  the scale of 512 samples, and its frequency fit on the scale of 1/6 of the band. The lags inside
+  one channel differ by at most 6 samples (of the tree). So the detrender cannot see what happens
+  inside a channel, and its effect can be computed as if the dispersion track were a straight line,
+  without the rounding of tree dedispersion.
+\item {\em Everything that jumps from channel to channel is in the variance without a detrender.}
+  This part is computed exactly, by counting. It is the same for all subbands and all trees.
+\item {\em Neighboring channels have nearly the same delay.} So the $v_F$ enter only through sums
+  over 256 groups of neighboring channels.
+\end{enumerate}
+
+{\bf Indices.} The first four are those of the previous sections:
+\begin{center}
+\small
+\begin{tabular}{l p{0.76\textwidth}}
+\toprule
+$F$; \ $f$ & frequency channel, $0 \le F < N_{\rm freq}$; tree-freq channel, $0 \le f < N_{\rm
+  tree}$, where $N_{\rm tree} = 2^{r_{\rm top}} = 32768$, and $f=0$ is the highest frequency \\
+$(\gamma, e)$ & tree: downsampling level $\gamma = 0, \ldots, 3$, early-trigger level $e$ \\
+$n$ & subband, $0 \le n < N = 16$. It covers $2^{c_n}$ tree-freq channels; $f \in n$ means that
+  $f$ is one of them \\
+$p$ & peak-finding kernel $h_p$, $0 \le p < P_\gamma$, with $P_\gamma = 16, 13, 10, 7$ \\
+\midrule
+$\delta$ & delay across the {\em full} band (all $N_{\rm tree}$ channels), in samples of the tree,
+  $0 \le \delta < N_{\rm tree}$. For $\gamma = 0$, the DM is $0.0514 \, \delta$ \\
+$d_c$ & cell of 64 tree DMs ({\tt wt\_dm\_downsampling}): $64 \, d_c \le \delta < 64 \, (d_c + 1)$,
+  $0 \le d_c < 512$. We number the cells by the full-band delay in all trees, so a tree with $\gamma
+  > 0$ has only the upper half, $d_c \ge 256$ \\
+$j$ & group of 128 neighboring tree-freq channels, $0 \le j < 256$. Every subband consists of whole
+  groups; $j \in n$ means that group $j$ is inside subband $n$ \\
+$i$ & delay node: a delay $\delta_i$ at which the effect of the detrender is computed. There are 15
+  nodes for $\gamma = 0$, from 256 to $N_{\rm tree}$, and 4 for each $\gamma > 0$, from $N_{\rm
+  tree}/2$ to $N_{\rm tree}$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+With the tree-gridding weights $w_{fF}$, the share of channel $F$ in group $j$, and the number of
+channels in group $j$ (from 24 at the top of the band to 190 at the bottom), are
+\begin{equation}
+g_{jF} \;=\; \sum_{f \in \, {\rm group}\ j} w_{fF} , \hspace{1.5cm}
+\bar g_j \;=\; \sum_F g_{jF} .
+\label{eq:lr_share}
+\end{equation}
+
+{\bf The noise state} consists of two numbers per group:
+\begin{equation}
+{\cal V}_j \;=\; \sum_F g_{jF} \, v_F , \hspace{1.5cm}
+{\cal Q}_j \;=\; \sum_F g_{jF} \, v_F^2 .
+\label{eq:lr_state}
+\end{equation}
+
+{\bf The result.} For the trees without early trigger,
+\begin{align}
+\hat y_{\gamma d_c n p} \;=\; 2^{-c_n} \Bigg\{ \;
+& \underbrace{ \sum_{j \in n} \Big( C^{\rm free}_{d_c p j} - C^{\rm sub}_{\gamma n d_c p j} \Big) \,
+  {\cal V}_j }_{\mbox{\footnotesize noise of the subband itself}}
+\;+\; \underbrace{ \bigg[ \sum_{j \in n} \Big( \Delta C^{\rm free}_{d_c p j} + \Delta C^{\rm
+  sub}_{\gamma n d_c p j} \Big)^2 {\cal Q}_j \bigg]^{1/2} }_{\mbox{\footnotesize guard for single
+  channels}} \nn \\
+& \;+\; \underbrace{ \sum_{j \notin n} C^{\rm out}_{\gamma n d_c p j} \, {\cal V}_j
+  }_{\mbox{\footnotesize noise from outside the subband}} \; \Bigg\} .
+\label{eq:lr_result}
+\end{align}
+The $C$'s are tables that depend on the config only. $C^{\rm free}_{d_c p j}$ is what a channel of
+group $j$ contributes to the output variance per unit of $v_F$, if there is no detrender. $C^{\rm
+sub}$ is what the detrender subtracts. $C^{\rm out}$ is noise that it
+{\em adds}: the frequency fit mixes all channels, so it carries noise from the rest of the band into
+the subband. Each $C$ is a single number for all channels of a group. The guard adds what one
+channel can have in excess of this number, in case a single channel dominates the noise. (In the
+lowest cells, $\gamma = 0$ and $d_c < 8$, one table of exact values, $C^{\rm low}_{n d_c p j}$,
+replaces all the others.)
+
+Figure \ref{fig:lr_row} shows these tables for one output. The effect of the detrender is smooth,
+and one number per group is enough to describe it.
+
+\begin{figure}[ht]
+\centering
+% Numbers: chime_sb2_et, gamma = 0, subband 64 <= j < 192, cell d_c = 32, kernel p = 15 (64 samples),
+% in units of |h_p|^2. Line: exact 2^c A (last delay of the cell), averaged over the channels of
+% each group. Dots: C^free - C^sub inside the subband, C^out outside.
+\begin{tikzpicture}[x=0.052cm, y=4.3cm, font=\small]
+\draw (0,0) rectangle (256,1.1);
+\foreach \x in {0,64,128,192,256} \draw (\x,0) -- (\x,-0.02) node[below] {\x};
+\foreach \y in {0,0.2,0.4,0.6,0.8,1} \draw (0,\y) -- (-1.6,\y) node[left] {\y};
+\node[below] at (128,-0.10) {group $j$ \ (left: high frequency)};
+\node[rotate=90] at (-22,0.55) {variance / $(v_F \, \|h_p\|^2)$};
+\draw[dashed] (64,1) -- (192,1);
+\draw[dotted, thick] (64,0.7775) -- (192,0.7775);
+\draw[<->, >=stealth] (70,0.7775) -- (70,1) node[midway,right] {$C^{\rm loc}$};
+\node[above] at (128,0.995) {$C^{\rm free}$};
+\draw[thick, blue] plot coordinates {
+(0.5,0.000)(16.5,0.000)(22.5,0.000)(28.5,0.002)(34.5,0.000)(38.5,0.007)(40.5,0.010)(42.5,0.009)
+(44.5,0.004)(46.5,0.001)(48.5,0.001)(50.5,0.007)(52.5,0.016)(54.5,0.027)(56.5,0.035)(58.5,0.039)
+(60.5,0.040)(63.5,0.042)(64.5,0.640)(66.5,0.603)(68.5,0.581)(70.5,0.557)(72.5,0.539)(73.5,0.538)
+(74.5,0.544)(76.5,0.575)(78.5,0.618)(80.5,0.663)(82.5,0.696)(84.5,0.714)(85.5,0.715)(86.5,0.713)
+(88.5,0.698)(90.5,0.675)(92.5,0.651)(94.5,0.636)(95.5,0.633)(96.5,0.633)(98.5,0.646)(100.5,0.674)
+(102.5,0.708)(104.5,0.738)(105.5,0.745)(106.5,0.745)(108.5,0.728)(110.5,0.701)(112.5,0.677)
+(114.5,0.666)(116.5,0.670)(118.5,0.685)(120.5,0.708)(122.5,0.732)(124.5,0.756)(126.5,0.774)
+(128.5,0.787)(130.5,0.793)(132.5,0.793)(134.5,0.788)(136.5,0.780)(138.5,0.769)(140.5,0.759)
+(142.5,0.750)(144.5,0.744)(146.5,0.741)(148.5,0.742)(150.5,0.746)(152.5,0.754)(154.5,0.765)
+(156.5,0.777)(158.5,0.788)(160.5,0.796)(162.5,0.798)(164.5,0.790)(166.5,0.772)(168.5,0.750)
+(170.5,0.730)(172.5,0.716)(174.5,0.710)(176.5,0.709)(178.5,0.711)(180.5,0.715)(182.5,0.718)
+(184.5,0.718)(186.5,0.720)(187.5,0.727)(188.5,0.741)(189.5,0.761)(190.5,0.788)(191.5,0.809)
+(192.5,0.030)(194.5,0.022)(196.5,0.018)(200.5,0.012)(204.5,0.007)(208.5,0.005)(212.5,0.005)
+(220.5,0.008)(226.5,0.010)(232.5,0.008)(238.5,0.004)(244.5,0.000)(248.5,0.003)(250.5,0.007)
+(252.5,0.014)(255.5,0.031)};
+\foreach \x/\y in {5.5/0.000, 13.5/0.000, 21.5/0.000, 29.5/0.002, 37.5/0.005, 45.5/0.003,
+  53.5/0.026, 61.5/0.045, 64.5/0.654, 68.5/0.583, 72.5/0.539, 76.5/0.574, 80.5/0.662, 84.5/0.713,
+  88.5/0.697, 92.5/0.651, 96.5/0.633, 100.5/0.674, 104.5/0.737, 108.5/0.728, 112.5/0.677,
+  116.5/0.670, 120.5/0.707, 124.5/0.755, 128.5/0.786, 132.5/0.792, 136.5/0.778, 140.5/0.759,
+  144.5/0.743, 148.5/0.741, 152.5/0.753, 156.5/0.775, 160.5/0.795, 164.5/0.789, 168.5/0.749,
+  172.5/0.716, 176.5/0.708, 180.5/0.714, 184.5/0.717, 188.5/0.740, 194.5/0.026, 202.5/0.011,
+  210.5/0.005, 218.5/0.009, 226.5/0.011, 234.5/0.008, 242.5/0.001, 250.5/0.010}
+  \fill[red] (\x,\y) circle (1.1pt);
+\end{tikzpicture}
+\caption{What each group of channels contributes to one output, per unit of input variance: a
+subband that covers half of the tree-freq channels ($64 \le j < 192$), at DM 108, with the longest
+kernel (64 samples). Blue line: exact, averaged over the channels of a group. Red dots: this
+algorithm, $C^{\rm free} - C^{\rm sub}$ inside the subband and $C^{\rm out}$ outside. Without a
+detrender, all channels would contribute $C^{\rm free}$ (dashed). The time fit alone subtracts a
+constant, which we will call $C^{\rm loc}$ (dotted; \S\ref{ssec:lr_local}). The waves around the
+dotted line, the structure at the subband's edges, and the small contributions from outside come
+from the frequency fit.}
+\label{fig:lr_row}
+\end{figure}
+
+\noindent
+\begin{minipage}{\textwidth}   % keeps the heading with its table
+\hspace*{1.5em}{\bf The arrays,} in the order in which they are computed. The shapes are for one
+value of $\gamma$; the axes are in the order of the other indices.
+\begin{center}
+\small
+\begin{tabular}{l l p{0.47\textwidth} l}
+\toprule
+array & shape & meaning & \\
+\midrule
+$C^{\rm free}_{d_c p j}$ & $(512, 16, 256)$ & variance without a detrender, mean over the channels
+  of the group & \S\ref{ssec:lr_free} \\
+$\Delta C^{\rm free}_{d_c p j}$ & $(512, 16, 256)$ & the same, for the largest channel of the group:
+  excess above the mean & \S\ref{ssec:lr_free} \\
+$\tilde A_{\gamma p}(\ell)$ & $(P_\gamma, 8192/2^\gamma)$ & autocorrelation of the kernel after the
+  time fit, at lag $\ell$ & \S\ref{ssec:lr_exact} \\
+$C^{\rm sub}_{\gamma n i p j}$, \ $\Delta C^{\rm sub}_{\gamma n i p j}$ & $(16, 15\mbox{ or }4,
+  P_\gamma, j \in n)$ & subtracted by the detrender (negative in some places); how much
+  smaller this can be for a single channel & \S\ref{ssec:lr_sub}, \S\ref{ssec:lr_guard} \\
+$C^{\rm out}_{\gamma n i p j}$ & $(16, 15\mbox{ or }4, P_\gamma, j \notin n)$ & noise from outside
+  the subband & \S\ref{ssec:lr_guard} \\
+$C^{\rm low}_{n d_c p j}$ & $(16, 8, 16, 256)$ & exact values with the detrender, for $\gamma = 0$,
+  $\delta < 512$ & \S\ref{ssec:lr_low} \\
+\midrule
+${\cal V}_j$, \ ${\cal Q}_j$ & $(256)$ each & the noise state & Eq.\ (\ref{eq:lr_state}) \\
+$\hat y_{\gamma d_c n p}$ & $(512\mbox{ or }256, 16, P_\gamma)$ & the output variances &
+  \S\ref{ssec:lr_apply} \\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{minipage}
+
+\medskip
+An array with an index $i$ is given at the delay nodes. The same array with $d_c$ in place of $i$,
+as in (\ref{eq:lr_result}), is interpolated from the nodes to the cell.
+
+\noindent
+\begin{minipage}{\textwidth}   % keeps the heading with the box
+\hspace*{1.5em}{\bf The loops:}
+\begin{center}
+\fbox{\begin{minipage}{0.94\textwidth}
+\small
+\begin{tabbing}
+\hspace{5mm}\=\hspace{5mm}\=\hspace{5mm}\=\hspace{5mm}\= \kill
+{\bf Once per config} (4 seconds) \\[2pt]
+\> 1.\> for each cell $d_c$: \\
+\>\>\> take the exact lags at its first delay $\delta = 64 \, d_c$, and count lag differences inside
+  each channel \\
+\>\>\> $\to$ $C^{\rm free}_{d_c p j}$, $\Delta C^{\rm free}_{d_c p j}$ for all $p, j$
+  \hspace{0.5cm} {\em (one table, shared by all trees and subbands)} \\[2pt]
+\> 2.\> for each $\gamma$: \\
+\>\>\> $\tilde A_{\gamma p}(\ell)$ for all $p$ \\
+\>\>\> for each delay node $i$: \\
+\>\>\>\> running sums over the groups, for all $p$ \hspace{0.5cm} {\em (shared by all subbands)} \\
+\>\>\>\> for each subband $n$: \ $C^{\rm sub}_{\gamma n i p j}$, $\Delta C^{\rm sub}_{\gamma n i p
+  j}$, $C^{\rm out}_{\gamma n i p j}$ for all $p, j$ \\[2pt]
+\> 3.\> for each subband $n$, and each of its delays $\delta < 512$ ($\gamma = 0$ only): \\
+\>\>\> exact variance of each group; maximum over the delays of a cell $\to$ $C^{\rm low}_{n d_c p
+  j}$, $d_c < 8$ \\[2pt]
+\> 4.\> for each $(\gamma, n)$: interpolate step 2 from the nodes $i$ to the cells $d_c$ \\[6pt]
+{\bf Once per noise state} (about 0.05 ms, in batches of 200) \\[2pt]
+\> 5.\> ${\cal V}_j$, ${\cal Q}_j$ for all $j$ \hspace{0.5cm} {\em (shared by everything that
+  follows)} \\[2pt]
+\> 6.\> for each $(\gamma, n)$: \ $\hat y_{\gamma d_c n p}$ for all $d_c, p$, from Eq.\
+  (\ref{eq:lr_result}) \\[2pt]
+\> 7.\> for each early-trigger tree $(\gamma, e)$: maximum over $2^e$ cells of $\hat y_{\gamma d_c n
+  p}$ \\[2pt]
+\> 8.\> for each subband $n$: flag it, if it has too little noise to trust the result
+\end{tabbing}
+\end{minipage}}
+\end{center}
+\end{minipage}
+
+\medskip
+\S\ref{ssec:lr_exact} and \S\ref{ssec:lr_local} give the exact formula behind all this.
+\S\ref{ssec:lr_free}--\ref{ssec:lr_apply} are the eight steps, and \S\ref{ssec:lr_corr} is an
+optional factor for correlated channels. \S\ref{ssec:lr_lowrank} explains in which sense the result
+is low-rank, and \S\ref{ssec:lr_accuracy} gives the accuracy and the limits.
+
+\subsection{The exact variance, averaged over the block}
+\label{ssec:lr_exact}
+
+Fix one output $\alpha$: a tree, a subband $n$, a delay $\delta$, and a kernel $p$. Let $\lambda_f$
+be the lag at which tree dedispersion reads the tree-freq channel $f \in n$, in samples of the tree.
+An additive constant in $\lambda_f$ will not matter. At output time $t_0$ (also in samples of the
+tree), the response of the output to input sample $(F,t)$ is
+\begin{equation}
+L_{Ft} \;=\; 2^{-c_n/2} \; 2^{-\gamma/2} \sum_{f \in n} w_{fF} \; h_p\big[ \, t_0 - \lambda_f -
+  \lfloor t / 2^\gamma \rfloor \, \big] .
+\label{eq:lr_response}
+\end{equation}
+
+We start from Eq.\ (\ref{eq:dw_square}) with $W_F = 1$. Let $\hat\phi_k(F)$, $0 \le k < 14$, be the
+frequency splines $\phi_F$, orthonormalized: $\sum_F \hat\phi_k(F) \, \hat\phi_{k'}(F) =
+\delta_{kk'}$. Then $\phi_F^T G^{-1} \phi_{F'} = \sum_k \hat\phi_k(F) \, \hat\phi_k(F') \equiv
+\Pi^{(f)}_{FF'}$ is the orthogonal projection onto the frequency splines, and
+\begin{equation}
+A_{\alpha F} \;=\; \bigg\langle \sum_t \Big( \tilde L_{Ft} - \sum_{F'} \Pi^{(f)}_{FF'} \, \tilde
+  L_{F't} \Big)^2 \bigg\rangle ,
+\label{eq:lr_square}
+\end{equation}
+where the tilde denotes the action of the time fit, Eq.\ (\ref{eq:dw_DT}), and $\langle \cdot
+\rangle$ is the average over the output times $t_0$ in one block. Expand the square, and write
+$\Xi_{FF'} = 2^{c_n} \langle \sum_t \tilde L_{Ft} \tilde L_{F't} \rangle$ for the overlap of the
+responses to two channels. The result has three terms,
+\begin{equation}
+A_{\alpha F} \;=\; 2^{-c_n} \Big[ \,
+\underbrace{\Xi_{FF}}_{\textstyle T^{\rm own}_F}
+\;-\; 2 \, \underbrace{\sum_{F'} \Pi^{(f)}_{FF'} \, \Xi_{F'F}}_{\textstyle T^{\rm cross}_F}
+\;+\; \underbrace{\sum_{F'F''} \Pi^{(f)}_{FF'} \, \Xi_{F'F''} \, \Pi^{(f)}_{F''F}}_{\textstyle
+  T^{\rm fit}_F} \, \Big] .
+\label{eq:lr_exact}
+\end{equation}
+$T^{\rm own}$ is the channel's own noise. $T^{\rm fit}$ is the part of its noise that
+the frequency fit spreads over the whole band, and that then reaches the output through the channels
+of the subband. $T^{\rm cross}$ says how much the two have in common. For a channel outside the
+subband, $\Xi_{F'F} = 0$, and only $T^{\rm fit}$ is left.
+
+{\bf The overlap depends on lag differences only.} This is what the average over $t_0$ buys. At a
+fixed $t_0$, it matters where the two responses lie relative to the nodes of the time splines. After
+the average, only their distance counts.
+
+{\bf Proposition L1.} {\em Let $D$ be the matrix of the time fit, Eq.\ (\ref{eq:dw_D}). Define}
+\begin{align}
+\Theta_\gamma(\ell) &= \bigg\langle 2^{-\gamma} \sum_{a,a'=0}^{2^\gamma-1} \big( D D^T
+  \big)_{2^\gamma s + a, \; 2^\gamma (s-\ell) + a'} \bigg\rangle_{\! s} , \label{eq:lr_theta} \\
+\tilde A_{\gamma p}(\ell) &= \sum_{\ell'} A_p[\ell - \ell'] \; \Theta_\gamma(\ell') ,
+  \label{eq:lr_atilde}
+\end{align}
+{\em where the average runs over the samples $s$ of the tree in one block, and $A_p$ is the
+autocorrelation of $h_p$. Then}
+\begin{equation}
+\Xi_{FF'} \;=\; \sum_{f, f' \in n} w_{fF} \, w_{f'F'} \; \tilde A_{\gamma p}\big( \lambda_f -
+  \lambda_{f'} \big) .
+\label{eq:lr_xi}
+\end{equation}
+
+{\em Proof.} $\sum_t \tilde L_{Ft} \tilde L_{F't} = \sum_{tt'} L_{Ft} \, (DD^T)_{tt'} \, L_{F't'}$.
+Insert (\ref{eq:lr_response}), and sum over the $2^\gamma$ input samples inside each sample of the
+tree. Up to the factor $2^{-c_n}$, the pair $(f,f')$ then contributes $\sum_{ss'} h_p[t_0 -
+\lambda_f - s] \, h_p[t_0 - \lambda_{f'} - s'] \, X_{ss'}$, where $X_{ss'}$ is the expression inside
+the average in (\ref{eq:lr_theta}) at $s - \ell = s'$. Shifting $s$ and $s'$ by one block does not
+change $X_{ss'}$. So the average over $t_0$ replaces it by $\Theta_\gamma(s - s')$, and the sum over
+$s$ and $s'$ gives $\tilde A_{\gamma p}(\lambda_f - \lambda_{f'})$. $\square$
+
+$\Theta_\gamma$ is the autocorrelation of white noise after the time fit. For $\gamma = 0$, it is a
+spike of height $\theta_0 = 0.996$ at $\ell = 0$ (Eq.\ (\ref{eq:dw_theta})), in the middle of a
+shallow trough: $-0.0039$ next to the spike, 0 at $\ell = 257$, and negligible beyond 1.5 node
+intervals. The trough has almost the same area as the spike ($\sum_\ell \Theta_\gamma(\ell) = 3
+\times 10^{-4}$), because the time fit removes constants. So $\tilde A_{\gamma p}$ is the
+autocorrelation of the kernel, sitting in a trough that is about 500 input samples wide.
+Without the time fit, $\tilde A_{\gamma p}$ would be $A_p$.
+
+\subsection{Why the time fit subtracts a constant}
+\label{ssec:lr_local}
+
+Without a detrender, only the own term is left, with $A_p$ in place of $\tilde A_{\gamma p}$. For a
+channel inside the subband, let
+\begin{equation}
+T^{\rm free}_{pF}(\delta) \;=\; \sum_{ff'} w_{fF} \, w_{f'F} \; A_p\big[ \lambda_f - \lambda_{f'}
+  \big] .
+\label{eq:lr_Tfree}
+\end{equation}
+(This is $\|h_p\|^2 \, r_p(\delta, F)$, in the notation of Eq.\ (\ref{eq:dw_r}).) The difference
+between $\tilde A_{\gamma p}$ and $A_p$ is the trough, which hardly changes over the 6 samples that
+occur in (\ref{eq:lr_Tfree}). So we can take it at lag 0, and since $\sum_f w_{fF} = 1$,
+\begin{equation}
+T^{\rm own}_F \;\approx\; T^{\rm free}_{pF}(\delta) \;-\; C^{\rm loc}_{\gamma p} , \hspace{1.5cm}
+C^{\rm loc}_{\gamma p} \;=\; A_p[0] - \tilde A_{\gamma p}(0) .
+\label{eq:lr_local}
+\end{equation}
+
+{\em How large is $C^{\rm loc}$?} A pulse of a few samples looks constant to the time fit, so the
+fit removes the fraction $1 - \theta_0 = 0.0039$ of the square of its sum: $C^{\rm loc}_{\gamma p}
+\approx 2^\gamma (\sum_t h_p[t])^2 \, (1 - \theta_0)$. This is about 2 modes per 512 samples, as it
+should be for splines with two parameters per node. Relative to $\|h_p\|^2$, it is 0.4\% for one
+input sample, and 22\% for a kernel of 64 input samples.
+
+{\em How good is the approximation?} The trough is flat at its center, so the error is of second
+order in (lag difference / node interval). In input samples, lag differences grow with $2^\gamma$.
+For the top delay of the full band, the error is at most $10^{-4}$ of $C^{\rm loc}$ for $\gamma =
+0$, and 0.8\% for $\gamma = 3$.
+
+{\em Why this matters.} It would have been natural to describe the detrender by a factor, the
+fraction of the variance that survives. But at high DM, $T^{\rm free}$ of the shortest kernel varies
+by a factor 2 between neighboring channels, depending on whether a lag jump falls inside the
+channel. The detrender does not care about these jumps, and subtracts the same amount from both.
+With a subtraction, all the rough structure stays in a term that has no detrender in it.
+
+\subsection{Step 1: the part without a detrender}
+\label{ssec:lr_free}
+
+{\bf Which lags?} In (\ref{eq:lr_Tfree}), $\lambda_f - \lambda_{f'}$ seems to depend on the
+subband. But by Proposition W4 (\S\ref{ssec:dw_transport}), we may use the lag function $L_{r_{\rm
+top}}(f, \delta)$ of the full band for all of them. By Proposition 2 (\S\ref{ssec:restriction_ds}),
+the same holds for all $\gamma$. So there is one table for the whole config.
+
+{\bf Which delay?} We want the maximum over the 64 delays of a cell. It is at the first delay, for
+every channel at once (Corollary 8, \S\ref{ssec:dyadic_theorem}). The mechanism is easy to picture
+if we ask where the lag jumps:
+
+{\bf Lemma L2 (the lag function is a ruler).} {\em Let $0 < f < 2^r$, and let $s$ be the number of
+zeros at the end of $f$ in binary. Then}
+\begin{equation}
+L_r(f-1, \, \delta) - L_r(f, \, \delta) \;=\; \mbox{bit number $(r-1-s)$ of $\delta$} \;\in \{0,1\}
+.
+\label{eq:lr_ruler}
+\end{equation}
+
+{\em Proof.} $f$ has a 1 at bit $s$ and zeros below; $f-1$ has the opposite bits there, and the same
+bits above. In the proof of Lemma 3 (\S\ref{ssec:dyadic_lag}), with $i_0 = s$, every term with $i <
+i_0$ is then exactly $-c^{(m)}(\delta)$, and the inequality (\ref{eq:dyadic_monotone}) becomes an
+equality. $\square$
+
+Think of the boundaries between tree-freq channels as the marks on a ruler. The top bit of $\delta$
+switches on a lag jump at every second boundary (odd $f$), the next bit at every fourth, and so on.
+The lag difference between two tree-freq channels is the number of active marks between them.
+Setting one more bit of $\delta$ adds jumps and never removes one. More jumps inside a channel
+spread its noise over more output samples, and lower the variance. The first delay of a cell has the
+fewest bits set.
+
+{\bf The tables.} Some channels lie across the border of two groups. We divide them, by assigning
+each term of (\ref{eq:lr_Tfree}) to the group that contains $f$:
+\begin{equation}
+T^{\rm free}_{pjF}(\delta) \;=\; \sum_{f \in \, {\rm group}\ j} \; \sum_{f'} w_{fF} \, w_{f'F} \;
+A_p\big[ L_{r_{\rm top}}(f, \delta) - L_{r_{\rm top}}(f', \delta) \big] .
+\label{eq:lr_Tfreej}
+\end{equation}
+The sum over $f'$ is not restricted to the group, so a channel that is cut by the edge of a subband
+is slightly overestimated, never underestimated. With $\delta = 64 \, d_c$,
+\begin{align}
+C^{\rm free}_{d_c p j} &= \frac{1}{\bar g_j} \sum_F T^{\rm free}_{pjF}(64 \, d_c) ,
+\label{eq:lr_Cfree} \\
+\Delta C^{\rm free}_{d_c p j} &= \max\bigg( 0, \;\; 0.98 \, \max_F \frac{T^{\rm free}_{pjF}(64 \,
+  d_c)}{g_{jF}} \,-\, C^{\rm free}_{d_c p j} \bigg) .
+\label{eq:lr_dCfree}
+\end{align}
+The factor 0.98 is a tolerance, see \S\ref{ssec:lr_guard}.
+
+In practice, one first adds up the weights $w_{fF} w_{f'F}$ of all pairs with the same lag
+difference $\ell = 0, 1, \ldots, 6$, for each channel and group. A small matrix product with
+$A_p[\ell]$ then gives all kernels at once.
+
+\subsection{Step 2: the part that the detrender subtracts}
+\label{ssec:lr_sub}
+
+By (\ref{eq:lr_exact}) and (\ref{eq:lr_local}), the detrender subtracts $C^{\rm loc}_{\gamma p} + 2
+\, T^{\rm cross}_F - T^{\rm fit}_F$ from $T^{\rm free}_{pF}$, for a channel inside the subband. The
+last two terms are sums over many channels of smooth functions. We make two approximations:
+\begin{itemize}
+\item {\em Straight lines.} The lag function rounds to whole samples. The rounding errors have both
+  signs, and average out in a sum over many channels. So we replace $\lambda_f - \lambda_{f'}$ by
+  $\delta \, (x' - x) / N_{\rm tree}$, where $x$ and $x'$ are positions on the tree-freq axis (real
+  numbers, $0 \le x \le N_{\rm tree}$).
+\item {\em Group averages.} Within a group, a spline is nearly constant. So we replace its product
+  with $\tilde A_{\gamma p}$ by the product of a group sum and a group average.
+\end{itemize}
+Let $\hat\phi_k(x)$ be the spline $\hat\phi_k$ at the frequency of position $x$ (linearly
+interpolated between channels), and $\bar\phi_{jk} = \sum_F g_{jF} \, \hat\phi_k(F)$ its sum over
+group $j$. With these approximations,
+\begin{align}
+T^{\rm cross}_{\gamma n p}(x, \delta) &= \sum_{j \in n} \bigg[ \sum_k \hat\phi_k(x) \, \bar\phi_{jk}
+  \bigg] \, \big\langle \tilde A_{\gamma p} \big\rangle_j (x, \delta) , \label{eq:lr_cross} \\
+T^{\rm fit}_{\gamma n p}(x, \delta) &= \sum_{kk'} \hat\phi_k(x) \, \hat\phi_{k'}(x) \; H_{kk'} ,
+  \hspace{1cm}
+H_{kk'} = \sum_{j,j' \in n} \bar\phi_{jk} \; \big\langle \tilde A_{\gamma p} \big\rangle_{jj'}
+  (\delta) \; \bar\phi_{j'k'} , \label{eq:lr_fit}
+\end{align}
+where $\langle \tilde A_{\gamma p} \rangle_j(x,\delta)$ is the average of $\tilde A_{\gamma p}$ over
+the lag differences between $x$ and the points of group $j$, and $\langle \tilde A_{\gamma p}
+\rangle_{jj'}(\delta)$ the average over the points of both groups. What the detrender subtracts is
+\begin{equation}
+T^{\rm sub}_{\gamma n p}(x, \delta) \;=\; C^{\rm loc}_{\gamma p} \;+\; 2 \, T^{\rm cross}_{\gamma n
+  p}(x, \delta) \;-\; T^{\rm fit}_{\gamma n p}(x, \delta) \hspace{1.5cm} (x \mbox{ inside subband }
+  n) .
+\label{eq:lr_Tsub}
+\end{equation}
+
+{\bf The averages need no sum over time.} On a straight line, the average over a group is an
+integral over lag, and integrals can be tabulated once. Let $\tilde A^{(-2)}_{\gamma p}(\ell)$ be
+the second antiderivative of $\tilde A_{\gamma p}$: the even function with
+\begin{equation}
+\tilde A^{(-2)}_{\gamma p}(\ell+1) \,-\, 2 \, \tilde A^{(-2)}_{\gamma p}(\ell) \,+\, \tilde
+  A^{(-2)}_{\gamma p}(\ell-1) \;=\; \tilde A_{\gamma p}(\ell)
+\label{eq:lr_antider}
+\end{equation}
+at the integers, linear in between, and constant beyond the support of $\tilde A_{\gamma p}$. (An
+additive constant drops out.) Let $\tilde A^{(-1)}_{\gamma p}(\ell) = \tilde A^{(-2)}_{\gamma
+p}(\ell + \frac12) - \tilde A^{(-2)}_{\gamma p}(\ell - \frac12)$. Let $\bar\delta = \delta / 256$ be
+the delay across one group, and $z_j = \delta \, (128 \, j - x)/N_{\rm tree}$ the lag difference
+between $x$ and the lower end of group $j$. Then
+\begin{align}
+\big\langle \tilde A_{\gamma p} \big\rangle_j (x, \delta) &= \frac{1}{\bar\delta} \Big[ \tilde
+  A^{(-1)}_{\gamma p}(z_{j+1}) - \tilde A^{(-1)}_{\gamma p}(z_j) \Big] , \label{eq:lr_mean1} \\
+\big\langle \tilde A_{\gamma p} \big\rangle_{jj'} (\delta) &= \frac{1}{\bar\delta^2} \Big[ \tilde
+  A^{(-2)}_{\gamma p}\big( \bar\delta (|j-j'|+1) \big) - 2 \, \tilde A^{(-2)}_{\gamma p}\big(
+  \bar\delta \, |j-j'| \big) + \tilde A^{(-2)}_{\gamma p}\big( \bar\delta (|j-j'|-1) \big) \Big] .
+  \label{eq:lr_mean2}
+\end{align}
+So a delay of $32768$ samples costs no more than a delay of 256. In (\ref{eq:lr_cross}), the summand
+does not depend on the subband. We compute running sums over $j$ once, and each subband is a
+difference of two of them.
+
+{\bf Why a few delays are enough.} With straight lines, nothing in (\ref{eq:lr_cross}) or
+(\ref{eq:lr_fit}) jumps when $\delta$ changes by one sample. Both terms are smooth functions of
+$\ln \delta$. We compute them at the nodes $\delta_i = 256 \cdot 2^{i/2}$, $0 \le i < 15$ (for
+$\gamma = 0$) and $\delta_i = \frac12 N_{\rm tree} \cdot 2^{i/3}$, $0 \le i < 4$ (for $\gamma > 0$).
+
+{\bf What $T^{\rm cross}$ and $T^{\rm fit}$ look like.}
+\begin{itemize}
+\item {\em Low DM.} The pulse is nearly simultaneous across the band, so it looks smooth to the
+  frequency fit, which removes most of it. $T^{\rm cross}$ and $T^{\rm fit}$ are both large.
+\item {\em High DM, far from the edges of the subband.} Both terms are small. The response is a
+  narrow track that crosses the band slowly. Its slow part has been removed by the time fit already
+  (the kernel and its trough have total area 0), so nothing is left for the frequency fit. The
+  detrender subtracts just $C^{\rm loc}$.
+\item {\em High DM, near an edge of the subband.} The track ends at the edge, and half of the trough
+  is missing. $T^{\rm cross}$ is 0 at the edge itself. It rises to a maximum within one kernel
+  length of lag, and decays again over about half a node interval. (In Figure \ref{fig:lr_row}, this
+  is the narrow peak at each edge, followed by a dip.) At the highest DMs, a kernel length is less
+  than the delay across one group, so all of this happens inside the first group. Its outermost
+  channels keep much more of their variance than the mean of the group.
+\end{itemize}
+
+\subsection{Step 2, continued: the tables, and the guard for single channels}
+\label{ssec:lr_guard}
+
+For ordinary noise, many channels contribute, and we only need the mean of $T^{\rm sub}$ over the
+group. But in practice $v_F$ is computed from estimated noise levels, and for a single bad channel
+it could come out much too large. That channel would then dominate the output, the group mean could
+underestimate the variance by up to 60\%, and the search would be flooded with false events
+(\S\ref{ssec:variance_map_setup}). So we want: {\em accurate on average, and
+at most about 5\% too low if a single channel dominates.}
+
+There are three ways in which a single channel can have more variance than the mean of its group.
+\begin{enumerate}
+\item Its $T^{\rm free}$ is above the mean. This is $\Delta C^{\rm free}$, Eq.\
+(\ref{eq:lr_dCfree}).
+\item Its $T^{\rm sub}$ is below the mean, for example at an edge of the subband.
+\item Its true lags are not on the straight line. For a single channel, the rounding does not
+  average out in the sum over $j$ in (\ref{eq:lr_cross}), because {\em its own} lag is off, relative
+  to all the others. We assume that all lag differences can be wrong by half a sample in
+  the worst direction. To first order, $T^{\rm cross}$ then decreases by at most
+  \begin{equation}
+  \Delta T^{\rm cross}_{\gamma n p}(x, \delta) \;=\; \frac12 \sum_{j \in n} \bigg| \sum_k
+    \hat\phi_k(x) \, \bar\phi_{jk} \bigg| \; \big\langle \, |A'_p| \, \big\rangle_j (x, \delta) ,
+  \label{eq:lr_dcross}
+  \end{equation}
+  where $A'_p$ is the slope of $A_p$, linearly interpolated between the integers. (The slope of the
+  trough is negligible. The group average is $1/\bar\delta$ times the change, from $z_j$ to
+  $z_{j+1}$, of the odd function ${\rm sign}(\ell) \, (A_p[0] - A_p[|\ell|])$.)
+\end{enumerate}
+
+{\bf The tables.} We divide each group into 8 equal parts, and evaluate $T^{\rm sub}$ at their
+centers. Denote by ${\rm mean}_j$ the mean over these 8 points, and by $\min_j$ the minimum over the
+8 points and the two ends of the group. For $j \in n$,
+\begin{align}
+C^{\rm sub}_{\gamma n i p j} &= \min\Big( {\rm mean}_j \, T^{\rm sub} , \;\; 0.98 \, {\rm min}_j \,
+  T^{\rm sub} \,+\, 0.02 \, A_p[\ell_{ij}] \Big) , \label{eq:lr_Csub} \\
+\Delta C^{\rm sub}_{\gamma n i p j} &= C^{\rm sub}_{\gamma n i p j} \;-\; \min\Big( {\rm mean}_j \,
+  T^{\rm sub} , \;\; 0.98 \, {\rm min}_j \big( T^{\rm sub} - 2 \, \Delta T^{\rm cross} \big) \,+\,
+  0.02 \, A_p[\ell_{ij}] \Big) , \label{eq:lr_dCsub}
+\end{align}
+with $T^{\rm sub} = T^{\rm sub}_{\gamma n p}(x, \delta_i)$, and the same arguments for $\Delta
+T^{\rm cross}$. Here $\ell_{ij} = \lceil \delta_i (1 + \nu_j)/N_{\rm tree} \rceil$, where $\nu_j$ is
+the number of tree-freq channels per frequency channel at the center of group $j$. This is the
+largest lag difference inside one channel (except for 0.1\% of the channels, which exceed it by one
+sample), so $A_p[\ell_{ij}]$ is a lower limit for $T^{\rm free}$.
+
+Item 2 is built into $C^{\rm sub}$ itself, not into the guard, because neighboring channels all
+deviate in the same direction, and the deviation does not average out over them. Items 1 and 3
+change from one channel to the next, and go into the guard.
+
+{\bf The tolerance.} If a table had to cover the worst channel exactly, ordinary fluctuations
+of a percent inside a group would raise every variance. So we accept that a single channel is
+2\% too low because of item 1, and another 2\% because of items 2 and 3. To see how the numbers 0.98
+and 0.02 do this, let $T^{\rm sub}_F$ be the true subtraction for channel $F$. If $F$ is the only
+channel with noise, then $2^{c_n} \hat y / v_F$ is the sum of $C^{\rm free} + \Delta C^{\rm free}
+\ge 0.98 \, T^{\rm free}_{pF}$ and $-C^{\rm sub} + \Delta C^{\rm sub} \ge -0.98 \, T^{\rm sub}_F -
+0.02 \, A_p[\ell_{ij}]$, so
+\begin{equation}
+\frac{2^{c_n} \hat y}{v_F} \;\ge\; 0.98 \, \big( T^{\rm free}_{pF} - T^{\rm sub}_F \big) \;-\; 0.02
+  \, A_p[\ell_{ij}] .
+\label{eq:lr_tolerance}
+\end{equation}
+If the detrender removes little, then $A_p[\ell_{ij}] \le T^{\rm free}_{pF} \approx T^{\rm
+free}_{pF} - T^{\rm sub}_F$, and the result is at most 4\% too low. If it removes a lot, the kernel
+is long compared with the lags inside a channel. Then $T^{\rm free}_{pF}$ is the same for all
+channels of the group, the first 2\% are not used up, and the result is at most 2\% too low. (These
+are the two limiting cases. In between, we rely on the measured errors, \S\ref{ssec:lr_accuracy}.)
+
+{\bf Why a square root?} Suppose that $N_{\rm ch}$ channels with the same $v_F = v$ are alive, all
+in groups with about the same excess $\Delta C = \Delta C^{\rm free} + \Delta C^{\rm sub}$. The
+first term of (\ref{eq:lr_result}) is proportional to $N_{\rm ch} v$, and the guard is $\sqrt{N_{\rm
+ch}} \, v \, \Delta C$.
+\begin{itemize}
+\item For $N_{\rm ch} = 1$, the guard is $v \, \Delta C$: the full correction.
+\item For large $N_{\rm ch}$, it is smaller than the sum by a factor $\sqrt{N_{\rm ch}}$. This is
+  how much the sum really scatters if the live channels are at random places, since their deviations
+  from the group mean then partly cancel.
+\end{itemize}
+A linear map cannot do this. It would have to give every channel the full correction, and
+overestimate the variance of ordinary noise. The price is that the guard is not a
+bound for every $v_F$: a few channels that all sit at the worst places can still be
+underestimated (\S\ref{ssec:lr_accuracy}).
+
+{\bf Noise from outside the subband.} For $j \notin n$, only $T^{\rm fit}$ is left, and
+\begin{equation}
+C^{\rm out}_{\gamma n i p j} \;=\; 1.1 \; {\rm max}_j \, T^{\rm fit}_{\gamma n p}(x, \delta_i) .
+\label{eq:lr_Cout}
+\end{equation}
+(${\rm max}_j$ is over the same points as $\min_j$. For the two groups next to the subband, the ends
+of the group are left out.) For ordinary noise, this term matters mainly at low DM. It becomes
+important when the subband is much weaker than the rest of the band. The straight lines then miss a
+part of what comes in, because the rounding of the lags lets a little more of the outside noise
+through. The factor 1.1 covers this for a block of 256 channels that is 1000 times brighter than
+normal: the variance of the other subbands is then at most about 5\% too low.
+
+\subsection{Step 3: the lowest DMs}
+\label{ssec:lr_low}
+
+For $\delta < 512$ (DM $< 26$), the straight line is not good enough. The delay across a group is
+less than two samples there, so whole groups share the same rounding error, and it does not average
+out. But low DMs have a simplification of their own. By Lemma 4 (\S\ref{ssec:dyadic_lag}), bit $b$
+of the delay acts only on the top $b+1$ bits of $f$. A delay below $2^9$ has 9 bits, so the lags are
+constant on blocks of $N_{\rm tree}/512 = 64$ tree-freq channels. The sums over channels in
+(\ref{eq:lr_exact}) become sums over at most 512 blocks, and can be done exactly.
+
+Let $u$ be a block, $\lambda_u$ its lag, $w_{uF} = \sum_{f \in u} w_{fF}$, and $\bar\phi_{uk} =
+\sum_F w_{uF} \, \hat\phi_k(F)$. The mean of (\ref{eq:lr_exact}) over the channels of group $j$,
+with channels at the border of two groups divided as in (\ref{eq:lr_Tfreej}), is
+\begin{align}
+C^{\rm low}_{n p j}(\delta) \;=\; \frac{1}{\bar g_j} \bigg\{ \; & \sum_{u \in j} \, \sum_{u' \in n}
+  \bigg[ \sum_F w_{uF} \, w_{u'F} \,-\, 2 \sum_k \bar\phi_{uk} \, \bar\phi_{u'k} \bigg] \, \tilde
+  A_{0p}(\lambda_u - \lambda_{u'}) \nn \\
+& +\; \sum_{kk'} \bigg[ \sum_F g_{jF} \, \hat\phi_k(F) \, \hat\phi_{k'}(F) \bigg] \, \sum_{u, u' \in
+  n} \bar\phi_{uk} \; \tilde A_{0p}(\lambda_u - \lambda_{u'}) \; \bar\phi_{u'k'} \bigg\} ,
+\label{eq:lr_low}
+\end{align}
+where the first line is present for $j \in n$ only. The table is $C^{\rm low}_{n d_c p j} =
+\max_\delta C^{\rm low}_{npj}(\delta)$, over the delays of the cell. In the cells $d_c < 8$ of the
+trees with $\gamma = 0$, it replaces $C^{\rm free} - C^{\rm sub}$ inside the subband, and $C^{\rm
+out}$ outside. There is no guard.
+
+{\em What this is good for.} The table is exact, but the cells are too wide. Below DM 26, the
+variance grows quickly with DM, by large factors within one cell, and one number per cell must be
+the largest. So most outputs are divided by too large a $\hat y$: on average, their variance is 5\%
+below $\hat y$ at DM 13--26, and 20\% below DM 13. This is safe for ordinary noise, but it costs
+sensitivity. Smaller cells would help; a better map would not.
+
+\subsection{Step 4: from delay nodes to cells}
+\label{ssec:lr_cells}
+
+$C^{\rm sub}$, $\Delta C^{\rm sub}$ and $C^{\rm out}$ are interpolated from the nodes to the cell by
+cubic (four-point) interpolation in $\ln \delta$. A negative result for $\Delta C^{\rm sub}$ is set
+to 0. Within a cell, we take the {\em last} delay of the subband,
+\begin{equation}
+\delta \;=\; 64 \, (d_c + 1) \;-\; N_{\rm tree} / 2^{c_n} .
+\label{eq:lr_last}
+\end{equation}
+(A subband with $2^{c_n}$ channels only has every $(N_{\rm tree}/2^{c_n})$-th full-band delay.) On
+the whole, the detrender removes less as the delay grows, so this is where we expect the subtracted
+part to be smallest. $C^{\rm free}$ is taken at the first delay, where it is largest. Combining two
+different delays in this way is on the safe side.
+
+\subsection{Steps 5--8: applying the map to a noise state}
+\label{ssec:lr_apply}
+
+Everything so far depends on the config only. Per noise state, ${\cal V}_j$ and ${\cal Q}_j$ are a
+sparse matrix product, and Eq.\ (\ref{eq:lr_result}) is a dense matrix product for each $(\gamma,
+n)$. (In the last term of (\ref{eq:lr_result}), the sum over $j \notin n$ is done at the
+delay nodes, and the result is interpolated.) The sums over channels in (\ref{eq:lr_state})
+need float64, since $v_F$ can range over many orders of magnitude. The rest is float32.
+
+{\bf Early triggers.} By Proposition 1 (\S\ref{ssec:restriction_et}), which holds with a detrender,
+every output of the tree $(\gamma, e)$ is an output of $(\gamma, 0)$, for the same subband. A cell
+of 64 tree DMs of the early tree covers $2^e$ times more full-band delay. So its variance is the
+largest of $2^e$ consecutive cells,
+\begin{equation}
+\hat y^{\,(\gamma,e)}_{d'_c n p} \;=\; \max_{0 \le a < 2^e} \; \hat y_{\gamma, \; d_{\rm first} +
+  2^e d'_c + a, \; n p} ,
+\label{eq:lr_et}
+\end{equation}
+where $d'_c = 0, 1, \ldots$ numbers the cells of the early tree, and $d_{\rm first}$ is 0 for
+$\gamma = 0$ and 256 for $\gamma > 0$.
+
+{\bf Flag.} If a subband has little noise of its own, $\hat y$ is small and unreliable, and the
+weight $\hat y^{-1/2}$ could be huge. For such a subband, the weight must be set to zero {\em
+before} the inverse square root is taken. The noise state is enough to decide. Subband $n$ is
+flagged if one of these conditions holds:
+\begin{equation}
+N_{\rm eff} \equiv \frac{\big( \sum_{j \in n} {\cal V}_j \big)^2}{\sum_{j \in n} {\cal Q}_j} < 200 ,
+\hspace{1cm}
+\frac{\sum_{j \in n} {\cal V}_j}{\sum_{j \in n} \bar g_j} < 0.01 \; \frac{\sum_j {\cal V}_j}{N_{\rm
+  freq}} ,
+\hspace{1cm}
+\sum_{j \in n} {\cal V}_j = 0 .
+\label{eq:lr_flag}
+\end{equation}
+$N_{\rm eff}$ is the number of live channels, if they are equally bright. The first condition
+removes subbands in which a few bright channels at bad places could defeat the guard. (Contrived
+cases with more channels remain, \S\ref{ssec:lr_accuracy}.) The
+second removes subbands where most of the output noise may come from outside. If any $v_F$ is not
+finite, all subbands are flagged, because $v_F$ enters all of them through $C^{\rm out}$. In 12
+hours of CHIME data, 103 of 172{,}688 pairs (noise state, subband) are flagged.
+
+\subsection{Correlated channels}
+\label{ssec:lr_corr}
+
+The derivation assumed independent channels. CHIME's channelizer correlates the channels $F$ and
+$F+16$, by up to 19\%, which raises the variance by up to 8\%. This is more than any error in this
+section. The factor $s$ was derived in \S\ref{ssec:dw_s}. There it was a fixed table, computed for a
+typical $v_F$. In the form of the present section it follows the noise state, at the cost of a third
+array. Let $\rho_F$ be the correlation coefficient of $F$ and $F+16$ (16 numbers, periodic in $F$).
+Then
+\begin{equation}
+{\cal K}_j \;=\; \sum_F g_{j,F+8} \; \rho_F \, \sqrt{v_F \, v_{F+16}} , \hspace{1.2cm}
+s_{d_c n p} \;=\; 1 \;+\; \frac{2 \, \sum_{j \in n} A_p[\ell'_{d_c j}] \; {\cal K}_j}{\|h_p\|^2 \,
+  \sum_{j \in n} {\cal V}_j} ,
+\label{eq:lr_corr}
+\end{equation}
+and $\hat y_{\gamma d_c n p}$ is multiplied by $s_{d_c n p}$. A pair is counted in the group of the
+channel halfway between the two. $\ell'_{d_c j}$ is the lag difference between $F$ and $F+16$:
+$64 \, (d_c + \frac12) / N_{\rm tree}$ times their distance in tree-freq channels, averaged over the
+group with weights $\rho_F$. ($A_p$ is interpolated linearly.) The factor is optional, and off by
+default, because the $\rho_F$ are a property of the telescope. The current values were measured in
+one beam.
+
+\subsection{Low rank, and noise that changes with time}
+\label{ssec:lr_lowrank}
+
+{\bf In which sense is this low rank?} All outputs of all trees, subbands and kernels depend on the
+$16384$ numbers $v_F$ only through $2 \times 256$ sums. As a function of frequency, each group has
+one mode, the constant. This is possible because we gave up the channel-to-channel structure of $A$,
+and keep only its mean (in $C^{\rm free}$) and its size (in $\Delta C^{\rm free}$). For a
+{\em linear} map that is at most 5\% too low for every single channel, about 10 functions of
+frequency are needed in place of the constant.
+
+{\bf What it is good for.} At high DM, a pulse needs minutes to cross the band, so different
+channels contribute their noise at different times. The sums ${\cal V}_j$ and ${\cal Q}_j$ can
+follow this, because all channels of a group arrive within 1 second, even at the highest DM. Let
+${\cal V}_j(t)$ and ${\cal Q}_j(t)$ be computed at regular intervals, and kept in a ring buffer. An
+output at time $t_0$ would then have the variance
+\begin{align}
+\hat y(t_0) \;=\; 2^{-c_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
+  V}_j(t_0 - \tau_j) \;+\; \bigg[ \sum_{j \in n} \big( \Delta C^{\rm free} + \Delta C^{\rm sub}
+  \big)^2 {\cal Q}_j(t_0 - \tau_j) \bigg]^{1/2} \nn \\
+& +\; \sum_{j \notin n} C^{\rm out} \, {\cal V}_j(t_0) \Bigg\} ,
+\label{eq:lr_smear}
+\end{align}
+where the $C$'s have the same indices as in (\ref{eq:lr_result}), and $\tau_j$ is the lag of group
+$j$ in input samples: Eq.\ (\ref{eq:dw_T}), with $\Delta = 2^{\gamma-e} \, \delta$ for the delay
+$\delta = 64 \, (d_c + \frac12)$. {\bf This has not been tested.} Only the case of constant $v_F$
+has. Three remarks:
+\begin{itemize}
+\item {\em How fast may $v_F$ change?} The derivation needs a constant $v_F$ only over the
+  reach of $\tilde A_{\gamma p}$, a few hundred samples, and not over the sweep. So we expect that a
+  time scale of a few seconds is slow enough.
+\item {\em The noise from outside} enters while the pulse crosses the subband, not at a time that
+  belongs to group $j$. It matters only at low DM, where the sweep is short. There, the present
+  state is as good as any other.
+\item {\em Early triggers} need sums of their own. Eq.\ (\ref{eq:lr_et}) compares outputs with equal
+  $v_F$. But at equal output times $t_0$, the trees $(\gamma,e)$ and $(\gamma,0)$ see a group at
+  different times.
+\end{itemize}
+
+\subsection{Accuracy, cost, limits}
+\label{ssec:lr_accuracy}
+
+The formula (\ref{eq:lr_exact}) agrees with simulated noise that was sent through pirate's
+dedisperser, to 0.04\% or better in each range of DM. The errors of the approximation
+(\ref{eq:lr_result}), relative to (\ref{eq:lr_exact}), are:
+\begin{center}
+\small
+\begin{tabular}{p{0.46\textwidth} cccc}
+\toprule
+ & \multicolumn{3}{c}{$\gamma = 0$, DM range} & \\
+ & 26--53 & 53--211 & $> 211$ & $\gamma \ge 1$ \\
+\midrule
+one channel has all the noise: variance, worst of all channels and all cells & $-2.5\%$ & $-3.5\%$ &
+  $-3.4\%$ & $-4.0\%$ \\
+the same without the guard & $-59\%$ & $-60\%$ & $-57\%$ & $-59\%$ \\
+\midrule
+12 hours of real CHIME noise states: variance, lowest of all outputs & $-0.9\%$ & $-0.4\%$ &
+  $-0.8\%$ & $-0.2\%$ \\
+the same: events lost & 1.8\% & 0.4\% & 0.1\% & 0.3\% \\
+events lost without the guard & 1.1\% & 0.2\% & 0.03\% & 0.04\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+{\em Conditions.} The noise states are averages over 4 s, from two days of one telescope. Flagged
+subbands are left out. ``Without the guard'' means: no square root, and plain means over the
+8 points for $C^{\rm sub}$ and $C^{\rm out}$. ``Events lost'' compares with a search that divides
+every output by its exact $\sigma$ and has the same threshold, if the number of sources above a flux
+$S$ goes like $S^{-3/2}$. Over all outputs above DM 26, the loss is 0.22\% (without the guard,
+0.05\%). At DM 26--53, more than half of it comes from the width of the cells.
+
+{\bf Real data.} In 12 beams of CHIME data, the measured variances are 0.3--0.9\% above the exact
+map times the factor $s$, in all ranges of DM above 26. Without $s$, the excess is up to 6.6\%.
+
+{\bf Cost.} The tables take 4 s to compute (8 CPU threads, no GPU) and 170 MB. Applying them to 200
+beams takes 8 to 14 ms on one L40S. For CHORD ({\tt chord\_sb2\_et.yml}, with the same spline
+nodes): 6 s, 390 MB and 12 ms; the worst single channel is $-3.9\%$, in a sample of the cells.
+
+{\bf Limits.}
+\begin{itemize}
+\item {\em The accuracy is measured, not proved.} The half sample in (\ref{eq:lr_dcross}), the
+  factor 1.1, the 8 points, the number of nodes and the thresholds of the flag were chosen by trial.
+  A new config or a new detrender needs a new test; the prototype comes with a test script that
+  takes a minute.
+\item {\em The guard is not a bound.} If a few channels at random places carry all the noise of the
+  subband, the variance can be up to 19\% too low. These cases are flagged. Two cases are not. A
+  block of 200 neighboring channels, with nothing else alive in the subband, can be 8\% too low at
+  DM 26--53. And if several hundred channels are chosen such that all of them are at the worst
+  places for one cell and the shortest kernel, the variance is 30 to 40\% too low. No natural
+  pattern came close to this: combs and ripples with periods of 2 to 32 channels gave at most 5\%.
+\item {\em Weak subbands.} If the subband is weaker than the rest of the band by a factor 100, the
+  variance can be 1\% too low; for a factor 1000, 10\%. The flag starts at 100.
+\item {\em Position in the block.} All numbers above are for the average over the output time. At a
+  fixed position relative to the time nodes, the variance differs from this average
+  (\dtnotes{Phase dependence of the variance}). For the 64-sample kernel and a single channel, the
+  worst position is 7--10\% above $\hat y$. For the real noise states, it was below 2\% in the cases
+  that were checked, but smooth test spectra gave up to 6\%.
+\item {\em Below DM 26,} single channels are not protected, and the cells are too wide
+  (\S\ref{ssec:lr_low}).
+\item {\em Not covered:} $W_F \ne 1$, $v_F$ that changes with time, and correlations other than
+  those between $F$ and $F+16$.
+\end{itemize}
 
 \clearpage
 
