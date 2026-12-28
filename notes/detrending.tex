@@ -47,65 +47,286 @@
 
 \setstretch{1.05}   % spacing between lines
 \setlength{\parskip}{2.5pt}  % spacing between paragraphs
+\makeatletter\@beginparpenalty=10000\makeatother  % no page break between a heading and the list below it
 
 \clearpage
 
-\section*{Introduction}
-\addcontentsline{toc}{section}{Introduction}
+\section{Introduction}
+\label{sec:pipeline}
 
-Before dedispersion, the intensity of each beam must be {\em detrended}: a slowly varying baseline (gain drift,
-bandpass, broadband sky and receiver changes) is subtracted, while short structure such as an FRB is kept. The
-detrender sees only the samples that the RFI mask leaves valid. The masked samples can then be {\em filled} with
-simulated noise before dedispersion. The processing chain is not settled yet, so \S\ref{sec:proj} aims to be a
-mathematical toolkit, rather than the description of one chain. The later sections describe specific detrenders that
-have been implemented in pirate.
+The real-time pipeline is currently in a state of experimentation.
+We have a few different prototype pipelines exploring different ideas:
+\begin{itemize}
+\item The {\tt fake-bonsai} pipeline, which is intended to be as similar as possible to the CHIME/bonsai
+ code written in 2018, within differences imposed by the old/new code (e.g.\ {\tt bonsai} uses trial spectral
+ indices, whereas {\tt pirate} uses a subbanded search).
+\item The {\tt regulated} pipeline, which applies smoothing operations to the data (in the ``final detrend'' stage 
+ in Fig.\ \ref{fig:pipeline}) in order to make snrmap weight estimation more robust.
+\item The {\tt jagged} pipeline, which filters the data in a way which is in principle more optimal,
+ but may make snrmap weight estimation more approximate and/or unreliable.
+\end{itemize}
+The general sequence of steps is pinned down pretty well (Fig.~\ref{fig:pipeline}).
+I'd like to refactor so that all steps before ``Dedispersion'' are implemented
+by {\tt GpuTransform} objects, but I haven't done this yet.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\node (in) at (0,1.7) {\small raw intensity $I_{ft}$};
+\node[sbox] (rfi) at (0,0) {{\bf RFI removal}\\[2pt] Computes mask $M_{\bar f t}$};
+\node[sbox] (var) at (0,-2.2) {{\bf Variance estimation}\\[2pt] Computes varest arrays $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$};
+\node[sbox] (det) at (-4.0,-5.4) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (wt) at (4.0,-5.4) {{\bf Snrmap weights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-8.5) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node[sbox] (grp) at (0,-10.8) {{\bf Grouping}\\[2pt] Computes list of events};
+\draw[arr] (in) -- (rfi);
+\draw[arr] (rfi) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$} (var);
+\draw[arr] ([xshift=-10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above left,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (det.north);
+\draw[arr] ([xshift=10mm]var.south) -- ++(0,-0.8) -| node[pos=0.5,above right,lab]{$M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$, $\cdots$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr, dashed] (dd.north) |- node[pos=0.25,left,lab,font=\footnotesize]{output variances,\\ previous chunk?} (wt.west);
+\draw[arr] (dd) -- node[right,lab]{$y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$} (grp);
+\end{tikzpicture}
+\caption{The stages of the real-time pipeline, for one beam. Arrows show the arrays that flow from one stage to the next.
+The dashed arrow is only present in some prototype pipelines.}
+\label{fig:pipeline}
+\end{figure}
+
+\clearpage
+
+\par\noindent
+{\bf RFI removal.} 
 
 \begin{itemize}
-\item \S\ref{sec:proj} is mathematical. It introduces {\em projection detrenders}, which subtract a weighted
-  least-squares fit of a fixed set of slowly varying modes, and derives their properties (\S\ref{sec:proj_def}). It
-  defines the modes that we use by default, cubic splines in time and in frequency (\S\ref{sec:proj_splines}). It then
-  shows how to fill masked data so that the result has exactly the statistics of unmasked noise (\S\ref{sec:proj_fill}),
-  and discusses a second detrender that is applied after the fill (\S\ref{sec:proj_outer}).
-\item \S\ref{sec:pipeline} outlines the steps of the real-time pipeline, and the different approaches that we are currently
-  experimenting with.
-\item \S\ref{sec:jd} describes the projection detrender that pirate has: {\tt GpuJointDetrender}, a joint
-  least-squares fit of cubic splines in time (per channel) and in frequency (per time sample), solved
-  iteratively by CUDA kernels. It covers the fit window, the solver, every numerical choice, and the kernels.
-\item \S\ref{sec:mf} describes {\tt MaskFillingJointDetrender}, which fills the mask as in \S\ref{sec:proj_fill}, with the
-  fits of \S\ref{sec:jd}. Its central design goal is that the data it outputs carry slowly varying weights
-  (\S\ref{sec:mf_intro}).
-\item \S\ref{sec:bd} lists the known cases where the numerics break down or depart from the exact projection,
-  each with a recipe to reproduce it.
+
+\item
+Starting from the raw intensity $I_{ft}$, compute a boolean RFI mask $M_{\bar f t}$.
+The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
+for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
+
 \end{itemize}
 
-{\bf Status (2026-12-22).} Everything described here is in pirate (branch alt2). {\tt GpuJointDetrender} replaces the
-CHIME pipeline's two detrender pairs in {\tt configs/chimefrb/rfi\_21\_03\_07b.yml} (``07b'', or chain b). That chain
-still fills masked samples with plain white noise (\cfnotes{The mask filler}). {\tt
-rfi\_21\_03\_07c.yml} (``07c'', or chain c) ends in a {\tt MaskFillingJointDetrender} instead.
+\par\noindent
+{\bf Variance estimation and ``varest'' arrays.} 
 
-{\bf The older detrenders.} pirate's earlier detrenders -- the moving local polynomial fit Lps1d, the fixed-lag
-Kalman filter Kf1d, and the 2-d spline detrender Lps2d -- are not described in these notes. None of them is a
-projection, so Theorem~E does not apply to them; the approach of these notes supersedes them, although their code
-is kept for now. The old CHIME detrenders (a polynomial in time, then a spline in frequency) are described in
-\cfnotes{Back to 16K: applying the mask, and detrending}.
+\begin{itemize}
 
-{\bf Where the evidence is.} The theorems were derived, and checked numerically, in a study of the mask fill
-(2026-12-18/19); the solver and the kernels come from a GPU proof of concept (2026-12-19) and its port to
-pirate (2026-12-21). {\tt MaskFillingJointDetrender} was designed, built and validated on 2026-12-22. The scripts and
-reports are outside the repository, in the scratch directory
-\texttt{\textasciitilde/ch/scratch/}: \texttt{detrend\_invisibility/} (the study; its {\tt NOTATION.md} fixes
-the notation used here), \texttt{spline\_detrender\_poc/} (the proof of concept),
-\texttt{joint\_detrender\_pirate/} (the port) and \texttt{mask\_filling\_joint\_detrender/} (the mask-filling
-detrender; start from its {\tt README.md}). Numbers quoted from them are marked as {\em exact} (linear algebra
-for the stated mask), {\em MC} (Monte Carlo) or {\em measured} (a run of the code). Scratch paths below are
-relative to \texttt{\textasciitilde/ch/scratch/}.
+\item
+Starting from $I_{ft}$ and $M_{\bar f t}$, we estimate the variance
+$V_{f \bar t}$. The $V$ array is downsampled in time, relative to the intensity (currently by a factor 32).
+The 32-sample time bin in which $V$ is constant is called a ``vbin''.
 
-Appendix~\ref{app:notation} collects the notation.
+\item
+The output of this step consists of one or more ``varest'' arrays.
+We define a varest array to be any array which has shape $(N_{\rm freq}, N_{\rm time}/32)$.
+The details of the varest arrays depend on the specific pipeline.
+For example, a pipeline may emit $V,W$, where $W$ is a ``data weights'' array which will be applied
+to the intensity $I_{ft}$ before dedispersion.
+
+\item
+This step is more complicated than it sounds! Some issues to think about include the following.
+Should we try to weight channels by inverse variance (more optimal) or not (more robust to dead channels)?
+How should we handle vbins where the variance estimate is unreliable (too much RFI masking or dead channel detected)?
+(One approach is to set $W=0$ for the vbin, which we refer to as ``zero-weighting'', since we try to reserve
+the term  ``masking'' to refer to the RFI mask.)
+Zero-weighting is critical if we're inverse variance weighting.
+Must $V$ and $W$ be slowly varying in time?
+
+\end{itemize}
+
+\par\noindent
+{\bf Final detrend.}
+
+\begin{itemize}
+
+\item
+We go back to the original raw intensity data $I_{ft}$ and apply a detrending operation that depends
+on the mask $M_{\bar f t}$ and the weights $W_{f \bar t}$. Here there are a few possibilities, which
+we write in the notation of \S\ref{sec:proj}. (Briefly, the operator $D_X$ subtracts a smooth baseline, obtained from a
+least-squares fit with weights $X$. The baseline is a sum of smooth functions of time and smooth functions of frequency. In
+$D_X^{(t)}$ or $D_X^{(f)}$, only one of the two is fitted.) 
+
+\item
+The simplest choice is just the joint detrender:
+\begin{equation}
+x = MW D_{MW} I
+\end{equation}
+
+\item
+Another possibility is to detrend in time, then detrend in frequency, without doing the full-blown joint fit.
+\begin{equation}
+x = MW D_{MW}^{(f)} D_{MW}^{(t)} I
+\end{equation}
+The joint fit $X D_X$ removes every baseline exactly, but it needs an iterative solver,
+which can fail to converge. The sequential fit $X D_X^{(f)} D_X^{(t)}$ needs no iteration. The two are equal if $X$ is
+separable, $X_{ft} = u_f v_t$, since the time and frequency projections then commute. Otherwise, the sequential fit
+removes frequency baselines only approximately.
+
+\item
+Finally, another possibility is to perform the ``mask fill'' (\S\ref{sec:proj_fill}) and add Gaussian noise, as
+\begin{equation}
+x = {\mathcal O} z  \hspace{1.5cm} \mbox{where } z = M D_{MN^{-1}} I - M B_{MN^{-1}} n'' + (1-M) n'
+\end{equation}
+where $\mathcal O = W D_W$ or $\mathcal O = W D_W^{(f)} D_W^{(t)}$. Note that $\mathcal O$ does not contain the mask.
+Here, $N$ is the noise covariance (estimated by $B$), and $n',n''$ are simulated noise.
+
+\end{itemize}
+
+\par\noindent
+{\bf Snrmap weights.}
+
+\begin{itemize}
+
+\item
+The $x_{ft}$ array is one of two inputs to the dedispersion transform.
+The other input is the ``snrmap weight'' array $w_{\beta\bar t}$,
+which ensures that the dedispersion transform output is an snrmap which is correctly
+normalized to ``sigmas''.
+See \ddnotes{Peak-finding} for notation; for now we just remark that $\bar t$ is a
+downsampled time, and $\beta$ is a ``flattened'' index which represents a coarse DM, 
+a frequency subband, and a peak-finding width.
+The level of time downsampling in $w_{\beta\bar t}$ is currently unrelated to the level of
+downsampling in the variance estimation stage, but I may change this.
+
+\item
+Computing $w_{\beta\bar t}$ is a major challenge.
+Indeed, this is the hardest problem that we need to solve!
+I'd say we have some promising candidates for algorithms, but I wouldn't say we've 
+conclusively solved this problem yet.
+Our different prototype pipelines use different approaches.
+Some general considerations follow.
+
+\item
+Generally speaking, it's okay if we underestimate $w_{\beta \bar t}$ in ``atypical'' situations,
+as long as $w_{\beta \bar t}$ is accurate in typical situations, but overestimating $w_{\beta \bar t}$
+leads to false positives.
+(In particular, since very low DMs turn out to be the most difficult, it may be helpful to deliberately
+underestimate $w_{\beta \bar t}$ at low DM, in order to accommodate an approximate calculation. Note
+that setting snrmap weights to zero is an extreme case that corresponds to masking low DMs completely.)
+
+\item
+Generally speaking, snrmap weight estimation is more difficult if the statistics of the $x$-array
+are rapidly varying. (For example, if the variance estimation stage includes a data weights array $W$,
+there may be a tradeoff where choosing slowly varying $W$ is less optimal, but results in more accurate
+snrmap weights downstream.)
+
+\item
+One approach is to compute $w_{\beta \bar t}$ based on the mask $M$ and varest arrays $V,W,\cdots$,
+which represent variance estimates of the intensity data $I_{ft}$ (and closely related quantities).
+Another approach is to ``fold in'' variance estimates of the dedispersion {\em output} from the
+previous time chunk.
+If this latter approach is used, then one challenge is keeping the statistics sufficiently slowly 
+varying that running estimates are valid.
+The mask-filling machinery from \S\ref{sec:proj_fill} is intended to help with this.
+
+\item
+The variance map (``varmap'') machinery ({\em variance\_map.pdf}) is intended to be a low-level ``building block'',
+to help build algorithms for estimating snrmap weights. (I'll elaborate on this later.)
+
+\end{itemize}
+
+\par\noindent
+{\bf Dedispersion.}
+
+\begin{itemize}
+
+\item
+We pass $x_{ft}$ and $w_{\beta \bar t}$ to the dedispersion transform,
+and obtain an output array (or ``coarse-grained snrmap'')
+$y_{\bar d \bar t}$, where $(\bar d,\bar t)$ are downsampled DM and time. 
+The level of time downsampling here is independent of previous stages.
+The dedispersion transform also outputs an array $\Theta_{\bar d \bar t}$ of ``argmax tokens'', which encode the
+parameters (e.g.\ frequency subband and pulse width) that maximize the SNR in each coarse-grained pixel
+(\ddnotes{The argmax token array}).
+(I'll include more details later.)
+
+\end{itemize}
+
+\par\noindent
+{\bf Grouping.}
+
+\begin{itemize}
+
+\item
+Starting from the coarse-grained snrmap $y_{\bar d \bar t}$, and the associated
+array $\Theta_{\bar d \bar t}$ of argmax tokens, we identify peaks
+in the (DM, time) plane above a threshold (typically 9$\sigma$), and output a
+list of events.
+
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\section{RFI removal (placeholder)}
+\label{sec:rfi}
+
+RFI removal is represented as an {\tt RfiMaskPipeline} object, which contains a sequence of 
+{\tt GpuTransform} objects:
+
+\begin{itemize}
+
+\item When the {\tt RfiMaskPipeline} starts, it receives a frequency-downsampled copy $I_{\bar ft}$ of the
+intensity data, and a boolean mask $M_{\bar f t}$ which is initialized to the ``packet loss'' mask: a record
+of which data is missing. (When data is missing, it is usually because an $X$-engine node is offline.)
+
+\item Inside the {\tt RfiMaskPipeline}, the {\tt GpuTransform} objects run in sequence. 
+Each transform can modify the arrays  $(I_{\bar ft}, M_{\bar f t})$ in place. 
+Our current transform chains consist of two types of objects, {\em clippers} and {\em detrenders}.
+Clipper objects enlarge the mask $M_{\bar f t}$, based on computing summary statistics from the
+current masked intensity $(I_{\bar ft}, M_{\bar f t})$, and flagging outliers.
+Detrender objects detrend the intensity data $I_{\bar f t}$ using the current mask $M_{\bar f t}$.
+
+Clippers work best if the data has been properly detrended, but detrenders work best if
+most/all the RFI has been flagged.
+For this reason, a typical transform chain consists of long sequences of clippers, 
+with occasional detrenders.
+
+\item
+At the end of the {\tt RfiMaskPipeline}, the frequency-downsampled copy $I_{\bar ft}$ is discarded,
+and the boolean mask $M_{\bar ft}$ is retained for later use.
+Thus, the {\tt RfiMaskPipeline} is a self-contained ``sub-pipeline'' of the main pipeline, running
+at lower frequency resolution, with a private copy $I_{\bar f t}$ of the intensity array which can
+be modified (detrended) freely.
+
+\end{itemize}
+
+\par\noindent
+We use coarse frequency resolution in the {\tt RfiMaskPipeline} for computational reasons.
+Since realistic RFI mask pipelines consist of many transforms, it would be expensive to run
+at full resolution.
+(Additionally, the joint detrender in \S\ref{sec:proj} turns out to be faster if the RFI
+mask has coarse frequency resolution.)
+Currently, we degrade resolution in frequency but not time, but this may change in the
+future.
+
+In CHIME, we use $N_{\rm freq}=16384$ for the intensity data $I_{ft}$,
+and $N_{\rm freq}=1024$ for the RFI mask $M_{\bar f t}$.
+This matches the upchannelization structure in the CHIME $X$-engine, where
+1024 frequency channels are received from the $F$-engine, and subsequently
+upchannelized to 16384 channels in the FRB beamformer.
+This matching is convenient, since the packet loss mask ``naturally'' has
+the same frequency resolution as the RFI mask.
+We plan to do something similar in CHORD.
+The planned CHORD upchannelization is frequency-dependent, which may complicate
+some of the transforms.
+
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \section{Projection detrenders and the mask fill}
 \label{sec:proj}
+
+Before dedispersion, the intensity of each beam must be {\em detrended}: a slowly varying baseline (gain drift,
+bandpass, broadband sky and receiver changes) is subtracted, while short structure such as an FRB is kept. The
+detrender sees only the samples that the RFI mask leaves valid. The masked samples can then be {\em filled} with
+simulated noise before dedispersion. The processing chain is not settled yet, so this section aims to be a
+mathematical toolkit, rather than the description of one chain. The later sections describe specific detrenders that
+have been implemented in pirate.
 
 \subsection{Detrending and notation}
 \label{sec:proj_notation}
@@ -295,7 +516,7 @@ So $z$ looks as if there had been neither a baseline nor a mask. The recipe may 
 the signal: at valid samples, $z$ contains the data minus a fitted baseline.
 
 {\bf Why this would be useful.} Suppose that everything that happens to $z$ afterwards is a {\em fixed} linear map
-${\cal L}$, one that does not depend on the mask: for example a second detrender (\S\ref{sec:proj_outer}), dedispersion
+${\cal L}$, one that does not depend on the mask: for example a second detrender (\S\ref{sec:pipeline}), dedispersion
 at a trial delay $\delta$, and the convolution with a peak-finding kernel $k_p$. If ${\rm Cov}(z) = N$, then ${\cal L}z$
 has covariance ${\cal L} N {\cal L}^T$, whatever the mask. So the variance that the trigger divides by follows from $N$
 alone, and nothing downstream has to know the mask. We then say that the mask is {\em invisible}.
@@ -348,7 +569,7 @@ since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\ep
   holds exactly. But a baseline in the dropped modes is not removed.
 \end{itemize}
 
-{\bf Terminology.} If $z$ is detrended again before dedispersion (\S\ref{sec:proj_outer}), we call the fit in
+{\bf Terminology.} If $z$ is detrended again before dedispersion (\S\ref{sec:pipeline}), we call the fit in
 (\ref{eq:proj_z}) the {\em inner} fit, and the second detrender the {\em outer} one.
 
 {\bf Mask filling in practice.} Three results that are useful when $z$ is computed from real data:
@@ -377,236 +598,6 @@ since $n''$ is only needed at valid samples and $n'$ at masked ones: $n'' = M\ep
   is a few tenths of a percent or less, if the fits of consecutive blocks overlap as in \S\ref{sec:jd_window}
   (measurements in \S\ref{sec:mf_validation}).
 \end{itemize}
-
-\subsection{The outer operator}
-\label{sec:proj_outer}
-
-$z$ already has the statistics of pure noise. Still, the pipeline does not dedisperse $z$, but
-\begin{equation}
-x = {\cal O} z ,
-\end{equation}
-where the {\em outer operator} ${\cal O}$ detrends once more, this time without the mask. This subsection says why,
-and which operator we chose.
-
-{\bf What is allowed.} By Theorem~E, any fixed linear map: ${\rm Cov}({\cal O}z) = {\cal O} N {\cal O}^T$ for every
-mask, so the mask stays invisible. ${\cal O}$ may contain {\em outer weights} $W$ (diagonal, $W \ge 0$), as long as they
-do not depend on the current mask. A fit weighted by the mask, $W D_{WM}$, is not allowed. In pirate, $W = W_{ft}$ is
-bonsai's slowly varying weight of each channel (\S\ref{sec:mf_intro}), which is 0 for persistently dead channels.
-
-{\bf Why it is needed: SNR.} The simplest choice would be $x = Wz$. Statistically, nothing would go wrong. But pulses
-at low DM, and wide pulses, would lose SNR. The reason is that signal and noise are treated differently:
-\begin{itemize}
-\item A pulse $s$ in the data reaches $z$ as $M D_{MN^{-1}}\, s$. The inner fit has removed its slowly varying part, and
-  nothing brings that part back.
-\item The noise of $z$ is that of data that were never detrended. The slowly varying noise is there again: in the
-  random baseline $-M B_{MN^{-1}} n''$ at valid samples, and in $n'$ at masked ones.
-\end{itemize}
-So in the slowly varying modes, $z$ has all of the noise and none of the signal. The outer detrender removes these
-modes. It costs the signal almost nothing, since the signal has lost them already.
-
-With no mask and $W = N^{-1}$, this can be made exact. Let $y = k^T x$ be any linear statistic (for example, the sum
-of $x$ along a dispersion track and over a boxcar). For $x = W z$ and for $x = W D_W z$, the response to the pulse is
-the same, $k^T W D_W\, s$, because $D_W^2 = D_W$. But the noise variances are
-\begin{equation}
-{\rm Var}(k^T W z) = k^T W k , \qquad {\rm Var}(k^T W D_W z) = k^T W D_W\, k .
-\end{equation}
-So leaving out the outer detrender multiplies the SNR by
-\begin{equation}
-\sqrt{q} , \qquad q = \frac{k^T W D_W\, k}{k^T W k} \le 1 ,
-\label{eq:proj_q}
-\end{equation}
-where $q$ is the fraction of the noise variance that survives detrending. It is small for statistics that vary slowly,
-in time or in frequency: wide pulses and low DMs. With a real mask, and pirate's $W$ and ${\cal O}$ (below), the SNR of
-$x = Wz$ relative to that of $x = {\cal O}z$ is (exact; an ordinary block of a CHIME beam, and a block with 42\% of the
-live samples masked gives the same to 0.01; \texttt{mask\_filling\_joint\_detrender/no\_outer/}):
-\begin{center}
-\small
-\begin{tabular}{rllll}
-\toprule
-DM & 1 sample wide & 8 & 48 & 192 \\
-\midrule
-1.6 & 0.63 & 0.19 & 0.08 & 0.04 \\
-13 & 0.92 & 0.73 & 0.28 & 0.14 \\
-30 & 0.96 & 0.86 & 0.49 & 0.23 \\
-100 & 0.98 & 0.94 & 0.78 & 0.43 \\
-200 & 0.99 & 0.97 & 0.85 & 0.53 \\
-\bottomrule
-\end{tabular}
-\end{center}
-The response to the pulse differs by at most 5\% between the two; the loss is all noise.
-
-{\em Remark (no information is at stake).} The best possible statistic of $z$ would ignore the slowly varying modes by
-itself. So would the best statistic of $x$: if $W > 0$ at every valid sample, both reach the SNR $\|M
-D_{MN^{-1}}s\|_{N^{-1}}$, the best that any recipe can reach that uses only valid samples and is blind to baselines. (For
-the operators ${\cal O}$ below, ${\cal O}^T W^{+} N^{-1}(M-P) = N^{-1}(M-P)$, because $A^T N^{-1} (M - P) = 0$; so the
-whitened signal $N^{-1/2}(M-P)s$ lies in the range of $N^{1/2}{\cal O}^T$.) The outer operator matters because the search
-uses simple fixed statistics, plain sums along dispersion tracks.
-
-{\bf The natural choice, $W D_W$, and its problem.} The obvious outer operator is the joint fit with weights $W$ and no
-mask, ${\cal O} = W D_W$. By Lemma~1, it has two useful properties:
-\begin{itemize}
-\item $W D_W A = 0$: every baseline left in $z$ is removed;
-\item $A^T W D_W = 0$, so $A^T x = 0$: the output has no component along any mode. The frequency modes include the
-  constant function, so the sum of $x$ over all channels is 0 at every time sample. This is why the variance of the
-  dedispersed output goes to 0 as the DM goes to 0.
-\end{itemize}
-The problem is that the joint fit is solved by iteration (\S\ref{sec:jd_solver}), and an iteration can fail. There is no
-good last resort if the {\em outer} fit fails. Setting the block's output to 0, or $W$ to 0, makes the weights jump, and
-the whole point of the mask filler is an output with slowly varying weights (\S\ref{sec:mf_intro}).
-
-{\bf Our choice: one pass.} pirate uses the time fit to $z$, followed by the frequency fit to what is left, both with
-weights $W$:
-\begin{equation}
-{\cal O} = W\, D_W^{(f)}\, D_W^{(t)} ,
-\label{eq:proj_onepass}
-\end{equation}
-in the notation of (\ref{eq:proj_tf}). There is no iteration. Each fit is a set of small independent linear systems (one
-per channel, then one per time sample) that are solved directly, so nothing can fail to converge.
-
-{\bf Proposition O (the one-pass operator).} Let $W \ge 0$ be diagonal, and ${\cal O}$ as in (\ref{eq:proj_onepass}).
-Then
-\begin{itemize}
-\item[(a)] $A_f^T {\cal O} = 0$: at every time sample, $x$ has no component along any frequency mode;
-\item[(b)] ${\cal O} A_t = 0$: every time baseline in $z$ is removed;
-\item[(c)] if $W$ is separable, $W_{ft} = u_f v_t$, then ${\cal O} = W D_W$: one pass is the joint fit.
-\end{itemize}
-
-{\em Proof.} (a) is Lemma~1(c) for the frequency fit alone, $A_f^T W D_W^{(f)} = 0$. (b): let $Y = D_W^{(t)} A_t$. By
-Lemma~1(b) for the time fit alone, $WY = 0$. Since $B_W^{(f)} Y$ depends on $Y$ only through $WY$, it vanishes too, and
-$W D_W^{(f)} Y = WY = 0$. (c): Let $\Pi$, $\Pi_t$, $\Pi_f$ be the orthogonal projectors onto the ranges of $W^{1/2}A$,
-$W^{1/2}A_t$ and $W^{1/2}A_f$. From (\ref{eq:proj_def}), $W^{1/2} B_W = \Pi\, W^{1/2}$, and the same for the two single
-fits, so $W D_W = W^{1/2} (1 - \Pi) W^{1/2}$ and ${\cal O} = W^{1/2} (1 - \Pi_f)(1 - \Pi_t) W^{1/2}$. If $W$ is
-separable, $\Pi_t$ acts on the time index alone (in every channel with $u_f > 0$, and it is 0 in the others), and $\Pi_f$
-on the frequency index alone, so they commute. Then $(1 - \Pi_f)(1 - \Pi_t)$ is the orthogonal projector onto the
-vectors orthogonal to both ranges, which is $1 - \Pi$. $\square$
-
-For a general $W$, one pass lacks two properties of $W D_W$: $A_t^T x$ is not exactly 0, and a frequency baseline in $z$
-is not removed exactly. By (c), both errors come only from the drift of $W_{ft}$ with time within a fit window, which
-bonsai's rule limits to about 0.011 (over the postpadding, $W$ is constant).
-
-{\bf Why this is good enough.}
-\begin{itemize}
-\item {\em The property that matters is exact.} (a) is what makes the variance vanish at low DM. It holds at every time
-  sample separately, so it also survives when consecutive blocks are joined. This is why the frequency fit comes {\em
-  last}. (In the code it holds for the modes that the fit does not drop, \S\ref{sec:jd_numerics}. With real weights $W_f$ none
-  is close to being dropped: in 5135 blocks of 19 CHIME beams, the smallest eigenvalue of the scaled frequency Gram matrix
-  was at least $1.1\times10^{-2}$, against a cutoff of $3\times10^{-6}$; \texttt{detrending\_notes/fit3\_modes.py}.)
-\item {\em The time property is broken anyway.} Each window keeps only its own unpadded samples. In the joined stream, a
-  time spline centered on a block boundary keeps $3\times10^{-3}$ to $8\times10^{-3}$ of its undetrended variance, for
-  $W D_W$ too. One pass adds at most $2\times10^{-9}$.
-\item {\em The dedispersed output does not notice.} For DM 0.2 to 1000 and widths of 1 to 256 samples, the output variance
-  of one pass differs from that of $W D_W$ by at most $2.4\times10^{-6}$ (relative). If $W$ drifted 40 times faster than
-  bonsai's rule allows, it would be $1.2\times10^{-4}$.
-\end{itemize}
-(Exact, with real $V_f$ and $W_f$; \texttt{mask\_filling\_joint\_detrender/separable\_outer/}.)
-
-{\bf Alternatives that we rejected.}
-\begin{itemize}
-\item {\em $W D_{\bar W}$}, where $\bar W$ is the average of $W_{ft}$ over the window. The fit's weights are then
-  constant in time, hence separable, and no iteration is needed. But $A^T W D_{\bar W} \ne 0$: even the frequency half of
-  the second property is lost, and the variance no longer vanishes at DM 0. The effect is small (up to
-  $6.5\times10^{-6}$ of the undetrended variance), but one pass avoids it at no cost.
-\item {\em $W D_W$, with $W$ frozen at its block-start value if the fit fails.} This keeps both properties. But it adds a
-  second code path that would almost never run.
-\end{itemize}
-
-{\bf Does the random baseline cost sensitivity?} The term $-M B_{MN^{-1}} n''$ adds noise to the data, so one may worry
-about the SNR. The cost is tiny. With no mask, the term is a pure baseline, and the outer operator removes it (up to the
-tiny errors above). What survives comes only from the masked samples, where the term was not added. The shares of the output's noise variance
-(exact, over DM 1.6--100 and widths of 1--192 samples; \texttt{mask\_filling\_joint\_detrender/npp\_cost/}):
-\begin{center}
-\small
-\begin{tabular}{lllll}
-\toprule
-block & masked (live channels) & the fill $n'$ & the $n''$ term & SNR cost of $n''$ \\
-\midrule
-ordinary & 3.8\% & 3.2--4.5\% & 0.05--0.11\% & 0.02--0.05\% \\
-strong RFI episode & 42\% & 52--65\% & 0.7--7.5\% & 0.3--3.8\% \\
-\bottomrule
-\end{tabular}
-\end{center}
-The shares are the same for $W D_W$ and for one pass. Leaving the $n''$ term out would recover this small cost, but the
-variance would then depend on the mask: in the RFI episode it would be up to 7.5\% too low.
-
-{\bf The trigger normalization} must use the variance {\em after} the outer operator, ${\cal L} N {\cal L}^T$ with ${\cal
-L}$ including ${\cal O}$. The outer operator suppresses it strongly at low DM and for wide kernels. (For a 64-sample
-kernel after CHIME's detrenders, $U$ is 1\% of its value without detrending at DM 3.2, and 30\% at DM 52.) How far
-bonsai's running normalization accounts for this is in \S\ref{sec:mf_validation}.
-
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-
-\section{Global structure of the real-time pipeline}
-\label{sec:pipeline}
-
-\subsection{Overview}
-
-The real-time pipeline is currently in a state of experimentation, where I'm trying different ideas.
-However, the general sequence of steps is pinned down pretty well:
-\begin{enumerate}
-
-\item {\bf RFI removal.} Starting from the raw intensity $I_{ft}$, compute a boolean RFI mask $M_{\bar f t}$.
-The RFI mask is downsampled in frequency, relative to the intensity (e.g.\ in CHIME we use $N_{\rm freq}=16384$
-for $I_{ft}$ and $N_{\rm freq}=1024$ for $M_{\bar f t}$).
-
-\item {\bf Variance and weight estimation.} Starting from $I_{ft}$ and $M_{\bar f t}$, we estimate the variance
-$V_{f \bar t}$, and assign data weights $W_{f \bar t}$ that will be applied to the data before dedispersing.
-The $V,W$ arrays are downsampled in time, relative to the intensity (currently by a factor 32).
-The 32-sample time bin in which V and W are constant is called a ``vbin''.
-
-This step is more complicated than it sounds! Some issues to think about include the following.
-Should we try to weight channels by inverse variance (more optimal) or not (more robust to dead channels)?
-How should we handle vbins where the variance estimate is unreliable (too much RFI masking or dead channel detected)?
-(One approach is to set $W=0$ for the vbin, which we refer to as ``zero-weighting'', since we try to reserve
-the term  ``masking'' to refer to the RFI mask.)
-Zero-weighting is critical if we're inverse variance weighting.
-Must $V$ and $W$ be slowly varying in time?
-
-\item {\bf Final detrend.}
-We go back to the original raw intensity data $I_{ft}$ and apply a detrending operation that depends
-on the mask $M_{\bar f t}$ and the weights $W_{f \bar t}$. Here there are a few possibilities. The
-simplest choice is just the joint detrender:
-\begin{equation}
-x = MW D_{MW} I
-\end{equation}
-Another possibility is to detrend in time, then detrend in frequency, without doing the full-blown joint fit.
-\begin{equation}
-x = MW D_{MW}^{(f)} D_{MW}^{(t)} I
-\end{equation}
-Finally, another possibility is to perform the ``mask fill'' and add Gaussian noise, as 
-\begin{equation}
-x = {\mathcal O} z  \hspace{1.5cm} \mbox{where } z = M D_{MN^{-1}} d - M B_{MN^{-1}} n'' + (1-M) n'
-\end{equation}
-where $\mathcal O = W D_W$ or $\mathcal O = W D_W^{(f)} D_W^{(t)}$. Note that $\mathcal O$ does not contain the mask
-(\S\ref{sec:proj_outer}).
-
-\item {\bf Snrmap weights and dedispersion.}
-We pass the $x_{ft}$ array to the dedispersion transform, and compute the output array (or ``coarse-grained snrmap'')
-$y_{\bar d \bar t}$, where $(\bar d,\bar t)$ are downsampled DM and time. (The level of time downsampling
-here is independent of the level of downsampling in the variance estimation stage.)
-
-There is a major challenge here: figuring out how to normalize the dedispersion output to ``sigmas''.
-Indeed, this is the hardest problem that we need to solve, and it isn't solved yet!
-I'm experimenting with two basic approaches: ``weight prediction'', and ``running estimates''.
-
-In the ``weight prediction approach'', we try to predict the snrmap weights $w_{\beta \bar t}$ that are
-applied in the current dedispersion kernels (\ddnotes{Peak-finding}), so that the dedispersion
-kernel output is an snrmap which is automatically normalized to sigmas.
-(We'll sometimes call $W_{f \bar t}$ the ``data'' weights, and $w_{\beta \bar t}$ the ``snrmap'' weights,
-to avoid confusion.)
-This is appealing and efficient, but requires us to find an algorithm for computing  $w_{\beta \bar t}$
-from the arrays $M$, $V$, $W$, $\cdots$.
-We're experimenting with candidates for such an algorithm, but I wouldn't say we've solved this
-problem yet.
-Generally speaking, it's okay if we underestimate $w_{\beta \bar t}$ in ``atypical'' situations,
-as long as $w_{\beta \bar t}$ is accurate in typical situations, but overestimating $w_{\beta \bar t}$
-leads to false positives.
-
-In the ``running estimates approach'', we keep running estimates of the dedispersion transform output
-variances, which are used to normalize the outputs.
-One challenge is keeping the statistics sufficiently slowly varying that running estimates are valid.
-The mask-filling machinery from \S\ref{sec:proj_fill} is intended to help with this.
-
-\end{enumerate}
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -741,8 +732,8 @@ are cheap to factor. The coupling $C$ is the expensive part: it connects every c
 alone (each channel separately), and $B_X^{(f)} = A_f G_b^- A_f^T X$, the frequency fit alone (each sample separately),
 where $G^-$ is the generalized inverse of \S\ref{sec:jd_numerics}. They are the $X$-orthogonal projections onto $V_t =
 {\rm range}(A_t)$ and $V_f = {\rm range}(A_f)$, and the joint fit $B_X$ is the $X$-orthogonal projection onto $V_t + V_f$.
-On a separable weighting ($X_{ft} = m_f n_t$) they commute, the joint residual is $D_X^{(f)} D_X^{(t)} d$
-(Proposition~O(c)), and the solver of \S\ref{sec:jd_solver} converges in one iteration. A sequential pair (a time fit,
+On a separable weighting ($X_{ft} = m_f n_t$) they commute, the joint residual is $D_X^{(f)} D_X^{(t)} d$,
+and the solver of \S\ref{sec:jd_solver} converges in one iteration. A sequential pair (a time fit,
 then a frequency fit) computes this product under any weighting, so it equals the joint fit only when the two projections
 commute.
 
@@ -922,10 +913,10 @@ time fit alone, and $z = G_b^- r_0$ is the frequency fit to the time-detrended d
 \begin{equation}
 d - A_t a - A_f z = D_X^{(f)} D_X^{(t)}\, d ,
 \end{equation}
-which is the one-pass detrender of \S\ref{sec:proj_outer}. With the option {\tt one\_pass}, the kernels stop there, and
+which is the sequential fit of \S\ref{sec:pipeline}. With the option {\tt one\_pass}, the kernels stop there, and
 the output is computed with $z$ in place of $b$. This is {\em not} the result of one CG iteration ({\tt maxiter = 1}): an
-iteration ends with an update of $a$, i.e.\ with a time fit, so the frequency property of Proposition~O(a) is lost
-(unless the weights are separable).
+iteration ends with an update of $a$, i.e.\ with a time fit, so the output is no longer orthogonal to the frequency
+modes (unless the weights are separable).
 
 \subsection{Regulators, precision and numerical safeguards}
 \label{sec:jd_numerics}
@@ -1236,7 +1227,7 @@ weights and noise of uniform variance, no output sample with variance above the 
 
 {\tt MaskFillingJointDetrender} is a chimefrb transform (a {\tt GpuTransform}). It carries out the posterior-sample
 fill of \S\ref{sec:proj_fill}, with the regularized noise model of Appendix~\ref{app:reg} and the outer operator of
-\S\ref{sec:proj_outer}, using the joint spline fit of \S\ref{sec:jd} three times. It is the last element of the chain
+\S\ref{sec:pipeline}, using the joint spline fit of \S\ref{sec:jd} three times. It is the last element of the chain
 {\tt configs/chimefrb/rfi\_21\_03\_07c.yml}, where it replaces the pair {\tt GpuJointDetrender} + {\tt
 BonsaiMaskFiller} that ends {\tt rfi\_21\_03\_07b.yml}. (The command {\tt pirate\_frb cfrb mask\_filling\_chain} makes 07c
 from 07b.) The {\tt RfiMaskPipeline} before it is 07b's. Its code:
@@ -1300,7 +1291,7 @@ least 400 s to change by 1). Dedispersion, peak finding and the trigger normaliz
 mechanism that makes $W$ jump is therefore a design error, even where the theorems would allow it. This goal drives
 several decisions:
 \begin{itemize}
-\item {\em An outer operator that cannot fail:} one pass instead of the iterated joint fit (\S\ref{sec:proj_outer}).
+\item {\em An outer operator that cannot fail:} one pass instead of the iterated joint fit (\S\ref{sec:pipeline}).
 \item {\em A failed fit masks the block; it does not set $W$ to 0} (\S\ref{sec:mf_failed}).
 \item {\em No zeroing where the floor binds.} Setting $W = 0$ where $\hat N \ne N$ would make the output exact
   (Appendix~\ref{app:reg}), but it would switch channels in and out segment by segment. So $W = W_{ft}$ there too, and the
@@ -1310,7 +1301,7 @@ several decisions:
   an 8-channel subband containing a floored channel, and at most 0.16\% for any other single channel.
 \item {\em Weights per 32-sample segment.} $\hat N$ and $W$ follow bonsai's 32-sample updates instead of being
   held constant over a block, which would make $W$ step at every block boundary.
-\item {\em No mask in the outer fit} (\S\ref{sec:proj_outer}).
+\item {\em No mask in the outer fit} (\S\ref{sec:pipeline}).
 \item {\em Dead channels} need no separate step: as in bonsai, a channel that stays masked has its $W_{ft}$ decay to
   0 at the same slow rate, and a channel that has never been valid has $W = 0$.
 \end{itemize}
@@ -1362,7 +1353,7 @@ $V$ for good.
 
 The obvious alternative, setting the output to 0, would leave a 4-s hole in the effective weights ($W$ jumping to 0 and
 back) that the variance record does not see. And $W n'$ without the outer detrender is not an option either: it would lack
-the outer detrender's suppression of the variance (\S\ref{sec:proj_outer}).
+the outer detrender's suppression of the variance (\S\ref{sec:pipeline}).
 
 \subsection{Implementation notes}
 \label{sec:mf_kernels}
@@ -1989,10 +1980,9 @@ $d$, $d_{ft}$ & one beam's intensity, as a vector or as an array (channel $f$, s
 $\eta$, $N$ & the noise of $d$; its covariance, diagonal and positive & \ref{sec:proj_notation} \\
 $M$, $M_{ft}$ & RFI mask, diagonal; 1 valid, 0 masked & \ref{sec:proj_notation} \\
 $X$ & a weighting, diagonal: for example $MN^{-1}$ (inner fit), $W$ (outer fit), $MW$ (the kernels) & \ref{sec:proj_notation} \\
-$W$ & weights, diagonal, $W \ge 0$: outer weights in \S\ref{sec:proj}, the kernels' weight array in \S\ref{sec:jd} & \ref{sec:proj_outer}, \ref{sec:jd_overview} \\
+$W$ & weights, diagonal, $W \ge 0$: data weights in \S\ref{sec:pipeline}, the kernels' weight array in \S\ref{sec:jd} & \ref{sec:pipeline}, \ref{sec:jd_overview} \\
 ${\cal L}$ & any fixed linear map applied to $z$ & \ref{sec:proj_fill} \\
-${\cal O}$ & the outer operator, the first part of ${\cal L}$: in pirate $W D_W^{(f)} D_W^{(t)}$ & \ref{sec:proj_outer} \\
-$q$ & fraction of a statistic's noise variance that survives detrending & \ref{sec:proj_outer} \\
+${\cal O}$ & the outer operator, applied after the mask fill: $W D_W$ or $W D_W^{(f)} D_W^{(t)}$ & \ref{sec:pipeline} \\
 $B_X$, $D_X$ & baseline operator; detrending operator $1 - B_X$ & \ref{sec:proj_notation} \\
 $B_X^{(t)}$, $D_X^{(t)}$; $B_X^{(f)}$, $D_X^{(f)}$ & the same for the time fit alone; for the frequency fit alone & \ref{sec:proj_def} \\
 $A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
