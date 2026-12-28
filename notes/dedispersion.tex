@@ -660,6 +660,9 @@ Each element of the \verb|coarse_snr| array is a {\em coarse SNR}, defined by ta
 a maximum over a certain set of parameters: frequency subbands, pulse widths, fine-grained DMs,
 and fine-grained arrival times. The \verb|argmax_token| array consists of integer
 {\em argmax tokens} which encode the ``winning'' parameters, that are responsible for the max snr.
+We denote the \verb|argmax_token| array by $\Theta_{\bar d \bar t}$, where the coarse-grained DM index
+$0 \le \bar d < {\tt ndm\_out}$ and time index $0 \le \bar t < {\tt nt\_out}$ are the same as for
+the \verb|coarse_snr| array.
 
 Before writing down the argmax token encoding, recall from \S\ref{sec:peak_finding}, \S\ref{ssec:dedispersion_output_arrays}
 that the DM downsampling factor is of the form $D_{\rm ds} = 2^{R+K}$.
@@ -668,7 +671,7 @@ and we introduce a new index $0\le \mu < 2^K$ for the remaining $K$ bits.
 
 In this notation, the token encoding is:
 \begin{equation}
-\big(\mbox{32-bit {\tt argmax\_token}}\big)
+\Theta_{\bar d \bar t} \; \big(\mbox{32-bit integer}\big)
  = \, \mbox{\tt (t) | (p << 8) | (c << 13) | (m << 16) | (mu << 24)}
 \end{equation}
 where $0 \le t < T_{\rm ds}$ (8 bits) is a fine-grained arrival time,
@@ -1596,6 +1599,7 @@ $T_{\rm in}$ & {\tt nt\_in}, input time samples per chunk & \ref{sssec:output_pa
 $T_{\rm ds}$, $D_{\rm ds}$ & {\tt time\_downsampling}, {\tt dm\_downsampling}: coarse-graining factors in peak-finding, with $D_{\rm ds} = 2^{R+K}$ & \ref{sssec:output_params} \\
 $d_{\rm min}$, $d_{\rm max}$ & full-band delay range searched by a tree, in time samples before downsampling & \ref{sssec:output_shapes} \\
 {\tt ndm\_out}, {\tt nt\_out} & shape of the {\tt coarse\_snr} and {\tt argmax\_token} arrays & \ref{sssec:output_shapes} \\
+$\Theta_{\bar d \bar t}$ & {\tt argmax\_token} array, with $0 \le \bar d < {\tt ndm\_out}$ and $0 \le \bar t < {\tt nt\_out}$ & \ref{sssec:argmax_token} \\
 $D_{\rm core}$, $c$ & internal time-downsampling factor of the peak-finding kernel; token field $\log_2(D_{\rm core})+1$ & \ref{sssec:argmax_token} \\
 }
 

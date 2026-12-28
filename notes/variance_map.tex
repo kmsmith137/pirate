@@ -297,7 +297,7 @@ blocks, and channels whose estimated variance is nearly 0, change the output var
 tenths of a percent at most. Also, the simulated noise at masked samples has the {\em estimated}
 variance, which can differ from the true one.
 
-{\bf The outer operator} (\dtnotes{The outer operator}). The dedisperser's input is $x = {\cal O}
+{\bf The outer operator} (\dtnotes{Introduction}). The dedisperser's input is $x = {\cal O}
 z$, with
 \begin{equation}
 {\cal O} \;=\; W \, D_W^{(f)} \, D_W^{(t)} .
@@ -391,7 +391,8 @@ and, for each time sample, two 14-component vectors
 \label{eq:dw_etazeta}
 \end{equation}
 We assume that $G$ is invertible, which holds in practice. ($G$ is far from singular for all real
-weights that were checked; \dtnotes{The outer operator}.)
+weights that were checked: in 5135 blocks of 19 CHIME beams, the smallest eigenvalue of $G$, scaled
+to unit diagonal, was at least 0.011.)
 
 {\bf Proposition W1 (exact variance).} {\em Let $W_F$ and $V_F$ be constant in time. Then}
 \begin{align}

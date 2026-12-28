@@ -3,7 +3,7 @@
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 ``test_mask_filling_recipe()`` checks the numpy reference, ReferenceMaskFillingJointDetrender, against
-the theory (notes/detrending.tex, section 1): for a random mask, variances V and weights W, it forms
+the theory (notes/detrending.tex, section 2): for a random mask, variances V and weights W, it forms
 the exact covariance matrix of the filled data z and of the output x, by applying the reference's
 fits to every unit vector, and compares it with what the theorems say, with projections computed
 independently of the reference. This checks every sign, weight and noise variance of the recipe, to
