@@ -37,7 +37,7 @@ struct MfArgs
     JdArgs jd;            // the fits' arguments: geometry, the transform's arrays, the fits' scratch
     float var_weight, w_clamp;
     float variance_floor;
-    float *var_est;       // (B, 3, F): V, D, W at the block end
+    float *bonsai_varest; // (B, 3, F): V, D, W at the block end
     unsigned long long *floored_counts;    // (B,)
 
     // Scratch.
@@ -55,7 +55,7 @@ struct MfArgs
 
 // Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1 (in the
 // intensity) on the unpadded block, one 32-sample segment after another: lane = sample. Updates
-// var_est, and writes V and W for the whole window: on the lookback from pstate, on the block as
+// bonsai_varest, and writes V and W for the whole window: on the lookback from pstate, on the block as
 // they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
 __global__ void __launch_bounds__(1024) mf_estimator(const MfArgs m)
 {
@@ -75,7 +75,7 @@ __global__ void __launch_bounds__(1024) mf_estimator(const MfArgs m)
     const float *pw = pv + (long)a.nfreq * nl;
     float *Vout = m.V + ((long)ib * a.nfreq + f) * a.nww;
     float *Wout = m.W + ((long)ib * a.nfreq + f) * a.nww;
-    float *state = m.var_est + (long)ib * 3 * a.nfreq + f;
+    float *state = m.bonsai_varest + (long)ib * 3 * a.nfreq + f;
 
     float V = state[0], D = state[a.nfreq], W = state[2L*a.nfreq];
 
@@ -124,7 +124,7 @@ __device__ __forceinline__ bool positive_bits(uint x) { return (x >= 0x00800000u
 __global__ void __launch_bounds__(256) mf_median(const MfArgs m)
 {
     const int ib = blockIdx.x, th = threadIdx.x, F = m.jd.nfreq;
-    const float *V = m.var_est + (long)ib * 3 * F;
+    const float *V = m.bonsai_varest + (long)ib * 3 * F;
     __shared__ uint hist[256];
     __shared__ uint found;          // the median's bits, from the top, known after each pass
 
@@ -229,7 +229,7 @@ __global__ void __launch_bounds__(128) mf_epilogue(const MfArgs m)
         pw[s] = m.W[row + s];
     }
     if (lane == 0) {
-        const float V = m.var_est[(long)ib * 3 * a.nfreq + f];
+        const float V = m.bonsai_varest[(long)ib * 3 * a.nfreq + f];
         if ((V > 0.0f) && (V < m.variance_floor * m.vbar[ib]))
             atomicAdd(m.floored_counts + ib, 1ULL);
     }
@@ -261,7 +261,7 @@ MaskFillingJointDetrender::MaskFillingJointDetrender(
                  0, 0, /*uses_variance_estimates=*/true),
     _fit("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
          nfreq_intervals_, maxiter_),
-    dt_sample(BonsaiMaskFiller::checked_dt_sample(name, nt_unpadded_, dt_sample_, variance_timescale_,
+    dt_sample(BonsaiMaskFiller::checked_dt_sample(class_name, nt_unpadded_, dt_sample_, variance_timescale_,
                                                   reweighting_timescale_, prelude_timescale_)),
     nt_node(nt_node_),
     nfreq_intervals(nfreq_intervals_),
@@ -272,7 +272,7 @@ MaskFillingJointDetrender::MaskFillingJointDetrender(
     mask_if_unconverged(mask_if_unconverged_),
     seed(seed_),
     maxiter(maxiter_),
-    var_weight(BonsaiMaskFiller::checked_var_weight(name, dt_sample_, variance_timescale_)),
+    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_)),
     w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample_, reweighting_timescale_)),
     nt_window(_fit.nt_window),
     _pstate_beam_stride(align_up(_fit.lookback_nelts + 2 * nfreq_ * (nt_node_/32), 32L))
@@ -313,7 +313,7 @@ void MaskFillingJointDetrender::_carve(ScratchLayout &lay, MfArgs *m) const
 
 
 void MaskFillingJointDetrender::_fill_args(MfArgs &m, Array<float> &intensity, Array<uint> &rfi_mask,
-                                           Array<float> &var_est, Array<float> &pstate,
+                                           Array<float> &bonsai_varest, Array<float> &pstate,
                                            Array<float> &scratch, long beam_id, long t0) const
 {
     m = MfArgs();
@@ -340,7 +340,7 @@ void MaskFillingJointDetrender::_fill_args(MfArgs &m, Array<float> &intensity, A
     m.var_weight = float(var_weight);
     m.w_clamp = float(w_clamp);
     m.variance_floor = float(mask_fill_variance_floor);
-    m.var_est = var_est.data;
+    m.bonsai_varest = bonsai_varest.data;
     m.floored_counts = reinterpret_cast<unsigned long long *>(floored_counts.data);
 
     ScratchLayout lay(scratch);
@@ -447,39 +447,39 @@ void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTim
 }
 
 
-void MaskFillingJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+void MaskFillingJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                                Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                                cudaStream_t stream) const
 {
-    BonsaiMaskFiller::check_beam_id_and_t0(name, nbeams, beam_id, t0);
+    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
     MfArgs m;
-    _fill_args(m, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0);
+    _fill_args(m, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0);
     _launch(m, stream, nullptr, nullptr);
 }
 
 
 void MaskFillingJointDetrender::_check_direct_launch(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                                     const Array<float> &var_est, const Array<float> &pstate,
+                                                     const Array<float> &bonsai_varest, const Array<float> &pstate,
                                                      const Array<float> &scratch) const
 {
     xassert_shape_eq(intensity, ({nbeams, nfreq, nt_padded}));
     xassert_shape_eq(rfi_mask, ({nbeams, nfreq_rfi, nt_padded/32}));
-    xassert_shape_eq(var_est, ({nbeams, 3, nfreq}));
+    xassert_shape_eq(bonsai_varest, ({nbeams, 3, nfreq}));
     xassert(intensity.is_fully_contiguous() && intensity.on_gpu());
     xassert(rfi_mask.is_fully_contiguous() && rfi_mask.on_gpu());
-    xassert(var_est.is_fully_contiguous() && var_est.on_gpu());
+    xassert(bonsai_varest.is_fully_contiguous() && bonsai_varest.on_gpu());
     xassert((pstate.ndim == 1) && pstate.is_fully_contiguous() && pstate.on_gpu() && (pstate.shape[0] >= pstate_nelts));
     xassert((scratch.ndim == 1) && scratch.is_fully_contiguous() && scratch.on_gpu() && (scratch.shape[0] >= scratch_nelts));
 }
 
 
 MaskFillingJointDetrender::Intermediates
-MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                            Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                            cudaStream_t stream, const Array<int> &force_fail) const
 {
-    _check_direct_launch(intensity, rfi_mask, var_est, pstate, scratch);
-    BonsaiMaskFiller::check_beam_id_and_t0(name, nbeams, beam_id, t0);
+    _check_direct_launch(intensity, rfi_mask, bonsai_varest, pstate, scratch);
+    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
     if (force_fail.size > 0) {
         xassert_shape_eq(force_fail, ({nbeams, 2}));
         xassert(force_fail.is_fully_contiguous() && force_fail.on_gpu());
@@ -488,7 +488,7 @@ MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> 
     Array<float> p = pstate.slice(0, 0, pstate_nelts);
     Array<float> s = scratch.slice(0, 0, scratch_nelts);
     MfArgs m;
-    _fill_args(m, intensity, rfi_mask, var_est, p, s, beam_id, t0);
+    _fill_args(m, intensity, rfi_mask, bonsai_varest, p, s, beam_id, t0);
     m.jd.force_fail = (force_fail.size > 0) ? force_fail.data : nullptr;
     Intermediates out;
     _launch(m, stream, nullptr, &out);
@@ -497,16 +497,16 @@ MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> 
 
 
 vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask,
-                                                       Array<float> &var_est, Array<float> &pstate,
+                                                       Array<float> &bonsai_varest, Array<float> &pstate,
                                                        Array<float> &scratch, long beam_id, long t0,
                                                        cudaStream_t stream) const
 {
-    _check_direct_launch(intensity, rfi_mask, var_est, pstate, scratch);
-    BonsaiMaskFiller::check_beam_id_and_t0(name, nbeams, beam_id, t0);
+    _check_direct_launch(intensity, rfi_mask, bonsai_varest, pstate, scratch);
+    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
     Array<float> p = pstate.slice(0, 0, pstate_nelts);
     Array<float> s = scratch.slice(0, 0, scratch_nelts);
     MfArgs m;
-    _fill_args(m, intensity, rfi_mask, var_est, p, s, beam_id, t0);
+    _fill_args(m, intensity, rfi_mask, bonsai_varest, p, s, beam_id, t0);
 
     StageTimer timer(stream);
     _launch(m, stream, &timer, nullptr);
@@ -540,7 +540,7 @@ void MaskFillingJointDetrender::time_selected()
 
     Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
     Array<float> pstate({det.pstate_nelts}, af_gpu | af_zero);
-    Array<float> var_est({B, 3, F}, af_gpu | af_zero);
+    Array<float> bonsai_varest({B, 3, F}, af_gpu | af_zero);
     Array<float> intensity({B, F, T}, af_gpu);
     Array<uint> mask({B, C, T/32}, af_gpu);
     Array<float> d0({B, F, T}, af_uhost);
@@ -570,7 +570,7 @@ void MaskFillingJointDetrender::time_selected()
     for (long i = 0; i < niter; i++) {
         intensity.fill(d0);
         mask.fill(m0);
-        const vector<double> dt = det.launch_timed(intensity, mask, var_est, pstate, scratch, 0, i*U, nullptr);
+        const vector<double> dt = det.launch_timed(intensity, mask, bonsai_varest, pstate, scratch, 0, i*U, nullptr);
         if (i < 4)
             continue;
         for (size_t s = 0; s < dt.size(); s++)

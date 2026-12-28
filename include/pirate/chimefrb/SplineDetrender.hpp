@@ -57,7 +57,7 @@ namespace chimefrb {
 // workspace is carved from the caller's scratch array, so one instance may be used from any
 // number of streams at once (with one scratch per stream).
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, bonsai_varest, pstate, scratch,
 // beam_id, t0, stream); see GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting
 // rules this class follows.
 
@@ -96,22 +96,22 @@ struct GpuSplineDetrender : public GpuTransform
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
-    //              fitted baseline is subtracted in place at EVERY channel, masked or not.
-    //              A time sample that is masked in every channel is left untouched.
+    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
+    //                  fitted baseline is subtracted in place at EVERY channel, masked or not.
+    //                  A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
     //
-    //   var_est    Unused: empty (uses_variance_estimates is false).
+    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
     //
-    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
     //
-    //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
-    //              on exit are garbage.
+    //   scratch        1-d, exactly scratch_nelts elements. Contents on entry are ignored and
+    //                  on exit are garbage.
     //
     //   beam_id, t0  Unused.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 

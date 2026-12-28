@@ -2180,7 +2180,7 @@ def cfrb_time_pipeline(args):
     nt_unpadded, not nt_padded: with postpadding, each launch processes nt_padded samples, but
     the stream advances by nt_unpadded per launch.
 
-    A chain with a mask filler (uses_variance_estimates) gets one var_est array, carried from
+    A chain with a mask filler (uses_variance_estimates) gets one bonsai_varest array, carried from
     chunk to chunk as in a stream, and is built with dt_sample = --tsamp * 1e-3 s and the file's seed.
     """
     import cupy as cp
@@ -2233,11 +2233,11 @@ def cfrb_time_pipeline(args):
         intensity = cp.empty(shape, dtype=cp.float32)
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
         scratch = cp.empty(int(chain.scratch_nelts), dtype=cp.float32)
-        # Every launch is given the same pstate (and var_est, if the chain uses it), as a stream
+        # Every launch is given the same pstate (and bonsai_varest, if the chain uses it), as a stream
         # of blocks would be. The blocks here are unrelated, so a stateful transform's history
         # means nothing, but costs the same.
         pstate = cp.zeros(int(chain.pstate_nelts), dtype=cp.float32)
-        var_est = cp.zeros((nbeams, 3, nfreq), dtype=cp.float32) if chain.uses_variance_estimates else None
+        bonsai_varest = cp.zeros((nbeams, 3, nfreq), dtype=cp.float32) if chain.uses_variance_estimates else None
         # Likewise the block's beam_id and t0 (see GpuTransform): beam 0, and a t0 that advances
         # by nt_unpadded per chunk, as in a stream of consecutive blocks.
         clock = [0]
@@ -2247,7 +2247,7 @@ def cfrb_time_pipeline(args):
                                         intensity0.nbytes, d2d, stream.ptr)
             cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
                                         rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, var_est=var_est, beam_id=0, t0=clock[0],
+            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, bonsai_varest=bonsai_varest, beam_id=0, t0=clock[0],
                          stream=stream)
             clock[0] += nt_unpadded
 
@@ -2264,7 +2264,7 @@ def cfrb_time_pipeline(args):
         print(f'{nbeams:7d} {scratch.nbytes/2**20:9.1f}M {dt:8.3f}s'
               f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
 
-        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, var_est, chain
+        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, bonsai_varest, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 

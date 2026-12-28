@@ -78,13 +78,13 @@ GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuT
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), the sizes `scratch_nelts` and `pstate_nelts`, the flag `uses_variance_estimates`,
-and the non-virtual `launch(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0,
+and the non-virtual `launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0,
 stream)`, which checks its arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender` and the two mask fillers,
 and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
-`launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
+`launch(intensity, rfi_mask, *, scratch, bonsai_varest=None, pstate=None, beam_id=None, t0=None,
 stream=None)`, keyword-only after `rfi_mask` (three of those arguments are float32 arrays and
 two are integers, so a positional call could swap them unnoticed), where `scratch=None`
 allocates one; the `check_yaml_keys()` classmethod; `__repr__`; and three declarations with
@@ -93,7 +93,7 @@ defaults that a transform overrides if it needs to (`yaml_context_keys`, `seed` 
 `GpuPythonTransform` (`pirate_frb/chimefrb/GpuPythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls (it passes everything after `rfi_mask` by
-keyword, so a python `launch_checked()` must name its parameters `var_est`, `pstate`,
+keyword, so a python `launch_checked()` must name its parameters `bonsai_varest`, `pstate`,
 `scratch`, `beam_id` and `t0`), and the docstring a python author reads.
 One that RUNS other transforms subclasses `GpuContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share, and it is the class the
@@ -174,7 +174,7 @@ slice of its own (`GpuContainerBase`). The ported transforms keep none (`pstate_
 `GpuJointDetrender` keeps a lookback there (its input at the last `nt_node` samples of the
 unpadded part), and `GpuNestedBoxClipper` a running average of what it flags, if its `memory` is on.
 A transform constructed with `uses_variance_estimates` set (the mask filler) also gets the
-per-beam variance estimates `var_est`, a float32 array of shape (nbeams, 3, nfreq) with rows
+per-beam variance estimates `bonsai_varest`, a float32 array of shape (nbeams, 3, nfreq) with rows
 V_f, D_f, W_f (the mask filler's state, below), which the caller owns like pstate. Unlike
 pstate, it is ONE array, passed whole, in chain order, to every element with the flag; a
 `Pipeline`'s flag is the `any()` of its elements', and `RfiMaskPipeline` refuses an element with
@@ -272,13 +272,13 @@ RFI mask into the one array that is dedispersed, in place: masked samples are re
 with a running estimate of the channel's variance, and every sample is multiplied by a slowly
 varying weight. It reads the mask at the chain's resolution (a fine channel is masked where its
 coarse channel is), and keeps its state per fine channel: the state (V_f, D_f, W_f) of beam b is
-`var_est[b]`, the chain's variance estimates (above), so the caller owns it, zeroes it at the
+`bonsai_varest[b]`, the chain's variance estimates (above), so the caller owns it, zeroes it at the
 start of a stream, and reads it for the variance record below. The filler runs on each block's
 unpadded part only, and leaves the postpadding and the RFI mask untouched: its running estimates
 must see every sample once, in time order, and the postpadding is the start of the next block,
 which fills it then. So it should be the last transform that changes the intensity or the mask
 (this is not enforced): a sample that a later transform masks is not filled, and a later change
-to the intensity breaks the `var_est` contract. Its random numbers are a function of (seed, beam
+to the intensity breaks the `bonsai_varest` contract. Its random numbers are a function of (seed, beam
 id, channel, absolute sample index), and nothing else, so that they do not depend on where a run
 starts, or on how it is split into launches; so it refuses a launch whose `beam_id` or `t0` is
 unknown, or whose `t0` is not a multiple of 128. A driver gets the beam id from
@@ -295,7 +295,7 @@ draw random numbers) and `chain.prelude_timescale` (the largest of the elements'
 scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
 one that ran in production, and the one we ported. The filler does not compute bonsai's record
 of the weighted variance (the record part of `bonsai::online_mask_filler`): it is a function of
-the state, so a driver copies `var_est` to the host after each block, and computes it there
+the state, so a driver copies `bonsai_varest` to the host after each block, and computes it there
 with `variance_record_from_state()` (next paragraph). The output has the frequency order of the
 input, highest first, so whatever consumes it needs to set
 `DedispersionPlan::Params::input_freq_descending`. On real data (`pirate_frb cfrb compare_runs`,
@@ -315,7 +315,7 @@ joint spline fits, `GpuJointDetrender`'s on the same window, on the GPU without 
 
 - fit 1, weighted by the mask, whose residual feeds bonsai's running estimates of variance and
   weight, V and W, one value per channel and 32 samples (the arithmetic of `BonsaiMaskFillingKernel`,
-  shared through `bonsai_device.hpp`; `var_est` holds the values at the block end, as for
+  shared through `bonsai_device.hpp`; `bonsai_varest` holds the values at the block end, as for
   `BonsaiMaskFiller`);
 - fit 2, weighted by the mask over the variance (with a floor, `mask_fill_variance_floor` times the
   median over channels), on the residual plus simulated noise that makes up for the variance that
@@ -510,12 +510,12 @@ construction, and launches the chain with the chunks' `beam_id` and the block's 
 against the saved masks (of the processed files: with postpadding, it lists the last block's
 files as not compared; a mask filler in the chain runs too, and changes no mask).
 With a chain that ends in the mask filler (any chain with `uses_variance_estimates`), it is the
-whole front end of a search: the class allocates `var_est`, zeroed at construction and carried
+whole front end of a search: the class allocates `bonsai_varest`, zeroed at construction and carried
 from block to block, and `x`, the unpadded part of the chain's output, is `ChimeDedisperser`'s
 input. `x` is the view `intensity[:, :, :nt_unpadded]`, not a copy (`ChimeDedisperser` reads
-strided rows), and the variance record comes from `var_est[0]`; without the flag both are None.
+strided rows), and the variance record comes from `bonsai_varest[0]`; without the flag both are None.
 The class runs on the stream it is given (`stream=`), by default the
-cupy stream current when it is built, as `ChimeDedisperser` does; its GPU arrays (`x`, `var_est`,
+cupy stream current when it is built, as `ChimeDedisperser` does; its GPU arrays (`x`, `bonsai_varest`,
 and the chain's output) are valid on that stream. So a driver that builds both classes, and
 does everything else, inside one `with stream:` (or all on the default stream) is correct
 without further thought: its work is queued between the `put_chunk()` that launches a block

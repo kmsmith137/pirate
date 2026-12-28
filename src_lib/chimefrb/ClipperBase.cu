@@ -31,22 +31,22 @@ namespace chimefrb {
 // hit.)
 
 
-static long _checked_nt_unpadded(const char *name, long nfreq, long nt_unpadded, long nt_postpadding,
+static long _checked_nt_unpadded(const char *class_name, long nfreq, long nt_unpadded, long nt_postpadding,
                                  long Df, long Dt, long niter, double iter_sigma)
 {
     // nbeams and nfreq >= 1 are GpuTransform's checks. The time geometry is checked first,
     // since the checks below need nt_padded.
-    const long nt_padded = GpuTransform::checked_nt_padded(name, nt_unpadded, nt_postpadding);
+    const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
 
     if (Df < 1)
-        throw runtime_error(string(name) + ": expected Df >= 1");
+        throw runtime_error(string(class_name) + ": expected Df >= 1");
     if (Dt < 1)
-        throw runtime_error(string(name) + ": expected Dt >= 1");
+        throw runtime_error(string(class_name) + ": expected Dt >= 1");
     if (niter < 1)
-        throw runtime_error(string(name) + ": expected niter >= 1 (niter counts total"
+        throw runtime_error(string(class_name) + ": expected niter >= 1 (niter counts total"
                             " passes, so niter=1 means no refinement)");
     if (iter_sigma < 0.0)
-        throw runtime_error(string(name) + ": expected iter_sigma >= 0");
+        throw runtime_error(string(class_name) + ": expected iter_sigma >= 0");
 
     // One uniform rule at every axis and every (Df,Dt). The 32 is GpuWiDownsamplingKernel's
     // output tile size and the clip kernels' warp width. It is slightly stronger than
@@ -55,7 +55,7 @@ static long _checked_nt_unpadded(const char *name, long nfreq, long nt_unpadded,
     // freedom, since the tests compare axes against each other on the same geometry.
     if ((nfreq % (32*Df)) || (nt_padded % (32*Dt))) {
         stringstream ss;
-        ss << name << ": expected nfreq divisible by 32*Df and nt_padded divisible"
+        ss << class_name << ": expected nfreq divisible by 32*Df and nt_padded divisible"
            << " by 32*Dt, got (nfreq,nt_padded)=(" << nfreq << "," << nt_padded << ") with (Df,Dt)=("
            << Df << "," << Dt << ")";
         throw runtime_error(ss.str());
@@ -87,11 +87,11 @@ static long _wrms_R(ClipperAxis axis, long B, long F_ds, long T_ds)
 }
 
 
-GpuClipperBase::GpuClipperBase(const char *name_, long nbeams_, long nfreq_, long nt_unpadded_,
+GpuClipperBase::GpuClipperBase(const char *class_name_, long nbeams_, long nfreq_, long nt_unpadded_,
                                long nt_postpadding_, ClipperAxis axis_, long Df_, long Dt_,
                                long niter_, double iter_sigma_, bool two_pass_) :
-    GpuTransform(name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
-                 _checked_nt_unpadded(name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
+    GpuTransform(class_name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
+                 _checked_nt_unpadded(class_name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
                                       niter_, iter_sigma_),
                  nt_postpadding_,
                  /*scratch_nelts=*/0,       // set in the body: the layout needs the members below

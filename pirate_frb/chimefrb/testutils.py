@@ -283,7 +283,7 @@ class ToyStatefulTransform(GpuPythonTransform):
             raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
         self.period = int(period)
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         import cupy as cp
 
         (B, F, C, T, U) = (self.nbeams, self.nfreq, self.nfreq_rfi, self.nt_padded, self.nt_unpadded)
@@ -347,7 +347,7 @@ class ToyClockTransform(GpuPythonTransform):
         b = (beam_id + cp.arange(self.nbeams, dtype=cp.int64)) % n
         return ((s[None, :] * 37 + b[:, None] * 101) % n).astype(cp.float32) * cp.float32(1.0 / 8192)
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         if (beam_id < 0) or (t0 < 0):
             raise RuntimeError(f'ToyClockTransform: expected a known beam_id and t0, got beam_id={beam_id},'
                                f' t0={t0} (-1 means that the caller did not pass it)')

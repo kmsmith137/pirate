@@ -351,12 +351,12 @@ static bool _is_power_of_two(long n)
 
 // Checks all arguments of the constructor, and returns sigma. Called after the base class is constructed,
 // so that a bad nt_unpadded is reported as such.
-static double _checked_sigma(const string &name, long nfreq, long nt_unpadded, const array<long,2> &outer,
+static double _checked_sigma(const string &class_name, long nfreq, long nt_unpadded, const array<long,2> &outer,
                              const array<long,2> &inner, double sigma, const optional<array<long,2>> &lags,
                              const optional<array<double,2>> &memory, const optional<double> &dt_sample)
 {
     stringstream ss;
-    ss << name << ": ";
+    ss << class_name << ": ";
 
     // The tests on doubles are written so that NaN fails.
     if (!_is_power_of_two(outer[0]) || !_is_power_of_two(outer[1]) || (outer[0] < 2) || (outer[1] < 2))
@@ -399,7 +399,7 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(long nbeams_, long nfreq_, long nt_unpa
                  /*scratch_nelts=*/0, /*pstate_nelts=*/0),
     outer(outer_),
     inner(inner_),
-    sigma(_checked_sigma(name, nfreq_, nt_unpadded_, outer_, inner_, sigma_, lags_, memory_, dt_sample_)),
+    sigma(_checked_sigma(class_name, nfreq_, nt_unpadded_, outer_, inner_, sigma_, lags_, memory_, dt_sample_)),
     lags(lags_),
     memory(memory_),
     dt_sample(dt_sample_),
@@ -455,7 +455,7 @@ GpuNestedBoxClipper::Workspace GpuNestedBoxClipper::_carve(ScratchLayout &lay) c
 }
 
 
-void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                          cudaStream_t stream) const
 {
@@ -541,13 +541,13 @@ void GpuNestedBoxClipper::time_selected()
             GpuNestedBoxClipper c(B, F, U, P, s.outer, s.inner, s.sigma, s.lags, s.memory, dt_sample);
             Array<float> scratch({c.scratch_nelts}, af_gpu | af_zero);
             Array<float> pstate;
-            Array<float> var_est;   // empty: uses_variance_estimates is false
+            Array<float> bonsai_varest;   // empty: uses_variance_estimates is false
             if (c.pstate_nelts > 0)
                 pstate = Array<float> ({c.pstate_nelts}, af_gpu | af_zero);
 
             KernelTimer kt(niter_timing, 1);
             while (kt.next())
-                c.launch(intensity, rfi_mask, var_est, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                c.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
 
             cout << "    outer = (" << s.outer[0] << "," << s.outer[1] << "), inner = (" << s.inner[0] << ","
                  << s.inner[1] << ")" << (s.lags ? ", lags" : "") << (s.memory ? ", memory" : "")

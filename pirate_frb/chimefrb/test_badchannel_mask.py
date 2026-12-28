@@ -484,8 +484,8 @@ def _check_arguments(cp):
     _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
                   match='expects dtype uint32')
     _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
-    _expect_raise(RuntimeError, g.launch, i, m, **s, var_est=cp.zeros((2, 3, 16), dtype=cp.float32),
-                  match="'var_est' must be empty")                                         # not a user of var_est
+    _expect_raise(RuntimeError, g.launch, i, m, **s, bonsai_varest=cp.zeros((2, 3, 16), dtype=cp.float32),
+                  match="'bonsai_varest' must be empty")                                         # not a user of bonsai_varest
     g.launch(i, m, scratch=cp.empty(0, dtype=cp.float32))                                   # empty scratch is fine
     g.launch(i, m, scratch=None)
 

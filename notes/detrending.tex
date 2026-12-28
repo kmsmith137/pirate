@@ -1254,7 +1254,7 @@ file & contents \\
 \item the intensity $d$ on the padded block ({\tt nt\_unpadded} + {\tt nt\_postpadding} samples), which is replaced
   in place;
 \item the RFI mask $M$, bit-packed at the mask resolution, as made by the {\tt RfiMaskPipeline};
-\item {\tt var\_est}, the running variance-estimate state $(V_f, D_f, W_f)$ of each channel, read and updated (the
+\item {\tt bonsai\_varest}, the running variance-estimate state $(V_f, D_f, W_f)$ of each channel, read and updated (the
   transform sets {\tt uses\_variance\_estimates}). $V_f$ is the variance, $W_f$ follows the unmasked
   fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler});
 \item {\tt pstate}: the raw lookback (\S\ref{sec:jd_window}), and $V$ and $W$ on the lookback's 32-sample segments;
@@ -1275,7 +1275,7 @@ file & contents \\
 \item the intensity, replaced by $x = {\cal O} z$ on the padded block (the unpadded part goes on to dedispersion): data
   whose only weights are the slowly varying $W_{ft}$, and whose statistics do not depend on the mask (Theorem E,
   Proposition R);
-\item {\tt var\_est} after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
+\item {\tt bonsai\_varest} after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
   normalization uses (bonsai's normalization, unchanged);
 \item the RFI mask, unchanged except after a failed fit;
 \item the next block's {\tt pstate}.

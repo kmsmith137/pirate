@@ -97,15 +97,15 @@ private:
 // GpuNestedBoxClipper (NestedBoxClipper.hpp) a running average, if its 'memory' is on.
 //
 // A transform constructed with uses_variance_estimates = true also reads or writes (or both) the
-// per-beam VARIANCE ESTIMATES, 'var_est': a float32 array of shape (nbeams, 3, nfreq), at the
+// per-beam VARIANCE ESTIMATES, 'bonsai_varest': a float32 array of shape (nbeams, 3, nfreq), at the
 // intensity's channel resolution, owned by the caller like pstate (zeroed at the start of a
-// stream, passed to every launch of it). Row var_est[b, 0, :] is V_f, a running variance
+// stream, passed to every launch of it). Row bonsai_varest[b, 0, :] is V_f, a running variance
 // estimate per channel; row 1 is D_f, its denominator, where D_f = 0 means "no estimate yet"
 // (V_f is meaningless there); row 2 is W_f, a running weight in [0, 1]. These are the three
 // numbers of BonsaiMaskFillingKernel's state (BonsaiMaskFillingKernel.hpp). The contract: after
 // the chain, W_f^2 V_f is the predicted variance of channel f of the chain's output, on the
 // unpadded part. Unlike pstate, which a container slices so that each element has its own,
-// var_est is ONE array, passed whole, in chain order, to every element with the flag: an element
+// bonsai_varest is ONE array, passed whole, in chain order, to every element with the flag: an element
 // that reads it sees what the elements before it wrote in this block, and what the elements
 // after it wrote in the previous block. (Two elements that both write it would both update it;
 // the flag cannot tell a reader from a writer, so this is not refused.)
@@ -137,21 +137,21 @@ private:
 
 struct GpuTransform
 {
-    // 'name' is the class name as python sees it, and prefixes every message this class
+    // 'class_name' is the class name as python sees it, and prefixes every message this class
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // 'uses_variance_estimates' says whether launch() needs 'var_est' (see the class comment).
+    // 'uses_variance_estimates' says whether launch() needs 'bonsai_varest' (see the class comment).
     //
     // Throws std::runtime_error on nbeams, nfreq or nfreq_rfi < 1, if nfreq is not a multiple
     // of nfreq_rfi, on scratch_nelts < 0 or pstate_nelts < 0, and on whatever
     // checked_nt_padded() below throws on.
-    GpuTransform(const std::string &name, long nbeams, long nfreq, long nfreq_rfi,
+    GpuTransform(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi,
                  long nt_unpadded, long nt_postpadding, long scratch_nelts, long pstate_nelts,
                  bool uses_variance_estimates = false);
     virtual ~GpuTransform() = default;
 
-    const std::string name;
+    const std::string class_name;
     const long nbeams;
     const long nfreq;            // channels of the intensity
     const long nfreq_rfi;        // channels of the RFI mask, a divisor of nfreq
@@ -161,10 +161,10 @@ struct GpuTransform
 
     // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
     // and both multiples of 32 (the number of time samples per word of the RFI mask). Returns
-    // nt_padded, or throws std::runtime_error with a message prefixed by 'name'. A subclass
+    // nt_padded, or throws std::runtime_error with a message prefixed by 'class_name'. A subclass
     // whose own argument checks need nt_padded calls it before the base class is constructed,
     // so that a bad geometry is reported as such rather than as a symptom in those checks.
-    static long checked_nt_padded(const std::string &name, long nt_unpadded, long nt_postpadding);
+    static long checked_nt_padded(const std::string &class_name, long nt_unpadded, long nt_postpadding);
 
     // The CUDA device that was current when the transform was constructed. A transform
     // allocates its GPU memory then, so it can only run there, and launch() throws if another
@@ -182,7 +182,7 @@ struct GpuTransform
     // transform that is stateless across blocks. NOT const, with the same rule as
     // scratch_nelts: set by the constructor, or in a subclass's body, and never changed after.
     long pstate_nelts;
-    // True if launch() needs the variance estimates 'var_est' (see the class comment): the
+    // True if launch() needs the variance estimates 'bonsai_varest' (see the class comment): the
     // transform reads them, writes them, or both.
     const bool uses_variance_estimates;
 
@@ -190,38 +190,38 @@ struct GpuTransform
     // launch_checked(). Asynchronous on 'stream'; nothing synchronizes. There are no defaults,
     // and stream=NULL is allowed.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
+    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32, fully contiguous, in GPU
-    //              memory. The format is in rfi_mask.hpp: a SET bit means good data. The
-    //              intensity at a masked sample can be anything, including NaN.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32, fully contiguous, in GPU
+    //                  memory. The format is in rfi_mask.hpp: a SET bit means good data. The
+    //                  intensity at a masked sample can be anything, including NaN.
     //
-    //   var_est    the variance estimates (see the class comment). If uses_variance_estimates:
-    //              shape (nbeams, 3, nfreq), fully contiguous, in GPU memory; read and/or
-    //              updated in place. Otherwise it must be EMPTY (size 0), which is stricter than
-    //              the rule for pstate and scratch below: an array passed to a transform that
-    //              does not use it is a caller's mistake, not a harmless extra.
+    //   bonsai_varest  the variance estimates (see the class comment). If uses_variance_estimates:
+    //                  shape (nbeams, 3, nfreq), fully contiguous, in GPU memory; read and/or
+    //                  updated in place. Otherwise it must be EMPTY (size 0), which is stricter than
+    //                  the rule for pstate and scratch below: an array passed to a transform that
+    //                  does not use it is a caller's mistake, not a harmless extra.
     //
-    //   pstate     1-d, fully contiguous, in GPU memory, with at least pstate_nelts elements:
-    //              the transform's persistent state (see the class comment). Read and updated
-    //              in place. May be any array, even an empty one, when pstate_nelts == 0. The
-    //              caller passes the same array, zeroed at the start of a stream, to every
-    //              launch of that stream, in order. The CALLER is responsible for passing a
-    //              128-byte-aligned array (this is not checked), as for scratch.
+    //   pstate         1-d, fully contiguous, in GPU memory, with at least pstate_nelts elements:
+    //                  the transform's persistent state (see the class comment). Read and updated
+    //                  in place. May be any array, even an empty one, when pstate_nelts == 0. The
+    //                  caller passes the same array, zeroed at the start of a stream, to every
+    //                  launch of that stream, in order. The CALLER is responsible for passing a
+    //                  128-byte-aligned array (this is not checked), as for scratch.
     //
-    //   scratch    1-d, fully contiguous, in GPU memory, with at least scratch_nelts
-    //              elements. May be any array, even an empty one, when scratch_nelts == 0.
-    //              Contents on entry are ignored and on exit are garbage. The CALLER is
-    //              responsible for passing a 128-byte-aligned array (this is not checked): the
-    //              sub-arrays a transform carves out of it are aligned relative to its base, so a
-    //              misaligned base misaligns them all.
+    //   scratch        1-d, fully contiguous, in GPU memory, with at least scratch_nelts
+    //                  elements. May be any array, even an empty one, when scratch_nelts == 0.
+    //                  Contents on entry are ignored and on exit are garbage. The CALLER is
+    //                  responsible for passing a 128-byte-aligned array (this is not checked): the
+    //                  sub-arrays a transform carves out of it are aligned relative to its base, so a
+    //                  misaligned base misaligns them all.
     //
-    //   beam_id    the id of the block's beam 0, -1 (unknown) or in [0, 2^32).
+    //   beam_id        the id of the block's beam 0, -1 (unknown) or in [0, 2^32).
     //
-    //   t0         the absolute index of the time sample intensity[..., 0], -1 (unknown) or >= 0
-    //              (see the class comment).
+    //   t0             the absolute index of the time sample intensity[..., 0], -1 (unknown) or >= 0
+    //                  (see the class comment).
     //
-    //   stream     CUDA stream.
+    //   stream         CUDA stream.
     //
     // No two of the five arrays may overlap. The intensity and the mask may both be modified
     // in place, as the subclass sees fit. A failed check throws std::runtime_error with a
@@ -229,17 +229,17 @@ struct GpuTransform
     //
     // Note that pstate and scratch are adjacent arrays of the same type, as are beam_id and t0,
     // so a swap at a call site compiles and passes every check above.
-    void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, ksgpu::Array<float> &var_est,
+    void launch(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, ksgpu::Array<float> &bonsai_varest,
                 ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch, long beam_id, long t0,
                 cudaStream_t stream) const;
 
     // launch_checked(): the computation. Called by launch() after the checks above, with
     // 'pstate' cut to exactly pstate_nelts elements and 'scratch' to exactly scratch_nelts
-    // (each an empty array when its size is 0), and 'var_est' as the caller passed it (an empty
+    // (each an empty array when its size is 0), and 'bonsai_varest' as the caller passed it (an empty
     // array unless uses_variance_estimates). May assume everything launch() checked, and must
     // launch asynchronously on 'stream'.
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                                ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                                 ksgpu::Array<float> &scratch, long beam_id, long t0,
                                 cudaStream_t stream) const = 0;
 };

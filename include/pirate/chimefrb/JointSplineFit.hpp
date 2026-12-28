@@ -68,9 +68,9 @@ public:
     // The kernels' iteration cap.
     static constexpr long max_iterations = 16;
 
-    // The geometry of the transform 'name' (which prefixes the error messages), with the rules in
+    // The geometry of the transform 'class_name' (which prefixes the error messages), with the rules in
     // JointDetrender.hpp. Allocates the tables on the current CUDA device.
-    JointSplineFit(const std::string &name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+    JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
                    long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter);
 
     const long nbeams;

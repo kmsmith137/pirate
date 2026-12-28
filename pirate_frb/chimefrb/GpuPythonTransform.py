@@ -31,7 +31,7 @@ class GpuPythonTransform(GpuTransform):
                 super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                 self.sigma = float(sigma)
 
-            def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+            def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
                 ...   # cupy code, in place on 'intensity' and 'rfi_mask'
 
             def to_yaml_dict(self):
@@ -65,10 +65,10 @@ class GpuPythonTransform(GpuTransform):
     - The arrays are VIEWS of the caller's arrays (new python objects on the same memory), so
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``launch_checked()`` is called with ``intensity`` and ``rfi_mask`` by position and
-      everything else BY KEYWORD, so its parameters must have exactly the names ``var_est``,
+      everything else BY KEYWORD, so its parameters must have exactly the names ``bonsai_varest``,
       ``pstate``, ``scratch``, ``beam_id`` and ``t0`` (in any order). A misnamed one is a
       TypeError at the first launch.
-    - ``var_est`` is the caller's (nbeams, 3, nfreq) float32 cupy array of variance estimates
+    - ``bonsai_varest`` is the caller's (nbeams, 3, nfreq) float32 cupy array of variance estimates
       (see :class:`GpuTransform`) if the transform was constructed with
       ``uses_variance_estimates=True``, and an empty array otherwise. It is the WHOLE array,
       shared with every other transform of the chain that uses it; read or update it in place.
@@ -131,7 +131,7 @@ class GpuPythonTransform(GpuTransform):
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
       constructor.
-    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``var_est``, from the
+    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``bonsai_varest``, from the
       constructor.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
@@ -156,7 +156,7 @@ class GpuPythonTransform(GpuTransform):
             Float32 elements of persistent state ``launch_checked()`` needs (see the class
             docstring); 0 for a transform with no state between blocks.
         uses_variance_estimates : bool, optional, keyword-only
-            True if ``launch_checked()`` reads or writes the variance estimates ``var_est`` (see
+            True if ``launch_checked()`` reads or writes the variance estimates ``bonsai_varest`` (see
             :class:`GpuTransform`); every launch must then be given them.
 
         Raises
@@ -171,7 +171,7 @@ class GpuPythonTransform(GpuTransform):
                          nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts, pstate_nelts=pstate_nelts,
                          uses_variance_estimates=bool(uses_variance_estimates))
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         """The computation, defined by the subclass. Called by :meth:`launch` after the
         arguments have been validated, with the pipeline's stream made current, ``pstate`` cut
         to exactly ``pstate_nelts`` elements and ``scratch`` to exactly ``scratch_nelts``, and
@@ -179,11 +179,11 @@ class GpuPythonTransform(GpuTransform):
         contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
 
-    def _dispatch_launch_checked(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0, stream_ptr):
+    def _dispatch_launch_checked(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0, stream_ptr):
         # Called from C++ -- GpuTransform::launch(), through the pybind11 trampoline in
         # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked,
-        # with everything after rfi_mask by keyword (var_est, pstate and scratch are all float32
-        # arrays, so a positional swap would pass every type check). 'var_est' is None when
+        # with everything after rfi_mask by keyword (bonsai_varest, pstate and scratch are all float32
+        # arrays, so a positional swap would pass every type check). 'bonsai_varest' is None when
         # uses_variance_estimates is false, 'pstate' when pstate_nelts is 0, and 'scratch' when
         # scratch_nelts is 0. Making the stream current is what lets cupy code in
         # launch_checked() run in order with the rest of the chain.
@@ -191,7 +191,7 @@ class GpuPythonTransform(GpuTransform):
 
         empty = lambda a: cp.empty(0, dtype=cp.float32) if (a is None) else a
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(intensity, rfi_mask, var_est=empty(var_est), pstate=empty(pstate),
+            self.launch_checked(intensity, rfi_mask, bonsai_varest=empty(bonsai_varest), pstate=empty(pstate),
                                 scratch=empty(scratch), beam_id=int(beam_id), t0=int(t0))
 
     def to_yaml_dict(self):

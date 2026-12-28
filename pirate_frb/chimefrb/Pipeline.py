@@ -31,10 +31,10 @@ class Pipeline(GpuContainerBase):
 
     A transform that keeps state between blocks keeps it in the caller's ``pstate`` (see
     :class:`GpuTransform`); the pipeline's ``pstate`` holds each element's, in a slice of its own
-    (see :class:`GpuContainerBase`). The variance estimates ``var_est``, by contrast, are one
+    (see :class:`GpuContainerBase`). The variance estimates ``bonsai_varest``, by contrast, are one
     array: the pipeline uses them if any element does, and passes the whole array to each element
     that does. The instance itself holds no per-launch state, so one instance may be launched on
-    several streams at once, provided each stream has its own scratch, pstate and var_est arrays.
+    several streams at once, provided each stream has its own scratch, pstate and bonsai_varest arrays.
 
     Attributes (read-only):
 
@@ -45,7 +45,7 @@ class Pipeline(GpuContainerBase):
       the transforms', since they run in sequence and share one array.
     - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
       SUM of the transforms', each padded to 128 bytes, since each keeps its own.
-    - ``uses_variance_estimates`` (bool) -- True if any of the transforms uses ``var_est``.
+    - ``uses_variance_estimates`` (bool) -- True if any of the transforms uses ``bonsai_varest``.
     """
 
     def __init__(self, transforms):
@@ -64,11 +64,11 @@ class Pipeline(GpuContainerBase):
                          uses_variance_estimates=self.any_uses_variance_estimates(transforms))
         self.transforms = transforms
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         # 'scratch' is the largest any of them needs, 'pstate' holds every one's state, and
         # the pipeline's stream is current (GpuTransform.launch() made it so), which each
         # transform's launch() defaults to.
-        self.launch_transforms(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+        self.launch_transforms(intensity, rfi_mask, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch,
                                beam_id=beam_id, t0=t0)
 
     def to_yaml_dict(self):

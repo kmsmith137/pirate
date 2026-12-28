@@ -63,7 +63,7 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 // The RFI mask is otherwise unchanged. The intensity is replaced by x on all nt_padded samples; as
 // for every transform, the postpadding's output is not meant to be used (V and W are held there).
 //
-// VARIANCE ESTIMATES. uses_variance_estimates is true: var_est (V, D, W per channel, see GpuTransform)
+// VARIANCE ESTIMATES. uses_variance_estimates is true: bonsai_varest (V, D, W per channel, see GpuTransform)
 // is the estimator's state, updated by every launch as BonsaiMaskFiller does. Channels without a V yet
 // (V = 0) get Nhat = Vbar if they have valid samples, and until any channel has one the output is 0.
 //
@@ -132,17 +132,17 @@ public:
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing. Called by
     // GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded). Overwritten with the output x.
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam with a failed fit.
-    //   var_est    shape (nbeams, 3, nfreq). Read and updated.
+    //   intensity      shape (nbeams, nfreq, nt_padded). Overwritten with the output x.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam with a failed fit.
+    //   bonsai_varest  shape (nbeams, 3, nfreq). Read and updated.
     //   pstate, scratch  as in GpuTransform.
-    //   beam_id    beam b's random numbers are those of beam id beam_id + b, which must be < 2^32.
-    //   t0         the absolute index of the first sample, a multiple of 128.
+    //   beam_id        beam b's random numbers are those of beam id beam_id + b, which must be < 2^32.
+    //   t0             the absolute index of the first sample, a multiple of 128.
     //
     // Throws if beam_id or t0 is -1 (unknown), if t0 is not a multiple of 128, or if
     // beam_id + nbeams > 2^32.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
@@ -159,14 +159,14 @@ public:
         ksgpu::Array<float> z;     // (nbeams, nfreq, nt_window): the filled data
     };
     Intermediates launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                                  ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                                   ksgpu::Array<float> &scratch, long beam_id, long t0, cudaStream_t stream,
                                   const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
     std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                     ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                                     ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                                      ksgpu::Array<float> &scratch, long beam_id, long t0,
                                      cudaStream_t stream) const;
     static std::vector<std::string> stage_names();
@@ -179,7 +179,7 @@ private:
 
     // Fills an MfArgs (what the kernels need) for one launch.
     void _fill_args(MfArgs &m, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                    ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                     ksgpu::Array<float> &scratch, long beam_id, long t0) const;
 
     // The workspace, sized (m == nullptr) or carved: the fit's, then this class's own.
@@ -190,7 +190,7 @@ private:
 
     // The argument checks of launch(), for the two entry points that bypass it.
     void _check_direct_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                              const ksgpu::Array<float> &var_est, const ksgpu::Array<float> &pstate,
+                              const ksgpu::Array<float> &bonsai_varest, const ksgpu::Array<float> &pstate,
                               const ksgpu::Array<float> &scratch) const;
 };
 

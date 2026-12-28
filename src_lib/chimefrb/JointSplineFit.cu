@@ -131,12 +131,12 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 
 
 // All the geometry rules in JointDetrender.hpp, and maxiter's. Returns nt_node.
-static long _checked_nt_node(const string &name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
                              long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter)
 {
-    const long nt_padded = GpuTransform::checked_nt_padded(name, nt_unpadded, nt_postpadding);
+    const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
     stringstream ss;
-    ss << name << ": ";
+    ss << class_name << ": ";
 
     if (nbeams < 1)
         ss << "expected nbeams >= 1, got nbeams=" << nbeams;
@@ -172,14 +172,14 @@ static long _nrow_stride(long nfreq, long nif)
     return align_up(nfreq/16 + 32*nif + 4, 32L);
 }
 
-JointSplineFit::JointSplineFit(const string &name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
                                long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter_) :
     nbeams(nbeams_),
     nfreq(nfreq_),
     nfreq_rfi(nfreq_rfi_),
     nt_unpadded(nt_unpadded_),
     nt_padded(nt_unpadded_ + nt_postpadding_),
-    nt_node(_checked_nt_node(name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
+    nt_node(_checked_nt_node(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
                              nfreq_intervals_, maxiter_)),
     nfreq_intervals(nfreq_intervals_),
     maxiter(maxiter_),

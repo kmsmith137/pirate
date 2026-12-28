@@ -20,8 +20,8 @@ namespace chimefrb {
 // chain. It runs BonsaiMaskFillingKernel (BonsaiMaskFillingKernel.hpp, which describes the
 // algorithm) on each beam of the block, IN PLACE: masked samples of the intensity are replaced by
 // noise of the channel's running variance, and every sample is multiplied by the channel's running
-// weight. The kernel's state (V, D, W per channel) is the chain's variance estimates 'var_est'
-// (see GpuTransform in Transform.hpp), so uses_variance_estimates is true: var_est[b] is beam b's
+// weight. The kernel's state (V, D, W per channel) is the chain's variance estimates 'bonsai_varest'
+// (see GpuTransform in Transform.hpp), so uses_variance_estimates is true: bonsai_varest[b] is beam b's
 // state, read and updated by every launch.
 //
 // ONLY THE UNPADDED PART of the block is filled: the running estimates must see every sample once,
@@ -29,7 +29,7 @@ namespace chimefrb {
 // postpadding samples of the intensity and the whole RFI mask are left untouched. BonsaiMaskFiller
 // should be the last transform that changes the intensity or the mask (this is not enforced): a
 // sample that a later transform masks is not filled, and a later change to the intensity breaks
-// the var_est contract (W^2 V is the predicted variance of the chain's output).
+// the bonsai_varest contract (W^2 V is the predicted variance of the chain's output).
 //
 // The fill noise is a function of (seed, beam_id + b, channel, absolute time sample), so launch()
 // needs the block's beam_id and t0 (-1, "unknown", is refused), and t0 must be a multiple of 128.
@@ -45,7 +45,7 @@ namespace chimefrb {
 // dt_sample = 0.983e-3.
 //
 // 'prelude_timescale' is not used by the transform: it is the time a driver that starts from a
-// cold state (var_est all zeros) should run the chain before its output is used, so that W settles
+// cold state (bonsai_varest all zeros) should run the chain before its output is used, so that W settles
 // (see the python property GpuTransform.prelude_timescale). Normally equal to reweighting_timescale.
 
 struct BonsaiMaskFiller : public GpuTransform
@@ -75,30 +75,30 @@ struct BonsaiMaskFiller : public GpuTransform
     // launch_checked(): asynchronously launch the kernel once per beam, and return without
     // synchronizing. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
-    //              samples; the postpadding is not touched.
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read only.
-    //   var_est    shape (nbeams, 3, nfreq): beam b's kernel state is var_est[b]. Read and updated.
+    //   intensity      shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
+    //                  samples; the postpadding is not touched.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32). Read only.
+    //   bonsai_varest  shape (nbeams, 3, nfreq): beam b's kernel state is bonsai_varest[b]. Read and updated.
     //   pstate, scratch  unused: empty.
-    //   beam_id    beam b's random numbers are those of beam id beam_id + b, which must be < 2^32.
-    //   t0         the absolute index of the first sample, a multiple of 128.
+    //   beam_id        beam b's random numbers are those of beam id beam_id + b, which must be < 2^32.
+    //   t0             the absolute index of the first sample, a multiple of 128.
     //
     // Throws if beam_id or t0 is -1 (unknown), if t0 is not a multiple of 128, or if
     // beam_id + nbeams > 2^32.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 
     // The rules and formulas above, for transforms that also run bonsai's estimator and draw its noise
     // (MaskFillingJointDetrender): the checks on nt_unpadded and the times, the two rates (var_weight
     // is checked), and launch()'s checks on beam_id and t0. They throw std::runtime_error, with
-    // messages prefixed by 'name'. checked_dt_sample() returns dt_sample.
-    static double checked_dt_sample(const std::string &name, long nt_unpadded, double dt_sample, double variance_timescale,
+    // messages prefixed by 'class_name'. checked_dt_sample() returns dt_sample.
+    static double checked_dt_sample(const std::string &class_name, long nt_unpadded, double dt_sample, double variance_timescale,
                                     double reweighting_timescale, double prelude_timescale);
-    static double checked_var_weight(const std::string &name, double dt_sample, double variance_timescale);
+    static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);
     static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);
-    static void check_beam_id_and_t0(const std::string &name, long nbeams, long beam_id, long t0);
+    static void check_beam_id_and_t0(const std::string &class_name, long nbeams, long beam_id, long t0);
 
 private:
     // One kernel for every beam: its launches differ only in their arrays and beam id.

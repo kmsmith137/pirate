@@ -26,7 +26,7 @@ class ChimeRunningWeights:
 
         for each chunk:
             cd.process_chunk(x)
-            vbar = variance_record_from_state(var_est[0], rw.nfreq_bins)   # the chain's, after the chunk
+            vbar = variance_record_from_state(bonsai_varest[0], rw.nfreq_bins)   # the chain's, after the chunk
             rw.update(vbar, cd.acc)
             ... this chunk's triggers: cd.coarse_snr[itree], with rows rw.mask_rows[itree] zeroed
             for itree in range(rw.ntrees):
@@ -113,7 +113,7 @@ class ChimeRunningWeights:
         ----------
         vbar : array_like
             Shape ``(nfreq_bins,)``, finite and ``>= 0``: the record entry for the chunk,
-            :func:`variance_record_from_state` of the chain's variance estimates ``var_est[0]``
+            :func:`variance_record_from_state` of the chain's variance estimates ``bonsai_varest[0]``
             (the mask filler's state) after it.
         acc : list of numpy.ndarray or cupy.ndarray
             One per tree: ``ChimeDedisperser.acc``, the chunk's sum of squares of the

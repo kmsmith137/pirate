@@ -75,7 +75,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     const double sigma;            // step-3 threshold, in units of sd(variances)
     const long warps_per_block;    // 4, 8, 16 or 32; step 4 only
 
-    // Inherited from GpuClipperBase and GpuTransform: name, nbeams, nfreq, nfreq_rfi
+    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_rfi
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, two_pass;
     // the derived geometry F_ds, T_ds, wrms_L, wrms_R (the rows per beam are wrms_R /
     // nbeams); scratch_nelts; launch(); and niter and iter_sigma, which are always 1 and 0
@@ -86,25 +86,25 @@ struct GpuStdDevClipper : public GpuClipperBase
     //
     // All arrays are fully contiguous, and in GPU memory.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
-    //              be anything, including NaN, where masked.
+    //   intensity      shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
+    //                  be anything, including NaN, where masked.
     //
-    //   rfi_mask   shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //              PLACE: bits are cleared in whole rows where the clip fires, and no bit is
-    //              ever set.
+    //   rfi_mask       shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //                  PLACE: bits are cleared in whole rows where the clip fires, and no bit is
+    //                  ever set.
     //
-    //   var_est    Unused: empty (uses_variance_estimates is false).
+    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
     //
-    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
     //
-    //   scratch    1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
-    //              and on exit are garbage.
+    //   scratch        1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
+    //                  and on exit are garbage.
     //
     //   beam_id, t0  Unused.
     //
-    //   stream     CUDA stream.
+    //   stream         CUDA stream.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 

@@ -71,14 +71,14 @@ class GpuTransformInjections:
     :class:`GpuNestedBoxClipper` a running average.
 
     A transform with ``uses_variance_estimates`` set also reads or writes (or both) the per-beam
-    VARIANCE ESTIMATES ``var_est``: a float32 array of shape (nbeams, 3, nfreq), at the intensity's
+    VARIANCE ESTIMATES ``bonsai_varest``: a float32 array of shape (nbeams, 3, nfreq), at the intensity's
     channel resolution, which the caller owns like ``pstate`` (zeroed at the start of a stream,
     passed to every launch of it). Its rows per beam are ``V_f``, a running variance per channel;
     ``D_f``, its denominator (0 means "no estimate yet", where ``V_f`` is meaningless); and
     ``W_f``, a running weight in [0, 1] -- the state of :class:`BonsaiMaskFillingKernel`. After
     the chain, ``W_f**2 * V_f`` is the predicted variance of channel ``f`` of the chain's output, on
     the unpadded part. Unlike ``pstate``, which a container slices so that each element has its
-    own, ``var_est`` is ONE array, passed whole, in chain order, to every element that uses it: an
+    own, ``bonsai_varest`` is ONE array, passed whole, in chain order, to every element that uses it: an
     element that reads it sees what the elements before it wrote in this block, and what the
     elements after it wrote in the previous block.
 
@@ -111,7 +111,7 @@ class GpuTransformInjections:
     - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
     - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
       constructor; 0 for a stateless transform.
-    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``var_est``, from the
+    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``bonsai_varest``, from the
       constructor: the transform reads it, writes it, or both.
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
       GPU memory is there, so ``launch()`` must run with that device current (the current
@@ -128,7 +128,7 @@ class GpuTransformInjections:
       transform that draws none (the default). A container's is the common value of its
       elements'. A chain file stores it once, as the root key ``seed``.
     - ``prelude_timescale`` (float, seconds) -- how long a driver that starts the chain from a
-      cold state (zeroed ``pstate`` and ``var_est``) should run it before using its output.
+      cold state (zeroed ``pstate`` and ``bonsai_varest``) should run it before using its output.
       0.0 by default; a container's is the largest of its elements'. Only an offline driver
       uses it: a real-time driver ignores it.
     """
@@ -141,14 +141,14 @@ class GpuTransformInjections:
     seed = None
     prelude_timescale = 0.0
 
-    def launch(self, intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
+    def launch(self, intensity, rfi_mask, *, scratch, bonsai_varest=None, pstate=None, beam_id=None, t0=None,
                stream=None):
         """Run the transform on one block (async; does not sync the stream).
 
         Checks the arguments (see the class docstring for what must hold), then runs the
         transform's ``launch_checked()`` on ``stream``. Which of the two arrays a transform
         modifies is stated in its class docstring. Everything after ``rfi_mask`` is
-        keyword-only: ``var_est``, ``pstate`` and ``scratch`` are all float32 arrays, and
+        keyword-only: ``bonsai_varest``, ``pstate`` and ``scratch`` are all float32 arrays, and
         ``beam_id`` and ``t0`` both integers, so a positional call could swap them unnoticed.
 
         Parameters
@@ -166,7 +166,7 @@ class GpuTransformInjections:
             default, so a caller who wants the allocation says ``scratch=None``. The caller is
             responsible for 128-byte alignment, which is not checked (a cupy allocation always
             is): a transform's internal sub-arrays are aligned relative to the base.
-        var_est : cupy.ndarray or None, optional
+        bonsai_varest : cupy.ndarray or None, optional
             The variance estimates (see the class docstring): float32, shape (nbeams, 3, nfreq),
             C-contiguous, read and/or updated in place. Required if ``uses_variance_estimates``,
             and then never None: a fresh array at every block would silently restart the
@@ -191,7 +191,7 @@ class GpuTransformInjections:
             If the current CUDA device is not ``cuda_device_id``; if an argument has the wrong
             shape, is not C-contiguous, is not on the GPU, or overlaps another; if ``scratch``
             or ``pstate`` is too small; if ``pstate`` is None and ``pstate_nelts > 0``; if
-            ``var_est`` is None and ``uses_variance_estimates``, or given when it is not; or if
+            ``bonsai_varest`` is None and ``uses_variance_estimates``, or given when it is not; or if
             ``beam_id`` or ``t0`` is out of range.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype, or is passed by
@@ -200,14 +200,14 @@ class GpuTransformInjections:
         import cupy as cp
 
         who = f'{type(self).__name__}.launch()'
-        if var_est is None:
+        if bonsai_varest is None:
             if self.uses_variance_estimates:
-                raise RuntimeError(f'{who}: var_est=None, but this transform uses variance estimates;'
+                raise RuntimeError(f'{who}: bonsai_varest=None, but this transform uses variance estimates;'
                                    f' pass the same float32 array of shape (nbeams, 3, nfreq) ='
                                    f' ({self.nbeams}, 3, {self.nfreq}), zeroed at the start of the stream,'
                                    f' to every launch')
-        elif not isinstance(var_est, cp.ndarray):
-            raise TypeError(f'{who}: expected \'var_est\' to be a cupy array or None, got {type(var_est).__name__}')
+        elif not isinstance(bonsai_varest, cp.ndarray):
+            raise TypeError(f'{who}: expected \'bonsai_varest\' to be a cupy array or None, got {type(bonsai_varest).__name__}')
         if pstate is None:
             if self.pstate_nelts > 0:
                 raise RuntimeError(f'{who}: pstate=None, but this transform keeps'
@@ -222,7 +222,7 @@ class GpuTransformInjections:
         if scratch is None:
             scratch = cp.empty(self.scratch_nelts, dtype=cp.float32)
 
-        self._cpp_launch(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+        self._cpp_launch(intensity, rfi_mask, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch,
                          beam_id=(-1 if (beam_id is None) else beam_id), t0=(-1 if (t0 is None) else t0),
                          stream_ptr=stream.ptr)
 
@@ -1010,7 +1010,7 @@ class MaskFillingJointDetrenderInjections:
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
                    *(d[k] for k in MASK_FILLING_JOINT_DETRENDER_YAML_KEYS), seed)
 
-    def launch_for_test(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0, force_fail=None, stream=None):
+    def launch_for_test(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0, force_fail=None, stream=None):
         """FOR TESTS: :meth:`launch` (whose arguments these are, all required), which also returns what the
         stages hand to each other, as a dict of new cupy arrays: ``r`` and ``z``, shape (nbeams, nfreq,
         nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and ``w2``, shape (nbeams, nfreq,
@@ -1023,5 +1023,5 @@ class MaskFillingJointDetrenderInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
         force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, var_est=var_est, pstate=pstate, scratch=scratch,
+        return self._cpp_launch_for_test(intensity, rfi_mask, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch,
                                          beam_id=beam_id, t0=t0, stream_ptr=stream.ptr, force_fail=force_fail)

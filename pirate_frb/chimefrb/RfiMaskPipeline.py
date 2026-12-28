@@ -96,7 +96,7 @@ class RfiMaskPipeline(GpuContainerBase):
                 raise ValueError(f'RfiMaskPipeline: transforms[{i}] ({type(t).__name__}) uses variance'
                                  f' estimates, which an RfiMaskPipeline cannot give it: its transforms run on'
                                  f' a discarded copy of the intensity downsampled to nfreq_rfi channels, and'
-                                 f' var_est is per channel of the full-resolution intensity. Put it in the'
+                                 f' bonsai_varest is per channel of the full-resolution intensity. Put it in the'
                                  f' enclosing Pipeline instead')
 
         # Scratch layout: the downsampled intensity, then the transforms' own scratch. The first
@@ -115,16 +115,16 @@ class RfiMaskPipeline(GpuContainerBase):
         self._ds_nelts = ds_nelts
         self._sub_offset = sub_offset
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         # Steps 1-2 of the class docstring. The pipeline's stream is current
-        # (GpuTransform.launch() made it so), and every launch below defaults to it. 'var_est'
+        # (GpuTransform.launch() made it so), and every launch below defaults to it. 'bonsai_varest'
         # is empty (the pipeline's uses_variance_estimates is false), and no transform here
         # uses it, so none is passed in.
         i_ds = scratch[:self._ds_nelts].reshape(self._ds_shape)
         sub = scratch[self._sub_offset:]
 
         self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
-        self.launch_transforms(i_ds, rfi_mask, var_est=None, pstate=pstate, scratch=sub, beam_id=beam_id, t0=t0)
+        self.launch_transforms(i_ds, rfi_mask, bonsai_varest=None, pstate=pstate, scratch=sub, beam_id=beam_id, t0=t0)
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""

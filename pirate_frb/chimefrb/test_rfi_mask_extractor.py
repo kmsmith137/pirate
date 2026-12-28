@@ -41,7 +41,7 @@ class ToyClipper(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         (B, C, T) = (self.nbeams, self.nfreq_rfi, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
         rfi_mask &= pack_rfi_mask(~bad)
@@ -59,7 +59,7 @@ class ToyMaskEveryOther(GpuPythonTransform):
     """Masks every other channel of the mask, starting at channel 1. The transform AFTER the
     extractor in the tests: its effect must not be in the extracted mask."""
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         rfi_mask[:, 1::2, :] = 0
 
     def to_yaml_dict(self):

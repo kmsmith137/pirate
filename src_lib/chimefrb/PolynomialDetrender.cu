@@ -465,7 +465,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 }
 
 
-void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                             Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                             cudaStream_t stream) const
 {
@@ -554,13 +554,13 @@ void GpuPolynomialDetrender::time_selected()
             GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, polydeg, epsilon,
                                        nt_chunk, W);
             Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
-            Array<float> var_est;    // empty: uses_variance_estimates is false
+            Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
             Array<float> pstate;     // empty: pstate_nelts == 0
 
             KernelTimer kt(niter, 1);
             double dt = 0.0;
             while (kt.next()) {
-                det.launch(intensity, rfi_mask, var_est, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                det.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

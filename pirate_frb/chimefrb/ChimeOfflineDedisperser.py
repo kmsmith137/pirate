@@ -111,7 +111,7 @@ class ChimeOfflineDedisperser:
       after FPGA count 0 (true of any real acquisition).
 
     THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every data
-    block from the variance record (from the chain's ``var_est``, the filler's state) and the
+    block from the variance record (from the chain's ``bonsai_varest``, the filler's state) and the
     dedisperser's ``acc``: its weights apply from the next block, and its trigger mask to the
     block's own triggers. The weights start at zero, so each DM bin has a startup: its sweeps must
     lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
@@ -450,9 +450,9 @@ class ChimeOfflineDedisperser:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
                                    f' expected {b0 // fpc + k * self.ntime}')
             cd.process_chunk(cpd.x)
-            var_est = cpd.var_est[0].get()          # rows V, D, W
-            data_filler[k] = (var_est[2], var_est[0])
-            record[k] = variance_record_from_state(var_est, self.nfreq_bins)
+            bonsai_varest = cpd.bonsai_varest[0].get()          # rows V, D, W
+            data_filler[k] = (bonsai_varest[2], bonsai_varest[0])
+            record[k] = variance_record_from_state(bonsai_varest, self.nfreq_bins)
             t1 = time.time()
             rw.update(record[k], cd.acc)
             t_est += time.time() - t1

@@ -24,14 +24,14 @@ transform has::
     scratch_nelts            int: float32 scratch elements launch() needs; may be 0
     pstate_nelts             int: float32 elements of persistent state launch() needs;
                              0 for a transform with no state between blocks
-    uses_variance_estimates  bool: whether launch() needs the variance estimates var_est
+    uses_variance_estimates  bool: whether launch() needs the variance estimates bonsai_varest
     yaml_context_keys        tuple of str (class attribute): the reader context its
                              from_yaml_dict() takes; () for most (see SERIALIZATION)
     seed                     int or None: the seed of its random numbers; None for most
     prelude_timescale        float: seconds a driver runs a cold chain before using its
                              output; 0.0 for most
 
-    launch(intensity, rfi_mask, *, scratch, var_est=None, pstate=None, beam_id=None, t0=None,
+    launch(intensity, rfi_mask, *, scratch, bonsai_varest=None, pstate=None, beam_id=None, t0=None,
            stream=None)                                    inherited from GpuTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -81,7 +81,7 @@ call could swap them unnoticed.
   only when ``pstate_nelts`` is 0, and is never a fresh array: a stateful transform given None
   raises. A container holds its elements' state in slices of its own ``pstate``
   (:class:`GpuContainerBase`).
-- ``var_est`` holds the per-beam VARIANCE ESTIMATES (:class:`GpuTransform` has their contract):
+- ``bonsai_varest`` holds the per-beam VARIANCE ESTIMATES (:class:`GpuTransform` has their contract):
   a C-contiguous cupy float32 array of shape (nbeams, 3, nfreq), read and/or updated in place,
   which the caller owns like ``pstate``. It is required, and never None, if the transform's
   ``uses_variance_estimates`` is set, and must be None (or empty) otherwise. A container passes

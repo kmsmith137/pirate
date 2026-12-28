@@ -65,7 +65,7 @@ namespace chimefrb {
 // The fit itself (geometry rules, tables, workspace, launch sequence) is in JointSplineFit.hpp,
 // which MaskFillingJointDetrender shares.
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, bonsai_varest, pstate, scratch,
 // beam_id, t0, stream); see GpuTransform in Transform.hpp. The kernels are a port of the GPU proof
 // of concept of the joint detrender (2026-12-19); see JointDetrenderKernels.cu.
 
@@ -117,16 +117,16 @@ public:
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing.
     // Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
-    //              minus the fit at valid samples, 0 at masked ones.
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
-    //              mask_if_unconverged.
-    //   var_est    unused: empty (uses_variance_estimates is false).
-    //   pstate     exactly pstate_nelts elements; read, then overwritten with the next lookback.
-    //   scratch    exactly scratch_nelts elements; garbage on entry and on exit.
+    //   intensity      shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
+    //                  minus the fit at valid samples, 0 at masked ones.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
+    //                  mask_if_unconverged.
+    //   bonsai_varest  unused: empty (uses_variance_estimates is false).
+    //   pstate         exactly pstate_nelts elements; read, then overwritten with the next lookback.
+    //   scratch        exactly scratch_nelts elements; garbage on entry and on exit.
     //   beam_id, t0  unused.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 

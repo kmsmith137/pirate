@@ -53,7 +53,7 @@ namespace chimefrb {
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, var_est, pstate, scratch,
+// Every chimefrb transform's launch() takes (intensity, rfi_mask, bonsai_varest, pstate, scratch,
 // beam_id, t0, stream); see GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting
 // rules this class follows.
 
@@ -89,25 +89,25 @@ struct GpuPolynomialDetrender : public GpuTransform
     // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
-    //              per (beam, channel, chunk). The fitted polynomial is subtracted in place
-    //              at every sample of a row that passes the gate; a row that fails is left
-    //              untouched.
+    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
+    //                  per (beam, channel, chunk). The fitted polynomial is subtracted in place
+    //                  at every sample of a row that passes the gate; a row that fails is left
+    //                  untouched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //              PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
-    //              are cleared. No other bit changes.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //                  PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
+    //                  are cleared. No other bit changes.
     //
-    //   var_est    Unused: empty (uses_variance_estimates is false).
+    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
     //
-    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
     //
-    //   scratch    1-d, exactly scratch_nelts elements. Contents on entry are ignored and
-    //              on exit are garbage.
+    //   scratch        1-d, exactly scratch_nelts elements. Contents on entry are ignored and
+    //                  on exit are garbage.
     //
     //   beam_id, t0  Unused.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 

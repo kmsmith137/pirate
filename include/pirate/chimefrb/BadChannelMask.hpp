@@ -78,25 +78,25 @@ struct GpuBadChannelMask : public GpuTransform
     // launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity  shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
-    //              Never touched.
+    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
+    //                  Never touched.
     //
-    //   rfi_mask   shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //              PLACE: every bit of a masked channel is cleared, and no other bit changes.
+    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //                  PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
-    //   var_est    Unused: empty (uses_variance_estimates is false).
+    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
     //
-    //   pstate     Unused: pstate_nelts == 0 (no state between blocks).
+    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
     //
-    //   scratch    Unused: scratch_nelts == 0.
+    //   scratch        Unused: scratch_nelts == 0.
     //
     //   beam_id, t0  Unused.
     //
-    //   stream     CUDA stream.
+    //   stream         CUDA stream.
     //
     // When nmasked == 0, returns without launching.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &var_est, ksgpu::Array<float> &pstate,
+                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
 

@@ -59,7 +59,7 @@ namespace chimefrb {
 
 struct GpuClipperBase : public GpuTransform
 {
-    // Inherited from GpuTransform: name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
+    // Inherited from GpuTransform: class_name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
     // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_rfi (== nfreq),
     // scratch_nelts, and launch().
     const ClipperAxis axis;
@@ -80,14 +80,14 @@ struct GpuClipperBase : public GpuTransform
     // should allocate the max over its transforms once and share one array.
 
 protected:
-    // 'name' prefixes every exception message, so that a caller sees "GpuStdDevClipper:
+    // 'class_name' prefixes every exception message, so that a caller sees "GpuStdDevClipper:
     // ..." rather than "GpuClipperBase: ...".
     //
     // Throws on: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0 (the 32 is
     // GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp width); Df < 1;
     // Dt < 1; niter < 1; iter_sigma < 0; and whatever GpuTransform throws on (nbeams or nfreq
     // < 1, the time geometry). The derived class checks its own parameters.
-    GpuClipperBase(const char *name, long nbeams, long nfreq, long nt_unpadded,
+    GpuClipperBase(const char *class_name, long nbeams, long nfreq, long nt_unpadded,
                    long nt_postpadding, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);
 

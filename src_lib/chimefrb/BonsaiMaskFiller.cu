@@ -21,13 +21,13 @@ namespace chimefrb {
 
 // Called after the base class is constructed (so a bad geometry is reported as such), and before
 // the kernel is, so that a bad rate is reported in terms of the timescales.
-double BonsaiMaskFiller::checked_dt_sample(const string &name, long nt_unpadded, double dt_sample, double variance_timescale,
+double BonsaiMaskFiller::checked_dt_sample(const string &class_name, long nt_unpadded, double dt_sample, double variance_timescale,
                                            double reweighting_timescale, double prelude_timescale)
 {
     // The tests below are written so that NaN fails.
     auto positive = [](double x) { return (x > 0.0) && isfinite(x); };
     stringstream ss;
-    ss << name << ": ";
+    ss << class_name << ": ";
 
     if (nt_unpadded % 128)
         ss << "expected nt_unpadded to be a multiple of 128 (the samples that share one call of the random"
@@ -53,7 +53,7 @@ double BonsaiMaskFiller::checked_dt_sample(const string &name, long nt_unpadded,
 // with the operations in the same order, so that the two agree to the last bit or close to it
 // (python's float ** is the C library's pow()). Keep them in sync.
 
-double BonsaiMaskFiller::checked_var_weight(const string &name, double dt_sample, double variance_timescale)
+double BonsaiMaskFiller::checked_var_weight(const string &class_name, double dt_sample, double variance_timescale)
 {
     const double dt_block = 32 * dt_sample;
     const double variance_estimation_timescale = pow(variance_timescale, 2.0/3.0) * pow(dt_sample, 1.0/3.0);
@@ -63,7 +63,7 @@ double BonsaiMaskFiller::checked_var_weight(const string &name, double dt_sample
     // message can say which timescale is at fault.
     if (!((var_weight > 0.0) && (var_weight < 0.2))) {
         stringstream ss;
-        ss << name << ": variance_timescale=" << variance_timescale << " and dt_sample=" << dt_sample << " give var_weight="
+        ss << class_name << ": variance_timescale=" << variance_timescale << " and dt_sample=" << dt_sample << " give var_weight="
            << var_weight << ", but bonsai's estimator needs 0 < var_weight < 0.2 (a large var_weight"
            << " means a variance timescale too short for the time sample)";
         throw runtime_error(ss.str());
@@ -83,13 +83,13 @@ BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, l
                                    double prelude_timescale_, uint64_t seed_) :
     GpuTransform("BonsaiMaskFiller", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
                  /*scratch_nelts=*/0, /*pstate_nelts=*/0, /*uses_variance_estimates=*/true),
-    dt_sample(checked_dt_sample(name, nt_unpadded_, dt_sample_, variance_timescale_, reweighting_timescale_,
+    dt_sample(checked_dt_sample(class_name, nt_unpadded_, dt_sample_, variance_timescale_, reweighting_timescale_,
                                 prelude_timescale_)),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
     prelude_timescale(prelude_timescale_),
     seed(seed_),
-    var_weight(checked_var_weight(name, dt_sample_, variance_timescale_)),
+    var_weight(checked_var_weight(class_name, dt_sample_, variance_timescale_)),
     w_clamp(w_clamp_from_timescale(dt_sample_, reweighting_timescale_)),
     _kernel(nfreq_, nfreq_rfi_, nt_unpadded_, var_weight, w_clamp, seed_)
 { }
@@ -100,10 +100,10 @@ BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, l
 // launch_checked()
 
 
-void BonsaiMaskFiller::check_beam_id_and_t0(const string &name, long nbeams, long beam_id, long t0)
+void BonsaiMaskFiller::check_beam_id_and_t0(const string &class_name, long nbeams, long beam_id, long t0)
 {
     stringstream ss;
-    ss << name << ".launch(): ";
+    ss << class_name << ".launch(): ";
 
     if ((beam_id < 0) || (t0 < 0))
         ss << "expected a known beam_id and t0, got beam_id=" << beam_id << ", t0=" << t0 << " (-1 is"
@@ -122,13 +122,13 @@ void BonsaiMaskFiller::check_beam_id_and_t0(const string &name, long nbeams, lon
 }
 
 
-void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                       Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                       cudaStream_t stream) const
 {
     // GpuTransform::launch() has checked the arrays, and that beam_id and t0 are -1 or valid. What is
     // left are the kernel's own rules, checked here so that the messages name the transform.
-    check_beam_id_and_t0(name, nbeams, beam_id, t0);
+    check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
 
     // Beam b: the kernel runs in place on the unpadded part of the beam's intensity, a column window
     // whose frequency stride is nt_padded, with the corresponding window of the mask. The postpadding
@@ -136,7 +136,7 @@ void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_
     for (long b = 0; b < nbeams; b++) {
         Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
         Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);
-        Array<float> state = var_est.slice(0, b);
+        Array<float> state = bonsai_varest.slice(0, b);
         _kernel.launch(x, state, x, m, beam_id + b, t0, stream);
     }
 }

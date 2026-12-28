@@ -114,7 +114,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
         self._dst_rfi_mask = dst_rfi_mask
 
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         dst = self._dst_rfi_mask
         if dst is None:
             raise RuntimeError('RfiMaskExtractor: no destination is planted; call set_dst_rfi_mask()'

@@ -96,7 +96,7 @@ from .ChimePreDedisperser import ChimePreDedisperser
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are
-# computed from the mask filler's state (the chain's variance estimates, var_est) by
+# computed from the mask filler's state (the chain's variance estimates, bonsai_varest) by
 # variance_record_from_state(), which is not re-exported: import it from
 # pirate_frb.chimefrb.ChimeVarianceRingbuf.
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf

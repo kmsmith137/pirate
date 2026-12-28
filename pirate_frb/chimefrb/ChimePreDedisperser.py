@@ -66,11 +66,11 @@ class ChimePreDedisperser:
 
     THE MASK FILLER. A chain with ``uses_variance_estimates`` set (one that holds a mask filler,
     normally as its last element) is launched with the variance
-    estimates ``var_est`` (see :class:`GpuTransform`), which the class allocates, zero at the
+    estimates ``bonsai_varest`` (see :class:`GpuTransform`), which the class allocates, zero at the
     start and carried from block to block. The filler fills the masked samples of the block's
     unpadded part in place, so ``x``, the unpadded part of the chain's output (a view of
     ``intensity``, no copy), is what :meth:`ChimeDedisperser.process_chunk` takes, and
-    ``var_est[0]`` (rows V, D, W) is what the variance record is computed from
+    ``bonsai_varest[0]`` (rows V, D, W) is what the variance record is computed from
     (:func:`variance_record_from_state`). A driver that dedisperses does::
 
         with stream:                             # or no 'with' at all: the default stream
@@ -79,16 +79,16 @@ class ChimePreDedisperser:
             for chunk in chunks:
                 if cpd.put_chunk(chunk):         # True: a block's chain was launched
                     cd.process_chunk(cpd.x)
-                    vbar = variance_record_from_state(cpd.var_est[0], 16)   # synchronizes the stream
+                    vbar = variance_record_from_state(cpd.bonsai_varest[0], 16)   # synchronizes the stream
                     masks = [cpd.get_rfimask() for _ in range(cpd.chunks_per_block)]
             cpd.finish()                         # drops the last block, if it has no postpadding
 
-    Without the flag, there is no ``var_est`` and no ``x`` (both None): the class then only
+    Without the flag, there is no ``bonsai_varest`` and no ``x`` (both None): the class then only
     hands back masks.
 
     STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
     or by default the cupy stream that is current when the class is built, as for
-    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``var_est``, ``intensity`` and ``rfi_mask``
+    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``bonsai_varest``, ``intensity`` and ``rfi_mask``
     are valid ON THAT STREAM, from the ``put_chunk()`` that launches a block. So the simple
     way to be correct is the one above: build the class, and run everything that reads its
     arrays, on one stream. The ordering is then free, since the class's next writes are queued
@@ -102,7 +102,7 @@ class ChimePreDedisperser:
       before the producer's next ``put_chunk()``. (The chain modifies the postpadding in place,
       so the next block's first chunks are decoded again then, from raw copies kept on the GPU,
       rather than taken from the chain's output.)
-    - ``var_est`` is overwritten by the ``put_chunk()`` that launches the NEXT block. That call
+    - ``bonsai_varest`` is overwritten by the ``put_chunk()`` that launches the NEXT block. That call
       first waits until this block's masks are taken, so work queued on the producer thread
       between the two calls is always in time, as above. A consumer on another thread would
       have to queue its work before taking the block's last mask.
@@ -117,7 +117,7 @@ class ChimePreDedisperser:
     On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the chain's scratch
     and its persistent state (``pstate``, zeroed at construction and carried from block to block),
     the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each for CHIME), the
-    extractor's array, and ``var_est`` if the chain uses it. The caller may drop a chunk as soon as
+    extractor's array, and ``bonsai_varest`` if the chain uses it. The caller may drop a chunk as soon as
     ``put_chunk()`` returns. Nothing else is buffered, which is what the block-by-block
     alternation above buys.
 
@@ -133,7 +133,7 @@ class ChimePreDedisperser:
       :nt_unpadded]`` (its rows are strided when there is postpadding): the chain's output on
       the current block's unpadded part (the last block launched), highest frequency first,
       which is the dedisperser's input. None if the chain does not use variance estimates.
-    - ``var_est`` -- (1, 3, nfreq) float32 cupy array: the chain's variance estimates after the
+    - ``bonsai_varest`` -- (1, 3, nfreq) float32 cupy array: the chain's variance estimates after the
       current block (see :class:`GpuTransform`; for :class:`BonsaiMaskFiller`, rows V, D, W of
       its state). None if the chain does not use them.
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
@@ -164,7 +164,7 @@ class ChimePreDedisperser:
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
             nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``. If its
             ``uses_variance_estimates`` is set (e.g. it ends in a :class:`BonsaiMaskFiller`),
-            the class gives it ``var_est`` and ``x`` (see the class docstring).
+            the class gives it ``bonsai_varest`` and ``x`` (see the class docstring).
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -296,15 +296,15 @@ class ChimePreDedisperser:
             self._scratch = cp.empty(int(pipeline.scratch_nelts), dtype=cp.float32)
             # The dedisperser reads the unpadded part of the block in place (ChimeDedisperser
             # takes strided rows), so 'x' is a view, valid until the next put_chunk().
-            uses_var_est = bool(pipeline.uses_variance_estimates)
-            self.x = self.intensity[:, :, :self.nt_unpadded] if uses_var_est else None
-            self.var_est = None
+            uses_bonsai_varest = bool(pipeline.uses_variance_estimates)
+            self.x = self.intensity[:, :, :self.nt_unpadded] if uses_bonsai_varest else None
+            self.bonsai_varest = None
             # Zeroed on the class's stream, which need not be the current one: the chain's
             # variance estimates and persistent state (no history), one array each for the
             # whole stream of blocks.
             with self.stream:
-                if uses_var_est:
-                    self.var_est = cp.zeros((1, 3, self.nfreq), dtype=cp.float32)
+                if uses_bonsai_varest:
+                    self.bonsai_varest = cp.zeros((1, 3, self.nfreq), dtype=cp.float32)
                 self._pstate = cp.zeros(int(pipeline.pstate_nelts), dtype=cp.float32)
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
@@ -497,7 +497,7 @@ class ChimePreDedisperser:
         -------
         bool
             True if this call launched a block (whose masks :meth:`get_rfimask` then returns,
-            and whose ``x``, ``var_est``, ``intensity``, ``rfi_mask`` and ``block_t0`` are now the
+            and whose ``x``, ``bonsai_varest``, ``intensity``, ``rfi_mask`` and ``block_t0`` are now the
             current ones); False otherwise.
 
         Raises
@@ -560,7 +560,7 @@ class ChimePreDedisperser:
                     # chunk has been put by now, and 'block_t0' still holds block b-1's.
                     t0 = self._t0_by_block.pop(b)
                     self.pipeline.launch(self.intensity, self.rfi_mask, scratch=self._scratch, pstate=self._pstate,
-                                         var_est=self.var_est, beam_id=self.beam_id, t0=t0, stream=s)
+                                         bonsai_varest=self.bonsai_varest, beam_id=self.beam_id, t0=t0, stream=s)
                     self._event.record(s)       # get_rfimask() waits for the whole chain, filler included
                     self._redecode = (p > 0)
                     with self._cond:

@@ -126,7 +126,7 @@ GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpa
 { }
 
 
-void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                          cudaStream_t stream) const
 {
@@ -221,7 +221,7 @@ void GpuIntensityClipper::time_selected()
         nbytes += pair * double(nsteps) + dsize + (need_ds ? 0.0 : mask);
 
         Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
-        Array<float> var_est;    // empty: uses_variance_estimates is false
+        Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
         Array<float> pstate;     // empty: pstate_nelts == 0
 
         cout << "\nGpuIntensityClipper::time_selected()\n"
@@ -245,7 +245,7 @@ void GpuIntensityClipper::time_selected()
                 // Safe to reuse 'rfi_mask' across iterations: the clipper modifies it in
                 // place, but on this data the clip fires on nothing, so it comes back
                 // unchanged.
-                ic.launch(intensity, rfi_mask, var_est, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                ic.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

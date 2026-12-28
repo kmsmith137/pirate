@@ -7,8 +7,8 @@ The filler against its kernel (_check_against_kernel()): a stream of blocks, wit
 geometry (beams, channels, mask channels, a block of a multiple of 128 samples, postpadding or
 none), launched through the transform (alone, or as the element of a Pipeline), must equal
 BonsaiMaskFillingKernel run by hand on each beam's unpadded window, BIT FOR BIT: the same kernel
-on the same inputs, in one process. That covers the filled samples, ``var_est`` (beam b's kernel
-state is ``var_est[b]``), the beam ids (``beam_id + b``) and the time samples (``t0`` of each
+on the same inputs, in one process. That covers the filled samples, ``bonsai_varest`` (beam b's kernel
+state is ``bonsai_varest[b]``), the beam ids (``beam_id + b``) and the time samples (``t0`` of each
 block). The postpadding and the RFI mask must be left exactly as they were; the postpadding
 holds junk (NaN, infinities) at its masked samples, so a filler that ran on the padded window
 would change it.
@@ -71,7 +71,7 @@ def random_filler_case(rng):
     nfreq_rfi C (F/C is 1, 16 or a random 2..15, a third of the time each), nt_unpadded U (a
     multiple of 128), nt_postpadding P (0 half the time, and otherwise a multiple of 32, which is
     a multiple of 128 a quarter of the time), the number of blocks, whether the filler is launched
-    inside a Pipeline, and whether var_est starts at zero (a new stream) or random."""
+    inside a Pipeline, and whether bonsai_varest starts at zero (a new stream) or random."""
     C = int(rng.integers(1, 9))
     r = int(rng.choice([1, 16, int(rng.integers(2, 16))]))
     P = random_nt_postpadding(rng, max_words=16)
@@ -98,7 +98,7 @@ def _check_against_kernel(cp, rng):
     scale = 10.0 ** rng.uniform(-3.0, 3.0, size=F)
     zeros = np.zeros((3, F), dtype=np.float32)
     states = [zeros.copy() if case['zero_state'] else random_state(rng, scale) for _ in range(B)]
-    var_est = cp.asarray(np.stack(states))
+    bonsai_varest = cp.asarray(np.stack(states))
 
     for iblock in range(case['nblocks']):
         tag = f'test_bonsai_mask_filler: (B,F,C,U,P)=({B},{F},{C},{U},{P}), block {iblock}'
@@ -109,7 +109,7 @@ def _check_against_kernel(cp, rng):
         mask = pack_rfi_mask(good)
 
         (gi, gm) = (cp.asarray(intensity), cp.asarray(mask))
-        chain.launch(gi, gm, var_est=var_est, scratch=None, beam_id=beam_id, t0=tb)
+        chain.launch(gi, gm, bonsai_varest=bonsai_varest, scratch=None, beam_id=beam_id, t0=tb)
 
         want = np.empty((B, F, U), dtype=np.float32)
         for b in range(B):
@@ -121,7 +121,7 @@ def _check_against_kernel(cp, rng):
 
         got = cp.asnumpy(gi)
         assert_same_bits(got[:, :, :U], want, f'{tag}: the filled unpadded part')
-        assert_same_bits(cp.asnumpy(var_est), np.stack(states), f'{tag}: var_est')
+        assert_same_bits(cp.asnumpy(bonsai_varest), np.stack(states), f'{tag}: bonsai_varest')
         assert_same_bits(got[:, :, U:], intensity[:, :, U:], f'{tag}: the postpadding (must be untouched)')
         assert np.array_equal(cp.asnumpy(gm), mask), f'{tag}: the RFI mask was modified'
 
@@ -152,7 +152,7 @@ def _check_rates(rng, ndraws=20):
 class _Plain(GpuPythonTransform):
     """A leaf that takes no reader context: its factory has the plain signature, so a dispatcher
     that handed it a context key would raise TypeError."""
-    def launch_checked(self, intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
         pass
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__}
@@ -293,18 +293,18 @@ def _check_refusals(cp):
     assert (f.seed, f.prelude_timescale) == (2**64 - 1, 400.0)
     assert BonsaiMaskFiller(*g, CHIME_DT_SAMPLE, 200.0, 400.0, 0.0, np.int64(7)).seed == 7
 
-    # launch(): the base class's var_est rule, then the filler's own rules on beam_id and t0.
+    # launch(): the base class's bonsai_varest rule, then the filler's own rules on beam_id and t0.
     (B, F, C, U, P) = g
     intensity = cp.zeros((B, F, U + P), dtype=cp.float32)
     rfi_mask = cp.zeros((B, C, (U + P) // 32), dtype=cp.uint32)
-    var_est = cp.zeros((B, 3, F), dtype=cp.float32)
+    bonsai_varest = cp.zeros((B, 3, F), dtype=cp.float32)
     launch = lambda **kw: (lambda: f.launch(intensity, rfi_mask, scratch=None, **kw))
-    _expect_raise(RuntimeError, launch(beam_id=0, t0=0), match='var_est')
-    _expect_raise(RuntimeError, launch(var_est=var_est, t0=0), match='known beam_id')
-    _expect_raise(RuntimeError, launch(var_est=var_est, beam_id=0), match='known beam_id')
-    _expect_raise(RuntimeError, launch(var_est=var_est, beam_id=0, t0=64), match='multiple of 128')
-    _expect_raise(RuntimeError, launch(var_est=var_est, beam_id=2**32 - 1, t0=0), match='2^32')
-    launch(var_est=var_est, beam_id=2**32 - 2, t0=128)()
+    _expect_raise(RuntimeError, launch(beam_id=0, t0=0), match='bonsai_varest')
+    _expect_raise(RuntimeError, launch(bonsai_varest=bonsai_varest, t0=0), match='known beam_id')
+    _expect_raise(RuntimeError, launch(bonsai_varest=bonsai_varest, beam_id=0), match='known beam_id')
+    _expect_raise(RuntimeError, launch(bonsai_varest=bonsai_varest, beam_id=0, t0=64), match='multiple of 128')
+    _expect_raise(RuntimeError, launch(bonsai_varest=bonsai_varest, beam_id=2**32 - 1, t0=0), match='2^32')
+    launch(bonsai_varest=bonsai_varest, beam_id=2**32 - 2, t0=128)()
 
     # The reader. A seed in the filler's element or in a nested container (root keys only), and
     # seeds that are not integers in [0, 2**64).

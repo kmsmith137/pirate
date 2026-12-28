@@ -39,12 +39,12 @@ class GpuContainerBase(GpuPythonTransform):
     state, and an element with ``pstate_nelts == 0`` gets None. Setting ``self.transforms`` lays
     the slices out, and refuses a container whose ``pstate_nelts`` is too small for them.
 
-    VARIANCE ESTIMATES, BEAM_ID AND T0. The variance estimates ``var_est`` (see
+    VARIANCE ESTIMATES, BEAM_ID AND T0. The variance estimates ``bonsai_varest`` (see
     :class:`GpuTransform`) are NOT sliced: every element with ``uses_variance_estimates`` gets
-    the container's whole ``var_est``, in element order, and every other element gets None. So a
+    the container's whole ``bonsai_varest``, in element order, and every other element gets None. So a
     container whose elements use them must set the flag itself (:meth:`any_uses_variance_estimates`):
     setting ``self.transforms`` refuses such elements in a container without the flag, since
-    ``launch()`` would give it no ``var_est`` to pass on. ``beam_id`` and ``t0`` describe the
+    ``launch()`` would give it no ``bonsai_varest`` to pass on. ``beam_id`` and ``t0`` describe the
     block, and every element gets the container's.
 
     WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
@@ -144,7 +144,7 @@ class GpuContainerBase(GpuPythonTransform):
     @staticmethod
     def any_uses_variance_estimates(transforms):
         """Whether any of ``transforms`` uses the variance estimates: what a container that
-        passes ``var_est`` on to its elements needs as its own ``uses_variance_estimates``."""
+        passes ``bonsai_varest`` on to its elements needs as its own ``uses_variance_estimates``."""
         return any(t.uses_variance_estimates for t in transforms)
 
     @staticmethod
@@ -176,7 +176,7 @@ class GpuContainerBase(GpuPythonTransform):
             raise ValueError(f'{type(self).__name__}: pstate_nelts={self.pstate_nelts}, but its transforms need'
                              f' {nelts} (GpuContainerBase.pstate_layout()); pass that as pstate_nelts to'
                              f' super().__init__()')
-        # Likewise the flag: without it, launch() refuses a var_est, so the elements that need
+        # Likewise the flag: without it, launch() refuses a bonsai_varest, so the elements that need
         # one could never be given it.
         if self.any_uses_variance_estimates(transforms) and not self.uses_variance_estimates:
             raise ValueError(f'{type(self).__name__}: uses_variance_estimates is false, but some of its transforms'
@@ -196,9 +196,9 @@ class GpuContainerBase(GpuPythonTransform):
         :meth:`launch_transforms` does, e.g. to look at the data between them."""
         return [(pstate[o:o+n] if n else None) for (o, n) in self._pstate_slices]
 
-    def launch_transforms(self, intensity, rfi_mask, *, var_est, pstate, scratch, beam_id, t0):
+    def launch_transforms(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0):
         """Launch every element of ``self.transforms``, in order, on the current stream, each
-        with the whole of ``scratch``, its own slice of ``pstate``, the whole of ``var_est`` if
+        with the whole of ``scratch``, its own slice of ``pstate``, the whole of ``bonsai_varest`` if
         it uses the variance estimates (None otherwise), and ``beam_id`` and ``t0`` (see the
         class docstring). The arguments are those of the subclass's ``launch_checked()``.
 
@@ -207,8 +207,8 @@ class GpuContainerBase(GpuPythonTransform):
         again: a too-small scratch or a wrong-shaped array is reported by the first element,
         naming that element."""
         for (t, p) in zip(self._transforms, self.element_pstates(pstate)):
-            v = var_est if t.uses_variance_estimates else None
-            t.launch(intensity, rfi_mask, var_est=v, pstate=p, scratch=scratch, beam_id=beam_id, t0=t0)
+            v = bonsai_varest if t.uses_variance_estimates else None
+            t.launch(intensity, rfi_mask, bonsai_varest=v, pstate=p, scratch=scratch, beam_id=beam_id, t0=t0)
 
     @property
     def seed(self):

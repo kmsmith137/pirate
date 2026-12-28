@@ -10,7 +10,7 @@
 //   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
 //     stream, and let the caller omit the scratch array
 //   - GpuTransform: the python side shared by every transform, C++ or python -- the
-//     keyword-only launch() (its None conventions for var_est, pstate, scratch, beam_id, t0 and
+//     keyword-only launch() (its None conventions for bonsai_varest, pstate, scratch, beam_id, t0 and
 //     stream), the check_yaml_keys() classmethod, __repr__, and the defaults of three
 //     python-side declarations: yaml_context_keys = (), seed = None and
 //     prelude_timescale = 0.0 (see cpp_transforms.py). The python side specific to
@@ -156,22 +156,22 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 // reaches the python subclass. It hands everything to ONE python method,
 // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
 // which makes the stream current and calls the subclass's launch_checked(intensity,
-// rfi_mask, var_est=..., pstate=..., scratch=..., beam_id=..., t0=...). Keeping that handling
+// rfi_mask, bonsai_varest=..., pstate=..., scratch=..., beam_id=..., t0=...). Keeping that handling
 // in python keeps it readable from python. A python class that subclasses GpuTransform
 // directly, rather than GpuPythonTransform, has no such method, and its first launch() is
 // refused here.
 //
 // The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
 // DLPack export), so in-place writes in launch_checked() land in the caller's arrays.
-// 'var_est' is passed as None when uses_variance_estimates is false, 'pstate' when
+// 'bonsai_varest' is passed as None when uses_variance_estimates is false, 'pstate' when
 // pstate_nelts == 0, and 'scratch' when scratch_nelts == 0. Everything after rfi_mask is
-// passed BY KEYWORD: var_est, pstate and scratch are all float32 arrays, and beam_id and t0
+// passed BY KEYWORD: bonsai_varest, pstate and scratch are all float32 arrays, and beam_id and t0
 // both integers, so a swap in a positional call would not be caught by any type.
 struct PyGpuTransform : public GpuTransform
 {
     using GpuTransform::GpuTransform;
 
-    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override
     {
@@ -180,14 +180,14 @@ struct PyGpuTransform : public GpuTransform
         py::function f = py::get_override(static_cast<const GpuTransform *>(this),
                                           "_dispatch_launch_checked");
         if (!f)
-            throw std::runtime_error(name + ": a transform written in python must derive from"
+            throw std::runtime_error(class_name + ": a transform written in python must derive from"
                                      " GpuPythonTransform (pirate_frb.chimefrb), not from"
                                      " GpuTransform directly; see GpuPythonTransform.py");
 
-        py::object v = uses_variance_estimates ? py::cast(var_est) : py::object(py::none());
+        py::object v = uses_variance_estimates ? py::cast(bonsai_varest) : py::object(py::none());
         py::object p = (pstate_nelts > 0) ? py::cast(pstate) : py::object(py::none());
         py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
-        f(intensity, rfi_mask, py::arg("var_est") = v, py::arg("pstate") = p, py::arg("scratch") = s,
+        f(intensity, rfi_mask, py::arg("bonsai_varest") = v, py::arg("pstate") = p, py::arg("scratch") = s,
           py::arg("beam_id") = beam_id, py::arg("t0") = t0,
           py::arg("stream_ptr") = reinterpret_cast<uintptr_t>(stream));
     }
@@ -658,7 +658,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // wrong argument.
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
         .def(py::init<const std::string &, long, long, long, long, long, long, long, bool>(),
-            py::arg("name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
+            py::arg("class_name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
             py::arg("nt_unpadded"), py::arg("nt_postpadding"), py::arg("scratch_nelts"),
             py::arg("pstate_nelts"), py::arg("uses_variance_estimates") = false,
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
@@ -675,23 +675,23 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("pstate_nelts", &GpuTransform::pstate_nelts)
         .def_readonly("uses_variance_estimates", &GpuTransform::uses_variance_estimates)
 
-        // 'var_est' and 'pstate' None are empty arrays here, so that the injected launch() need
+        // 'bonsai_varest' and 'pstate' None are empty arrays here, so that the injected launch() need
         // not allocate one per launch of a transform that does not use them (most of a chain).
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               optional<Array<float>> &var_est, optional<Array<float>> &pstate, Array<float> &scratch,
+               optional<Array<float>> &bonsai_varest, optional<Array<float>> &pstate, Array<float> &scratch,
                long beam_id, long t0, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                Array<float> v = var_est ? *var_est : Array<float>();
+                Array<float> v = bonsai_varest ? *bonsai_varest : Array<float>();
                 Array<float> p = pstate ? *pstate : Array<float>();
                 self.launch(intensity, rfi_mask, v, p, scratch, beam_id, t0, stream);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("var_est"), py::arg("pstate"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
             py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
-            "The raw form of launch(), keyword-only after rfi_mask: stream_ptr is an integer, var_est\n"
+            "The raw form of launch(), keyword-only after rfi_mask: stream_ptr is an integer, bonsai_varest\n"
             "and pstate may be None (an empty array), and beam_id and t0 are integers (-1 for unknown).\n"
-            "Python callers use the injected launch(intensity, rfi_mask, *, scratch, var_est=None,\n"
+            "Python callers use the injected launch(intensity, rfi_mask, *, scratch, bonsai_varest=None,\n"
             "pstate=None, beam_id=None, t0=None, stream=None), which wraps this.")
         ;
 
@@ -923,7 +923,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "among 2.56 million samples of real CHIME masks.\n"
         "\n"
         "``launch()`` replaces the intensity (on all ``nt_padded`` samples; only the unpadded part is meant\n"
-        "to be used), and updates ``var_est``, the estimator's state (V, D, W per channel, as for\n"
+        "to be used), and updates ``bonsai_varest``, the estimator's state (V, D, W per channel, as for\n"
         "BonsaiMaskFiller: afterwards ``W**2 * V`` is the predicted variance of each channel, before the\n"
         "outer fit's own suppression). The first blocks of a stream give 0 until a channel has an\n"
         "estimate, and W ramps up from 0 over ``reweighting_timescale``.\n"
@@ -1007,29 +1007,29 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("floored_counts", &MaskFillingJointDetrender::floored_counts)
 
         .def("launch_for_test",
-            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                Array<float> &pstate, Array<float> &scratch, long beam_id, long t0, uintptr_t stream_ptr,
                const Array<int> &force_fail) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
                 MaskFillingJointDetrender::Intermediates x;
                 {
                     py::gil_scoped_release release;
-                    x = self.launch_for_test(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0, stream, force_fail);
+                    x = self.launch_for_test(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0, stream, force_fail);
                 }
                 py::dict ret;
                 ret["r"] = x.r;  ret["V"] = x.V;  ret["W"] = x.W;  ret["w2"] = x.w2;  ret["vbar"] = x.vbar;  ret["z"] = x.z;
                 return ret;
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("var_est"), py::arg("pstate"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
             py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"), py::arg("force_fail"))
 
         .def("launch_timed",
-            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &var_est,
+            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                Array<float> &pstate, Array<float> &scratch, long beam_id, long t0, uintptr_t stream_ptr) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                return self.launch_timed(intensity, rfi_mask, var_est, pstate, scratch, beam_id, t0, stream);
+                return self.launch_timed(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0, stream);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("var_est"), py::arg("pstate"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
             py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),
             "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
@@ -1052,8 +1052,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         ":class:`BonsaiMaskFillingKernel` (whose docstring has the algorithm).\n"
         "\n"
         "The kernel's state, the three numbers (V, D, W) per channel, is the chain's variance\n"
-        "estimates ``var_est`` (see :class:`GpuTransform`): ``uses_variance_estimates`` is True,\n"
-        "and ``var_est[b]`` is beam b's state, read and updated by every launch. After the filler,\n"
+        "estimates ``bonsai_varest`` (see :class:`GpuTransform`): ``uses_variance_estimates`` is True,\n"
+        "and ``bonsai_varest[b]`` is beam b's state, read and updated by every launch. After the filler,\n"
         "``W**2 * V`` is the predicted variance of each channel of the output.\n"
         "\n"
         "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
@@ -1061,7 +1061,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "The postpadding and the RFI mask are left untouched. The filler should be the last\n"
         "transform that changes the intensity or the mask (this is not enforced): a sample that a\n"
         "later transform masks is not filled, and a later change to the intensity breaks the\n"
-        "``var_est`` contract (``W**2 * V`` is the predicted variance of the chain's output).\n"
+        "``bonsai_varest`` contract (``W**2 * V`` is the predicted variance of the chain's output).\n"
         "\n"
         "**beam_id and t0 are required** (``launch()`` refuses None): the noise is a function of\n"
         "(seed, beam id, channel, absolute time sample), with beam id ``beam_id + b`` for beam b.\n"
@@ -1075,7 +1075,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    w_clamp = 32 dt_sample / reweighting_timescale\n"
         "\n"
         "``prelude_timescale`` is not used by the filler itself: it is the time a driver that starts\n"
-        "from zeroed ``var_est`` runs the chain before using its output, so that W, which ramps up\n"
+        "from zeroed ``bonsai_varest`` runs the chain before using its output, so that W, which ramps up\n"
         "by at most 1 per ``reweighting_timescale``, can settle. It is normally equal to\n"
         "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
         ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
