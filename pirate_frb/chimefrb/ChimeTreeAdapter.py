@@ -18,9 +18,10 @@ class ChimeTreeAdapter:
     onto the tree: weights for ``ChimeDedisperser.set_weights()``, and the rows of ``coarse_snr``
     to zero.
 
-    It builds nothing itself: :class:`ChimeRunningWeights` builds the transfer matrix, the
+    It builds nothing itself: :class:`BonsaiSnrmapWeights` builds the transfer matrix, the
     variance record and one estimator per tree from its outputs, and runs the per-chunk loop
-    (``weights()`` for the next chunk, ``mask_rows()`` for this one's triggers).
+    (``weights()`` for the next chunk, ``mask_rows()`` for this one's triggers). So does
+    :class:`ChimeRunningWeights`, outside of a chain.
 
     **The conventions.** One estimator iteration is one chunk, so ``nt_iter`` is the tree's
     samples per chunk, and the record gets one entry per chunk.
@@ -69,6 +70,7 @@ class ChimeTreeAdapter:
       largest ``(t_pad + dm_offset + ndm) * dsfac``: the record's ``max_delay``.
     - ``wt_shapes`` -- list of ``ntrees`` tuples, ``(1, ndm_wt, nt_wt, N, P)``: the shape of
       :meth:`weights`, which is ``ChimeDedisperser.wt_shapes``.
+    - ``ndm_out`` -- list of ``ntrees`` ints: the rows of ``coarse_snr``, and of :meth:`mask_rows`.
     """
 
     def __init__(self, config, *, nclip0=32):
@@ -107,7 +109,7 @@ class ChimeTreeAdapter:
         self.nclip = []
         self.wt_shapes = []
         self._kwargs = []
-        self._ndm_out = []
+        self.ndm_out = []
 
         for (itree, tree) in enumerate(trees):
             g = int(tree.primary_tree_index)
@@ -125,7 +127,7 @@ class ChimeTreeAdapter:
             self.nclip.append(nclip)
             self.wt_shapes.append((1, int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N),
                                    int(tree.nprofiles)))
-            self._ndm_out.append(int(tree.ndm_out))
+            self.ndm_out.append(int(tree.ndm_out))
 
         self.max_delay = max(int((kw['t_pad'] + kw['dm_offset'] + kw['ndm']) * kw['dsfac']) for kw in self._kwargs)
 
@@ -174,10 +176,10 @@ class ChimeTreeAdapter:
         w = w.astype(np.float32)
         return np.broadcast_to(w[None, :, None], self.wt_shapes[itree])
 
-    def mask_rows(self, itree, est):
+    def mask_rows(self, itree, est, flags=None):
         """The rows of tree 'itree''s ``coarse_snr`` to zero in this chunk, from the estimator's
         last update: True where any (subband, profile) of a DM bin that the row's DM indices
-        interpolate from has weight 0.
+        interpolate from has weight 0. Or, with ``flags``, before the update is finished.
 
         Parameters
         ----------
@@ -185,6 +187,11 @@ class ChimeTreeAdapter:
             The tree.
         est : ChimeVarianceEstimator
             Its estimator, as in :meth:`weights`.
+        flags : array_like, optional
+            What :meth:`ChimeVarianceEstimator.predict` has returned for this chunk: which (DM bin, subband,
+            profile) have a stable prediction. The result is then the same as after
+            :meth:`ChimeVarianceEstimator.finish`, unless the measured variance ``m`` is exactly 0
+            somewhere: the weight is then 0, and more rows can be masked.
 
         Returns
         -------
@@ -192,8 +199,11 @@ class ChimeTreeAdapter:
             Shape ``(ndm_out,)``, bool, True = zero the row.
         """
         itree = self._check_estimator(itree, est, 'mask_rows')
-        flags = est.bin_flags().all(axis=1, keepdims=True)
-        return est.trigger_mask(self._ndm_out[itree], flags=flags)[:, 0]
+        flags = (est.omega > 0) if (flags is None) else np.asarray(flags, dtype=bool)
+        if flags.shape != est.omega.shape:
+            raise ValueError(f'ChimeTreeAdapter.mask_rows(): expected flags of shape {est.omega.shape}, got {flags.shape}')
+        flags = flags.all(axis=(1, 2))[:, None]
+        return est.trigger_mask(self.ndm_out[itree], flags=flags)[:, 0]
 
     def _check_itree(self, itree, where):
         itree = int(itree)

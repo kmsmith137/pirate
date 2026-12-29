@@ -461,6 +461,11 @@ def _check_weights_and_mask(rng, ad, plan, itree):
     got = ad.mask_rows(itree, est)
     assert (got.dtype == bool) and np.array_equal(got, want), f'test 4: tree {itree}, mask_rows() disagrees with the loop'
 
+    # With the argument 'flags', the weights don't matter.
+    (flags, est.omega) = (est.omega > 0, _random_omega(rng, est))
+    got = ad.mask_rows(itree, est, flags)
+    assert (got.dtype == bool) and np.array_equal(got, want), f'test 4: tree {itree}, mask_rows(flags) disagrees with the loop'
+
     return (float(np.mean(want)), nneg)
 
 
@@ -497,6 +502,7 @@ def _test_bad_arguments(rng):
     (est, _) = _random_estimator(rng, ad, 0)
     _expect_raise(ValueError, ad.weights, ad.ntrees, est)
     _expect_raise(TypeError, ad.mask_rows, 0, None)
+    _expect_raise(ValueError, ad.mask_rows, 0, est, np.ones(est.omega.shape[:2], dtype=bool))
 
     # Another dm_offset, and another nclip: one more or one less, whichever the estimator's own
     # constructor accepts (it needs ndm - nclip >= nbins).

@@ -472,6 +472,7 @@ PYFILES = \
   pirate_frb/chimefrb/ChimeTreeAdapter.py \
   pirate_frb/chimefrb/ChimeOfflineDedisperser.py \
   pirate_frb/chimefrb/ChimeRunningWeights.py \
+  pirate_frb/chimefrb/BonsaiSnrmapWeights.py \
   pirate_frb/chimefrb/TreeGeometry.py \
   pirate_frb/chimefrb/ChimeRunWriter.py \
   pirate_frb/chimefrb/ChimeRunReader.py \
@@ -488,6 +489,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_badchannel_mask.py \
   pirate_frb/chimefrb/test_bonsai_mask_filler.py \
   pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
+  pirate_frb/chimefrb/test_bonsai_snrmap_weights.py \
   pirate_frb/chimefrb/test_chime_dedisperser.py \
   pirate_frb/chimefrb/test_chime_dedisperser_kernels.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \

@@ -242,6 +242,7 @@ AssembledChunkReader
 BonsaiMaskFiller
 BonsaiMaskFillingKernel
 BonsaiRunReader
+BonsaiSnrmapWeights
 ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser

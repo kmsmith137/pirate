@@ -31,6 +31,9 @@ class ChimeVarianceEstimator:
     multiplies by the weights (:meth:`interpolate` gives them per DM) and zeroes the masked
     triggers (:meth:`trigger_mask`).
 
+    An iteration can be done in two parts, :meth:`predict` and :meth:`finish`, if something must be known
+    before the measurement is there: which predictions are stable.
+
     The weights from iteration ``l`` are meant for iteration ``l+1``'s peak finding, since
     ``l``'s outputs were computed before its measurement. The trigger mask from iteration ``l``
     applies to iteration ``l``'s own triggers, which closes that gap.
@@ -53,7 +56,7 @@ class ChimeVarianceEstimator:
     - ``bin_edges`` -- shape ``(nbins+1,)``, int64: DM bin ``b`` is the DM indices
       ``bin_edges[b] <= d < bin_edges[b+1]``. Equal-sized bins covering ``[nclip, ndm)``
       (bonsai's ``make_delim``).
-    - ``niter`` (int) -- iterations so far (bonsai's ``ntransforms_so_far``).
+    - ``niter`` (int) -- finished iterations so far (bonsai's ``ntransforms_so_far``).
     - ``omega`` -- shape ``(nbins, nspec, nprof)``, float64: the weights from the last
       :meth:`update`, initially zero.
     - ``vhat`` -- shape ``(nbins, nspec, nprof, 2)``, float64: the last update's prediction of
@@ -161,10 +164,11 @@ class ChimeVarianceEstimator:
         # last axis, and _wbuf the ratio r = sqrt(vhat/m). Rows not yet written are zero.
         self._vbuf = np.zeros((nt_max,) + shape + (2,))
         self._wbuf = np.zeros((nt_max,) + shape)
+        self._predicted = False       # True between predict() and finish()
 
     def update(self, m):
-        """One iteration of the estimator (bonsai's ``process_variance()``). Returns the new
-        weights, which are also stored as ``omega``.
+        """One iteration of the estimator (bonsai's ``process_variance()``): :meth:`predict`, then
+        :meth:`finish`. Returns the new weights, which are also stored as ``omega``.
 
         Before the call, the variance record must cover this iteration's outputs: it must hold
         every chunk up to the one that contains data sample
@@ -188,20 +192,52 @@ class ChimeVarianceEstimator:
         numpy.ndarray
             ``omega``, shape ``(nbins, nspec, nprof)``.
         """
-        m = np.asarray(m, dtype=np.float64)
-        if m.shape != self.omega.shape:
-            raise ValueError(f'ChimeVarianceEstimator.update(): expected m of shape {self.omega.shape}, got {m.shape}')
-        if not np.all(np.isfinite(m) & (m >= 0)):
-            raise ValueError('ChimeVarianceEstimator.update(): expected m to be finite and >= 0')
+        m = self._checked_m(m)
+        self.predict()
+        return self.finish(m)
 
-        # Bonsai does these three steps bin by bin; the bins are independent, so the order
-        # does not matter. _update_vbuf() is first, since it is the only one that can raise.
+    def predict(self):
+        """The first part of an iteration: predicts the variance of its outputs, from the variance record
+        only. See :meth:`update` for what the record must cover. If this raises, then the estimator is left
+        unchanged.
+
+        Returns
+        -------
+        numpy.ndarray
+            Shape ``(nbins, nspec, nprof)``, bool: True where the predictions have been stable for at least
+            ``nt_min`` iterations, this one included. Where ``m`` is positive, this is where
+            :meth:`finish` will give a nonzero weight. (Where ``m`` is 0, the weight will be 0.)
+        """
+        if self._predicted:
+            raise RuntimeError('ChimeVarianceEstimator.predict(): called twice, without finish() in between')
         self._update_vbuf()
+        self._predicted = True
+        return self._stable_run() >= self.nt_min
+
+    def finish(self, m):
+        """The second part of an iteration: compares the measurement ``m`` (see :meth:`update`) with the
+        prediction from :meth:`predict`, and moves on to the next iteration. Returns the new weights, which
+        are also stored as ``omega``."""
+        m = self._checked_m(m)
+        if not self._predicted:
+            raise RuntimeError('ChimeVarianceEstimator.finish(): predict() must be called first')
+
+        # (Bonsai does an iteration's three steps, _update_vbuf() in predict() and the two here, bin by
+        # bin. The bins are independent, so the order does not matter.)
         self._update_wbuf(m)
         self.omega = self._median_weights()
         self.vhat = self._vbuf[self.niter % self.nt_max].copy()
         self.niter += 1
+        self._predicted = False
         return self.omega
+
+    def _checked_m(self, m):
+        m = np.asarray(m, dtype=np.float64)
+        if m.shape != self.omega.shape:
+            raise ValueError(f'ChimeVarianceEstimator: expected m of shape {self.omega.shape}, got {m.shape}')
+        if not np.all(np.isfinite(m) & (m >= 0)):
+            raise ValueError('ChimeVarianceEstimator: expected m to be finite and >= 0')
+        return m
 
     def interpolate(self, dm):
         """The weights at arbitrary DM positions, interpolated linearly from the bins (bonsai's
@@ -306,7 +342,7 @@ class ChimeVarianceEstimator:
         bin's center (bonsai's int(x), for x >= -0.5)."""
         return np.floor(np.maximum(x, 0)).astype(np.int64)
 
-    # The three steps of update(), split so that the spot check estimator_steps/ can run each
+    # The three steps of an iteration, split so that the spot check estimator_steps/ can run each
     # one on a state of its own choosing (bonsai's _rv_update_vbuf(), _rv_update_wbuf() and
     # _rv_update_wmedian()). Each works on ring-buffer row (niter % nt_max).
 
@@ -349,15 +385,16 @@ class ChimeVarianceEstimator:
         vhat = 0.5 * (self._vbuf[slot, ..., 0] + self._vbuf[slot, ..., 1])
         self._wbuf[slot] = np.sqrt(np.divide(vhat, m, out=np.zeros_like(m), where=live))
 
-    def _median_weights(self):
-        """The weights from the ring buffers: Omega = median(r) / sqrt(vhat) over the longest
-        stable run of iterations ending at the current one, or 0 if the run is too short."""
+    def _recent_rows(self):
+        """The ring-buffer rows written so far, the current iteration's included, most recent first."""
+        nt = min(self.niter + 1, self.nt_max)
+        return (self.niter - np.arange(nt)) % self.nt_max
 
-        slot = self.niter % self.nt_max
-        nt = min(self.niter + 1, self.nt_max)        # rows written so far
-        rows = (slot - np.arange(nt)) % self.nt_max   # most recent first
-        v = self._vbuf[rows]                          # (nt, nbins, nspec, nprof, 2)
-        w = self._wbuf[rows]                          # (nt, nbins, nspec, nprof)
+    def _stable_run(self):
+        """The length of the longest run of iterations, ending at the current one, in which the prediction was
+        stable: shape (nbins, nspec, nprof), int. It is rounded down to an odd number."""
+
+        v = self._vbuf[self._recent_rows()]           # (nt, nbins, nspec, nprof, 2)
 
         # The run of length k+1 is stable if max(vhat^+) < (1 + threshold) * min(vhat^-) over
         # it. The test is strict, so it fails where both are zero (no prediction, or no data).
@@ -368,6 +405,17 @@ class ChimeVarianceEstimator:
 
         # Rounded down to an odd length, so that the median is one of the values.
         nstable -= ((nstable > 0) & (nstable % 2 == 0))
+        return nstable
+
+    def _median_weights(self):
+        """The weights from the ring buffers: Omega = median(r) / sqrt(vhat) over the longest
+        stable run of iterations ending at the current one, or 0 if the run is too short."""
+
+        rows = self._recent_rows()
+        nt = len(rows)
+        w = self._wbuf[rows]                          # (nt, nbins, nspec, nprof)
+        v = self._vbuf[rows[0]]                       # (nbins, nspec, nprof, 2)
+        nstable = self._stable_run()
         ok = (nstable >= self.nt_min)
 
         # Median of the first 'nstable' values of r: the others are replaced by +inf, which
@@ -376,7 +424,7 @@ class ChimeVarianceEstimator:
         w = np.sort(w, axis=0)
         med = np.take_along_axis(w, (nstable // 2)[None], axis=0)[0]
 
-        vhat = 0.5 * (v[0, ..., 0] + v[0, ..., 1])
+        vhat = 0.5 * (v[..., 0] + v[..., 1])
         omega = np.zeros(self.omega.shape)
         omega[ok] = med[ok] / np.sqrt(vhat[ok])
         return omega

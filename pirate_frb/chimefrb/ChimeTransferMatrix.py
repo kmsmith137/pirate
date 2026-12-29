@@ -72,6 +72,7 @@ class ChimeTransferMatrix:
     - ``T`` -- list of ``ntrees`` arrays, ``T[itree]`` of shape ``(nfreq_bins, nbins, N,
       P)``, float64. N and P are the tree's subbands and profiles.
     - ``ndm`` -- list of ``ntrees`` ints, the fine DMs ``2^tree_rank`` of each tree.
+    - ``nrows`` -- list of ``ntrees`` ints, the rows ``Dpf*M`` of each tree's accumulator.
     - ``nclip`` -- list of ``ntrees`` ints.
     - ``dm_bin_edges`` -- list of ``ntrees`` arrays, each of shape ``(nbins+1,)``, int64.
     """
@@ -122,6 +123,7 @@ class ChimeTransferMatrix:
         self.freq_bin_edges = make_delim(0, nfreq, nfreq_bins)
         self.nclip = nclip
         self.ndm = []
+        self.nrows = []
         self.dm_bin_edges = []
 
         # Per tree: the shape (D, M, N, P) of its subband array and accumulator, the cell of
@@ -164,6 +166,7 @@ class ChimeTransferMatrix:
                                  f' {1 << (R - int(n_to_level[n]))} fine DMs apart. Use fewer DM bins.')
 
             self.ndm.append(ndm)
+            self.nrows.append(D * M)
             self.dm_bin_edges.append(edges)
             self._shapes.append((D, M, N, P))
             self._row_cell.append(cell)

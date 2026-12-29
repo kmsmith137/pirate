@@ -355,6 +355,49 @@ def _check_constant(rng):
         assert np.all((r < bound) & (r > 1.0 / bound)), f'Omega outside the stability bound, iteration {l}'
 
 
+def _check_predict_finish(rng):
+    """predict() and finish() against update(), on a random record and random m, both with zeros: the results are
+    equal. predict() returns where the weight will be nonzero, except where m is 0. Calls in the wrong order,
+    bad arguments, and a record that is too short raise, and change nothing."""
+
+    est = _random_estimator(rng)
+    twin = _clone(est)
+    nfb = est.vrb.nfreq_bins
+    niter = int(_first_good(est).max()) + est.nt_max + int(rng.integers(1, 10))
+    sigma = rng.uniform(0.0, 0.1)
+    c = rng.uniform(0.5, 2.0, size=nfb)
+    (ok, nzero) = (np.zeros(est.omega.shape, dtype=bool), 0)
+
+    for l in range(niter):
+        m = rng.uniform(0.5, 2.0, size=est.omega.shape) * (rng.uniform(size=est.omega.shape) > 0.03)
+
+        _expect_raise(RuntimeError, est.finish, m)
+        if np.any(_valid(est, l)) and (est.vrb.nchunks * est.vrb.nt_chunk < _latest(est, l) - 0.01 * est.vrb.nt_chunk):
+            _expect_raise(ValueError, est.predict)       # the record doesn't cover this iteration yet
+
+        while est.vrb.nchunks * est.vrb.nt_chunk < _latest(est, l):
+            c = np.where(rng.uniform(size=nfb) < 0.02, 0.0, c * np.exp(rng.normal(0.0, sigma, size=nfb)))
+            for e in (est, twin):
+                e.vrb.push(c)
+            c = np.where(c == 0, rng.uniform(0.5, 2.0, size=nfb), c)
+
+        stable = est.predict()
+        assert (stable.dtype, stable.shape, est.niter) == (bool, est.omega.shape, l)
+        if rng.uniform() < 0.2:
+            _expect_raise(RuntimeError, est.predict)
+            _expect_raise(RuntimeError, est.update, m)
+            _expect_raise(ValueError, est.finish, -1.0 - m)
+        got = est.finish(m)
+        want = twin.update(m)
+
+        assert np.array_equal(got, want) and np.array_equal(est.vhat, twin.vhat) and (est.niter == twin.niter == l + 1), \
+            f'predict() and finish() disagree with update(), iteration {l}'
+        assert np.array_equal(want > 0, stable & (m > 0)), f'the flags from predict() are wrong, iteration {l}'
+        ok |= stable
+        nzero += int(np.count_nonzero(stable & (m == 0)))
+    return (int(ok.sum()), nzero)        # elements that were ever stable, and those where only m = 0 made the weight 0
+
+
 def _check_step(rng):
     """Constant input, then a step in the record by a factor s, in every frequency bin.
 
@@ -570,6 +613,7 @@ def test_chime_variance_estimator(iteration=0, rng=None):
     _check_variance_record(rng)
 
     _check_constant(rng)
+    _check_predict_finish(rng)
     _check_step(rng)
     _check_pulse(rng)
     _check_scaling(rng)

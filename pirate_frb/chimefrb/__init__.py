@@ -121,6 +121,11 @@ from .ChimeDedisperser import ChimeDedisperser
 # and the trigger mask of this one as its outputs.
 from .ChimeRunningWeights import ChimeRunningWeights
 
+# The same as a transform, the last one of a chain: it computes a block's weights and trigger mask
+# before the block is dedispersed, and reads the variance that the dedisperser measured in the
+# previous block.
+from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
+
 # One beam of CHIME's saved data through all of the above (front end, dedisperser, running
 # weights), into a run directory; the writer of its per-chunk arrays; and the readers of run
 # directories, pirate's and the old pipeline's (misc/chimefrb/02-run-oldpipe.py), with the
