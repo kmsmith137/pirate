@@ -297,7 +297,7 @@ class ToySnrmapWeights(GpuPythonTransform):
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
 
     def to_yaml_dict(self):
-        return {'class_name': 'ToySnrmapWeights', 'toy_seed': self.toy_seed, 'trigger_mask': self.trigger_mask}
+        return {'class_name': type(self).__name__, 'toy_seed': self.toy_seed, 'trigger_mask': self.trigger_mask}
 
     @classmethod
     def from_yaml_dict(cls, d, *geometry, dedispersion_config=None):
@@ -324,6 +324,50 @@ class ToySnrmapWeights(GpuPythonTransform):
         (weights, masks) = self.values(ctx.iblock)
         for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
             ctx[pa][...] = cp.asarray(a)
+
+
+class ToyCautiousWeights(ToySnrmapWeights):
+    """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test. It creates what these two give to the
+    run directory: the global ``N_out``, and :meth:`group_sums`. The values are random (:meth:`noise`), and have nothing to do with
+    the weights. The weights are constant in pieces of 512 samples, as a ChimeDedisperser with ``normalized_mean_square: true``
+    needs them, and many are 0, for a part of the block or for all of it. In the block ``nan_block`` (an attribute for tests,
+    None by default), one weight is NaN."""
+
+    nan_block = None
+
+    def values(self, iblock):
+        (weights, masks) = super().values(iblock)
+        rng = np.random.default_rng([self.toy_seed, iblock, 1])
+        npieces = self.nt_unpadded // 512
+        out = []
+        for (i, w) in enumerate(weights):
+            (_, ndm_wt, nt_wt, N, P) = w.shape
+            n = min(nt_wt, npieces)
+            w = w[:, :, :n] * (rng.uniform(size=(1, ndm_wt, n, N, P)) < 0.8) * (rng.uniform(size=(1, ndm_wt, 1, N, P)) < 0.7)
+            out.append(np.repeat(w.astype(np.float32), nt_wt // n, axis=2))
+        if iblock == self.nan_block:
+            out[-1][0, 0, 0, 0, 0] = np.nan
+        return (out, masks)
+
+    def noise(self, iblock):
+        """(N_out, group_sums) of one block, as numpy arrays: N_out has shape (1, nfreq, nt_padded/32)."""
+        rng = np.random.default_rng([self.toy_seed, iblock, 2])
+        return (rng.uniform(0.0, 5.0, size=(1, self.nfreq, self.nt_padded // 32)).astype(np.float32),
+                rng.uniform(size=(2 + self.toy_seed % 2, 256, self.nt_unpadded // 512)).astype(np.float32))
+
+    def declare_arrays(self, ctx):
+        super().declare_arrays(ctx)
+        self.pa_N_out = self.create_global(ctx, 'N_out', (1, self.nfreq, self.nt_padded // 32), 'float32')
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        import cupy as cp
+        super().launch_checked(intensity, rfi_mask, ctx)
+        if not ctx.is_prelude:
+            ctx[self.pa_N_out][...] = cp.asarray(self.noise(ctx.iblock)[0])
+
+    def group_sums(self, ctx):
+        import cupy as cp
+        return cp.asarray(self.noise(ctx.iblock)[1])
 
 
 class ToyStatefulTransform(GpuPythonTransform):

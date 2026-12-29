@@ -35,7 +35,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own ra
     pirate tree as a tree from DM 0, zero below its range, with extra spectral-index trials that
     never win), and compared with the original: the two grids, built through the two readers,
     must be equal, the old format's winners must map back to their cells and spectral trials,
-    and every event must match. And the first run against a run of the first k blocks of its
+    and every event must match. A run with random weights that are not saved (a ToyCautiousWeights) is compared with the
+    first run, and with a rerun with other weights: the report must say what it can't compare. And the first run against a run of the first k blocks of its
     files (runs of different lengths; with postpadding, both drop their last block): the report
     says how many chunks were left out, compare_beam() compares the common chunks, and when the
     two runs start from the same state (no prelude, or one of the same length), the short run
@@ -666,6 +667,7 @@ def test_end_to_end(iteration=0, rng=None):
     from . import ChimePipelineConfig
     from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_config, with_filler
     from .test_chime_pipeline_config import TOY_CLASSES
+    from .testutils import ToyCautiousWeights
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
@@ -690,6 +692,14 @@ def test_end_to_end(iteration=0, rng=None):
             for (name, nb) in (('a', nblocks), ('a2', nblocks), ('b', nblocks), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 (s_b if (name == 'b') else s).run(filenames[:nb * cpb], dirs[name])
+            # Two runs without files of the weights.
+            for name in ('toy1', 'toy2'):
+                dirs[name] = os.path.join(tmp, name, 'beam_0007')
+                toy = ToyCautiousWeights(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config,
+                                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
+                pc_toy = search_config(rng, config, with_filler(config, chain, tau, seed), nfreq_bins, toy)
+                ChimeOfflineDedisperser(pc_toy, classes=TOY_CLASSES + [ToyCautiousWeights], prelude=prelude, prescale=prescale,
+                                        nthreads=1).run(filenames, dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
         # same prelude (the first blocks of the data, played backwards), or none. Everything after
         # it is causal.
@@ -743,6 +753,22 @@ def test_end_to_end(iteration=0, rng=None):
                 recs = [e for e in res['events'][t] if e['run'] == name]
                 assert (len(recs), sum(e['matched'] for e in recs)) == (len(groups), nmatched), (tag, t, name)
                 assert all(e['cause'] in ('startup', 'trigger mask', 'front end', 'band', 'unexplained') for e in recs if not e['matched'])
+
+        # Runs without weights, against one with weights, and against each other. The floor pairs: with and without weights.
+        for (x, y, no_weights) in (('a', 'toy1', 'B'), ('toy2', 'toy1', 'A and B')):
+            for floors in ([], [(dirs['a'], dirs['b'])], [(dirs['toy1'], dirs['toy2'])]):
+                buf = io.StringIO()
+                assert compare_runs(dirs[x], dirs[y], floors=floors, thresholds=th, nproc=1, verbose=True, out=buf) == 0
+                text = buf.getvalue()
+                assert f'not compared: no weights in run {no_weights}' in text, (tag, text)
+                assert f'Mask filler: not compared (no filler.npy in run {no_weights})' in text, (tag, text)
+                for s in ('V: relative difference', 'N_out: relative difference'):
+                    assert (s in text) == (x != 'a'), (tag, s, text)
+                assert ('"normalization" is not assigned' in text) == (len(floors) > 0), (tag, text)
+        # Runs with weights, but a floor pair without.
+        buf = io.StringIO()
+        assert compare_runs(dirs['a'], dirs['b'], floors=[(dirs['toy1'], dirs['toy2'])], thresholds=th, nproc=1, out=buf) == 0
+        assert ('"normalization" is not assigned' in buf.getvalue()) and ('rms(q-1)' in buf.getvalue()), (tag, buf.getvalue())
 
         # Runs of different lengths, 'a' and 'c' (the first k blocks of the same files): compared
         # over the chunks both have, the report says how many of A's were left out. With the

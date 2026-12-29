@@ -8,7 +8,7 @@ startup, the trigger mask on the grid, events, a pulsar's pulses) has one defini
 
 The report is a fixed list of sections, each with totals over beams first and then a short line
 per beam: the header, cost, front end, startup, normalization, trigger mask, triggers, and (with
-a pulsar) its pulses. A section, or a part of one, that the run's code does not record says so.
+a pulsar) its pulses. A section, or a part of one, says so if the run has not recorded what it needs.
 Numbers are reported, not judged: the exit status is 0 unless the inputs are unusable
 (run_helpers.RunError).
 """
@@ -20,12 +20,16 @@ import numpy as np
 
 from .run_helpers import (DEFAULT_THRESHOLDS, PULSAR_DM_WINDOW, PULSAR_MIN_SNR, Grid, RunError, RunView, dm_bins,
                           find_events, find_pulses, first_true, global_max, grid_tmask_counts, med_range, open_run,
-                          pool_map, pulsar_cell, pulsar_series, run_dirs, series_winner, startup, tmask_beam_text,
+                          pool_map, pulsar_cell, pulsar_series, ranges_text, run_dirs, series_winner, startup, tmask_beam_text,
                           tmask_grid_text, tmask_own_text, tree_summary)
 
 
 # Normalization: DM bins per tree, each a range of whole weight cells.
 NORM_DM_BINS = 8
+
+# The table of nmsq per subband has one line per subband and DM bin. If the trees have more subbands than this, all
+# together, it is only printed with -v.
+MAX_NORM_SUBBANDS = 20
 
 # With -v, the largest events listed per threshold.
 NTOP = 10
@@ -72,7 +76,17 @@ def _frontend(run):
         mf = run.manifest
         out['saved'] = dict(prelude=(mf.get('prelude') or {}).get('mask_mismatch_samples'),
                             data=(mf.get('data') or {}).get('mask_mismatch_samples'))
+        out['fits'] = run.fits()
+        out['noise'] = _noise(run) if run.has_group_sums else None
     return out
+
+
+def _noise(run):
+    """From v_nout.npy: the percentage of channels without a variance estimate (V = 0) in each chunk, and N_out, averaged over
+    channels, in each chunk, relative to its median over the chunks."""
+    (V, N_out) = np.moveaxis(np.asarray(run.v_nout(), dtype=np.float64), 1, 0)          # (nchunks, nfreq) each
+    x = N_out.mean(axis=1)
+    return dict(no_estimate=100.0 * np.mean(V == 0, axis=1), n_out=x / max(float(np.median(x)), 1e-300))
 
 
 def _estimator_geometry(run, itree):
@@ -136,28 +150,54 @@ def _estimator(run):
 
 def _norm_start(run, itree):
     """Per weight cell of one tree: the first chunk whose nmsq is counted in the normalization
-    section: the cell's first live chunk (the first in which one of its rows of coarse_snr is live,
-    ChimeRunReader.live()), and steady from the chunk's first sample on (every row of the cell:
-    ChimeRunReader.steady_it0())."""
+    section: steady from the chunk's first sample on (every row of the cell:
+    ChimeRunReader.steady_it0()), and with bonsai's estimator, not before the cell's first live chunk (the first in which
+    one of its rows of coarse_snr is live, ChimeRunReader.live()). Other weights don't depend on the output, so that
+    they are right from the start, and some subbands of a cell may never have one."""
     g = run.tree_geometry(itree)
-    ndm_wt = int(run.weights(itree).shape[1])
+    ndm_wt = int(run.nmsq(itree).shape[1])
     # A weight cell holds ndm_out // ndm_wt consecutive rows of coarse_snr (pirate's weight cells
     # divide its coarse cells evenly).
     k = g.ndm // ndm_wt
-    first_live = first_true(run.live(itree)).reshape(ndm_wt, k).min(axis=1)
     it0 = np.asarray(run.steady_it0(itree)).reshape(ndm_wt, k).max(axis=1)
     first_steady = -(-it0 // g.nt_per_chunk)                         # ceil: c * nt_out >= it0
+    if not run.has_bonsai_diagnostics:
+        return first_steady
+    first_live = first_true(run.live(itree)).reshape(ndm_wt, k).min(axis=1)
     return np.maximum(first_live, first_steady)
+
+
+def _norm_ranges(run, itree, ndm_wt):
+    """The DM ranges of the summary of nmsq, as edges in weight cells: factors of 2 for a tree that starts at DM 0, down to
+    1/64 of its largest DM (26 for CHIME), and the whole range for the others."""
+    if run.tree_geometry(itree).dm_min > 0:
+        return [0, ndm_wt]
+    return [0] + sorted({ndm_wt >> j for j in range(7)} - {0})
+
+
+def _norm_summary(run, itree, nm, sel):
+    """Sums of the counted values of nmsq ('nm', with the zeros left out, and only where 'sel', (nchunks, ndm_wt) bool, is
+    True): a dict with the DMs of the ranges' edges, and the sums and counts, shape (ranges, N, P). The mean over subbands is weighted
+    with 'nrows', the number of outputs that a weight belongs to, relative to the narrowest subbands."""
+    g = run.tree_geometry(itree)
+    ndm_wt = nm.shape[1]
+    edges = _norm_ranges(run, itree, ndm_wt)
+    keep = sel[:, :, None, None] & (nm > 0)
+    (x, n) = (np.where(keep, nm, 0).sum(axis=0, dtype=np.float64), keep.sum(axis=0))        # (ndm_wt, N, P)
+    pool = lambda a: np.stack([a[lo:hi].sum(axis=0) for (lo, hi) in zip(edges[:-1], edges[1:])])
+    level = np.asarray(run.plan.trees[itree].frequency_subbands.n_to_level)
+    return dict(dm_edges=g.dm_min + (g.dm_max - g.dm_min) * np.array(edges) / ndm_wt, sums=pool(x), counts=pool(n),
+                nrows=2.0**(level - level.min()))
 
 
 def _norm(run):
     """Pirate's nmsq, per tree: {(DM bin, subband, profile): the counted values} (_norm_start(),
-    and only elements with a weight), and the DMs of the bins' edges."""
+    and only elements with a weight), and the DMs of the bins' edges; and _norm_summary()."""
     out = []
     for itree in range(run.ntrees):
         g = run.tree_geometry(itree)
         nm = np.asarray(run.nmsq(itree))                                     # (nchunks, ndm_wt, N, P)
-        w = np.asarray(run.weights(itree))
+        w = np.asarray(run.weights(itree)) if run.has_bonsai_diagnostics else nm        # nmsq is 0 if there is no weight
         (nchunks, ndm_wt, N, P) = nm.shape
         sel = np.arange(nchunks)[:, None] >= _norm_start(run, itree)[None, :]
         edges = [b * ndm_wt // NORM_DM_BINS for b in range(NORM_DM_BINS + 1)]
@@ -169,7 +209,7 @@ def _norm(run):
                     keep = sel[:, cells] & (w[:, cells, n, p] > 0)
                     vals[(b, n, p)] = nm[:, cells, n, p][keep]
         dms = g.dm_min + (g.dm_max - g.dm_min) * np.array(edges) / ndm_wt
-        out.append(dict(vals=vals, dm_edges=dms, N=N, P=P, bands=g.bands))
+        out.append(dict(vals=vals, dm_edges=dms, N=N, P=P, bands=g.bands, summary=_norm_summary(run, itree, nm, sel)))
     return out
 
 
@@ -215,8 +255,8 @@ def show_beam(beam, rundir, opts):
     res['cost'] = _cost(run)
     res['frontend'] = _frontend(run)
     res['startup'] = startup(view)
-    res['estimator'] = _estimator(run) if (run.code == 'pirate') else None
-    res['norm'] = _norm(run) if (run.code == 'pirate') else None
+    res['estimator'] = _estimator(run) if ((run.code == 'pirate') and run.has_bonsai_diagnostics) else None
+    res['norm'] = _norm(run) if ((run.code == 'pirate') and run.has_nmsq) else None
     res['tmask_own'] = run.trigger_mask_percentage()
     res['tmask_grid'] = grid_tmask_counts(view)
     res['events'] = _events(view, opts['thresholds'], opts['verbose'])
@@ -266,12 +306,13 @@ def event_rates(res, G, thresholds):
 
 
 def _check_beams(views):
-    """Raises RunError unless the beams are runs of one code and config (the report's per-tree
+    """Raises RunError unless the beams are runs of one code and config, with the same kinds of data (the report's per-tree
     and per-DM-bin tables pool them)."""
+    kind = lambda r: (r.code,) + ((r.has_bonsai_diagnostics, r.has_nmsq, r.has_group_sums) if (r.code == 'pirate') else ())
     (b0, r0, G0) = views[0]
     t0 = tree_summary(r0)
     for (b, r, G) in views[1:]:
-        if (r.code != r0.code) or (tree_summary(r) != t0) or not np.isclose(G.chunk_seconds, G0.chunk_seconds, rtol=1e-12):
+        if (kind(r) != kind(r0)) or (tree_summary(r) != t0) or not np.isclose(G.chunk_seconds, G0.chunk_seconds, rtol=1e-12):
             raise RunError(f'{b} and {b0}: not runs of one code and config (show_run reports on one run set at a time)')
 
 
@@ -432,6 +473,31 @@ def _report_frontend(say, res, verbose):
                 blocks = sorted((n - 1 - j) if (part == 'prelude') else j for (j, v) in enumerate(xs) if v)
                 parts[-1] += f' [{", ".join(str(b) for b in blocks)}]'
         say(f'    {r["beam"]}: ' + '; '.join(parts))
+    _report_fits(say, res)
+    if res[0]['frontend']['noise'] is not None:
+        say('  Noise variance (v_nout.npy), at the end of each chunk: the percentage of channels without an estimate (V = 0), median and'
+            ' maximum over chunks; and N_out, the mean over channels, relative to its median over the chunks:')
+        for r in res:
+            x = r['frontend']['noise']
+            q = np.percentile(x['n_out'], [0, 5, 95, 100])
+            say(f'    {r["beam"]}: no estimate {np.median(x["no_estimate"]):.2f}%, {x["no_estimate"].max():.2f}%; N_out from {q[0]:.3f} to'
+                f' {q[3]:.3f} (5th and 95th percentile {q[1]:.3f}, {q[2]:.3f})')
+
+
+def _report_fits(say, res):
+    """The part of the front end about the spline fits (ChimeRunReader.fits())."""
+    say('  Spline fits: blocks in which a fit has failed (the block then counts as masked), and in which the solver has not converged; and'
+        ' the channels below the lower limit of the variance, mean per block.')
+    for r in res:
+        fits = r['frontend']['fits']
+        if not fits:
+            say(f'    {r["beam"]}: ' + ('not recorded' if (fits is None) else 'none'))
+        for x in fits or []:
+            (bad, flagged) = (x['failed_blocks'], x['flagged_blocks'])
+            say(f'    {r["beam"]}: {x["class_name"]}: failed in {len(bad)}' + (f' ({ranges_text(bad)})' if bad else '')
+                + f', not converged in {len(flagged)}' + (f' ({ranges_text(flagged)})' if flagged else '') + f' of {r["nchunks"]} blocks'
+                + f' (prelude: {x["prelude_failed"]}, {x["prelude_flagged"]})'
+                + (f'; {np.mean(x["floored_channels"]):.1f} channels' if x['floored_channels'] else ''))
 
 
 def _report_startup(say, res, G, verbose):
@@ -452,7 +518,7 @@ def _report_startup(say, res, G, verbose):
             txt.append(med_range(x[x < r['nchunks']], r['chunk_seconds']))
         say(f'    {r["beam"]}: {txt[0]}; {txt[1]}')
 
-    if res[0]['code'] != 'pirate':
+    if res[0]['estimator'] is None:
         return
     say('  The running estimator, per tree and estimator DM bin: the chunk of the bin\'s first prediction as the config gives it'
         ' ("pred"), and in seconds, median [min, max] over beams, its first prediction seen in vhat and its first estimate'
@@ -474,13 +540,39 @@ def _report_startup(say, res, G, verbose):
 
 
 def _report_norm(say, res, verbose):
-    if res[0]['code'] != 'pirate':
-        say('', 'Normalization: not recorded by this code.')
+    if res[0]['norm'] is None:
+        say('', 'Normalization: not recorded.')
         return
-    say('', 'Normalization: nmsq, the variance of the SNR per weight element (1 = normalized on noise), per tree, DM bin'
+    say('', 'Normalization: nmsq, the variance of the SNR (1 = normalized on noise). Counted from the first chunk on in which the outputs'
+        ' are steady (with bonsai\'s estimator, also from the first live chunk on), and only where there is a weight. Mean of nmsq - 1 over'
+        ' beams, chunks, profiles and subbands, each output counting once; and the lowest and highest of the means per subband and profile:')
+    for (itree, t0) in enumerate(res[0]['norm']):
+        s0 = t0['summary']
+        (sums, counts) = (sum(r['norm'][itree]['summary'][k] for r in res) for k in ('sums', 'counts'))
+        for k in range(len(s0['dm_edges']) - 1):
+            (x, n) = (sums[k], counts[k])                                    # (N, P)
+            head = f'    tree {itree}  DM {s0["dm_edges"][k]:7.1f}-{s0["dm_edges"][k + 1]:7.1f}: '
+            if not n.any():
+                say(head + '--')
+                continue
+            w = s0['nrows'][:, None]
+            means = x[n > 0] / n[n > 0]
+            say(head + f'{100 * ((w * x).sum() / (w * n).sum() - 1):+6.2f}%  ({100 * (means.min() - 1):+.1f}% to {100 * (means.max() - 1):+.1f}%)')
+
+    nsub = sum(t['N'] for t in res[0]['norm'])
+    if (nsub <= MAX_NORM_SUBBANDS) or verbose:
+        _report_norm_table(say, res, verbose)
+    else:
+        say(f'  (The table per subband, for {nsub} subbands in all trees, is only printed with -v.)')
+    if res[0]['estimator'] is not None:
+        _report_omega(say, res)
+
+
+def _report_norm_table(say, res, verbose):
+    """nmsq per tree, subband, DM bin and profile."""
+    say('  nmsq, the variance of the SNR per weight element (1 = normalized on noise), per tree, DM bin'
         f' ({NORM_DM_BINS} per tree), subband and profile: the median' + (' [10th, 90th percentile]' if verbose else '')
-        + ' over beams, chunks and weight cells, from the cell\'s first live chunk on, only where its outputs are steady, and'
-        ' only elements with a weight.')
+        + ' over beams, chunks and weight cells.')
     for (itree, t0) in enumerate(res[0]['norm']):
         (N, P) = (t0['N'], t0['P'])
         say(f'  tree {itree} ({t0["dm_edges"][0]:.0f}-{t0["dm_edges"][-1]:.0f}), profiles in columns:')
@@ -498,6 +590,10 @@ def _report_norm(say, res, verbose):
                     else:
                         cells.append(f'{np.median(x):6.3f}')
                 say(f'      DM {t0["dm_edges"][b]:7.1f}-{t0["dm_edges"][b + 1]:7.1f}: ' + ' '.join(cells))
+
+
+def _report_omega(say, res):
+    """The bin weights of bonsai's running estimator."""
     say('  The running estimator\'s bin weights Omega: their scatter over the chunks after the bin\'s first estimate (std / mean,'
         ' median over beams, DM bins and subbands), per profile; and the (chunk, weight element) where'
         ' ChimeTreeAdapter.weights() set a negative extrapolation to 0, of those with a weight.')

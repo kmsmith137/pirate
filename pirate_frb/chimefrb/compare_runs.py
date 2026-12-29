@@ -14,8 +14,9 @@ has one chunk fewer than a run without. Such runs are compared over the chunks b
 The report is a fixed list of sections, each with totals over beams first and then a short line
 per beam: the header and checks, identity (two runs of a deterministic code), the front end
 (RFI masks, mask filler, variance record), startup, triggers cell by cell and event by event,
-the weights, the trigger mask, and (with a pulsar) its pulses. Differences are reported, not
-judged: the exit status is 0 unless the inputs are unusable (run_helpers.RunError).
+the weights, the trigger mask, and (with a pulsar) its pulses. What one of the runs has not
+recorded is not compared, and the report says so: for example, a run with a CautiousSnrmapWeights
+has no weights. Differences are reported, not judged: the exit status is 0 unless the inputs are unusable (run_helpers.RunError).
 
 What describes one run (the grid and a run's view of it, liveness, startup, events, a pulsar's
 pulses) is in run_helpers.py, shared with 'pirate_frb cfrb show_run'. What is pairwise is here:
@@ -355,6 +356,11 @@ def normalized_ratio(wa, wb, window):
     return (r / med, started)
 
 
+def _have_weights(ra, rb):
+    """Whether both runs have weights: a pirate run without a BonsaiSnrmapWeights has none."""
+    return (ra.weights_in_force(0) is not None) and (rb.weights_in_force(0) is not None)
+
+
 def weight_pairs(va, vb):
     """The trials the two runs both have, at the DMs of A's weights inside the grid's common DM
     range: yields (DMs, grid rows, width, band, wa, wb), with wa, wb (nchunks, ndms) the weights in
@@ -584,6 +590,15 @@ def frontend_beam(ra, rb):
         h = _log_hist()
         h.add(rel[nz])
         ret['record'] = {'hist': h, 'chunks_above': ranges_text(np.flatnonzero(rel.max(axis=1) > V_SCALE))}
+    if all((r.code == 'pirate') and r.has_group_sums for r in (ra, rb)):
+        (na, nb) = (np.asarray(ra.v_nout(), dtype=np.float64), np.asarray(rb.v_nout(), dtype=np.float64))
+        ret['v_nout'] = {}
+        for (j, name) in enumerate(('V', 'N_out')):
+            (x, y) = (na[:, j], nb[:, j])
+            both = (x > 0) & (y > 0)
+            h = _log_hist()
+            h.add(np.abs(x - y)[both] / np.maximum(x, y)[both])
+            ret['v_nout'][name] = {'hist': h, 'zero_one': int(np.count_nonzero((x > 0) != (y > 0)))}
     return ret
 
 
@@ -633,6 +648,7 @@ def compare_beam(beam, dir_a, dir_b, opts):
     res['frontend'] = fe = frontend_beam(ra, rb)
     fe_chunks = _fe_chunks(fe)
     res['fe_unknown'] = (fe_chunks is None)
+    w_floor = opts['w_floor'] if _have_weights(ra, rb) else None
 
     # Startup, per grid row of the common range: the first chunk each run is fully live, or has
     # some trial live.
@@ -657,11 +673,13 @@ def compare_beam(beam, dir_a, dir_b, opts):
     res['cells'] = cells
 
     # Events.
-    res['events'] = _events_beam(va, vb, opts['thresholds'], opts['snr_floor'], opts['w_floor'], fe_chunks, window, True, opts['verbose'])
+    res['events'] = _events_beam(va, vb, opts['thresholds'], opts['snr_floor'], w_floor, fe_chunks, window, True, opts['verbose'])
     res['gmax'] = (global_max(va), global_max(vb))
 
-    # Weights.
-    res['weights'] = weight_stats(va, vb, window)
+    # Weights. None if a run has none.
+    no_weights = [x for (x, r) in (('A', ra), ('B', rb)) if r.weights_in_force(0) is None]
+    res['weights'] = weight_stats(va, vb, window) if not no_weights else None
+    res['no_weights'] = no_weights
 
     # The trigger mask: each code's own measure, and a common one on the grid.
     res['tmask_own'] = (ra.trigger_mask_percentage(), rb.trigger_mask_percentage())
@@ -692,7 +710,7 @@ def floor_beam(beam, dir_a, dir_b, opts):
         # would give a floor that is far too small.
         m = [abs(r['snr'] - r['other_max']) for r in recs]
         res['events'][th] = dict(dsnr=m, nmatched=sum(1 for r in recs if r['matched']), nevents=len(recs))
-    res['q'] = weight_floor_hists(va, vb, window)
+    res['q'] = weight_floor_hists(va, vb, window) if _have_weights(ra, rb) else None
     if opts['pulsar'] is not None:
         p = pulsar_beam(va, vb, *opts['pulsar'], verbose=False)
         res['pulsar_ratios'] = [x['ratio'] for x in p['pairs']]
@@ -844,6 +862,8 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
                 snr_floor[th] = max(snr_floor.get(th, 0.0), float(np.percentile(d, 95)) if d else 0.0)
             for (band, h) in _pool_floor_hists(rs).items():
                 w_floor[band] = max(w_floor.get(band, 0.0), h.percentile(95))
+        if all(r['q'] is None for (_, _, rs) in floor_res for r in rs):
+            w_floor = None                                      # the runs of the floor pairs have no weights
     else:
         (snr_floor, w_floor) = (None, None)
 
@@ -862,10 +882,10 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
 
 
 def _pool_floor_hists(rs):
-    """{band: Hist} pooled over the beams of a floor pair (floor_beam() results)."""
+    """{band: Hist} pooled over the beams of a floor pair (floor_beam() results). Empty if its runs have no weights."""
     out = {}
     for r in rs:
-        for (band, h) in r['q'].items():
+        for (band, h) in (r['q'] or {}).items():
             x = out.setdefault(band, _log_hist())
             x += h
     return out
@@ -938,6 +958,15 @@ def _report_frontend(say, res, verbose):
         for r in res:
             x = r['frontend']['record']
             say(f'    {r["beam"]}: max {x["hist"].max:.3g}' + (f', above {V_SCALE:g} in chunks {x["chunks_above"]}' if x['chunks_above'] else ''))
+    if all('v_nout' in r['frontend'] for r in res):
+        say('  Noise variance V of the channels, and the variance N_out to which they are scaled (v_nout.npy), per (chunk, channel):')
+        for name in ('V', 'N_out'):
+            h = _log_hist()
+            for r in res:
+                h += r['frontend']['v_nout'][name]['hist']
+            nz = sum(r['frontend']['v_nout'][name]['zero_one'] for r in res)
+            say(f'    {name}: relative difference (where both are nonzero) median {h.percentile(50):.2g}, 99th percentile {h.percentile(99):.2g},'
+                f' max {h.max:.3g}, zero in one only {nz}')
 
 
 def _report_startup(say, res, G):
@@ -1005,12 +1034,15 @@ def _report_events(say, res, thresholds, floor_res, snr_floor, w_floor, verbose)
             parts.append(f'{np.percentile(d, 95) if d else np.nan:.3f} at {th:g} ({nm} of {ne} events matched)')
         fl = {band: h.percentile(95) for (band, h) in _pool_floor_hists(rs).items()}
         say(f'  floor pair {fa} vs {fb}: 95th percentile of |SNR difference| of events (each against the other run\'s maximum nearby) ' + ', '.join(parts)
-            + f'; of |q - 1|, per band: {_floors_text(fl)}')
+            + f'; of |q - 1|, per band: {_floors_text(fl) or "no weights"}')
     if snr_floor is None:
         say('  no --floor: the causes "near threshold" and "normalization" are not assigned')
     else:
         say('  floors used (the larger over the pairs): |SNR difference| ' + ', '.join(f'{snr_floor[t]:.3f} at {t:g}' for t in thresholds)
-            + f'; |q - 1| per band {_floors_text(w_floor)} (a band without a floor uses the largest)')
+            + ('; no weights in the floor pairs' if (w_floor is None) else
+               f'; |q - 1| per band {_floors_text(w_floor)} (a band without a floor uses the largest)'))
+        if (w_floor is None) or res[0]['no_weights']:
+            say('  the cause "normalization" is not assigned, for lack of weights')
     if any(r['fe_unknown'] for r in res):
         say('  front end unknown (no rfimask.npy in a run): the cause "front end" is not assigned')
     hours = sum(r['hours'] for r in res)
@@ -1064,6 +1096,9 @@ def _report_weights(say, res, G, floor_res):
     say('', 'Weights: at the DMs of A\'s weights, for every trial both runs have (the same width, band and spectral-index trial),'
         ' q = (w_A / w_B) / (its running median), after both runs have started at the DM: rms and 95th percentile of'
         ' q - 1, and the fraction of those chunks where one weight is zero and the other not.')
+    if res[0]['no_weights']:
+        say(f'  not compared: no weights in run {" and ".join(res[0]["no_weights"])}')
+        return
     acc = {}
     for r in res:
         for (key, e) in r['weights'].items():

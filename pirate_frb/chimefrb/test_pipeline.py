@@ -1077,13 +1077,15 @@ def _check_config_files(verbose=False):
       - The pipelines in _CHAIN_NBYTES have a mask filler, whose prelude_timescale is its reweighting_timescale (as long as its
         weights take to settle) and that of the whole chain. The last two transforms are BonsaiSnrmapWeights and
         ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
+      - In a pipeline with a CautiousSnrmapWeights, the splines (nt_node and nfreq_intervals) are the same in its three transforms.
       - The files rfi_21_03_07_*.yml have the same bad channels and the same clippers, apart from GpuNestedBoxClippers.
 
     The directory is in the source tree, which a non-editable install does not have: then this
     says so (with ``verbose``) and checks nothing."""
 
     import glob
-    from . import BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineConfig
+    from . import (BonsaiSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, CautiousVarianceEstimator, ChimeDedisperser,
+                   ChimePipelineConfig)
     from ..pirate_pybind11 import DedispersionConfig
     from .utils import CHIME_DT_SAMPLE, read_yaml, source_configs_dir
 
@@ -1124,6 +1126,14 @@ def _check_config_files(verbose=False):
                 _expect_raise(ValueError, c.build_chain, match='expected no early triggers')
             else:
                 (config, chain) = (c, c.build_chain())
+
+        # Nothing else notices if these three have different splines: the weights would be wrong.
+        if any(isinstance(t, CautiousSnrmapWeights) for t in chain.transforms):
+            splines = {type(t): (t.nt_node, t.nfreq_intervals) for t in chain.transforms
+                       if isinstance(t, (CautiousVarianceEstimator, CautiousDetrender, CautiousSnrmapWeights))}
+            assert (len(splines) == 3) and (len(set(splines.values())) == 1), \
+                f'{path}: the transforms of the cautious pipeline have different nt_node or nfreq_intervals: {splines}'
+
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
 

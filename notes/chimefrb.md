@@ -177,11 +177,13 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 |---|---|---|---|
 | `extracted_rfi_mask` | (1, nfreq_rfi, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipeline.get_rfimask()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
-| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
+| `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
+| `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
+| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights` or `CautiousSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
 | `output_variance_{i}` | (1, nrows, P) | `ChimeDedisperser` | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
-| `normalized_mean_square_{i}` | (1, ndm_wt, N, P) | `ChimeDedisperser`, if asked | nobody (a diagnostic) |
+| `normalized_mean_square_{i}` | (1, ndm_wt, N, P) | `ChimeDedisperser`, if asked | `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_rfi` channels with `GpuWiDownsamplingKernel` (each sample becomes the
@@ -568,8 +570,11 @@ file, see `notes/snrmap_format.md`), the trigger mask, if the chain has one (`Ch
 default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
 files, and per block the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
 chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, `nmsq`, the variance of the SNR per weight
-element (`normalized_mean_square()` in `ChimeDedisperser.py`), Omega, m and vhat, the filler's V and W, and the variance record. `show_run`
-and `compare_runs` need these, and refuse a run without them.
+element (`normalized_mean_square()` in `ChimeDedisperser.py`), Omega, m and vhat, the filler's V and W, and the variance record. If it has a
+`CautiousSnrmapWeights`, whose weights change within a block, there are other files: `nmsq` from the globals `normalized_mean_square_{i}`, V and
+`N_out` at the end of each block, and the sums over groups of channels from which the weights are computed. The weights themselves are not
+stored. The manifest lists the blocks in which a spline fit failed or did not converge. `show_run` and `compare_runs` work on every run, and
+say what they can't report for lack of data.
 
 On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
@@ -750,7 +755,7 @@ as `ChimeOfflineDedisperser` chooses them, so the two run on exactly the same ch
 
 `pirate_frb cfrb show_run RUNSET` (`pirate_frb/chimefrb/show_run.py`) reports on one run of
 either code (or one per beam): cost, the front end's masks, startup per DM bin and the running
-estimator's, the variance of the SNR (pirate), the trigger mask, events per hour of live data on
+estimator's, the variance of the SNR (pirate; for both kinds of weights), the trigger mask, events per hour of live data on
 the run's grid, and optionally a pulsar's pulses. It shares its building blocks
 (`pirate_frb/chimefrb/run_helpers.py`: the grid, liveness, startup, events, pulses) with
 `compare_runs`, so the two report the same quantities the same way.

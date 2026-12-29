@@ -200,19 +200,14 @@ class Hist:
 
 def open_run(rundir):
     """The reader of a run directory: BonsaiRunReader for the old pipeline's (it has
-    runner.json), ChimeRunReader otherwise. Raises RunError if it cannot be read, or if it is a run of a
-    pipeline without BonsaiSnrmapWeights: then it has no weights and variances, which the reports need."""
+    runner.json), ChimeRunReader otherwise. Raises RunError if it cannot be read."""
     rundir = os.path.abspath(str(rundir).rstrip('/'))
     try:
         if os.path.exists(os.path.join(rundir, 'runner.json')):
             return BonsaiRunReader(rundir)
-        run = ChimeRunReader(rundir)
+        return ChimeRunReader(rundir)
     except (OSError, KeyError, ValueError) as e:
         raise RunError(f'{rundir}: not a readable run directory ({type(e).__name__}: {e})')
-    if not run.has_bonsai_diagnostics:
-        raise RunError(f'{rundir}: the pipeline has no BonsaiSnrmapWeights, so the run directory has no weights and variances,'
-                       ' which are needed here. (Its SNR maps can be read with pirate_frb.chimefrb.ChimeRunReader.)')
-    return run
 
 
 def run_dirs(root):
@@ -462,7 +457,8 @@ class RunView:
         return self._tl[i]
 
     def weights(self, i):
-        """(nchunks, ng, S, P) float64: the reader's weights_at() of tree i at its grid rows' DMs."""
+        """(nchunks, ng, S, P) float64: the reader's weights_at() of tree i at its grid rows' DMs. None if the run has no
+        weights."""
         if i not in self._wt:
             t = self.trees[i]
             self._wt[i] = self.run.weights_at(i, self.grid.row_dm(t['r0'] + np.arange(t['ng'])))

@@ -2289,7 +2289,8 @@ The report:
       front end       the RFI masks differ in a chunk under the event's dispersion sweep;
       band            the winning trial's band (a subband) is one the other run does not search;
       unexplained;
-  - the weights: the ratio of the two runs' weights for the same trial, over its running median;
+  - the weights: the ratio of the two runs' weights for the same trial, over its running median
+    (not with a CautiousSnrmapWeights, whose weights are not saved);
   - the trigger mask: each run's own measure, and a common one on the grid (each trial counted
     from its own first live chunk);
   - with --pulsar, its pulses, matched between the runs.
@@ -2356,14 +2357,16 @@ Each section gives the totals over beams first, then a line per beam:
     the block's duration, the running estimator's time per block, GPU memory and disk; bonsai's
     wall time, time per chunk and peak RSS;
   - the front end: the percentage of mask samples that the RFI chain masks (rfimask.npy), and for
-    pirate, the blocks where its mask differs from the one saved in the files;
+    pirate, the blocks where its mask differs from the one saved in the files, the blocks in which a
+    spline fit failed or did not converge, and with a CautiousSnrmapWeights, how N_out changes;
   - startup: per DM bin (8 per DM range of the grid), the first chunk in which the run is live at
     the bin's grid rows, for every trial ("fully live") or some trial; for pirate, also the running
     estimator's first prediction and first estimate per estimator DM bin;
   - normalization (pirate): nmsq, the variance of the SNR per weight element (1 = normalized on
-    noise), per tree, DM bin, subband and profile, from each weight cell's first live chunk on and
-    where its outputs are steady; the scatter of the estimator's bin weights Omega over chunks, and
-    how often ChimeTreeAdapter.weights() set a negative extrapolation to 0;
+    noise), where the outputs are steady: averages per tree and DM range; the median per DM bin,
+    subband and profile (with many subbands: only with -v). With bonsai's estimator: the scatter of its
+    bin weights Omega over chunks, and how often ChimeTreeAdapter.weights() set a negative
+    extrapolation to 0;
   - the trigger mask: the code's own trigger_mask_percentage(), and the common measure on the grid
     (each trial counted from its own first live chunk at a grid row);
   - triggers: events (connected groups of grid cells at or above a threshold) per hour of live data

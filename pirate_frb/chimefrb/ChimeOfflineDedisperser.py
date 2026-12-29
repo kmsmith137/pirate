@@ -43,6 +43,51 @@ def _count_mask_differences(new, saved):
     return int(sum(int(np.bitwise_count(np.bitwise_xor(n, s)).sum()) for (n, s) in zip(new, saved)))
 
 
+class _FitCounters:
+    """What the counters of a chain's spline fits say about each block, for the manifest.
+
+    A transform with a joint spline fit (:class:`GpuJointDetrender` and its relatives) counts the launches in which the fit
+    was flagged, since the solver has not converged, and those in which it has failed, so that the block counts as masked.
+    Some also count the channels whose variance is below a floor. The counts are cumulative. This class reads them after every
+    block. It waits for the GPU."""
+
+    def __init__(self, chain):
+        self._transforms = list(self._find(chain))
+        self._last = self._read()
+        # The value of the manifest's key 'fits': see ChimeRunReader.
+        self.result = [dict(class_name=type(t).__name__, prelude_failed=0, prelude_flagged=0, failed_blocks=[], flagged_blocks=[],
+                            floored_channels=([] if hasattr(t, 'floored_counts') else None)) for t in self._transforms]
+
+    @classmethod
+    def _find(cls, t):
+        """The transforms with these counters: 't', or those inside it, at any depth."""
+        if hasattr(t, 'failed_counts'):
+            yield t
+        for x in getattr(t, 'transforms', ()):
+            yield from cls._find(x)
+
+    def _read(self):
+        """One tuple of ints per transform: (failed, flagged, floored). A transform with two fits has two counts of each kind,
+        which are added."""
+        return [tuple(int(getattr(t, name).sum()) if hasattr(t, name) else 0 for name in ('failed_counts', 'flag_counts', 'floored_counts'))
+                for t in self._transforms]
+
+    def block_done(self, k):
+        """To be called after the launch of data block 'k', or with k < 0 after the launch of a prelude block."""
+        now = self._read()
+        for (r, new, old) in zip(self.result, now, self._last):
+            (failed, flagged, floored) = (n - o for (n, o) in zip(new, old))
+            if k < 0:
+                r['prelude_failed'] += int(failed > 0)
+                r['prelude_flagged'] += int(flagged > 0)
+                continue
+            r['failed_blocks'] += [k] if failed else []
+            r['flagged_blocks'] += [k] if flagged else []
+            if r['floored_channels'] is not None:
+                r['floored_channels'].append(floored)
+        self._last = now
+
+
 class ChimeOfflineDedisperser:
     """Runs a CHIME pipeline on one beam of saved data: a :class:`ChimePipeline` feeds the files to the pipeline's chain,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
@@ -59,9 +104,9 @@ class ChimeOfflineDedisperser:
     files, and both choose them with :func:`select_files`.
 
     THE CHAIN is whatever the pipeline file says. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
-    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
-    then the run directory also gets the weights and variances (see :class:`ChimeRunReader`). :meth:`run` builds a
-    new chain for each beam's data, since a chain keeps state from block to block.
+    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`
+    or a :class:`CautiousSnrmapWeights`, then the run directory also gets data that show whether the weights are right (see
+    :class:`ChimeRunReader`). :meth:`run` builds a new chain for each beam's data, since a chain keeps state from block to block.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
     the data after it as context (see :class:`ChimePipeline`), so the run's last block,
@@ -72,10 +117,10 @@ class ChimeOfflineDedisperser:
     files as ``inputs.files_without_postpadding`` (distinct from ``inputs.files_dropped``, the
     files that :func:`select_files` left out).
 
-    THE PRELUDE. Some transforms need time to settle. In particular, a mask filler starts from a zero state, and its
-    weight W_f then takes up to
-    the reweighting timescale (400 s) to settle, during which the variance of the
-    dedisperser's input grows, and the running estimator's stability test fails. So before the
+    THE PRELUDE. Some transforms need time to settle, since they start from a zero state. For example, a mask filler's
+    weight W_f takes up to the reweighting timescale (400 s), during which the variance of the
+    dedisperser's input grows, and the running estimator's stability test fails. (The running averages of
+    :class:`CautiousVarianceEstimator` and :class:`CautiousDetrender` settle within a minute.) So before the
     data, :meth:`run` feeds the chain a prelude, sized by the chain's
     ``prelude_timescale`` (the largest of its transforms', see :class:`GpuTransform`):
     the first files of the data, played backwards (the files in reverse order, each reversed
@@ -113,7 +158,7 @@ class ChimeOfflineDedisperser:
     is no minimum length. The run directory keeps ``coarse_snr`` unmasked, and saves the trigger
     mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
-    A run takes about 7 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
+    A run takes 6 to 10 GB of GPU memory, mostly for the :class:`ChimeDedisperser`, which is
     freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB, almost all of it triggers, and 100 MB the RFI masks (see
@@ -181,8 +226,8 @@ class ChimeOfflineDedisperser:
                              f' ({t_block / 2} s), so the prelude would have no block')
         if nblocks * t_block < tau:
             raise ValueError(f'ChimeOfflineDedisperser: the data are {nblocks} blocks ({nblocks * t_block:.1f} s),'
-                             f' shorter than the chain\'s prelude timescale ({tau:g} s), so the mask'
-                             f' filler\'s weights could not settle')
+                             f' shorter than the chain\'s prelude timescale ({tau:g} s), so its running averages'
+                             f' could not settle')
         # The small margin keeps an exact multiple of a block from rounding down.
         return min(int(nblocks), int(np.floor(2 * tau / t_block * (1 + 1e-12))))
 
@@ -345,7 +390,7 @@ class ChimeOfflineDedisperser:
 
         pipe = ChimePipeline(chain, self.prescale)
         ctx = pipe.ctx
-        ChimeRunWriter.check_globals(self.config, ctx)
+        ChimeRunWriter.check_globals(self.config, chain, ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.
         os.makedirs(rundir, exist_ok=True)
@@ -362,6 +407,7 @@ class ChimeOfflineDedisperser:
             new = [pipe.get_rfimask(out=mask_out[j]) for j in range(cpb)]
             return _count_mask_differences(new, saved)
 
+        fits = _FitCounters(chain)
         saved = []               # the saved masks of the chunks put whose block is not handled yet, in order
         nhandled = 0             # blocks handled so far, prelude first
         prelude_mask_diff = []
@@ -379,6 +425,7 @@ class ChimeOfflineDedisperser:
             (g, block_saved) = (nhandled, saved[:cpb])
             del saved[:cpb]
             nhandled += 1
+            fits.block_done(g - nprelude)
 
             if g < nprelude:
                 prelude_mask_diff.append(take_masks(block_saved))
@@ -485,6 +532,9 @@ class ChimeOfflineDedisperser:
             'data': {'mask_mismatch_samples': data_mask_diff,
                      'wall_time': t_data, 'seconds_per_block': t_data / nproc},
             'estimator': estimator,
+            'has_nmsq': writer.has_nmsq,
+            'has_group_sums': (writer.cautious is not None),
+            'fits': fits.result,
             'gpu_memory_gb': (free0 - free1) / 1.0e9,
             'disk_bytes': nbytes,
         }

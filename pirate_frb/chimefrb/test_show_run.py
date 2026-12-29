@@ -15,7 +15,9 @@ test_show_run_bonsai() does this on a synthetic run set in the old pipeline's fo
 beams, written with test_compare_runs.write_bonsai_run()): trees whose coarse cells nest in a
 grid, weights that become nonzero at random chunks, and random trigger-mask blocks.
 test_show_run_pirate() does it on a small pirate run (test_chime_offline_dedisperser's case
-drawing; one GPU run).
+drawing; one GPU run), whose weights are those of a BonsaiSnrmapWeights, or of a ToySnrmapWeights or
+ToyCautiousWeights: runs without some of the data, for which the report must say so. It also checks the means of nmsq in the
+section "Normalization", by a loop over the elements.
 """
 
 import io
@@ -72,7 +74,7 @@ def _grid_ranges_by_hand(runs):
 
 def _check_report(runset, runs, rng, tag, pulsar=None):
     """Runs show_run on the run set, and checks the startup per DM bin and the event rates
-    against brute force. 'runs' are the readers of its beams, in order."""
+    against brute force. 'runs' are the readers of its beams, in order. Returns the report."""
     from .run_helpers import NDM_BINS, Grid
     from .show_run import event_rates, show_beam, show_run, startup_bins
     from .test_compare_runs import _events_by_hand, _grid_by_hand
@@ -133,6 +135,7 @@ def _check_report(runset, runs, rng, tag, pulsar=None):
             assert np.isclose(rates[(k, t)][1], hours[k], rtol=1e-12, atol=0), (tag, t, k, rates[(k, t)], hours[k])
         hall = sum(h * (hi - lo) for (h, (lo, hi)) in zip(hours, ranges)) / (row_hi - row_lo)
         assert rates[(None, t)][0] == counts.sum() and np.isclose(rates[(None, t)][1], hall, rtol=1e-12, atol=0), tag
+    return text
 
 
 # -------------------------------------------------------------------------------------------------
@@ -201,6 +204,29 @@ def test_show_run_bonsai(iteration=0, rng=None):
 # Pirate
 
 
+def _check_norm(run, tag):
+    """The means of nmsq that show_run prints, against a loop over the elements."""
+    from .show_run import _norm, _norm_start
+
+    for (itree, r) in enumerate(_norm(run)):
+        (s, g, tree) = (r['summary'], run.tree_geometry(itree), run.plan.trees[itree])
+        nm = np.asarray(run.nmsq(itree))
+        (nchunks, ndm_wt, N, P) = nm.shape
+        nranges = len(s['dm_edges']) - 1
+        (sums, counts) = (np.zeros((nranges, N, P)), np.zeros((nranges, N, P)))
+        start = _norm_start(run, itree)
+        for d in range(ndm_wt):
+            dm = g.dm_min + (d + 0.5) * (g.dm_max - g.dm_min) / ndm_wt
+            (k,) = [j for j in range(nranges) if s['dm_edges'][j] < dm < s['dm_edges'][j + 1]]
+            for c in range(int(start[d]), nchunks):
+                sums[k] += nm[c, d]
+                counts[k] += (nm[c, d] > 0)
+        assert np.array_equal(s['counts'], counts) and np.allclose(s['sums'], sums, rtol=1e-6, atol=0), (tag, itree)
+        # The number of rows of the dedispersed array per subband, relative to the subbands with the fewest.
+        rows = np.bincount(np.asarray(tree.frequency_subbands.m_to_n), minlength=N)
+        assert np.array_equal(s['nrows'], rows / rows.min()), (tag, itree, s['nrows'], rows)
+
+
 def test_show_run_pirate(iteration=0, rng=None):
     """One random case on a small pirate run (module docstring)."""
     from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
@@ -209,6 +235,7 @@ def test_show_run_pirate(iteration=0, rng=None):
     from .test_chime_offline_dedisperser import _draw_case, search_config, with_filler
     from .test_chime_pipeline_config import TOY_CLASSES
     from .test_compare_runs import _scratch_dir
+    from .testutils import ToyCautiousWeights, ToySnrmapWeights
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
@@ -216,19 +243,30 @@ def test_show_run_pirate(iteration=0, rng=None):
     tau = chain.nt_unpadded * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
     chain = with_filler(config, chain, tau, seed)
     prelude = (rng.uniform() < 0.5)
+    toy = None
+    toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
+    if toy_class is not None:
+        toy = toy_class(chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding, config,
+                        toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     tmp = _scratch_dir('show_run_pirate')
     try:
         rundir = os.path.join(tmp, 'set', 'beam_0007')
         with TempChunkFiles(chunks, rng) as filenames:
-            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, chain.nfreq) + 1))),
-                                        classes=TOY_CLASSES, prelude=prelude, prescale=prescale,
+            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, chain.nfreq) + 1)), toy),
+                                        classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
                                         save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)
         run = ChimeRunReader(rundir)
         dm = run.tree_geometry(0)
         pulsar = (float(rng.uniform(dm.dm_min, dm.dm_max)), float(rng.uniform(0.01, 1.0))) if (rng.uniform() < 0.5) else None
-        tag = f'prelude={prelude} nblocks={nblocks} ntrees={config.num_primary_trees}'
-        _check_report(rundir if (rng.uniform() < 0.5) else os.path.dirname(rundir), [run], rng, tag, pulsar=pulsar)
+        tag = f'prelude={prelude} nblocks={nblocks} ntrees={config.num_primary_trees} toy={toy_class}'
+        text = _check_report(rundir if (rng.uniform() < 0.5) else os.path.dirname(rundir), [run], rng, tag, pulsar=pulsar)
+        # What is there, and what is not.
+        for (s, there) in (('Normalization: nmsq', run.has_nmsq), ('Normalization: not recorded', not run.has_nmsq),
+                           ('Omega', toy is None), ('N_out', run.has_group_sums)):
+            assert (s in text) == there, (tag, s, text)
+        if run.has_nmsq:
+            _check_norm(run, tag)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

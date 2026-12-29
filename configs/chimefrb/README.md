@@ -25,7 +25,7 @@ The dedispersion file is used by the transforms that need it.
 pipeline file                          rfi file
   {include: rfi}         <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
   detrender and mask filler
-  BonsaiSnrmapWeights    <-----------  dedispersion file
+  weights                <-----------  dedispersion file
   ChimeDedisperser       <-----------
 ```
 
@@ -47,17 +47,21 @@ them are required, and unknown ones are refused. What they mean is in the docstr
 `python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
 docstring of `ChimePipelineConfig`.
 
-**Which one should I use?** `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or
-`dedisperser_sb.yml` (with subbands). The other two pipelines are for comparisons:
+**Which one should I use?** There are two kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
+into signal-to-noise ratios:
+
+- **fake-bonsai** measures the variance of the output, in the last few blocks. ("Bonsai" is the CHIME search code of 2018, and this is its
+  method.) Use `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or `dedisperser_sb.yml` (with subbands).
+  The two others of this kind are for comparisons.
+- **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
+  `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is new, and still being validated.
 
 | pipeline file | detrending and mask filling | default rfi file |
 |---|---|---|
 | `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_joint_detrender.yml` | `GpuJointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
-
-("Bonsai" is the CHIME search code of 2018. These pipelines use its method for the variance estimates and the weights, hence
-"fake-bonsai".) They don't work with the third dedispersion file, `dedisperser_sb2_et_wt64.yml`, which has early triggers.
+| `pipeline_cautious.yml` | `CautiousVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
 
 ## The files, one by one
 
@@ -186,6 +190,43 @@ when it is run twice: the joint detrenders add up numbers in an order that varie
 
 The old json file has no mask filler and no weights, since these were steps of bonsai.
 
+### `pipeline_cautious.yml`
+
+**What it is.** A pipeline whose weights are predicted, not measured. `notes/detrending.tex` (section 1) and `notes/variance_map.tex`
+(section 3) have the theory. After the RFI removal:
+
+1. `CautiousVarianceEstimator` estimates the noise variance V of every channel.
+2. `CautiousDetrender` subtracts a smooth baseline, fills masked samples with noise, and scales every channel to a variance `N_out` that
+   changes slowly in time, over about 8 seconds. Then it detrends once more, with equal weights in all channels.
+3. `CautiousSnrmapWeights` computes the variance of each dedispersed output from `N_out`. This is possible since the last detrender is always
+   the same linear operation.
+
+So the weights don't depend on the output. They are right from the first complete dispersion sweep on, and they follow changes of the noise
+within a second.
+
+**When to use it.** With 16 subbands and early triggers, or to compare with fake-bonsai. In the run directory, `nmsq_tree<i>.npy` says
+whether the weights are right: it is the measured variance divided by the predicted one. `pirate_frb cfrb show_run` prints its averages.
+In the first two beams that we looked at, they are within 1.5% of 1 above DM 50. Below, the prediction is up to 6% too high, which costs a
+little sensitivity.
+
+**How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the transforms after the RFI removal. The numbers come from the
+following places.
+
+| entry | parameter | where the value comes from |
+|---|---|---|
+| the first three | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
+| `CautiousVarianceEstimator` | `variance_timescale: 200.0` | as in `pipeline_fake_bonsai.yml`. V is averaged over 3.4 seconds |
+| | `variance_correction: 1.0044` | the baseline fit removes a little noise, so that V would be too low. Measured in 12 beams, with these two spline parameters |
+| | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
+| `CautiousDetrender` | `n_out_timescale: 8.0` | our choice. `N_out` then falls by at most 22% in a second, however fast the mask changes |
+| | `mask_fill_variance_floor: 0.02` | as in `pipeline_fake_bonsai.yml`. Also limits `N_out` in nearly dead channels, to 50 times the typical value |
+| | `spectral_index: 0.0` | no assumption about the spectrum of a burst |
+| `CautiousSnrmapWeights` | `guard: true` | raises the predicted variance if few channels have most of the noise, since the approximation could then be too low |
+| | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
+| | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |
+| `ChimeDedisperser` | `output_variance: false` | only `BonsaiSnrmapWeights` needs it |
+| | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per block |
+
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
 
 **What they are.** Dedispersion configs, in the format of `configs/dedispersion/`, with the trees of
@@ -201,8 +242,8 @@ triggers: the trees and subbands of `configs/dedispersion/chime_sb2_et.yml`. An 
 uses the upper part of the band, so that a pulse with a high DM is found before it reaches the lowest frequencies. There are 10
 trees instead of 4, and the dedisperser needs about 10 GB of GPU memory instead of 7.
 
-**When to use it.** With a pipeline whose weights can handle early triggers. `BonsaiSnrmapWeights` can't, and says so, so none of the
-`pipeline_fake_bonsai*.yml` works with this file.
+**When to use it.** With `pipeline_cautious.yml`. The `pipeline_fake_bonsai*.yml` don't work with this file, since `BonsaiSnrmapWeights`
+can't handle early triggers, and says so.
 
 **How to create it.** From `configs/dedispersion/chime_sb2_et.yml`. Every field that differs has a comment that says why. The name
 says how fine the grid of the peak finder's weights is: `wt64` means one weight per 64 trial DMs. In time, there is one weight per 512
@@ -217,14 +258,16 @@ input samples, in every tree. (A finer grid needs another file, not another valu
   pipeline file OR in the rfi file, it must also be a multiple of its `nt_node`, and not 0.
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
   on, so another value changes the RFI removal.
-- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three pipeline files above).
+- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three fake-bonsai pipelines).
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
-- **The three pipeline files** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
+- **`nt_node` and `nfreq_intervals`** are repeated three times in `pipeline_cautious.yml`, and must be the same (the test below checks this).
+  If they are not, the weights are wrong, and there is no error message. With other values, `variance_correction` must be measured again.
+- **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Nothing checks that the two agree. So
   say it in a comment in the file, next to both.
 - **The sample length** is only in the dedispersion file (`time_sample_ms`).
-- **The GPU memory** of the three pipelines above is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
+- **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
