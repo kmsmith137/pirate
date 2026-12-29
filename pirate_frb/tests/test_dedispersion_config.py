@@ -198,8 +198,10 @@ def test_random_args_flags(ndraw=4):
 
 
 def _render_block(items, indent='    '):
-    """A 'grouper:' block, as yaml text, from a list of (key, yaml text) pairs (so that a test can
-    write duplicate keys, or values that aren't scalars)."""
+    """A 'grouper:' block, as yaml text, from a list of (key, yaml text) pairs.
+
+    The input is a list of pairs so that a test can write duplicate keys, or values that aren't
+    scalars."""
     return 'grouper:\n' + ''.join(f'{indent}{k}: {v}\n' for (k, v) in items)
 
 
@@ -212,17 +214,20 @@ def _block_items(gc):
 
 
 def test_grouper_config():
-    """The 'grouper:' block (GrouperConfig): round trips, grouper-only files, and single mutations
-    that must raise, for C++ grouper types (the bowtie, _test_cpp_grouper_config()) and python
-    grouper types (_test_python_grouper_config())."""
+    """Tests the 'grouper:' block (GrouperConfig), for C++ and python grouper types.
+
+    Covers round trips, grouper-only files, and single mutations that must raise, for C++ grouper
+    types (the bowtie, _test_cpp_grouper_config()) and python grouper types
+    (_test_python_grouper_config())."""
 
     _test_cpp_grouper_config()
     _test_python_grouper_config()
 
 
 def _random_param_value():
-    """A random python scalar for a grouper param: an int, a float, a bool, or a string (some of
-    which read back as another type unless quoted, e.g. '16' or 'true')."""
+    """A random python scalar for a grouper param: an int, a float, a bool, or a string.
+
+    Some of the strings read back as another type unless quoted, e.g. '16' or 'true'."""
     u = np.random.uniform()
     if u < 0.3:
         return int(np.random.randint(-1000, 1000))
@@ -234,8 +239,10 @@ def _random_param_value():
 
 
 def _test_python_grouper_config():
-    """The half for python grouper types: blocks that C++ doesn't interpret round-trip
-    unchanged, and python's GrouperConfig.validate() checks them."""
+    """The half of test_grouper_config() for python grouper types.
+
+    Blocks that C++ doesn't interpret round-trip unchanged, and python's GrouperConfig.validate()
+    checks them."""
 
     import os
     import tempfile

@@ -19,7 +19,7 @@ from .ReferenceWrmsKernel import ReferenceWrmsKernel
 
 # The axis is one of the three strings 'freq', 'time', 'none' -- the same spelling the GPU
 # classes take, a saved yaml file carries, and C++ uses (axis_to_string() in
-# include/pirate/chimefrb/ClipperAxis.hpp). The old code spells them 'freq' and so on,
+# include/pirate/chimefrb/ClipperAxis.hpp). The old code spells them 'AXIS_FREQ' and so on,
 # and numbers them 0, 1, 2; that numbering survives only where a spot-check driver casts an
 # integer to rf_kernels::axis_type, and the old spelling only in
 # chimefrb.utils.axis_from_json().
@@ -34,7 +34,7 @@ def wrms_view(arr, axis):
     reducing one long row.
 
     Note that 'freq' is the one that moves data (the frequency axis has to become the
-    fast one). GpuIntensityClipper does the same thing with GpuWiDownsamplingKernel(1,1,True).
+    fast one). GpuIntensityClipper does the same thing with a transpose kernel.
     """
 
     (B, F_ds, T_ds) = arr.shape
@@ -66,9 +66,9 @@ def intensity_clip(i_ds, weights, mean, var, sigma, axis, Df, Dt):
         Shape (R,), indexed by beam and by the axis being reduced (see wrms_view()).
     sigma : float
         The FINAL clip threshold, in units of the row's rms. This is NOT the statistic's
-        iter_sigma -- in the production chain they are 5 and 3 -- and confusing the two
-        produces a plausible-looking wrong answer.
-    axis : int
+        iter_sigma (in the production chain's downsampled clippers they are 5 and 3), and
+        confusing the two produces a plausible-looking wrong answer.
+    axis : str
         'freq', 'time' or 'none'.
 
     Notes
@@ -118,7 +118,7 @@ class ReferenceIntensityClipper:
 
     ``sigma`` and ``iter_sigma`` are different numbers. ``sigma`` is the final clip;
     ``iter_sigma`` is used inside the statistic's refinements. In the production chain
-    they are 5 and 3.
+    they are 5 and 3 in the downsampled clippers, and both 5 in the others.
 
     This class implements ``T = N*nt_chunk``, which GpuIntensityClipper does not (it
     requires exactly one chunk). The definition is the one that removes all ambiguity:

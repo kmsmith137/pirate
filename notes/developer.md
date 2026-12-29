@@ -114,8 +114,9 @@ brainstorming sessions with Dustin.)
     writing.
 
   - There is a separate `subscribe_files` RPC, which establishes a persistent TCP
-    connection to the server. Whenever the server writes a file, it sends the filename
-    to all callers of `subscribe_files`.
+    connection to the server. Whenever a file requested by `write_files` is written, the server
+    sends the filename to all callers of `subscribe_files`. (Files written by streams, see
+    `start_stream`, are sent only to callers which specify `subscribe_streams=True`.)
 
   - Files are written in asdf, using Erik's `asdf-cxx` library.
   

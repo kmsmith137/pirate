@@ -81,9 +81,10 @@ def _expect_raise(exc, f, *args, **kwds):
 
 def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id=7,
                         fpga_counts_per_sample=384):
-    """'nchunks' chunks with identical parameters, contiguous in time, the first at absolute
-    chunk index 'ichunk0'. nt_per_packet is 16 (the decode kernels' requirement), and the RFI
-    mask, which the driver ignores, is random.
+    """A sequence of 'nchunks' chunks with identical parameters, contiguous in time.
+
+    The first is at absolute chunk index 'ichunk0'. nt_per_packet is 16 (the decode kernels'
+    requirement), and the RFI mask, which the driver ignores, is random.
 
     As in CHIME's data, a sample is missing (data 0 or 255) mostly in all fine channels of its
     coarse channel at once, and rarely in only some of them (test_assembled_chunk.random_chunk_data()),
@@ -115,20 +116,24 @@ def make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0,
 
 
 def random_postpadding_chunks(rng, cpb):
-    """A random postpadding for a ChimePipeline test, in chunks: 0 half of the time, the
-    plain block that every chain in configs/ runs at, and otherwise uniform in 1..cpb, so that a
-    postpadding as long as the block (the most the driver allows) is drawn too."""
+    """A random postpadding for a ChimePipeline test, in chunks.
+
+    It is 0 half of the time, the plain block that every chain in configs/ runs at, and otherwise
+    uniform in 1..cpb, so that a postpadding as long as the block (the most the driver allows) is
+    drawn too."""
     if rng.uniform() < 0.5:
         return 0
     return int(rng.integers(1, cpb + 1))
 
 
 def random_run_geometry(rng):
-    """A random stream for check_run(): (nt_coarse, cpb, p, nchunks), with chunks of nt =
-    16*nt_coarse = 1024 or 2048 samples, cpb chunks per block (1..4), p chunks of postpadding
-    (random_postpadding_chunks()), and nchunks chunks in all: 1 to 3 whole blocks, plus, half of
-    the time, a partial block of 1 to cpb+p-1 chunks (which may complete a postpadding, or not).
-    The blocks processed are the first (nchunks - p) // cpb, which is 0 in some draws."""
+    """A random stream for check_run(), returned as (nt_coarse, cpb, p, nchunks).
+
+    It has chunks of nt = 16*nt_coarse = 1024 or 2048 samples, cpb chunks per block (1..4), p chunks
+    of postpadding (random_postpadding_chunks()), and nchunks chunks in all: 1 to 3 whole blocks,
+    plus, half of the time, a partial block of 1 to cpb+p-1 chunks (which may complete a
+    postpadding, or not). The blocks processed are the first (nchunks - p) // cpb, which is 0 in
+    some draws."""
     nt_coarse = 64 * int(rng.integers(1, 3))
     cpb = int(rng.integers(1, 5))
     p = random_postpadding_chunks(rng, cpb)
@@ -139,21 +144,23 @@ def random_run_geometry(rng):
 
 
 def random_coarse_geometry(rng):
-    """Draw (nfreq_coarse, nupfreq) for a chain that random_chain() can build: with one fine channel
-    per coarse channel, 2, 4 or 32 coarse channels; otherwise 32 (an RfiMaskPipeline needs a
-    multiple of 32)."""
+    """Draw (nfreq_coarse, nupfreq) for a chain that random_chain() can build.
+
+    With one fine channel per coarse channel, 2, 4 or 32 coarse channels; otherwise 32 (an
+    RfiMaskPipeline needs a multiple of 32)."""
     nupfreq = int(rng.choice([1, 2, 16]))
     nfreq_coarse = int(rng.choice([2, 4, 32])) if (nupfreq == 1) else 32
     return (nfreq_coarse, nupfreq)
 
 
 def random_chain_layout(rng, sub_pipeline):
-    """Where random_chain() puts its pieces: (toy, extractor, clock), where 'toy' is None, 'outer'
-    or 'inner' (a ToyStatefulTransform in the Pipeline, inside the RfiMaskPipeline, or none),
-    'extractor' is None, 'outer' or 'inner', and 'clock' is a bool (a ToyClockTransform in the
-    Pipeline, or none). Without a sub-pipeline 'toy' and 'extractor' are 'outer' or None. The
-    stateful toy is in two thirds of the draws, the clock in half, and there is no extractor in a fifth
-    ('pirate_frb dev coverage --cfrb' reports the rates)."""
+    """Where random_chain() puts its pieces, returned as (toy, extractor, clock).
+
+    Here, 'toy' is None, 'outer' or 'inner' (a ToyStatefulTransform in the Pipeline, inside the
+    RfiMaskPipeline, or none), 'extractor' is None, 'outer' or 'inner', and 'clock' is a bool (a
+    ToyClockTransform in the Pipeline, or none). Without a sub-pipeline 'toy' and 'extractor' are
+    'outer' or None. The stateful toy is in two thirds of the draws, the clock in half, and there is
+    no extractor in a fifth ('pirate_frb dev coverage --cfrb' reports the rates)."""
     places = ['outer', 'inner'] if sub_pipeline else ['outer']
     u = rng.uniform()
     toy = None if (u < 1/3) else places[int(rng.integers(len(places)))]
@@ -163,17 +170,18 @@ def random_chain_layout(rng, sub_pipeline):
 
 
 def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-    """A chain with one extractor, or in a fifth of the draws none, at geometry (1, nfreq, nfreq_rfi, nt_unpadded,
-    nt_postpadding). With nfreq == nfreq_rfi, a plain Pipeline of an ExamplePythonTransform and
-    the extractor. Otherwise a Pipeline wrapping an RfiMaskPipeline (which needs nfreq_rfi to be a
-    multiple of 32) of an ExamplePythonTransform, with the extractor inside it or after it. In
-    two thirds of the draws a ToyStatefulTransform (testutils), which keeps state between blocks
-    and changes the intensity and the mask on every sample, sits at a random position in the
-    Pipeline (before or after the extractor) or in the RfiMaskPipeline (random_chain_layout()).
-    Its period is random, 2 to 11. In half of the draws a ToyClockTransform (testutils), whose
-    output depends on the launch's beam_id and t0, sits at a random position in the Pipeline
-    (where its change to the intensity is visible: inside the RfiMaskPipeline it would be
-    discarded)."""
+    """A random chain with one extractor, or in a fifth of the draws none.
+
+    Its geometry is (1, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). With nfreq == nfreq_rfi, a plain
+    Pipeline of an ExamplePythonTransform and the extractor. Otherwise a Pipeline wrapping an
+    RfiMaskPipeline (which needs nfreq_rfi to be a multiple of 32) of an ExamplePythonTransform,
+    with the extractor inside it or after it. In two thirds of the draws a ToyStatefulTransform
+    (testutils), which keeps state between blocks and changes the intensity and the mask on every
+    sample, sits at a random position in the Pipeline (before or after the extractor) or in the
+    RfiMaskPipeline (random_chain_layout()). Its period is random, 2 to 11. In half of the draws a
+    ToyClockTransform (testutils), whose output depends on the launch's beam_id and t0, sits at a
+    random position in the Pipeline (where its change to the intensity is visible: inside the
+    RfiMaskPipeline it would be discarded)."""
 
     (toy, extractor, clock) = random_chain_layout(rng, nfreq != nfreq_rfi)
     period = int(rng.integers(2, 12))
@@ -210,11 +218,13 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
 
 
 def random_filler(rng, chain):
-    """A BonsaiMaskFiller at the geometry of 'chain', with a random sample length (about 1 ms),
-    random timescales, log-uniform in samples -- the variance timescale from 4200 samples
-    (var_weight = 0.12, see below) to 10^6, the reweighting timescale from 10 to 10^6
-    (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the state, and a random seed
-    of up to 64 bits. Its prelude_timescale is random too: nothing here reads it."""
+    """A BonsaiMaskFiller at the geometry of 'chain', with random parameters.
+
+    It has a random sample length (about 1 ms), random timescales, log-uniform in samples -- the
+    variance timescale from 4200 samples (var_weight = 0.12, see below) to 10^6, the reweighting
+    timescale from 10 to 10^6 (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the
+    state, and a random seed of up to 64 bits. Its prelude_timescale is random too: nothing here
+    reads it."""
     dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
     # The filler needs var_weight = 32 * (dt_sample / tvar)^(2/3) < 0.2, i.e. tvar > 2024 * dt_sample. This must also hold
     # with CHIME's dt_sample = 0.983 ms, up to 1.97 times ours, since test_chime_pipeline_config.py builds the filler again
@@ -227,15 +237,18 @@ def random_filler(rng, chain):
 
 
 def append_filler(chain, filler):
-    """A new Pipeline: the elements of 'chain' (a Pipeline), then 'filler', the chain's last
-    element (where a mask filler goes)."""
+    """A new Pipeline: the elements of 'chain' (a Pipeline), then 'filler'.
+
+    The filler is the chain's last element, which is where a mask filler goes."""
     return Pipeline(list(chain.transforms) + [filler])
 
 
 def copy_chain(pipeline):
-    """A second, independent copy of a random_chain() chain, with or without a filler at its end
-    (append_filler()), through its yaml form, with the filler's dt_sample and the chain's seed
-    as the reader context (each is None without a filler, which needs neither)."""
+    """A second, independent copy of a random_chain() chain, made through its yaml form.
+
+    The chain may have a filler at its end (append_filler()). The copy is made with the filler's
+    dt_sample and the chain's seed as the reader context (each is None without a filler, which needs
+    neither)."""
     last = pipeline.transforms[-1]
     dt_sample = last.dt_sample if isinstance(last, BonsaiMaskFiller) else None
     return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq, pipeline.nfreq_rfi,
@@ -245,10 +258,12 @@ def copy_chain(pipeline):
 
 
 def decode_block(chunks, prescale, reverse=False):
-    """A sequence of chunks decoded on the CPU, concatenated along time, each reversed in time
-    first if 'reverse' (a bool, or one bool per chunk): (intensity, good), shapes (1, nfreq, T)
-    float32 and (1, nfreq_coarse, T) bool, T the total samples of the chunks, where a coarse
-    channel is masked wherever any of its fine channels has weight 0."""
+    """A sequence of chunks decoded on the CPU, concatenated along time.
+
+    Each chunk is reversed in time first if 'reverse' (a bool, or one bool per chunk). Returns
+    (intensity, good), shapes (1, nfreq, T) float32 and (1, nfreq_coarse, T) bool, T the total
+    samples of the chunks, where a coarse channel is masked wherever any of its fine channels has
+    weight 0."""
     reverse = [reverse] * len(chunks) if isinstance(reverse, bool) else list(reverse)
     (ilist, glist) = ([], [])
     for (c, rev) in zip(chunks, reverse):
@@ -265,8 +280,10 @@ def decode_block(chunks, prescale, reverse=False):
 
 
 class OracleChain:
-    """The oracle's side of a run: a second copy of the chain (copy_chain()), with its own
-    context. 'cpb' is the number of chunks in the unpadded part of a block."""
+    """The oracle's side of a run: a second copy of the chain, with its own state.
+
+    The copy is made by copy_chain(). It has its own context. 'cpb' is the number of chunks in the
+    unpadded part of a block."""
 
     def __init__(self, cp, pipeline, cpb):
         self.cp = cp
@@ -275,11 +292,14 @@ class OracleChain:
         self.ctx = make_context(self.chain)
 
     def launch(self, intensity, good, beam_id, t0):
-        """One padded block, numpy (intensity, good) from decode_block(), through the chain,
-        launched with the given beam_id and t0 (the absolute index of the block's first sample).
-        Returns (masks, intensity, rfi_mask): the per-chunk masks of the unpadded part (numpy; an empty
-        list if the chain has no extractor), and the chain's output on the whole padded block, cupy arrays of shapes (1, nfreq,
-        nt_padded) and (1, nfreq_rfi, nt_padded//32). The chain's globals are then in 'ctx'."""
+        """Launches the chain on one padded block, and returns its output.
+
+        The block is numpy (intensity, good) from decode_block(), and the chain is launched with the given
+        beam_id and t0 (the absolute index of the block's first sample). Returns (masks, intensity,
+        rfi_mask): the per-chunk masks of the unpadded part (numpy; an empty list if the chain has
+        no extractor), and the chain's output on the whole padded block, cupy arrays of shapes (1,
+        nfreq, nt_padded) and (1, nfreq_rfi, nt_padded//32). The chain's globals are then in
+        'ctx'."""
         cp = self.cp
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         (self.ctx.beam_ids, self.ctx.t0) = ([beam_id], t0)
@@ -312,9 +332,10 @@ def _compare_gpu(cp, got, want, tag):
 
 
 def snapshot(cp, pipe):
-    """What a consumer sees after the put_chunk() that launched a block: (block_t0, beam_id,
-    intensity, rfi_mask, V, W), the arrays copied on the current stream and not
-    synchronized (the globals V and W are None without a filler). The current stream must be the
+    """What a consumer sees after the put_chunk() that launched a block.
+
+    Returns (block_t0, beam_id, intensity, rfi_mask, V, W), the arrays copied on the current stream and
+    not synchronized (the globals V and W are None without a filler). The current stream must be the
     driver's, which is the caller's job (see the module docstring)."""
     assert cp.cuda.get_current_stream().ptr == pipe.stream.ptr, 'snapshot() off the driver\'s stream'
     (V, W) = (pipe.ctx.get_global(name).copy() if pipe.ctx.has_global(name) else None for name in ('V', 'W'))
@@ -322,10 +343,12 @@ def snapshot(cp, pipe):
 
 
 def run_single_threaded(cp, pipe, filenames, nprelude, verbose, tag):
-    """The protocol of the class docstring: put chunks until put_chunk() returns True (it
-    launched a block), snapshot the block, get its masks (if the chain has an extractor), repeat; then finish()
-    and the two trailing Nones. The first 'nprelude' chunks are put as prelude. Returns (masks, snapshots, launches), 'launches' the indices of the chunks
-    whose put_chunk() returned True."""
+    """Runs the driver single-threaded, following the protocol of its class docstring.
+
+    That is, put chunks until put_chunk() returns True (it launched a block), snapshot the block, get
+    its masks (if the chain has an extractor), repeat; then finish() and the two trailing Nones. The
+    first 'nprelude' chunks are put as prelude. Returns (masks, snapshots, launches), 'launches' the
+    indices of the chunks whose put_chunk() returned True."""
 
     got = []
     snaps = []
@@ -345,11 +368,13 @@ def run_single_threaded(cp, pipe, filenames, nprelude, verbose, tag):
 
 
 def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_context, verbose, tag):
-    """A producer thread feeding from an AssembledChunkReader, and taking a snapshot after each
-    put_chunk() that launched a block (the producer thread is where the class's stream rule
-    puts that), inside 'stream_context' (cupy's current stream is per thread); the caller's
-    thread consumes the masks, alternating between a caller-supplied 'out' and the pinned
-    default, until get_rfimask() returns None (without an extractor, it does nothing). 'nprelude' and the return value (masks, snapshots,
+    """Runs the driver with a producer thread, and the caller's thread as the consumer.
+
+    The producer feeds from an AssembledChunkReader, and takes a snapshot after each put_chunk() that
+    launched a block (the producer thread is where the class's stream rule puts that), inside
+    'stream_context' (cupy's current stream is per thread); the caller's thread consumes the masks,
+    alternating between a caller-supplied 'out' and the pinned default, until get_rfimask() returns
+    None (without an extractor, it does nothing). 'nprelude' and the return value (masks, snapshots,
     launches) are as in run_single_threaded()."""
 
     failure = []
@@ -394,9 +419,10 @@ def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_c
 
 
 def check_run(cp, rng, verbose):
-    """One random stream through one random chain, with or without a mask filler,
-    single-threaded or two-threaded, on a stream chosen in one of three ways, against the
-    oracle."""
+    """Checks one random stream through one random chain against the oracle.
+
+    The chain is with or without a mask filler, single-threaded or two-threaded, on a stream chosen
+    in one of three ways."""
 
     (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
     nfreq = nfreq_coarse * nupfreq
@@ -489,7 +515,9 @@ def check_run(cp, rng, verbose):
 
 
 def check_errors(cp, rng):
-    """Construction errors, the chunk checks, the partial block (dropped by finish()), the
+    """Checks the errors that a ChimePipeline raises, and its shutdown.
+
+    Covers construction errors, the chunk checks, the partial block (dropped by finish()), the
     latch, and stop()."""
 
     (nfreq_coarse, nupfreq, nt_coarse, cpb) = (2, 2, 64, 2)
@@ -651,10 +679,12 @@ def test_chime_pipeline(iteration=0, rng=None, verbose=False):
 
 
 def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
-    """reproduce_rfimask() on a short synthetic acquisition, written to a scratch directory as
-    chunk_NNNNNNNN.msg files: it runs to the end when the files' saved masks have one channel per
-    coarse channel, which is the chain's mask, and raises, rather than hanging, when they have one
-    channel per fine channel. It also refuses a chain without RfiMaskExtractor.
+    """Tests reproduce_rfimask() on a short synthetic acquisition.
+
+    The acquisition is written to a scratch directory as chunk_NNNNNNNN.msg files. reproduce_rfimask()
+    runs to the end when the files' saved masks have one channel per coarse channel, which is the
+    chain's mask, and raises, rather than hanging, when they have one channel per fine channel. It
+    also refuses a chain without RfiMaskExtractor.
 
     The second case is the one that can hang: the comparison (the consumer, on the calling thread)
     raises on the first file, while the producer thread is blocked in put_chunk() waiting for

@@ -58,7 +58,7 @@ def max_cdd2_tinner(dtype, dd_rank):
     Returns 0 if no Tinner works, which cannot happen for dd_rank <= 8.
 
     Note DedispersionConfig::make_random() enforces the same bound, spelled
-    'xdiv(1024, dtype.nbits) / Dout' -- 1024/nbits is identically 32*SW. It gets there from
+    'xdiv(1024, dtype.nbits) / pow2(dd_rank1)' -- 1024/nbits is identically 32*SW. It gets there from
     wt_time_downsampling rather than from the weight-reader's register layout; the two
     derivations coincide.
     """

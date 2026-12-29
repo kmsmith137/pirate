@@ -1,6 +1,8 @@
-"""make_grouper(): builds any grouper from its config (a GrouperConfig, the 'grouper:' block).
-register_grouper_class(): adds a python grouper class at runtime.
-select_grouper() and grouper_description(): the commands' rule for which grouper runs."""
+"""Building any grouper from its config (a GrouperConfig, the 'grouper:' block).
+
+- make_grouper() builds the grouper.
+- register_grouper_class() adds a python grouper class at runtime.
+- select_grouper() and grouper_description() are the commands' rule for which grouper runs."""
 
 import re
 
@@ -29,8 +31,9 @@ GROUPER_CLASSES = {
 
 
 def grouper_class(grouper_type):
-    """The class of a grouper type (see GROUPER_CLASSES). Raises ValueError, listing the known
-    types, if the type is unknown (or empty: no grouper)."""
+    """The class of a grouper type (see GROUPER_CLASSES).
+
+    Raises ValueError, listing the known types, if the type is unknown (or empty: no grouper)."""
 
     cls = GROUPER_CLASSES.get(grouper_type)
     if cls is None:
@@ -119,8 +122,10 @@ def make_grouper(grouper_config, plan, cuda_device_id, initial_chunk=0, xmd=None
 
 
 def select_grouper(default_gc, default_source, grouper_config=None, snr_threshold=None, *, who, hint=None):
-    """The grouper that a command runs: the rule that 'run grouper', 'run offline_grouper' and
-    'run offline_dedisperser' share.
+    """The grouper that a command runs, given its options and the default grouper.
+
+    This is the rule that 'run grouper', 'run offline_grouper' and 'run offline_dedisperser'
+    share.
 
     The grouper is ``grouper_config`` (e.g. from the file given with -c) if not None, else
     ``default_gc`` (the 'grouper:' block of the dedispersion config of the data, or of the
@@ -163,9 +168,10 @@ def select_grouper(default_gc, default_source, grouper_config=None, snr_threshol
 
 
 def grouper_description(gc, source, threshold_flagged):
-    """A grouper, for a command's header line: its type and every param, and where each came from
-    ('source', e.g. 'the files'; the threshold came from --snr-threshold instead if
-    'threshold_flagged')."""
+    """Describes a grouper, for a command's header line.
+
+    Gives its type and every param, and where each came from ('source', e.g. 'the files'; the
+    threshold came from --snr-threshold instead if 'threshold_flagged')."""
 
     items = [f'snr_threshold {gc.snr_threshold}' + (' (from --snr-threshold)' if threshold_flagged else '')]
     items += [f'{k} {v}' for (k, v) in gc.params.items()]

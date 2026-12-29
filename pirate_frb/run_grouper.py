@@ -1,7 +1,8 @@
 """
-A grouper process ('pirate_frb run grouper'): receives an FrbServer's S/N maps over CUDA IPC
-(FrbGrouper), runs a grouper on them (any grouper type, by default the FrbServer's), and sends its
-events to a sifter.
+A grouper process ('pirate_frb run grouper'), fed by an FrbServer.
+
+Receives the FrbServer's S/N maps over CUDA IPC (FrbGrouper), runs a grouper on them (any grouper
+type, by default the FrbServer's), and sends its events to a sifter.
 """
 
 import contextlib
@@ -10,8 +11,9 @@ from .utils import atomic_print
 
 
 def check_toy_only_options(grouper_config, delay=0.0, histogram_stem=None):
-    """Raises ValueError if a toy-only option ('delay' nonzero, 'histogram_stem' given) is given
-    for a grouper that isn't the toy."""
+    """Raises ValueError if a toy-only option is given for a grouper that isn't the toy.
+
+    The toy-only options are 'delay' (given if nonzero) and 'histogram_stem' (if not None)."""
 
     given = [name for (name, given) in (('delay', delay != 0), ('histogram_stem', histogram_stem is not None)) if given]
     if given and (grouper_config.type != 'toy'):
@@ -20,9 +22,11 @@ def check_toy_only_options(grouper_config, delay=0.0, histogram_stem=None):
 
 
 def select_file_grouper(grouper_file, snr_threshold=None, delay=0.0, histogram_stem=None):
-    """The grouper of a -c file (any yaml file with a 'grouper:' block), with 'snr_threshold' (if
-    not None) as its threshold, checked as run_grouper() checks it, before connecting to anything.
-    Raises ValueError (or RuntimeError, if the file has no 'grouper:' block)."""
+    """The grouper of a -c file (any yaml file with a 'grouper:' block), checked.
+
+    'snr_threshold' (if not None) replaces its threshold. The grouper is checked as run_grouper()
+    checks it, before connecting to anything. Raises ValueError (or RuntimeError, if the file has no
+    'grouper:' block)."""
 
     from .GrouperConfig import GrouperConfig
     from .make_grouper import select_grouper
@@ -33,8 +37,9 @@ def select_file_grouper(grouper_file, snr_threshold=None, delay=0.0, histogram_s
 
 
 def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold=None, delay=0.0, histogram_stem=None):
-    """Run a grouper process at 'grouper_addr' (e.g. '127.0.0.1:7000'), until the producer
-    disconnects or Ctrl-C.
+    """Run a grouper process, until the producer disconnects or Ctrl-C.
+
+    'grouper_addr' is the address it listens on (e.g. '127.0.0.1:7000').
 
     Blocks until the producer (an FrbServer started with 'run server -x') connects, then builds
     the grouper from the handshake (the producer's plan, GPU, initial chunk and X-engine

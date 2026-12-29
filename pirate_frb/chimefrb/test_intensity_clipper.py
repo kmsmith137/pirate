@@ -131,8 +131,9 @@ def random_geometry(rng, axis, Df, Dt):
 
 
 def random_arrays(rng, B, F, T):
-    """Random (intensity, good): float32 intensity and a bool mask (True = good data), shaped
-    (B, F, T).
+    """Random (intensity, good), shaped (B, F, T).
+
+    These are the float32 intensity and a bool mask (True = good data).
 
     Designed around the code paths rather than around realism:
 
@@ -175,8 +176,9 @@ def random_arrays(rng, B, F, T):
 
 
 def _run_gpu(cp, ic, ctx, in_i, good):
-    """Run one GpuIntensityClipper on numpy inputs, where 'good' is a bool mask; returns the
-    output mask, as weights: float32, 1 at a good sample and 0 at a masked one."""
+    """Run one GpuIntensityClipper on numpy inputs; returns the output mask.
+
+    'good' is a bool mask. The output mask is returned as weights: float32, 1 at a good sample and 0 at a masked one."""
 
     g_i = cp.asarray(in_i)
     g_m = cp.asarray(pack_rfi_mask(good))
@@ -295,10 +297,11 @@ def _reference_bracket(axis, sigma, Df, Dt, niter, iter_sigma, two_pass, I, W,
 
 
 def _check_axis_argument():
-    """The axis is one of three strings, in and out, and anything else is refused with a
-    message that says what to write. The three spellings are the whole vocabulary: the same
-    strings appear in a yaml file, in C++ (axis_to_string() in ClipperAxis.hpp) and in the
-    'time --cfrb' printout, so a caller never has to convert."""
+    """The axis is one of three strings, in and out, and anything else is refused.
+
+    The message says what to write. The three spellings are the whole vocabulary: the same strings
+    appear in a yaml file, in C++ (axis_to_string() in ClipperAxis.hpp) and in the 'time --cfrb'
+    printout, so a caller never has to convert."""
 
     (B, F, T) = (1, 64, 64)
     for axis in ('freq', 'time', 'none'):

@@ -1,9 +1,8 @@
-"""RfiMaskExtractor: the transform that marks where in a chain the RFI mask is taken, and
-copies it out.
+"""RfiMaskExtractor: the transform that marks where in a chain the RFI mask is taken.
 
-The pirate counterpart of the old rf_pipelines mask_counter in its one interesting role --
-the point at which the CHIME L1 server captured the mask it saved. See the class docstring for
-where the mask goes.
+It also copies the mask out. This is the pirate counterpart of the old rf_pipelines mask_counter in
+its one interesting role -- the point at which the CHIME L1 server captured the mask it saved. See
+the class docstring for where the mask goes.
 """
 
 from .GpuPythonTransform import GpuPythonTransform
@@ -85,8 +84,9 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From a legacy rf_pipelines ``mask_counter`` element -- the one the conversion
-        marked as the extraction point (see ``chimefrb.utils.legacy_chain_from_json``). Its
+        """From the legacy rf_pipelines ``mask_counter`` element that marks the extraction point.
+
+        The conversion marks it (see ``chimefrb.utils.legacy_chain_from_json``). The element's
         ``nt_chunk`` (the old per-file packing granularity) and ``where`` (a label for the
         statistics we do not port) are ignored."""
         check_json_keys(d, 'mask_counter', ['nt_chunk', 'where'])

@@ -1,5 +1,6 @@
-"""ReferenceBonsaiSnrmapWeights: what the transform BonsaiSnrmapWeights computes, outside of a chain, and in
-bonsai's order: one update after each chunk.
+"""ReferenceBonsaiSnrmapWeights: what BonsaiSnrmapWeights computes, outside of a chain.
+
+It works in bonsai's order: one update after each chunk.
 
 Used by test_chime_offline_dedisperser.py.
 """
@@ -64,8 +65,9 @@ class ReferenceBonsaiSnrmapWeights:
     """
 
     def __init__(self, config, *, nfreq_bins=16, nbins=8, nclip0=32):
-        """Build the pieces for every tree of 'config'. Needs no GPU. Computing the transfer
-        matrix takes one or two seconds at CHIME's size.
+        """Build the pieces for every tree of 'config'.
+
+        Needs no GPU. Computing the transfer matrix takes one or two seconds at CHIME's size.
 
         Parameters
         ----------

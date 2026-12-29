@@ -18,8 +18,9 @@ class Pipeline(GpuContainerBase):
     built from. Each transform sees the output of the one before it. A Pipeline is itself a
     transform (a :class:`GpuContainerBase`, so it may hold other containers), so pipelines
     nest, and an :class:`RfiMaskPipeline` -- the old code's downsampled sub-pipeline -- can be
-    one of its elements. ``launch()`` runs every transform in order, on the caller's intensity
-    and RFI mask; whichever arrays they modify, it modifies.
+    one of its elements. A chain usually comes from a file: see ``Pipeline.read_yaml_file()`` and
+    ``Pipeline.read_json_file()``. ``launch()`` runs every transform in order, on the caller's
+    intensity and RFI mask; whichever arrays they modify, it modifies.
 
     One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling that
     block from the data source (four 1024-sample AssembledChunks for the production chain, whose
@@ -37,6 +38,7 @@ class Pipeline(GpuContainerBase):
     - ``transforms`` (tuple) -- the transforms, in launch order.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, shared by every transform.
+
     """
 
     def __init__(self, transforms):
@@ -65,24 +67,25 @@ class Pipeline(GpuContainerBase):
             t.launch(intensity, rfi_mask, ctx)
 
     def to_yaml_dict(self):
-        """``{'class_name': 'Pipeline', 'transforms': [...]}``, each element its own
-        ``to_yaml_dict()``."""
+        """``{'class_name': 'Pipeline', 'transforms': [...]}``, each element its own ``to_yaml_dict()``."""
         return {'class_name': 'Pipeline', 'transforms': self.transforms_yaml_list()}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. ``classes`` and the reader
-        context (``dt_sample`` etc.) are passed to the reader of each element (see
-        :meth:`read_yaml_file`)."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        ``classes`` and the reader context (``dt_sample`` etc.) are passed to the reader of each element
+        (see :meth:`read_yaml_file`)."""
         cls.check_yaml_keys(d, ['transforms'])
         return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,
                                                  **context))
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From a legacy rf_pipelines ``pipeline`` element. Its ``name`` is ignored; elements
-        with no pirate counterpart that do not modify the data are skipped with a printed note
-        (see ``chimefrb.utils``)."""
+        """From a legacy rf_pipelines ``pipeline`` element.
+
+        The element's ``name`` is ignored. Elements in it with no pirate counterpart that do not
+        modify the data are skipped with a printed note (see ``chimefrb.utils``)."""
         check_json_keys(d, 'pipeline', ['elements'])
         return cls(cls.transforms_from_json_elements(d['elements'], nbeams, nfreq, nfreq_rfi, nt_unpadded,
                                                      nt_postpadding, 'pipeline'))

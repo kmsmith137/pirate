@@ -1,5 +1,7 @@
-"""Tests of ChimeDedisperser, against the float32 GpuDedisperser and ReferenceDedisperser, and
-of normalized_mean_square().
+"""Tests of ChimeDedisperser.
+
+It is tested against the float32 GpuDedisperser and ReferenceDedisperser. There is also a test of
+normalized_mean_square().
 
 Dispatched from ``python -m pirate_frb test --cfrb`` (test_chime_dedisperser_random(), and
 test_normalized_mean_square() and test_normalized_mean_square_global(), described at the end),
@@ -92,9 +94,10 @@ MAX_INPUT_SAMPLES = 1 << 23
 
 
 def _random_weights(rng, shape):
-    """Random weights in [0,1), of which a random fraction (sometimes all, sometimes none) is
-    zero: the probability p of keeping a weight is drawn from [0,1], clipped at both ends, as
-    in notes/unit_tests.md item 6."""
+    """Random weights in [0,1), of which a random fraction is zero.
+
+    The fraction is sometimes all, sometimes none: the probability p of keeping a weight is drawn
+    from [0,1], clipped at both ends, as in notes/unit_tests.md item 6."""
 
     p = np.clip(rng.uniform(-0.1, 2.0), 0.0, 1.0)
     wt = rng.uniform(size=shape) * (rng.uniform(size=shape) < p)
@@ -115,8 +118,9 @@ class _MaxRel:
 
 
 def test_chime_dedisperser(config, nchunks, *, sophistication=None, rng=None, verbose=True):
-    """ChimeDedisperser against the float32 GpuDedisperser and ReferenceDedisperser, chunk by
-    chunk, on random input and weights.
+    """ChimeDedisperser against the float32 GpuDedisperser and ReferenceDedisperser.
+
+    They are compared chunk by chunk, on random input and weights.
 
     Per chunk:
 
@@ -371,8 +375,10 @@ def _assert_equal(a, b, name_a, name_b, axis_names, epsabs, epsrel):
 
 
 def _draw_config(rng, tspc_multiple=1):
-    """A random config for the wired tests: small, float32, one beam, ring buffer on the GPU,
-    with every kernel compiled (gpu_valid). Returns (config, nchunks).
+    """A random config for the wired tests, and a number of chunks: returns (config, nchunks).
+
+    The config is small, float32, one beam, ring buffer on the GPU, with every kernel compiled
+    (gpu_valid).
 
     Every draw so far has had stage-2 dd_rank >= 3 (the registry's cdd2 kernels all do), and a chunk
     that is a multiple of 32 samples (a rule of GpuTransform), but
@@ -381,6 +387,7 @@ def _draw_config(rng, tspc_multiple=1):
     nchunks is at least the deepest lag in chunks plus 2, so that the deepest-lagged data
     goes all the way through the ring buffer, and at most a few more, under MAX_INPUT_SAMPLES. The chunk is a
     multiple of 'tspc_multiple' samples.
+
     """
 
     while True:
@@ -400,8 +407,9 @@ def _draw_config(rng, tspc_multiple=1):
 
 
 def _test_weight_expansion(rng):
-    """expand_pf_weights() against GpuPfWeightLayout.to_gpu(), exactly, on one random tree of a
-    random config.
+    """Checks expand_pf_weights() against GpuPfWeightLayout.to_gpu(), exactly.
+
+    This is on one random tree of a random config.
 
     The config may be float16, whose layouts have Tinner and Pinner > 1 (and so padded
     profiles), which no float32 layout has. ChimeDedisperser only uses float32, but the
@@ -443,12 +451,16 @@ def _geometry(config):
 
 
 def _test_constructor_rejects(good_config, rng):
-    """The constructor rejects a geometry other than the config's; and a config, listing every problem, for a random
-    set of problems: float16, two beams, host ring-buffer segments, and stage-2 dd_rank < 3.
+    """Checks that the constructor rejects a wrong geometry, and a bad config.
+
+    The geometry is one other than the config's. The error for a bad config must list every problem. The
+    config has a random set of problems: float16, two beams, host ring-buffer segments, and stage-2
+    dd_rank < 3.
 
     The first three are mutations of a good config. dd_rank < 3 needs a config with small
     trees, drawn with gpu_valid=False (whose kernels need not be compiled: the check comes
     before any kernel is built), and half the time the mutations are applied to that instead.
+
     """
 
     G = _geometry(good_config)
@@ -507,7 +519,9 @@ def _test_constructor_rejects(good_config, rng):
 
 
 def _test_device(config):
-    """ChimeDedisperser.declare_arrays() allocates memory, so it raises an exception if the current CUDA device is not
+    """Checks that ChimeDedisperser refuses to run on another CUDA device than its own.
+
+    Its declare_arrays() allocates memory, so it raises an exception if the current CUDA device is not
     the one that the transform was built on. (With one GPU, this checks nothing.)"""
 
     import cupy as cp
@@ -522,8 +536,10 @@ def _test_device(config):
 
 
 def test_chime_dedisperser_random(iteration=0, rng=None):
-    """The wired test: test_chime_dedisperser() on a random small config, plus the weight
-    expansion against to_gpu(), the constructor's rejections, and the device check."""
+    """The wired test: test_chime_dedisperser() on a random small config, and a few more checks.
+
+    The others are the weight expansion against to_gpu(), the constructor's rejections, and the
+    device check."""
 
     rng = _default_rng(rng)
     _test_weight_expansion(rng)
@@ -538,9 +554,11 @@ def test_chime_dedisperser_random(iteration=0, rng=None):
 
 
 def _row_cells(tree):
-    """The row -> weight element mapping, written out: a row (c, mult) of sb_out, row c*M + mult
-    of acc, is in weight DM cell c >> (log2(wt_dm_downsampling) - R) and subband m_to_n[mult].
-    Returns (Dpf, M, ndm_wt, cells), with cells[c, mult] = (d, n)."""
+    """The row -> weight element mapping, written out.
+
+    A row (c, mult) of sb_out, row c*M + mult of acc, is in weight DM cell c >>
+    (log2(wt_dm_downsampling) - R) and subband m_to_n[mult]. Returns (Dpf, M, ndm_wt, cells), with
+    cells[c, mult] = (d, n)."""
 
     fs = tree.frequency_subbands
     (r, R, M) = (int(tree.tree_rank), int(fs.pf_rank), int(fs.M))
@@ -552,8 +570,10 @@ def _row_cells(tree):
 
 
 def _nmsq_reference(tree, var, wt):
-    """normalized_mean_square(), by a plain loop over the rows. The arguments are numpy arrays without the beam axis:
-    'var' has shape (nrows, P), and 'wt' has shape (ndm_wt, N, P), without the time axis too."""
+    """normalized_mean_square(), by a plain loop over the rows.
+
+    The arguments are numpy arrays without the beam axis: 'var' has shape (nrows, P), and 'wt' has shape
+    (ndm_wt, N, P), without the time axis too."""
 
     (Dpf, M, ndm_wt, cells) = _row_cells(tree)
     assert ndm_wt == wt.shape[0]

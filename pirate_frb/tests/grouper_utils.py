@@ -1,5 +1,7 @@
-"""Shared helpers for the grouper tests: argmax tokens, timing and X-engine metadata, grouper-only
-yaml files, and the chunk lines that a grouper prints. (Generic test helpers are in utils.py.)"""
+"""Shared helpers for the grouper tests.
+
+They cover argmax tokens, timing and X-engine metadata, grouper-only yaml files, and the chunk lines
+that a grouper prints. (Generic test helpers are in utils.py.)"""
 
 import random
 
@@ -36,21 +38,22 @@ def encode_token(*, dcore, t=0, p=0, m=0, mu=0):
 
 
 def draw_dcores(plan):
-    """Per-tree peak-finder core factors: a random power of two dividing each tree's Dout (with
-    python's 'random').
+    """Per-tree peak-finder core factors: a random power of two dividing each tree's Dout.
 
-    Drawn rather than taken from the cdd2 registry, which pins Dcore = min(Dout, 8) and so differs
-    from Dout only at dd_rank >= 7. Dcore is a property of the peak-finding kernel, and a
-    ReferencePeakFindingKernel accepts any legal value, so drawing it exercises the token
-    time-quantization rule dt = min(Dcore, 2^level) at every Dcore a kernel could have."""
+    Drawn with python's 'random', rather than taken from the cdd2 registry, which pins Dcore =
+    min(Dout, 8) and so differs from Dout only at dd_rank >= 7. Dcore is a property of the
+    peak-finding kernel, and a ReferencePeakFindingKernel accepts any legal value, so drawing it
+    exercises the token time-quantization rule dt = min(Dcore, 2^level) at every Dcore a kernel
+    could have."""
 
     return [2 ** random.randrange(int(tree.time_downsampling).bit_length()) for tree in plan.trees]
 
 
 def random_valid_tokens(rng, plan, itree, shape, dcore=None):
-    """Random valid argmax tokens for tree 'itree': a uint32 numpy array of the given shape, drawn
-    with the numpy Generator 'rng'. Each token's fields are within the bounds that
-    DedispersionPlan.decode_argmax() checks. Its Dcore is 'dcore' (a power of two dividing the
+    """Random valid argmax tokens for tree 'itree', as a uint32 numpy array of the given shape.
+
+    The tokens are drawn with the numpy Generator 'rng'. Each token's fields are within the bounds
+    that DedispersionPlan.decode_argmax() checks. Its Dcore is 'dcore' (a power of two dividing the
     tree's output downsampling, e.g. from draw_dcores()), or if None, drawn for each token."""
 
     t = plan.trees[itree]
@@ -72,9 +75,10 @@ def random_valid_tokens(rng, plan, itree, shape, dcore=None):
 
 
 def random_token_arrays(rng, plan, n):
-    """Random argmax tokens for every tree, as a dedisperser makes them: one uint32 array per tree,
-    of shape (n, ndm_out, nt_out). The tokens are valid (random_valid_tokens()), with one Dcore per
-    tree (draw_dcores())."""
+    """Random argmax tokens for every tree, as a dedisperser makes them.
+
+    Returns one uint32 array per tree, of shape (n, ndm_out, nt_out). The tokens are valid
+    (random_valid_tokens()), with one Dcore per tree (draw_dcores())."""
 
     dcores = draw_dcores(plan)
     return [random_valid_tokens(rng, plan, itree, (n, t.ndm_out, t.nt_out), dcore=dcores[itree])
@@ -87,10 +91,11 @@ def random_token_arrays(rng, plan, n):
 
 
 def random_timing(rng, config=None):
-    """Random timing, as in XEngineMetadata and snrmap files: a dict with seq_per_frb_time_sample
-    (1-512), dt_ns_per_seq (1000-10000) and unix_ns_at_seq_0 (>= 1), drawn with the numpy
-    Generator 'rng'. If 'config' (a DedispersionConfig) is given, its time_sample_ms is set to
-    match, as pirate's producers do, and every grouper requires."""
+    """Random timing, as in XEngineMetadata and snrmap files, drawn with the numpy Generator 'rng'.
+
+    Returns a dict with seq_per_frb_time_sample (1-512), dt_ns_per_seq (1000-10000) and
+    unix_ns_at_seq_0 (>= 1). If 'config' (a DedispersionConfig) is given, its time_sample_ms is set
+    to match, as pirate's producers do, and every grouper requires."""
 
     timing = {'seq_per_frb_time_sample': int(rng.integers(1, 513)),
               'dt_ns_per_seq': int(rng.integers(1000, 10001)),
@@ -101,8 +106,10 @@ def random_timing(rng, config=None):
 
 
 def make_xmd(config, beam_ids, timing=None):
-    """X-engine metadata (XEngineMetadata.make_fiducial()) with the config's frequency zones and
-    the given beam ids, and the given timing (a dict, see random_timing()) if not None."""
+    """X-engine metadata with the config's frequency zones and the given beam ids.
+
+    Made with XEngineMetadata.make_fiducial(). If 'timing' (a dict, see random_timing()) is not
+    None, the metadata has that timing."""
 
     xmd = XEngineMetadata.make_fiducial(list(config.zone_nfreq), list(config.zone_freq_edges),
                                         [int(b) for b in beam_ids], 1.0)
@@ -123,10 +130,12 @@ def grouper_file_text(gc):
 
 
 def expected_chunk_line(label, ichunk, lists, show_beam, flush):
-    """The chunk line that a grouper prints with print_chunks ("Chunk lines" in
-    include/pirate/GpuGrouperBase.hpp), rebuilt in python from the chunk's lists (in hand-off
-    order). 'label' is e.g. 'beam 100' or 'beamset 0'; 'show_beam' adds the strongest event's beam
-    id (a grouper with several beams); 'flush' marks a chunk that flush() processed."""
+    """The chunk line that a grouper prints with print_chunks, rebuilt in python.
+
+    See "Chunk lines" in include/pirate/GpuGrouperBase.hpp. The line is rebuilt from the chunk's
+    lists (in hand-off order). 'label' is e.g. 'beam 100' or 'beamset 0'; 'show_beam' adds the
+    strongest event's beam id (a grouper with several beams); 'flush' marks a chunk that flush()
+    processed."""
 
     csm = [float(x) for ev in lists for x in ev.coarse_snr_max]
     line = f'{label}  chunk {ichunk}  coarse_snr_max ' + (f'{max(csm):6.2f}' if csm else '  none')

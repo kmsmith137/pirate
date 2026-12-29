@@ -1,5 +1,7 @@
-"""RfiMaskPipeline: run a list of chimefrb transforms on a copy of the intensity downsampled to
-the frequency resolution of the RFI mask, and on the caller's mask.
+"""RfiMaskPipeline: run a list of chimefrb transforms at the resolution of the RFI mask.
+
+They run on a copy of the intensity downsampled to the frequency resolution of the mask, and on
+the caller's mask.
 
 A python port of rf_pipelines::wi_sub_pipeline. See the class docstring, and Pipeline.py
 for the plain (undownsampled) container.
@@ -11,8 +13,9 @@ from .utils import check_json_keys
 
 
 class RfiMaskPipeline(GpuContainerBase):
-    """Transforms run at the frequency resolution of the RFI mask, on a downsampled copy of the
-    intensity and on the caller's mask.
+    """An ordered list of transforms, run at the frequency resolution of the RFI mask.
+
+    They run on a downsampled copy of the intensity and on the caller's mask.
 
     A port of rf_pipelines::wi_sub_pipeline. The old CHIME FRB search ran most of its RFI
     chain this way: at 1024 channels instead of 16384, so that 108 clippers cost a sixteenth
@@ -114,10 +117,11 @@ class RfiMaskPipeline(GpuContainerBase):
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
-        """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry; the
-        transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding).
-        ``classes`` and the reader context (``dt_sample`` etc.) are passed to the reader of
-        each element (see :meth:`read_yaml_file`).
+        """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry.
+
+        The transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding). ``classes``
+        and the reader context (``dt_sample`` etc.) are passed to the reader of each element (see
+        :meth:`read_yaml_file`).
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
         RfiMaskPipeline does not take, with a message that says what to do."""
@@ -138,17 +142,16 @@ class RfiMaskPipeline(GpuContainerBase):
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From a legacy rf_pipelines ``wi_sub_pipeline`` element, at the given FULL-RESOLUTION
-        geometry.
+        """From a legacy rf_pipelines ``wi_sub_pipeline`` element.
 
-        The old object could be given (Df, Dt) directly, or as the downsampled channel count
-        ``nfreq_out`` and the downsampled time resolution ``nds_out``, with 0 meaning "not
-        given"; both spellings are resolved as the old bind step did. The element is refused
-        unless it downsamples ``nfreq`` to ``nfreq_rfi`` channels, does not downsample in time,
-        and has ``w_cutoff = 0``, since that is the one thing an RfiMaskPipeline does. The old
-        ``sub_pipeline`` is always a ``pipeline`` in practice; its elements become this
-        object's transforms (skipping the inert unported ones, see ``chimefrb.utils``), and a
-        bare transform is accepted as a list of one.
+        The given geometry is the FULL-RESOLUTION one. The old object could be given (Df, Dt)
+        directly, or as the downsampled channel count ``nfreq_out`` and the downsampled time
+        resolution ``nds_out``, with 0 meaning "not given"; both spellings are resolved as the old
+        bind step did. The element is refused unless it downsamples ``nfreq`` to ``nfreq_rfi``
+        channels, does not downsample in time, and has ``w_cutoff = 0``, since that is the one
+        thing an RfiMaskPipeline does. The old ``sub_pipeline`` is always a ``pipeline`` in
+        practice; its elements become this object's transforms (skipping the inert unported ones,
+        see ``chimefrb.utils``), and a bare transform is accepted as a list of one.
         """
         check_json_keys(d, 'wi_sub_pipeline', ['sub_pipeline', 'w_cutoff', 'nfreq_out', 'nds_out', 'Df', 'Dt'])
         (Df_j, Dt_j, nfreq_out, nds_out) = (int(d['Df']), int(d['Dt']), int(d['nfreq_out']), int(d['nds_out']))

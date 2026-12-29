@@ -85,7 +85,7 @@ grep -rnE "\bp?print\(|\bsys\.std(out|err)\.write\b|\bos\.write\(" \
 
 Why each piece of those patterns is there -- do not simplify them back:
 
-- **Do not anchor on the `std::` prefix.** Every `src_lib/*.cpp` has
+- **Do not anchor on the `std::` prefix.** Most `src_lib/*.cpp` files have
   `using namespace std;`, so `cout` usually appears bare. An earlier version of
   this audit grepped for `std::cout`, always returned zero, and so silently
   reported compliance for years.
@@ -129,20 +129,23 @@ Deliberately OUT OF SCOPE of both greps, so do not expect them to appear:
   concurrency benefit.
 - **Caller-supplied-stream functions generally**, in both languages -- a C++
   function taking `ostream &os`, or a python function taking `out=sys.stdout`.
-  These name no stream at the point of writing, so no grep will find them. They
-  are fine: the caller chooses the destination, and the callers are
-  single-threaded dump paths.
+  In C++ these name no stream at the point of writing, so the grep won't find
+  them. (In python, `print(x, file=out)` does show up in the grep.) They are
+  fine: the caller chooses the destination, and the callers are single-threaded
+  dump paths.
 
 Documented exceptions, all deliberate:
 
-- **C++ dump-path exceptions.** Most C++ hits are single-threaded paths where
-  the output IS the point of the command, and routing them through
-  `AtomicPrint` would buy nothing: the `test_*` / `time_*` unit-test and
-  benchmark harnesses dispatched from `pirate_frb test` / `time`; one-off
+- **Dump-path exceptions**, in both languages. These are single-threaded paths
+  where the output IS the point of the command, so routing them through
+  `AtomicPrint` / `atomic_print()` would buy nothing: the `test_*` / `time_*`
+  harnesses dispatched from `pirate_frb test` / `time`; subcommands that write a
+  report or a yaml file to stdout (e.g. `pirate_frb cfrb json2yaml`); one-off
   developer subcommands; `make_random*` and `Params::print` config dumps; and
-  cleanup guards / socket teardown. The test for this category is that no
-  other pirate thread can be producing output at the same time. If that
-  stops being true for a given site, it stops being an exception.
+  cleanup guards. The test for this category is that no other pirate thread can
+  be producing output at the same time. If that stops being true for a given
+  site, it stops being an exception. New python code should still default to
+  `atomic_print()`.
 
 - **Argparse error reporting** -- the `sys.stderr.write` calls in the
   `ArgumentParser.error()` override. These run before anything has started, on

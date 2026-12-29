@@ -94,8 +94,9 @@ from ..utils import atomic_print
 
 
 def _corner_events(plan):
-    """A few well-formed (itree, token, idm, itime) events per tree of 'plan', for
-    test_decode_argmax.check_batch_decode() and check_frb_event_list().
+    """A few well-formed (itree, token, idm, itime) events per tree of 'plan'.
+
+    They are inputs for test_decode_argmax.check_batch_decode() and check_frb_event_list().
 
     The token m=0/mu=0/p=0/t=0 with Dcore field c = 1 (Dcore = 1, which is legal in any tree;
     see PeakFindingKernel.hpp) is always valid, and the (idm, itime) corners exercise the index
@@ -110,8 +111,9 @@ def _corner_events(plan):
 
 
 def _gather_peaks(snrmap):
-    """For each tree and each beam of one batch: the (dm, time) argmax of coarse_snr, and the
-    argmax token there, gathered on the GPU.
+    """The peak of coarse_snr for each tree and each beam of one batch, gathered on the GPU.
+
+    The peak is the (dm, time) argmax of coarse_snr, with the argmax token there.
 
     Must be called while 'snrmap' is valid (during the grouper's hook). Returns cupy arrays
     (itrees, ibeams, idm, itime, snr, argmax_token) in the form PythonGrouper.create_events()
@@ -140,9 +142,10 @@ def _gather_peaks(snrmap):
 
 
 def _check_create_events(g, ichunk, peaks):
-    """Decode real producer argmax tokens through PythonGrouper.create_events(), the production
-    event path of a python grouper, and check that it returns one event per input, with finite
-    values. 'g' is the grouper, and 'peaks' is the output of _gather_peaks()."""
+    """Decode real producer argmax tokens through PythonGrouper.create_events().
+
+    This is the production event path of a python grouper. Checks that it returns one event per
+    input, with finite values. 'g' is the grouper, and 'peaks' is the output of _gather_peaks()."""
 
     import numpy as np
 
@@ -159,10 +162,11 @@ def _check_create_events(g, ichunk, peaks):
 
 
 class _ServGrouper(PythonGrouper):
-    """The grouper of the external-mode child: for each batch, host-copies the per-tree arrays
-    and ships them to the parent, as ('out', ichunk, ibatch, coarse_snr, argmax_token), if
-    ichunk < nchunks (later chunks, if any, are junk). One batch also goes through
-    create_events(). It makes no events."""
+    """The grouper of the external-mode child, which ships its input arrays to the parent.
+
+    For each batch, it host-copies the per-tree arrays and sends them to the parent, as ('out',
+    ichunk, ibatch, coarse_snr, argmax_token), if ichunk < nchunks (later chunks, if any, are junk).
+    One batch also goes through create_events(). It makes no events."""
 
     def __init__(self, fg, nchunks, out_queue):
         super().__init__(fg.dedispersion_plan, fg.cuda_device_id, fg.initial_chunk, fg.xengine_metadata)
@@ -756,8 +760,9 @@ class ServerTester:
             time.sleep(0.01)
 
     def _check_sifter_message(self, z):
-        """Bowtie mode: wait for the sifter's message for zero-based chunk z, and check it
-        (see module docstring). Returns its number of events, and its largest coarse_snr_max."""
+        """Bowtie mode: wait for the sifter's message for zero-based chunk z, and check it.
+
+        See the module docstring. Returns its number of events, and its largest coarse_snr_max."""
         self.framesets.pop(self.c0 + z)
         msg = self._wait_for_sifter_message(z)
         cfg = self.p['config']
@@ -867,8 +872,10 @@ class ServerTester:
     # ---- Top-level driver ----
 
     def _check_chunk(self, z):
-        """Check zero-based chunk z: compare it against the reference (external mode), or
-        check its sifter message (bowtie mode)."""
+        """Check zero-based chunk z, in either mode.
+
+        Compares it against the reference (external mode), or checks its sifter message (bowtie
+        mode)."""
         if self.mode == 'bowtie':
             n, cg_max = self._check_sifter_message(z)
             self.nevents += n

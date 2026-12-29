@@ -15,8 +15,9 @@ from .kernels import PythonGrouper
 
 
 class ToyGrouper(PythonGrouper):
-    """The toy grouper: a PythonGrouper with no real peak-finding, and no classification. It is
-    the worked example in notes/grouper_interface.md.
+    """The toy grouper: a PythonGrouper with no real peak-finding, and no classification.
+
+    It is the worked example in notes/grouper_interface.md.
 
     For each chunk and beam, it makes at most one event, at the beam's best candidate over all
     trees, DMs and times. A cell is a candidate if its S/N is finite and ``>= snr_threshold``
@@ -67,8 +68,9 @@ class ToyGrouper(PythonGrouper):
 
     @classmethod
     def validate_config(cls, grouper_config, plan=None):
-        """Check a GrouperConfig of type 'toy': its only param is ``snr_threshold``, finite and
-        > 0. Raises ValueError. ``plan`` adds no checks."""
+        """Check a GrouperConfig of type 'toy'. Raises ValueError if anything is wrong.
+
+        Its only param is ``snr_threshold``, finite and > 0. ``plan`` adds no checks."""
 
         gc = grouper_config
         if gc.type != 'toy':
@@ -139,10 +141,11 @@ class ToyGrouper(PythonGrouper):
         return events, coarse_snr_max
 
     def write_histogram(self, stem):
-        """Write the histograms (see the 'histogram' constructor argument) to '<stem>.pkl', then
-        analyze them and plot them to '<stem>.pdf'. The pickle is written first, so that it
-        survives an error in the analysis. 'stem' must not contain a '.' (it is a filename stem,
-        not a filename). Call once, at the end."""
+        """Write the histograms to '<stem>.pkl', and a plot of them to '<stem>.pdf'.
+
+        (See the 'histogram' constructor argument.) The pickle is written first, before the
+        histograms are analyzed and plotted, so that it survives an error in the analysis. 'stem'
+        must not contain a '.' (it is a filename stem, not a filename). Call once, at the end."""
 
         if self._histogram is None:
             raise RuntimeError('ToyGrouper.write_histogram(): the grouper was constructed with histogram=False')

@@ -1,5 +1,6 @@
-"""Pieces of the old CHIME FRB search, ported to pirate, and new ones, combined into pipelines that search
-CHIME's saved data.
+"""Pieces of the old CHIME FRB search, ported to pirate, and new ones.
+
+They are combined into pipelines that search CHIME's saved data.
 
 A pipeline is a chain of transforms, launched on one block of data after another:
 

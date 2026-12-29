@@ -259,8 +259,10 @@ def _check_masked_arguments(cp):
 
 
 def test_wi_downsampling_kernel_masked(iteration=0, rng=None, verbose=False):
-    """One randomized comparison of GpuWiDownsamplingKernel.launch_masked() with launch() on
-    {0,1} weights, bit for bit, at every warps_per_block, with and without the weights output.
+    """One randomized comparison of GpuWiDownsamplingKernel.launch_masked() with launch().
+
+    launch() runs on {0,1} weights. The comparison is bit for bit, at every warps_per_block, with and
+    without the weights output.
 
     The masked samples hold NaN, infinities and large numbers in launch_masked()'s input, and
     ordinary values in launch()'s, which multiplies them by zero.

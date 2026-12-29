@@ -45,8 +45,10 @@ class TempChunkFiles:
 
 
 def _compare(chunk, want, tag):
-    """One chunk against the same file read serially: metadata, then the four raw arrays
-    BIT-EXACT (they are memcpy paths, so any tolerance would hide a bug)."""
+    """Compares one chunk against the same file read serially.
+
+    Compares the metadata, then the four raw arrays BIT-EXACT (they are memcpy paths, so any
+    tolerance would hide a bug)."""
 
     assert chunk is not None, f'{tag}: reader returned None early'
     _assert_metadata_equal(chunk, want, tag)
@@ -161,8 +163,9 @@ def check_teardown(filenames):
 
 
 def check_allocator(chunk, rng, nthreads):
-    """The optional SlabAllocator: the same chunks come back, and the allocator is
-    single-use afterwards.
+    """The optional SlabAllocator: the same chunks come back.
+
+    The allocator is single-use afterwards.
 
     Dummy mode (a fresh af_alloc() per slab) on purpose: a bump-backed pool smaller than
     'nthreads' DEADLOCKS the reader -- see the constructor comment in
@@ -182,8 +185,9 @@ def check_allocator(chunk, rng, nthreads):
 
 
 def check_allocator_size_mismatch(rng):
-    """A file whose parameters differ from the first one's cannot be served by the same
-    allocator, and the reader reports it as that file's read error.
+    """An allocator can't serve a file whose parameters differ from the first one's.
+
+    The reader reports it as that file's read error.
 
     The two geometries are a small random draw and the full-size CHIME one, because what
     the allocator compares is the SLAB SIZE, not the parameters: two chunks can differ in

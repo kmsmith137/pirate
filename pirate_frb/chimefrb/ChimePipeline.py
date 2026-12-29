@@ -387,9 +387,10 @@ class ChimePipeline:
             raise RuntimeError(f'ChimePipeline.{where}(): called on a stopped instance')
 
     def stop(self, e=None):
-        """Put the instance in the stopped state and wake any thread blocked in
-        :meth:`put_chunk` or :meth:`get_rfimask`, which then raises. With ``e``, an exception,
-        that is what later calls report; without, they report a plain stop."""
+        """Put the instance in the stopped state, and wake any blocked thread.
+
+        A thread blocked in :meth:`put_chunk` or :meth:`get_rfimask` then raises. With ``e``, an
+        exception, that is what later calls report; without, they report a plain stop."""
         with self._cond:
             if (e is not None) and (self._error is None):
                 self._error = e
@@ -433,8 +434,9 @@ class ChimePipeline:
     # The two entry points
 
     def _decode(self, slot, pos):
-        """Decode the raw arrays in 'slot' into the block's chunk window 'pos', intensity and
-        mask, on the class's stream."""
+        """Decode the raw arrays in 'slot' into the block's chunk window 'pos'.
+
+        Writes the intensity and the mask, on the class's stream."""
         (t0, t1) = (pos * self.nt, (pos + 1) * self.nt)
         self._dqk.launch(self.intensity[0, :, t0:t1], self.rfi_mask[0, :, t0//32:t1//32],
                          self._g_scales[slot], self._g_offsets[slot], self._g_data[slot],
@@ -630,10 +632,12 @@ class ChimePipeline:
             raise
 
     def finish(self):
-        """Declare the end of the stream (producer side). The chunks put that are not in a
-        launched block -- the last block's, whose postpadding never came, and those of a partial
-        block -- are dropped, and counted in :attr:`nchunks_dropped`. :meth:`get_rfimask` returns
-        None once every mask of the launched blocks has been taken."""
+        """Declare the end of the stream (producer side).
+
+        The chunks put that are not in a launched block -- the last block's, whose postpadding
+        never came, and those of a partial block -- are dropped, and counted in
+        :attr:`nchunks_dropped`. :meth:`get_rfimask` returns None once every mask of the launched
+        blocks has been taken."""
         with self._cond:
             self._raise_if_unusable('finish')
             self._ndropped = self._nput - self._blocks_launched * (self.chunks_per_block or 0)

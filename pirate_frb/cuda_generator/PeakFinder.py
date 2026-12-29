@@ -686,8 +686,10 @@ class PeakFinder:
 
 
     def _dcore_field_expr(self):
-        """C++ expression for the argmax token's Dcore field: the compile-time constant c << 13,
-        where c = log2(Dcore) + 1 (see PeakFindingKernel.hpp for the token format)."""
+        """C++ expression for the argmax token's Dcore field.
+
+        This is the compile-time constant c << 13, where c = log2(Dcore) + 1 (see
+        PeakFindingKernel.hpp for the token format)."""
 
         c = utils.integer_log2(self.Dcore) + 1
         assert 1 <= c <= 7

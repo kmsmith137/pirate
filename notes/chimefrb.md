@@ -43,7 +43,7 @@ Therefore, when doing chimefrb-porting tasks (e.g. the msgpack reader task menti
 
   - Put new python code in a subpackage `pirate_frb.chimefrb`, and import C++ code into this subpackage somewhere.
 
-  - Avoid modifying existing pirate code in order to accommodate chimefrb code. Building parallel functionality 
+  - Avoid modifying existing pirate code in order to accommodate chimefrb code.
 
   - Adhere to `pirate` code conventions, not chimefrb style conventions. Feel free to change details of the chimefrb
     code if it facilitates porting. For example, the chimefrb C++/python bindings were written using a homegrown library
@@ -232,7 +232,7 @@ Feeding a chain from real data means reading a lot of `.msg` files, so `Assemble
 (`include/pirate/chimefrb/AssembledChunkReader.hpp`) does it with a thread pool while keeping
 serial semantics: chunks come back in filename order, and a file that fails to read raises at
 the point in the sequence where a serial loop would have raised, not before. It is a
-thread-backed class, so notes/thread_backed_class.md applies -- with one documented departure,
+thread-backed class, so [notes/thread_backed_class.md](thread_backed_class.md) applies -- with one documented departure,
 that a worker's read error waits in its file's slot instead of stopping the reader on the spot.
 
 Getting a chunk from there into the chain is `ChimeDequantizationKernel`
@@ -350,7 +350,7 @@ computed from the mask filler's V and W by `variance_record()`, and the record i
 evaluated along dispersion sweeps. `ChimeVarianceEstimator` (`ChimeVarianceEstimator.py`, one per
 tree) turns the measured mean square of the unnormalized peak-finder output, per DM bin, into the
 bin weights Omega once per tree iteration: it predicts the variance from the record and a
-transfer matrix T, and takes the median ratio of measurement to prediction over the recent
+transfer matrix T, and takes the median of sqrt(prediction / measurement) over the recent
 iterations in which the prediction was stable. An iteration can be done in two parts: `predict()`, which needs
 the record only, and `finish()`, once the measurement is there. It also interpolates Omega to arbitrary DM
 positions, and computes the trigger mask. Everything is float64, and T, the tree's timing, the
@@ -590,7 +590,7 @@ bonsai did, and has no minimum length.
 
 The run directory holds, per data block, the triggers
 (pirate's coarse SNR arrays, `coarse_snr`, unmasked) and argmax tokens, in `snrmap.asdf` (pirate's snrmap
-file, see `notes/snrmap_format.md`), the trigger mask, if the chain has one (`ChimeRunReader.coarse_snr()` and `global_max()` apply it by
+file, see [`notes/snrmap_format.md`](snrmap_format.md)), the trigger mask, if the chain has one (`ChimeRunReader.coarse_snr()` and `global_max()` apply it by
 default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
 files, and per block the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
 chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, `nmsq`, the variance of the SNR per weight

@@ -17,13 +17,13 @@ from ..pirate_pybind11 import AssembledChunkReader
 
 @ksgpu.inject_methods(AssembledChunkReader)
 class AssembledChunkReaderInjections:
-    """Reads a list of chimefrb data files with a pool of threads, and hands them to the
-    caller one at a time, IN FILENAME ORDER.
+    """Reads a list of chimefrb data files with a pool of threads.
 
-    Equivalent to looping over :meth:`AssembledChunk.from_msgpack`, with the same order and
-    the same exceptions, except that up to ``nthreads`` files are read ahead of the caller.
-    Use it as an iterator, and as a context manager if you want the threads to stop at a
-    definite point rather than when the reader is garbage-collected::
+    The files are handed to the caller one at a time, IN FILENAME ORDER. Equivalent to looping over
+    :meth:`AssembledChunk.from_msgpack`, with the same order and the same exceptions, except that
+    up to ``nthreads`` files are read ahead of the caller. Use it as an iterator, and as a context
+    manager if you want the threads to stop at a definite point rather than when the reader is
+    garbage-collected::
 
         with AssembledChunkReader(sorted(glob.glob('*.msg')), nthreads=8) as reader:
             for chunk in reader:

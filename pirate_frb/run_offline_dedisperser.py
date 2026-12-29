@@ -74,10 +74,12 @@ def _prepare_snrmap_dir(snrmap_dir, acqdir, acq, max_chunks):
 
 
 def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None, verbose=False):
-    """Dedisperse all of one beam's chunks, and run the grouper 'gc' on them (or, if None, print
-    each chunk's largest S/N). Returns (driver, config_yaml): the beam's OfflineGrouperDriver (None
-    if 'gc' is None), and its dedisperser's config (CONFIG with the frames' frequency zones and
-    timing, and one beam) as a yaml string (None if there are no files).
+    """Dedisperse all of one beam's chunks, and run the grouper 'gc' on them.
+
+    If 'gc' is None, prints each chunk's largest S/N instead. Returns (driver, config_yaml): the
+    beam's OfflineGrouperDriver (None if 'gc' is None), and its dedisperser's config (CONFIG with
+    the frames' frequency zones and timing, and one beam) as a yaml string (None if there are no
+    files).
 
     Builds a fresh OfflineDedisperser for this beam (which lazily initializes its
     GpuDedisperser + analytic weights from the first frame's metadata), then processes the frames
@@ -164,11 +166,12 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
 
 
 def resolve_grouper(config, grouper_file=None, snr_threshold=None, no_grouper=False):
-    """The grouper to run (a GrouperConfig), and where it comes from (a str, for the header), or
-    (None, None) with 'no_grouper'. The grouper is the one in 'grouper_file' (a yaml file with a
-    'grouper:' block), or else the config's, with 'snr_threshold' (if not None) as its threshold
-    (make_grouper.select_grouper()). Raises ValueError if there is no grouper, or if 'no_grouper'
-    is combined with 'grouper_file' or 'snr_threshold'."""
+    """The grouper to run (a GrouperConfig), and where it comes from (a str, for the header).
+
+    Returns (None, None) with 'no_grouper'. Otherwise, the grouper is the one in 'grouper_file'
+    (a yaml file with a 'grouper:' block), or else the config's, with 'snr_threshold' (if not None)
+    as its threshold (make_grouper.select_grouper()). Raises ValueError if there is no grouper, or
+    if 'no_grouper' is combined with 'grouper_file' or 'snr_threshold'."""
 
     from .GrouperConfig import GrouperConfig
     from .make_grouper import select_grouper
@@ -188,8 +191,9 @@ def resolve_grouper(config, grouper_file=None, snr_threshold=None, no_grouper=Fa
 def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFIG, max_chunks=None,
                             snrmap_dir=None, *, grouper_file=None, snr_threshold=None, no_grouper=False,
                             event_file=None, verbose=False):
-    """Offline dedispersion of an acqdir, beam by beam, on the current CUDA device, followed by a
-    grouper (see the module docstring).
+    """Offline dedispersion of an acqdir, beam by beam, followed by a grouper.
+
+    Runs on the current CUDA device. See the module docstring.
 
     Parameters
     ----------

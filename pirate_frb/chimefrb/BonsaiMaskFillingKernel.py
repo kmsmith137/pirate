@@ -1,5 +1,6 @@
-"""Python method injections for BonsaiMaskFillingKernel (a C++ class, see
-src_lib/chimefrb/BonsaiMaskFillingKernel.cu).
+"""Python method injections for BonsaiMaskFillingKernel.
+
+The class is C++ (see src_lib/chimefrb/BonsaiMaskFillingKernel.cu).
 
 In a file of its own, rather than in cpp_transforms.py with the transforms, because it is a
 kernel, not a transform: the transform is BonsaiMaskFiller (in cpp_transforms.py),
@@ -67,18 +68,18 @@ class BonsaiMaskFillingKernelInjections:
         self._cpp_launch(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr, V, W)
 
     def make_state(self):
-        """The ``state`` array at the start of a stream: a new cupy array of zeros, with shape
-        ``(3, nfreq)``, float32. To restart after a gap, zero the array."""
+        """The ``state`` array at the start of a stream: a new cupy array of zeros.
+
+        It has shape ``(3, nfreq)``, float32. To restart after a gap, zero the array."""
         import cupy as cp
         return cp.zeros((3, self.nfreq), dtype=cp.float32)
 
     @classmethod
     def from_timescales(cls, nfreq, nfreq_rfi, nt, dt_sample, variance_timescale, reweighting_timescale, seed):
-        """Constructs a BonsaiMaskFillingKernel from the parameters in a bonsai config file. All
-        times are in seconds.
+        """Constructs a BonsaiMaskFillingKernel from the parameters in a bonsai config file.
 
-        The production CHIME config has ``dt_sample=0.00098304``, ``variance_timescale=200``
-        and ``reweighting_timescale=400``.
+        All times are in seconds. The production CHIME config has ``dt_sample=0.00098304``,
+        ``variance_timescale=200`` and ``reweighting_timescale=400``.
 
         Parameters
         ----------

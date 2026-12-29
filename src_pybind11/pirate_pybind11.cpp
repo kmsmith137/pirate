@@ -475,7 +475,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "the grouper) gets at the dedispersion trees::\n\n"
                "    plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)   # \"minimal\" plan\n\n"
                "Args:\n"
-               "    config: DedispersionConfig object (must be validated)\n"
+               "    config: DedispersionConfig object (the constructor calls its ``validate()``)\n"
                "    mega_ringbuf: if False, then ``DedispersionPlan.mega_ringbuf`` is None.\n"
                "        (Constructing a MegaRingbuf allocates page-locked host memory, so it\n"
                "        needs a CUDA device; this is the flag that decides whether a plan can\n"
@@ -526,7 +526,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "Active dedispersion rank of each stage1 tree.\n"
                "Vector of length num_primary_trees. Stage1 trees are internal to dedispersion.")
           .def_readonly("stage1_amb_rank", &DedispersionPlan::stage1_amb_rank,
-               "Ambient rank of each stage1 tree (= number of coarse frequency channels).\n"
+               "Ambient rank of each stage1 tree (= log2 of the number of coarse frequency channels).\n"
                "Vector of length num_primary_trees.")
           .def_readonly("nelts_per_segment", &DedispersionPlan::nelts_per_segment,
                "Number of elements per GPU memory segment.\n"
@@ -933,8 +933,8 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
         "FOOTGUN: in a tree with K = ``pf_kernels[itree].xdm_rank`` > 0, the fourth byte of each\n"
         "token in ``argmax_token[itree]`` is an extra-DM index mu, and the winning input DM row is\n"
         "(d << K) | mu rather than the output row d. That is how the tokens are made identical\n"
-        "to a GpuDedisperser's. K is zero except in early-trigger trees, so code which\n"
-        "predates early triggers can look correct and not be. Use ``plan.decode_argmax()``\n"
+        "to a GpuDedisperser's. K is zero in the main trees of many configs, so\n"
+        "code which ignores it can look correct and not be. Use ``plan.decode_argmax()``\n"
         "rather than parsing tokens by hand.\n"
         "\n"
         "``out_sb[itree]`` is free of that footgun and is what variance calculations should\n"

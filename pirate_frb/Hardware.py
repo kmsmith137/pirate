@@ -17,7 +17,7 @@ class Hardware:
     with each FrbServer instance. This is all currently done from python. To dump
     what it discovers on the current machine, run 'pirate_frb show hardware'.
 
-    The constructor takes no arguments and does no work: every accessor is cached
+    The constructor takes no arguments and does no work: nearly every accessor is cached
     (functools.cached_property for the no-argument ones, functools.cache for the
     parameterized ones), so the underlying system queries run on first use.
 

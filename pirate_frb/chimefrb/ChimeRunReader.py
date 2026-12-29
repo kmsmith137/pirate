@@ -18,18 +18,21 @@ from .ChimeRunWriter import ChimeRunWriter
 
 
 def _live_rows(mask, weights, ndm_out):
-    """The rows of one tree's ``coarse_snr`` that are live in each chunk, ``(nchunks, ndm_out)``
-    bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger mask, ``(nchunks, ndm_out)``
-    bool with True = zeroed; 'weights' are the weights in force, ``(nchunks, ndm_wt, N, P)``."""
+    """The rows of one tree's ``coarse_snr`` that are live in each chunk.
+
+    Returns ``(nchunks, ndm_out)`` bool: see :meth:`ChimeRunReader.live`. 'mask' is the trigger
+    mask, ``(nchunks, ndm_out)`` bool with True = zeroed; 'weights' are the weights in force,
+    ``(nchunks, ndm_wt, N, P)``."""
     w = np.asarray(weights)
     cell = np.arange(ndm_out) * w.shape[1] // ndm_out
     return (w > 0).all(axis=(2, 3))[:, cell] & ~np.asarray(mask, dtype=bool)
 
 
 def _trigger_mask_percentage(masks, lives, c_min=0):
-    """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in,
-    from each tree's mask and live rows (both ``(nchunks, ndm_out)`` bool; True = zeroed, and
-    True = live), for :meth:`ChimeRunReader.trigger_mask_percentage`. Each row is counted from
+    """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in.
+
+    Computed from each tree's mask and live rows (both ``(nchunks, ndm_out)`` bool; True = zeroed,
+    and True = live), for :meth:`ChimeRunReader.trigger_mask_percentage`. Each row is counted from
     its first live chunk on, and from chunk ``c_min`` on. A row's mask covers the whole chunk, so
     counting (chunk, row) pairs counts coarse cells."""
     pct = lambda m, n: (100.0 * m / n) if n else None
@@ -56,10 +59,11 @@ def _read_files_txt(rundir):
 
 
 def _first_chunks(a, nchunks, nchunks_run, where):
-    """The part of 'a' (a list, or an array along its first axis) that belongs to the first
-    'nchunks' of a run's 'nchunks_run' chunks, for the readers' first_chunks(): 'a' has the same
+    """The part of 'a' that belongs to the first 'nchunks' of a run's 'nchunks_run' chunks.
+
+    For the readers' first_chunks(). 'a' is a list, or an array along its first axis, with the same
     whole number of entries for each chunk (one, or one per file). Raises ValueError, naming
-    'where', if it does not."""
+    'where', if it does not have that."""
     if nchunks == nchunks_run:
         return a
     if len(a) % nchunks_run:
@@ -69,6 +73,8 @@ def _first_chunks(a, nchunks, nchunks_run, where):
 
 class ChimeRunReader:
     """Reads a run directory written by :meth:`ChimeOfflineDedisperser.run`.
+
+    Constructed from the path of the run directory: ``run = ChimeRunReader(rundir)``.
 
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
@@ -178,6 +184,7 @@ class ChimeRunReader:
       manifest does not say, as in runs made before postpadding existed).
     - ``files_without_postpadding`` (list of str) -- the names of the selected files that were
       not processed, since their block had no postpadding ([] if the manifest does not say).
+
     """
 
     code = 'pirate'
@@ -222,8 +229,9 @@ class ChimeRunReader:
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, name):
-        """An npy file of the run directory, memory-mapped, or None if there is no such file:
-        only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
+        """An npy file of the run directory, memory-mapped, or None if there is no such file.
+
+        Only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
         path = os.path.join(self.rundir, name)
         if not os.path.exists(path):
             return None
@@ -245,8 +253,9 @@ class ChimeRunReader:
                           ' be regenerated.')
 
     def _open_snrmap(self):
-        """Opens snrmap.asdf (SnrMapFile, which raises ValueError for a file it cannot read),
-        and raises ValueError unless its metadata match the manifest."""
+        """Opens snrmap.asdf, and raises ValueError unless its metadata match the manifest.
+
+        (SnrMapFile also raises ValueError, for a file it cannot read.)"""
         path = os.path.join(self.rundir, 'snrmap.asdf')
         if not os.path.exists(path):
             raise self._regenerate('it has no snrmap.asdf')
@@ -264,10 +273,12 @@ class ChimeRunReader:
         return f
 
     def _check_files(self):
-        """Raises ValueError unless every file exists that ChimeRunWriter and ChimeOfflineDedisperser
-        write for this run (rfimask.npy is optional, and snrmap.asdf is checked by _open_snrmap()), and
-        every per-tree npy file has the shape and dtype that ChimeRunWriter gives it for this
-        run's config. Reads only the npy files' headers.
+        """Raises ValueError if a file is missing, or a per-tree file has the wrong shape or dtype.
+
+        That is, unless every file exists that ChimeRunWriter and ChimeOfflineDedisperser write for this run
+        (rfimask.npy is optional, and snrmap.asdf is checked by _open_snrmap()), and every per-tree
+        npy file has the shape and dtype that ChimeRunWriter gives it for this run's config. Reads
+        only the npy files' headers.
 
         Called by the constructor rather than when a file is read, so that run_helpers.open_run()
         refuses such a run cleanly, before compare_runs.identical_runs() (which compares the
@@ -322,8 +333,10 @@ class ChimeRunReader:
     # The common interface (see the class docstring).
 
     def label(self):
-        """One line saying what the run is: the code, the pipeline file and the dedispersion file (if they are
-        known), prelude or not, subbands or not, the postpadding (if any), and the seed."""
+        """One line saying what the run is.
+
+        Gives the code, the pipeline file and the dedispersion file (if they are known), prelude or not,
+        subbands or not, the postpadding (if any), and the seed."""
         m = self.manifest
         nsub = max(g.nspectral for g in self._geometry)
         parts = ['pirate'] + self._config_names()
@@ -353,15 +366,18 @@ class ChimeRunReader:
         return (float(edges[0]), float(edges[-1]))
 
     def tree_geometry(self, itree):
-        """A :class:`TreeGeometry`: the tree's coarse trigger cells (``coarse_snr``'s rows and
-        time cells; pirate reports a cell at its centre, so ``lag`` is 0), its profiles'
-        widths, and its subbands as the spectral trials."""
+        """The :class:`TreeGeometry` of tree 'itree'.
+
+        Describes the tree's coarse trigger cells (``coarse_snr``'s rows and time cells; pirate
+        reports a cell at its centre, so ``lag`` is 0), its profiles' widths, and its subbands as
+        the spectral trials."""
         return self._geometry[itree]
 
     def live_triggers(self, itree, rows=None):
-        """The triggers that the run produces, ``(nchunks, ndm, nt_per_chunk)`` float32: the
-        trigger mask applied (:meth:`coarse_snr`), and zero where a trigger is not steady
-        (:meth:`steady`). 'rows', a slice of coarse DM rows, reads only those. Returns
+        """The triggers that the run produces, ``(nchunks, ndm, nt_per_chunk)`` float32.
+
+        They have the trigger mask applied (:meth:`coarse_snr`), and are zero where a trigger is not
+        steady (:meth:`steady`). 'rows', a slice of coarse DM rows, reads only those. Returns
         ``(triggers, None)``: the second element, which is bonsai's winning spectral trial in
         :meth:`BonsaiRunReader.live_triggers`, is None, since pirate's argmax tokens
         (:meth:`argmax_token`) say which trial won."""
@@ -374,8 +390,9 @@ class ChimeRunReader:
         return (np.where(ok, a, np.float32(0)), None)
 
     def winner(self, itree, ichunk, idm, it, s=None):
-        """What the run knows about the trial that won one coarse trigger (``s`` is ignored;
-        see :meth:`live_triggers`): a dict with
+        """What the run knows about the trial that won one coarse trigger.
+
+        ``s`` is ignored (see :meth:`live_triggers`). Returns a dict with
 
         - ``tree``, and ``dm`` and ``time`` (seconds after FPGA count 0, the pulse's arrival at
           the bottom of the band), here the trial's own (:meth:`decode`);
@@ -393,10 +410,11 @@ class ChimeRunReader:
                 'trials': [(n[0], d['profile'])], 'band': g.bands[n[0]]}
 
     def trial_live(self, itree):
-        """``(nchunks, ndm_out, N, P)`` bool: True where a trial (subband, profile) produces
-        triggers in a row of ``coarse_snr`` in the chunk: the trigger mask does not zero the row,
-        and the trial's weight in force in the row's weight cell is nonzero. :meth:`live` is
-        the same for every trial at once.
+        """Where each trial (subband, profile) produces triggers, per chunk and ``coarse_snr`` row.
+
+        ``(nchunks, ndm_out, N, P)`` bool: True where the trigger mask does not zero the row in the chunk,
+        and the trial's weight in force in the row's weight cell is nonzero. :meth:`live` is the
+        same for every trial at once.
 
         A run with ``nmsq``, but without weights: the weight is nonzero in some part of the chunk (nmsq > 0). A run with
         neither: every trial counts as live from the first chunk on in which the row has steady outputs
@@ -412,9 +430,11 @@ class ChimeRunReader:
         return w[:, cell] & unmasked[:, :, None, None]
 
     def live(self, itree):
-        """``(nchunks, ndm_out)`` bool: True where a DM row of ``coarse_snr`` is searching in the
-        chunk, i.e. the trigger mask does not zero it, and every weight in force in the row's
-        weight cell (all subbands and profiles) is nonzero. (For runs without weights, see :meth:`trial_live`.)
+        """Where each DM row of ``coarse_snr`` is searching, ``(nchunks, ndm_out)`` bool.
+
+        True where the trigger mask does not zero the row in the chunk, and every weight in force in the
+        row's weight cell (all subbands and profiles) is nonzero. (For runs without weights, see
+        :meth:`trial_live`.)
 
         "Unmasked" alone is not enough. With a BonsaiSnrmapWeights, the update after chunk c gives chunk c's trigger mask
         but chunk c+1's weights, so at the end of a row's startup the mask clears one chunk
@@ -435,13 +455,16 @@ class ChimeRunReader:
         return g.dm_min + (np.arange(ndm_wt) + 0.5) * (g.dm_max - g.dm_min) / ndm_wt
 
     def weights_in_force(self, itree):
-        """``(nchunks, ndm_wt, N, P)`` float32: the weights in force for each chunk, at
-        :meth:`weight_dms`. The same as :meth:`weights`, which already holds them. None if the run has no weights."""
+        """The weights in force for each chunk, ``(nchunks, ndm_wt, N, P)`` float32.
+
+        They are at the DMs :meth:`weight_dms`. The same as :meth:`weights`, which already holds them. None
+        if the run has no weights."""
         return self.weights(itree) if self.has_bonsai_diagnostics else None
 
     def weights_at(self, itree, dms):
-        """``(nchunks, len(dms), N, P)`` float64: the weights in force at the given DMs, by
-        pirate's rule: those of the weight cell that contains the DM. Zero at a DM outside the
+        """The weights in force at the given DMs, ``(nchunks, len(dms), N, P)`` float64.
+
+        By pirate's rule, they are those of the weight cell that contains the DM. Zero at a DM outside the
         tree's range. None if the run has no weights."""
         if not self.has_bonsai_diagnostics:
             return None
@@ -455,13 +478,15 @@ class ChimeRunReader:
         return out
 
     def record(self):
-        """``(nchunks, nfreq_bins)`` float64, memory-mapped: the variance record after each chunk
-        (``record.npy``). None if the run has none."""
+        """The variance record after each chunk (``record.npy``).
+
+        ``(nchunks, nfreq_bins)`` float64, memory-mapped. None if the run has none."""
         return self._load_bonsai('record.npy') if self.has_bonsai_diagnostics else None
 
     def trigger_mask_percentage(self, tmin=0.0):
-        """The percentage of coarse trigger cells that the trigger mask zeroes after the
-        burn-in: each DM row of ``coarse_snr`` is counted from its first live chunk on
+        """The percentage of coarse trigger cells that the trigger mask zeroes after the burn-in.
+
+        Each DM row of ``coarse_snr`` is counted from its first live chunk on
         (:meth:`live`; its startup is left out), and only from the first chunk that starts at
         least ``tmin`` seconds into the run. A dict: ``trees``, one percentage per tree;
         ``all``, over every tree's cells; ``rows_never_live``, the rows left out because they
@@ -474,8 +499,9 @@ class ChimeRunReader:
                                         [self.live(i) for i in range(self.ntrees)], c_min)
 
     def first_chunks(self, nchunks):
-        """A reader of the same run that reads only its first 'nchunks' chunks and their files,
-        as if the run had stopped there: ``nchunks``, :meth:`files`, and every accessor of
+        """A reader of the same run that reads only its first 'nchunks' chunks and their files.
+
+        It is as if the run had stopped there: ``nchunks``, :meth:`files`, and every accessor of
         per-chunk or per-file arrays, are cut to them. ``manifest`` is not: it still describes
         the whole run. compare_runs uses this to compare a run with a longer one of the same
         files. Raises ValueError unless ``1 <= nchunks <= self.nchunks``."""
@@ -486,14 +512,16 @@ class ChimeRunReader:
         return ret
 
     def filler(self):
-        """``(nchunks, 2, nfreq)`` float32, memory-mapped: the mask filler's W [:, 0] and V [:, 1]
-        after each chunk, highest frequency first. None if the run has no ``filler.npy``."""
+        """The mask filler's W [:, 0] and V [:, 1] after each chunk, highest frequency first.
+
+        ``(nchunks, 2, nfreq)`` float32, memory-mapped. None if the run has no ``filler.npy``."""
         return self._load_bonsai('filler.npy') if self.has_bonsai_diagnostics else None
 
     def rfimask(self):
-        """The RFI chain's mask of each data file, ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8,
-        memory-mapped, or None if the run did not save it. Each row is bit-packed like a data
-        file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
+        """The RFI chain's mask of each data file, or None if the run did not save it.
+
+        ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, memory-mapped. Each row is bit-packed like a
+        data file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
         a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files
         (:meth:`BonsaiRunReader.rfimask`), compares with it byte for byte. File i is line i of
         ``files.txt``."""
@@ -504,32 +532,37 @@ class ChimeRunReader:
     # Pirate's own.
 
     def coarse_snr(self, itree, masked=True):
-        """``(nchunks, ndm_out, nt_out)`` float32: the triggers. With ``masked=True`` (the
-        default), the rows of the trigger mask are zero, as in bonsai, and the array is a new
-        one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the saved, unmasked
-        triggers, memory-mapped (from ``snrmap.asdf``)."""
+        """The triggers, ``(nchunks, ndm_out, nt_out)`` float32.
+
+        With ``masked=True`` (the default), the rows of the trigger mask are zero, as in bonsai, and
+        the array is a new one in memory (400 MB for tree 0 of a 13-minute run). Otherwise the
+        saved, unmasked triggers, memory-mapped (from ``snrmap.asdf``)."""
         a = _first_chunks(self._snrmap.coarse_snr(itree), self.nchunks, self._nchunks_run, 'snrmap.asdf')
         return np.where(self.trigger_mask(itree)[:, :, None], np.float32(0), a) if masked else a
 
     def trigger_mask(self, itree):
-        """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``coarse_snr`` is zeroed
-        by the trigger mask. False everywhere if the run has no trigger mask."""
+        """The trigger mask, ``(nchunks, ndm_out)`` bool, memory-mapped.
+
+        True where it zeroes a row of ``coarse_snr``. False everywhere if the run has no trigger mask."""
         mask = self._load(f'mask_tree{itree}.npy')
         return np.zeros((self.nchunks, int(self._trees[itree].ndm_out)), dtype=bool) if (mask is None) else mask
 
     def omega(self, itree):
-        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
-        weights after each chunk, which give the next chunk's weights."""
+        """The running estimator's bin weights after each chunk, which give the next chunk's weights.
+
+        ``(nchunks, nbins, N, P)`` float64, memory-mapped."""
         return self._load_bonsai(f'omega_tree{itree}.npy')
 
     def m(self, itree):
-        """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's measured
-        mean square of the unweighted output in each chunk."""
+        """The running estimator's measured mean square of the unweighted output in each chunk.
+
+        ``(nchunks, nbins, N, P)`` float64, memory-mapped."""
         return self._load_bonsai(f'm_tree{itree}.npy')
 
     def vhat(self, itree):
-        """``(nchunks, nbins, N, P, 2)`` float64, memory-mapped: the running estimator's
-        predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction."""
+        """The running estimator's predicted variance ``(vhat^-, vhat^+)`` in each chunk.
+
+        ``(nchunks, nbins, N, P, 2)`` float64, memory-mapped. Zero where it had no prediction."""
         return self._load_bonsai(f'vhat_tree{itree}.npy')
 
     def argmax_token(self, itree):
@@ -569,9 +602,10 @@ class ChimeRunReader:
         return self.manifest.get('fits')
 
     def steady_it0(self, itree):
-        """For each DM row of ``coarse_snr``, the first steady output time, counted from the start
-        of the run in ``coarse_snr`` time samples (``ichunk * nt_out + it``): before it, the row's
-        sweeps reach back before the run, and its triggers are low artifacts.
+        """The first steady output time of each DM row of ``coarse_snr``.
+
+        Counted from the start of the run in ``coarse_snr`` time samples (``ichunk * nt_out + it``).
+        Before it, the row's sweeps reach back before the run, and its triggers are low artifacts.
         ``DedispersionPlan.compute_steady_state_it0()``."""
         return np.asarray(self.plan.compute_steady_state_it0(itree))
 
@@ -583,10 +617,11 @@ class ChimeRunReader:
         return t >= self.steady_it0(itree)[None, :, None]
 
     def trigger_time(self, itree, ichunk, it):
-        """The arrival time at the bottom of the band of a pulse whose trigger is at time index
-        'it' of chunk 'ichunk' in tree 'itree': the centre of the coarse time cell. Works on
-        arrays. (The profiles are anchored at their trailing edge, so a wide pulse's centre is
-        a little earlier; :meth:`decode` gives the fine time.)
+        """The arrival time of a pulse at the bottom of the band, from its trigger's indices.
+
+        The trigger is at time index 'it' of chunk 'ichunk' in tree 'itree', and the time is the centre of
+        that coarse time cell. Works on arrays. (The profiles are anchored at their trailing edge,
+        so a wide pulse's centre is a little earlier; :meth:`decode` gives the fine time.)
 
         In a tree with an early trigger, it is the arrival at the bottom of the tree's own band, which can be many seconds earlier.
         :meth:`decode` gives the time at the bottom of the full band for these trees too."""
@@ -600,9 +635,11 @@ class ChimeRunReader:
         return float(tree.dm_min) + (np.asarray(idm) + 0.5) * (float(tree.dm_max) - float(tree.dm_min)) / int(tree.ndm_out)
 
     def decode(self, itree, ichunk, idm, it):
-        """The winning trial of one trigger, from its argmax token: a dict with ``dm``, ``time``
-        (the pulse centre's arrival at the bottom of the band, seconds after FPGA count 0),
-        ``width`` (seconds), ``profile`` and the subband's ``freq_lo``, ``freq_hi`` (MHz)."""
+        """The winning trial of one trigger, from its argmax token.
+
+        A dict with ``dm``, ``time`` (the pulse centre's arrival at the bottom of the band, seconds
+        after FPGA count 0), ``width`` (seconds), ``profile`` and the subband's ``freq_lo``,
+        ``freq_hi`` (MHz)."""
         token = int(self.argmax_token(itree)[ichunk, idm, it])
         (fmin, fmax, tlo, thi, p) = self.plan.decode_argmax(token, itree, int(idm), int(it))
         (flo, fhi, dm, tsamp, wsamp) = self.plan.decode_argmax2(itree, fmin, fmax, tlo, thi, p)
@@ -610,9 +647,11 @@ class ChimeRunReader:
                 'width': wsamp * self.dt_sample, 'profile': int(p), 'freq_lo': flo, 'freq_hi': fhi}
 
     def global_max(self, steady=True, masked=True):
-        """The largest trigger of the run, over every tree (only steady ones by default, and
-        after the trigger mask unless ``masked=False``): a dict with
-        ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and :meth:`decode`'s keys.
+        """The largest trigger of the run, over every tree.
+
+        Only steady triggers are considered by default, and after the trigger mask unless
+        ``masked=False``. A dict with ``snr``, ``tree``, ``chunk``, ``idm``, ``it``, and
+        :meth:`decode`'s keys.
 
         None if no trigger is above zero (masked triggers are zero), for example a run without
         the prelude that is shorter than the running estimator's startup."""

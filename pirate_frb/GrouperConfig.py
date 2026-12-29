@@ -8,8 +8,9 @@ from .pirate_pybind11 import GrouperConfig
 
 @ksgpu.inject_methods(GrouperConfig)
 class GrouperConfigInjections:
-    """A grouper's type and params: the ``grouper:`` block of a yaml file (C++:
-    include/pirate/GrouperConfig.hpp). For example::
+    """A grouper's type and params: the ``grouper:`` block of a yaml file.
+
+    (C++: include/pirate/GrouperConfig.hpp.) For example::
 
         grouper:
             type: bowtie

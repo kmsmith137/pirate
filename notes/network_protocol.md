@@ -45,7 +45,7 @@ The network protocol for each of these connections is as follows:
   NOTE 1: in normal operation, the sender will send consecutive minichunks. In this case, 
   sequence numbers are separated by (256 * xengine_metadata.seq_per_frb_time_sample).
   However, the sender may choose to skip minichunks, by appropriately setting sequence numbers.
-  In this case, the sender should treat the skipped data as masked.
+  In this case, the receiver treats the skipped data as masked.
 
   NOTE 2: the first sequence number sent by the sender need not be 0, but must be a multiple
   of (256 * xengine_metadata.seq_per_frb_time_sample), where 256 is the number of time samples

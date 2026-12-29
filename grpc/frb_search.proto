@@ -45,7 +45,7 @@ service FrbSearch {
   // Loosely mirrors the 'pirate_frb run server' YAML config (flattened to one server).
   rpc GetConfig (GetConfigRequest) returns (GetConfigResponse);
 
-  // Returns XEngine metadata as a YAML string. Empty if metadata not yet available (the
+  // Returns XEngine metadata as a YAML string. Empty if metadata not yet available
   // (metadata is sent by the X-engine, and is not available until the X-engine connects).
   rpc GetXEngineMetadata (GetXEngineMetadataRequest) returns (GetXEngineMetadataResponse);
 
@@ -76,7 +76,8 @@ service FrbSearch {
 
   // Push stream of rb_processed updates. The server sends one message as
   // soon as the ring buffer is initialized (carrying the current value),
-  // then one message per change. The stream ends when the client closes
+  // then one message when the value changes (changes in quick succession
+  // may be merged into one message). The stream ends when the client closes
   // the connection or when FrbServer::stop() is called.
   //
   // SPECIAL-PURPOSE: this RPC is intended for use by the FakeXEngine
@@ -254,7 +255,7 @@ message MonitorRingbufRequest {
   uint32 protocol_version = 1;   // client's PROTOCOL_VERSION_CURRENT (see ProtocolVersion)
 }
 
-// Streamed update for MonitorRingbuf. One message per change in rb_processed.
+// Streamed update for MonitorRingbuf, sent when rb_processed has changed.
 message MonitorRingbufResponse {
   int64 rb_processed = 1;
 }

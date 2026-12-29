@@ -1,5 +1,7 @@
-"""Tests of the run readers' common interface, of pirate_frb.chimefrb.compare_runs, and of the
-building blocks it shares with show_run (run_helpers: the grid, events).
+"""Tests of pirate_frb.chimefrb.compare_runs, and of what it is built on.
+
+That is, the run readers' common interface, and the building blocks that compare_runs shares with
+show_run (run_helpers: the grid, events).
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Each test draws its own random case:
 
@@ -100,10 +102,11 @@ def write_bonsai_run(rundir, *, nt_chunk, dt_sample, t0, trees, triggers, weight
 
 def bonsai_tree_params(*, tree_size, dm_per_index, f_dm, nt_cell, nt_chunk, dt_sample, lag, nds, npf, nbeta,
                        wt_stride, wt_offset):
-    """Bonsai's per-tree parameter dict, as the old runner writes it, from the few numbers that
-    determine it: 'f_dm' fine DM indices per coarse DM cell, coarse time cells of 'nt_cell'
-    samples, a reporting lag of 'lag' coarse cells, and weight entries at fine indices
-    wt_stride * k + wt_offset."""
+    """Bonsai's per-tree parameter dict, as the old runner writes it.
+
+    It is built from the few numbers that determine it: 'f_dm' fine DM indices per coarse DM cell,
+    coarse time cells of 'nt_cell' samples, a reporting lag of 'lag' coarse cells, and weight
+    entries at fine indices wt_stride * k + wt_offset."""
     cdt = nt_cell * dt_sample
     return {'tree_size': int(tree_size), 'nds': int(nds), 'nups': 1, 'nsm': 1, 'nbeta': int(nbeta), 'npf': int(npf),
             'ndm_coarse': int(tree_size // f_dm), 'nt_coarse_per_chunk': int(nt_chunk // nt_cell),
@@ -113,9 +116,10 @@ def bonsai_tree_params(*, tree_size, dm_per_index, f_dm, nt_cell, nt_chunk, dt_s
 
 
 def _random_bonsai_run(rng, rundir):
-    """A random small run directory in the old format (write_bonsai_run()). Returns the dict
-    of what was written: 'trees', 'triggers', 'weights', 'nt_chunk', 'dt_sample', 't0',
-    'filler', 'nfreq_bins', 'rfimask', 'files'."""
+    """A random small run directory in the old format (write_bonsai_run()).
+
+    Returns the dict of what was written: 'trees', 'triggers', 'weights', 'nt_chunk', 'dt_sample',
+    't0', 'filler', 'nfreq_bins', 'rfimask', 'files'."""
     nchunks = int(rng.integers(2, 7))
     nt_chunk = int(2 ** rng.integers(5, 9))
     dt_sample = float(rng.uniform(1e-4, 2e-3))
@@ -171,8 +175,10 @@ def _scratch_dir(tag):
 
 
 def _bonsai_entries_around(e, dm):
-    """Brute force: the entries (k0, k1) whose DMs e[k0] < dm <= e[k1] bonsai interpolates
-    between, clamped to the first and last pair, and the fraction, clamped to [0, 1]."""
+    """Brute force: the weight entries that bonsai interpolates between at a DM, and the fraction.
+
+    The entries are the (k0, k1) with e[k0] < dm <= e[k1], clamped to the first and last pair, and
+    the fraction is clamped to [0, 1]."""
     n = len(e)
     k1 = n - 1
     for k in range(1, n):
@@ -301,9 +307,10 @@ def test_bonsai_run_reader(iteration=0, rng=None):
 
 
 def _random_nesting_trees(rng, nt_chunk, dt_sample, min_trees=1):
-    """Bonsai tree parameters whose coarse cells nest in a common grid: coarse DM cells of
-    base * 2^a, time cells of 2^b samples, DM ranges [0, ndm * cell) with ndm a multiple of the
-    cells per grid row, whole-cell lags."""
+    """Bonsai tree parameters whose coarse cells nest in a common grid.
+
+    They have coarse DM cells of base * 2^a, time cells of 2^b samples, DM ranges [0, ndm * cell)
+    with ndm a multiple of the cells per grid row, whole-cell lags."""
     ntrees = int(rng.integers(min_trees, 4))
     base = float(rng.uniform(0.1, 3.0))
     a = [int(x) for x in rng.integers(0, 3, size=ntrees)]
@@ -325,8 +332,10 @@ def _random_nesting_trees(rng, nt_chunk, dt_sample, min_trees=1):
 
 
 def _grid_by_hand(run, dm_cell, nt_cell, ngrow, ngcol):
-    """The grid of a run's live triggers by brute force: each coarse cell in the grid cell of its
-    reported DM and time (a cell reported before the run's start is dropped)."""
+    """The grid of a run's live triggers by brute force.
+
+    Puts each coarse cell in the grid cell of its reported DM and time (a cell reported before the
+    run's start is dropped)."""
     val = np.zeros((ngrow, ngcol), dtype=np.float32)
     for i in range(run.ntrees):
         g = run.tree_geometry(i)
@@ -341,8 +350,9 @@ def _grid_by_hand(run, dm_cell, nt_cell, ngrow, ngcol):
 
 
 def _check_grid_winners(view, val, rng, tag):
-    """Each nonzero grid cell's winner (RunView.native_cell()) is a coarse cell of the grid
-    cell's value, reported in that grid cell."""
+    """Checks the winner of each nonzero grid cell (RunView.native_cell()).
+
+    It must be a coarse cell of the grid cell's value, reported in that grid cell."""
     G = view.grid
     (rows, cols) = np.nonzero(val > 0)
     for k in rng.permutation(len(rows))[:50]:
@@ -438,8 +448,9 @@ def test_grid(iteration=0, rng=None):
 
 
 def _events_by_hand(val, thresh):
-    """Connected groups (8-neighbour) of cells >= thresh by breadth-first search: a list of sets
-    of (row, col)."""
+    """Connected groups (8-neighbour) of cells >= thresh by breadth-first search.
+
+    Returns a list of sets of (row, col)."""
     (nr, nc) = val.shape
     seen = np.zeros(val.shape, dtype=bool)
     out = []
@@ -463,8 +474,10 @@ def _events_by_hand(val, thresh):
 
 
 def _random_event_grids(rng):
-    """Two random grids with planted groups of high cells, the second a perturbed copy of the
-    first: some groups moved by a few cells, some dropped, some added."""
+    """Two random grids with planted groups of high cells.
+
+    The second is a perturbed copy of the first: some groups moved by a few cells, some dropped,
+    some added."""
     (nr, nc) = (int(rng.integers(5, 40)), int(rng.integers(5, 80)))
     a = rng.uniform(0, 6, size=(nr, nc)).astype(np.float32) * (rng.uniform(size=(nr, nc)) < 0.9)
     b = rng.uniform(0, 6, size=(nr, nc)).astype(np.float32) * (rng.uniform(size=(nr, nc)) < 0.9)
@@ -524,8 +537,10 @@ def test_events(iteration=0, rng=None):
 
 
 def _same_run_arrays(x, y, rng, tag):
-    """Asserts that two readers of the old format give the same values through every common
-    accessor of per-chunk or per-file arrays (and bonsai's own triggers() and weights())."""
+    """Asserts that two readers of the old format give the same values.
+
+    Compares every common accessor of per-chunk or per-file arrays (and bonsai's own triggers() and
+    weights())."""
     assert (x.nchunks, x.files()) == (y.nchunks, y.files()), tag
     for (name, a, b) in (('filler', x.filler(), y.filler()), ('rfimask', x.rfimask(), y.rfimask()),
                          ('record', x.record(), y.record())):
@@ -543,8 +558,9 @@ def _same_run_arrays(x, y, rng, tag):
 
 
 def test_prefix_runs(iteration=0, rng=None):
-    """One random case of runs of different lengths, in the old format (see the module
-    docstring)."""
+    """One random case of runs of different lengths, in the old format.
+
+    See the module docstring."""
     from .BonsaiRunReader import BonsaiRunReader
     from .compare_runs import check_pair
     from .run_helpers import RunError
@@ -624,11 +640,12 @@ def test_prefix_runs(iteration=0, rng=None):
 
 
 def to_bonsai_format(run, rundir, rng):
-    """Rewrites a pirate run (ChimeRunReader) in the old pipeline's format: each pirate tree as a
-    bonsai tree from DM 0 to its dm_max, with its coarse cells, its live triggers in its own DM
-    range and zero below; nbeta random spectral-index trials, the live triggers in one of them
-    and smaller values in the others (so that they never win); weights of 1; the same filler,
-    RFI masks and files."""
+    """Rewrites a pirate run (ChimeRunReader) in the old pipeline's format.
+
+    Each pirate tree becomes a bonsai tree from DM 0 to its dm_max, with its coarse cells, its live
+    triggers in its own DM range and zero below; nbeta random spectral-index trials, the live
+    triggers in one of them and smaller values in the others (so that they never win); weights of 1;
+    the same filler, RFI masks and files."""
     trees = []
     (triggers, weights) = ([], [])
     for i in range(run.ntrees):
@@ -819,8 +836,9 @@ def test_end_to_end(iteration=0, rng=None):
 
 
 def test_compare_runs(iteration=0):
-    """Every test in this file, one random case each (the end-to-end test, which makes four
-    pirate runs on the GPU, in every other iteration)."""
+    """Every test in this file, one random case each.
+
+    The end-to-end test, which makes four pirate runs on the GPU, runs in every other iteration."""
     test_bonsai_run_reader(iteration)
     test_grid(iteration)
     test_events(iteration)

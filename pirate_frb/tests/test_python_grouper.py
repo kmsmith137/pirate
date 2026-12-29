@@ -1,5 +1,6 @@
-"""Randomized test of PythonGrouper (pirate_frb/kernels/PythonGrouper.py, include/pirate/PythonGrouper.hpp),
-run by 'test --pyg'.
+"""Randomized test of PythonGrouper, run by 'test --pyg'.
+
+The class is in pirate_frb/kernels/PythonGrouper.py and include/pirate/PythonGrouper.hpp.
 
 Each iteration draws a small random plan (a few beams, in one or more batches), X-engine metadata
 with the plan's sample time, an initial chunk, and a recording PythonGrouper subclass with
@@ -15,7 +16,7 @@ list with get_events() right away. It checks:
     None at the end of the stream;
   - that flush_nchunks can't be assigned a negative value, or after the first call;
   - the chunk lines that GpuGrouperBase prints with print_chunks (set before or after allocate(),
-    in about two thirds of the fault-free iterations), against test_offline_grouper's
+    in about two thirds of the fault-free iterations), against grouper_utils.py's
     expected_chunk_line(), and that nothing is printed without it; and that print_chunks can't be
     set after the first call;
   - steady_state_mask() and full_steady_ichunk, against the plan's compute_steady_state_it0().
@@ -82,10 +83,12 @@ def test_python_grouper(iteration):
 
 
 class _RecordingGrouper(PythonGrouper):
-    """Records each hook call, picks one cell per beam (see _pick_cells()), and returns its events, with
-    a coarse_snr_max in the form 'csm_mode' says. At call 'fault_call', it misbehaves as 'fault' says.
-    'flush_mode' says whether flush_nchunks is assigned once, or first another value and then it, and
-    'events_mode' whether create_events() gets cupy arrays, numpy arrays, or a mix."""
+    """A PythonGrouper that records each hook call, and makes one event per beam.
+
+    It picks one cell per beam (see _pick_cells()), and returns its events, with a coarse_snr_max in
+    the form 'csm_mode' says. At call 'fault_call', it misbehaves as 'fault' says. 'flush_mode' says
+    whether flush_nchunks is assigned once, or first another value and then it, and 'events_mode'
+    whether create_events() gets cupy arrays, numpy arrays, or a mix."""
 
     def __init__(self, plan, cuda_device_id, initial_chunk, xmd, sifter_client, flush_nchunks, flush_mode, csm_mode,
                  events_mode, fault, fault_call):
@@ -156,10 +159,11 @@ def _expect_assignment_refused(g, value, words, attr='flush_nchunks'):
 
 
 def _pick_cells(coarse_snr, argmax_token, ichunk, ibeam0, ntrees, xp):
-    """The cells that _RecordingGrouper makes events of, with numpy or cupy ('xp'): for each beam ib
-    of the batch, in tree (ichunk + ib) % ntrees, the cell with the largest S/N (first in C order)
-    among those with a nonzero argmax token, if there is one. Returns 1-d arrays (itree, ibeam, idm,
-    itime, snr, argmax_token), as PythonGrouper.create_events() takes them."""
+    """The cells that _RecordingGrouper makes events of, with numpy or cupy ('xp').
+
+    For each beam ib of the batch, in tree (ichunk + ib) % ntrees, the cell with the largest S/N
+    (first in C order) among those with a nonzero argmax token, if there is one. Returns 1-d arrays
+    (itree, ibeam, idm, itime, snr, argmax_token), as PythonGrouper.create_events() takes them."""
 
     cols = ([], [], [], [], [], [])
     for b in range(coarse_snr[0].shape[0]):
@@ -269,8 +273,9 @@ class _Case:
             self.sifter_desc = f'{len(msgs)} messages'
 
     def _run(self, client):
-        """Runs the case, with its lists going to get_events(), or to the sifter client 'client' if
-        not None. Returns the number of lists that were handed off."""
+        """Runs the case, and returns the number of lists that were handed off.
+
+        The lists go to get_events(), or to the sifter client 'client' if not None."""
 
         plan = self.plan
         dev = cp.cuda.runtime.getDevice()

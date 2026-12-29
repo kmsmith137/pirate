@@ -328,7 +328,7 @@ malformed or incompatible is a ValueError naming the file.
 
 **Through the grouper.** `pirate_frb run offline_grouper PATH ...` replays snrmap files (or
 directories of them) through a grouper, as the live server would have run it (see "Example
-code" in `notes/grouper_interface.md`). By default it runs the grouper that the stored config
+code" in [`notes/grouper_interface.md`](grouper_interface.md)). By default it runs the grouper that the stored config
 names (its `grouper:` block); CHIME runs store no grouper, so they need `-c YAML`.
 
 **With python asdf.** `asdf.open(path, memmap=True)` gives the arrays as memory maps, under

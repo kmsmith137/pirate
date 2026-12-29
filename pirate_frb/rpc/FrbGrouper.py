@@ -9,9 +9,10 @@ from ..utils import atomic_print
 
 @ksgpu.inject_methods(FrbGrouper)
 class FrbGrouperInjections:
-    """The FrbGrouper manages pirate-grouper communication (from the grouper side): it receives
-    an FrbServer's S/N maps over CUDA IPC, and feeds them to a grouper. A grouper process
-    (``pirate_frb run grouper``) is a few lines around it.
+    """The FrbGrouper manages pirate-grouper communication (from the grouper side).
+
+    It receives an FrbServer's S/N maps over CUDA IPC, and feeds them to a grouper. A grouper
+    process (``pirate_frb run grouper``) is a few lines around it.
 
     Constructor::
 

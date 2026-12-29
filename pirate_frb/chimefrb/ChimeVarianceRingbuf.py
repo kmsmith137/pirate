@@ -1,5 +1,6 @@
-"""ChimeVarianceRingbuf: the variance record of the old CHIME search, and its evaluation along a
-dispersion sweep. A port of the record part of bonsai's ``online_mask_filler``
+"""ChimeVarianceRingbuf: the old CHIME search's variance record, evaluated along dispersion sweeps.
+
+A port of the record part of bonsai's ``online_mask_filler``
 (../../extern/bonsai/online_mask_filler.cpp), described in notes/chimefrb.tex, section 5.3.
 
 The record is what ChimeVarianceEstimator (one per tree) predicts its variances from. The spot
@@ -10,12 +11,11 @@ import numpy as np
 
 
 def make_delim(i0, i1, nbins):
-    """Bonsai's ``make_delim()``: divides the index range ``[i0, i1)`` into ``nbins`` bins whose
-    sizes differ by at most one.
+    """Divides the index range ``[i0, i1)`` into ``nbins`` bins whose sizes differ by at most one.
 
-    Returns a length ``nbins+1`` int64 array ``v``, with ``v[0] = i0`` and ``v[nbins] = i1``.
-    Bin ``b`` holds the indices ``v[b] <= i < v[b+1]``. Raises ``ValueError`` unless every bin
-    is nonempty.
+    This is bonsai's ``make_delim()``. Returns a length ``nbins+1`` int64 array ``v``, with
+    ``v[0] = i0`` and ``v[nbins] = i1``. Bin ``b`` holds the indices ``v[b] <= i < v[b+1]``. Raises
+    ``ValueError`` unless every bin is nonempty.
     """
     (i0, i1, nbins) = (int(i0), int(i1), int(nbins))
     if (nbins < 1) or (i1 < i0 + nbins):
@@ -67,9 +67,10 @@ def variance_record(V, W, nfreq_bins):
 
 
 class ChimeVarianceRingbuf:
-    """The variance record of the old CHIME search (notes/chimefrb.tex, section 5.3): a short
-    history of the predicted variance of the dedisperser's input, in a few frequency bins, and
-    its evaluation along a dispersion sweep. A port of the record part of bonsai's
+    """The variance record of the old CHIME search (notes/chimefrb.tex, section 5.3).
+
+    It is a short history of the predicted variance of the dedisperser's input, in a few frequency bins,
+    with its evaluation along a dispersion sweep. A port of the record part of bonsai's
     ``online_mask_filler``.
 
     One per beam, shared by the beam's trees (one :class:`ChimeVarianceEstimator` each). After
@@ -84,6 +85,9 @@ class ChimeVarianceRingbuf:
     Bins follow bonsai: bin 0 is the top of the band, the bins hold equal numbers of channels,
     and ``frac_delay`` puts the bin edges linearly in frequency.
 
+    Typically the ``vrb`` of a :class:`BonsaiSnrmapWeights`, which constructs it with the band, chunk
+    length and maximum delay of a :class:`ChimeTreeAdapter`.
+
     Attributes (read-only):
 
     - ``freq_lo``, ``freq_hi`` (float) -- the band, in any unit.
@@ -94,6 +98,7 @@ class ChimeVarianceRingbuf:
     - ``frac_delay`` -- shape ``(nfreq_bins+1,)``, float64: the dispersion delay at each bin
       edge, as a fraction of the delay across the band, and counted back from the bottom of the
       band: 1 at the top edge (edge 0), and 0 at the bottom edge.
+
     """
 
     def __init__(self, freq_lo, freq_hi, nfreq_bins=16, nt_chunk=4096, *, max_delay=None, capacity=None):
@@ -181,13 +186,13 @@ class ChimeVarianceRingbuf:
         self.nchunks += 1
 
     def eval(self, ifbar, ns):
-        """The record in frequency bin ``ifbar`` at time ``ns`` (data samples), by linear
-        interpolation between entries.
+        """The record in frequency bin ``ifbar`` at time ``ns`` (data samples).
 
-        Returns 0 if ``ns <= 0``. Raises ``ValueError`` unless ``ns / nt_chunk`` lies in
-        ``(nchunks - capacity + 2.001, nchunks + 0.001)``, the range bonsai allows: entries that
-        may have been overwritten are not used, and the last entry is extrapolated by at most
-        0.001 chunks. This check comes first, so a time ``<= 0`` can raise too.
+        Interpolates linearly between entries. Returns 0 if ``ns <= 0``. Raises ``ValueError``
+        unless ``ns / nt_chunk`` lies in ``(nchunks - capacity + 2.001, nchunks + 0.001)``, the
+        range bonsai allows: entries that may have been overwritten are not used, and the last entry
+        is extrapolated by at most 0.001 chunks. This check comes first, so a time ``<= 0`` can
+        raise too.
         """
         ifbar = int(ifbar)
         if not (0 <= ifbar < self.nfreq_bins):
@@ -195,8 +200,7 @@ class ChimeVarianceRingbuf:
         return float(self._eval(np.array(ifbar), np.array(float(ns))))
 
     def eval_sweep(self, ns_d, ns_f, out=None, update=False):
-        """The smallest and largest value of the record along a dispersion sweep, in each
-        frequency bin.
+        """The smallest and largest value of the record along a dispersion sweep, per frequency bin.
 
         In each bin, the record is evaluated at the two times at which the sweep crosses the
         bin's edges, so its excursions between them are not seen. That is bonsai's rule, and it
@@ -261,8 +265,9 @@ class ChimeVarianceRingbuf:
         return out
 
     def _eval(self, ifbar, ns):
-        """eval() on arrays: 'ifbar' (ints) and 'ns' broadcast together. Checks the range of
-        every time, but not 'ifbar'."""
+        """eval() on arrays: 'ifbar' (ints) and 'ns' broadcast together.
+
+        Checks the range of every time, but not 'ifbar'."""
 
         nc = ns / self.nt_chunk
         (lo, hi) = (self.nchunks - self.capacity + 2.001, self.nchunks + 0.001)

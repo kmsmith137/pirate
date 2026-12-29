@@ -58,8 +58,9 @@ from .utils import CaptureFd
 
 
 def _coarse_snr_max(events):
-    """The coarse_snr_max of a one-beam FrbEventList (a float), or None if it has none (e.g. the
-    first call of the two-stage grouper, which reports one chunk late)."""
+    """The coarse_snr_max of a one-beam FrbEventList (a float), or None if it has none.
+
+    It has none e.g. in the first call of the two-stage grouper, which reports one chunk late."""
     return float(events.coarse_snr_max[0]) if (events.coarse_snr_max.size > 0) else None
 
 def test_offline_grouper(iteration):
@@ -173,9 +174,10 @@ except KeyboardInterrupt:
 
 
 def _check_get_events_interruptible(tmpdir):
-    """Checks that SIGINT (Ctrl-C) interrupts a GpuBowtieGrouper.get_events() that is waiting,
-    with KeyboardInterrupt, within a few seconds. The wait happens in a subprocess, so that the
-    signal goes to it and not to the test. The grouper's config is a small random one, with
+    """Checks that SIGINT (Ctrl-C) interrupts a waiting GpuBowtieGrouper.get_events().
+
+    The call must raise KeyboardInterrupt within a few seconds. The wait happens in a subprocess, so
+    that the signal goes to it and not to the test. The grouper's config is a small random one, with
     grouper params."""
 
     import cupy as cp
@@ -211,9 +213,11 @@ def _check_get_events_interruptible(tmpdir):
 
 
 class _SegmentSpec:
-    """The test's own record of one expected segment: beam_id, ichunk_first, nchunks, nfiles,
-    xmd_stored (whether its first file stores X-engine metadata), and its arrays (per tree, shape
-    (nchunks, ndm_out, nt_out): snr in the config's dtype, tok uint32)."""
+    """The test's own record of one expected segment.
+
+    Attributes: beam_id, ichunk_first, nchunks, nfiles, xmd_stored (whether its first file stores
+    X-engine metadata), and its arrays (per tree, shape (nchunks, ndm_out, nt_out): snr in the
+    config's dtype, tok uint32)."""
 
     def __init__(self, beam_id, ichunk_first, snr, tok, xmd_stored):
         self.beam_id = beam_id
@@ -233,8 +237,10 @@ class _SegmentSpec:
 
 
 class _Case:
-    """A random config and grouper, snrmap files written to 'tmpdir', the paths, -c file and
-    --snr-threshold to run the driver with, and the expected segments.
+    """One random case: a config and grouper, snrmap files, and the expected segments.
+
+    The files are written to 'tmpdir'. The case also has the paths, -c file and --snr-threshold to
+    run the driver with.
 
     Attributes: config (the effective config, with the grouper to run, and beams_per_gpu =
     beams_per_batch = 1), plan (its minimal plan), effective (the grouper to run), toy (True if it
@@ -378,8 +384,10 @@ def _random_bowtie_config(**kwargs):
 
 
 def _other_grouper(config, eff, rng):
-    """A valid grouper other than 'eff' (for the files, when -c replaces their block): a toy with
-    another threshold, or a bowtie with other params (see _alternative_params())."""
+    """A valid grouper other than 'eff', for the files when -c replaces their block.
+
+    It is a toy with another threshold, or a bowtie with other params (see
+    _alternative_params())."""
     if rng.uniform() < 0.5:
         return GrouperConfig('toy', float(eff.snr_threshold) * float(rng.choice([0.5, 1.5])))
     alts = _alternative_params(config, rng)
@@ -404,11 +412,13 @@ def _alternative_params(config, rng):
 
 
 def _random_snr(plan, rng, nchunks, tau, mode):
-    """Random coarse_snr arrays, one per tree, shape (nchunks, ndm_out, nt_out), in the config's
-    dtype. Mostly noise below the threshold 'tau', plus (by mode) cells above it: isolated cells,
-    discrete levels (exact ties, including exactly tau), Gaussian blobs and plateaus, placed often
-    on the top and bottom rows of a tree (where DM seams are) and on chunk edges; and sometimes
-    NaN, infinite or negative cells, which coarse_snr_max and the grouper must ignore."""
+    """Random coarse_snr arrays, one per tree, with values on both sides of the threshold 'tau'.
+
+    Each has shape (nchunks, ndm_out, nt_out), in the config's dtype. Mostly noise below the
+    threshold 'tau', plus (by mode) cells above it: isolated cells, discrete levels (exact ties,
+    including exactly tau), Gaussian blobs and plateaus, placed often on the top and bottom rows of
+    a tree (where DM seams are) and on chunk edges; and sometimes NaN, infinite or negative cells,
+    which coarse_snr_max and the grouper must ignore."""
 
     dtype = np.dtype(plan.config.dtype)
     # The bowtie's R and L, which place blobs near seams and chunk edges (0 if the plan has no
@@ -468,9 +478,10 @@ def _random_snr(plan, rng, nchunks, tau, mode):
 
 
 def _oracle(case, sp):
-    """The expected lists of one segment: ReferenceBowtieGrouper on the segment's arrays, then
-    flush_nchunks chunks of zeros, keeping each call's first K events. Returns (lists, the number
-    of events beyond the first K)."""
+    """The expected lists of one segment, from ReferenceBowtieGrouper.
+
+    It runs on the segment's arrays, then flush_nchunks chunks of zeros, keeping each call's first K
+    events. Returns (lists, the number of events beyond the first K)."""
 
     plan = case.plan
     K = plan.config.grouper.params['max_events_per_beam']
@@ -502,9 +513,11 @@ def _oracle(case, sp):
 
 
 def _toy_oracle(case, sp):
-    """The expected lists of one segment for the toy grouper: one call per chunk (the toy has no
-    flush calls), each with at most one event, at the best candidate over the trees (the rule in
-    the ToyGrouper docstring, in numpy). Returns (lists, 0)."""
+    """The expected lists of one segment for the toy grouper.
+
+    There is one call per chunk (the toy has no flush calls), each with at most one event, at the
+    best candidate over the trees (the rule in the ToyGrouper docstring, in numpy). Returns (lists,
+    0)."""
 
     plan = case.plan
     tau = np.float32(case.effective.snr_threshold)
@@ -590,12 +603,13 @@ def _check_overlap_refused(case, rng):
 
 
 def _check_cli(case, oracle, dropped, verbose, event_file):
-    """Runs run_offline_grouper() (the CLI function), and checks every line it prints against the
-    oracle's lists: the header (including where the grouper params come from), per segment a line
-    and the grouper's chunk lines (with -v, each followed by its event lines), and the totals line.
-    With 'event_file', checks the line that names it, and the file: the oracle's lists with their
-    beam indices remapped, and the metadata. 'dropped' is the oracle's count of the bowtie's
-    dropped events, per segment."""
+    """Runs run_offline_grouper() (the CLI function), and checks its output against the oracle.
+
+    Every line it prints is checked against the oracle's lists: the header (including where the
+    grouper params come from), per segment a line and the grouper's chunk lines (with -v, each
+    followed by its event lines), and the totals line. With 'event_file', checks the line that names
+    it, and the file: the oracle's lists with their beam indices remapped, and the metadata.
+    'dropped' is the oracle's count of the bowtie's dropped events, per segment."""
 
     with CaptureFd(1) as cap:
         run_offline_grouper(case.paths, grouper_file=case.config_file, snr_threshold=case.threshold_flag,
@@ -651,9 +665,11 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
 
 
 def _check_event_file(case, oracle, dropped, event_file):
-    """The event file of run_offline_grouper(): the oracle's lists, with beam index k for the k-th
-    beam (case.beam_ids, sorted), and the standard entries and 'segments' table ('dropped': the
-    oracle's dropped events, per segment)."""
+    """Checks the event file of run_offline_grouper().
+
+    It must hold the oracle's lists, with beam index k for the k-th beam (case.beam_ids, sorted),
+    and the standard entries and 'segments' table ('dropped': the oracle's dropped events, per
+    segment)."""
 
     from ..event_file import read_event_lists
 

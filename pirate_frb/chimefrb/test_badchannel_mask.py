@@ -1,5 +1,6 @@
-"""Randomized unit tests for GpuBadChannelMask and badchannel_keep(), and the random draws
-they share with misc/chimefrb/spot_checks/rfi_badchannel_mask/.
+"""Randomized unit tests for GpuBadChannelMask and badchannel_keep().
+
+The random draws are shared with misc/chimefrb/spot_checks/rfi_badchannel_mask/.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -68,8 +69,9 @@ RANGE_KINDS = ('inside', 'aligned', 'straddle_bottom', 'straddle_top',
 
 
 def random_geometry(rng):
-    """Draw (B, F, nfreq_rfi, T), with r = F/nfreq_rfi in {1, 2, 3, 16}, and with the production
-    geometry some of the time.
+    """Draw a random (B, F, nfreq_rfi, T), with r = F/nfreq_rfi in {1, 2, 3, 16}.
+
+    Some of the time, this is the production geometry.
 
     The kernel has no divisibility rule of its own, so nfreq_rfi is drawn freely -- including
     values that are not multiples of 32, and nfreq_rfi = 1 -- and T is any multiple of 32 (the
@@ -234,8 +236,9 @@ def random_band(rng):
 
 
 def random_range(rng, kind, nfreq, freq_lo_MHz, freq_hi_MHz):
-    """One (lo, hi) MHz pair of the given kind. Every kind is one that badchannel_keep()
-    accepts; the refused ones are tested separately.
+    """One (lo, hi) MHz pair of the given kind.
+
+    Every kind is one that badchannel_keep() accepts; the refused ones are tested separately.
 
       'inside'           in the band, anywhere from 1/100 of a channel to 1/4 of the band wide
       'aligned'          both ends on channel edges (up to roundoff), which is what FUDGE is for
@@ -345,8 +348,9 @@ def near_fudge_boundary(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz, tol=1.0e-9
 
 
 def _check_keep(cp, rng, verbose):
-    """badchannel_keep() against keep_by_rule(), exactly; and the C++ conversion in
-    GpuBadChannelMask's constructor against badchannel_keep(), exactly."""
+    """badchannel_keep() against keep_by_rule(), and the C++ conversion against badchannel_keep().
+
+    Both comparisons are exact. The C++ conversion is the one in GpuBadChannelMask's constructor."""
 
     (ranges, kinds, nfreq, flo, fhi) = random_range_case(rng)
 
@@ -387,8 +391,9 @@ def _check_keep(cp, rng, verbose):
 
 
 def _expect_raise(exc, f, *args, match=None, **kwargs):
-    """f(*args, **kwargs) must raise 'exc', with 'match' in its message if given. ('match' is
-    this helper's own keyword: every other keyword goes to f.)"""
+    """f(*args, **kwargs) must raise 'exc', with 'match' in its message if given.
+
+    ('match' is this helper's own keyword: every other keyword goes to f.)"""
     try:
         f(*args, **kwargs)
     except exc as e:
@@ -453,8 +458,9 @@ def _check_raises():
 
 
 def _check_arguments(cp):
-    """Geometry and launch() argument checks: at 8 mask channels over 400-800 MHz, (500, 510)
-    masks channel 5 and nothing else."""
+    """Geometry and launch() argument checks.
+
+    At 8 mask channels over 400-800 MHz, (500, 510) masks channel 5 and nothing else."""
 
     ranges = [(500.0, 510.0)]
     band = (400.0, 800.0)
@@ -492,8 +498,9 @@ def _check_arguments(cp):
 
 
 def test_badchannel_mask(iteration=0, rng=None, verbose=False):
-    """One randomized kernel comparison and one randomized badchannel_keep() comparison; on
-    iteration 0, also the production mask, the refused inputs and the argument checks."""
+    """One randomized kernel comparison and one randomized badchannel_keep() comparison.
+
+    On iteration 0, also the production mask, the refused inputs and the argument checks."""
 
     try:
         import cupy as cp

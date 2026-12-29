@@ -79,8 +79,9 @@ class OfflineDedisperser:
         self._failed = None
 
     def _initialize(self, md, initial_chunk):
-        """Build the plan + dedisperser from the first frame's XEngineMetadata 'md' and
-        time_chunk_index 'initial_chunk'.
+        """Build the plan + dedisperser from the first frame's metadata and chunk index.
+
+        'md' is the first frame's XEngineMetadata, and 'initial_chunk' its time_chunk_index.
 
         The metadata is authoritative for the frequency-zone structure and time
         sampling, so those config fields are overwritten before the plan is built.

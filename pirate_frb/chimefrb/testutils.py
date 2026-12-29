@@ -1,5 +1,6 @@
-"""Helpers shared by the chimefrb port's randomized tests ('pirate_frb test --cfrb') and its
-section of 'pirate_frb dev coverage'."""
+"""Helpers shared by the chimefrb port's randomized tests ('pirate_frb test --cfrb').
+
+Also used by the port's section of 'pirate_frb dev coverage'."""
 
 import collections
 
@@ -11,8 +12,7 @@ from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 def default_rng(rng=None):
-    """A fresh numpy Generator for one test, seeded from the master --seed; or 'rng' itself,
-    if one is given.
+    """A fresh numpy Generator for one test, seeded from the master --seed; or 'rng' itself, if given.
 
     NEVER call numpy's zero-argument default_rng() in these tests. It seeds itself from OS
     ENTROPY, which puts every draw outside __main__.seed_rngs(): a failing draw then cannot be
@@ -55,8 +55,9 @@ WiDraw = collections.namedtuple('WiDraw', 'intensity weights offset scale')
 
 
 def random_wi_pair(rng, shape, offset_max=1.0e3, scale_range=(0.5, 20.0)):
-    """The (intensity, weights) pair that the three statistic-bearing tests start from:
-    float64 arrays of 'shape', plus the two scalars the draw used.
+    """The (intensity, weights) pair that the three statistic-bearing tests start from.
+
+    Returns float64 arrays of 'shape', plus the two scalars the draw used.
 
     The intensity is Gaussian about a large random OFFSET, and the offset is the point.
     The variance-validity cutoff these transforms apply is proportional to the mean, so it
@@ -84,8 +85,9 @@ def random_wi_pair(rng, shape, offset_max=1.0e3, scale_range=(0.5, 20.0)):
 
 
 def plant_degenerate_rows(rng, draw, nrows, sel, rate=0.05):
-    """Plant the three kinds of degenerate row into 'draw', in place, each kind with
-    probability 'rate' per row.
+    """Plant the three kinds of degenerate row into 'draw', in place.
+
+    Each kind is planted with probability 'rate' per row.
 
     THESE THREE AND NO OTHERS, because they are the three ways a weighted variance comes
     out INVALID, and a transform that rejects a row's variance masks every sample in that
@@ -116,8 +118,9 @@ BASE_KINDS = ('ones', 'binary', 'counts', 'continuous')
 
 
 def random_weight_base(rng, n, kind):
-    """One length-n float64 weight vector of the named family, before any structural
-    mutation (a dead run, a gap) that the caller cuts into it.
+    """One length-n float64 weight vector of the named family.
+
+    This is before any structural mutation (a dead run, a gap) that the caller cuts into it.
 
     The families the two detrender tests draw from, and what makes each in the real chain:
 
@@ -142,25 +145,28 @@ def random_weight_base(rng, n, kind):
 
 
 def random_nt_postpadding(rng, max_words=64):
-    """A random nt_postpadding (see GpuTransform: the samples after a block that a chain also
-    sees): 0 half of the time -- the plain block, which every chain in configs/ runs at --
-    and otherwise 32*k samples, with k uniform in 1..max_words."""
+    """A random nt_postpadding: 0 half of the time, and otherwise 32*k samples.
+
+    nt_postpadding is the samples after a block that a chain also sees (see GpuTransform). 0 is the
+    plain block, without postpadding; k is uniform in 1..max_words."""
     if rng.uniform() < 0.5:
         return 0
     return 32 * int(rng.integers(1, max_words + 1))
 
 
 def _random_run(rng, n):
-    """A random nonempty range [i, j) in [0, n), with a log-uniform length: often one element,
-    sometimes all n."""
+    """A random nonempty range [i, j) in [0, n), with a log-uniform length.
+
+    It is often one element, sometimes all n."""
     length = min(n, int((n + 1) ** rng.uniform()))
     i = int(rng.integers(0, n - length + 1))
     return (i, i + length)
 
 
 def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
-    """A random RFI mask, as a bool array of shape (nbeams, nfreq_rfi, ntime) where True means
-    good data. utils.pack_rfi_mask() turns it into the bit-packed array that a kernel takes.
+    """A random RFI mask, as a bool array of shape (nbeams, nfreq_rfi, ntime), where True is good data.
+
+    utils.pack_rfi_mask() turns it into the bit-packed array that a kernel takes.
 
     Designed for code that works on words of 32 time samples, and has special cases for rows
     with no good data, or little:
@@ -215,8 +221,9 @@ def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
 
 
 def random_good(rng, good):
-    """A random RFI mask for a test of one transform, as a bool array (True = good data), from
-    'good', the mask that the transform's own generator drew (same shape).
+    """A random RFI mask for a test of one transform, as a bool array (True = good data).
+
+    It is made from 'good', the mask that the transform's own generator drew (same shape).
 
     One third of the time 'good' is used as it is, since it has the transform's special cases
     (for example, a beam with only one good row). One third of the time the mask is a draw of
@@ -230,15 +237,17 @@ def random_good(rng, good):
 
 
 def fill_masked_samples(rng, intensity, good):
-    """A copy of the float32 array 'intensity', with the samples where 'good' is False replaced
-    by values that must not reach any output: NaN, infinities, and large numbers."""
+    """A copy of 'intensity' (float32), with junk at the samples where 'good' is False.
+
+    The junk is values that must not reach any output: NaN, infinities, and large numbers."""
     junk = np.array([np.nan, np.inf, -np.inf, 1.0e30, -1.0e30], dtype=np.float32)
     return np.where(good, intensity, junk[rng.integers(0, len(junk), size=good.shape)])
 
 
 def assert_same_bits(got, want, what):
-    """Assert that two float32 arrays have the same shape and are equal bit for bit. (So
-    +0.0 and -0.0 differ, and a NaN equals itself.)"""
+    """Assert that two float32 arrays have the same shape and are equal bit for bit.
+
+    (So +0.0 and -0.0 differ, and a NaN equals itself.)"""
 
     (got, want) = (np.ascontiguousarray(got), np.ascontiguousarray(want))
     assert got.dtype == want.dtype == np.float32, f'{what}: dtypes {got.dtype}, {want.dtype}'
@@ -371,10 +380,10 @@ class ToyCautiousWeights(ToySnrmapWeights):
 
 
 class ToyStatefulTransform(GpuPythonTransform):
-    """A deterministic transform that keeps state between blocks (pstate), for the tests of the
-    code that carries that state: the containers (test_pipeline.py) and the drivers
-    (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an RFI
-    algorithm.
+    """A deterministic transform that keeps state between blocks (pstate), for tests.
+
+    It is for testing the code that carries that state: the containers (test_pipeline.py) and the
+    drivers (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an RFI algorithm.
 
     The state is one float32 number s per (beam, channel) row, zero at the start of a stream.
     A launch:
@@ -395,6 +404,7 @@ class ToyStatefulTransform(GpuPythonTransform):
     what the tests compare.
 
     Not part of pirate_frb.chimefrb, so a yaml reader needs ``classes=[ToyStatefulTransform]``.
+
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, period):
@@ -434,9 +444,10 @@ class ToyStatefulTransform(GpuPythonTransform):
 
 
 class ToyClockTransform(GpuPythonTransform):
-    """A deterministic transform whose output depends on the block's beam ids and ``t0``
-    (see :class:`PipelineContext`), for the tests that check that the right ones reach a chain: the
-    drivers' (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an
+    """A deterministic transform whose output depends on the block's beam ids and ``t0``, for tests.
+
+    See :class:`PipelineContext` for the two. It is for the tests that check that the right ones reach a
+    chain: the drivers' (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an
     RFI algorithm.
 
     A launch adds c(beam_ids[b], t0 + t) to the intensity of beam b at time t (counted from the
@@ -453,6 +464,7 @@ class ToyClockTransform(GpuPythonTransform):
     Refuses unknown beam ids or ``t0`` with a RuntimeError: a driver that launches
     without them fails loudly here. Not part of pirate_frb.chimefrb, so a yaml reader needs
     ``classes=[ToyClockTransform]``.
+
     """
 
     PERIOD = 8191
@@ -461,8 +473,9 @@ class ToyClockTransform(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
     def clock(self, beam_ids, t0):
-        """The cupy float32 array (nbeams, nt_padded) that a launch with these ``beam_ids`` and
-        ``t0`` adds to every channel (see the class docstring)."""
+        """The cupy float32 array (nbeams, nt_padded) that a launch adds to every channel.
+
+        The launch is one with these ``beam_ids`` and ``t0`` (see the class docstring)."""
         import cupy as cp
 
         n = self.PERIOD

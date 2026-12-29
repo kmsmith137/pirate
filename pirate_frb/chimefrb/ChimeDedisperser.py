@@ -1,6 +1,7 @@
-"""ChimeDedisperser: a chimefrb transform that dedisperses one beam of CHIME data with pirate's
-dedispersion kernels. Also strided_pf_weights() and expand_pf_weights(), which put peak-finding
-weights into the kernels' GPU layout, and normalized_mean_square(), the variance of the
+"""ChimeDedisperser: a chimefrb transform that dedisperses one beam of CHIME data.
+
+It uses pirate's dedispersion kernels. Also strided_pf_weights() and expand_pf_weights(), which put
+peak-finding weights into the kernels' GPU layout, and normalized_mean_square(), the variance of the
 signal-to-noise ratio, for weights that don't change within a block.
 
 The test is test_chime_dedisperser.py, which compares the class with the float32 GpuDedisperser
@@ -174,13 +175,12 @@ def normalized_mean_square(tree, output_variance, weights):
 
 
 class ChimeDedisperser(GpuPythonTransform):
-    """Dedisperses one beam of CHIME data with pirate's dedispersion kernels, with peak-finding
-    weights from an earlier transform.
+    """Dedisperses one beam of CHIME data, with peak-finding weights from an earlier transform.
 
-    It is the last transform of a chain. It reads the unpadded part of the intensity, which must
-    have no masked samples (a mask filler such as :class:`MaskFillingJointDetrender` comes before
-    it), and changes neither the intensity nor the RFI mask. The intensity has frequency
-    channel 0 at the HIGHEST frequency, as CHIME's data do.
+    It is the last transform of a chain, and uses pirate's dedispersion kernels. It reads the unpadded
+    part of the intensity, which must have no masked samples (a mask filler such as
+    :class:`MaskFillingJointDetrender` comes before it), and changes neither the intensity nor the
+    RFI mask. The intensity has frequency channel 0 at the HIGHEST frequency, as CHIME's data do.
 
     **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of
     the tree, ``plan.trees[i]``, with ``N`` frequency subbands and ``P`` peak-finding profiles:
@@ -266,6 +266,8 @@ class ChimeDedisperser(GpuPythonTransform):
       ``pf_kernels[itree].K``). ``dd1_kernels`` is per primary tree, ``lds_kernel`` is None
       with one primary tree, and the others after ``tg_kernel`` are per tree. ``pfsq_kernels`` is empty if
       ``output_variance`` is False, and ``piece_kernels`` if ``normalized_mean_square`` is False.
+
+
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True,

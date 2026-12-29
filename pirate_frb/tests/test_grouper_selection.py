@@ -27,10 +27,12 @@ _EXAMPLE_BLOCKS = {
 
 
 def test_grouper_selection():
-    """Choosing a grouper, outside the replay: make_grouper() builds every registered type with its
-    config, and refuses unknown types and foreign options; 'run server' refuses a python grouper
-    in-process (unless -x or -G); 'run grouper' refuses the toy-only options for another grouper;
-    and register_grouper_class() adds a python grouper type at runtime (_check_registration())."""
+    """Tests the ways of choosing a grouper, outside the replay.
+
+    Checks that make_grouper() builds every registered type with its config, and refuses unknown
+    types and foreign options; 'run server' refuses a python grouper in-process (unless -x or -G);
+    'run grouper' refuses the toy-only options for another grouper; and register_grouper_class()
+    adds a python grouper type at runtime (_check_registration())."""
 
     import cupy as cp
     from ..make_grouper import GROUPER_CLASSES, make_grouper
@@ -84,8 +86,9 @@ def test_grouper_selection():
 
 
 class _RegisteredGrouper(PythonGrouper):
-    """A minimal python grouper (no events), registered at runtime by _check_registration(). Its
-    blocks take no params besides snr_threshold."""
+    """A minimal python grouper (no events), registered at runtime by _check_registration().
+
+    Its blocks take no params besides snr_threshold."""
 
     def __init__(self, plan, cuda_device_id, initial_chunk=0, xmd=None, sifter_client=None, grouper_config=None):
         super().__init__(plan, cuda_device_id, initial_chunk, xmd, sifter_client, grouper_config)
@@ -100,9 +103,11 @@ class _RegisteredGrouper(PythonGrouper):
 
 
 def _check_registration(plan, dev, xmd):
-    """register_grouper_class(): a registered type is built by make_grouper() and checked by
-    GrouperConfig.validate(); registering it again is a no-op; bad names, classes, and names that
-    are taken are refused. The registry is restored afterwards."""
+    """Checks register_grouper_class(), which adds a python grouper type at runtime.
+
+    A registered type is built by make_grouper() and checked by GrouperConfig.validate();
+    registering it again is a no-op; bad names, classes, and names that are taken are refused. The
+    registry is restored afterwards."""
 
     from ..make_grouper import GROUPER_CLASSES, make_grouper, register_grouper_class
 
@@ -134,9 +139,11 @@ def _check_registration(plan, dev, xmd):
 
 
 def _check_select_grouper(plan):
-    """select_grouper(): the -c block if given, else the default; an error naming -c (and the
-    hint) if there is neither; -t replaces the threshold of either; the inputs are unchanged;
-    and a block that fails its checks is refused. Four random cases."""
+    """Checks select_grouper(), on four random cases.
+
+    It gives the -c block if there is one, else the default; an error naming -c (and the hint) if
+    there is neither; -t replaces the threshold of either; the inputs are unchanged; and a block
+    that fails its checks is refused."""
 
     from ..make_grouper import select_grouper
 

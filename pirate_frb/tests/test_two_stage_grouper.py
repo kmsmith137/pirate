@@ -69,10 +69,11 @@ def _random_block(rng, timeout_ms=0):
 
 
 def _random_plan(rng, max_toplevel_rank=9, beams=False):
-    """A random config and its minimal plan, which his decoder and peak-finder geometry accept
-    (others are redrawn). If 'beams' is True, 1-3 beams per batch and 1-3 batches. The config's
-    time_sample_ms is an integer number of FPGA counts (for XEngineMetadata). Returns
-    (config, plan, seq_per_frb_time_sample, dt_ns_per_seq)."""
+    """A random config and its minimal plan, which his decoder and peak-finder geometry accept.
+
+    Draws that they don't accept are redrawn. If 'beams' is True, 1-3 beams per batch and 1-3
+    batches. The config's time_sample_ms is an integer number of FPGA counts (for XEngineMetadata).
+    Returns (config, plan, seq_per_frb_time_sample, dt_ns_per_seq)."""
 
     from ..two_stage_grouper.GpuArgmaxDecoder import GpuArgmaxDecoder
     from ..two_stage_grouper.BowtiePeakfinding import PeakFinderGeometry
@@ -110,7 +111,9 @@ def _random_plan(rng, max_toplevel_rank=9, beams=False):
 
 
 def test_validate_config():
-    """A random valid block passes TwoStageGrouper.validate_config() and GrouperConfig.validate();
+    """Tests the config checks of the two-stage grouper, on a random block.
+
+    A random valid block passes TwoStageGrouper.validate_config() and GrouperConfig.validate();
     a random single mutation raises, naming the field."""
 
     from ..two_stage_grouper.TwoStageGrouper import TwoStageGrouper
@@ -164,11 +167,12 @@ def test_validate_config():
 
 
 def test_decoder(ntokens=300):
-    """His CuPy decoder (updated) against the C++ batch decoder (plan.decode_argmax_batch(),
-    decode_argmax2_batch()), on random valid tokens of a random plan: equal integer fields, and
-    DM, arrival time and width within his tolerance (his separate multiply and add, where the
-    C++ uses an FMA). Then the status of invalid tokens: a zero Dcore field, a Dcore that
-    doesn't divide Dout, and the 0xffffffff sentinel."""
+    """Tests his CuPy decoder (updated) against the C++ batch decoder, on random tokens.
+
+    The C++ decoder is plan.decode_argmax_batch() and decode_argmax2_batch(). On random valid tokens
+    of a random plan: equal integer fields, and DM, arrival time and width within his tolerance (his
+    separate multiply and add, where the C++ uses an FMA). Then the status of invalid tokens: a zero
+    Dcore field, a Dcore that doesn't divide Dout, and the 0xffffffff sentinel."""
 
     import cupy as cp
     from ..two_stage_grouper.GpuArgmaxDecoder import GpuArgmaxDecoder, GpuArgmaxDecodeError, ArgmaxDecodeStatus
@@ -243,10 +247,11 @@ def _raw(itree, idm, itime, tok, chunk, snr=None, beam=None):
 
 
 def _random_decoded_table(rng, plan, geometry, nbeams, ncand_per_beam):
-    """A random table of decoded candidates (his GpuDecodedCandidates), for the clustering tests.
-    DM and arrival time are on lattices of half the trees' steps, around a few centres per beam,
-    and S/N on a few discrete levels, so that exact tolerance boundaries and S/N ties are
-    common."""
+    """A random table of decoded candidates, for the clustering tests.
+
+    The table is his GpuDecodedCandidates. DM and arrival time are on lattices of half the trees'
+    steps, around a few centres per beam, and S/N on a few discrete levels, so that exact tolerance
+    boundaries and S/N ties are common."""
 
     import cupy as cp
     from ..two_stage_grouper.Clustering import GpuDecodedCandidates
@@ -285,9 +290,11 @@ def _random_decoded_table(rng, plan, geometry, nbeams, ncand_per_beam):
 
 
 def test_clustering_kernel():
-    """His GPU clustering kernel (cluster_candidates()) against his serial oracle
-    (_cluster_candidates_serial_oracle()), on a random decoded table with several beams and up
-    to about 1000 candidates per beam: identical event assignments and representatives."""
+    """Tests his GPU clustering kernel against his serial oracle.
+
+    These are cluster_candidates() and _cluster_candidates_serial_oracle(). They run on a random
+    decoded table with several beams and up to about 1000 candidates per beam: identical event
+    assignments and representatives."""
 
     import cupy as cp
     from ..two_stage_grouper.Clustering import (ClusteringGeometry, ClusteringTolerances, cluster_candidates,
@@ -322,12 +329,14 @@ def test_clustering_kernel():
 
 
 class _Stream:
-    """A random grouper setup and a few chunks of maps: plan, block, xmd, initial_chunk, and per
-    tree the whole stream of coarse_snr (in the plan's dtype) and argmax_token, with shape
-    (beams_per_gpu, ndm_out, nchunks * nt_out). The maps are noise below the threshold, plus
-    planted peaks: blobs (often several close together, and sometimes plateaus, for exact ties),
-    bursts in several trees at once, peaks on the top and bottom rows (DM seams) and near chunk
-    edges, and sometimes non-finite cells and unwritten (zero) tokens."""
+    """A random grouper setup and a few chunks of maps.
+
+    Attributes: plan, block, xmd, initial_chunk, and per tree the whole stream of coarse_snr (in the
+    plan's dtype) and argmax_token, with shape (beams_per_gpu, ndm_out, nchunks * nt_out). The maps
+    are noise below the threshold, plus planted peaks: blobs (often several close together, and
+    sometimes plateaus, for exact ties), bursts in several trees at once, peaks on the top and
+    bottom rows (DM seams) and near chunk edges, and sometimes non-finite cells and unwritten (zero)
+    tokens."""
 
     def __init__(self, rng, beams=True, block=None, nchunks=None):
         while True:
@@ -399,9 +408,11 @@ class _Stream:
 
 
 def _run_grouper(stream, grouper=None, before_call=None):
-    """Streams 'stream' through a TwoStageGrouper (built here, unless given), then flushes it.
-    Returns the FrbEventLists, one per call, in call order (chunk by chunk, batch by batch).
-    'before_call(grouper, ichunk, ibatch)', if given, runs before each process_batch() call."""
+    """Streams 'stream' through a TwoStageGrouper, then flushes it.
+
+    The grouper is built here, unless given. Returns the FrbEventLists, one per call, in call order
+    (chunk by chunk, batch by batch). 'before_call(grouper, ichunk, ibatch)', if given, runs before
+    each process_batch() call."""
 
     import cupy as cp
     from ..core import BumpAllocator, FrbSnrMap
@@ -437,8 +448,10 @@ def _run_grouper(stream, grouper=None, before_call=None):
 
 
 def _compare_lists(got, want, what):
-    """FrbEventLists, call by call: the events with ==, the coverage, and coarse_snr_max
-    NaN-aware (his per-beam maximum propagates a NaN)."""
+    """Compares two sequences of FrbEventLists, call by call.
+
+    Compares the events with ==, the coverage, and coarse_snr_max NaN-aware (his per-beam maximum
+    propagates a NaN)."""
     assert len(got) == len(want), f'{what}: {len(got)} lists, expected {len(want)}'
     for (i, (a, b)) in enumerate(zip(got, want)):
         same = ((a.without_coverage() == b.without_coverage())
@@ -454,9 +467,10 @@ def _compare_lists(got, want, what):
 
 
 def _max_filter(x, footprint):
-    """Maximum over a footprint (axes DM, time, centred), with -inf outside the array: the numpy
-    counterpart of his maximum_filter(mode='constant', cval=-inf), for the beam axis kept
-    separate. x has shape (nbeams, ndm, ncols)."""
+    """Maximum over a footprint (axes DM, time, centred), with -inf outside the array.
+
+    This is the numpy counterpart of his maximum_filter(mode='constant', cval=-inf), for the beam
+    axis kept separate. x has shape (nbeams, ndm, ncols)."""
     (fy, fx) = footprint.shape
     (ry, rx) = (fy // 2, fx // 2)
     pad = np.pad(x, ((0, 0), (ry, ry), (rx, rx)), constant_values=-np.inf)
@@ -468,10 +482,12 @@ def _max_filter(x, footprint):
 
 
 def _reference(stream, ibatch, setup):
-    """The reference's FrbEventLists of one batch, one per call (nchunks data calls and one flush
-    call), from his pieces: stage 1 as one-shot peak finding over the whole stream (his
-    footprint and token validity), each peak's emitting call, the window bookkeeping of the
-    plan (pending, halo and retained peaks), his decoder, and his serial clustering oracle."""
+    """The reference's FrbEventLists of one batch, built from his pieces.
+
+    There is one list per call (nchunks data calls and one flush call). The pieces: stage 1 as
+    one-shot peak finding over the whole stream (his footprint and token validity), each peak's
+    emitting call, the window bookkeeping of the plan (pending, halo and retained peaks), his
+    decoder, and his serial clustering oracle."""
 
     import cupy as cp
     from ..two_stage_grouper.BowtiePeakfinding import _token_validity, concatenate_raw_candidates
@@ -560,9 +576,11 @@ def _reference(stream, ibatch, setup):
 
 
 def test_streaming(iteration=0):
-    """A random stream (several beams per batch, several batches) through process_batch()
-    and flush(), against _reference(), with the timeout off. About one iteration in four, one
-    beam also goes through 'run offline_grouper's run_segment(), from snrmap files."""
+    """Tests process_batch() and flush() on a random stream, against _reference().
+
+    The stream has several beams per batch and several batches, and the timeout is off. About one
+    iteration in four, one beam also goes through 'run offline_grouper's run_segment(), from snrmap
+    files."""
 
     import cupy as cp
     from ..two_stage_grouper.GrouperPipeline import GrouperSetup
@@ -592,8 +610,10 @@ def test_streaming(iteration=0):
 
 
 def _check_driver(rng, stream):
-    """One beam of 'stream', written to snrmap files (one or two abutting files), through
-    run_offline_grouper's open_inputs() and run_segment(), against _reference() on a one-beam
+    """Checks the offline driver on one beam of 'stream', against _reference().
+
+    The beam is written to snrmap files (one or two abutting files), and goes through
+    run_offline_grouper's open_inputs() and run_segment(). The reference runs on a one-beam
     stream."""
 
     import cupy as cp
@@ -659,14 +679,15 @@ class _OneBeam:
 
 
 def test_timeout():
-    """A clustering timeout, forced in one chosen window with his kernel's private test counter
-    (_test_timeout_after_committed_events), with beams_per_batch = 1 (his counters are
-    documented for one partition, and a partition is one beam). His StreamingGrouper takes a
-    'group_function', which GrouperSetup.processor() doesn't forward, so the test sets it on the
-    adapter's processors. Then, against the same stream without a timeout: with 'discard', the
-    window's call returns no events; with 'emit_partial', every event it returns is identical to
-    one of the untimed call's. Earlier calls are identical; later calls may legitimately differ
-    (the timed-out window drops its uncommitted halo peaks)."""
+    """Tests a clustering timeout, forced in one chosen window.
+
+    It is forced with his kernel's private test counter (_test_timeout_after_committed_events), with
+    beams_per_batch = 1 (his counters are documented for one partition, and a partition is one
+    beam). His StreamingGrouper takes a 'group_function', which GrouperSetup.processor() doesn't
+    forward, so the test sets it on the adapter's processors. Then, against the same stream without
+    a timeout: with 'discard', the window's call returns no events; with 'emit_partial', every event
+    it returns is identical to one of the untimed call's. Earlier calls are identical; later calls
+    may legitimately differ (the timed-out window drops its uncommitted halo peaks)."""
 
     from ..two_stage_grouper.Clustering import cluster_candidates
     from ..two_stage_grouper.TwoStageGrouper import TwoStageGrouper
@@ -728,8 +749,10 @@ def test_timeout():
 
 
 def _set_group_function(f):
-    """A before_call hook for _run_grouper(): sets 'f' as the clustering function of each of the
-    adapter's StreamingGroupers (created by their batch's first call), before every call."""
+    """A before_call hook for _run_grouper(), which sets 'f' as the clustering function.
+
+    It sets it on each of the adapter's StreamingGroupers (created by their batch's first call),
+    before every call."""
     def hook(grouper, ichunk, ibatch):
         for processor in grouper._processors:
             if processor is not None:

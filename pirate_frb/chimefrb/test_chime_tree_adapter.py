@@ -1,5 +1,6 @@
-"""Randomized unit tests for ChimeTreeAdapter, and for the dm_offset argument of
-ChimeVarianceEstimator that it relies on.
+"""Randomized unit tests for ChimeTreeAdapter.
+
+They also test the dm_offset argument of ChimeVarianceEstimator, which the adapter relies on.
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Four tests, each of one piece of the
 adapter's conventions (see the ChimeTreeAdapter class docstring):
@@ -57,9 +58,10 @@ def _expect_raise(exc, f, *args, **kwds):
 
 
 def _random_config(rng, max_toplevel_rank=8, gpu_valid=True, single_beam=True):
-    """A random DedispersionConfig that ChimeTreeAdapter accepts: no early triggers, and one
-    frequency zone. make_random() draws up to five zones; they are merged into one with the
-    same channel count and band edges, which changes no tree.
+    """A random DedispersionConfig that ChimeTreeAdapter accepts.
+
+    It has no early triggers, and one frequency zone. make_random() draws up to five zones; they are
+    merged into one with the same channel count and band edges, which changes no tree.
 
     (The config is drawn by DedispersionConfig.make_random(), from the C++ RNG.)
     """
@@ -77,8 +79,9 @@ def _random_nclip0(rng, config):
 
 
 def _random_estimator(rng, ad, itree, *, nfreq_bins=None, nbins=None):
-    """An estimator for tree 'itree' of adapter 'ad', with its own record, and a random T (the
-    tests here do not depend on what T is). Returns (est, vrb)."""
+    """An estimator for tree 'itree' of adapter 'ad', with its own record and a random T.
+
+    The tests here do not depend on what T is. Returns (est, vrb)."""
     (_, _, _, N, P) = ad.wt_shapes[itree]
     kw = ad.estimator_kwargs(itree)
     nfb = int(rng.integers(1, 17)) if (nfreq_bins is None) else nfreq_bins
@@ -94,8 +97,10 @@ def _random_estimator(rng, ad, itree, *, nfreq_bins=None, nbins=None):
 
 
 def _random_offset_pair(rng):
-    """An estimator with dm_offset = k, and its twin: the same tree with k more DM indices at
-    the bottom, all clipped (ndm + k, nclip + k, dm_offset = 0). Both share T and the record.
+    """An estimator with dm_offset = k, and its twin with dm_offset = 0.
+
+    The twin is the same tree with k more DM indices at the bottom, all clipped (ndm + k, nclip + k,
+    dm_offset = 0). Both share T and the record.
 
     The geometry is drawn as in test_chime_variance_estimator._random_estimator(): a sweep
     covers at most 20 iterations, and the chunks and iterations are aligned in one of three
@@ -149,9 +154,11 @@ def _random_offset_pair(rng):
 
 
 def _test_offset_twin(rng):
-    """Test 1. The two estimators of _random_offset_pair() bin the same DM indices (make_delim()
-    is shift-invariant), sweep the same delays and start predicting at the same iteration, so
-    over the same random run they must agree exactly:
+    """Test 1: an estimator with a dm_offset against its twin without one.
+
+    The two estimators of _random_offset_pair() bin the same DM indices (make_delim() is
+    shift-invariant), sweep the same delays and start predicting at the same iteration, so over the
+    same random run they must agree exactly:
 
     - Omega, at every update. Also the predictions (vhat^-, vhat^+), ``vhat``: Omega is 0 in
       much of a random run, which would hide a disagreement there.
@@ -211,10 +218,12 @@ def _test_offset_twin(rng):
 
 
 def _test_conventions(rng):
-    """Test 2. A unit one-hot at one tree-frequency channel j and data sample s, through
-    ReferenceDedisperser with tree_domain_input=True, in a chunk after the first. In every tree,
-    each row of the subband array out_sb that belongs to the full band (fine DM index d) is
-    nonzero at exactly one tree sample T:
+    """Test 2: a one-hot in the tree domain comes out where the adapter says it should.
+
+    A unit one-hot at one tree-frequency channel j and data sample s, through ReferenceDedisperser
+    with tree_domain_input=True, in a chunk after the first. In every tree, each row of the subband
+    array out_sb that belongs to the full band (fine DM index d) is nonzero at exactly one tree
+    sample T:
 
     - T = floor(s / dsfac) for the bottom channel of the band (the highest tree-freq index);
     - T = floor(s / dsfac) + dm_offset + d for the top channel (index 0).
@@ -297,10 +306,11 @@ def _test_conventions(rng):
 
 
 def _startup_chunks(rng, ad, itree, nbins, nextra=3):
-    """c_est(b) for tree 'itree': the first chunk in which the estimator has a prediction for
-    DM bin b, i.e. a nonzero vhat^+ (T and the record are positive, so a bin that is predicted
-    gets a positive vhat^+). One estimator iteration per chunk, with a constant record pushed
-    before each update, as the adapter's conventions say.
+    """The first chunk in which the estimator has a prediction, per DM bin of tree 'itree'.
+
+    This is c_est(b), for DM bin b. A prediction is a nonzero vhat^+ (T and the record are positive,
+    so a bin that is predicted gets a positive vhat^+). One estimator iteration per chunk, with a
+    constant record pushed before each update, as the adapter's conventions say.
 
     The run continues 'nextra' chunks past the last bin's first prediction, so that the
     longest sweeps are evaluated from a full record: if the adapter's max_delay were too small
@@ -366,15 +376,18 @@ def _check_startup(rng, ad, plan, nbins=None, max_nbins=8):
 
 
 def chime_configs():
-    """The two committed CHIME configs without early triggers (which ChimeTreeAdapter refuses), from
-    the in-code copy (the files are not packaged): {name: config}."""
+    """The two committed CHIME configs without early triggers, as a dict {name: config}.
+
+    (ChimeTreeAdapter refuses early triggers.) They are from the in-code copy (the files are not
+    packaged)."""
     from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
     return {name: DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[f'dedisperser_{name}.yml']) for name in ('nosb', 'sb')}
 
 
 def _test_startup(rng, chime=False):
-    """Test 3 on a random config (needs no GPU: the minimal plan), and on the CHIME geometry if
-    'chime' is True.
+    """Test 3 on a random config, and on the CHIME geometry if 'chime' is True.
+
+    The random config needs no GPU, only the minimal plan.
 
     The test can only tell t_pad apart from 0 where some bin edge falls within 4*Wmax samples
     below a chunk boundary, i.e. with a chance of about 4*Wmax / nt_ds per bin. So it runs on
@@ -395,8 +408,9 @@ def _test_startup(rng, chime=False):
 
 
 def _random_omega(rng, est):
-    """Random bin weights, spread over a factor 10 (so that the extrapolation below the first
-    bin's centre is sometimes negative), with zeros.
+    """Random bin weights, spread over a factor 10, with zeros.
+
+    With that spread, the extrapolation below the first bin's centre is sometimes negative.
 
     The zeros are in a few of the bins (sometimes none; and in 3% of draws every weight is
     zero): one random (subband, profile) element of such a bin, or a few, or all of them. A
@@ -423,10 +437,11 @@ def _random_omega(rng, est):
 
 
 def _check_weights_and_mask(rng, ad, plan, itree):
-    """Test 4, for one tree: weights() and mask_rows() against loops over cells, subbands,
-    profiles and rows. The loops call interpolate() at every DM index, and do not use
-    trigger_mask()'s range mapping, which is what weights() and mask_rows() are built on.
-    Both comparisons are exact.
+    """Test 4, for one tree: weights() and mask_rows() against plain loops.
+
+    The loops are over cells, subbands, profiles and rows. They call interpolate() at every DM
+    index, and do not use trigger_mask()'s range mapping, which is what weights() and mask_rows()
+    are built on. Both comparisons are exact.
 
     The random bin weights here differ by up to a factor 4 between neighbouring bins, so the
     extrapolation below the first bin's centre is often negative, which weights() sets to 0.
@@ -469,11 +484,13 @@ def _check_weights_and_mask(rng, ad, plan, itree):
 
 
 def _test_weights_and_mask(rng):
-    """Test 4 on every tree of a random config that has a tree with N > 1 subbands and P > 1
-    profiles, P != N, so that a swap of the two axes shows. (Redrawn until one does; two
-    thirds of the draws have one, MEASURED.) Each tree gets three draws of the bin weights: the test is cheap, and a mask
-    reduced over profiles only shows in about half of the draws (MEASURED), since it needs a
-    zero in a subband other than 0 that no other zero hides.
+    """Test 4 on every tree of a random config.
+
+    The config has a tree with N > 1 subbands and P > 1 profiles, P != N, so that a swap of the two
+    axes shows. (Redrawn until one does; two thirds of the draws have one, MEASURED.) Each tree gets
+    three draws of the bin weights: the test is cheap, and a mask reduced over profiles only shows
+    in about half of the draws (MEASURED), since it needs a zero in a subband other than 0 that no
+    other zero hides.
 
     Returns (ntrees, fraction of rows masked, number of negative centres)."""
     for _ in range(100):
@@ -540,8 +557,10 @@ def test_chime_tree_adapter(iteration=0, rng=None):
 
 
 def show_chime_tables(rng=None):
-    """Section-9 tables, by hand: the adapter's table for both CHIME configs, c_est(b) per tree
-    and bin (in chunks and seconds), and the converged weights against the exact ones.
+    """Prints tables of the adapter's startup and converged weights, for both CHIME configs.
+
+    These are the section-9 tables, by hand: the adapter's table for both CHIME configs, c_est(b)
+    per tree and bin (in chunks and seconds), and the converged weights against the exact ones.
 
     The converged weights are ad.weights() from an estimator fed a constant record V = 1 and
     m = T V, run until every Omega has settled (then Omega = (T V)^(-1/2)). The exact ones are

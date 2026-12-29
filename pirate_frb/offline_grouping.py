@@ -1,8 +1,10 @@
 """
-What the two offline tools share ('run offline_grouper', which replays snrmap files, and
-'run offline_dedisperser', which dedisperses an acqdir first): the driver that runs one beam's
-grouper (OfflineGrouperDriver), their output lines (see the run_offline_grouper module docstring
-for what they mean), and their event files and output-path checks.
+What the two offline tools ('run offline_grouper' and 'run offline_dedisperser') share.
+
+The first tool replays snrmap files, and the second dedisperses an acqdir first. They share the
+driver that runs one beam's grouper (OfflineGrouperDriver), their output lines (see the
+run_offline_grouper module docstring for what they mean), and their event files and output-path
+checks.
 """
 
 import datetime
@@ -12,9 +14,11 @@ from .utils import TIMING_KEYS, atomic_print
 
 
 class OfflineGrouperDriver:
-    """Runs one beam's grouper offline: the beam's chunks in order (``process_batch()``), then
-    ``flush()``. Both offline tools ('run offline_grouper' and 'run offline_dedisperser') run each
-    beam's grouper with one of these.
+    """Runs one beam's grouper offline.
+
+    The caller passes the beam's chunks in order (``process_batch()``), then calls ``flush()``.
+    Both offline tools ('run offline_grouper' and 'run offline_dedisperser') run each beam's
+    grouper with one of these.
 
     The grouper is built with make_grouper(), on the current CUDA device, from a one-beam plan
     (``plan.beams_per_gpu == 1``). Every call runs on the current cupy stream, and waits for the
@@ -81,6 +85,7 @@ class OfflineGrouperDriver:
 
     def process_batch(self, batch):
         """Process the next chunk: a one-beam FrbSnrMap (see GpuGrouperBase.process_batch()).
+
         Returns the call's FrbEventList, after the grouper has finished with the batch."""
         self.grouper.process_batch(batch, self._zeroed_scratch)
         self.nchunks += 1
@@ -127,8 +132,10 @@ def _event_line(events, i, xmd):
 
 
 def totals_line(drivers):
-    """The offline tools' last line: the chunk lines (one per list), the flush lines, the events
-    (and the bowtie's dropped events), and the strongest event."""
+    """The offline tools' last line: the totals over all drivers.
+
+    Counts the chunk lines (one per list), the flush lines and the events (and the bowtie's
+    dropped events), and gives the strongest event."""
 
     nlines = sum(len(d.lists) for d in drivers)
     nflush = sum(len(d.lists) - d.nchunks for d in drivers)
@@ -145,9 +152,11 @@ def totals_line(drivers):
 
 
 def check_new_file(filename, who):
-    """Raises FileExistsError if 'filename', or its unfinished 'filename.tmp', exists. (pirate's
-    file writers, SnrMapWriter and write_event_lists(), write NAME.tmp and then give it its name,
-    and never overwrite either.) 'who' starts the message."""
+    """Raises FileExistsError if 'filename', or its unfinished 'filename.tmp', exists.
+
+    (pirate's file writers, SnrMapWriter and write_event_lists(), write NAME.tmp and then give it
+    its name. write_event_lists() would overwrite either, so its callers check first.)
+    'who' starts the message."""
 
     for f in (filename, filename + '.tmp'):
         if os.path.lexists(f):
@@ -155,8 +164,9 @@ def check_new_file(filename, who):
 
 
 def check_outside(path, dirname, who):
-    """Raises ValueError if 'path' is 'dirname' or inside it, after resolving symlinks. (An
-    acqdir must hold only frame files: Acquisition() refuses anything else.) 'who' starts the
+    """Raises ValueError if 'path' is 'dirname' or inside it, after resolving symlinks.
+
+    (An acqdir must hold only frame files: Acquisition() refuses anything else.) 'who' starts the
     message."""
 
     real = os.path.realpath(dirname)
@@ -165,9 +175,10 @@ def check_outside(path, dirname, who):
 
 
 def check_event_file_path(filename, forbidden_dir=None):
-    """Checks an event file name (-e) before any work: it must not exist (nor its '.tmp'), its
-    directory must exist, and it must not be inside 'forbidden_dir' (e.g. an acqdir). Raises
-    FileExistsError or ValueError."""
+    """Checks an event file name (-e) before any work.
+
+    The file must not exist (nor its '.tmp'), its directory must exist, and it must not be inside
+    'forbidden_dir' (e.g. an acqdir). Raises FileExistsError or ValueError."""
 
     check_new_file(filename, 'event file')
 
@@ -180,8 +191,9 @@ def check_event_file_path(filename, forbidden_dir=None):
 
 
 def write_offline_event_file(filename, drivers, config_yaml):
-    """Writes the lists of every driver (one per segment, in order) to one event file
-    (pirate_frb.event_file), and returns the number of lists.
+    """Writes the lists of every driver to one event file, and returns the number of lists.
+
+    There is one driver per segment, in order. The file format is pirate_frb.event_file's.
 
     Each driver's lists have beam index 0 (its grouper had one beam). In the file, beam index k
     is the k-th distinct beam of the drivers (the file's ``coverage_beam_ids``), and each list's
@@ -244,8 +256,9 @@ def write_offline_event_file(filename, drivers, config_yaml):
 
 
 def _combined_xmd_yaml(drivers, beam_ids):
-    """The drivers' one-beam X-engine metadata, combined into one with all of 'beam_ids', as a
-    yaml string; or None if they differ in more than their beam fields."""
+    """The drivers' one-beam X-engine metadata, combined into one with all of 'beam_ids'.
+
+    Returns a yaml string, or None if they differ in more than their beam fields."""
 
     import yaml
     from .core import XEngineMetadata

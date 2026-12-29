@@ -1,5 +1,6 @@
-"""ChimeOfflineDedisperser: a CHIME pipeline (ChimePipelineConfig) on saved data, one beam after another, each
-written to a run directory.
+"""ChimeOfflineDedisperser: searches saved CHIME data, and writes a run directory per beam.
+
+It runs a CHIME pipeline (ChimePipelineConfig) on one beam after another.
 
 The class docstring describes the run. ChimeRunReader reads the run directory (its docstring
 describes it), and ChimeRunWriter writes its per-chunk arrays. The command line is
@@ -34,9 +35,10 @@ NANOSECONDS_PER_FPGA_COUNT = 2560
 
 
 def _count_mask_differences(new, saved):
-    """The number of mask samples (bits) where the masks of one block differ: 'new' and 'saved'
-    are lists of bit-packed masks, one per file. None if a file has no saved mask, or one at a
-    resolution other than the chain's extractor's."""
+    """The number of mask samples (bits) where the masks of one block differ.
+
+    'new' and 'saved' are lists of bit-packed masks, one per file. None if a file has no saved mask,
+    or one at a resolution other than the chain's extractor's."""
     saved = [None if (s is None) else np.asarray(s) for s in saved]
     if any((s is None) or (s.shape != n.shape) for (n, s) in zip(new, saved)):
         return None
@@ -89,7 +91,9 @@ class _FitCounters:
 
 
 class ChimeOfflineDedisperser:
-    """Runs a CHIME pipeline on one beam of saved data: a :class:`ChimePipeline` feeds the files to the pipeline's chain,
+    """Runs a CHIME pipeline on one beam of saved data.
+
+    A :class:`ChimePipeline` feeds the files to the pipeline's chain,
     and the results go to a run directory, which :class:`ChimeRunReader` reads. Usage::
 
         config = ChimePipelineConfig.from_files('configs/chimefrb/pipeline_fake_bonsai.yml',
@@ -172,6 +176,7 @@ class ChimeOfflineDedisperser:
     - ``save_rfimask`` (bool) -- whether the run directory gets the RFI masks.
     - ``nthreads`` (int), ``verbose`` (bool).
     - ``cuda_device_id`` (int) -- the GPU that is used.
+
     """
 
     def __init__(self, config, *, classes=(), prelude=True, prescale=REALTIME_PRESCALE, save_rfimask=True, nthreads=4,
@@ -232,8 +237,9 @@ class ChimeOfflineDedisperser:
         return min(int(nblocks), int(np.floor(2 * tau / t_block * (1 + 1e-12))))
 
     def run(self, files, rundir):
-        """Run the prelude (if any), then the search, on one beam's files, and write the run
-        directory. Can be called any number of times.
+        """Search one beam's files, and write the run directory.
+
+        Runs the prelude (if any), then the search. Can be called any number of times.
 
         Parameters
         ----------
@@ -260,6 +266,7 @@ class ChimeOfflineDedisperser:
             if there is a BonsaiSnrmapWeights but no mask filler: then nothing creates the global ``V``, which it reads),
             or if the chain doesn't create the globals listed in the class docstring. In these cases, the run directory is
             not created.
+
         """
         import cupy as cp
         from . import AssembledChunk
@@ -415,8 +422,9 @@ class ChimeOfflineDedisperser:
         rfimask = None           # rfimask.npy, made after the first data block (the masks' shape is known then)
 
         def put(chunk, saved_mask, prelude):
-            """put_chunk(), then the handling of the block it launched, if any (see above). The
-            data blocks need 'writer' and the rest, which exist before the first data chunk."""
+            """put_chunk(), then the handling of the block it launched, if any (see above).
+
+            The data blocks need 'writer' and the rest, which exist before the first data chunk."""
             nonlocal nhandled, rfimask
 
             saved.append(saved_mask)

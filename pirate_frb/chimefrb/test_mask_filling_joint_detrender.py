@@ -44,9 +44,11 @@ from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, unp
 
 
 def random_recipe_problem(rng):
-    """A random (reference, m, V, W) for check_recipe(): the mask m (nfreq, nt_window), bool, and
-    the per-segment variances and weights (nfreq, nt_window/32), taken as given. nt_node is 32, with
-    2 or 3 intervals; at most 1024 samples, since the check works with matrices over them.
+    """A random (reference, m, V, W) for check_recipe().
+
+    m is the mask (nfreq, nt_window), bool; V and W are the per-segment variances and weights
+    (nfreq, nt_window/32), taken as given. nt_node is 32, with 2 or 3 intervals; at most 1024 samples,
+    since the check works with matrices over them.
 
     V: a level per channel, log-uniform over a factor of 10 to 1e4 (so that a floor drawn in [0.01, 1]
     binds in most draws), times a variation in time of up to a factor of 2; 0 in one channel, one time
@@ -71,8 +73,9 @@ def random_recipe_problem(rng):
 
 
 def _row_projections(x, A):
-    """The matrices (nrows, n, n) that fit each row by the columns of A with weights x (nrows, n), from an
-    SVD per row (independent of ReferenceJointDetrender.row_fits())."""
+    """The matrices (nrows, n, n) that fit each row by the columns of A with weights x (nrows, n).
+
+    They come from an SVD per row (independent of ReferenceJointDetrender.row_fits())."""
     out = np.zeros(x.shape + (x.shape[1],))
     for (r, w) in enumerate(np.sqrt(x)):
         B = w[:, None] * A
@@ -87,8 +90,9 @@ def _row_projections(x, A):
 
 
 def _outer_matrix(w, h, nf):
-    """The outer operator W D_W^(f) D_W^(t) (the time fit, then the frequency fit of what it leaves) as a dense
-    matrix over the samples (f, t), f major, for weights w (nfreq, nt)."""
+    """The outer operator W D_W^(f) D_W^(t), as a dense matrix over the samples (f, t), f major.
+
+    This is the time fit, then the frequency fit of what it leaves, for weights w (nfreq, nt)."""
     (F, T) = w.shape
     Bt = _row_projections(w, basis_matrix(T, T // h))         # B_W^(t), per channel: (F, T, T)
     Bf = _row_projections(w.T, basis_matrix(F, nf))           # B_W^(f), per sample: (T, F, F)
@@ -110,8 +114,9 @@ RECIPE_KAPPA = 10.0
 
 
 def check_recipe(ref, m, V, W, failed=False, measure=None):
-    """The exact covariances of z and x, for data d = (spline baseline) + noise of variance V, against
-    the notes:
+    """Check the exact covariances of z and x against the notes.
+
+    The data are d = (spline baseline) + noise of variance V. The checks:
 
       - Proposition R(b): Cov(z) = N + M Delta P^T + P Delta M, with N = diag(V), Delta = Nhat - N, and P
         the masked fit with weights M/Nhat. Where no floor binds, this is N (Theorem E): the mask is
@@ -215,10 +220,12 @@ def test_mask_filling_recipe(iteration=0, rng=None):
 
 
 def _filling_shapes():
-    """Every (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams) that
-    random_filling_shape() draws from: nt_unpadded a multiple of 128, both mask tiles (rf), nt_node 32
-    and 64 (a warp of 128 samples then holds lookback and block, or several time intervals); and nt_node
-    128, the kernels' path for production's node spacings, in the two smallest windows."""
+    """Every shape that random_filling_shape() draws from.
+
+    A shape is (rf, nt_node, nt_unpadded, nt_postpadding, nfreq, nfreq_intervals, nbeams), with
+    nt_unpadded a multiple of 128, both mask tiles (rf), nt_node 32 and 64 (a warp of 128 samples then
+    holds lookback and block, or several time intervals); and nt_node 128, the kernels' path for
+    production's node spacings, in the two smallest windows."""
     shapes = []
     for rf in (16, 1):
         for h in (32, 64):
@@ -258,17 +265,21 @@ def random_filling_shape(rng):
 
 
 def random_rates(rng):
-    """(var_weight, w_clamp) of the estimator. Half of the time large, so that V and W change a lot from
-    segment to segment (var_weight in [0.05, 0.19], w_clamp in [0.05, 1]); otherwise small, like
-    production's (0.009 and 8e-5). At production's rates W is almost constant in time, and then the
-    order of the two parts of fit 3, for example, makes no visible difference."""
+    """Random rates (var_weight, w_clamp) of the estimator.
+
+    Half of the time large, so that V and W change a lot from segment to segment (var_weight in
+    [0.05, 0.19], w_clamp in [0.05, 1]); otherwise small, like production's (0.009 and 8e-5). At
+    production's rates W is almost constant in time, and then the order of the two parts of fit 3, for
+    example, makes no visible difference."""
     if rng.uniform() < 0.5:
         return (float(rng.uniform(0.05, 0.19)), float(np.exp(rng.uniform(np.log(0.05), 0))))
     return (float(np.exp(rng.uniform(np.log(5.0e-3), np.log(0.05)))), float(np.exp(rng.uniform(np.log(5.0e-5), np.log(0.01)))))
 
 
 def filler_from_rates(geom, var_weight, w_clamp, floor, mask_if_unconverged, seed, maxiter=None):
-    """A MaskFillingJointDetrender with the given rates per segment, from the timescales that give them;
+    """A MaskFillingJointDetrender with the given rates per segment.
+
+    It is built from the timescales that give these rates.
     geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     dt = 1.0e-3
     t = MaskFillingJointDetrender(*geom[:5], dt, geom[5], geom[6], dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp,
@@ -284,13 +295,14 @@ BEAM_KIND_PROBS = (0.86, 0.07, 0.07)
 
 
 def random_filling_problem(rng, shape=None):
-    """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender, of the given
-    shape (as in FILLING_SHAPES) or of a random_filling_shape(): a dict with
-    ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
-    (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``state`` (the estimator's initial state: zero, or random),
-    ``kinds`` (BEAM_KINDS per beam), ``sigma`` (nbeams, nfreq: the rms of the noise), ``fail`` (nblocks, nbeams, 2: which fits to
-    treat as failed, each with probability 0.12, in half of the draws) and ``blocks``, a list of (intensity, good) as in
-    random_kernel_problem().
+    """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender, as a dict.
+
+    The chain has the given shape (as in FILLING_SHAPES), or that of a random_filling_shape(). The dict
+    has ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
+    (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``state`` (the estimator's initial state:
+    zero, or random), ``kinds`` (BEAM_KINDS per beam), ``sigma`` (nbeams, nfreq: the rms of the
+    noise), ``fail`` (nblocks, nbeams, 2: which fits to treat as failed, each with probability 0.12,
+    in half of the draws) and ``blocks``, a list of (intensity, good) as in random_kernel_problem().
 
     The channels' variances span a factor of 1e3 to 1e5 within a beam (so that the floor binds in most
     draws). Data: noise, an offset per channel, and a spline baseline in half of the draws. Special
@@ -353,19 +365,21 @@ AFTX_ROUNDINGS = 5.0
 
 
 def _sample_spectrum_min(W, Af):
-    """The smallest eigenvalue of each sample's frequency Gram matrix with weights W (nfreq, nt), scaled
-    to unit diagonal; 0 where a spline has no weight at all (it is dropped, and A_f^T x = 0 then need
-    not hold for its neighbors)."""
+    """The smallest eigenvalue of each sample's frequency Gram matrix with weights W (nfreq, nt).
+
+    The matrix is scaled to unit diagonal. The result is 0 where a spline has no weight at all (it is
+    dropped, and A_f^T x = 0 then need not hold for its neighbors)."""
     G = gram_matrices(W.T, Af)
     lam = np.linalg.eigvalsh(_unit_diagonal(G))[:, 0]
     return np.where((np.einsum('tii->ti', G) > 0).all(axis=1), lam, 0.0)
 
 
 def check_filling_chain(prob, measure=None, window=KernelWindow):
-    """Run one random_filling_problem() through MaskFillingJointDetrender, and check every stage of every
-    beam and block against the reference (see the section comment). ``window``: KernelWindow, or
-    LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure`` (a list), append a
-    record per (block, beam) instead of asserting the tolerances of the fits."""
+    """Run one random_filling_problem() through MaskFillingJointDetrender, and check every stage.
+
+    Every stage of every beam and block is checked against the reference (see the section comment).
+    ``window``: KernelWindow, or LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure``
+    (a list), append a record per (block, beam) instead of asserting the tolerances of the fits."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = prob['geom']
@@ -489,15 +503,17 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
 
 
 def test_mask_filling_kernels(iteration=0, rng=None):
-    """One random chain of blocks through MaskFillingJointDetrender, against the reference (see the
-    section comment)."""
+    """One random chain of blocks through MaskFillingJointDetrender, against the reference.
+
+    See the section comment."""
     rng = _default_rng(rng)
     check_filling_chain(random_filling_problem(rng))
 
 
 def test_mask_filling_large(iteration=0, rng=None):
-    """On one iteration in LARGE_EVERY, one random chain of blocks of one of LARGE_SHAPES through
-    MaskFillingJointDetrender, against the reference."""
+    """MaskFillingJointDetrender against the reference on a large shape.
+
+    On one iteration in LARGE_EVERY, runs one random chain of blocks of one of LARGE_SHAPES."""
     if iteration % LARGE_EVERY:
         return
     rng = _default_rng(rng)
@@ -510,10 +526,12 @@ def test_mask_filling_large(iteration=0, rng=None):
 
 
 def check_estimator_against_bonsai(rng):
-    """The estimator of MaskFillingJointDetrender against BonsaiMaskFillingKernel on the same input, the
-    residual of fit 1: V, D and W at the block end to a relative 1e-6 (the arithmetic is shared, but the compiler may
-    fuse multiplications and additions differently in the two kernels). Returns whether the two are
-    bitwise equal, which is a diagnostic only. (With no failure, and mask_if_unconverged false.)"""
+    """The estimator of MaskFillingJointDetrender against BonsaiMaskFillingKernel on the same input.
+
+    The input is the residual of fit 1. V, D and W at the block end must agree to a relative 1e-6 (the
+    arithmetic is shared, but the compiler may fuse multiplications and additions differently in the
+    two kernels). Returns whether the two are bitwise equal, which is a diagnostic only. (With no
+    failure, and mask_if_unconverged false.)"""
     import cupy as cp
 
     prob = random_filling_problem(rng)
@@ -539,9 +557,11 @@ def check_estimator_against_bonsai(rng):
 
 
 def check_failures(rng):
-    """The failure rule, with real failures: a chain of two blocks in which, in the first block, some
-    beams have a NaN at a valid sample, and the others a mask that one iteration cannot fit, with
-    maxiter = 1. (check_filling_chain() makes failures up, and checks everything that follows from one.)
+    """The failure rule, with real failures.
+
+    Runs a chain of two blocks in which, in the first block, some beams have a NaN at a valid sample, and
+    the others a mask that one iteration cannot fit, with maxiter = 1. (check_filling_chain() makes
+    failures up, and checks everything that follows from one.)
 
     A NaN always takes effect: the beam's output is finite, its mask cleared, V unchanged and W smaller
     by at most the clamp. A slow fit takes effect only with mask_if_unconverged; without it the fit is
@@ -603,7 +623,8 @@ INVISIBILITY_NSIGMA = 6.0
 
 
 def check_invisibility(rng, measure=None):
-    """THE POINT OF THE CLASS: the variance of the output's boxcar averages does not depend on the mask.
+    """THE POINT OF THE CLASS: the variance of the output's boxcar averages is independent of the mask.
+
     A Monte Carlo on the GPU: the same random mask in every beam, against no mask, with independent noise
     of the same variances, and with V, W fixed (very long timescales). The second of two blocks is
     compared, so the mask of the lookback matters too.
@@ -705,7 +726,9 @@ def check_invisibility(rng, measure=None):
 
 
 def test_mask_filling_properties(iteration=0, rng=None):
-    """The estimator against BonsaiMaskFillingKernel's, real failures, and the mask's invisibility
+    """Properties of MaskFillingJointDetrender that need no reference.
+
+    They are: the estimator against BonsaiMaskFillingKernel's, real failures, and the mask's invisibility
     (every fifth iteration)."""
     rng = _default_rng(rng)
     check_estimator_against_bonsai(rng)

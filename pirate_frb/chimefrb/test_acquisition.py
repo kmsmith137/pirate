@@ -48,8 +48,9 @@ def _entries(*spec):
 
 
 def _summary(entries):
-    """(list of (first, last) per subacquisition, list of reason lists) -- the shape a case
-    asserts on."""
+    """The shape a case asserts on: the subacquisitions, and the reasons.
+
+    Returns (list of (first, last) per subacquisition, list of reason lists)."""
 
     (subacqs, gaps) = split_acquisition(entries)
     return ([(s.first, s.last) for s in subacqs], gaps)
@@ -155,8 +156,10 @@ def check_report_shape():
 
 
 def _expect_raise_value(what, f):
-    """Like test_assembled_chunk._expect_raise, but for the ValueError that
-    list_chunk_files() raises: an unusable acqdir is a python-side error, not a C++ one."""
+    """Like test_assembled_chunk._expect_raise, but for a ValueError.
+
+    This is the ValueError that list_chunk_files() raises: an unusable acqdir is a python-side
+    error, not a C++ one."""
 
     try:
         f()
@@ -327,11 +330,13 @@ def check_split_into_dirs(rng, verbose):
 
 
 def check_select_files(rng, verbose):
-    """select_files() on a random directory: the largest valid subacquisition, trimmed to
-    whole blocks aligned to ichunk % files_per_block == 0, then cut to max_blocks; and what was
-    dropped. Beside the main run of beam 11 there is a shorter run of beam 22, before or
-    after it, with or without a gap, so that the choice of subacquisition is exercised; a
-    directory whose largest subacquisition has no complete block raises."""
+    """Checks select_files() on a random directory.
+
+    It gives the largest valid subacquisition, trimmed to whole blocks aligned to ichunk %
+    files_per_block == 0, then cut to max_blocks; and what was dropped. Beside the main run of beam
+    11 there is a shorter run of beam 22, before or after it, with or without a gap, so that the
+    choice of subacquisition is exercised; a directory whose largest subacquisition has no complete
+    block raises."""
 
     c = make_random_chunk()
     c.beam_id = 11

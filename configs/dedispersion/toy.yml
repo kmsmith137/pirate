@@ -20,8 +20,6 @@ beams_per_batch: 2
 num_active_batches: 2
 
 # Dedispersion tree configuration follows.
-# FIXME: max_width=32 doesn't currently work with "toy-sized" kernels.
-# (It does work with "production-sized" kernels.)
 
 toplevel_tree_rank: 12
 

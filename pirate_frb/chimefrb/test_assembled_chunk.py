@@ -128,8 +128,10 @@ class Chunk:
         return self.nt_per_chunk
 
     def to_msgpack(self, rng=None, version=FORMAT_VERSION, compression=0):
-        """Serialize. 'version' and 'compression' are overridable so tests can build files
-        the reader is supposed to REJECT."""
+        """Serialize to msgpack.
+
+        'version' and 'compression' are overridable so tests can build files the reader is supposed
+        to REJECT."""
 
         # Randomize the encoding widths where the writer has a free choice, so that the
         # reader is exercised on more than the one encoding ch_frb_io emits.
@@ -249,8 +251,10 @@ class _Cursor:
 
 
 def read_msgpack(filename):
-    """Pure-python reader. Returns a Chunk. This is the unit tests' oracle -- it is
-    deliberately a straight-line transcription of the format, with no attempt to be fast."""
+    """Pure-python reader. Returns a Chunk.
+
+    This is the unit tests' oracle -- it is deliberately a straight-line transcription of the
+    format, with no attempt to be fast."""
 
     with open(filename, 'rb') as f:
         buf = f.read()
@@ -340,9 +344,11 @@ def decode_weights_reference(chunk, apply_rfimask):
 
 
 def intensity_tolerance(chunk, scale=1.0):
-    """Elementwise-derived, then maximized: the largest disagreement possible between our
-    kernel's single fused multiply-add and the reference's separate multiply and add, with
-    both starting from the same float32 products scales*scale and offsets*scale.
+    """The largest disagreement possible between our kernel's intensity and the reference's.
+
+    Elementwise-derived, then maximized. The disagreement is between our kernel's single fused
+    multiply-add and the reference's separate multiply and add, with both starting from the same
+    float32 products scales*scale and offsets*scale.
 
     With u = eps_f32/2 the unit roundoff,
         reference = (s*x*(1+d1) + o)*(1+d2),  kernel = (s*x + o)*(1+d3),  |di| <= u
@@ -511,8 +517,9 @@ _file_counter = 0
 
 
 class TempChunkFile:
-    """Context manager: writes 'payload' to a uniquely-named scratch file, removes it on exit
-    (including on an exception, so a failing test does not leak RAM-backed files)."""
+    """Context manager: writes 'payload' to a uniquely-named scratch file, removes it on exit.
+
+    The file is also removed on an exception, so a failing test does not leak RAM-backed files."""
 
     def __init__(self, payload):
         global _file_counter
@@ -543,8 +550,9 @@ class TempChunkFile:
 
 
 def _expect_raise(what, f):
-    """Call f(), asserting that it raises. (Every error from the C++ side arrives as a
-    RuntimeError.)"""
+    """Call f(), asserting that it raises.
+
+    (Every error from the C++ side arrives as a RuntimeError.)"""
 
     try:
         f()
@@ -602,8 +610,9 @@ def random_scale():
 
 
 def test_decode(chunk=None):
-    """Decode with both kernels, for both values of apply_rfimask and a random scale, against
-    the numpy reference."""
+    """Decode with both kernels, against the numpy reference.
+
+    This is for both values of apply_rfimask, and a random scale."""
 
     if chunk is None:
         chunk = make_random_chunk(force_ntpp16=True)
@@ -690,8 +699,10 @@ def test_metadata_only(chunk=None, rng=None):
 
 
 def check_metadata_only_allocator(chunk, rng=None):
-    """A metadata-only read leaves the allocator untouched: it takes no slab, so the slab
-    size is still unset afterwards and a chunk of a DIFFERENT size can be served next.
+    """A metadata-only read leaves the allocator untouched.
+
+    It takes no slab, so the slab size is still unset afterwards and a chunk of a DIFFERENT size can
+    be served next.
 
     This is what lets a caller use a metadata scan to choose a slab size, so it is worth
     pinning. 'chunk' is the full-size (17 MB) draw and the second file is a small random
@@ -717,9 +728,10 @@ def check_metadata_only_allocator(chunk, rng=None):
 
 
 def test_time_reversed(chunk=None, rng=None):
-    """AssembledChunk.time_reversed(): the arrays reversed in time, the decode reversed bit for
-    bit, the times and the flag as specified, a second reversal back to the original, and the
-    two errors.
+    """Tests AssembledChunk.time_reversed().
+
+    Checks the arrays reversed in time, the decode reversed bit for bit, the times and the flag as
+    specified, a second reversal back to the original, and the two errors.
 
     Any nt_per_packet: the raw arrays are reversed whatever it is, and the decode is compared
     when it is 16 (the only value the kernels take). make_random_chunk() draws the RFI mask as
@@ -797,8 +809,10 @@ def test_time_reversed(chunk=None, rng=None):
 
 
 def test_rejections():
-    """Every malformed input the reader is supposed to refuse. A silent misparse here would
-    be worse than a crash, so each case asserts that an exception is raised."""
+    """Every malformed input the reader is supposed to refuse.
+
+    A silent misparse here would be worse than a crash, so each case asserts that an exception is
+    raised."""
 
     chunk = make_random_chunk()
     rng = _default_rng()

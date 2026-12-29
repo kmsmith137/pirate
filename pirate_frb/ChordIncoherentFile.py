@@ -1,6 +1,8 @@
-"""Reader for CHORD's incoherent-beam power files: the HDF5 files in which kotekan records the
-intensity of CHORD's incoherent beam. See :class:`ChordIncoherentFile`, whose docstring also
-describes the data and how to use it in a search.
+"""Reader for CHORD's incoherent-beam power files.
+
+These are the HDF5 files in which kotekan records the intensity of CHORD's incoherent beam. See
+:class:`ChordIncoherentFile`, whose docstring also describes the data and how to use it in a
+search.
 """
 
 import fnmatch
@@ -61,9 +63,11 @@ _KOTEKAN_MASK_BANDS_MHZ = {
 
 @functools.cache
 def _h5py():
-    """Imports h5py and hdf5plugin, registers hdf5plugin's bitshuffle filter (which the files
-    need), and returns h5py. They are optional packages of pirate_frb, so they are imported
-    here, on first use, rather than when pirate_frb is imported."""
+    """Imports h5py and hdf5plugin, and returns h5py.
+
+    Also registers hdf5plugin's bitshuffle filter, which the files need. The two are optional
+    packages of pirate_frb, so they are imported here, on first use, rather than when pirate_frb
+    is imported."""
     try:
         import hdf5plugin
         import h5py
@@ -83,8 +87,9 @@ def _h5py():
 
 
 def _plain(v):
-    """An HDF5 attribute value as plain python, for comparing with _EXPECTED_ATTRS: numpy
-    arrays become (nested) lists, numpy scalars python scalars, and bytes str."""
+    """An HDF5 attribute value as plain python, for comparing with _EXPECTED_ATTRS.
+
+    Numpy arrays become (nested) lists, numpy scalars python scalars, and bytes str."""
     if isinstance(v, np.ndarray):
         return _plain(v[()]) if (v.ndim == 0) else [_plain(x) for x in v]
     if isinstance(v, np.generic):
@@ -108,10 +113,12 @@ def _int_attr(attrs, key, who):
 
 
 class ChordIncoherentFile:
-    """Reads one CHORD incoherent-beam power file: an HDF5 file in which kotekan records the
-    intensity of CHORD's incoherent beam, in 6656 frequency channels at 1.31 ms.
+    """Reads one CHORD incoherent-beam power file.
 
-    This is an exploratory reader, for a dataset recorded while CHORD was being commissioned.
+    This is an HDF5 file in which kotekan records the intensity of CHORD's incoherent beam, in
+    6656 frequency channels at 1.31 ms.
+
+    The class is an exploratory reader, for a dataset recorded while CHORD was being commissioned.
     It is not yet known whether it will be used long-term, so the packages it needs (h5py and
     hdf5plugin) are optional dependencies of pirate_frb. Install them with ``pip install
     'pirate_frb[chord]'``, or ``mamba install -c conda-forge h5py hdf5plugin``.
@@ -285,8 +292,9 @@ class ChordIncoherentFile:
             raise
 
     def _read_header(self, h5py):
-        """Checks the header (see _EXPECTED_ATTRS and the class docstring) and sets the
-        attributes."""
+        """Checks the header and sets the attributes.
+
+        See _EXPECTED_ATTRS and the class docstring."""
         who = f'ChordIncoherentFile: {self.filename}'
         d = self._file.get('power')
         if not isinstance(d, h5py.Dataset):
@@ -361,8 +369,10 @@ class ChordIncoherentFile:
         return self._dset[it0:it1, :]
 
     def kotekan_channel_mask(self, version):
-        """The fixed channel mask of kotekan's live incoherent search: a bool array of length
-        ``nfreq``, True where a channel is masked (the polarity of ChimeRunReader's masks).
+        """The fixed channel mask of kotekan's live incoherent search.
+
+        The mask is a bool array of length ``nfreq``, True where a channel is masked (the polarity
+        of ChimeRunReader's masks).
 
         This is kotekan's choice of RFI bands, applied by kotekan's rule: channel i is masked if
         ``lo <= freq_mhz[i] <= hi`` for one of the bands ``(lo, hi)``. pirate has not checked
@@ -406,8 +416,9 @@ class ChordIncoherentFile:
         return mask
 
     def close(self):
-        """Closes the file. Safe to call more than once. After it, :meth:`read` and ``attrs``
-        fail; the other attributes stay usable."""
+        """Closes the file. Safe to call more than once.
+
+        After it, :meth:`read` and ``attrs`` fail; the other attributes stay usable."""
         self._file.close()
 
     def __enter__(self):

@@ -39,8 +39,8 @@ documentation snapshots (do not edit them by hand; regenerate by running
   `toy.yml` is a subscale config for quick testing; the remaining files are
   production-scale configs for CHIME and CHORD (with subband/early-trigger variants).
 
-  Production configs are also used by the build system (`makefile_helper.py`) to
-  determine which CUDA kernels to autogenerate.
+  The CUDA kernels that the production configs need are listed by hand in
+  `makefile_helper.py`, which must be updated if a config's trees or subbands change.
 
 - **`grouper/`** -- grouper configs: "grouper-only" files, each holding just a `grouper:`
   block, which names a grouper and its params (see `pirate_frb.GrouperConfig`). Any yaml

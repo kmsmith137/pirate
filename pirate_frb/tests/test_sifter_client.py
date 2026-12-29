@@ -104,11 +104,12 @@ def _test_event_list_basics():
 
 
 def _draw_coverage():
-    """Random values of the four coverage members, as (ichunk, ibeam_start, ibeam_end,
-    coarse_snr_max or None, valid), where 'valid' says whether FrbEventList.check() accepts
-    them. About half the draws are valid. The invalid ones are partial coverage (some of the
-    three integers -1), ibeam_start < 0, ibeam_start >= ibeam_end, a coarse_snr_max of the
-    wrong length, and a coarse_snr_max without coverage."""
+    """Random values of the four coverage members, about half of them valid.
+
+    Returned as (ichunk, ibeam_start, ibeam_end, coarse_snr_max or None, valid), where 'valid' says
+    whether FrbEventList.check() accepts them. The invalid ones are partial coverage (some of the
+    three integers -1), ibeam_start < 0, ibeam_start >= ibeam_end, a coarse_snr_max of the wrong
+    length, and a coarse_snr_max without coverage."""
 
     ichunk = random.randint(0, 10**9)
     b0 = random.randint(0, 10)
@@ -146,8 +147,10 @@ def _draw_coverage():
 
 
 def _test_coverage():
-    """FrbEventList coverage: set_coverage() and attribute assignment, check(), merging lists
-    with coverage, and without_coverage()."""
+    """Tests the coverage of an FrbEventList.
+
+    Covers set_coverage() and attribute assignment, check(), merging lists with coverage, and
+    without_coverage()."""
 
     ev = random_events([7, 8, 9], random.randint(0, 5))
     assert not ev.has_coverage()
@@ -214,9 +217,11 @@ def _test_coverage():
 
 
 def _test_equality():
-    """FrbEventList == and !=: a deep copy is equal, and changing one element of a member, or
-    one coverage member, makes it unequal. Also a list with coverage against the same list
-    without it, lists of different sizes, and a non-FrbEventList."""
+    """Tests FrbEventList == and !=.
+
+    A deep copy is equal, and changing one element of a member, or one coverage member, makes it
+    unequal. Also a list with coverage against the same list without it, lists of different sizes,
+    and a non-FrbEventList."""
 
     n = random.randint(0, 5)
     ev = random_events([7, 8, 9], n)
@@ -263,8 +268,9 @@ def _test_equality():
 
 
 def _test_merging():
-    """The main random test: chunks handed off as random partitions of the beams, in random
-    order, and merged into one message per chunk."""
+    """The main random test: chunks handed off in pieces, and merged into one message per chunk.
+
+    The pieces are random partitions of the beams, in random order."""
 
     nbeams = random.randint(1, 12)
     nchunks = random.randint(1, 5)

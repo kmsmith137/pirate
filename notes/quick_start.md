@@ -52,10 +52,10 @@ pirate_frb rpc rand_write 127.0.0.1:6000
 ```
 By default, the search runs its grouper in-process, and sends the grouper's events to the
 sifter at `sifter_ip_addr` in the server config. The grouper is the one named by the
-`grouper:` block of the dedispersion config (in `configs/dedispersion/toy.yml`, the "bowtie"
+`grouper:` block of the dedispersion config (in [`configs/dedispersion/toy.yml`](../configs/dedispersion/toy.yml), the "bowtie"
 grouper). Only a C++ grouper (the bowtie) can run in-process.
 To run the grouper as a separate process (`pirate_frb run grouper`), start it before the server
-and add `-e` to `run server`. A grouper process runs any grouper: by default the dedispersion
+and add `-x` to `run server`. A grouper process runs any grouper: by default the dedispersion
 config's, or with `-c` the one in another yaml file (e.g. `configs/grouper/*.yml`). With `-G`
 there is no grouper. For example, the two commands below replace window 2 above, with the toy
 grouper (without `-c`, the grouper process runs the bowtie):
@@ -127,7 +127,7 @@ pirate_frb rpc show_streams 10.222.3.5:6000 10.222.3.5:6001
 pirate_frb rpc rand_write 10.222.3.5:6000 10.222.3.5:6001
 ```
 See above for more info on the simulated FRB event streams, on running the grouper as a
-separate process (`-e`), or on "short-circuting" the sequence of programs.
+separate process (`-x`), or on "short-circuiting" the sequence of programs.
 
 ## Running an offline dedisperser
 
@@ -147,8 +147,8 @@ pirate_frb run offline_dedisperser \
 ```
 The offline dedisperser runs the config's grouper (the bowtie, in these configs) on each
 beam, and prints the grouper's chunk lines, one per beam and time-chunk (see "Chunk lines" in
-`notes/grouper_interface.md`). Add `-v` for one line per event, `-e events.npz` to save the
-events in an event file (`pirate_frb.event_file`), and `-c configs/grouper/toy.yml` to run
+[`notes/grouper_interface.md`](grouper_interface.md)). Add `-v` for one line per event, `-e events.npz` to save the
+events in an event file (`pirate_frb.event_file`), and `-c` [`configs/grouper/toy.yml`](../configs/grouper/toy.yml) to run
 another grouper. With `-G` (no grouper), it just prints the max snr in each time-chunk of
 data, and each injected pulse shows up in multiple time-chunks.
 Additionally, there may be boundary effects near the beginning of the acquisition.

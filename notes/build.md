@@ -35,7 +35,7 @@ pirate_frb/*.py                     - High-level python interface
 pirate_frb/rpc/                     - RPC client/server classes (FrbSearchClient, FrbSifterClient, FrbEventList, FileSubscriber, FrbGrouper)
 pirate_frb/rpc/grpc/                - Generated Python protobuf/gRPC stubs
 grpc/                               - gRPC .proto sources and generated C++ stubs (*.pb.{h,cc})
-configs/                            - YAML config files (frb_server, xengine, hwtest, dedispersion)
+configs/                            - YAML config files (frb_server, xengine, hwtest, dedispersion, grouper, chimefrb)
 notes/                              - Developer-facing markdown notes
 lib/libpirate.so                    - Shared library
 ```
@@ -44,11 +44,11 @@ lib/libpirate.so                    - Shared library
 
 The Makefile's compiler, flags, and include paths can be overridden without editing it,
 either from an environment variable or from a gitignored `config.mk` in the repo root.
-Conda users normally need none of these: cufftdx (mathdx), yaml-cpp, asdf, etc. are found
-automatically under `$CONDA_PREFIX`. A non-conda build typically just sets `EXTRA_INCDIRS`.
+Conda users normally need none of these: cufftdx (mathdx), yaml-cpp, grpc, etc. are found
+automatically under `$CONDA_PREFIX` (asdf-cxx is a git submodule, compiled into `libpirate.so`). A non-conda build typically just sets `EXTRA_INCDIRS`.
 
 - `NVCC_OPT`: e.g. `-O0 -g`. nvcc optimization flags (default `-O3`); use for a debug build.
-- `EXTRA_INCDIRS`: e.g. `-I/usr/local/include -I/home/dstn/nvidia/mathdx/26.03/include`. Extra `-I` dirs for hand-installed deps (mathdx, system asdf) on non-conda machines.
+- `EXTRA_INCDIRS`: e.g. `-I/usr/local/include -I/home/dstn/nvidia/mathdx/26.03/include`. Extra `-I` dirs for hand-installed deps (e.g. mathdx) on non-conda machines.
 - `NVCC`: e.g. `/usr/local/bin/nvcc`. The nvcc program, e.g. to point at a different toolkit; its flags live in `NVCCFLAGS`.
 - `NVCCFLAGS`: e.g. `-std=c++20 ...`. All of nvcc's flags; usually tweak `NVCC_OPT` instead.
 - `NVCC_ARCH`: e.g. `-gencode arch=compute_90,code=sm_90`. GPU-architecture flags (default targets sm_80/86/89).
@@ -82,7 +82,7 @@ still uses it). Instead we scope `NDEBUG` narrowly, using
 `#pragma push_macro`/`pop_macro`:
 
 - Hand-written source files that include grpc headers (`FrbServer.cpp`,
-  `FrbGrouper.cpp`, `FakeXEngine.cpp`) wrap the block of grpc/protobuf `#include`s in a
+  `FrbGrouper.cpp`, `FrbSifterClient.cpp`, `GpuExternalGrouper.cpp`, `FakeXEngine.cpp`) wrap the block of grpc/protobuf `#include`s in a
   `push_macro("NDEBUG")` + `#define NDEBUG` / ... / `pop_macro("NDEBUG")`
   pair. `NDEBUG` is active only while abseil is being parsed; the rest of
   the TU is unaffected.

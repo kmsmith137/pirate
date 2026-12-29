@@ -9,8 +9,9 @@ import sys
 
 
 def file_provenance():
-    """A dict describing the writer of a file, for the file's metadata. Informational: readers
-    don't interpret it. Its keys:
+    """A dict describing the writer of a file, for the file's metadata.
+
+    Informational: readers don't interpret it. Its keys:
 
     - ``pirate_version`` (str or None) -- pirate_frb's installed version.
     - ``pirate_git_commit`` (str or None), ``pirate_git_dirty`` (bool or None) -- the commit of

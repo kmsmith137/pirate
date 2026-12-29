@@ -1,5 +1,7 @@
-"""Randomized unit tests for BonsaiMaskFiller (the mask filler as a transform), and for the chain
-reader's context (dt_sample, the seed), which BonsaiMaskFiller is the first transform to need.
+"""Randomized unit tests for BonsaiMaskFiller, and for the chain reader's context.
+
+BonsaiMaskFiller is the mask filler as a transform. It is the first transform to need the reader's
+context (dt_sample, the seed).
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -54,8 +56,9 @@ CHIME_DT_SAMPLE = 0.98304 * 1e-3
 
 
 def random_timescales(rng):
-    """(dt_sample, variance_timescale, reweighting_timescale, prelude_timescale) in seconds, with
-    the kernel's rates spread over their useful range: var_weight log-uniform in [1e-3, 0.19]
+    """Random (dt_sample, variance_timescale, reweighting_timescale, prelude_timescale), in seconds.
+
+    The kernel's rates are spread over their useful range: var_weight log-uniform in [1e-3, 0.19]
     and w_clamp in [1e-6, 1]. The prelude is 0 one time in four."""
     dt = float(10.0 ** rng.uniform(-4.0, -2.5))
     var_weight = float(np.exp(rng.uniform(np.log(1.0e-3), np.log(0.19))))
@@ -67,11 +70,13 @@ def random_timescales(rng):
 
 
 def random_filler_case(rng):
-    """The geometry and stream of _check_against_kernel(): returns a dict with nbeams B, nfreq F,
-    nfreq_rfi C (F/C is 1, 16 or a random 2..15, a third of the time each), nt_unpadded U (a
-    multiple of 128), nt_postpadding P (0 half the time, and otherwise a multiple of 32, which is
-    a multiple of 128 a quarter of the time), the number of blocks, whether the filler is launched
-    inside a Pipeline, and whether its state starts at zero (a new stream) or random."""
+    """The random geometry and stream of _check_against_kernel(), as a dict.
+
+    The dict has nbeams B, nfreq F, nfreq_rfi C (F/C is 1, 16 or a random 2..15, a third of the time
+    each), nt_unpadded U (a multiple of 128), nt_postpadding P (0 half the time, and otherwise a
+    multiple of 32, which is a multiple of 128 a quarter of the time), the number of blocks, whether
+    the filler is launched inside a Pipeline, and whether its state starts at zero (a new stream) or
+    random."""
     C = int(rng.integers(1, 9))
     r = int(rng.choice([1, 16, int(rng.integers(2, 16))]))
     P = random_nt_postpadding(rng, max_words=16)
@@ -157,8 +162,10 @@ def _check_rates(rng, ndraws=20):
 
 
 class _Plain(GpuPythonTransform):
-    """A leaf that takes no reader context: its factory has the plain signature, so a dispatcher
-    that handed it a context key would raise TypeError."""
+    """A leaf that takes no reader context.
+
+    Its factory has the plain signature, so a dispatcher that handed it a context key would raise
+    TypeError."""
     def launch_checked(self, intensity, rfi_mask, ctx):
         pass
     def to_yaml_dict(self):
@@ -170,8 +177,10 @@ class _Plain(GpuPythonTransform):
 
 
 class _SpyBoth(_Plain):
-    """A leaf that takes both context keys, and records what it was given. Its seed (if it was
-    given one) makes it a transform that draws random numbers, as far as the chain is concerned."""
+    """A leaf that takes both context keys, and records what it was given.
+
+    Its seed (if it was given one) makes it a transform that draws random numbers, as far as the chain
+    is concerned."""
     yaml_context_keys = ('dt_sample', 'seed')
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **context):
@@ -200,10 +209,12 @@ SPY_CLASSES = (_Plain, _SpyBoth, _SpyDt, _SpySeed, _ToyContainer)
 
 
 def random_context_layout(rng, depth=0, in_rfi=False):
-    """A random list of elements for a container's 'transforms', as yaml dicts: leaves (_Plain,
-    the three spies, and BonsaiMaskFiller except inside an RfiMaskPipeline, where it doesn't belong) and,
-    in the lists at depths 0 and 1 only, containers (Pipeline, RfiMaskPipeline, _ToyContainer)
-    holding a list of their own. The filler's prelude_timescale is random."""
+    """A random list of elements for a container's 'transforms', as yaml dicts.
+
+    The elements are leaves (_Plain, the three spies, and BonsaiMaskFiller except inside an
+    RfiMaskPipeline, where it doesn't belong) and, in the lists at depths 0 and 1 only, containers
+    (Pipeline, RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
+    prelude_timescale is random."""
     out = []
     for _ in range(int(rng.integers(1, 4))):
         if (depth < 2) and (rng.uniform() < 0.4):

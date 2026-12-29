@@ -1,7 +1,8 @@
-"""Numpy reference for GpuJointDetrender: the joint time + frequency spline detrender, computed
-as an exact weighted least-squares projection, in float64, and written for clarity rather than
-speed. It is the oracle that GpuJointDetrender's implementations are tested against. The theory
-is in notes/detrending.tex.
+"""Numpy reference for GpuJointDetrender: the joint time + frequency spline detrender.
+
+It is computed as an exact weighted least-squares projection, in float64, and written for clarity
+rather than speed. It is the oracle that GpuJointDetrender's implementations are tested against.
+The theory is in notes/detrending.tex.
 
 The spline basis (``hermite()``, ``basis()``, ``basis_matrix()``) is defined here, and every
 implementation of the detrender imports it from this file, so that they all fit the same
@@ -54,8 +55,10 @@ def basis(n, nint):
 
 
 def basis_matrix(n, nint):
-    """The spline basis on n samples and nint equal intervals (see :func:`basis`) as a dense
-    float64 matrix of shape (n, 2*(nint+1)): entry (i, j) is basis function j at sample i."""
+    """The spline basis on n samples and nint equal intervals, as a dense matrix.
+
+    The matrix is float64, of shape (n, 2*(nint+1)): entry (i, j) is basis function j (see
+    :func:`basis`) at sample i."""
     (iv, H) = basis(n, nint)
     A = np.zeros((n, 2 * (nint + 1)))
     for j in range(4):
@@ -64,8 +67,7 @@ def basis_matrix(n, nint):
 
 
 def block_diagonal(blocks):
-    """The dense (n*p, n*p) block-diagonal matrix whose diagonal blocks are the n (p, p) matrices
-    in ``blocks``."""
+    """The dense (n*p, n*p) block-diagonal matrix with the n (p, p) matrices in ``blocks``."""
     (n, p, _) = blocks.shape
     out = np.zeros((n, p, n, p))
     i = np.arange(n)
@@ -74,8 +76,10 @@ def block_diagonal(blocks):
 
 
 def joint_detrend(d, x, nt_node, nfreq_intervals):
-    """The joint detrender on one explicit window: the projection that :class:`ReferenceJointDetrender`
-    applies, without the lookback bookkeeping.
+    """The joint detrender on one explicit window.
+
+    This is the projection that :class:`ReferenceJointDetrender` applies, without the lookback
+    bookkeeping.
 
     Parameters
     ----------
@@ -155,15 +159,18 @@ def joint_detrend(d, x, nt_node, nfreq_intervals):
 
 
 def gram_matrices(x, A):
-    """The weighted Gram matrices A^T diag(x[r]) A, for every row r of the weights ``x`` (nrows, n) and
-    the columns of ``A`` (n, p): an array of shape (nrows, p, p)."""
+    """The weighted Gram matrices A^T diag(x[r]) A, for every row r of the weights ``x``.
+
+    ``x`` has shape (nrows, n), and ``A`` shape (n, p). Returns an array of shape (nrows, p, p)."""
     (n, p) = A.shape
     return (x @ (A[:, :, None] * A[:, None, :]).reshape(n, p*p)).reshape(-1, p, p)
 
 
 def gram_pinv(G):
-    """The pseudo-inverse of each symmetric matrix of ``G`` (n, p, p), by :func:`joint_detrend`'s rule:
-    eigenvalues of the matrix scaled to unit diagonal, dropped below :data:`RCOND` times the largest."""
+    """The pseudo-inverse of each symmetric matrix of ``G`` (n, p, p).
+
+    By :func:`joint_detrend`'s rule: eigenvalues of the matrix scaled to unit diagonal, dropped
+    below :data:`RCOND` times the largest."""
     g = np.einsum('rii->ri', G)
     s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
     (lam, V) = np.linalg.eigh(s[:, :, None] * G * s[:, None, :])
@@ -184,9 +191,11 @@ def row_fits(y, x, A):
 
 
 def one_pass_detrend(d, x, nt_node, nfreq_intervals):
-    """The two families of splines fitted ONE AFTER THE OTHER, in one pass: the time fit of ``d``, per
-    channel, then the frequency fit, per sample, of what the time fit leaves. The arguments are
-    :func:`joint_detrend`'s. Returns ``d`` minus both fits where x > 0, and 0 elsewhere.
+    """The two families of splines fitted ONE AFTER THE OTHER, in one pass.
+
+    First the time fit of ``d``, per channel, then the frequency fit, per sample, of what the time
+    fit leaves. The arguments are :func:`joint_detrend`'s. Returns ``d`` minus both fits
+    where x > 0, and 0 elsewhere.
 
     In the notation of notes/detrending.tex this is ``D_X^(f) D_X^(t) d``, where ``D_X^(t)`` subtracts the
     time fit alone, ``D_X^(f)`` the frequency fit alone, and X is the diagonal matrix of the weights x. The
@@ -200,8 +209,10 @@ def one_pass_detrend(d, x, nt_node, nfreq_intervals):
 
 
 def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
-    """:func:`joint_detrend` for windows that are too large for its dense Gram matrix (thousands of samples,
-    1000 channels), by conjugate gradients in float64.
+    """:func:`joint_detrend` by conjugate gradients in float64, for large windows.
+
+    It is for windows that are too large for the dense Gram matrix of :func:`joint_detrend`
+    (thousands of samples, 1000 channels).
 
     The time coefficients are eliminated, ``a = G_a^+ A_t^T X (d - A_f b)``, which leaves the linear system
     ``S b = A_f^T X D_X^(t) d`` for the frequency coefficients, with ``S = A_f^T X D_X^(t) A_f``, where
@@ -325,7 +336,9 @@ class ReferenceJointDetrender:
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals):
-        """The geometry is GpuJointDetrender's, without the beams and the mask's resolution
+        """Create a ReferenceJointDetrender.
+
+        The geometry is GpuJointDetrender's, without the beams and the mask's resolution
         (both are free in :meth:`apply`): ``nt_unpadded`` and ``nt_postpadding`` are multiples
         of ``nt_node``, ``nt_unpadded >= nt_node``. GpuJointDetrender also requires
         ``nt_postpadding >= nt_node``, which the reference does not need."""
@@ -352,9 +365,10 @@ class ReferenceJointDetrender:
         return np.zeros((2, self.nfreq, self.nt_node))
 
     def window(self, intensity, good, pstate, weights=None):
-        """The window that :meth:`apply` fits, as two float64 arrays (d, x) of shape
-        (nfreq, nt_window): the lookback from ``pstate``, then the block. Arguments as for
-        :meth:`apply`. ``d`` is 0 where ``x`` is."""
+        """The window that :meth:`apply` fits, as two float64 arrays (d, x).
+
+        Their shape is (nfreq, nt_window): the lookback from ``pstate``, then the block. Arguments
+        as for :meth:`apply`. ``d`` is 0 where ``x`` is."""
         (F, T, h) = (self.nfreq, self.nt_padded, self.nt_node)
 
         d = np.asarray(intensity, dtype=np.float64)

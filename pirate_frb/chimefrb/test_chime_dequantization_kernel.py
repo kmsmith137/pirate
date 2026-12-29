@@ -55,8 +55,10 @@ def _gpu_inputs(cp, c):
 
 
 def _random_window(cp, rng, shape, dtype):
-    """A window of a larger GPU array of random bits, with a random position and size of the larger
-    array. Returns (window, full array, rows, columns), the last two as slices."""
+    """A window of a larger GPU array of random bits.
+
+    The position of the window and the size of the larger array are random. Returns (window, full array,
+    rows, columns), the last two as slices."""
 
     (pad, off) = ([], [])
     for _ in range(2):
@@ -70,8 +72,9 @@ def _random_window(cp, rng, shape, dtype):
 
 
 def _check_kernel(cp, rng, c, verbose, warp_counts=WARP_COUNTS):
-    """The kernel against the CPU decode, at every warps_per_block. Both outputs are windows of
-    larger arrays, which must not change outside the window."""
+    """The kernel against the CPU decode, at every warps_per_block.
+
+    Both outputs are windows of larger arrays, which must not change outside the window."""
 
     (scales, offsets, data) = _gpu_inputs(cp, c)
     scale = random_scale()

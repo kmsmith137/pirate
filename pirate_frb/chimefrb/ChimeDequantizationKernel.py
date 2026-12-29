@@ -1,5 +1,6 @@
-"""Python method injections for ChimeDequantizationKernel (a C++ class, see
-src_lib/chimefrb/ChimeDequantizationKernel.cu).
+"""Python method injections for ChimeDequantizationKernel.
+
+The class is C++ (see src_lib/chimefrb/ChimeDequantizationKernel.cu).
 
 In a file of its own, rather than in cpp_transforms.py with the other kernels, because this
 is the step BEFORE the transforms -- it produces the (intensity, rfi_mask) pair a chain runs

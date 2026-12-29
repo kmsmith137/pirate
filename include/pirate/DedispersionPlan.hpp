@@ -87,7 +87,7 @@ struct DedispersionPlan
     // Total tree rank (dd_rank + amb_rank) is equal to (toplevel_tree_rank - (primary_tree_index ? 1 : 0)).
     // Both vectors have length (num_primary_trees).
     std::vector<long> stage1_dd_rank;    // "Active" dedispersion rank of each stage1 tree.
-    std::vector<long> stage1_amb_rank;   // "Ambient" rank of each stage1 tree (= number of coarse freq channels)
+    std::vector<long> stage1_amb_rank;   // "Ambient" rank of each stage1 tree (= log2 of number of coarse freq channels)
 
     // Stage2 trees. These trees contain the output of the dedispersion, and are useful "from outside".
     // There is a lot of per-tree data, so I defined a helper class 'DedispersionTree'.

@@ -79,8 +79,10 @@ def _same_band(a, b):
 
 
 def _spectral_match(a, b):
-    """Two spectral trials of the same band correspond if their spectral-index trials do, or if
-    either run has none (then its one trial is compared with each of the other's)."""
+    """Whether two spectral trials of the same band correspond.
+
+    They do if their spectral-index trials do, or if either run has none (then its one trial is
+    compared with each of the other's)."""
     return (a is None) or (b is None) or (a == b)
 
 
@@ -95,8 +97,10 @@ def _ratio_hist():
 
 
 class PairStats:
-    """Cell-by-cell statistics of two runs' values (A, B), accumulated without keeping the cells:
-    the count, the median of A/B (from a Hist), rms(A - B) / rms(A), and the correlation."""
+    """Cell-by-cell statistics of two runs' values (A, B), accumulated without keeping the cells.
+
+    They are the count, the median of A/B (from a Hist), rms(A - B) / rms(A), and the
+    correlation."""
 
     def __init__(self):
         self.s = np.zeros(6)        # sum x, y, xx, yy, xy, (x - y)^2
@@ -132,8 +136,9 @@ class PairStats:
 
 
 def pair_runs(a, b, beams=None):
-    """The beams of two run sets: ([(beam, dir_a, dir_b)], only in A, only in B), restricted to
-    'beams' if given. Two single run directories are paired whatever their names."""
+    """The beams of two run sets: ([(beam, dir_a, dir_b)], only in A, only in B).
+
+    Restricted to 'beams' if given. Two single run directories are paired whatever their names."""
     (da, db) = (run_dirs(a), run_dirs(b))
     if beams:
         missing = [x for x in beams if (x not in da) and (x not in db)]
@@ -151,6 +156,7 @@ def pair_runs(a, b, beams=None):
 
 def check_pair(ra, rb):
     """The number of chunks that two runs have in common, which is what compare_runs compares.
+
     Raises RunError unless the runs have the same time axis (``t0``, ``nt_chunk`` and
     ``dt_sample``, the last finite and equal to a relative 1e-12), and either are of the same
     files (``files()``), or are of different lengths with the shorter run's files the first
@@ -182,17 +188,19 @@ def check_pair(ra, rb):
 
 
 def open_pair_readers(dir_a, dir_b):
-    """The readers of two run directories, cut to the chunks that both runs have (check_pair(),
-    and the readers' first_chunks()), and the runs' own lengths in chunks: (ra, rb, (na, nb)).
-    Raises RunError if the runs cannot be read or compared."""
+    """The readers of two run directories, cut to the chunks that both runs have.
+
+    Returns (ra, rb, (na, nb)): the readers (cut with check_pair() and the readers' first_chunks()),
+    and the runs' own lengths in chunks. Raises RunError if the runs cannot be read or compared."""
     (ra, rb) = (open_run(dir_a), open_run(dir_b))
     n = check_pair(ra, rb)
     return (ra.first_chunks(n), rb.first_chunks(n), (ra.nchunks, rb.nchunks))
 
 
 def identical_runs(ra, rb):
-    """For two runs of a deterministic code: whether their array files are identical. Returns
-    (identical, differing files, files in one run only).
+    """For two runs of a deterministic code: whether their array files are identical.
+
+    Returns (identical, differing files, files in one run only).
 
     Every ``.npy`` file is compared byte for byte. ``snrmap.asdf`` (pirate's runs) is compared
     as a snrmap file (:class:`SnrMapFile`): its header fields must be equal except
@@ -221,8 +229,9 @@ def _same_bytes(pa, pb):
 
 
 def _same_snrmap(pa, pb):
-    """Whether two snrmap files have the same header apart from 'provenance', and the same
-    arrays, byte for byte (compared one chunk at a time, to bound memory)."""
+    """Whether two snrmap files have the same header apart from 'provenance', and the same arrays.
+
+    The arrays are compared byte for byte (one chunk at a time, to bound memory)."""
     (sa, sb) = (SnrMapFile(pa), SnrMapFile(pb))
     strip = lambda h: {k: v for (k, v) in h.items() if k != 'provenance'}
     if strip(sa.header) != strip(sb.header):
@@ -240,9 +249,11 @@ def _same_snrmap(pa, pb):
 
 
 def corresponding_trials(trees, width, band, spectral, ref):
-    """Among 'trees' (RunView tree dicts, those of one run that search a DM), the trials that
-    correspond to a trial of another run with the given width, band and spectral-index trial,
-    from a tree of TreeGeometry 'ref': [(tree, spectral trial, profile)].
+    """The trials of one run that correspond to a trial of another run.
+
+    'trees' are RunView tree dicts, those of the one run that search a DM. The other run's trial has
+    the given width, band and spectral-index trial, and is from a tree of TreeGeometry 'ref'.
+    Returns [(tree, spectral trial, profile)].
 
     A trial corresponds if it has the same width (run_helpers.same_width()), the same band, and a
     corresponding spectral-index trial (_spectral_match()). Several trees can have such a trial:
@@ -301,10 +312,12 @@ def _max_filter(val, r):
 
 
 def match_events(val_a, val_b, thresh, maxf_a=None, maxf_b=None):
-    """The events of two grids at a threshold, each marked matched or not (an event matches if one
-    of its cells is within MATCH_RADIUS cells of a cell of the other grid at or above the
-    threshold), with the other grid's largest value near it: (events of A, events of B).
-    'maxf_a', 'maxf_b' are _max_filter(val, MATCH_RADIUS) of the grids, if already computed."""
+    """The events of two grids at a threshold, each marked matched or not.
+
+    An event matches if one of its cells is within MATCH_RADIUS cells of a cell of the other grid at
+    or above the threshold. Each also gets the other grid's largest value near it. Returns (events
+    of A, events of B). 'maxf_a', 'maxf_b' are _max_filter(val, MATCH_RADIUS) of the grids, if
+    already computed."""
     R = MATCH_RADIUS
     out = []
     for (vx, vy, mf) in ((val_a, val_b, maxf_b), (val_b, val_a, maxf_a)):
@@ -332,14 +345,15 @@ def match_events(val_a, val_b, thresh, maxf_a=None, maxf_b=None):
 
 
 def ratio_window(chunk_seconds):
-    """The running median's window in chunks: the odd number nearest RATIO_WINDOW_SECONDS, at
-    least 3."""
+    """The running median's window in chunks: the odd number nearest RATIO_WINDOW_SECONDS, >= 3."""
     h = max(1, int(RATIO_WINDOW_SECONDS / 2 / chunk_seconds))
     return 2 * h + 1
 
 
 def normalized_ratio(wa, wb, window):
-    """q = (wa / wb) / (its median over the 'window' chunks around), along axis 0, NaN where
+    """The ratio of two weight series over its running median, and where both have started.
+
+    Returns q = (wa / wb) / (its median over the 'window' chunks around), along axis 0, NaN where
     either weight is zero; and a bool of the same shape, True from the chunk where both weights
     have become nonzero on."""
     (wa, wb) = (np.asarray(wa, dtype=np.float64), np.asarray(wb, dtype=np.float64))
@@ -362,10 +376,12 @@ def _have_weights(ra, rb):
 
 
 def weight_pairs(va, vb):
-    """The trials the two runs both have, at the DMs of A's weights inside the grid's common DM
-    range: yields (DMs, grid rows, width, band, wa, wb), with wa, wb (nchunks, ndms) the weights in
-    force of one trial of A (at its own weight DMs) and of a corresponding trial of B
-    (weights_at(); corresponding_trials()), and the trial's width and band."""
+    """Iterates over the trials that the two runs both have, with both runs' weights.
+
+    At the DMs of A's weights inside the grid's common DM range, yields (DMs, grid rows, width,
+    band, wa, wb), with wa, wb (nchunks, ndms) the weights in force of one trial of A (at its own
+    weight DMs) and of a corresponding trial of B (weights_at(); corresponding_trials()), and the
+    trial's width and band."""
     G = va.grid
     for ta in va.trees:
         (i, ga) = (ta['itree'], ta['g'])
@@ -396,8 +412,10 @@ def _band_key(band):
 
 
 def band_floor(w_floor, band):
-    """The weight floor of a band, from {band: floor}: the floor of the same band, or the largest
-    floor if the floor pairs did not have that band (0 if they had none at all)."""
+    """The weight floor of a band, from {band: floor}.
+
+    This is the floor of the same band, or the largest floor if the floor pairs did not have that
+    band (0 if they had none at all)."""
     for (k, f) in w_floor.items():
         if _same_band(k, band):
             return f
@@ -405,9 +423,10 @@ def band_floor(w_floor, band):
 
 
 def weight_floor_hists(va, vb, window):
-    """For a floor pair: {band: Hist of q - 1}, over every trial both runs have and the chunks
-    after both have started (the values of weight_stats(), grouped by band rather than by DM
-    range and width)."""
+    """For a floor pair: {band: Hist of q - 1}.
+
+    Over every trial both runs have and the chunks after both have started (the values of
+    weight_stats(), grouped by band rather than by DM range and width)."""
     out = {}
     for (dms, rows, width, band, wa, wb) in weight_pairs(va, vb):
         (q, started) = normalized_ratio(wa, wb, window)
@@ -417,10 +436,12 @@ def weight_floor_hists(va, vb, window):
 
 
 def weight_stats(va, vb, window):
-    """The weights section of the report, for one beam: {(DM range, width): dict(hist, nzero_diff,
-    nstarted)}, with hist a Hist of q - 1 over the chunks after both runs have started at the DM
-    (normalized_ratio() of each pair of weight_pairs()), and the count of those chunks where one
-    weight is zero and the other not."""
+    """The weights section of the report, for one beam.
+
+    Returns {(DM range, width): dict(hist, nzero_diff, nstarted)}, with hist a Hist of q - 1 over
+    the chunks after both runs have started at the DM (normalized_ratio() of each pair of
+    weight_pairs()), and nzero_diff the count of those chunks where one weight is zero and the other
+    not."""
     G = va.grid
     acc = {}
     for (dms, rows, width, band, wa, wb) in weight_pairs(va, vb):
@@ -445,16 +466,19 @@ def weight_stats(va, vb, window):
 
 
 class _CauseContext:
-    """What assigning causes to one beam's unmatched events needs: the two views, the floors, the
-    chunks where the RFI masks differ (None if unknown), and a cache of weight ratios."""
+    """What assigning causes to one beam's unmatched events needs.
+
+    It holds the two views, the floors, the chunks where the RFI masks differ (None if unknown), and
+    the window (in chunks) of the weight ratios' running median."""
 
     def __init__(self, vx, vy, snr_floor, w_floor, fe_chunks, window):
         (self.vx, self.vy, self.snr_floor, self.w_floor, self.fe_chunks, self.window) = (vx, vy, snr_floor, w_floor, fe_chunks, window)
 
 
 def assign_cause(e, ctx):
-    """The cause of an unmatched event of run X (ctx.vx) that run Y (ctx.vy) does not have: the
-    first of CAUSES that applies (see the CLI help)."""
+    """The cause of an unmatched event of run X (ctx.vx) that run Y (ctx.vy) does not have.
+
+    The first of CAUSES that applies (see the CLI help)."""
     (vx, vy) = (ctx.vx, ctx.vy)
     G = vx.grid
     (row, col) = (e.row, e.col)
@@ -519,7 +543,9 @@ def _open_pair(dir_a, dir_b):
 
 
 def frontend_beam(ra, rb):
-    """Section 'front end' for one beam: a dict of what the report needs, or {'missing': ...}."""
+    """Section 'front end' for one beam: a dict of what the report needs.
+
+    Its keys are 'masks', 'filler' and 'record'. A part that can't be compared is {'missing': ...}."""
     nchunks = ra.nchunks
     (ma, mb) = (ra.rfimask(), rb.rfimask())
     ret = {}
@@ -603,8 +629,9 @@ def frontend_beam(ra, rb):
 
 
 def _fe_chunks(fe):
-    """The chunks where the two runs' RFI masks differ, from frontend_beam()'s result; None if
-    unknown."""
+    """The chunks where the two runs' RFI masks differ, or None if unknown.
+
+    From frontend_beam()'s result."""
     m = fe['masks']
     return None if ('per_chunk' not in m) else set(np.flatnonzero(m['per_chunk']).tolist())
 
@@ -638,10 +665,11 @@ def _events_beam(va, vb, thresholds, snr_floor, w_floor, fe_chunks, window, assi
 
 
 def compare_beam(beam, dir_a, dir_b, opts):
-    """Everything the report needs from one beam, as a dict of summaries (picklable, so that
-    beams can be compared in parallel processes). 'opts' is a dict: thresholds, snr_floor
-    ({threshold: floor} or None), w_floor ({band: floor} or None), pulsar ((dm, period) or None),
-    verbose."""
+    """Everything the report needs from one beam, as a dict of summaries.
+
+    It is picklable, so that beams can be compared in parallel processes. 'opts' is a dict:
+    thresholds, snr_floor ({threshold: floor} or None), w_floor ({band: floor} or None), pulsar
+    ((dm, period) or None), verbose."""
     (ra, rb, G, va, vb) = _open_pair(dir_a, dir_b)
     window = ratio_window(G.chunk_seconds)
     res = dict(beam=beam, hours=ra.nchunks * G.chunk_seconds / 3600.0, nchunks=ra.nchunks, chunk_seconds=G.chunk_seconds)
@@ -697,9 +725,11 @@ def identity_beam(beam, dir_a, dir_b):
 
 
 def floor_beam(beam, dir_a, dir_b, opts):
-    """What a floor pair gives from one beam: per threshold, the |SNR difference| of every event
-    (against the other run's maximum nearby) and the counts; a Hist of |q - 1| over every trial
-    both runs have; and with a pulsar, the SNR ratios of matched pulses."""
+    """What a floor pair gives from one beam.
+
+    Per threshold, the |SNR difference| of every event (against the other run's maximum nearby) and
+    the counts; per band, a Hist of q - 1 over every trial both runs have; and with a pulsar, the SNR
+    ratios of matched pulses."""
     (ra, rb, G, va, vb) = _open_pair(dir_a, dir_b)
     window = ratio_window(G.chunk_seconds)
     ev = _events_beam(va, vb, opts['thresholds'], None, None, None, window, False, False)
@@ -776,10 +806,11 @@ def pulsar_beam(va, vb, dm, period, verbose=False):
 
 def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None, beams=None, nproc=4,
                  verbose=False, out=None):
-    """Compares run set A with run set B, and prints the report (see the module docstring and the
-    CLI's help). 'floors' is a list of (A1, B1) run sets of one code that differ only in their
-    random fill; 'pulsar' is (DM, period) or None. Returns 0; raises RunError if the inputs are
-    unusable.
+    """Compares run set A with run set B, and prints the report.
+
+    See the module docstring and the CLI's help. 'floors' is a list of (A1, B1) run sets of one code
+    that differ only in their random fill; 'pulsar' is (DM, period) or None. Returns 0; raises
+    RunError if the inputs are unusable.
 
     With nproc > 1, beams are compared in new worker processes (see run_helpers.pool_map()), so
     a script that calls this needs the usual ``if __name__ == '__main__':`` guard."""

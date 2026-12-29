@@ -1,5 +1,6 @@
-"""Randomized unit tests for GpuPolynomialDetrender, and the data generators they share
-with misc/chimefrb/spot_checks/rfi_polynomial_detrender/.
+"""Randomized unit tests for GpuPolynomialDetrender.
+
+The data generators are shared with misc/chimefrb/spot_checks/rfi_polynomial_detrender/.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -93,8 +94,9 @@ GATE_BAND_MACH = 16.0
 
 
 def gate_bracket(ref, weights):
-    """Per row of the reference's axis: (surely_masked, surely_passed, in_band) booleans
-    (see GATE_BAND). A row with NaN weights counts as surely masked, which is what both
+    """Booleans (surely_masked, surely_passed, in_band) per row of the reference's axis.
+
+    See GATE_BAND. A row with NaN weights counts as surely masked, which is what both
     codes do with it.
     """
     piv = ref.gate_pivots(weights)                                  # (..., N)
@@ -277,8 +279,9 @@ def random_intensity(rng, ref, shape, noise=1.0):
 
 
 def inject_nans(rng, ref, intensity, good):
-    """A copy of 'intensity', with values that must not reach a good sample planted at the
-    masked samples, and NaN at a good sample of one row, rarely.
+    """A copy of 'intensity', with junk planted at the masked samples, and rarely a NaN at a good one.
+
+    The junk is values that must not reach a good sample. The NaN at a good sample is in one row.
 
     'good' is a bool array of the shape of the intensity: the mask, at the intensity's
     resolution. Returns ``(intensity, junk, rows_nan)``: ``junk`` is a boolean array over
@@ -316,8 +319,9 @@ def _same(a, b):
 
 
 def _run_gpu(cp, det, ctx, intensity, good):
-    """Run one GpuPolynomialDetrender on numpy inputs, where 'good' is a bool mask with
-    det.nfreq_rfi channels. Returns (intensity, good) after the launch."""
+    """Run one GpuPolynomialDetrender on numpy inputs, and return (intensity, good) after the launch.
+
+    'good' is a bool mask with det.nfreq_rfi channels."""
     gi = cp.asarray(intensity)          # copies: the kernel works in place on both
     gm = cp.asarray(pack_rfi_mask(good))
     det.launch(gi, gm, ctx)
@@ -333,8 +337,10 @@ def random_geometry_r(rng):
 
 
 def epsilon_at_threshold(rng, ref, good):
-    """The smallest gate pivot of a random row of 'good' (computed in float64), or None if no row
-    has one in (1e-4, 0.9). With this epsilon, the row is decided by float32 roundoff."""
+    """The smallest gate pivot of a random row of 'good' (computed in float64).
+
+    Returns None if no row has one in (1e-4, 0.9). With this epsilon, the row is decided by float32
+    roundoff."""
     pivots = ref.gate_pivots(good.astype(np.float32)).min(axis=-1)
     pivots = pivots[(pivots > 1.0e-4) & (pivots < 0.9)]
     return float(rng.choice(pivots)) if (len(pivots) > 0) else None

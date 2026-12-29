@@ -60,9 +60,11 @@ def _cost(run):
 
 
 def _frontend(run):
-    """The percentage of mask samples masked in each chunk (rfimask.npy, None if the run has
-    none); for pirate, the manifest's per-block counts of mask samples where the RFI chain's mask
-    differs from the one saved in the files ('prelude' None without a prelude)."""
+    """The front end's masks: how much is masked, and how much differs from the saved masks.
+
+    The percentage of mask samples masked in each chunk (rfimask.npy, None if the run has none);
+    for pirate, the manifest's per-block counts of mask samples where the RFI chain's mask differs
+    from the one saved in the files ('prelude' None without a prelude)."""
     out = dict(masked=None)
     m = run.rfimask()
     if (m is not None) and (m.shape[0] % run.nchunks == 0):
@@ -90,10 +92,12 @@ def _noise(run):
 
 
 def _estimator_geometry(run, itree):
-    """For pirate's running estimator of one tree, from the run's config and its manifest (the
-    estimator's tuning, as the run used it): (the estimator's kwargs, its DM bin edges in DM
-    indices, and the chunk of each bin's first prediction, which is where its sweeps lie inside
-    the run; see ChimeVarianceEstimator._update_vbuf())."""
+    """The geometry of pirate's running estimator of one tree.
+
+    From the run's config and its manifest (the estimator's tuning, as the run used it), returns
+    (the estimator's kwargs, its DM bin edges in DM indices, and the chunk of each bin's first
+    prediction, which is where its sweeps lie inside the run; see
+    ChimeVarianceEstimator._update_vbuf())."""
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeVarianceRingbuf import make_delim
 
@@ -105,10 +109,12 @@ def _estimator_geometry(run, itree):
 
 
 def _estimator(run):
-    """Pirate's running estimator, per tree: its DM bins, the chunk of each bin's first
-    prediction (computed, and seen in vhat), its first estimate (every Omega of the bin > 0);
-    the scatter of Omega over the chunks after that, per (bin, subband, profile); and how often
-    ChimeTreeAdapter.weights() set a negative extrapolation to 0."""
+    """What the report says about pirate's running estimator, per tree.
+
+    Its DM bins, the chunk of each bin's first prediction (computed, and seen in vhat), its first
+    estimate (every Omega of the bin > 0); the scatter of Omega over the chunks after that, per
+    (bin, subband, profile); and how often ChimeTreeAdapter.weights() set a negative extrapolation
+    to 0."""
     from .ChimeVarianceEstimator import ChimeVarianceEstimator
     from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 
@@ -149,11 +155,13 @@ def _estimator(run):
 
 
 def _norm_start(run, itree):
-    """Per weight cell of one tree: the first chunk whose nmsq is counted in the normalization
-    section: steady from the chunk's first sample on (every row of the cell:
-    ChimeRunReader.steady_it0()), and with bonsai's estimator, not before the cell's first live chunk (the first in which
-    one of its rows of coarse_snr is live, ChimeRunReader.live()). Other weights don't depend on the output, so that
-    they are right from the start, and some subbands of a cell may never have one."""
+    """The first chunk whose nmsq the normalization section counts, per weight cell of one tree.
+
+    This chunk is steady from the chunk's first sample on (every row of the cell:
+    ChimeRunReader.steady_it0()), and with bonsai's estimator, not before the cell's first live
+    chunk (the first in which one of its rows of coarse_snr is live, ChimeRunReader.live()). Other
+    weights don't depend on the output, so that they are right from the start, and some subbands of
+    a cell may never have one."""
     g = run.tree_geometry(itree)
     ndm_wt = int(run.nmsq(itree).shape[1])
     # A weight cell holds ndm_out // ndm_wt consecutive rows of coarse_snr (pirate's weight cells
@@ -191,8 +199,10 @@ def _norm_summary(run, itree, nm, sel):
 
 
 def _norm(run):
-    """Pirate's nmsq, per tree: {(DM bin, subband, profile): the counted values} (_norm_start(),
-    and only elements with a weight), and the DMs of the bins' edges; and _norm_summary()."""
+    """Pirate's nmsq, per tree, grouped by DM bin, subband and profile.
+
+    {(DM bin, subband, profile): the counted values} (_norm_start(), and only elements with a weight),
+    and the DMs of the bins' edges; and _norm_summary()."""
     out = []
     for itree in range(run.ntrees):
         g = run.tree_geometry(itree)
@@ -214,9 +224,11 @@ def _norm(run):
 
 
 def _events(view, thresholds, verbose):
-    """The events of the run's grid in its common DM range, per threshold: counts per DM range of
-    the grid (by the row of the event's maximum), and with 'verbose' the NTOP largest; and per
-    grid row of the common range, the chunks in which some trial is live (the live data)."""
+    """The events of the run's grid in its common DM range, per threshold, and the live data.
+
+    The events are given as counts per DM range of the grid (by the row of the event's maximum), and
+    with 'verbose' the NTOP largest; the live data, per grid row of the common range, as the chunks
+    in which some trial is live."""
     G = view.grid
     val = view.common_values()
     out = dict(live_chunks=view.any_live()[:, G.row_lo:G.row_hi].sum(axis=0), counts={}, top={})
@@ -232,8 +244,9 @@ def _events(view, thresholds, verbose):
 
 
 def _pulsar(view, dm, period):
-    """A pulsar's pulses in the run (run_helpers.find_pulses()): times, SNRs, and the winners'
-    decoded DMs."""
+    """A pulsar's pulses in the run (run_helpers.find_pulses()): times, SNRs, and decoded DMs.
+
+    The DMs are the winners'."""
     nt_s = pulsar_cell([view])
     cell = nt_s * view.grid.dt_sample
     (s, w) = pulsar_series(view, dm, nt_s)
@@ -243,9 +256,10 @@ def _pulsar(view, dm, period):
 
 
 def show_beam(beam, rundir, opts):
-    """Everything the report needs from one beam, as a dict of summaries (picklable, so that
-    beams can be read in parallel processes). 'opts' is a dict: thresholds, pulsar ((dm, period)
-    or None), verbose."""
+    """Everything the report needs from one beam, as a dict of summaries.
+
+    It is picklable, so that beams can be read in parallel processes. 'opts' is a dict: thresholds,
+    pulsar ((dm, period) or None), verbose."""
     (run, G, view) = _open(rundir)
     files = run.files()
     res = dict(beam=beam, code=run.code, nchunks=run.nchunks, chunk_seconds=G.chunk_seconds,
@@ -273,9 +287,11 @@ def show_beam(beam, rundir, opts):
 
 
 def startup_bins(res, G):
-    """The startup table: for each DM bin (run_helpers.dm_bins()), {'full': ..., 'any': ...}, the
-    first live chunk of each grid row of the bin in each beam (run_helpers.startup()), in seconds,
-    NaN where the row never is. A list of (first row, end row, dict)."""
+    """The startup table: a list of (first row, end row, dict), one per DM bin.
+
+    The bins are run_helpers.dm_bins()'s. The dict is {'full': ..., 'any': ...}, the first live
+    chunk of each grid row of the bin in each beam (run_helpers.startup()), in seconds, NaN where
+    the row never is."""
     out = []
     for (_, r0, r1) in dm_bins(G):
         d = {}
@@ -287,7 +303,9 @@ def startup_bins(res, G):
 
 
 def event_rates(res, G, thresholds):
-    """Events per hour of live data: {(DM range index, or None for all, threshold): (events,
+    """The events and the hours of live data, per DM range and threshold.
+
+    For events per hour of live data: {(DM range index, or None for all, threshold): (events,
     hours)}. A grid row's live data are the chunks in which some trial is live at it
     (RunView.any_live()), and a DM range's hours are the mean over its rows, summed over beams."""
     out = {}
@@ -306,8 +324,10 @@ def event_rates(res, G, thresholds):
 
 
 def _check_beams(views):
-    """Raises RunError unless the beams are runs of one code and config, with the same kinds of data (the report's per-tree
-    and per-DM-bin tables pool them)."""
+    """Raises RunError unless the beams are runs of one code and config.
+
+    They must also have the same kinds of data (the report's per-tree and per-DM-bin tables pool
+    them)."""
     kind = lambda r: (r.code,) + ((r.has_bonsai_diagnostics, r.has_nmsq, r.has_group_sums) if (r.code == 'pirate') else ())
     (b0, r0, G0) = views[0]
     t0 = tree_summary(r0)
@@ -318,6 +338,7 @@ def _check_beams(views):
 
 def show_run(runset, *, thresholds=DEFAULT_THRESHOLDS, pulsar=None, beams=None, nproc=4, verbose=False, out=None):
     """Prints the report on run set 'runset' (see the module docstring and the CLI's help).
+
     'pulsar' is (DM, period) or None; 'beams' a list of beam names or None (all). Returns 0;
     raises RunError if the inputs are unusable.
 

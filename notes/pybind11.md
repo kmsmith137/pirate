@@ -34,6 +34,7 @@ Pybind11 code is in the following source files:
    src_pybind11/pirate_pybind11_varmap.cpp
    src_pybind11/pirate_pybind11_casm.cpp
    src_pybind11/pirate_pybind11_chime.cpp
+   src_pybind11/pirate_pybind11_chimefrb.cpp
    src_pybind11/pirate_pybind11_core.cpp
    src_pybind11/pirate_pybind11_kernels.cpp
    src_pybind11/pirate_pybind11_loose_ends.cpp

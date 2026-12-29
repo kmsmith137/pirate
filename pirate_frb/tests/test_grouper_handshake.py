@@ -29,9 +29,10 @@ from .grouper_utils import make_xmd
 
 
 def _make_handshake(pb):
-    """A Handshake that a producer could send for a random config: its descriptors are in random
-    order, at random (aligned) offsets, in a shared region of random size. 'pb' is the generated
-    frb_grouper_pb2 module."""
+    """A Handshake that a producer could send for a random config.
+
+    Its descriptors are in random order, at random (aligned) offsets, in a shared region of random
+    size. 'pb' is the generated frb_grouper_pb2 module."""
 
     config = DedispersionConfig.make_random()
     plan = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False)
@@ -73,8 +74,9 @@ def _make_handshake(pb):
 
 
 def _break(hs, pb):
-    """Breaks one thing in Handshake 'hs', chosen at random. Returns (what was broken, a substring
-    that the refusal's message must contain)."""
+    """Breaks one thing in Handshake 'hs', chosen at random.
+
+    Returns (what was broken, a substring that the refusal's message must contain)."""
 
     ad = random.choice(hs.arrays)
     itemsize = np.dtype(ad.dtype).itemsize
@@ -158,8 +160,10 @@ def _break(hs, pb):
 
 
 def _send_handshake(addr, hs, out):
-    """The fake producer: opens a session to the consumer at 'addr', sends Handshake 'hs', and
-    stores the consumer's first reply in out['reply'] (or an exception in out['error'])."""
+    """The fake producer: sends Handshake 'hs' to the consumer, and records its first reply.
+
+    Opens a session to the consumer at 'addr', sends 'hs', and stores the consumer's first reply in
+    out['reply'] (or an exception in out['error'])."""
 
     import grpc
     from ..rpc.grpc import frb_grouper_pb2 as pb, frb_grouper_pb2_grpc as pbg

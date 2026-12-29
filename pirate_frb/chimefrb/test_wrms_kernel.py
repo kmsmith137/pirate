@@ -340,9 +340,11 @@ def test_wrms_kernel(iteration=0, rng=None, verbose=False):
 
 
 def random_masked_config(rng):
-    """random_config(), with L rounded to a multiple of 32, which launch_masked() needs, and
-    with fewer rows, since the test runs at every threads_per_block. (L is rounded to nearest,
-    so that the draws at the shared-memory threshold stay on both sides.)"""
+    """random_config(), with L rounded to a multiple of 32, and with fewer rows.
+
+    launch_masked() needs the multiple of 32. There are fewer rows since the test runs at every
+    threads_per_block. (L is rounded to nearest, so that the draws at the shared-memory threshold stay
+    on both sides.)"""
 
     (L, R, niter, iter_sigma, two_pass, tpb) = random_config(rng)
     L = 32 * max(1, (L + 16) // 32)
@@ -374,8 +376,9 @@ def _check_masked_arguments(cp):
 
 
 def test_wrms_kernel_masked(iteration=0, rng=None, verbose=False):
-    """One randomized comparison of GpuWrmsKernel.launch_masked() with launch() on {0,1}
-    weights, bit for bit, at every threads_per_block.
+    """One randomized comparison of GpuWrmsKernel.launch_masked() with launch() on {0,1} weights.
+
+    The comparison is bit for bit, at every threads_per_block.
 
     The whole refinement chain is compared, with no bracketing: at equal threads_per_block, the
     two sum in the same order, so every decision must be the same.

@@ -1,6 +1,7 @@
 """
-Tests of event files, pirate_frb.event_file (run via 'test --snrmap', with the other tests of the
-offline tools' files).
+Tests of event files, pirate_frb.event_file (run via 'test --snrmap').
+
+That flag also runs the other tests of the offline tools' files.
 
 One call of test_event_file() is one random case: a random sequence of FrbEventLists (0-5 lists,
 of random sizes including 0, with and without coverage), random metadata, and each of the
@@ -35,10 +36,11 @@ from .utils import random_events
 
 
 def _random_list(beam_ids):
-    """A random FrbEventList (NaN-free, since == treats NaN as unequal), with coverage about
-    half the time. A list with coverage covers a random range of 'beam_ids', and its events are
-    in that range; it has no coarse_snr_max, an empty one, or one value per beam. A list without
-    coverage has events of any of 'beam_ids'."""
+    """A random FrbEventList, with coverage about half the time.
+
+    It is NaN-free, since == treats NaN as unequal. A list with coverage covers a random range of
+    'beam_ids', and its events are in that range; it has no coarse_snr_max, an empty one, or one
+    value per beam. A list without coverage has events of any of 'beam_ids'."""
 
     n = random.choice([0, random.randint(1, 10)])
     if random.random() < 0.5:
@@ -89,8 +91,9 @@ def _check_write_refused(path, lists, exc_type, what, **kwargs):
 
 
 def _check_raises(path, arrays, what):
-    """Writes 'arrays' as an npz file at 'path', and checks that read_event_lists() raises a
-    ValueError naming the file and containing 'what'."""
+    """Checks that read_event_lists() refuses an npz file made of 'arrays'.
+
+    Writes the file at 'path', and checks for a ValueError naming the file and containing 'what'."""
 
     with open(path, 'wb') as f:
         np.savez(f, **arrays)

@@ -1,6 +1,7 @@
-"""The 'pirate_frb cfrb reproduce_rfimask' subcommand: rerun an acquisition's RFI removal, given as an rfi
-file, on the GPU, with ChimePipeline, and compare the mask with the one the CHIME L1 server
-saved in real time.
+"""The 'pirate_frb cfrb reproduce_rfimask' subcommand: reproduce an acquisition's saved RFI masks.
+
+It reruns the acquisition's RFI removal, given as an rfi file, on the GPU, with ChimePipeline, and
+compares the mask with the one the CHIME L1 server saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
 old code, and whose file rules and report format this follows so that the two read side by
@@ -30,8 +31,9 @@ _FILENAME_RE = re.compile(r'^chunk_(\d{8})\.msg$')
 
 
 def list_chunk_files(acqdir):
-    """Sorted (name, ichunk) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'. Raises
-    ValueError if there are none, or if any ichunk is skipped: a gap would silently shift
+    """Sorted (name, ichunk) pairs for the chunk_NNNNNNNN.msg files in 'acqdir'.
+
+    Raises ValueError if there are none, or if any ichunk is skipped: a gap would silently shift
     every later block boundary, so it is refused rather than papered over."""
 
     if not os.path.isdir(acqdir):
@@ -53,9 +55,10 @@ def list_chunk_files(acqdir):
 
 
 def trim_to_blocks(pairs, chunks_per_block, nfiles=0, quiet=False):
-    """Drop the files at either end that do not belong to a complete block of
-    'chunks_per_block' chunks aligned to ichunk % chunks_per_block == 0 (the L1 server's
-    alignment), and print what was dropped (unless 'quiet'). 'nfiles', if nonzero, then keeps
+    """Drop the files at either end that do not belong to a complete, aligned block.
+
+    A block is 'chunks_per_block' chunks, aligned to ichunk % chunks_per_block == 0 (the L1
+    server's alignment). Prints what was dropped (unless 'quiet'). 'nfiles', if nonzero, then keeps
     only the first that many (a multiple of chunks_per_block)."""
 
     n = chunks_per_block
@@ -85,9 +88,10 @@ def _unpack(packed):
 
 def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postpadding=0, nfiles=0,
                       nthreads=4, gpu=0, pinned=False, verbose=False):
-    """Run the comparison; returns the exit status (0 identical, 2 different). 'rfi_file' has an
-    RfiMaskPipeline, in yaml. The default block length is the L1 server's. The files of
-    the last block are not compared if there is postpadding."""
+    """Run the comparison; returns the exit status (0 identical, 2 different).
+
+    'rfi_file' has an RfiMaskPipeline, in yaml. The default block length is the L1 server's. The files
+    of the last block are not compared if there is postpadding."""
 
     from . import AssembledChunk, AssembledChunkReader, ChimePipeline, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT

@@ -1,5 +1,6 @@
-"""Randomized unit tests for BonsaiMaskFillingKernel, and the data generators they share with
-misc/chimefrb/spot_checks/rfi_mask_fill/.
+"""Randomized unit tests for BonsaiMaskFillingKernel.
+
+The data generators are shared with misc/chimefrb/spot_checks/rfi_mask_fill/.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -162,9 +163,11 @@ def random_weights(rng, nfreq, nt, w_cutoff, binary=False):
 
 
 def random_intensity(rng, nfreq, nt):
-    """(intensity, scale): an (nfreq, nt) float32 array, and the rms per channel, which spans
-    twelve decades. Half of the channels have an offset of a few rms: the mask filler assumes
-    a zero mean, and the variance it estimates is a second moment."""
+    """A random intensity: returns (intensity, scale).
+
+    These are an (nfreq, nt) float32 array, and the rms per channel, which spans twelve decades. Half of
+    the channels have an offset of a few rms: the mask filler assumes a zero mean, and the variance
+    it estimates is a second moment."""
     scale = 10.0 ** rng.uniform(-6.0, 6.0, size=nfreq)
     offset = 3.0 * rng.normal(size=nfreq) * (rng.uniform(size=nfreq) < 0.5)
     intensity = scale[:, None] * (offset[:, None] + rng.normal(size=(nfreq, nt)))
@@ -191,8 +194,9 @@ def random_state(rng, scale):
 
 
 def state_tolerance(weights, state0, want, w_clamp):
-    """Absolute tolerances for V, D and W, stacked into shape (3, nfreq), in a float32 state
-    that should agree with the reference state 'want', after processing 'weights' (nfreq, nt)
+    """Absolute tolerances for V, D and W, stacked into shape (3, nfreq), in a float32 state.
+
+    The state should agree with the reference state 'want', after processing 'weights' (nfreq, nt)
     from 'state0'. See the module docstring."""
     w = np.asarray(weights, dtype=np.float64)
     w = np.where(w > 0, w, 0.0)
@@ -207,8 +211,9 @@ def state_tolerance(weights, state0, want, w_clamp):
 
 
 def reference_history(ref1, state0, intensity, weights, beam_id, t0):
-    """Runs the reference block by block. 'ref1' is a ReferenceBonsaiMaskFillingKernel with nt=32,
-    and the arrays have any number of blocks.
+    """Runs the reference block by block.
+
+    'ref1' is a ReferenceBonsaiMaskFillingKernel with nt=32, and the arrays have any number of blocks.
 
     Returns (out, hist), both float64: the output (nfreq, nt), and the state after every block,
     (3, nfreq, nt/32)."""
@@ -223,8 +228,9 @@ def reference_history(ref1, state0, intensity, weights, beam_id, t0):
 
 
 def uniform_sigmas(u, valid=None):
-    """Checks that the elements of u, shape (nfreq, nt), are independent and uniform on
-    (-1, 1), as far as four statistics can say. Returns a dict with one number per statistic:
+    """Checks that the elements of u, shape (nfreq, nt), are independent and uniform on (-1, 1).
+
+    This is checked as far as four statistics can say. Returns a dict with one number per statistic:
     its deviation from the expected value, in standard deviations. Elements where 'valid' is
     False are left out (by default, none)."""
     u = np.asarray(u, dtype=np.float64)
@@ -238,8 +244,9 @@ def uniform_sigmas(u, valid=None):
 
 
 def correlation_sigma(a, b, valid=None):
-    """The correlation of two arrays of uniform random numbers on (-1, 1), in units of its
-    standard deviation if they are independent."""
+    """The correlation of two arrays of uniform random numbers on (-1, 1), in standard deviations.
+
+    The standard deviation is the one that the correlation has if the arrays are independent."""
     x = (a * b) if (valid is None) else (a[valid] * b[valid])
     return float(np.mean(x, dtype=np.float64) / (1/3 / np.sqrt(x.size)))
 
@@ -276,6 +283,7 @@ def _check_fill_uniform(rng):
 
 def _launch(cp, k, state, intensity, good, beam_id, t0):
     """Launches the kernel on numpy arrays, out of place, with contiguous arrays on the GPU.
+
     'good' is a bool mask with k.nfreq_rfi channels. Returns numpy arrays (out, new_state)."""
     (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
     gm = cp.asarray(pack_rfi_mask(good))
@@ -313,9 +321,10 @@ def _launch_history(cp, rng, k, state, intensity, good, beam_id, t0):
 
 
 def _random_window(cp, rng, arr):
-    """Copies a 2-d numpy array (float32 or uint32) to a window of a larger GPU array, at a random
-    position, with random rows and columns around it (sometimes none). Returns (window, full
-    array, mask of the elements outside the window)."""
+    """Copies a 2-d numpy array (float32 or uint32) to a window of a larger GPU array.
+
+    The window is at a random position, with random rows and columns around it (sometimes none).
+    Returns (window, full array, mask of the elements outside the window)."""
     (n0, n1) = arr.shape
     (p, q) = (int(x) for x in rng.integers(0, 40, size=2)) if (rng.uniform() < 0.8) else (0, 0)
     (r0, r1) = (int(x) for x in rng.integers(0, 3, size=2))
@@ -328,8 +337,9 @@ def _random_window(cp, rng, arr):
 
 
 def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_place):
-    """Runs k, a BonsaiMaskFillingKernel with any nt, on numpy arrays, in pieces of the time axis: the
-    pieces are between consecutive elements of 'edges'. The arrays are windows of larger arrays
+    """Runs k, a BonsaiMaskFillingKernel with any nt, on numpy arrays, in pieces of the time axis.
+
+    The pieces are between consecutive elements of 'edges'. The arrays are windows of larger arrays
     (_random_window()), and 'out' is the intensity if 'in_place'. Returns numpy arrays (out,
     state), and checks that nothing else is written."""
 
@@ -354,8 +364,9 @@ def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_pl
 
 
 def _assert_equal(got, want, what, tag):
-    """Bitwise comparison of two (out, state) pairs. (Except for the sign of a zero: 'out' is
-    +0.0 or -0.0 in a channel that has never been unmasked, depending on the random number.)"""
+    """Bitwise comparison of two (out, state) pairs, except for the sign of a zero.
+
+    ('out' is +0.0 or -0.0 in a channel that has never been unmasked, depending on the random number.)"""
     for (g, w, name) in zip(got, want, ('out', 'state')):
         bad = ~(g == w)        # true for NaN
         if bad.any():
@@ -365,9 +376,11 @@ def _assert_equal(got, want, what, tag):
 
 
 def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag):
-    """Compares (out, state) with the reference, which runs on 'weights' (0 or 1, at the
-    resolution of the intensity) with the cutoff 'w_cutoff' (in [0,1)). Returns the largest error
-    in each of (V, D, W, out), as a fraction of its tolerance."""
+    """Compares (out, state) with the reference.
+
+    The reference runs on 'weights' (0 or 1, at the resolution of the intensity) with the cutoff
+    'w_cutoff' (in [0,1)). Returns the largest error in each of (V, D, W, out), as a fraction of its
+    tolerance."""
 
     (got_out, got_state) = got
     (nfreq, nt) = intensity.shape
@@ -513,8 +526,9 @@ def _check_random(cp, rng, verbose):
 
 
 def _check_fill_statistics(cp, rng):
-    """The fill is uniform, uncorrelated between neighbors in time, frequency and beam, and
-    has the right variance. Uses about 10^6 samples, and 6-sigma thresholds."""
+    """The fill is uniform, uncorrelated between neighbors, and has the right variance.
+
+    The neighbors are in time, frequency and beam. Uses about 10^6 samples, and 6-sigma thresholds."""
 
     (nfreq, nt) = (256, 4096)
     nfreq_rfi = nfreq // int(rng.choice([1, 16]))
@@ -547,8 +561,10 @@ def _check_fill_statistics(cp, rng):
 
 
 def _check_production_size(cp, rng):
-    """One launch at (nfreq, nt) = (16384, 4096), with production parameters. Compared with the
-    reference in full. Runs on iteration 0 only, since the reference takes a few seconds."""
+    """One launch at (nfreq, nt) = (16384, 4096), with production parameters.
+
+    Compared with the reference in full. Runs on iteration 0 only, since the reference takes a few
+    seconds."""
 
     (nfreq, nfreq_rfi, nt) = (16384, 1024, 4096)
     (seed, beam_id, t0) = random_stream(rng)

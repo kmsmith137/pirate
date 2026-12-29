@@ -1,4 +1,4 @@
-"""Toy FrbSifter gRPC server: print a one-line summary of each received message.
+"""Toy FrbSifter gRPC server: print a short summary of each received message.
 
 Pure-Python (no C++) implementation of the FrbSifter service from
 frb_sifter.proto. The real sifter (chord-frb-sifter) aggregates FRB events from
@@ -93,7 +93,7 @@ def run_toy_sifter(addr, max_workers=4):
     """Run a toy FrbSifter gRPC server listening at 'addr' (e.g. '127.0.0.1:7500').
 
     Implements the FrbSifter service (CheckConfiguration, FrbEvents) in pure
-    Python. For each received RPC, prints a one-line summary of the message, then
+    Python. For each received RPC, prints a short summary of the message, then
     returns a trivial ok=True reply. Blocks until Ctrl-C.
 
     'addr' is passed to grpc's add_insecure_port(): use 'ip:port' for a specific

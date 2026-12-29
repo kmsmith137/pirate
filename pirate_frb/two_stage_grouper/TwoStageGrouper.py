@@ -110,10 +110,11 @@ class TwoStageGrouper(PythonGrouper):
 
     @classmethod
     def validate_config(cls, grouper_config, plan=None):
-        """Check a GrouperConfig of type 'two_stage', and return Matteo's config object (his
-        ``GrouperConfig``, from his ``GrouperConfig.from_mapping()``, whose strict checks apply).
-        Raises ValueError if the type or the keys are wrong, or if his checks fail. ``plan``
-        adds no checks."""
+        """Check a GrouperConfig of type 'two_stage', and return Matteo's config object.
+
+        That is his ``GrouperConfig``, from his ``GrouperConfig.from_mapping()``, whose strict
+        checks apply. Raises ValueError if the type or the keys are wrong, or if his checks fail.
+        ``plan`` adds no checks."""
 
         from .GrouperConfig import GrouperConfig as TwoStageConfig
 

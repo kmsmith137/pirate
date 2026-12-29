@@ -36,8 +36,8 @@ freq_channels: [ 0, 10000, 20000, 28159 ]
 # beam_positions_y: float, length Nbeams;
 # direction cosines in the grid frame.  The grid frame is defined by x & y unit vectors
 # which are orthogonal and lie along (or close to) the axes of the telescope grid. Each
-# beam has a skywards-directed unit vector b.  The grid_x and grid_y values are the x & y direction
-# cosines: b.x and b.y.
+# beam has a skywards-directed unit vector b.  The beam_positions_x and beam_positions_y values are
+# the x & y direction cosines: b.x and b.y.
 beamset: 42
 beam_ids: [ 100, 200, 300 ]
 beam_positions_x: [0.0, 0.1, 0.0 ]

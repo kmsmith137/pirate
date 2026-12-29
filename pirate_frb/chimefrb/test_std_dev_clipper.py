@@ -1,5 +1,7 @@
-"""Randomized unit tests for GpuStdDevClipper, and the tolerance helpers they share with
-the spot checks misc/chimefrb/spot_checks/rfi_std_dev_clipper/ and misc/chimefrb/spot_checks/rfi_std_dev_clip_1d/.
+"""Randomized unit tests for GpuStdDevClipper.
+
+The tolerance helpers are shared with the spot checks
+misc/chimefrb/spot_checks/rfi_std_dev_clipper/ and misc/chimefrb/spot_checks/rfi_std_dev_clip_1d/.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 """
@@ -43,8 +45,9 @@ def ill_conditioned(v):
 
 
 def stage2_bracket(v, sigma):
-    """d_A: how far apart two implementations' stage-2 thresholds can legitimately be,
-    GIVEN THE SAME stage-1 variances 'v' (B, nrows). Returned relative to sigma.
+    """d_A: how far apart two implementations' stage-2 thresholds can legitimately be.
+
+    This is GIVEN THE SAME stage-1 variances 'v' (B, nrows). Returned relative to sigma.
 
     Stage 2 compares |v_i - vbar| against sigma*s, where vbar and s are sums over the beam
     that each implementation rounds differently (float32 in a block reduction or a sequential
@@ -69,8 +72,9 @@ def stage2_bracket(v, sigma):
 
 
 def end_to_end_bracket(v, mean, L, two_pass, sigma):
-    """d_B: d_A plus the effect of the stage-1 variances THEMSELVES differing, float32 against
-    float64. 'v' and 'mean' are the float64 reference's stage-1 outputs, (B, nrows).
+    """d_B: d_A plus the effect of the stage-1 variances THEMSELVES differing, float32 against float64.
+
+    'v' and 'mean' are the float64 reference's stage-1 outputs, (B, nrows).
 
     test_wrms_kernel.py budgets the rms error as eps_r = MARGIN*EPS32*rms, plus
     MARGIN*EPS32*sqrt(L)*|mean| on the single-pass path, where var = <I^2> - mean^2 cancels.
@@ -205,8 +209,9 @@ def random_geometry(rng, axis, Df, Dt):
 
 
 def random_arrays(rng, B, F, T, axis, Df, Dt):
-    """Random (intensity, good): float32 intensity and a bool mask (True = good data), shaped
-    (B, F, T).
+    """Random (intensity, good), shaped (B, F, T).
+
+    These are the float32 intensity and a bool mask (True = good data).
 
     Designed around stage 2, which sees VARIANCES:
 
@@ -259,8 +264,9 @@ def random_arrays(rng, B, F, T, axis, Df, Dt):
 
 
 def _run_gpu(cp, sd, ctx, in_i, good):
-    """Run one GpuStdDevClipper on numpy inputs, where 'good' is a bool mask; returns the output
-    mask, as weights: float32, 1 at a good sample and 0 at a masked one."""
+    """Run one GpuStdDevClipper on numpy inputs, where 'good' is a bool mask; returns the output mask.
+
+    It is returned as weights: float32, 1 at a good sample and 0 at a masked one."""
 
     g_i = cp.asarray(in_i)
     g_m = cp.asarray(pack_rfi_mask(good))
@@ -272,9 +278,10 @@ def _run_gpu(cp, sd, ctx, in_i, good):
 
 
 def _run_statistic(cp, sd, in_i, good):
-    """Steps 1-2 rebuilt from GpuWiDownsamplingKernel and GpuWrmsKernel: the float32 variances the
-    clipper used, shaped (B, nrows). Bit-identical to the clipper's, since these are the
-    same kernels with the same parameters on the same input."""
+    """The float32 variances the clipper used, shaped (B, nrows).
+
+    These are steps 1-2 rebuilt from GpuWiDownsamplingKernel and GpuWrmsKernel. Bit-identical to the
+    clipper's, since these are the same kernels with the same parameters on the same input."""
 
     g_i = cp.asarray(in_i)
     g_m = cp.asarray(pack_rfi_mask(good))

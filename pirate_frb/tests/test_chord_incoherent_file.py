@@ -1,6 +1,7 @@
 """
-Tests of pirate_frb.ChordIncoherentFile, the reader for CHORD incoherent-beam power files (run
-via 'test --chord').
+Tests of ChordIncoherentFile, the reader for CHORD incoherent-beam power files.
+
+The class is pirate_frb.ChordIncoherentFile, and the tests are run via 'test --chord'.
 
 One call of test_chord_incoherent_file() runs three random cases, on small files that
 write_test_file() writes in the real format (the attributes and their HDF5 types, the chunking
@@ -61,9 +62,11 @@ def test_chord_incoherent_file(iteration=0):
 
 
 def default_spec(rng, *, nfreq, ntime, cf0=1536, fpga_seq_num=None, time_nsec=None, gps=True, data=None):
-    """A dict describing a valid file, for write_test_file(): the dataset's name, dtype, shape
-    and data (None leaves it unwritten, i.e. all zeros), and its attributes, with the HDF5 types
-    of kotekan's files. Tests corrupt a file by editing the dict before writing it."""
+    """A dict describing a valid file, for write_test_file().
+
+    It holds the dataset's name, dtype, shape and data (None leaves it unwritten, i.e. all zeros),
+    and its attributes, with the HDF5 types of kotekan's files. Tests corrupt a file by editing the
+    dict before writing it."""
 
     h5py = _h5py()
     if fpga_seq_num is None:
@@ -100,8 +103,9 @@ def default_spec(rng, *, nfreq, ntime, cf0=1536, fpga_seq_num=None, time_nsec=No
 
 
 def write_test_file(path, spec):
-    """Writes the file described by 'spec' (see default_spec()), compressed as kotekan does:
-    chunks of 256 rows by all channels, bitshuffle with zstd level 9."""
+    """Writes the file described by 'spec' (see default_spec()), compressed as kotekan does.
+
+    The compression is chunks of 256 rows by all channels, bitshuffle with zstd level 9."""
 
     h5py = _h5py()
     import hdf5plugin

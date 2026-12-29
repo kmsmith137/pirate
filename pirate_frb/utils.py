@@ -3,6 +3,7 @@
 One flat module, divided by ``####`` comment banners into:
 
   - package glue: pybind11 re-exports and ``__all__``
+  - TIMING_KEYS, the XEngineMetadata fields that convert FPGA counts to times
   - integer/bit helpers, and subprocess-group orchestration
   - random array shapes, for randomized unit tests
   - ThreadAffinity, a context manager for pinning threads to vCPUs

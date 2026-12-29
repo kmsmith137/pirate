@@ -13,7 +13,10 @@ from .ChimeDedisperser import normalized_mean_square
 
 
 class ChimeRunWriter:
-    """Writes the per-chunk arrays of a run directory (see :class:`ChimeRunReader`), one chunk at a time:
+    """Writes the per-chunk arrays of a run directory (see :class:`ChimeRunReader`).
+
+    Callers do not normally construct one: ``ChimeOfflineDedisperser.run()`` does. It writes one chunk
+    at a time:
 
     - ``snrmap.asdf``: every tree's ``coarse_snr`` and ``argmax_token``, from the chain's globals with these names.
     - ``mask_tree<i>.npy``, if the chain creates the globals ``trigger_mask_{i}``.
@@ -45,13 +48,15 @@ class ChimeRunWriter:
     - ``bonsai`` -- the chain's BonsaiSnrmapWeights, or None if it has none.
     - ``cautious`` -- the transform of the chain with a method ``group_sums()``, or None if it has none.
     - ``has_nmsq`` (bool) -- whether there are files ``nmsq_tree<i>.npy``.
+
     """
 
     FORMAT_VERSION = 3
 
     def __init__(self, rundir, config, nchunks, chain, ctx, *, beam_id, ichunk_first, seq_per_frb_time_sample,
                  dt_ns_per_seq, unix_ns_at_seq_0, input_path):
-        """
+        """Create the per-chunk files in 'rundir'.
+
         Parameters
         ----------
         rundir : str
@@ -165,8 +170,11 @@ class ChimeRunWriter:
             check(want)
 
     def write_chunk(self, ichunk, ctx):
-        """Copy chunk 'ichunk' to all files (see the class docstring), except those of :meth:`write_estimator`. The
-        copies are queued on the current stream, which must be the one the chain was launched on, and wait for it.
+        """Copy chunk 'ichunk' to the files.
+
+        These are all the files in the class docstring, except those of :meth:`write_estimator`. The copies
+        are queued on the current stream, which must be the one the chain was launched on, and wait
+        for it.
 
         Parameters
         ----------
@@ -181,6 +189,7 @@ class ChimeRunWriter:
         RuntimeError
             If a global ``normalized_mean_square_{i}`` has an element that is inf or NaN. Then the peak-finding
             weights are wrong, or change faster than :class:`ChimeDedisperser` allows.
+
         """
         import cupy as cp
 
@@ -231,9 +240,10 @@ class ChimeRunWriter:
             self._arrays[f'vhat_tree{itree}'][ichunk] = est.vhat
 
     def close(self):
-        """Finish ``snrmap.asdf`` (which raises RuntimeError, and deletes it, unless all
-        ``nchunks`` chunks were written), then flush and close the ``.npy`` files. Returns the
-        total size of the files in bytes."""
+        """Finish ``snrmap.asdf``, then flush and close the ``.npy`` files.
+
+        Raises RuntimeError, and deletes ``snrmap.asdf``, unless all ``nchunks`` chunks were
+        written. Returns the total size of the files in bytes."""
         self._snrmap.close()
         nbytes = os.path.getsize(self._snrmap.filename)
         for a in self._arrays.values():
@@ -243,6 +253,8 @@ class ChimeRunWriter:
         return nbytes
 
     def abort(self):
-        """Delete the unfinished ``snrmap.asdf.tmp`` (:meth:`SnrMapWriter.abort`). The ``.npy``
-        files are left as they are. Safe to call more than once, and after :meth:`close`."""
+        """Delete the unfinished ``snrmap.asdf.tmp`` (:meth:`SnrMapWriter.abort`).
+
+        The ``.npy`` files are left as they are. Safe to call more than once, and after
+        :meth:`close`."""
         self._snrmap.abort()

@@ -51,8 +51,9 @@ from .utils import CHIME_FREQ_RANGE, _checked_seed, axis_from_json, check_json_k
 
 @ksgpu.inject_methods(GpuTransform)
 class GpuTransformInjections:
-    """Base class of every chimefrb transform: anything a :class:`Pipeline` or
-    :class:`RfiMaskPipeline` can run.
+    """Base class of every chimefrb transform, which is anything that a pipeline can run.
+
+    The pipelines are :class:`Pipeline` and :class:`RfiMaskPipeline`.
 
     A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask,
     in place, on the GPU, through :meth:`launch`, which checks its arguments and then runs the
@@ -115,6 +116,7 @@ class GpuTransformInjections:
       cold state (all pstate arrays zero) should run it before using its output.
       0.0 by default; a container's is the largest of its elements'. Only an offline driver
       uses it: a real-time driver ignores it.
+
     """
 
     # Save reference to C++ method
@@ -164,9 +166,11 @@ class GpuTransformInjections:
 
     @classmethod
     def check_yaml_keys(cls, d, keys):
-        """The check every ``from_yaml_dict`` starts with: ``d`` is a dict whose ``class_name``
-        is this class's name, and whose other keys are exactly ``keys`` -- a missing key and
-        an unexpected key are both errors, with a message naming them."""
+        """Check the class name and the keys of a yaml dict, as every ``from_yaml_dict`` does first.
+
+        The check: ``d`` is a dict whose ``class_name`` is this class's name, and whose other keys
+        are exactly ``keys`` -- a missing key and an unexpected key are both errors, with a message
+        naming them."""
         name = cls.__name__
 
         if not isinstance(d, dict):
@@ -260,12 +264,11 @@ class GpuWiDownsamplingKernelInjections:
         self._cpp_launch(out_i, out_w, in_i, in_w, stream.ptr)
 
     def launch_masked(self, out_i, out_w, in_i, rfi_mask, stream=None):
-        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async, does not
-        sync stream).
+        """:meth:`launch`, with a bit-packed RFI mask in place of the weights.
 
-        Equal to :meth:`launch` with weight 1 at good samples and 0 at masked ones, bit for
-        bit, except that the intensity at a masked sample can be anything, including NaN. Not
-        implemented for ``transpose=True``.
+        Async, does not sync stream. Equal to :meth:`launch` with weight 1 at good samples and 0 at
+        masked ones, bit for bit, except that the intensity at a masked sample can be anything,
+        including NaN. Not implemented for ``transpose=True``.
 
         Parameters
         ----------
@@ -331,12 +334,11 @@ class GpuWrmsKernelInjections:
         self._cpp_launch(mean, var, in_i, in_w, scratch, stream.ptr)
 
     def launch_masked(self, mean, var, in_i, rfi_mask, scratch=None, stream=None):
-        """:meth:`launch`, with a bit-packed RFI mask in place of the weights (async, does not
-        sync stream).
+        """:meth:`launch`, with a bit-packed RFI mask in place of the weights.
 
-        Equal to :meth:`launch` with weight 1 at good samples and 0 at masked ones, bit for
-        bit, except that the intensity at a masked sample can be anything, including NaN. L
-        must be a multiple of 32.
+        Async, does not sync stream. Equal to :meth:`launch` with weight 1 at good samples and 0 at
+        masked ones, bit for bit, except that the intensity at a masked sample can be anything,
+        including NaN. L must be a multiple of 32.
 
         Parameters
         ----------
@@ -371,7 +373,9 @@ class GpuWrmsKernelInjections:
 
 
 def _refuse_clipper_nt_chunk(cls, d):
-    """A clipper's yaml form has no 'nt_chunk': its chunk is the whole block it is given. A
+    """Raise ValueError if a clipper's yaml dict has the key 'nt_chunk'.
+
+    A clipper's yaml form has no 'nt_chunk': its chunk is the whole block it is given. A
     file that carries the key gets a message saying what to do, where check_yaml_keys() would
     only say "unexpected key"."""
     if isinstance(d, dict) and ('nt_chunk' in d):
@@ -383,8 +387,10 @@ def _refuse_clipper_nt_chunk(cls, d):
 
 
 def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
-    """The legacy json 'nt_chunk' of a clipper must be 0 (the whole block) or the block length,
-    nt_unpadded: a clipper's statistics cover one block (with its postpadding, if any)."""
+    """Check that the legacy json 'nt_chunk' of a clipper is the block.
+
+    It must be 0 (the whole block) or the block length, nt_unpadded: a clipper's statistics
+    cover one block (with its postpadding, if any)."""
     if d['nt_chunk'] not in (0, nt_unpadded):
         raise ValueError(f"{cls.__name__}.from_json_dict: the legacy clipper has nt_chunk={d['nt_chunk']},"
                          f" but the chain is being built at nt_unpadded={nt_unpadded}; a clipper's"
@@ -392,7 +398,9 @@ def _clipper_nt_chunk_from_json(cls, d, nt_unpadded):
 
 
 def _check_clipper_geometry(cls, method, nfreq, nfreq_rfi):
-    """A clipper's mask has one channel per channel of the intensity, so its constructor takes
+    """Check that a clipper's factory was given nfreq == nfreq_rfi.
+
+    A clipper's mask has one channel per channel of the intensity, so its constructor takes
     no nfreq_rfi. The yaml and json factories take one, like every other transform's, and
     refuse a geometry that the clipper cannot run at."""
     if nfreq != nfreq_rfi:
@@ -407,8 +415,9 @@ BADCHANNEL_MASK_YAML_KEYS = ('mask_ranges', 'freq_range')
 
 
 def _as_range_list(mask_ranges):
-    """A list of (float, float) pairs, from any sequence of pairs (a numpy (n, 2) array
-    included), with a clear error for anything else."""
+    """A list of (float, float) pairs, from any sequence of pairs.
+
+    A numpy (n, 2) array is fine too. Anything else gets a clear error."""
     ranges = []
     for r in mask_ranges:
         r = tuple(r)
@@ -451,8 +460,10 @@ class GpuBadChannelMaskInjections:
                        _as_range_list(mask_ranges), band, int(warps_per_block))
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``freq_range`` and
-        ``mask_ranges``, in MHz as given to the constructor."""
+        """The yaml form (see ``chimefrb.utils``).
+
+        It has the class name, ``freq_range`` and ``mask_ranges``, in MHz as given to the
+        constructor."""
         return {'class_name': 'GpuBadChannelMask',
                 'freq_range': [float(self.freq_range[0]), float(self.freq_range[1])],
                 'mask_ranges': [[float(lo), float(hi)] for (lo, hi) in self.mask_ranges]}
@@ -494,9 +505,10 @@ class GpuIntensityClipperInjections:
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters
-        (``axis`` as 'freq'/'time'/'none', ``sigma``, ``niter``, ``iter_sigma``, ``Df``,
-        ``Dt``, ``two_pass``)."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
+
+        The parameters are ``axis`` as 'freq'/'time'/'none', ``sigma``, ``niter``,
+        ``iter_sigma``, ``Df``, ``Dt`` and ``two_pass``."""
         return {'class_name': 'GpuIntensityClipper',
                 'axis': self.axis, 'sigma': float(self.sigma),
                 'niter': int(self.niter), 'iter_sigma': float(self.iter_sigma),
@@ -504,8 +516,9 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
-        ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Raises unless ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
         _refuse_clipper_nt_chunk(cls, d)
         cls.check_yaml_keys(d, INTENSITY_CLIPPER_YAML_KEYS)
         _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
@@ -514,10 +527,11 @@ class GpuIntensityClipperInjections:
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From the legacy rf_pipelines json element (``class_name: intensity_clipper``),
-        applying its convention that ``iter_sigma == 0`` means ``sigma``. Its ``nt_chunk`` must
-        be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the clipper's chunk is
-        the block. Raises unless ``nfreq == nfreq_rfi``."""
+        """From the legacy rf_pipelines json element (``class_name: intensity_clipper``).
+
+        Applies the legacy convention that ``iter_sigma == 0`` means ``sigma``. The element's
+        ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the
+        clipper's chunk is the block. Raises unless ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'intensity_clipper',
                         ['axis', 'sigma', 'niter', 'iter_sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
         _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
@@ -539,16 +553,19 @@ class GpuStdDevClipperInjections:
     # injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters
-        (``axis`` as 'freq'/'time', ``sigma``, ``Df``, ``Dt``, ``two_pass``)."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the semantic parameters.
+
+        The parameters are ``axis`` as 'freq'/'time', ``sigma``, ``Df``, ``Dt`` and
+        ``two_pass``."""
         return {'class_name': 'GpuStdDevClipper',
                 'axis': self.axis, 'sigma': float(self.sigma),
                 'Df': int(self.Df), 'Dt': int(self.Dt), 'two_pass': bool(self.two_pass)}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Raises unless
-        ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Raises unless ``nfreq == nfreq_rfi``, and on an ``nt_chunk`` key, with a message."""
         _refuse_clipper_nt_chunk(cls, d)
         cls.check_yaml_keys(d, STD_DEV_CLIPPER_YAML_KEYS)
         _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
@@ -557,9 +574,10 @@ class GpuStdDevClipperInjections:
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``). Its
-        ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then dropped: the
-        clipper's chunk is the block. Raises unless ``nfreq == nfreq_rfi``."""
+        """From the legacy rf_pipelines json element (``class_name: std_dev_clipper``).
+
+        The element's ``nt_chunk`` must be 0 (the whole block) or ``nt_unpadded``, and is then
+        dropped: the clipper's chunk is the block. Raises unless ``nfreq == nfreq_rfi``."""
         check_json_keys(d, 'std_dev_clipper', ['axis', 'sigma', 'Df', 'Dt', 'two_pass', 'nt_chunk'])
         _check_clipper_geometry(cls, 'from_json_dict', nfreq, nfreq_rfi)
         _clipper_nt_chunk_from_json(cls, d, nt_unpadded)
@@ -580,8 +598,9 @@ class GpuPolynomialDetrenderInjections:
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``polydeg``, ``epsilon``,
-        ``nt_chunk``, and ``axis: time``."""
+        """The yaml form (see ``chimefrb.utils``).
+
+        It has the class name, ``polydeg``, ``epsilon``, ``nt_chunk``, and ``axis: time``."""
         return {'class_name': 'GpuPolynomialDetrender', 'polydeg': int(self.polydeg),
                 'epsilon': float(self.epsilon), 'nt_chunk': int(self.nt_chunk), 'axis': 'time'}
 
@@ -596,8 +615,9 @@ class GpuPolynomialDetrenderInjections:
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From the legacy rf_pipelines json element (``class_name: polynomial_detrender``),
-        whose ``polydeg`` is written as a double and whose ``nt_chunk == 0`` means the whole
+        """From the legacy rf_pipelines json element (``class_name: polynomial_detrender``).
+
+        In the element, ``polydeg`` is written as a double, and ``nt_chunk == 0`` means the whole
         block (here ``nt_padded``, the block the detrender sees)."""
         check_json_keys(d, 'polynomial_detrender', ['axis', 'polydeg', 'epsilon', 'nt_chunk'])
         if axis_from_json(d['axis']) != 'time':
@@ -623,8 +643,9 @@ class GpuSplineDetrenderInjections:
     # this injector adds the yaml and legacy-json methods (utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``nbins``, ``epsilon``, and
-        ``axis: freq``."""
+        """The yaml form (see ``chimefrb.utils``).
+
+        It has the class name, ``nbins``, ``epsilon``, and ``axis: freq``."""
         return {'class_name': 'GpuSplineDetrender', 'nbins': int(self.nbins),
                 'epsilon': float(self.epsilon), 'axis': 'freq'}
 
@@ -639,9 +660,10 @@ class GpuSplineDetrenderInjections:
 
     @classmethod
     def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """From the legacy rf_pipelines json element (``class_name: spline_detrender``). Its
-        ``nt_chunk`` is a processing granularity with no effect on the result (the fit is per
-        time sample), and is ignored."""
+        """From the legacy rf_pipelines json element (``class_name: spline_detrender``).
+
+        The element's ``nt_chunk`` is a processing granularity with no effect on the result (the
+        fit is per time sample), and is ignored."""
         check_json_keys(d, 'spline_detrender', ['axis', 'nbins', 'epsilon', 'nt_chunk'])
         if axis_from_json(d['axis']) != 'freq':
             raise ValueError(f"GpuSplineDetrender.from_json_dict: axis={d['axis']!r}, but this class"
@@ -671,8 +693,10 @@ class GpuNestedBoxClipperInjections:
     yaml_context_keys = ('dt_sample',)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``outer``, ``inner``, ``sigma``, ``lags``
-        and ``memory``. Not ``dt_sample``, which is a property of the data."""
+        """The yaml form (see ``chimefrb.utils``).
+
+        It has the class name, ``outer``, ``inner``, ``sigma``, ``lags`` and ``memory``. Not
+        ``dt_sample``, which is a property of the data."""
         return {'class_name': 'GpuNestedBoxClipper',
                 'outer': [int(n) for n in self.outer], 'inner': [int(n) for n in self.inner],
                 'sigma': float(self.sigma),
@@ -681,9 +705,10 @@ class GpuNestedBoxClipperInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
-        ``dt_sample``. All keys are required. Raises unless ``nfreq == nfreq_rfi``, and if ``memory`` is
-        not None but ``dt_sample`` is."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        ``dt_sample`` is the chain reader's. All keys are required. Raises unless
+        ``nfreq == nfreq_rfi``, and if ``memory`` is not None but ``dt_sample`` is."""
         cls.check_yaml_keys(d, NESTED_BOX_CLIPPER_YAML_KEYS)
         _check_clipper_geometry(cls, 'from_yaml_dict', nfreq, nfreq_rfi)
         if (d['memory'] is not None) and (dt_sample is None):
@@ -775,9 +800,10 @@ class GpuJointDetrenderInjections:
             self._cpp_init(*args, maxiter=maxiter)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``nt_node``,
-        ``nfreq_intervals`` and ``mask_if_unconverged``. (``maxiter`` is for tests and not in
-        the yaml.)"""
+        """The yaml form (see ``chimefrb.utils``).
+
+        It has the class name, ``nt_node``, ``nfreq_intervals`` and ``mask_if_unconverged``.
+        (``maxiter`` is for tests and not in the yaml.)"""
         return {'class_name': 'GpuJointDetrender', 'nt_node': int(self.nt_node),
                 'nfreq_intervals': int(self.nfreq_intervals), 'mask_if_unconverged': bool(self.mask_if_unconverged)}
 
@@ -797,8 +823,9 @@ class GpuJointDetrenderInjections:
 
 
 def _check_filler_context(name, dt_sample, seed):
-    """The reader context that the yaml factory of the mask filler ``name`` needs: neither value may be
-    None. The messages say where each comes from."""
+    """Check the reader context that the yaml factory of the mask filler ``name`` needs.
+
+    Neither value may be None. The messages say where each comes from."""
     if dt_sample is None:
         raise ValueError(f'{name}.from_yaml_dict: this chain contains a mask filler ({name}),'
                          ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
@@ -858,8 +885,9 @@ class BonsaiMaskFillerInjections:
                        dt_sample, variance_timescale, reweighting_timescale, prelude_timescale, seed)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the three timescales. Not
-        ``dt_sample``, a property of the data, nor the seed, which a pipeline file stores at its
+        """The yaml form (see ``chimefrb.utils``): the class name and the three timescales.
+
+        Not ``dt_sample``, a property of the data, nor the seed, which a pipeline file stores at its
         root."""
         return {'class_name': 'BonsaiMaskFiller', 'variance_timescale': float(self.variance_timescale),
                 'reweighting_timescale': float(self.reweighting_timescale),
@@ -867,10 +895,11 @@ class BonsaiMaskFillerInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
-        ``dt_sample`` and ``seed`` (keyword-only; see ``yaml_context_keys``). All three keys
-        are required, and so are ``dt_sample`` and ``seed``: None raises ValueError, with a
-        message that says where each comes from."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        ``dt_sample`` and ``seed`` are the chain reader's (keyword-only; see
+        ``yaml_context_keys``). All three keys are required, and so are ``dt_sample`` and
+        ``seed``: None raises ValueError, with a message that says where each comes from."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
         _check_filler_context('BonsaiMaskFiller', dt_sample, seed)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, d['variance_timescale'],
@@ -940,8 +969,10 @@ class MaskFillingJointDetrenderInjections:
                        mask_fill_variance_floor, mask_if_unconverged, seed, **kwargs)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters, without ``dt_sample``
-        and the seed (as for :class:`BonsaiMaskFiller`) and ``maxiter`` (for tests)."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
+
+        Without ``dt_sample`` and the seed (as for :class:`BonsaiMaskFiller`) and ``maxiter``
+        (for tests)."""
         return {'class_name': 'MaskFillingJointDetrender', 'nt_node': int(self.nt_node),
                 'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
                 'reweighting_timescale': float(self.reweighting_timescale),
@@ -951,20 +982,22 @@ class MaskFillingJointDetrenderInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's
-        ``dt_sample`` and ``seed``. Every key is required, and so are the two values, as for
-        :class:`BonsaiMaskFiller`."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        ``dt_sample`` and ``seed`` are the chain reader's. Every key is required, and so are the
+        two values, as for :class:`BonsaiMaskFiller`."""
         cls.check_yaml_keys(d, MASK_FILLING_JOINT_DETRENDER_YAML_KEYS)
         _check_filler_context('MaskFillingJointDetrender', dt_sample, seed)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
                    *(d[k] for k in MASK_FILLING_JOINT_DETRENDER_YAML_KEYS), seed)
 
     def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch` (whose arguments these are), which also returns what the
-        stages hand to each other, as a dict of new cupy arrays: ``r`` and ``z``, shape (nbeams, nfreq,
-        nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and ``w2``, shape (nbeams, nfreq,
-        nt_window/32), the estimates per segment and fit 2's weights before the mask; ``vbar``, shape
-        (nbeams,), the median variance, 0 if there is none.
+        """FOR TESTS: :meth:`launch`, which also returns what the stages hand to each other.
+
+        The arguments are those of :meth:`launch`. Returns a dict of new cupy arrays: ``r`` and ``z``, shape
+        (nbeams, nfreq, nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and
+        ``w2``, shape (nbeams, nfreq, nt_window/32), the estimates per segment and fit 2's weights
+        before the mask; ``vbar``, shape (nbeams,), the median variance, 0 if there is none.
 
         ``force_fail``, an array of shape (nbeams, 2), treats fit 1 or fit 2 of a beam as failed where it is
         nonzero (the counters do not count it)."""

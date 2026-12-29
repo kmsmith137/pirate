@@ -21,8 +21,9 @@ def z_grid(n):
 
 
 def legendre(N, z):
-    """Legendre polynomials P_0(z) .. P_{N-1}(z), shape (N, len(z)), by the old code's
-    recurrence P_m = ((2m-1) z P_{m-1} - (m-1) P_{m-2}) / m."""
+    """Legendre polynomials P_0(z) .. P_{N-1}(z), shape (N, len(z)).
+
+    By the old code's recurrence P_m = ((2m-1) z P_{m-1} - (m-1) P_{m-2}) / m."""
     z = np.asarray(z, dtype=np.float64)
     P = np.zeros((N,) + z.shape)
     P[0] = 1.0
@@ -61,8 +62,9 @@ def pivot_ratios(Ahat):
 
 
 class ReferencePolynomialDetrender:
-    """Numpy reference for GpuPolynomialDetrender (src_lib/chimefrb/PolynomialDetrender.cu),
-    and for the old code's 'freq' variant, which the GPU class does not implement.
+    """Numpy reference for GpuPolynomialDetrender (src_lib/chimefrb/PolynomialDetrender.cu).
+
+    Also for the old code's 'freq' variant, which the GPU class does not implement.
 
     Per row -- one (beam, channel, chunk of ``nt_chunk`` samples) along time, or one
     (beam, time sample) across all channels along frequency -- fit a polynomial of degree
@@ -149,9 +151,11 @@ class ReferencePolynomialDetrender:
         return (A * s[:, :, None] * s[:, None, :], s)
 
     def _gate_matrices(self, weights):
-        """(Ahat, ok, finite): the equilibrated normal matrix of every row (K, N, N), which
-        rows have any weight and finite entries ('ok'), and which have finite entries at all.
-        The gate and both conditioning statistics are functions of these."""
+        """(Ahat, ok, finite): the equilibrated normal matrix of every row, and two row flags.
+
+        Ahat has shape (K, N, N). The flags say which rows have any weight and finite entries
+        ('ok'), and which have finite entries at all ('finite'). The gate and both conditioning
+        statistics are functions of these."""
         w = self._rows(weights)
         (A, _, wsum) = self._normal_equations(np.zeros_like(w), w)
         finite = np.isfinite(A).all(axis=(1, 2))
@@ -160,12 +164,12 @@ class ReferencePolynomialDetrender:
         return (Ahat, ok, finite)
 
     def gate_pivots(self, weights):
-        """The old gate's statistic at every pivot of every row: pivot_ratios() of the
-        equilibrated normal matrix, shaped _row_shape() + (N,).
+        """The old gate's statistic at every pivot of every row, shaped _row_shape() + (N,).
 
-        Zero at every pivot for a row with no weight, NaN for a row whose weights are not
-        finite. The row is masked iff NOT min(pivots) > epsilon. Exposed, with
-        gate_error_scales(), so that a test can bracket the gate decision pivot by pivot.
+        This is pivot_ratios() of the equilibrated normal matrix. Zero at every pivot for a row
+        with no weight, NaN for a row whose weights are not finite. The row is masked iff NOT
+        min(pivots) > epsilon. Exposed, with gate_error_scales(), so that a test can bracket the
+        gate decision pivot by pivot.
         """
         (Ahat, ok, finite) = self._gate_matrices(weights)
         K = Ahat.shape[0]
@@ -175,9 +179,10 @@ class ReferencePolynomialDetrender:
         return piv.reshape(self._row_shape(np.shape(weights)) + (self.N,))
 
     def gate_error_scales(self, weights):
-        """How sensitive each pivot is to roundoff in the normal matrix, shaped
-        _row_shape() + (N,): entry j is 1 / lambda_min of the leading j x j block of the
-        equilibrated normal matrix, for j >= 1, and 0 for j = 0.
+        """How sensitive each pivot is to roundoff in the normal matrix.
+
+        The result is shaped _row_shape() + (N,): entry j is 1 / lambda_min of the leading j x j
+        block of the equilibrated normal matrix, for j >= 1, and 0 for j = 0.
 
         Pivot j is the Schur complement a_jj - a_j^T A_j^{-1} a_j of the leading block A_j.
         Perturbing the matrix by E moves it by about |E| (1 + |x|)^2 with x = A_j^{-1} a_j,
@@ -225,8 +230,10 @@ class ReferencePolynomialDetrender:
         return (rmin.reshape(shape), lmin.reshape(shape))
 
     def masked(self, weights):
-        """Boolean, shaped like _row_shape(): the rows the gate fails (weights to be
-        zeroed, intensity to be left alone). NaN statistics count as masked."""
+        """Boolean, shaped like _row_shape(): the rows the gate fails.
+
+        Their weights are to be zeroed, and their intensity left alone. NaN statistics count as
+        masked."""
         (rmin, _) = self.conditioning(weights)
         return ~(rmin > self.epsilon)
 

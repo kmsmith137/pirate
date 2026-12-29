@@ -1,6 +1,8 @@
-"""Numpy reference for MaskFillingJointDetrender: three joint spline fits, bonsai's variance
-estimator and the posterior-sample mask fill, in float64, written for clarity rather than speed. It
-is the oracle that the CUDA implementation is tested against. The theory is in notes/detrending.tex.
+"""Numpy reference for MaskFillingJointDetrender.
+
+Three joint spline fits, bonsai's variance estimator and the posterior-sample mask fill, in
+float64, written for clarity rather than speed. It is the oracle that the CUDA implementation is
+tested against. The theory is in notes/detrending.tex.
 """
 
 import numpy as np
@@ -50,11 +52,13 @@ class ReferenceMaskFillingJointDetrender:
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, w_clamp,
                  variance_floor, joint_fit=joint_detrend):
-        """The geometry is :class:`ReferenceJointDetrender`'s, with every length a multiple of 32.
-        ``var_weight`` and ``w_clamp`` are the estimator's rates per segment (BonsaiMaskFiller has the
-        formulas from the timescales); ``variance_floor`` is in (0, 1]. ``joint_fit`` computes the first two
-        fits: :func:`joint_detrend`, or :func:`joint_detrend_cg` for windows too large for it (which takes
-        no leading axes)."""
+        """Create a ReferenceMaskFillingJointDetrender.
+
+        The geometry is :class:`ReferenceJointDetrender`'s, with every length a multiple of 32.
+        ``var_weight`` and ``w_clamp`` are the estimator's rates per segment (BonsaiMaskFiller has
+        the formulas from the timescales); ``variance_floor`` is in (0, 1]. ``joint_fit`` computes
+        the first two fits: :func:`joint_detrend`, or :func:`joint_detrend_cg` for windows too
+        large for it (which takes no leading axes)."""
         # Checks the geometry, and builds the window.
         self.jd = ReferenceJointDetrender(nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
         if any(n % BLOCK for n in (nt_unpadded, nt_postpadding, nt_node)):
@@ -75,9 +79,11 @@ class ReferenceMaskFillingJointDetrender:
         return dict(d=np.zeros((F, h)), m=np.zeros((F, h), dtype=bool), V=np.zeros((F, h//BLOCK)), W=np.zeros((F, h//BLOCK)))
 
     def uniform(self, seed, beam_id, t0):
-        """The noise field u on the window of the block whose first sample is ``t0``: the same function of
-        absolute time as :class:`BonsaiMaskFillingKernel`'s (:func:`fill_uniform`). Samples before the
-        time origin (the lookback, at the start of a stream) get 0: V is 0 there."""
+        """The noise field u on the window of the block whose first sample is ``t0``.
+
+        It is the same function of absolute time as :class:`BonsaiMaskFillingKernel`'s
+        (:func:`fill_uniform`). Samples before the time origin (the lookback, at the start of a
+        stream) get 0: V is 0 there."""
         s0 = t0 - self.nt_node
         skip = max(0, -s0)
         u = np.zeros((self.nfreq, self.nt_window))
@@ -87,8 +93,10 @@ class ReferenceMaskFillingJointDetrender:
     # ---- The stages. Arrays on the window: shape (nfreq, nt_window), or per segment (nfreq, nt_window/32).
 
     def window(self, intensity, good, pstate):
-        """The window's data and mask (bool), from one block ``intensity`` (nfreq, nt_padded), ``good``
-        (nfreq_rfi, nt_padded) and the lookback. The data are 0 where masked."""
+        """The window's data and mask (bool), from one block and the lookback.
+
+        The block is ``intensity`` (nfreq, nt_padded) and ``good`` (nfreq_rfi, nt_padded). The data
+        are 0 where masked."""
         m = np.repeat(good, self.nfreq // good.shape[0], axis=0)
         m = np.concatenate([pstate['m'], m], axis=1)
         d = np.concatenate([pstate['d'], np.asarray(intensity, dtype=np.float64)], axis=1)
@@ -99,9 +107,11 @@ class ReferenceMaskFillingJointDetrender:
         return self.joint_fit(d, m.astype(np.float64), self.nt_node, self.nfreq_intervals)[0]
 
     def estimate(self, r, m, pstate, state, failed1=False):
-        """Bonsai's estimator over the unpadded block. Returns (V, W, new_state), V and W per segment
-        of the window: the lookback's from pstate, then the running values, then the final ones over
-        the postpadding. A segment whose mean square overflows float32 counts as masked."""
+        """Bonsai's estimator over the unpadded block.
+
+        Returns (V, W, new_state), V and W per segment of the window: the lookback's from pstate, then the
+        running values, then the final ones over the postpadding. A segment whose mean square
+        overflows float32 counts as masked."""
         (h, U) = (self.nt_node // BLOCK, self.nt_unpadded // BLOCK)
         (V, W) = (np.empty((self.nfreq, self.nt_window // BLOCK)) for _ in range(2))
         (V[:, :h], W[:, :h]) = (pstate['V'], pstate['W'])
@@ -118,10 +128,12 @@ class ReferenceMaskFillingJointDetrender:
         return (V, W, state)
 
     def noise_model(self, V, state, failed1=False):
-        """From V per segment and the block-end ``state``: (Vbar, w2, var2). Vbar is the lower median of
-        the positive block-end V, or 0 if there is none. ``w2`` = Vbar/Nhat, the second fit's weights
-        before the mask, and ``var2`` = 2 Nhat - V, the variance of n''. A channel with V = 0 has no
-        estimate, and gets Nhat = Vbar. Without a Vbar, or after a failure of fit 1, w2 is 0."""
+        """The noise model of the second fit, (Vbar, w2, var2).
+
+        Computed from V per segment and the block-end ``state``. Vbar is the lower median of the positive
+        block-end V, or 0 if there is none. ``w2`` = Vbar/Nhat, the second fit's weights before the
+        mask, and ``var2`` = 2 Nhat - V, the variance of n''. A channel with V = 0 has no estimate,
+        and gets Nhat = Vbar. Without a Vbar, or after a failure of fit 1, w2 is 0."""
         v = np.sort(state[0][state[0] > 0])
         vbar = v[(len(v) - 1) // 2] if len(v) else 0.0
         if failed1 or (vbar == 0):

@@ -43,8 +43,10 @@ def random_boxes(rng):
 
 
 def _check_noise(rng, outer, inner, lags):
-    """Independent noise with a random mask. Every box has significance 0 +- 1, exactly, so the mean over
-    independent boxes must be close to 0, and the mean square close to 1."""
+    """On independent noise with a random mask, the significance has mean 0 and mean square 1.
+
+    Every box has significance 0 +- 1, exactly, so the mean over independent boxes must be close to 0,
+    and the mean square close to 1."""
 
     (F, T) = (outer[0] * max(1, 128 // outer[0]), outer[1] * max(1, 4096 // outer[1]))
     good = random_good_samples(rng, 1, F, T)
@@ -65,9 +67,11 @@ def _check_noise(rng, outer, inner, lags):
 
 
 def _check_narrow_pulse(rng, outer, inner, lags):
-    """A pulse on a background of zeros, at a random time in each channel. If it is at most
-    (l0 - 1) * Ti + 1 samples long, no pair of inner boxes sees it in both boxes, so the significance is
-    exactly 0. A pulse that is longer by one sample is seen, if it starts at the end of an inner box."""
+    """A pulse on a background of zeros, at a random time in each channel.
+
+    If it is at most (l0 - 1) * Ti + 1 samples long, no pair of inner boxes sees it in both boxes, so the
+    significance is exactly 0. A pulse that is longer by one sample is seen, if it starts at the end of an
+    inner box."""
 
     (Fo, To) = outer
     Ti = inner[1]
@@ -117,9 +121,10 @@ PRODUCTION_BOXES = (((16, 16), (16, 1), None),
 
 
 def random_clipper(rng):
-    """Random arguments of a GpuNestedBoxClipper, as a dict, and a number of blocks to run it on. The boxes
-    are those of the production chain in a third of the cases. All blocks together have at most 2^20
-    samples, and 20000 outer boxes (the reference has a python loop over the boxes that it flags)."""
+    """Random arguments of a GpuNestedBoxClipper, as a dict, and a number of blocks to run it on.
+
+    The boxes are those of the production chain in a third of the cases. All blocks together have at most
+    2^20 samples, and 20000 outer boxes (the reference has a python loop over the boxes that it flags)."""
 
     if rng.uniform() < 0.33:
         (outer, inner, lags) = PRODUCTION_BOXES[int(rng.integers(len(PRODUCTION_BOXES)))]
@@ -159,9 +164,11 @@ def random_gain(rng, B, F):
 
 
 def random_block(rng, B, F, T, gain):
-    """A random (intensity, good) for one block, of shape (B, F, T): noise with rms 'gain' in each channel,
-    shape (B, F, 1); a few rectangles with an offset of 0.1 to 3 times the rms, which is what the clipper
-    looks for; a few bright samples; and a random mask, with junk at the masked samples."""
+    """A random (intensity, good) for one block, of shape (B, F, T).
+
+    The intensity is noise with rms 'gain' in each channel, shape (B, F, 1); a few rectangles with an
+    offset of 0.1 to 3 times the rms, which is what the clipper looks for; and a few bright samples. The
+    mask is random, with junk at the masked samples."""
 
     x = rng.standard_normal((B, F, T))
     for _ in range(int(rng.integers(0, 6))):
@@ -176,9 +183,11 @@ def random_block(rng, B, F, T, gain):
 
 
 def significance_tolerance(outer, inner, sigma, lags):
-    """How far the significance of a box near the threshold can be from the reference's, from float32
-    rounding. The significance is a sum over N terms of order one (products of inner boxes, in units of
-    their expected rms), divided by about sqrt(N). Relative to each term, the errors are a few times 2^-24."""
+    """How far the significance of a box near the threshold can be from the reference's.
+
+    The difference comes from float32 rounding. The significance is a sum over N terms of order one
+    (products of inner boxes, in units of their expected rms), divided by about sqrt(N). Relative to each
+    term, the errors are a few times 2^-24."""
     nterms = (outer[0] // inner[0]) * (outer[1] // inner[1]) * (1 if (lags is None) else (lags[1] - lags[0] + 1))
     return 1.0e-6 * (np.sqrt(nterms) + sigma)
 
@@ -195,8 +204,9 @@ def _run_gpu(cp, clipper, ctx, intensity, good):
 
 
 def _check_against_reference(cp, rng, args, nblocks, verbose):
-    """One random stream of blocks through the GPU class and the two references: the mask after each block,
-    and the running average in pstate."""
+    """One random stream of blocks through the GPU class and the two references.
+
+    Compares the mask after each block, and the running average in pstate."""
 
     clipper = GpuNestedBoxClipper(**args)
     ctx = make_context(clipper)
@@ -260,8 +270,9 @@ def _check_yaml(args):
 
 
 def _check_refusals():
-    """Arguments that the constructor and from_yaml_dict() must refuse, with a message that names the
-    argument."""
+    """Arguments that the constructor and from_yaml_dict() must refuse.
+
+    They must be refused with a message that names the argument."""
     from .test_pipeline import _expect_raise
 
     ok = dict(nbeams=1, nfreq=64, nt_unpadded=128, nt_postpadding=32, outer=(16, 32), inner=(4, 8), sigma=4.0, lags=None,
@@ -302,8 +313,10 @@ def _check_refusals():
 
 
 def test_gpu_nested_box_clipper(iteration=0, rng=None, verbose=False):
-    """GpuNestedBoxClipper against ReferenceNestedBoxClipper, for a few random choices of the arguments, and
-    its yaml form; on iteration 0, also the arguments that it must refuse."""
+    """GpuNestedBoxClipper against ReferenceNestedBoxClipper, and its yaml form.
+
+    This is for a few random choices of the arguments; on iteration 0, also the arguments that it must
+    refuse."""
 
     try:
         import cupy as cp

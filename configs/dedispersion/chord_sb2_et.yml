@@ -75,7 +75,7 @@ primary_trees:
 # A WriteFiles request may extend into the future, by a bounded amount.
 # In this config, early triggers may extend 448*1024 samples into the future.
 # We add an extra ~5K samples, in case padding is desired.
-# Note: the 'max_samples' bound only applies to WriteFiles requests.
+# Note: the 'future_write_max_samples' bound only applies to WriteFiles requests.
 # StartStream requests can extend arbitrarily far into the future.
 
 future_write_max_samples: 464000

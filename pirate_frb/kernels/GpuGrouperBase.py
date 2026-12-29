@@ -49,10 +49,11 @@ class GpuGrouperBaseInjections:
         self._cpp_process_batch(batch, zeroed_scratch, stream.ptr)
 
     def flush(self, scratch_batch, zeroed_scratch, stream=None):
-        """End the stream: process ``flush_nchunks`` chunks of zeros (one
-        :meth:`process_batch` call per batch), which report the events that the grouper is
-        still holding back. Then :meth:`get_events` returns those calls' lists, followed by
-        None.
+        """End the stream, reporting the events that the grouper is still holding back.
+
+        Processes ``flush_nchunks`` chunks of zeros (one :meth:`process_batch` call per batch),
+        which report those events. Then :meth:`get_events` returns those calls' lists, followed
+        by None.
 
         Must come after a whole chunk (every batch of the last chunk). Afterwards,
         process_batch() and flush() raise.

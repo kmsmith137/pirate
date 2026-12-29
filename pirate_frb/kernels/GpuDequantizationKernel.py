@@ -39,7 +39,7 @@ class GpuDequantizationKernelInjections:
         int4 values: low nibble = even index, high nibble = odd index.
 
         data == -8 is mapped to 0 in the output regardless of scale and
-        offset; see the __init__ docstring above.
+        offset; see the class docstring.
         """
         import cupy as cp
 

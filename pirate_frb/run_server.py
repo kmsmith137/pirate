@@ -330,11 +330,13 @@ def _validate_hardware(config, hw):
 
 
 def check_grouper_mode(grouper, server_config, dedisp_config, no_dedispersion=False, server_yml='', dd_yml=''):
-    """Returns the grouper mode ('in_process', 'external' or 'none', see run_server()), after
-    checking it against the flags, the server config's keys (a dict, see _parse_config()), and
-    the dedispersion config's grouper. The grouper's block, if any, is checked in any mode
-    (GrouperConfig.validate(), with a minimal plan), so a bad block fails at startup. Raises
-    RuntimeError or ValueError; 'server_yml' and 'dd_yml' name the files in the messages."""
+    """Checks the grouper mode against the flags and the configs, and returns it.
+
+    The mode is 'in_process', 'external' or 'none' (see run_server()). It is checked against the
+    flags, the server config's keys (a dict, see _parse_config()), and the dedispersion config's
+    grouper. The grouper's block, if any, is checked in any mode (GrouperConfig.validate(), with a
+    minimal plan), so a bad block fails at startup. Raises RuntimeError or ValueError; 'server_yml'
+    and 'dd_yml' name the files in the messages."""
 
     from .pirate_pybind11 import DedispersionPlan
 

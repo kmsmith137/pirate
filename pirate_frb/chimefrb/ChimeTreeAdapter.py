@@ -1,5 +1,7 @@
-"""ChimeTreeAdapter: the conventions that connect ChimeVarianceEstimator, a port of bonsai's
-running variance estimator, to pirate's dedispersion trees.
+"""ChimeTreeAdapter: the conventions that connect ChimeVarianceEstimator to pirate's trees.
+
+(ChimeVarianceEstimator is a port of bonsai's running variance estimator, and the trees are
+pirate's dedispersion trees.)
 
 The test is test_chime_tree_adapter.py, which checks the conventions against
 ReferenceDedisperser and DedispersionPlan.compute_steady_state_it0(). The spot check
@@ -13,14 +15,18 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 
 
 class ChimeTreeAdapter:
-    """Maps each tree of a pirate DedispersionConfig onto the conventions of
-    :class:`ChimeVarianceEstimator`, which are bonsai's, and maps the estimator's results back
-    onto the tree: the peak-finding weights of :class:`ChimeDedisperser`, and the rows of ``coarse_snr``
-    to zero.
+    """Maps pirate's trees onto the conventions of :class:`ChimeVarianceEstimator`, and back.
 
-    It builds nothing itself: :class:`BonsaiSnrmapWeights` builds the transfer matrix, the
-    variance record and one estimator per tree from its outputs, and runs the per-chunk loop
-    (``weights()`` for the next chunk, ``mask_rows()`` for this one's triggers). So does
+    The estimator's conventions are bonsai's. The adapter maps each tree of a pirate DedispersionConfig
+    onto them, and maps the estimator's results back onto the tree: the peak-finding weights of
+    :class:`ChimeDedisperser`, and the rows of ``coarse_snr`` to zero.
+
+    Constructed from the config, ``ChimeTreeAdapter(config)``. A :class:`BonsaiSnrmapWeights` holds one,
+    as ``adapter``.
+
+    It builds nothing itself: :class:`BonsaiSnrmapWeights` builds the transfer matrix, the variance
+    record and one estimator per tree from its outputs, and runs the per-chunk loop (``weights()``
+    for the next chunk, ``mask_rows()`` for this one's triggers). So does
     :class:`ReferenceBonsaiSnrmapWeights`, outside of a chain.
 
     **The conventions.** One estimator iteration is one chunk, so ``nt_iter`` is the tree's
@@ -71,6 +77,8 @@ class ChimeTreeAdapter:
     - ``wt_shapes`` -- list of ``ntrees`` tuples, ``(1, ndm_wt, nt_wt, N, P)``: the shape of
       :meth:`weights`, which is ``ChimeDedisperser.wt_shapes``.
     - ``ndm_out`` -- list of ``ntrees`` ints: the rows of ``coarse_snr``, and of :meth:`mask_rows`.
+
+
     """
 
     def __init__(self, config, *, nclip0=32):
@@ -132,14 +140,16 @@ class ChimeTreeAdapter:
         self.max_delay = max(int((kw['t_pad'] + kw['dm_offset'] + kw['ndm']) * kw['dsfac']) for kw in self._kwargs)
 
     def estimator_kwargs(self, itree):
-        """The arguments of :class:`ChimeVarianceEstimator` for tree 'itree', other than T and
-        the record: a new dict with keys ``ndm``, ``nt_iter``, ``t_pad``, ``dsfac``, ``nclip``
-        and ``dm_offset``. The estimator's tuning arguments keep their defaults."""
+        """The :class:`ChimeVarianceEstimator` arguments for tree 'itree', but T and the record.
+
+        A new dict with keys ``ndm``, ``nt_iter``, ``t_pad``, ``dsfac``, ``nclip`` and
+        ``dm_offset``. The estimator's tuning arguments keep their defaults."""
         return dict(self._kwargs[self._check_itree(itree, 'estimator_kwargs')])
 
     def weights(self, itree, est):
-        """The peak-finding weights of tree 'itree' for the next chunk, from the estimator's last
-        update.
+        """The peak-finding weights of tree 'itree', from the estimator's last update.
+
+        They are for the next chunk.
 
         Weight cell ``i`` gets ``est.interpolate()`` at its centre, ``i*k + (k-1)/2`` with
         ``k = ndm // ndm_wt``, for each (subband, profile); and 0 where ``est.interpolate()``
@@ -158,6 +168,7 @@ class ChimeTreeAdapter:
         numpy.ndarray
             Shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, N, P)``, float32. A
             read-only view (``np.broadcast_to``) over the time axis.
+
         """
         itree = self._check_estimator(itree, est, 'weights')
         (_, ndm_wt, nt_wt, N, P) = self.wt_shapes[itree]
@@ -177,9 +188,10 @@ class ChimeTreeAdapter:
         return np.broadcast_to(w[None, :, None], self.wt_shapes[itree])
 
     def mask_rows(self, itree, est, flags=None):
-        """The rows of tree 'itree''s ``coarse_snr`` to zero in this chunk, from the estimator's
-        last update: True where any (subband, profile) of a DM bin that the row's DM indices
-        interpolate from has weight 0. Or, with ``flags``, before the update is finished.
+        """The rows of tree 'itree''s ``coarse_snr`` to zero, from the estimator's last update.
+
+        For this chunk: True where any (subband, profile) of a DM bin that the row's DM indices interpolate
+        from has weight 0. Or, with ``flags``, before the update is finished.
 
         Parameters
         ----------

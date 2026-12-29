@@ -46,10 +46,13 @@ def _roundup(n, m):
 
 
 def _layout(tree_nbytes, block_nbytes):
-    """Where the blocks go, given the byte count of everything before the first block (the two
-    header lines and the YAML tree) and each block's data size. Every block's DATA starts on a
-    4096-byte boundary: the space after the tree is padding, and each block but the last is
-    allocated enough extra bytes that the next block's 54-byte header ends on a boundary.
+    """Where the blocks go in the file, given the tree's size and each block's data size.
+
+    'tree_nbytes' is the byte count of everything before the first block (the two header lines
+    and the YAML tree). Every block's DATA starts on a 4096-byte boundary: the space after the
+    tree is padding, and each block but the last is allocated enough extra bytes that the next
+    block's 54-byte header ends on a boundary.
+
     Returns (header_offsets, data_offsets, allocated_sizes, index_offset)."""
     nh = _BLOCK_HEADER.size
     (hdr, dat, alloc) = ([], [], [])
@@ -112,8 +115,9 @@ def _pwrite_all(fd, buf, offset):
 
 
 def _check_xengine_metadata(who, xmd, beam_id, timing):
-    """Checks that X-engine metadata stored in (or for) a snrmap file is its beam's: its beam_ids
-    is [beam_id], and its timing is 'timing' (a dict). Raises ValueError."""
+    """Checks that X-engine metadata stored in (or for) a snrmap file is its beam's.
+
+    That is, its beam_ids is [beam_id], and its timing is 'timing' (a dict). Raises ValueError."""
     if list(xmd.beam_ids) != [beam_id]:
         raise ValueError(f"{who}: the X-engine metadata has beam_ids {list(xmd.beam_ids)}, expected [{beam_id}]"
                          f" (the file's beam_id)")
@@ -124,8 +128,9 @@ def _check_xengine_metadata(who, xmd, beam_id, timing):
 
 
 def _to_host(a):
-    """A numpy view or copy of 'a' (numpy, or a GPU array such as cupy's: copied synchronously
-    on the current stream)."""
+    """A numpy view or copy of 'a', a numpy or GPU array.
+
+    A GPU array (such as cupy's) is copied synchronously on the current stream."""
     if isinstance(a, np.ndarray):
         return a
     if hasattr(a, '__cuda_array_interface__'):
@@ -438,8 +443,10 @@ class SnrMapWriter:
             raise
 
     def abort(self):
-        """Deletes ``filename + '.tmp'`` (the unfinished file). Safe to call more than once, and
-        after :meth:`close`. Called by the context manager on an exception."""
+        """Deletes ``filename + '.tmp'`` (the unfinished file).
+
+        Safe to call more than once, and after :meth:`close`. Called by the context manager on an
+        exception."""
         if self._fd is not None:
             os.close(self._fd)
             self._fd = None
@@ -585,8 +592,9 @@ class SnrMapFile:
             self.verify()
 
     def _parse_tree(self, text, who):
-        """Parses and checks the YAML tree; sets the metadata attributes and self._want. Raises
-        _BadFile for its own checks; the caller wraps anything else."""
+        """Parses and checks the YAML tree; sets the metadata attributes and self._want.
+
+        Raises _BadFile for its own checks; the caller wraps anything else."""
         root = yaml.load(text, Loader=_Loader)
         if not isinstance(root, _Tagged) or (root.tag != _ROOT_TAG) or not isinstance(root.get('pirate_snrmap'), dict):
             raise _BadFile(f'{who}: not a snrmap file (no pirate_snrmap tree)')
@@ -636,6 +644,7 @@ class SnrMapFile:
 
     def verify(self):
         """Checks every array's md5 checksum (reads the whole file, one chunk at a time).
+
         Raises ValueError on a mismatch."""
         for j in range(len(self._want)):
             h = hashlib.md5()
@@ -652,15 +661,17 @@ class SnrMapFile:
         return self._arrays[j]
 
     def coarse_snr(self, itree):
-        """Tree ``itree``'s coarse SNR array: read-only ``np.memmap``, shape ``(nchunks,
-        ndm_out, nt_out)``, the config's dtype (float16 or float32). Raises IndexError for a
-        bad ``itree``."""
+        """Tree ``itree``'s coarse SNR array, memory-mapped.
+
+        A read-only ``np.memmap``, shape ``(nchunks, ndm_out, nt_out)``, the config's dtype
+        (float16 or float32). Raises IndexError for a bad ``itree``."""
         return self._array(2 * self._check_itree(itree))
 
     def argmax_token(self, itree):
-        """Tree ``itree``'s argmax tokens: read-only ``np.memmap``, shape ``(nchunks, ndm_out,
-        nt_out)``, uint32. Decode one with :meth:`decode`. Raises IndexError for a bad
-        ``itree``."""
+        """Tree ``itree``'s argmax tokens, memory-mapped.
+
+        A read-only ``np.memmap``, shape ``(nchunks, ndm_out, nt_out)``, uint32. Decode one with
+        :meth:`decode`. Raises IndexError for a bad ``itree``."""
         return self._array(2 * self._check_itree(itree) + 1)
 
     def _check_itree(self, itree):
@@ -669,18 +680,21 @@ class SnrMapFile:
         return int(itree)
 
     def chunk_seq(self, ichunk):
-        """The FPGA seq (int) at the start of array chunk ``ichunk``:
-        ``(ichunk_first + ichunk) * time_samples_per_chunk * seq_per_frb_time_sample``."""
+        """The FPGA seq (int) at the start of array chunk ``ichunk``.
+
+        This is ``(ichunk_first + ichunk) * time_samples_per_chunk * seq_per_frb_time_sample``."""
         return (self.ichunk_first + int(ichunk)) * int(self.config.time_samples_per_chunk) * self.timing['seq_per_frb_time_sample']
 
     def chunk_time_unix_ns(self, ichunk):
-        """The unix time (int, ns) at the start of array chunk ``ichunk``:
-        ``unix_ns_at_seq_0 + chunk_seq(ichunk) * dt_ns_per_seq``."""
+        """The unix time (int, ns) at the start of array chunk ``ichunk``.
+
+        This is ``unix_ns_at_seq_0 + chunk_seq(ichunk) * dt_ns_per_seq``."""
         return self.timing['unix_ns_at_seq_0'] + self.chunk_seq(ichunk) * self.timing['dt_ns_per_seq']
 
     def xengine_metadata(self):
-        """The X-engine metadata that a grouper converts this file's events with (an
-        XEngineMetadata). It is the stored metadata (``xengine_metadata_yaml``), checked against
+        """The X-engine metadata that a grouper converts this file's events with.
+
+        Returns an XEngineMetadata: the stored metadata (``xengine_metadata_yaml``), checked against
         the file's beam id and timing; or, if there is none (CHIME runs), a minimal one made up
         from the beam id, the timing and the config's frequency zones. The made-up one has no
         beam positions, telescope geometry or noise variances, so it would fail

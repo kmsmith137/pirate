@@ -96,8 +96,9 @@ def random_config(rng):
 
 
 def random_config_r(rng):
-    """Draw (nfreq, nfreq_rfi, nbins, epsilon, weight kind) for the GPU port, with a mask that
-    can express the weights: nfreq_rfi = 1024 at a production draw (random_config()), so that
+    """Draw (nfreq, nfreq_rfi, nbins, epsilon, weight kind) for the GPU port.
+
+    The mask can express the weights: nfreq_rfi = 1024 at a production draw (random_config()), so that
     r = nfreq/nfreq_rfi is 1 or 16, and otherwise r is 1, 2, 3 or 16. The kind is 'binary' at a production
     draw, and otherwise None (a mix of BINARY_KINDS, see random_weights())."""
     (nfreq, nbins, epsilon, kind) = random_config(rng)
@@ -135,8 +136,9 @@ def random_geometry(rng, nfreq):
 
 
 def _weight_column(rng, nfreq, nbins, edges, kind, binary=False):
-    """One (nfreq,) float64 weight column of the given kind. With 'binary', the weight of
-    'single' is 1, so that every weight is 0 or 1."""
+    """One (nfreq,) float64 weight column of the given kind.
+
+    With 'binary', the weight of 'single' is 1, so that every weight is 0 or 1."""
     if kind == 'zero':
         return np.zeros(nfreq)
     if kind == 'single':
@@ -221,8 +223,9 @@ def random_intensity(rng, M, nfreq, nbins, T):
 
 
 def _run_gpu(cp, det, ctx, intensity, good):
-    """Run one GpuSplineDetrender on numpy inputs, where 'good' is a bool mask with det.nfreq_rfi
-    channels; returns the detrended intensity (numpy), and checks that the mask is unchanged."""
+    """Run one GpuSplineDetrender on numpy inputs; returns the detrended intensity (numpy).
+
+    'good' is a bool mask with det.nfreq_rfi channels. Also checks that the mask is unchanged."""
     gi = cp.asarray(intensity)          # a copy: the kernel works in place
     mask = pack_rfi_mask(good)
     gm = cp.asarray(mask)

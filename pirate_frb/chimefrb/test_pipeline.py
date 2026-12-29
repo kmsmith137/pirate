@@ -1,6 +1,8 @@
-"""Tests for Pipeline and RfiMaskPipeline (the containers of the chimefrb port), and for
-GpuPythonTransform (the base class of every transform written in python) together with the
-python side of GpuTransform underneath it.
+"""Tests for Pipeline and RfiMaskPipeline, and for the python side of GpuTransform.
+
+Pipeline and RfiMaskPipeline are the containers of the chimefrb port. The python side of
+GpuTransform is tested together with GpuPythonTransform, the base class of every transform written
+in python.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -60,8 +62,10 @@ from .testutils import (ToyStatefulTransform, default_rng as _default_rng, fill_
 
 
 class _ToyAdd(GpuPythonTransform):
-    """intensity += c. Also has a scratch array, which it fills with NaNs: if this overlaps with the
-    downsampled intensity of an RfiMaskPipeline, then the output is wrong."""
+    """intensity += c, with a scratch array.
+
+    It has a scratch array, which it fills with NaNs: if this overlaps with the downsampled intensity of
+    an RfiMaskPipeline, then the output is wrong."""
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, c):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -174,9 +178,10 @@ class _ToyContainer(GpuContainerBase):
 
 
 class _DuckTransform:
-    """Has every attribute and method of a transform, but subclasses neither GpuPythonTransform
-    nor GpuTransform. A pipeline must refuse it: the base class is where the launch
-    checks live."""
+    """Has every attribute and method of a transform, but neither of the base classes.
+
+    It subclasses neither GpuPythonTransform nor GpuTransform. A pipeline must refuse it: the base
+    class is where the launch checks live."""
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         (self.nbeams, self.nfreq, self.nfreq_rfi) = (nbeams, nfreq, nfreq_rfi)
@@ -193,10 +198,12 @@ class _DuckTransform:
 
 
 class _ToySpy(GpuPythonTransform):
-    """Records what its launch_checked() was handed (the current stream, the device pointers of the two arrays,
-    the mask's dtype, the context, and its beam_ids and t0), then adds 1 to its pstate array, which is how a
-    test sees that the state persists from launch to launch. This is the check of the base class's contract
-    for a python subclass."""
+    """Records what its launch_checked() was handed, then adds 1 to its state.
+
+    It records what it was handed (the current stream, the device pointers of the two arrays, the mask's
+    dtype, the context, and its beam_ids and t0), then adds 1 to its pstate array, which is how a
+    test sees that the state persists from launch to launch. This is the check of the base class's
+    contract for a python subclass."""
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -236,11 +243,12 @@ TOY_CLASSES = [_ToyAdd, _ToyScale, _ToyZeroChannels, _ToyThreshold, _ToyContaine
 
 
 def predict(pipeline, intensity, good):
-    """The closed-form effect of a pipeline of toys on numpy (intensity, good), where 'good' is a
-    bool mask at nfreq_rfi channels: what the toys do, in order, with an RfiMaskPipeline written
-    out -- its transforms see the mean of the good samples of each mask channel (0 where there
-    are none), at full time resolution, and act on the caller's mask, and its changes to that
-    intensity are discarded. Exact on integer data, as long as no threshold is near a mean of
+    """The closed-form effect of a pipeline of toys on numpy (intensity, good).
+
+    'good' is a bool mask at nfreq_rfi channels. The effect is what the toys do, in order, with an
+    RfiMaskPipeline written out -- its transforms see the mean of the good samples of each mask channel
+    (0 where there are none), at full time resolution, and act on the caller's mask, and its changes to
+    that intensity are discarded. Exact on integer data, as long as no threshold is near a mean of
     integers (random_pipeline() keeps them away). Returns (intensity, good), float32 and bool."""
 
     i = intensity.astype(np.float64)
@@ -281,20 +289,23 @@ def predict(pipeline, intensity, good):
 
 
 def random_time_geometry(rng):
-    """A random (nt_unpadded, nt_postpadding): nt_unpadded 32, 64 or 96, and nt_postpadding 0
-    half of the time, else 32 or 64 (testutils.random_nt_postpadding()) -- so that both the
-    plain block and a postpadded one are drawn often, and a postpadding longer than the block
-    sometimes. The toys treat all nt_padded samples alike, so what this exercises is the
-    containers' plumbing of the two numbers (e.g. RfiMaskPipeline's downsampled scratch, which
-    covers nt_padded)."""
+    """A random (nt_unpadded, nt_postpadding), with and without postpadding.
+
+    nt_unpadded is 32, 64 or 96, and nt_postpadding 0 half of the time, else 32 or 64
+    (testutils.random_nt_postpadding()) -- so that both the plain block and a postpadded one are drawn
+    often, and a postpadding longer than the block sometimes. The toys treat all nt_padded samples
+    alike, so what this exercises is the containers' plumbing of the two numbers (e.g.
+    RfiMaskPipeline's downsampled scratch, which covers nt_padded)."""
     nt_unpadded = 32 * int(rng.integers(1, 4))
     return (nt_unpadded, random_nt_postpadding(rng, max_words=2))
 
 
 def random_pipeline(rng):
-    """One random pipeline in the production's shape: a Pipeline holding, in a random order,
-    a _ToyAdd, a _ToyScale, and an RfiMaskPipeline of [_ToyAdd, _ToyThreshold, _ToyZeroChannels],
-    also in a random order, at a random time geometry (random_time_geometry()).
+    """One random pipeline of toys in the production's shape.
+
+    It is a Pipeline holding, in a random order, a _ToyAdd, a _ToyScale, and an RfiMaskPipeline of
+    [_ToyAdd, _ToyThreshold, _ToyZeroChannels], also in a random order, at a random time geometry
+    (random_time_geometry()).
 
     Small integer constants, so that the full-resolution intensity is exact in float32. The
     mean of r integers is a multiple of 1/r, with r = 2, 3 or 4, and the threshold is an integer
@@ -322,9 +333,10 @@ def random_pipeline(rng):
 
 
 def random_data(rng, p):
-    """Integer-valued float32 intensity in 0..100, of the shape of pipeline 'p', and a random mask
-    at nfreq_rfi channels; half of the time, NaN, infinities or large numbers at the masked
-    samples."""
+    """Integer-valued float32 intensity of the shape of pipeline 'p', and a random mask.
+
+    The intensity is in 0..100, and the mask has nfreq_rfi channels; half of the time, there are NaN,
+    infinities or large numbers at the masked samples."""
     intensity = rng.integers(0, 101, size=(p.nbeams, p.nfreq, p.nt_padded)).astype(np.float32)
     good = random_good_samples(rng, p.nbeams, p.nfreq_rfi, p.nt_padded)
     if rng.uniform() < 0.5:
@@ -352,6 +364,7 @@ def _assert_equal(got, want, what):
 
 def _count_transforms(d):
     """Nodes in a pipeline's yaml dict: the transform itself, plus its elements, recursively.
+
     Used to check that a chain came out with the nesting it should have."""
     return 1 + sum(_count_transforms(e) for e in d.get('transforms', []))
 
@@ -488,9 +501,10 @@ def _check_legacy_json():
 
 
 def _check_json2yaml():
-    """'pirate_frb cfrb json2yaml' (its command-line function, through the real parser) writes the RfiMaskPipeline of a
-    legacy json chain, and nothing else, with the command line in the first line. A chain with two of them, or none, is
-    refused."""
+    """'pirate_frb cfrb json2yaml' writes the RfiMaskPipeline of a legacy json chain.
+
+    The test runs its command-line function, through the real parser. It writes nothing else, with the
+    command line in the first line. A chain with two of them, or none, is refused."""
 
     import contextlib
     import io
@@ -653,12 +667,14 @@ def _check_arguments():
 
 
 def _check_base_class(cp):
-    """GpuPythonTransform's contract for a python transform, which goes through the C++ base
-    class and back: launch_checked() runs on the launch stream, sees the caller's arrays (not copies) and
-    context; a failed check names the subclass; a missing launch_checked() is a NotImplementedError; a python
-    class that skips GpuPythonTransform is refused at its first launch; the C++ constructor takes every
-    argument by keyword; check_yaml_keys() checks by class name; and every transform, C++ or
-    python, is a GpuTransform."""
+    """GpuPythonTransform's contract for a python transform.
+
+    A launch goes through the C++ base class and back: launch_checked() runs on the launch stream, sees
+    the caller's arrays (not copies) and context; a failed check names the subclass; a missing
+    launch_checked() is a NotImplementedError; a python class that skips GpuPythonTransform is
+    refused at its first launch; the C++ constructor takes every argument by keyword;
+    check_yaml_keys() checks by class name; and every transform, C++ or python, is a
+    GpuTransform."""
 
     # The arrays are (B, F, T) with T = U + P = nt_padded: a transform with postpadding sees it.
     (B, F, C, U, P) = (2, 64, 16, 96, 32)
@@ -754,10 +770,11 @@ def _check_base_class(cp):
 
 
 def _check_launch_arguments(cp, rng):
-    """What every element of a nested chain is told about the block, over several blocks: a Pipeline
-    holding spies, a nested Pipeline of spies, and an RfiMaskPipeline holding spies and a Pipeline of
-    one more, in a random order. Every spy gets the block's beam_ids and t0 (sometimes unknown), and runs on
-    the launch stream."""
+    """What every element of a nested chain is told about the block, over several blocks.
+
+    The chain is a Pipeline holding spies, a nested Pipeline of spies, and an RfiMaskPipeline holding
+    spies and a Pipeline of one more, in a random order. Every spy gets the block's beam_ids and t0
+    (sometimes unknown), and runs on the launch stream."""
 
     (B, C, r) = (int(rng.integers(1, 4)), 32, 2)
     F = r * C
@@ -835,13 +852,14 @@ def _check_globals(cp):
 
 
 def _check_stateful_toys(cp, rng):
-    """Containers carry each stateful element's own state from block to block: a Pipeline
-    holding two ToyStatefulTransforms and an RfiMaskPipeline holding two more (with different
-    periods, so that their states differ), in a random order, launched on a few random blocks,
+    """Containers carry each stateful element's own state from block to block.
+
+    A Pipeline holding two ToyStatefulTransforms and an RfiMaskPipeline holding two more (with different
+    periods, so that their states differ), in a random order, is launched on a few random blocks,
     against a copy of each toy launched alone, by hand, with a context of its own (the
-    RfiMaskPipeline's downsampling done by hand too). Bitwise: the same cupy code runs on the
-    same arrays in the same order. A container whose elements share state, or that gives an
-    element fresh state at each launch, fails here."""
+    RfiMaskPipeline's downsampling done by hand too). Bitwise: the same cupy code runs on the same
+    arrays in the same order. A container whose elements share state, or that gives an element fresh
+    state at each launch, fails here."""
 
     (B, C, r) = (int(rng.integers(1, 3)), int(rng.choice([32, 64])), int(rng.choice([2, 4])))
     F = r * C
@@ -895,9 +913,10 @@ def _check_stateful_toys(cp, rng):
 
 
 def _check_devices(cp):
-    """Every transform records the CUDA device current at its construction, where its GPU
-    memory is; launch() raises on any other device, or with a context on another device, and a
-    container refuses elements built on another device. With one GPU, only the recording is checked."""
+    """Every transform records the CUDA device current at its construction, where its GPU memory is.
+
+    launch() raises on any other device, or with a context on another device, and a container refuses
+    elements built on another device. With one GPU, only the recording is checked."""
 
     (B, F, C, T) = (1, 64, 64, 64)
     here = cp.cuda.Device().id
@@ -983,9 +1002,10 @@ def _check_container_base(cp):
 
 
 def _check_real_transforms(cp, rng):
-    """One smoke launch of a chain of the real transforms, in the production's shape. Not a
-    correctness check: the transforms have their own tests. It catches a geometry mistake, which the
-    toys, having no C++ side, could not."""
+    """One smoke launch of a chain of the real transforms, in the production's shape.
+
+    Not a correctness check: the transforms have their own tests. It catches a geometry mistake, which
+    the toys, having no C++ side, could not."""
 
     # With postpadding half of the time: the arrays are (B, F, T), T = U + P = nt_padded.
     (B, F, C, T) = (1, 128, 64, 128)
@@ -1014,9 +1034,10 @@ def _check_real_transforms(cp, rng):
 
 
 def _check_example_transform(cp, rng):
-    """ExamplePythonTransform on Gaussian data with eight planted 10-sigma outliers: the eight
-    are masked, nothing within 2.5 sigma of its row mean is, the intensity is untouched, and a
-    NaN at a masked sample changes nothing."""
+    """ExamplePythonTransform on Gaussian data with eight planted 10-sigma outliers.
+
+    The eight are masked, nothing within 2.5 sigma of its row mean is, the intensity is untouched, and
+    a NaN at a masked sample changes nothing."""
 
     (B, F, T) = (2, 16, 256)
     intensity = rng.standard_normal((B, F, T)).astype(np.float32)
@@ -1151,8 +1172,9 @@ def _check_config_files(verbose=False):
 
 
 def test_pipeline(iteration=0, rng=None, verbose=False):
-    """One random pipeline of toy transforms, launched and checked against its closed-form
-    result, then round-tripped through yaml; on iteration 0, also the legacy json reader, the
+    """One random pipeline of toy transforms, launched and checked against its closed-form result.
+
+    It is then round-tripped through yaml; on iteration 0, also the legacy json reader, the
     committed configs/chimefrb/ files, the refused arguments, GpuPythonTransform's contract for a
     python transform, the device rules, a smoke launch of the real transforms, and
     ExamplePythonTransform."""

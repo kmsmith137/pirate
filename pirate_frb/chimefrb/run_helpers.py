@@ -1,6 +1,8 @@
-"""Building blocks for the tools that report on run directories of pirate's offline search
-(ChimeRunReader) or the old CHIME pipeline (BonsaiRunReader): 'pirate_frb cfrb show_run' (one
-run, show_run.py) and 'pirate_frb cfrb compare_runs' (two runs, compare_runs.py).
+"""Building blocks for 'pirate_frb cfrb show_run' and 'pirate_frb cfrb compare_runs'.
+
+These two tools report on run directories of pirate's offline search (ChimeRunReader) or the old
+CHIME pipeline (BonsaiRunReader): show_run on one run (show_run.py), and compare_runs on two
+(compare_runs.py).
 
 Everything here goes through the readers' common accessors (see ChimeRunReader's class
 docstring), so nothing depends on which code made a run, or on its config. Each quantity is
@@ -44,9 +46,11 @@ PULSAR_DM_WINDOW = 2.0
 
 
 class RunError(Exception):
-    """The inputs are unusable: missing or unreadable runs, runs that cannot be compared (of
-    different files or time axes), or trees that do not nest in a common grid. The commands
-    built on this module exit with status 1."""
+    """The inputs are unusable.
+
+    That is: missing or unreadable runs, runs that cannot be compared (of different files or time
+    axes), or trees that do not nest in a common grid. The commands built on this module exit with
+    status 1."""
 
 
 # -------------------------------------------------------------------------------------------------
@@ -85,11 +89,13 @@ def med_range(x, scale=1.0):
 
 
 def pool_map(fn, jobs, nproc):
-    """[fn(*job) for job in jobs], in up to nproc processes. 'fn' must be a module-level
-    function, and the jobs' arguments picklable: the workers are new processes, which import
-    fn's module (about 1 s, for pirate_frb). They also import the caller's __main__ (not in a
-    notebook), so a script that gets here needs an ``if __name__ == '__main__':`` guard;
-    without one, the script runs again inside the worker server."""
+    """[fn(*job) for job in jobs], in up to nproc processes.
+
+    'fn' must be a module-level function, and the jobs' arguments picklable: the workers are new
+    processes, which import fn's module (about 1 s, for pirate_frb). They also import the caller's
+    __main__ (not in a notebook), so a script that gets here needs an
+    ``if __name__ == '__main__':`` guard; without one, the script runs again inside the worker
+    server."""
     if (nproc <= 1) or (len(jobs) <= 1):
         return [fn(*job) for job in jobs]
 
@@ -104,12 +110,14 @@ def pool_map(fn, jobs, nproc):
 
 
 class Hist:
-    """Percentiles of values that can be too many to keep (they are accumulated in one process
-    per beam, and merged): up to NEXACT values are kept, and their percentiles are numpy's;
-    beyond that, a histogram, with linear bins on [lo, hi), or logarithmic bins of |x| from 'lo'
-    to 'hi' with ``log=True``. Values outside go to an underflow or overflow count (and, for log
-    bins, exact zeros to their own count); the percentiles interpolate within a bin, so they are
-    good to a fraction of a bin. Also keeps the count, the exact maximum, and the sum of squares.
+    """Percentiles of values that can be too many to keep.
+
+    The values are accumulated in one process per beam, and merged. Up to NEXACT values are kept,
+    and their percentiles are numpy's; beyond that, a histogram, with linear bins on [lo, hi), or
+    logarithmic bins of |x| from 'lo' to 'hi' with ``log=True``. Values outside go to an underflow
+    or overflow count (and, for log bins, exact zeros to their own count); the percentiles
+    interpolate within a bin, so they are good to a fraction of a bin. Also keeps the count, the
+    exact maximum, and the sum of squares.
     Two Hists of the same bins merge with '+='. With ``log=True``, the values are |x|."""
 
     NEXACT = 100000
@@ -199,8 +207,10 @@ class Hist:
 
 
 def open_run(rundir):
-    """The reader of a run directory: BonsaiRunReader for the old pipeline's (it has
-    runner.json), ChimeRunReader otherwise. Raises RunError if it cannot be read."""
+    """The reader of a run directory, of either code.
+
+    BonsaiRunReader for the old pipeline's (it has runner.json), ChimeRunReader otherwise. Raises
+    RunError if it cannot be read."""
     rundir = os.path.abspath(str(rundir).rstrip('/'))
     try:
         if os.path.exists(os.path.join(rundir, 'runner.json')):
@@ -242,11 +252,12 @@ def tree_summary(run):
 
 
 class Grid:
-    """The common grid of a set of runs of the same files (or of one run): cells of ``dm_cell``
-    x ``nt_cell`` samples, the largest coarse DM cell and the largest coarse time cell of any
-    tree of the runs. Grid row r covers DMs ``(r, r + 1) * dm_cell`` (the origin is DM 0), and
-    grid column j the reported arrival times (at the bottom of the band) ``(j, j + 1) *
-    nt_cell`` samples after the run's first sample.
+    """The common grid of a set of runs of the same files (or of one run).
+
+    Its cells are ``dm_cell`` x ``nt_cell`` samples, the largest coarse DM cell and the largest
+    coarse time cell of any tree of the runs. Grid row r covers DMs ``(r, r + 1) * dm_cell`` (the
+    origin is DM 0), and grid column j the reported arrival times (at the bottom of the band)
+    ``(j, j + 1) * nt_cell`` samples after the run's first sample.
 
     Every tree's coarse cells must nest in grid cells: whole ratios of the cell sizes, DM ranges
     that start and end on grid rows, and whole-cell reporting lags. The constructor raises
@@ -287,9 +298,10 @@ class Grid:
         self.ranges = list(zip(edges[:-1], edges[1:]))
 
     def tree_map(self, g, where='a tree'):
-        """How a tree's coarse cells map to the grid: (first grid row, grid rows, coarse DM cells
-        per grid row, coarse time cells per grid column, lag in coarse cells), checking that they
-        nest."""
+        """How a tree's coarse cells map to the grid, checking that they nest.
+
+        Returns (first grid row, grid rows, coarse DM cells per grid row, coarse time cells per grid
+        column, lag in coarse cells)."""
         ratio = self.dm_cell / g.dm_cell
         kd = int(round(ratio))
         if abs(ratio - kd) > 1e-4 * ratio:
@@ -310,8 +322,9 @@ class Grid:
         return (np.asarray(row) + 0.5) * self.dm_cell
 
     def col_time(self, col):
-        """The reported time at the centre of grid column 'col', in seconds after the run's
-        first sample."""
+        """The reported time at the centre of grid column 'col'.
+
+        In seconds after the run's first sample."""
         return (np.asarray(col) + 0.5) * self.nt_cell * self.dt_sample
 
     def range_of_row(self, row):
@@ -327,8 +340,10 @@ class Grid:
 
 
 def dm_bins(G):
-    """The DM bins of the startup tables: each DM range of the grid split into NDM_BINS bins of
-    whole grid rows, as [(range index, first row, end row)], empty bins left out."""
+    """The DM bins of the startup tables, as [(range index, first row, end row)].
+
+    Each DM range of the grid is split into NDM_BINS bins of whole grid rows; empty bins are left
+    out."""
     out = []
     for (k, (lo, hi)) in enumerate(G.ranges):
         for b in range(NDM_BINS):
@@ -340,9 +355,11 @@ def dm_bins(G):
 
 
 class RunView:
-    """One run on a Grid: its live triggers reduced to the grid, and what the reports need at
-    the grid's rows (liveness, weights), each computed when first asked for. A grid row's DM is
-    its centre, and a tree's value at a grid row is that of its coarse DM cell at that DM."""
+    """One run on a Grid: its live triggers, liveness and weights.
+
+    Holds its live triggers reduced to the grid, and what the reports need at the grid's rows
+    (liveness, weights), each computed when first asked for. A grid row's DM is its centre, and a
+    tree's value at a grid row is that of its coarse DM cell at that DM."""
 
     def __init__(self, run, grid):
         self.run = run
@@ -370,21 +387,23 @@ class RunView:
         return self._grid
 
     def common_values(self):
-        """The grid's values (``grid_values()['val']``), zero outside the grid's common DM range
-        (rows ``row_lo`` to ``row_hi``): what events are found in. A new array."""
+        """The grid's values that events are found in: zero outside the grid's common DM range.
+
+        A new array: ``grid_values()['val']``, zeroed outside rows ``row_lo`` to ``row_hi``."""
         G = self.grid
         rows_ok = np.zeros(G.ngrow, dtype=bool)
         rows_ok[G.row_lo:G.row_hi] = True
         return np.where(rows_ok[:, None], self.grid_values()['val'], 0)
 
     def build_grid(self, block_rows=128):
-        """The run's live triggers (the readers' live_triggers()) reduced to the grid: the maximum
-        over trees, trials and the coarse cells inside each grid cell. A dict of (ngrow, ngcol)
-        arrays: 'val' (float32, zero where the run has no live trigger), and the winner, 'tree'
-        (uint8), 'spec' (uint8, the spectral trial live_triggers() reported, else 0) and 'sub'
-        (int32, the winning coarse cell inside the grid cell, row offset * kt + time offset). A
-        coarse cell with global time index T goes to column (T - lag) // kt; the cells of the first
-        'lag' indices report times before the run, and are dropped."""
+        """The run's live triggers (the readers' live_triggers()) reduced to the grid.
+
+        The reduction is the maximum over trees, trials and the coarse cells inside each grid cell.
+        A dict of (ngrow, ngcol) arrays: 'val' (float32, zero where the run has no live trigger),
+        and the winner, 'tree' (uint8), 'spec' (uint8, the spectral trial live_triggers() reported,
+        else 0) and 'sub' (int32, the winning coarse cell inside the grid cell, row offset * kt +
+        time offset). A coarse cell with global time index T goes to column (T - lag) // kt; the
+        cells of the first 'lag' indices report times before the run, and are dropped."""
         G = self.grid
         val = np.zeros((G.ngrow, G.ngcol), dtype=np.float32)
         tree = np.zeros(val.shape, dtype=np.uint8)
@@ -414,8 +433,9 @@ class RunView:
         return dict(val=val, tree=tree, spec=spec, sub=sub)
 
     def native_cell(self, row, col):
-        """The run's own coarse trigger that won grid cell (row, col): (tree, spectral trial,
-        chunk, coarse DM index, time index in the chunk)."""
+        """The run's own coarse trigger that won grid cell (row, col).
+
+        Returns (tree, spectral trial, chunk, coarse DM index, time index in the chunk)."""
         gv = self.grid_values()
         (i, s, j) = (int(gv['tree'][row, col]), int(gv['spec'][row, col]), int(gv['sub'][row, col]))
         t = self.trees[i]
@@ -465,8 +485,9 @@ class RunView:
         return self._wt[i]
 
     def full_live(self):
-        """(nchunks, ngrow) bool: every trial of every tree that searches the row's DM is live
-        (False where no tree does)."""
+        """(nchunks, ngrow) bool: every trial of every tree that searches the row's DM is live.
+
+        False where no tree searches it."""
         if self._full is None:
             G = self.grid
             full = np.ones((G.nchunks, G.ngrow), dtype=bool)
@@ -489,8 +510,9 @@ class RunView:
         return self._any
 
     def live_for_widths(self, row, widths):
-        """(nchunks,) bool: some trial at grid row 'row' of a width in 'widths' is live; None if
-        the run searches none of those widths there."""
+        """(nchunks,) bool: some trial at grid row 'row' of a width in 'widths' is live.
+
+        None if the run searches none of those widths there."""
         ret = None
         for t in self.covering(row):
             ps = [p for (p, w) in enumerate(t['g'].widths) if any(same_width(w, x) for x in widths)]
@@ -517,20 +539,23 @@ def _shift_time(x, lag):
 
 
 def startup(view):
-    """Per grid row of the grid's common DM range (rows ``row_lo`` to ``row_hi``): the first
-    chunk in which the run is fully live (every trial of every tree that searches the row's DM:
-    RunView.full_live()), and the first in which some trial is live (RunView.any_live()), or
-    nchunks if never. {'full': (nrows,) int, 'any': (nrows,) int}."""
+    """The first chunk in which the run is fully live, and in which it is live at all, per grid row.
+
+    Over the grid's common DM range (rows ``row_lo`` to ``row_hi``): the first chunk in which every
+    trial of every tree that searches the row's DM is live (RunView.full_live()), and the first in
+    which some trial is live (RunView.any_live()), or nchunks if never. {'full': (nrows,) int,
+    'any': (nrows,) int}."""
     G = view.grid
     rows = slice(G.row_lo, G.row_hi)
     return {'full': first_true(view.full_live()[:, rows]), 'any': first_true(view.any_live()[:, rows])}
 
 
 def grid_tmask_counts(view):
-    """The trigger mask on the grid, one measure for runs of either code: per DM range of the
-    grid, (masked, counted) over the (tree, grid row, trial, chunk) where the trial is counted:
-    from its own first live chunk at the row on, masked where it produces no triggers. An
-    (nranges, 2) int64 array.
+    """The trigger mask on the grid, one measure for runs of either code.
+
+    An (nranges, 2) int64 array: per DM range of the grid, (masked, counted) over the (tree, grid
+    row, trial, chunk) where the trial is counted: from its own first live chunk at the row on,
+    masked where it produces no triggers.
 
     Per trial, since a code's trials can start at different times (bonsai's trees overlap and
     start minutes apart), and a trial that has started and then stops producing triggers is
@@ -548,8 +573,10 @@ def grid_tmask_counts(view):
 
 
 def tmask_own_text(owns):
-    """The text of a run set's own trigger_mask_percentage(), one per beam: the mean over beams
-    of 'all', and for bonsai of its two measures ('any_trial', 'per_trial')."""
+    """The text of a run set's own trigger_mask_percentage(), averaged over beams.
+
+    'owns' has one per beam. The mean is of 'all', and for bonsai of its two measures ('any_trial',
+    'per_trial')."""
 
     def mean_pct(v):
         v = [x for x in v if x is not None]
@@ -561,24 +588,28 @@ def tmask_own_text(owns):
 
 
 def tmask_grid_text(G, counts):
-    """The text of the trigger mask on the grid, per DM range, from grid_tmask_counts() (of one
-    beam, or summed over beams)."""
+    """The text of the trigger mask on the grid, per DM range, from grid_tmask_counts().
+
+    The counts are of one beam, or summed over beams."""
     return ', '.join(f'{G.range_text(k)}: {100.0 * counts[k, 0] / counts[k, 1]:.3f}%' if counts[k, 1] else f'{G.range_text(k)}: -'
                      for k in range(len(G.ranges)))
 
 
 def tmask_beam_text(own, counts):
-    """One beam's trigger mask in a few words: its own percentage (bonsai's 'any_trial'), and on
-    the grid over every DM range."""
+    """One beam's trigger mask in a few words.
+
+    Gives its own percentage (bonsai's 'any_trial'), and that on the grid over every DM range."""
     v = own['any_trial']['all'] if ('any_trial' in own) else own['all']
     (m, n) = counts.sum(axis=0)
     return f'own {"-" if v is None else "%.3f%%" % v}, grid {"-" if not n else "%.3f%%" % (100.0 * m / n)}'
 
 
 def global_max(view):
-    """The run's largest live trigger on the grid: a dict with 'snr', the grid cell ('row',
-    'col') and its centre ('dm', 'time' in seconds after the run's first sample), the winning
-    'tree', and 'winner', the reader's winner() of the trigger (None if nothing is live)."""
+    """The run's largest live trigger on the grid.
+
+    A dict with 'snr', the grid cell ('row', 'col') and its centre ('dm', 'time' in seconds after
+    the run's first sample), the winning 'tree', and 'winner', the reader's winner() of the trigger
+    (None if nothing is live)."""
     gv = view.grid_values()['val']
     G = view.grid
     j = int(np.argmax(gv))
@@ -613,8 +644,10 @@ class Event:
 
 
 def _components(n, ei, ej):
-    """Connected components of n nodes joined by edges (ei[k], ej[k]): each node's label is the
-    smallest node of its component (hooking and pointer jumping, all in numpy)."""
+    """Connected components of n nodes joined by edges (ei[k], ej[k]).
+
+    Each node's label is the smallest node of its component (hooking and pointer jumping, all in
+    numpy)."""
     lab = np.arange(n)
     while True:
         old = lab.copy()
@@ -659,8 +692,9 @@ def find_events(val, thresh):
 
 
 def pulsar_cell(views):
-    """The time cell of the pulsar series (pulsar_series()) for a set of runs on one grid, in
-    samples: the finest tree resolution that every run has, i.e. the largest over the runs of
+    """The time cell of pulsar_series(), in samples, for a set of runs on one grid.
+
+    This is the finest tree resolution that every run has, i.e. the largest over the runs of
     their finest coarse time cell. Raises RunError if a tree's time cell does not nest with it."""
     nt_s = max(min(t['g'].nt_cell for t in v.trees) for v in views)
     for v in views:
@@ -671,10 +705,12 @@ def pulsar_cell(views):
 
 
 def pulsar_series(view, dm, nt_s):
-    """A run's largest live trigger within PULSAR_DM_WINDOW of 'dm', over every tree, per time cell
-    of nt_s samples (by reported time): (series, winners), winners an (n, 5) int array of
-    (tree, spectral trial, chunk, coarse DM index, time index), -1 where nothing is live. A tree's
-    coarse time cell must divide nt_s or be a multiple of it."""
+    """A run's largest live trigger near a pulsar's DM, per time cell of nt_s samples.
+
+    The maximum is within PULSAR_DM_WINDOW of 'dm', over every tree, and the cells are by reported
+    time. Returns (series, winners), winners an (n, 5) int array of (tree, spectral trial, chunk,
+    coarse DM index, time index), -1 where nothing is live. A tree's coarse time cell must divide
+    nt_s or be a multiple of it."""
     run = view.run
     G = view.grid
     U = G.nchunks * G.nt_chunk // nt_s
@@ -718,8 +754,9 @@ def series_winner(view, w):
 
 
 def find_pulses(series, cell_seconds, period):
-    """The maxima of a pulsar series above PULSAR_MIN_SNR, brightest first, at most one per half
-    period: a sorted array of cell indices."""
+    """The pulses in a pulsar series: a sorted array of cell indices.
+
+    They are the maxima above PULSAR_MIN_SNR, brightest first, at most one per half period."""
     order = np.argsort(-series, kind='stable')
     order = order[series[order] > PULSAR_MIN_SNR]
     blocked = np.zeros(series.size, dtype=bool)

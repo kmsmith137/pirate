@@ -16,8 +16,9 @@ BLOCK = 32
 
 
 def philox4x32_10(ctr, key):
-    """The counter-based random number generator Philox4x32-10 (Salmon et al, SC11), which
-    maps a 128-bit counter and a 64-bit key to 128 random bits.
+    """The counter-based random number generator Philox4x32-10 (Salmon et al, SC11).
+
+    It maps a 128-bit counter and a 64-bit key to 128 random bits.
 
     Parameters
     ----------
@@ -105,11 +106,15 @@ def fill_uniform(seed, beam_id, freqs, t0, nt):
 
 
 class ReferenceBonsaiMaskFillingKernel:
-    """Numpy reference for BonsaiMaskFillingKernel, whose docstring defines the operation and
-    the constructor arguments.
+    """Numpy reference for BonsaiMaskFillingKernel.
+
+    The kernel's docstring defines the operation and the constructor arguments, except
+    ``w_cutoff``. The kernel takes an RFI mask; this class takes real-valued weights, as the old
+    code does, and replaces a sample whose weight is not above ``w_cutoff``. On weights 0 and 1,
+    with ``0 <= w_cutoff < 1``, it is the kernel's operation.
 
     float64 arithmetic, except that the comparison of a weight with the cutoff is made in
-    float32, against ``float32(w_cutoff)``, as it is in the kernel and in the old code. The
+    float32, against ``float32(w_cutoff)``, as it is in the old code. The
     random numbers are exactly the kernel's, so its filled samples can be compared with the
     kernel's one by one.
 
@@ -129,6 +134,7 @@ class ReferenceBonsaiMaskFillingKernel:
 
     def apply(self, state, intensity, weights, beam_id, t0):
         """Returns ``(out, new_state)``, both float64, of shapes (nfreq, nt) and (3, nfreq).
+
         Does not modify its arguments."""
 
         shape = (self.nfreq, self.nt)

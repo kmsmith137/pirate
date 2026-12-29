@@ -12,8 +12,10 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 
 def normalize_channels(intensity, good):
-    """Step 1: the intensity divided by its rms per (beam, channel), over the good samples, and 0
-    at masked samples. No mean is subtracted. Shapes (B, F, T)."""
+    """Step 1: the intensity divided by its rms per (beam, channel).
+
+    The rms is over the good samples, and the result is 0 at masked samples. No mean is subtracted.
+    Shapes (B, F, T)."""
     x = np.where(good, intensity, 0.0).astype(np.float64)
     n = np.maximum(good.sum(axis=2, keepdims=True), 1)
     rms = np.sqrt((x * x).sum(axis=2, keepdims=True) / n)
@@ -21,17 +23,21 @@ def normalize_channels(intensity, good):
 
 
 def inner_box_sums(a, outer, inner):
-    """The sums of 'a', shape (B, F, T), over the inner boxes of every outer box: shape
-    (B, F', T', MF, MT). Outer box (i, j) starts at channel i*(Fo/2) and time j*(To/2), F' and T'
-    count the boxes that fit into the array, and MF x MT are the inner boxes of one outer box."""
+    """The sums of 'a', shape (B, F, T), over the inner boxes of every outer box.
+
+    The result has shape (B, F', T', MF, MT). Outer box (i, j) starts at channel i*(Fo/2) and time
+    j*(To/2), F' and T' count the boxes that fit into the array, and MF x MT are the inner boxes of
+    one outer box."""
     ((Fo, To), (Fi, Ti)) = (outer, inner)
     boxes = sliding_window_view(a, (Fo, To), axis=(1, 2))[:, ::Fo//2, ::To//2]
     return boxes.reshape(boxes.shape[:3] + (Fo//Fi, Fi, To//Ti, Ti)).sum(axis=(4, 6))
 
 
 def box_significance(s, good, outer, inner, lags):
-    """Steps 2-4: the significance of every outer box, shape (B, F', T') (see inner_box_sums()), and
-    minus infinity for a box without data. 's' are the normalized samples, 0 where masked."""
+    """Steps 2-4: the significance of every outer box, shape (B, F', T').
+
+    (See inner_box_sums() for the shape.) It is minus infinity for a box without data. 's' are the
+    normalized samples, 0 where masked."""
     S = inner_box_sums(s, outer, inner)
     n = inner_box_sums(good.astype(np.float64), outer, inner)
 
@@ -52,9 +58,10 @@ def box_significance(s, good, outer, inner, lags):
 
 
 class ReferenceNestedBoxClipper:
-    r"""Numpy reference for GpuNestedBoxClipper (src_lib/chimefrb/NestedBoxClipper.cu), in float64,
-    with the same parameters. Box sizes are (channels, time samples): ``outer`` = (Fo, To) and
-    ``inner`` = (Fi, Ti).
+    r"""Numpy reference for GpuNestedBoxClipper (src_lib/chimefrb/NestedBoxClipper.cu).
+
+    In float64, with the same parameters. Box sizes are (channels, time samples): ``outer`` =
+    (Fo, To) and ``inner`` = (Fi, Ti).
 
     1. Each channel is divided by its rms over the good samples of the whole block. No mean is
        subtracted: the data are assumed to be detrended.
@@ -98,9 +105,11 @@ class ReferenceNestedBoxClipper:
         return None if (self.memory is None) else np.zeros((nbeams, nfreq // (self.outer[0] // 2)))
 
     def apply(self, intensity, good, state=None):
-        """Run the clipper on one block. 'intensity' and the bool mask 'good' have shape (B, F, T), and T can
-        be longer than nt_unpadded (the postpadding). Returns the new mask, and the new state.
-        The arguments are not modified."""
+        """Run the clipper on one block.
+
+        'intensity' and the bool mask 'good' have shape (B, F, T), and T can be longer than
+        nt_unpadded (the postpadding). Returns the new mask, and the new state. The arguments are
+        not modified."""
 
         (B, F, T) = intensity.shape
         (Fo, To) = self.outer

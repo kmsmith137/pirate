@@ -8,8 +8,9 @@ from ..pirate_pybind11 import FrbSnrMap
 
 @ksgpu.inject_methods(FrbSnrMap)
 class FrbSnrMapInjections:
-    """The SNR map of one time chunk, for one batch of beams: for each dedispersion tree, a
-    coarse SNR array and an argmax token array.
+    """The SNR map of one time chunk, for one batch of beams.
+
+    For each dedispersion tree, it holds a coarse SNR array and an argmax token array.
 
     Obtained from GpuDedisperser.get_output() or OfflineDedisperser.dedisperse(), passed to a
     PythonGrouper's hook (``_process_batch(batch)``), or built from your own GPU arrays with

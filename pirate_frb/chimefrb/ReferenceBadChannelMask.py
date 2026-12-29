@@ -1,5 +1,6 @@
-"""Numpy reference for GpuBadChannelMask, and badchannel_keep(): the conversion from MHz
-ranges to channels.
+"""Numpy reference for GpuBadChannelMask, and the conversion from MHz ranges to channels.
+
+The conversion is badchannel_keep().
 
 rf_pipelines::badchannel_mask zeroes whole frequency channels, chosen by a list of (freq_lo,
 freq_hi) ranges in MHz. The zeroing is trivial. The conversion from MHz to channel indices is
@@ -25,8 +26,9 @@ FUDGE = 1.0e-3
 
 
 def badchannel_keep(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz):
-    """The per-channel ``keep`` array that rf_pipelines::badchannel_mask derives from a list
-    of MHz ranges.
+    """The per-channel ``keep`` array for a list of MHz ranges, by the old code's rule.
+
+    The old code is rf_pipelines::badchannel_mask, which derives the array from the ranges.
 
     Channel 0 is the HIGHEST frequency: channel ``i`` holds the frequencies ``x`` whose
     channel coordinate ``u(x) = (freq_hi_MHz - x) * nfreq / (freq_hi_MHz - freq_lo_MHz)``
@@ -126,13 +128,12 @@ def badchannel_keep(mask_ranges, nfreq, freq_lo_MHz, freq_hi_MHz):
 
 
 class ReferenceBadChannelMask:
-    """Numpy reference for GpuBadChannelMask (src_lib/chimefrb/BadChannelMask.cu): zeroes
-    the weights of every channel whose ``keep`` entry is 0.
+    """Numpy reference for GpuBadChannelMask (src_lib/chimefrb/BadChannelMask.cu).
 
-    Trivial on purpose. The part of badchannel_mask that is hard to get right is the
-    conversion from MHz ranges, and its references are the old code
-    (misc/chimefrb/spot_checks/rfi_badchannel_mask/) and a second statement of the rule
-    (test_badchannel_mask.keep_by_rule()), not a second implementation.
+    Zeroes the weights of every channel whose ``keep`` entry is 0. Trivial on purpose. The part of
+    badchannel_mask that is hard to get right is the conversion from MHz ranges, and its references
+    are the old code (misc/chimefrb/spot_checks/rfi_badchannel_mask/) and a second statement of the
+    rule (test_badchannel_mask.keep_by_rule()), not a second implementation.
     """
 
     def __init__(self, keep):
@@ -146,6 +147,7 @@ class ReferenceBadChannelMask:
 
     def apply(self, weights):
         """Returns a copy of 'weights', shape (B, F, T), with every masked channel set to 0.
+
         Does not modify its argument."""
 
         w = np.array(weights, copy=True)

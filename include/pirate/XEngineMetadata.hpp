@@ -92,8 +92,9 @@ struct XEngineMetadata
     //   dt_ns_per_seq:            nanoseconds per seq tick.
     //   seq_per_frb_time_sample:  seq ticks per FRB time sample.
     //
-    // These fields are currently opaque to pirate (passed through the protocol
-    // for downstream code).
+    // pirate uses seq_per_frb_time_sample to convert seq numbers to time chunks, and
+    // dt_ns_per_seq to compute the time sample length. It uses unix_ns_at_seq_0 only for
+    // absolute times (e.g. in ASDF files).
 
     long unix_ns_at_seq_0 = 0;
     long dt_ns_per_seq = 0;

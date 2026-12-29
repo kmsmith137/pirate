@@ -1,6 +1,8 @@
-"""The interface every chimefrb transform follows, and the helpers behind it: turning a yaml
-or legacy-json ``class_name`` into a class, the axis strings, and the yaml/json file functions.
-Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed RFI mask.
+"""The interface every chimefrb transform follows, and the helpers behind it.
+
+The helpers: turning a yaml or legacy-json ``class_name`` into a class, the axis strings, and the
+yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`, for the bit-packed
+RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
 :class:`Pipeline` or :class:`RfiMaskPipeline` can run. Eleven are C++, on that class directly:
@@ -132,7 +134,9 @@ CHIME_FREQ_RANGE = (400.0, 800.0)
 
 
 def source_configs_dir():
-    """``configs/chimefrb/`` in pirate's source tree: the committed pipelines. ``configs/`` is not packaged, so the directory exists only in an
+    """The directory ``configs/chimefrb/`` in pirate's source tree.
+
+    It holds the committed pipelines. ``configs/`` is not packaged, so the directory exists only in an
     editable install (as in a development workspace); a caller that may run elsewhere checks."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                         'configs', 'chimefrb')
@@ -154,8 +158,10 @@ def _array_module(x, name):
 
 
 def pack_rfi_mask(good):
-    """Pack a boolean array (True = good data) into an RFI mask, the array that a kernel takes
-    as ``rfi_mask``. The inverse is :func:`unpack_rfi_mask`.
+    """Pack a boolean array (True = good data) into an RFI mask.
+
+    The RFI mask is the array that a kernel takes as ``rfi_mask``. The inverse is
+    :func:`unpack_rfi_mask`.
 
     The mask has one bit per time sample, and a set bit means good data. Time sample ``t`` is
     bit ``t % 32`` (least significant first) of word ``t // 32``.
@@ -188,8 +194,9 @@ def pack_rfi_mask(good):
 
 
 def unpack_rfi_mask(rfi_mask, nfreq=None):
-    """Unpack an RFI mask into a boolean array (True = good data). The inverse of
-    :func:`pack_rfi_mask`, which describes the format.
+    """Unpack an RFI mask into a boolean array (True = good data).
+
+    The inverse of :func:`pack_rfi_mask`, which describes the format.
 
     Parameters
     ----------
@@ -234,8 +241,9 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
 
 
 def resolve_class(class_name, classes=None):
-    """The transform class named ``class_name`` (section "how a class_name becomes a class"
-    in the module docstring).
+    """The transform class named ``class_name``.
+
+    See the section "how a class_name becomes a class" in the module docstring.
 
     Parameters
     ----------
@@ -402,9 +410,10 @@ IGNORED_JSON_CLASSES = frozenset([
 
 
 def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-    """Build the transform that one element of a legacy rf_pipelines json describes, at the
-    given geometry -- or return None if the element is one of :data:`IGNORED_JSON_CLASSES`,
-    or a ``mask_counter`` that is not the marked extraction point.
+    """Build the transform that one element of a legacy rf_pipelines json describes.
+
+    It is built at the given geometry. Returns None if the element is one of
+    :data:`IGNORED_JSON_CLASSES`, or a ``mask_counter`` that is not the marked extraction point.
 
     A whole file should go through :func:`legacy_chain_from_json`, which does the marking;
     called on an unmarked tree, this skips every ``mask_counter``.
@@ -435,8 +444,10 @@ def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
 
 
 def _legacy_leaves(d):
-    """The leaf elements of a legacy json tree, in document order: a 'pipeline' yields its
-    elements' leaves, a 'wi_sub_pipeline' its sub-pipeline's, anything else itself."""
+    """The leaf elements of a legacy json tree, in document order.
+
+    A 'pipeline' yields its elements' leaves, a 'wi_sub_pipeline' its sub-pipeline's, anything
+    else itself."""
 
     name = d.get('class_name') if isinstance(d, dict) else None
     if name == 'pipeline':
@@ -449,10 +460,12 @@ def _legacy_leaves(d):
 
 
 def legacy_clipper_nt_chunk(d):
-    """The ``nt_chunk`` that the clippers (``intensity_clipper``, ``std_dev_clipper``) of a
-    legacy json tree agree on, ignoring the ones with 0 (which meant "the whole block"); None if
-    every clipper has 0, or there is none. Raises ValueError if two clippers disagree: in
-    pirate a clipper's chunk is the block, so such a chain has no single block length."""
+    """The ``nt_chunk`` that the clippers of a legacy json tree agree on, or None.
+
+    The clippers are ``intensity_clipper`` and ``std_dev_clipper``. The ones with 0 (which meant
+    "the whole block") are ignored; None if every clipper has 0, or there is none. Raises
+    ValueError if two clippers disagree: in pirate a clipper's chunk is the block, so such a chain
+    has no single block length."""
     values = {}
     for e in _legacy_leaves(d):
         if isinstance(e, dict) and (e.get('class_name') in ('intensity_clipper', 'std_dev_clipper')):
@@ -466,8 +479,9 @@ def legacy_clipper_nt_chunk(d):
 
 
 def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
-    """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given
-    geometry: the entry point for a legacy file (``Pipeline.read_json_file`` and
+    """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given geometry.
+
+    This is the entry point for a legacy file (``Pipeline.read_json_file`` and
     ``pirate_frb cfrb json2yaml`` both come here).
 
     THE BLOCK LENGTH. A legacy chain has no geometry of its own, but its clippers carry an
@@ -534,8 +548,9 @@ CHIME_DT_SAMPLE = 0.00098304
 
 
 def check_json_keys(d, class_name, required):
-    """Check that a legacy json element has the expected ``class_name`` and carries every
-    key in ``required`` (extra keys are allowed: old files sometimes carry more)."""
+    """Check the ``class_name`` of a legacy json element, and that it has every key in ``required``.
+
+    Extra keys are allowed: old files sometimes carry more."""
 
     if d.get('class_name') != class_name:
         raise ValueError(f"expected legacy class_name {class_name!r}, got {d.get('class_name')!r}")
@@ -567,8 +582,9 @@ def axis_from_json(s):
 
 
 def pipeline_yaml_header(class_name, from_json=False):
-    """The comment that Pipeline/RfiMaskPipeline.write_yaml_file() and 'pirate_frb cfrb
-    json2yaml' put at the top of a file: what the file is, and how to use it.
+    """The comment at the top of a chain's yaml file: what the file is, and how to use it.
+
+    Pipeline/RfiMaskPipeline.write_yaml_file() and 'pirate_frb cfrb json2yaml' put it there.
 
     ``class_name`` must be the file's top-level ``class_name`` ('Pipeline' or
     'RfiMaskPipeline'), since that is the class whose ``read_yaml_file()`` accepts the
@@ -593,8 +609,10 @@ def pipeline_yaml_header(class_name, from_json=False):
 
 
 def _checked_seed(seed, what):
-    """The seed, from a pipeline file or an argument ('what' says which, for the
-    message): an integer in [0, 2**64), as BonsaiMaskFillingKernel takes it."""
+    """The seed as a python int, after checking that it is an integer in [0, 2**64).
+
+    That is what BonsaiMaskFillingKernel takes. The seed is from a pipeline file or an argument ('what'
+    says which, for the message)."""
     try:
         s = operator.index(seed)    # a python or numpy integer, not a float
     except TypeError:
@@ -615,9 +633,11 @@ YAML_INDENT = 4
 
 
 class _YamlDumper(yaml.SafeDumper):
-    """yaml.SafeDumper, except that a list of scalars is written inline (``freq_range: [400.0,
-    800.0]``, one ``[lo, hi]`` per mask range), and so is a mapping whose values are scalars or
-    lists of scalars, which is how a transform's parameters end up on one line
+    """yaml.SafeDumper, but with lists and mappings of scalars written inline.
+
+    A list of scalars is written inline (``freq_range: [400.0, 800.0]``, one ``[lo, hi]`` per mask
+    range), and so is a mapping whose values are scalars or lists of scalars, which is how a
+    transform's parameters end up on one line
 
         - {class_name: GpuStdDevClipper, axis: freq, sigma: 3.0, Df: 1, Dt: 1, two_pass: true}
 
@@ -648,9 +668,10 @@ _YamlDumper.add_representer(dict, _represent_dict)
 
 
 def yaml_string(data, header=None, width=None):
-    """``data`` (a plain dict, e.g. a ``to_yaml_dict()``) as yaml text, keys in their natural
-    order and each transform's parameters inline (:class:`_YamlDumper`), preceded by
-    ``header`` (a string of ``#`` comment lines, ending in a newline -- see
+    """The plain dict ``data`` (e.g. a ``to_yaml_dict()``) as yaml text.
+
+    Keys are in their natural order, and each transform's parameters inline (:class:`_YamlDumper`).
+    The text is preceded by ``header`` (a string of ``#`` comment lines, ending in a newline -- see
     :func:`pipeline_yaml_header`) if one is given.
 
     ``width`` is the wrap column, defaulting to :data:`YAML_WIDTH`. Note that pyyaml ignores

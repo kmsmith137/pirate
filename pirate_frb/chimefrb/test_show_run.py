@@ -33,8 +33,10 @@ SECTIONS = ('show_run:', 'Cost', 'Front end', 'Startup', 'Normalization', 'Trigg
 
 
 def _liveness_by_hand(run, dm_cell, row_lo, row_hi):
-    """Per grid row from row_lo to row_hi and chunk: (fully live, some trial live), two (nrows,
-    nchunks) bool arrays (see the module docstring)."""
+    """Which trials are live, per grid row from row_lo to row_hi and chunk.
+
+    Returns (fully live, some trial live), two (nrows, nchunks) bool arrays (see the module
+    docstring)."""
     tls = [np.asarray(run.trial_live(i)) for i in range(run.ntrees)]
     full = np.zeros((row_hi - row_lo, run.nchunks), dtype=bool)
     some = np.zeros((row_hi - row_lo, run.nchunks), dtype=bool)
@@ -61,8 +63,10 @@ def _first(x, n):
 
 
 def _grid_ranges_by_hand(runs):
-    """The grid of a run set of one config, from its trees: (DM cell, time cell, first row, end
-    row, DM ranges as (lo, hi) rows split at every tree's boundaries)."""
+    """The grid of a run set of one config, from its trees.
+
+    Returns (DM cell, time cell, first row, end row, DM ranges as (lo, hi) rows split at every
+    tree's boundaries)."""
     geoms = [runs[0].tree_geometry(i) for i in range(runs[0].ntrees)]
     dm_cell = max(g.dm_cell for g in geoms)
     nt_cell = max(g.nt_cell for g in geoms)
@@ -73,8 +77,10 @@ def _grid_ranges_by_hand(runs):
 
 
 def _check_report(runset, runs, rng, tag, pulsar=None):
-    """Runs show_run on the run set, and checks the startup per DM bin and the event rates
-    against brute force. 'runs' are the readers of its beams, in order. Returns the report."""
+    """Runs show_run on the run set, and checks its report against brute force.
+
+    Checks the startup per DM bin and the event rates. 'runs' are the readers of its beams, in order.
+    Returns the report."""
     from .run_helpers import NDM_BINS, Grid
     from .show_run import event_rates, show_beam, show_run, startup_bins
     from .test_compare_runs import _events_by_hand, _grid_by_hand
@@ -144,8 +150,10 @@ def _check_report(runset, runs, rng, tag, pulsar=None):
 
 
 def _random_bonsai_set(rng, root):
-    """1 to 3 beams in the old format under 'root', with the same trees (nesting in a grid),
-    each with its own data and sometimes its own length. Returns the beams' directories."""
+    """A random run set of 1 to 3 beams in the old format, under 'root'.
+
+    The beams have the same trees (nesting in a grid), each with its own data and sometimes its own
+    length. Returns the beams' directories."""
     from .test_compare_runs import _random_nesting_trees, write_bonsai_run
 
     nt_chunk = int(2 ** rng.integers(4, 8))
@@ -272,8 +280,9 @@ def test_show_run_pirate(iteration=0, rng=None):
 
 
 def test_show_run(iteration=0):
-    """Both tests, one random case each (the pirate one, which makes a run on the GPU, in every
-    other iteration)."""
+    """Both tests, one random case each.
+
+    The pirate one, which makes a run on the GPU, runs in every other iteration."""
     test_show_run_bonsai(iteration)
     if iteration % 2 == 1:
         test_show_run_pirate(iteration)

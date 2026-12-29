@@ -1,5 +1,6 @@
-"""Randomized unit test for the two functions that convert a bit-packed RFI mask, pack_rfi_mask()
-and unpack_rfi_mask() in utils.py.
+"""Randomized unit test for the two functions that convert a bit-packed RFI mask.
+
+The functions are pack_rfi_mask() and unpack_rfi_mask() in utils.py.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 

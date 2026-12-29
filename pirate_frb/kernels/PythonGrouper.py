@@ -9,8 +9,10 @@ from ..pirate_pybind11 import FrbEventList
 
 @ksgpu.inject_methods(PythonGrouper)
 class PythonGrouperInjections:
-    """A GpuGrouperBase whose work is done in python. Subclass it, and implement one hook,
-    ``_process_batch(batch)``, which returns the batch's events.
+    """A GpuGrouperBase whose work is done in python, by a subclass.
+
+    Subclass it, and implement one hook, ``_process_batch(batch)``, which returns the batch's
+    events.
 
     PythonGrouper does the rest: it checks each batch against the plan, runs the hook on the
     caller's CUDA stream, waits for the GPU work that the hook queued, sets the event list's
@@ -256,10 +258,10 @@ class PythonGrouperInjections:
             itree_h, ibeam_h, idm_h, it, argmax_token_h.astype(np.uint32), snr_h)
 
     def steady_state_mask(self, itree, ichunk):
-        """Return a cupy bool mask of shape (ndm_out, nt_out) for tree 'itree' and zero-based
-        chunk 'ichunk'.
+        """Return a mask of the steady-state outputs of one tree, in one chunk.
 
-        The mask is True where the output element (ichunk, idm, it) is steady-state, i.e.
+        The mask is a cupy bool array of shape (ndm_out, nt_out), for tree 'itree' and zero-based
+        chunk 'ichunk'. It is True where the output element (ichunk, idm, it) is steady-state, i.e.
         unaffected by the zero-padding before the start of the acquisition: ``ichunk * nt_out +
         it >= plan.compute_steady_state_it0(itree)[idm]``. It doesn't depend on the beam.
 

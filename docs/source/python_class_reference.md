@@ -31,6 +31,7 @@ classes/AssembledFrameAllocator
 classes/AssembledFrameSet
 classes/BumpAllocator
 classes/ChordIncoherentFile
+classes/CudaStreamPool
 classes/DedispersionConfig
 classes/DedispersionPlan
 classes/DedispersionTree

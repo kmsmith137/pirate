@@ -479,7 +479,8 @@ struct ReferenceDedisperserBase
     // Length ntrees, constructed from plan->stage2_pf_params verbatim. NOTE their argmax
     // tokens carry an extra-DM index 'mu' (K = pf_kernels[itree]->K bits, in the token's
     // fourth byte) alongside the tree's own multiplet index m -- which is what makes the
-    // tokens identical to a cdd2 kernel's. K is zero except in early-trigger trees.
+    // tokens identical to a cdd2 kernel's. K can be nonzero in any tree: early
+    // triggers raise it, and so does a short config.frequency_subband_counts.
     std::vector<std::shared_ptr<ReferencePeakFindingKernel>> pf_kernels;
 
     // To process multiple chunks, call the dedisperse() method in a loop.

@@ -1,15 +1,18 @@
-"""TreeGeometry: what one tree of a run searches, and how its coarse triggers are laid out, in
-the terms that the two run readers (ChimeRunReader, BonsaiRunReader) share."""
+"""TreeGeometry: what one tree of a run searches, and how its coarse triggers are laid out.
+
+Both are in the terms that the two run readers (ChimeRunReader, BonsaiRunReader) share."""
 
 from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
 class TreeGeometry:
-    """One tree of a run, described the same way for pirate's runs (:class:`ChimeRunReader`)
-    and the old pipeline's (:class:`BonsaiRunReader`); their ``tree_geometry(itree)`` returns
-    it. Everything that compares runs of either code works from this and the readers' common
-    accessors, never from a code's own parameters.
+    """One tree of a run, described the same way for pirate's runs and the old pipeline's.
+
+    The ``tree_geometry(itree)`` of the two run readers (:class:`ChimeRunReader` for pirate's runs,
+    :class:`BonsaiRunReader` for the old pipeline's) returns it. Everything that compares runs of
+    either code works from this and the readers' common accessors, never from a code's own
+    parameters.
 
     The coarse triggers of a tree form an array ``(nchunks, ndm, nt_per_chunk)``:
 

@@ -153,7 +153,7 @@ class ToyGrouper(PythonGrouper):
 
 To run it:
 
- - In a grouper process, fed by a search started with `-e` (see `notes/quick_start.md`):
+ - In a grouper process, fed by a search started with `-x` (see [`notes/quick_start.md`](quick_start.md)):
    ```
    pirate_frb run grouper -c configs/grouper/toy.yml -s 127.0.0.1:7500 127.0.0.1:7000
    pirate_frb run server -x configs/frb_server/toy.yml configs/dedispersion/toy.yml

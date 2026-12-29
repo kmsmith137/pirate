@@ -82,9 +82,10 @@ def test_snrmap_file(iteration=0):
 
 
 class _Case:
-    """A random config, writer arguments and array data. Attributes: config, plan, nchunks, kw
-    (the SnrMapWriter keyword arguments), snr and tok (per tree, (nchunks, ndm_out, nt_out)),
-    cells (per tree, the cell holding a valid token)."""
+    """A random config, writer arguments and array data.
+
+    Attributes: config, plan, nchunks, kw (the SnrMapWriter keyword arguments), snr and tok (per
+    tree, (nchunks, ndm_out, nt_out)), cells (per tree, the cell holding a valid token)."""
 
     def __init__(self, rng):
         # 1-9 trees, float16 and float32. Summed over trees, a median of about 1.5k cells and
@@ -133,8 +134,10 @@ class _Case:
             self.cells.append(cell)
 
     def chunk_arrays(self, c, rng):
-        """Chunk c's arrays, as write_chunk() takes them: each randomly (1, ndm, nt) or (ndm, nt),
-        and numpy or (half the time, if there is a GPU) cupy."""
+        """Chunk c's arrays, as write_chunk() takes them.
+
+        Each is randomly (1, ndm, nt) or (ndm, nt), and numpy or (half the time, if there is a GPU)
+        cupy."""
         return ([_as_input(a[c], rng) for a in self.snr], [_as_input(a[c], rng) for a in self.tok])
 
 
@@ -256,8 +259,9 @@ def _libc():
 
 
 def _resident_pages(path):
-    """The set of the file's pages (file offset // 4096) that are in the page cache, from
-    mincore() on a fresh read-only mapping (which itself faults nothing in)."""
+    """The set of the file's pages (file offset // 4096) that are in the page cache.
+
+    It comes from mincore() on a fresh read-only mapping (which itself faults nothing in)."""
     libc = _libc()
     fd = os.open(path, os.O_RDONLY)
     try:
@@ -288,7 +292,9 @@ def _evict(path):
 
 
 def _check_partial_read(path, case, rng):
-    """Reads a window of chunks of one array from a cold page cache, and checks that exactly the
+    """Checks that a partial read touches only the pages that it needs.
+
+    Reads a window of chunks of one array from a cold page cache, and checks that exactly the
     window's pages were read. Returns a short description of the outcome, for the log."""
 
     gc.collect()      # the earlier checks' mappings must be gone, or their pages stay cached
@@ -358,7 +364,9 @@ def _check_corruption(asdf, tmpdir, path, case, rng):
 
 
 def _check_refused_headers(tmpdir, path, case, rng):
-    """Patched versions, a stored plan that disagrees with the config, a missing key, and
+    """Checks that files with a bad header, or truncated, are refused.
+
+    The cases are patched versions, a stored plan that disagrees with the config, a missing key, and
     truncation: each a ValueError naming the file."""
     raw = open(path, 'rb').read()
     bad = os.path.join(tmpdir, 'refused.asdf')
@@ -399,8 +407,10 @@ def _check_refused_headers(tmpdir, path, case, rng):
 
 
 def _check_interrupted_write(tmpdir, case, rng):
-    """One random way of not finishing a file: the exception propagates, and neither NAME nor
-    NAME.tmp exists afterwards. Returns the mode, for the log."""
+    """Checks one random way of not finishing a file.
+
+    The exception propagates, and neither NAME nor NAME.tmp exists afterwards. Returns the mode, for
+    the log."""
     path = os.path.join(tmpdir, 'interrupted.asdf')
     i0 = case.kw['ichunk_first']
     mode = str(rng.choice(['exception', 'KeyboardInterrupt', 'bad chunk', 'short count']))
@@ -429,8 +439,9 @@ def _check_interrupted_write(tmpdir, case, rng):
 
 
 def _bad_chunk(case, c, rng):
-    """Chunk c's arrays, with one array of one tree given a wrong dtype (including the right
-    dtype, byte-swapped) or a wrong shape."""
+    """Chunk c's arrays, with one array of one tree given a wrong dtype or a wrong shape.
+
+    The wrong dtypes include the right dtype, byte-swapped."""
     (snr, tok) = ([a[c] for a in case.snr], [a[c] for a in case.tok])
     itree = int(rng.integers(case.plan.ntrees))
     arrays = snr if rng.integers(2) else tok

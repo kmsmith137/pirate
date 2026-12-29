@@ -183,7 +183,7 @@ def parse_test(subparsers):
     parser.add_argument('--sbdd', action='store_true', help='Runs GpuSbDedispersionKernel.test_random()')
     parser.add_argument('--casm', action='store_true', help='Runs some casm tests')
     parser.add_argument('--zomb', action='store_true', help='Runs "zombie" tests (code that I wrote during protoyping that may never get used)')
-    parser.add_argument('--dd', action='store_true', help='Runs GpuDedisperser.test_random()')
+    parser.add_argument('--dd', action='store_true', help='Runs GpuDedisperser.test_random(), and the randomized DedispersionConfig tests')
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, the C++ ports against the python, and the variances with a detrender in front of the dedisperser), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
@@ -245,9 +245,9 @@ def test(args):
         #     rb_streamed and can return without drawing, so how many values the seeded python
         #     RNG is asked for depends on server timing, and the stream diverges from turn one.
         #     Pre-drawing the script would fix it.
-        #   - --serv's frame data, from FakeXEngine's two randomizer threads
-        #     (test_server.py:481). ksgpu::seed_default_rng() reseeds only the CALLING thread,
-        #     so a thread spawned later self-seeds from std::random_device.
+        #   - --serv's frame data, from the SimulatedFrameFactory's two randomizer threads
+        #     (num_randomizer_threads in test_server.py).
+        #     ksgpu::seed_default_rng() reseeds only the CALLING thread, so a thread spawned later self-seeds from std::random_device.
         #   - The short-read pattern in Socket::_misbehave_maxbytes() (network_utils.cpp:609),
         #     drawn on the reader thread, same reason.
         atomic_print('NOTE: --net and --serv replay only PARTLY from the seed. The config, all'
@@ -1015,9 +1015,9 @@ def parse_make_subbands(subparsers):
     description = textwrap.dedent("""\
         A utility for maintaining makefile_helper.py.
 
-        The 'threshold' argument is a "target" fractional bandwidth. For example, if threshold=0.2,
-        then the make_subbands command will try to make bands whose fractional bandwidth is <= 20%.
-        However, some subbands may be wider than the threshold, due to technical constraints.
+        The 'threshold' argument is a minimum fractional bandwidth. For example, if threshold=0.2,
+        then the make_subbands command makes the subbands with fmax/fmin > 1.2, and omits narrower
+        ones. (The full band is always included.)
 
         Example usage::
 
@@ -1034,7 +1034,7 @@ def parse_make_subbands(subparsers):
 
     parser.add_argument('fmin', type=float, help='Minimum frequency (MHz)')
     parser.add_argument('fmax', type=float, help='Maximum frequency (MHz)')
-    parser.add_argument('threshold', type=float, help='Threshold for fmin/fmax')
+    parser.add_argument('threshold', type=float, help='Minimum fractional bandwidth: a subband is kept if fmax/fmin > 1 + threshold')
     parser.add_argument('-r', '--pf-rank', type=int, default=4, help='Peak finding rank (default: 4)')
 
 
@@ -1542,7 +1542,7 @@ def parse_coverage(subparsers):
     parser.add_argument('--dt', action='store_true',
                         help='Detrending draws: random_knots(), random_nfreq(), the 2-d masks')
     parser.add_argument('--cfrb', action='store_true',
-                        help='chimefrb draws: the GpuWiDownsamplingKernel test config, geometry and arrays')
+                        help='chimefrb draws: the configs, geometries and arrays of the randomized chimefrb tests')
     parser.add_argument('-s', '--scale', type=float, default=1.0, metavar='X',
                         help='Multiply every draw count by X (default 1). Scale up when a rate'
                              ' is near a band edge and you want to know whether it moved.')
@@ -1655,7 +1655,7 @@ def time_dedisperser(args):
 
 
 def parse_show_asdf(subparsers):
-    help_text = "Print the YAML header of an ASDF file. (Note: 'asdftool --info' is also useful)"
+    help_text = "Print the YAML header of an ASDF file. (Note: 'asdftool info' is also useful)"
     parser = subparsers.add_parser("asdf", help=help_text, description=help_text)
     parser.set_defaults(func=show_asdf)
     parser.add_argument('asdf_file', help="Path to ASDF file")
@@ -1713,7 +1713,7 @@ def show_file_format(args):
 
 ####################################   subcommand groups   ##########################################
 #
-# Five groups -- rpc, varmap, run, show, dev -- each a NESTED subparser level, so a command is
+# Six groups -- rpc, varmap, cfrb, run, show, dev -- each a NESTED subparser level, so a command is
 # 'pirate_frb run server' rather than a flat 'run_server'. _add_group() is the one place that
 # knows how to make one; each parse_<group>() below just names its leaves.
 #
@@ -2146,9 +2146,10 @@ def parse_cfrb_reproduce_rfimask(subparsers):
 
 
 def cfrb_reproduce_rfimask(args):
-    """The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py: the same file rules and
-    the same report, with pirate's transforms driven by ChimePipeline. Exit status 0 if
-    the masks are identical, 2 if they differ, 1 on an error."""
+    """The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py.
+
+    The same file rules and the same report, with pirate's transforms driven by ChimePipeline. Exit
+    status 0 if the masks are identical, 2 if they differ, 1 on an error."""
     from .chimefrb.reproduce_rfimask import reproduce_rfimask
 
     try:
@@ -3182,7 +3183,7 @@ def run_offline_grouper_command(args):
 
 
 def parse_run_toy_sifter(subparsers):
-    help_text = "Toy FrbSifter gRPC server: print a one-line summary of each received message"
+    help_text = "Toy FrbSifter gRPC server: print a short summary of each received message"
     parser = subparsers.add_parser("toy_sifter", help=help_text, description=help_text)
     parser.set_defaults(func=run_toy_sifter_command)
     parser.add_argument('addr', metavar='ADDR',

@@ -175,8 +175,10 @@ def _decode(plan, token, itree, idm_coarse, itime_coarse):
 
 
 def check_batch_decode(plan, events):
-    """Check the batch decoders DedispersionPlan.decode_argmax_batch() and
-    decode_argmax2_batch() against the scalar decode_argmax() and decode_argmax2().
+    """Check the batch argmax decoders against the scalar ones.
+
+    The batch decoders are DedispersionPlan.decode_argmax_batch() and decode_argmax2_batch(), and
+    the scalar ones are decode_argmax() and decode_argmax2().
 
     'events' is a nonempty list of (itree, token, idm, itime), each a valid input to
     decode_argmax(). Also checks that the batch decoder rejects an out-of-range itree and
@@ -221,8 +223,9 @@ def check_batch_decode(plan, events):
 
 
 def check_frb_event_list(plan, xmd, initial_chunk, events):
-    """Check FrbEventList.from_dedisperser_output() against a python reference built from the
-    batch decoders: the same float values, and integer timestamps.
+    """Check FrbEventList.from_dedisperser_output() against a python reference.
+
+    The reference is built from the batch decoders: the same float values, and integer timestamps.
 
     'events' is a nonempty list of (itree, token, idm, itime), as in check_batch_decode(). Each
     event gets a random beam and S/N, and is moved to a random later chunk (zero-based chunk
@@ -276,8 +279,9 @@ def check_frb_event_list(plan, xmd, initial_chunk, events):
 
 
 def _check_frb_event_list_random(config, tuples):
-    """check_frb_event_list() on the tuples sampled by test_decode_argmax(), with a random
-    X-engine metadata and initial_chunk.
+    """check_frb_event_list() on the tuples sampled by test_decode_argmax().
+
+    The X-engine metadata and initial_chunk are random.
 
     XEngineMetadata expresses the sample time as an integer number of FPGA counts, which can't
     match config.time_sample_ms exactly, so the metadata's timekeeping is drawn first and a copy

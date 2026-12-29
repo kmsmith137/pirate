@@ -70,9 +70,10 @@ class Segment:
 
 
 def find_snrmap_files(paths):
-    """The snrmap files named by 'paths', sorted. A file is used as given; a directory
-    contributes every 'snrmap*.asdf' beneath it, recursively. Raises FileNotFoundError for a
-    missing path, and ValueError if no files are found."""
+    """The snrmap files named by 'paths', sorted.
+
+    A file is used as given; a directory contributes every 'snrmap*.asdf' beneath it, recursively.
+    Raises FileNotFoundError for a missing path, and ValueError if no files are found."""
 
     ret = set()
     for p in paths:
@@ -92,8 +93,10 @@ def find_snrmap_files(paths):
 
 
 def make_plan(config):
-    """The minimal plan that the replay's groupers use: 'config' with one beam per GPU and per
-    batch. Checks the config, and its grouper against the plan (GrouperConfig.validate())."""
+    """The minimal plan that the replay's groupers use.
+
+    It is the plan of 'config' with one beam per GPU and per batch. Checks the config, and its
+    grouper against the plan (GrouperConfig.validate())."""
 
     from . import DedispersionPlan
 
@@ -108,8 +111,9 @@ def make_plan(config):
 
 
 def open_inputs(paths, grouper_config=None, snr_threshold=None):
-    """Opens and checks the snrmap files named by 'paths' (see find_snrmap_files()), and the
-    grouper, before any GPU work.
+    """Opens and checks the snrmap files and the grouper, before any GPU work.
+
+    The files are those named by 'paths' (see find_snrmap_files()).
 
     The grouper is 'grouper_config' (a GrouperConfig), or if None, the files' own (their
     config's 'grouper:' block). If 'snr_threshold' is not None, it replaces the grouper's
@@ -184,8 +188,10 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
 
 
 def run_segment(segment, plan, print_chunks=False, verbose=False):
-    """Runs one segment through a new grouper on the current CUDA device, chunk by chunk, then
-    flushes it. The grouper is the plan's (plan.config.grouper), built with make_grouper().
+    """Runs one segment through a new grouper, chunk by chunk, then flushes it.
+
+    Runs on the current CUDA device. The grouper is the plan's (plan.config.grouper), built
+    with make_grouper().
 
     Returns the OfflineGrouperDriver, whose ``lists`` hold one FrbEventList per grouper call, in
     call order: segment.nchunks data calls, then flush_nchunks flush calls. Each list has coverage:
@@ -224,8 +230,9 @@ def _plural(n, noun):
 
 
 def run_offline_grouper(paths, grouper_file=None, snr_threshold=None, verbose=False, event_file=None):
-    """Replays snrmap files through a grouper, on the current CUDA device, and prints what it
-    reports (see the module docstring).
+    """Replays snrmap files through a grouper, and prints what it reports.
+
+    Runs on the current CUDA device. See the module docstring.
 
     Parameters
     ----------

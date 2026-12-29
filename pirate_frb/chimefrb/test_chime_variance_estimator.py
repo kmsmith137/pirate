@@ -1,5 +1,6 @@
-"""Randomized unit tests for ChimeVarianceRingbuf and ChimeVarianceEstimator, bonsai's running
-variance estimator.
+"""Randomized unit tests for bonsai's running variance estimator.
+
+The classes tested are ChimeVarianceRingbuf and ChimeVarianceEstimator.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -34,8 +35,10 @@ def _expect_raise(exc, f, *args, **kwds):
 
 
 def _assert_close(got, want, what, scale=None):
-    """Elementwise |got - want| <= RTOL * max(|want|, scale), where 'scale' is the size of the
-    numbers the values were computed from (default: the largest |want|)."""
+    """Asserts that elementwise |got - want| <= RTOL * max(|want|, scale).
+
+    Here, 'scale' is the size of the numbers the values were computed from (default: the largest
+    |want|)."""
     (got, want) = (np.asarray(got, dtype=np.float64), np.asarray(want, dtype=np.float64))
     if scale is None:
         scale = np.abs(want).max(initial=0.0)
@@ -72,8 +75,10 @@ def _random_entries(rng, n, nfreq_bins):
 
 
 def _reference_eval(hist, nt_chunk, f, ns):
-    """The record by its definition: zero at times <= 0, linear between the knots
-    (0, 0) and ((k+1) * nt_chunk, hist[k]), and extrapolated linearly past the last knot."""
+    """The variance record, evaluated by its definition.
+
+    It is zero at times <= 0, linear between the knots (0, 0) and ((k+1) * nt_chunk, hist[k]), and
+    extrapolated linearly past the last knot."""
 
     ns = np.asarray(ns, dtype=np.float64)
     t = np.arange(len(hist) + 1) * float(nt_chunk)
@@ -86,9 +91,10 @@ def _reference_eval(hist, nt_chunk, f, ns):
 
 
 def _check_ringbuf_eval(rng):
-    """eval() against the record's definition, at random times in the valid range, and the range
-    check outside it. The records are pushed past the capacity in some draws, so that the ring
-    buffer wraps."""
+    """Checks the ring buffer's eval() against the record's definition.
+
+    The times are random in the valid range, and the range check is tested outside it. The records
+    are pushed past the capacity in some draws, so that the ring buffer wraps."""
 
     vrb = _random_ringbuf(rng)
     (C, cap, nfb) = (vrb.nt_chunk, vrb.capacity, vrb.nfreq_bins)
@@ -121,11 +127,13 @@ def _check_ringbuf_eval(rng):
 
 
 def _check_ringbuf_sweep(rng):
-    """eval_sweep() is the min and max of eval() at the two times where the sweep crosses each
-    bin's edges, so it brackets eval() along the bin's part of the sweep whenever no knot of the
-    record lies inside that part. (When one does, the record can go outside the bracket between
-    the two times: bonsai's estimator does not see such an excursion.) Also the update=True
-    chaining, broadcasting, and frac_delay."""
+    """Checks that eval_sweep() is the min and max of eval() at the edges of each bin.
+
+    These are eval()'s values at the two times where the sweep crosses each bin's edges, so it
+    brackets eval() along the bin's part of the sweep whenever no knot of the record lies inside
+    that part. (When one does, the record can go outside the bracket between the two times: bonsai's
+    estimator does not see such an excursion.) Also the update=True chaining, broadcasting, and
+    frac_delay."""
 
     vrb = _random_ringbuf(rng)
     (C, cap, nfb) = (vrb.nt_chunk, vrb.capacity, vrb.nfreq_bins)
@@ -180,8 +188,9 @@ def _check_ringbuf_sweep(rng):
 
 
 def _check_variance_record(rng):
-    """variance_record(): the mean of W^2 V over each bin's channels, for numpy and
-    cupy input. Bins hold equal channel counts, up to one."""
+    """Checks variance_record(), for numpy and cupy input.
+
+    It is the mean of W^2 V over each bin's channels. Bins hold equal channel counts, up to one."""
     import cupy as cp
 
     nfreq = int(rng.integers(1, 3000))
@@ -290,13 +299,16 @@ def _latest(est, l):
     return est.dsfac * ((l + 1) * est.nt_iter - est.t_pad)
 
 def _valid(est, l):
-    """Bins with a prediction: no DM's sweep (from the iteration's first sample) starts before
-    time 0."""
+    """The bins with a prediction.
+
+    These are the bins where no DM's sweep (from the iteration's first sample) starts before time
+    0."""
     return est.bin_edges[1:] <= (l * est.nt_iter - est.t_pad + 1)
 
 def _first_good(est):
-    """Per bin, the first iteration whose sweeps lie entirely after the end of chunk 0, where
-    the record becomes the value of entry 0 (and constant, for a constant record)."""
+    """Per bin, the first iteration whose sweeps lie entirely after the end of chunk 0.
+
+    That is where the record becomes the value of entry 0 (and constant, for a constant record)."""
     l = np.ceil((est.vrb.nt_chunk / est.dsfac + est.t_pad + est.bin_edges[1:]) / est.nt_iter).astype(int)
     return np.maximum(l, 0)
 
@@ -316,11 +328,12 @@ def _constant_input(rng, est):
 
 
 def _check_constant(rng):
-    """Constant record and constant m. No weight before a bin has a prediction; Omega = m^(-1/2)
-    once the ring buffer holds only iterations whose sweeps see the constant record; and in
-    between, any nonzero weight is within the stability threshold of it. Also the prediction
-    ``vhat``: zero without a prediction, both brackets T c once the sweeps see only the constant
-    record, and a new array at every update."""
+    """Checks Omega and the prediction for a constant record and constant m.
+
+    No weight before a bin has a prediction; Omega = m^(-1/2) once the ring buffer holds only
+    iterations whose sweeps see the constant record; and in between, any nonzero weight is within
+    the stability threshold of it. Also the prediction ``vhat``: zero without a prediction, both
+    brackets T c once the sweeps see only the constant record, and a new array at every update."""
 
     est = _random_estimator(rng)
     (c, m) = _constant_input(rng, est)
@@ -441,8 +454,10 @@ def _check_step(rng):
 
 
 def _check_pulse(rng):
-    """With otherwise constant input, a one-iteration spike in m (up or down) leaves Omega
-    unchanged, provided the median is over at least 3 iterations."""
+    """Checks that a one-iteration spike in m leaves Omega unchanged.
+
+    The spike is up or down, the input is otherwise constant, and the median must be over at least 3
+    iterations."""
 
     est = _random_estimator(rng)
     (c, m) = _constant_input(rng, est)
@@ -460,7 +475,9 @@ def _check_pulse(rng):
 
 
 def _check_scaling(rng):
-    """m -> c*m gives Omega -> Omega/sqrt(c). Scaling the record and m together by c gives the
+    """Checks how Omega scales with m and the record.
+
+    m -> c*m gives Omega -> Omega/sqrt(c). Scaling the record and m together by c gives the
     same. Random input with drifts, steps and zeros, so that both stable and unstable stretches
     occur. The record is scaled by a power of two, which is exact, so that no stability decision
     can change."""
@@ -492,16 +509,19 @@ def _check_scaling(rng):
 
 
 def _bin_coordinate(est, dm):
-    """Position on the axis where bin b's center is at b (bins of equal width over [nclip, ndm),
-    as in notes/chimefrb.tex, section 8.2), and nclip below it. The expression is the class's,
-    so that the two round alike at a bin center."""
+    """Position on the axis where bin b's center is at b, and nclip below it.
+
+    The bins have equal width over [nclip, ndm), as in notes/chimefrb.tex, section 8.2. The
+    expression is the class's, so that the two round alike at a bin center."""
     return np.maximum(np.asarray(dm, dtype=np.float64) - est.nclip, 0) * est.nbins / (est.ndm - est.nclip) - 0.5
 
 
 def _check_interpolate(rng):
-    """interpolate(): exact on bin weights that are linear in the bin index, extrapolated below
-    the first bin center (down to nclip) and constant above the last; and 0 wherever one of the
-    two bins a position interpolates from has weight 0."""
+    """Checks interpolate() from bin weights to DM indices.
+
+    It is exact on bin weights that are linear in the bin index, extrapolated below the first bin
+    center (down to nclip) and constant above the last; and 0 wherever one of the two bins a
+    position interpolates from has weight 0."""
 
     est = _random_estimator(rng)
     (nbins, ndm, nclip) = (est.nbins, est.ndm, est.nclip)
@@ -538,8 +558,10 @@ def _check_interpolate(rng):
 
 
 def _check_trigger_mask(rng):
-    """trigger_mask() against a brute-force evaluation of the bins each cell interpolates from:
-    set one bin's weight to zero, and see which DM indices interpolate() zeroes."""
+    """Checks trigger_mask() against a brute-force evaluation.
+
+    The brute force finds the bins each cell interpolates from: set one bin's weight to zero, and
+    see which DM indices interpolate() zeroes."""
 
     est = _random_estimator(rng)
     (nbins, ndm) = (est.nbins, est.ndm)

@@ -86,12 +86,13 @@ class GpuContainerBase(GpuPythonTransform):
 
     @classmethod
     def check_transforms(cls, transforms):
-        """Validate a sequence of transforms that are to share one block: each is a
-        :class:`GpuTransform` (which guarantees the geometry attributes and the checked
-        ``launch()``), all have the same geometry, and all were built on the current CUDA
-        device, which is the one the container is built on. The time geometry is compared in
-        full, ``nt_unpadded`` and ``nt_postpadding``, not only their sum: transforms that see
-        the same arrays but disagree on which samples are the postpadding are refused. Returns
+        """Validate a sequence of transforms that are to share one block.
+
+        The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
+        the checked ``launch()``), all have the same geometry, and all were built on the current
+        CUDA device, which is the one the container is built on. The time geometry is compared in
+        full, ``nt_unpadded`` and ``nt_postpadding``, not only their sum: transforms that see the
+        same arrays but disagree on which samples are the postpadding are refused. Returns
         ``(tuple_of_transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding))``.
 
         Raises
@@ -139,8 +140,9 @@ class GpuContainerBase(GpuPythonTransform):
 
     @property
     def seed(self):
-        """The common ``seed`` of the elements that have one, at any depth, or None if none has
-        (see :class:`GpuTransform`). Raises ``ValueError`` if they disagree: a pipeline has one seed."""
+        """The common ``seed`` of the elements that have one, at any depth, or None if none has.
+
+        See :class:`GpuTransform`. Raises ``ValueError`` if they disagree: a pipeline has one seed."""
         seeds = {t.seed for t in self.transforms if t.seed is not None}
         if len(seeds) > 1:
             raise ValueError(f'{type(self).__name__}.seed: its transforms have different seeds {sorted(seeds)},'
@@ -149,8 +151,9 @@ class GpuContainerBase(GpuPythonTransform):
 
     @property
     def prelude_timescale(self):
-        """The largest ``prelude_timescale`` of the elements, at any depth (see
-        :class:`GpuTransform`): the chain has settled when its slowest element has."""
+        """The largest ``prelude_timescale`` of the elements, at any depth.
+
+        See :class:`GpuTransform`. The chain has settled when its slowest element has."""
         return max(float(t.prelude_timescale) for t in self.transforms)
 
     # ---------------------------------------------------------------------------------
@@ -158,19 +161,18 @@ class GpuContainerBase(GpuPythonTransform):
     # The yaml and legacy-json forms of the element list
 
     def transforms_yaml_list(self):
-        """The ``transforms`` value of a container's yaml form: each element's own
-        ``to_yaml_dict()``."""
+        """The ``transforms`` value of a container's yaml form: each element's ``to_yaml_dict()``."""
         return [t.to_yaml_dict() for t in self.transforms]
 
     @classmethod
     def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,
                                   **context):
-        """The inverse: the transforms that ``d['transforms']`` describes, built at the
-        given geometry -- which is the geometry the container RUNS them at, so a container
-        that downsamples passes the inner one. ``classes`` and the reader context
-        (``**context``, see the class docstring) are passed down,
-        so that a transform of the caller's own is found, and a transform that needs the
-        context gets it, at any depth."""
+        """The inverse of :meth:`transforms_yaml_list`: builds the transforms in ``d['transforms']``.
+
+        They are built at the given geometry, which is the geometry the container RUNS them at, so a
+        container that downsamples passes the inner one. ``classes`` and the reader context
+        (``**context``, see the class docstring) are passed down, so that a transform of the
+        caller's own is found, and a transform that needs the context gets it, at any depth."""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
             raise ValueError(f"{cls.__name__}.from_yaml_dict: 'transforms' must be a non-empty list")
@@ -179,11 +181,12 @@ class GpuContainerBase(GpuPythonTransform):
 
     @classmethod
     def transforms_from_json_elements(cls, elements, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, what):
-        """The transforms that a list of legacy rf_pipelines elements describes, built at the
-        given geometry. Elements with no pirate counterpart that do not modify the data are
-        skipped (``chimefrb.utils.transform_from_json_dict`` returns None and prints a note);
-        ``what`` is the legacy key they came from, named in the message if that leaves
-        nothing at all."""
+        """The transforms that a list of legacy rf_pipelines elements describes.
+
+        They are built at the given geometry. Elements with no pirate counterpart that do not
+        modify the data are skipped (``chimefrb.utils.transform_from_json_dict`` returns None and
+        prints a note); ``what`` is the legacy key they came from, named in the message if that
+        leaves nothing at all."""
 
         transforms = [transform_from_json_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                       for e in elements]
@@ -200,9 +203,10 @@ class GpuContainerBase(GpuPythonTransform):
     @classmethod
     def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample=None, seed=None,
                        dedispersion_config=None, classes=None):
-        """Read a yaml file that has the container's :meth:`to_yaml_dict` (e.g. an rfi file, with
-        :class:`RfiMaskPipeline`), building the container for the given data geometry. (For a pipeline file,
-        see :class:`ChimePipelineConfig`.)
+        """Read a yaml file, and build the container for the given data geometry.
+
+        The file has the container's :meth:`to_yaml_dict` (e.g. an rfi file, with :class:`RfiMaskPipeline`).
+        (For a pipeline file, see :class:`ChimePipelineConfig`.)
 
         Parameters
         ----------
@@ -225,6 +229,7 @@ class GpuContainerBase(GpuPythonTransform):
         ------
         ValueError
             If the file's root is not this class, and whatever the transforms' factories raise.
+
         """
         d = read_yaml(filename)
         name = d.get('class_name') if isinstance(d, dict) else None
@@ -235,13 +240,14 @@ class GpuContainerBase(GpuPythonTransform):
 
     @classmethod
     def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
-        """Read a legacy rf_pipelines json file (one written by the old ``jsonize()``) whose
-        top-level element is this class's, building it for the given data geometry. Elements
-        with no pirate counterpart that do not modify the data are skipped, with a note on
-        stderr, and the chain's last ``mask_counter`` becomes an :class:`RfiMaskExtractor`;
-        see ``chimefrb.utils.legacy_chain_from_json``, which also says which chains cannot be
-        read, and where the block length comes from when ``nt_unpadded`` is None (the
-        clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
+        """Read a legacy rf_pipelines json file whose top-level element is this class's.
+
+        The file is one written by the old ``jsonize()``. The container is built for the given data
+        geometry. Elements with no pirate counterpart that do not modify the data are skipped, with
+        a note on stderr, and the chain's last ``mask_counter`` becomes an
+        :class:`RfiMaskExtractor`; see ``chimefrb.utils.legacy_chain_from_json``, which also says
+        which chains cannot be read, and where the block length comes from when ``nt_unpadded`` is
+        None (the clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
         chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         if not isinstance(chain, cls):
             raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
@@ -249,6 +255,7 @@ class GpuContainerBase(GpuPythonTransform):
         return chain
 
     def write_yaml_file(self, filename):
-        """Write :meth:`to_yaml_dict` to a yaml file, after a comment saying what it is
-        (``chimefrb.utils.pipeline_yaml_header``)."""
+        """Write :meth:`to_yaml_dict` to a yaml file, after a comment saying what it is.
+
+        (The comment is ``chimefrb.utils.pipeline_yaml_header``)."""
         write_yaml(filename, self.to_yaml_dict(), header=pipeline_yaml_header(type(self).__name__))

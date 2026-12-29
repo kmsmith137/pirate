@@ -11,6 +11,12 @@ class CudaStreamPoolInjections:
     Holds a set of compute streams plus dedicated high/low-priority GPU-to-host
     and host-to-GPU transfer streams.
 
+    Constructor syntax::
+
+        # The pool of a GpuDedisperser needs one compute stream per active batch.
+        stream_pool = CudaStreamPool(num_compute_streams = plan.num_active_batches,
+                                     compute_stream_priority = 0)    # the default
+
     The stream accessors (``low_priority_g2h_stream``, ``high_priority_h2g_stream``,
     ``compute_streams``, ...) return ``ksgpu.CudaStreamWrapper`` objects, which can be
     used as cupy stream context managers.

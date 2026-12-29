@@ -1,6 +1,7 @@
-"""ChimeTransferMatrix: the transfer matrix T of pirate's trees, in the conventions of
-ChimeVarianceEstimator, and the binned mean square m that T predicts (notes/chimefrb.tex,
-section 8.1).
+"""ChimeTransferMatrix: the transfer matrix T of pirate's trees, and the mean square it predicts.
+
+T is in the conventions of ChimeVarianceEstimator, and what it predicts is the binned mean square
+m (notes/chimefrb.tex, section 8.1).
 
 The spot check misc/chimefrb/spot_checks/transfer_matrix/ compares T with bonsai's on a tree
 that both codes can build, and the noise test in test_chime_transfer_matrix.py checks that
@@ -13,9 +14,13 @@ from .ChimeVarianceRingbuf import make_delim
 
 
 class ChimeTransferMatrix:
-    """The transfer matrix T of every tree of a DedispersionConfig, in the conventions that
-    :class:`ChimeVarianceEstimator` expects, and the binned mean square m of a tree's output
-    that T predicts (notes/chimefrb.tex, section 8.1).
+    """The transfer matrix T of every tree of a DedispersionConfig, and the mean square it predicts.
+
+    T is in the conventions that :class:`ChimeVarianceEstimator` expects, and what it predicts is
+    the binned mean square m of a tree's output (notes/chimefrb.tex, section 8.1).
+
+    Constructed as ``ChimeTransferMatrix(config, nclip=adapter.nclip)``, with ``adapter`` the config's
+    :class:`ChimeTreeAdapter`. A :class:`BonsaiSnrmapWeights` holds one, as ``transfer_matrix``.
 
     T relates the noise in the dedisperser's input to the noise in its output. If the input is
     independent noise, with variance ``V[fbar]`` in every channel of frequency bin ``fbar``,
@@ -75,6 +80,7 @@ class ChimeTransferMatrix:
     - ``nrows`` -- list of ``ntrees`` ints, the rows ``Dpf*M`` of each tree's accumulator.
     - ``nclip`` -- list of ``ntrees`` ints.
     - ``dm_bin_edges`` -- list of ``ntrees`` arrays, each of shape ``(nbins+1,)``, int64.
+
     """
 
     def __init__(self, config, *, nfreq_bins=16, nbins=8, nclip=32):
@@ -191,8 +197,9 @@ class ChimeTransferMatrix:
                 self.T[itree][fbar] = self._cell_means(itree, y)
 
     def binned_mean_square(self, itree, acc, nsamples):
-        """The binned mean square m of one tree's output: the argument of
-        :meth:`ChimeVarianceEstimator.update`, in the units that ``T[itree]`` predicts.
+        """The binned mean square m of one tree's output, in the units that ``T[itree]`` predicts.
+
+        This is the argument of :meth:`ChimeVarianceEstimator.update`.
 
         Each element is the mean, over the rows of one (DM bin, subband) cell and over
         ``nsamples`` time samples, of ``(h_p * y)^2``, where y is the subband array and
@@ -232,8 +239,10 @@ class ChimeTransferMatrix:
         return m if isinstance(m, np.ndarray) else m.get()
 
     def _cell_means(self, itree, x):
-        """The mean over the rows of each (DM bin, subband) cell, for a ``(Dpf*M, P)`` array of
-        numpy or cupy. Returns an array of the same module, shape ``(nbins, N, P)``, float64.
+        """The mean over the rows of each (DM bin, subband) cell.
+
+        'x' is a ``(Dpf*M, P)`` array of numpy or cupy. Returns an array of the same module, shape
+        ``(nbins, N, P)``, float64.
 
         The one implementation of the binning, used for both T and m.
         """
@@ -263,10 +272,11 @@ class ChimeTransferMatrix:
             return (sums[:ncell] / count[:, None]).reshape(self.nbins, N, P)
 
     def _make_cell_table(self, itree):
-        """For the GPU path of _cell_means(), on the current device: 'rows', shape (ncell,
-        maxcount), the accumulator rows of each cell padded with row 0; 'pad', shape (ncell,
-        maxcount, 1), float64, 1 for a real row and 0 for padding (a multiplication by 0 or 1
-        is exact); and the row count of each cell."""
+        """The arrays that the GPU path of _cell_means() uses, on the current device.
+
+        Returns 'rows', shape (ncell, maxcount), the accumulator rows of each cell padded with row
+        0; 'pad', shape (ncell, maxcount, 1), float64, 1 for a real row and 0 for padding (a
+        multiplication by 0 or 1 is exact); and the row count of each cell."""
         import cupy as cp
 
         ncell = self.nbins * self._shapes[itree][2]

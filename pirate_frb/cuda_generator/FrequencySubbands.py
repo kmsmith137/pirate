@@ -9,7 +9,7 @@ class FrequencySubbands:
         """Python reimplementation of the C++ FrequencySubbands, for kernel generation.
 
         This is probably not the class you want! You probably want the C++ class 
-        pirate_frb.FrequencySubbands (or equivalently, pirate_frb.pybind11.FrequencySubbands).
+        pirate_frb.core.FrequencySubbands (or equivalently, pirate_frb.pirate_pybind11.FrequencySubbands).
         
         This class (pirate_frb.cuda_generator.FrequencySubbands) is a python reimplementation
         of a subset of the functionality of the C++ class. It is only used by the code generator

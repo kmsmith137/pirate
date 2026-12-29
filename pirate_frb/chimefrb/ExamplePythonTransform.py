@@ -1,8 +1,9 @@
-"""ExamplePythonTransform: a worked example of a chimefrb transform written in cupy, on top of
-GpuPythonTransform. It exists to show the shape of a transform -- the constructor, the
-computation, the two yaml methods -- and is not meant for use: GpuIntensityClipper is the
-real thing (see the class docstring). It has no declare_arrays(), since cupy allocates the few
-temporaries that it needs from its memory pool. Nothing here needs C++: GpuPythonTransform.py is
+"""ExamplePythonTransform: a worked example of a chimefrb transform written in cupy.
+
+It is built on top of GpuPythonTransform, and exists to show the shape of a transform -- the
+constructor, the computation, the two yaml methods -- and is not meant for use: GpuIntensityClipper
+is the real thing (see the class docstring). It has no declare_arrays(), since cupy allocates the
+few temporaries that it needs from its memory pool. Nothing here needs C++: GpuPythonTransform.py is
 the whole base class a python transform sees.
 """
 

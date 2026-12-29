@@ -1,5 +1,6 @@
-"""GpuPythonTransform: the base class of every chimefrb transform written in python, and the
-file to read before writing one. See the class docstring; ExamplePythonTransform.py is a
+"""GpuPythonTransform: the base class of every chimefrb transform written in python.
+
+This is the file to read before writing one. See the class docstring; ExamplePythonTransform.py is a
 complete example.
 
 Its own base class, GpuTransform, is C++ (bound with pybind11): it owns the array
@@ -144,9 +145,10 @@ class GpuPythonTransform(GpuTransform):
                          nt_postpadding=nt_postpadding)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        """The computation, defined by the subclass. Called by :meth:`launch` after the
-        arguments have been validated, with the pipeline's stream made current. See the class
-        docstring for the contract."""
+        """The computation, defined by the subclass.
+
+        Called by :meth:`launch` after the arguments have been validated, with the pipeline's stream made
+        current. See the class docstring for the contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
 
     def _dispatch_launch_checked(self, intensity, rfi_mask, ctx, stream_ptr):
@@ -161,11 +163,13 @@ class GpuPythonTransform(GpuTransform):
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.
+
         Defined by the subclass (see the class docstring)."""
         raise NotImplementedError(f'{type(self).__name__} must define to_yaml_dict(); see GpuPythonTransform')
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Defined by the subclass
-        (see the class docstring)."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Defined by the subclass (see the class docstring)."""
         raise NotImplementedError(f'{cls.__name__} must define from_yaml_dict(); see GpuPythonTransform')

@@ -1,6 +1,8 @@
-"""Shared test helpers: for the loopback tests (test --net, test --serv, test --sifter), and
-generic ones (CaptureFd, expect_raises(), random_events(), check_message_events()). Grouper
-helpers are in grouper_utils.py."""
+"""Shared test helpers, for the loopback tests and for general use.
+
+The loopback tests are test --net, test --serv and test --sifter. The generic helpers are CaptureFd,
+expect_raises(), random_events() and check_message_events(). Grouper helpers are in
+grouper_utils.py."""
 
 import os
 import random
@@ -138,8 +140,9 @@ class SifterServer:
 
 
 class CaptureFd:
-    """Context manager: captures everything written to file descriptor 'fd' (1 or 2), including
-    by C++ threads, as the string 'text' (set on exit)."""
+    """Context manager: captures everything written to file descriptor 'fd' (1 or 2).
+
+    This includes output by C++ threads. The captured output is the string 'text' (set on exit)."""
 
     def __init__(self, fd):
         self.fd = fd
@@ -159,11 +162,12 @@ class CaptureFd:
 
 
 def expect_raises(exc, f, *args, words=(), what=None, **kwargs):
-    """Calls f(*args, **kwargs), which must raise 'exc' (an exception type, or a tuple of them)
-    whose message contains every string in 'words' (a str counts as one word). Returns the
-    exception. An AssertionError from f() propagates, even if 'exc' would catch it: it is a
-    failed check, not the expected error. 'what', if given, names the case in the failure
-    message."""
+    """Calls f(*args, **kwargs), which must raise 'exc', and returns the exception.
+
+    'exc' is an exception type, or a tuple of them. The exception's message must contain every
+    string in 'words' (a str counts as one word). An AssertionError from f() propagates, even if
+    'exc' would catch it: it is a failed check, not the expected error. 'what', if given, names the
+    case in the failure message."""
 
     who = f'{what}: ' if what else ''
     words = [words] if isinstance(words, str) else list(words)
@@ -219,8 +223,10 @@ def random_events(beam_ids, n):
 
 
 def check_message_events(msg, expected):
-    """Checks that a sifter message's events (a proto message's 'events') equal the FrbEventList
-    'expected', member by member."""
+    """Checks that a sifter message's events equal the FrbEventList 'expected'.
+
+    The message is a proto message, with its events in 'events'. The comparison is member by
+    member."""
     assert len(msg.events) == expected.size, (len(msg.events), expected.size)
     for attr, field in SIFTER_EVENT_FIELDS:
         got = np.array([getattr(e, field) for e in msg.events])

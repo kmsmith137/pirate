@@ -164,8 +164,9 @@ def _draw_binning(rng, geom):
 
 
 def _draw_variances(rng, config, geom, ctm):
-    """One variance per frequency bin of 'ctm', spread over a factor 10. In 60% of the draws,
-    some of them are exactly 0, but never all of them.
+    """One random variance per frequency bin of 'ctm', spread over a factor 10.
+
+    In 60% of the draws, some of them are exactly 0, but never all of them.
 
     Three patterns of zeros, equally often. A random subset of the bins puts zeros inside a
     subband's band. A contiguous run of bins, often from one end of the band, and the bins
@@ -259,9 +260,10 @@ def _run_noise(rng, geom, pipe, ctm, V, block_chunks, settle_chunks):
 
 
 def _subband_channels(config, tree, n):
-    """The pirate channels (lowest frequency first) that subband n of 'tree' sees: an outer
-    range [lo, hi) that holds every channel that can reach it, and an inner one [ilo, ihi) of
-    channels that certainly do.
+    """The pirate channels (lowest frequency first) that subband n of 'tree' sees.
+
+    Returns an outer range [lo, hi) that holds every channel that can reach it, and an inner one
+    [ilo, ihi) of channels that certainly do.
 
     The subband's band comes from its toplevel tree-freq range, which is a range of delays.
     Gridding shares a channel among the tree channels it overlaps, so a channel that straddles
@@ -281,9 +283,11 @@ def _subband_channels(config, tree, n):
 
 
 def _classify_subbands(config, geom, ctm, V):
-    """For each tree, a list over its subbands of what check 2 expects of m: 'zero' if the
-    subband sees only zero-variance channels, 'positive' if it sees a nonzero channel well
-    inside its band, and None if its only nonzero channels are within the slop of an edge."""
+    """What check 2 expects of m: for each tree, a list over its subbands.
+
+    An element is 'zero' if the subband sees only zero-variance channels, 'positive' if it sees a
+    nonzero channel well inside its band, and None if its only nonzero channels are within the slop
+    of an edge."""
     nfreq = geom.nfreq
     var_pirate = np.repeat(V, np.diff(ctm.freq_bin_edges))[::-1]
     ret = []
@@ -304,8 +308,10 @@ def _classify_subbands(config, geom, ctm, V):
 
 
 def _check_zero_bins(config, geom, ctm, V, m):
-    """Check 2: a subband that sees only zero-variance channels has m = 0 exactly, and one with
-    a nonzero channel well inside its band has m > 0, in every block.
+    """Check 2: which subbands have m = 0, when some channels have zero variance.
+
+    A subband that sees only zero-variance channels has m = 0 exactly, and one with a nonzero
+    channel well inside its band has m > 0, in every block.
 
     Returns the number of trees in which the check could catch two subbands swapped: those with
     both kinds of subband."""

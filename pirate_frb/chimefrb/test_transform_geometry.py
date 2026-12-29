@@ -1,5 +1,7 @@
-"""Tests of the time geometry that every chimefrb transform shares: ``nt_unpadded``,
-``nt_postpadding``, and ``nt_padded = nt_unpadded + nt_postpadding`` (see GpuTransform).
+"""Tests of the time geometry that every chimefrb transform shares.
+
+The geometry is ``nt_unpadded``, ``nt_postpadding``, and
+``nt_padded = nt_unpadded + nt_postpadding`` (see GpuTransform).
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -42,11 +44,12 @@ def _expect_raise(exc, f, *args, **kwds):
 
 
 def random_geometry(rng):
-    """(B, F, C, U, P): beams, channels of the intensity and of the mask, and a time geometry
-    with P > 0 and U != P. nt_padded = U + P is a multiple of 64, so that the polynomial
-    detrender's nt_chunk (a multiple of 64) can divide it, and C is a multiple of 32, so that a
-    clipper can run at nfreq = C, inside an RfiMaskPipeline whose intensity has F = r*C channels.
-    U < P is drawn too: the postpadding can be longer than the block."""
+    """A random (B, F, C, U, P), with P > 0 and U != P.
+
+    These are beams, channels of the intensity and of the mask, and a time geometry. nt_padded = U + P is
+    a multiple of 64, so that the polynomial detrender's nt_chunk (a multiple of 64) can divide it, and
+    C is a multiple of 32, so that a clipper can run at nfreq = C, inside an RfiMaskPipeline whose
+    intensity has F = r*C channels. U < P is drawn too: the postpadding can be longer than the block."""
     B = int(rng.integers(1, 3))
     C = int(rng.choice([32, 64]))
     F = C * int(rng.choice([2, 3, 4]))
@@ -59,9 +62,10 @@ def random_geometry(rng):
 
 
 def _random_leaves(rng, B, C, T):
-    """One factory per leaf transform at nfreq = nfreq_rfi = C: each takes (U, P) and returns a
-    transform with the same random parameters every time, so that the two geometries build two
-    copies of one transform."""
+    """One factory per leaf transform at nfreq = nfreq_rfi = C.
+
+    Each takes (U, P) and returns a transform with the same random parameters every time, so that the two
+    geometries build two copies of one transform."""
 
     def divisors_64(T):
         return [d for d in range(64, T + 1, 64) if T % d == 0]
@@ -96,8 +100,9 @@ def _launch(cp, t, ctx, intensity, good):
 
 
 def _random_data(rng, B, F, C, T):
-    """Noisy intensity with a few outliers, so that the clippers clip something, junk at the
-    masked samples, and a random mask at C channels."""
+    """Noisy intensity with a few outliers, and a random mask at C channels.
+
+    The outliers are there so that the clippers clip something. There is junk at the masked samples."""
     intensity = (100.0 + rng.standard_normal((B, F, T))).astype(np.float32)
     intensity[rng.uniform(size=intensity.shape) < 0.01] += 30.0
     good = random_good_samples(rng, B, C, T)
@@ -193,9 +198,10 @@ def _check_keyword_construction(rng):
 
 
 def _check_constructor_args():
-    """Check 3 of the module docstring, for every leaf and the base classes. Each factory takes
-    (U, P) and the other arguments fixed; a bad geometry is a RuntimeError from C++, and a
-    call without nt_postpadding a TypeError."""
+    """Check 3 of the module docstring, for every leaf and the base classes.
+
+    Each factory takes (U, P) and the other arguments fixed; a bad geometry is a RuntimeError from C++,
+    and a call without nt_postpadding a TypeError."""
 
     (B, C) = (1, 64)
     ranges = [(500.0, 520.0)]
@@ -247,9 +253,10 @@ def _check_constructor_args():
 
 
 def test_transform_geometry(iteration=0, rng=None, verbose=False):
-    """Every leaf transform and a production-shaped container at (U, P) against (U+P, 0),
-    bitwise, and every bound transform built by keyword; on iteration 0, also the constructors'
-    geometry checks."""
+    """Every leaf transform and a production-shaped container at (U, P) against (U+P, 0), bitwise.
+
+    Also every bound transform built by keyword; on iteration 0, also the constructors' geometry
+    checks."""
 
     try:
         import cupy as cp

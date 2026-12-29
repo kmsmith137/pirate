@@ -1,5 +1,6 @@
-"""Randomized unit tests for RfiMaskExtractor, and the legacy json rule that turns a chain's last
-mask_counter into an extractor.
+"""Randomized unit tests for RfiMaskExtractor.
+
+They also cover the legacy json rule that turns a chain's last mask_counter into an extractor.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -23,8 +24,10 @@ from .testutils import default_rng as _default_rng, make_context, random_good_sa
 
 
 class ToyClipper(GpuPythonTransform):
-    """Masks a sample of a mask channel if the intensity of any of its r = nfreq/nfreq_rfi
-    channels exceeds 'cutoff' there. Leaves intensity alone.
+    """Toy transform: masks the samples where the intensity exceeds 'cutoff'.
+
+    A sample of a mask channel is masked if the intensity of any of its r = nfreq/nfreq_rfi channels
+    exceeds 'cutoff' there. Leaves intensity alone.
 
     File-local on purpose. These tests need a transform that changes the mask in a way they
     can predict; they are not testing any particular RFI algorithm, so they should not be
@@ -54,8 +57,10 @@ class ToyClipper(GpuPythonTransform):
 
 
 class ToyMaskEveryOther(GpuPythonTransform):
-    """Masks every other channel of the mask, starting at channel 1. The transform AFTER the
-    extractor in the tests: its effect must not be in the extracted mask."""
+    """Toy transform: masks every other channel of the mask, starting at channel 1.
+
+    It is the transform AFTER the extractor in the tests: its effect must not be in the extracted
+    mask."""
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         rfi_mask[:, 1::2, :] = 0
@@ -78,9 +83,11 @@ def _expect_raise(exc, f, *args, **kwds):
 
 
 def packed_reference(good, nt_unpadded):
-    """The array that an extractor should create, from the (nbeams, nfreq_rfi, nt_padded) bool mask it saw: its
-    first nt_unpadded samples only, as a uint32 array of shape (nbeams, nfreq_rfi, nt_unpadded//32), whose
-    bytes are LSB-first, set bit = good (as in a data file's rfi_mask)."""
+    """The array that an extractor should create, from the bool mask it saw.
+
+    The mask has shape (nbeams, nfreq_rfi, nt_padded). The array holds its first nt_unpadded samples
+    only, as a uint32 array of shape (nbeams, nfreq_rfi, nt_unpadded//32), whose bytes are
+    LSB-first, set bit = good (as in a data file's rfi_mask)."""
     packed = np.packbits(good[:, :, :nt_unpadded].astype(np.uint8), axis=-1, bitorder='little')
     return np.ascontiguousarray(packed).view(np.uint32)
 
@@ -112,9 +119,11 @@ def _check_mask(cp, got, want_mask, nt_unpadded, tag):
 
 
 def _check_plain(cp, rng, verbose):
-    """An extractor between a clipper and another masking transform, in a plain Pipeline, with
-    r = nfreq/nfreq_rfi channels of intensity per mask channel (r = 1 half of the time; r = 3 and 5 are not
-    powers of two): the mask is the clipper's output, and the extractor changes nothing."""
+    """Checks an extractor between two masking transforms, in a plain Pipeline.
+
+    The first is a clipper. The Pipeline has r = nfreq/nfreq_rfi channels of intensity per mask channel
+    (r = 1 half of the time; r = 3 and 5 are not powers of two): the mask is the clipper's output,
+    and the extractor changes nothing."""
 
     B = int(rng.integers(1, 3))
     C = int(rng.integers(1, 40))
@@ -155,10 +164,12 @@ class ToyReadMask(GpuPythonTransform):
 
 
 def _check_sub_pipeline(cp, rng, verbose):
-    """Two extractors in an RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it, after
-    another masking transform. The clipper sees the mean of each mask channel's good samples, and the
-    extractors copy the caller's mask (at nfreq_rfi channels) as it is at their positions. A later transform of
-    the outer Pipeline, and the caller, can read all three masks."""
+    """Checks extractors inside and outside of an RfiMaskPipeline.
+
+    There are two in the RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it,
+    after another masking transform. The clipper sees the mean of each mask channel's good samples,
+    and the extractors copy the caller's mask (at nfreq_rfi channels) as it is at their positions. A
+    later transform of the outer Pipeline, and the caller, can read all three masks."""
 
     B = int(rng.integers(1, 3))
     C = 32 * int(rng.integers(1, 3))
@@ -249,7 +260,9 @@ def _legacy_sub(elements):
 
 
 def _check_legacy_json():
-    """The last mask_counter in document order becomes the extractor, at its own level; the
+    """Checks the legacy json rule for mask counters.
+
+    The last mask_counter in document order becomes the extractor, at its own level; the
     others are skipped; a chain without one has no extractor; the caller's dict is untouched."""
 
     (B, F, C, T) = (1, 64, 32, 1024)     # T == the legacy clippers' nt_chunk, which the json reader requires
@@ -289,8 +302,10 @@ def _check_legacy_json():
 
 
 def test_rfi_mask_extractor(iteration=0, rng=None, verbose=False):
-    """An extractor in a plain Pipeline, and several with an RfiMaskPipeline, all at random geometry, against the
-    known mask at their position; on iteration 0, also the names, the yaml form, and the legacy json rule."""
+    """Tests extractors at random geometry, against the known mask at their position.
+
+    There is an extractor in a plain Pipeline, and several with an RfiMaskPipeline. On iteration 0, also
+    the names, the yaml form, and the legacy json rule."""
 
     try:
         import cupy as cp

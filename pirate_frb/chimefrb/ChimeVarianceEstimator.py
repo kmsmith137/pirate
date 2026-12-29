@@ -1,5 +1,6 @@
-"""ChimeVarianceEstimator: the running variance estimator of the old CHIME search, for one tree,
-and the trigger mask that comes with it. A port of the running-variance path of bonsai's
+"""ChimeVarianceEstimator: the running variance estimator of the old CHIME search, for one tree.
+
+Also the trigger mask that comes with it. A port of the running-variance path of bonsai's
 ``fine_grained_trigger_state`` (../../extern/bonsai/fine_grained_trigger_state.cpp), described
 in notes/chimefrb.tex, sections 8 (normalization) and 9 (the trigger mask).
 
@@ -13,8 +14,9 @@ from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim
 
 
 class ChimeVarianceEstimator:
-    """Bonsai's running variance estimator, for one tree (notes/chimefrb.tex, section 8): once
-    per tree iteration, it turns the measured mean square of the unnormalized peak-finder output
+    """Bonsai's running variance estimator, for one tree (notes/chimefrb.tex, section 8).
+
+    Once per tree iteration, it turns the measured mean square of the unnormalized peak-finder output
     into weights Omega that normalize it to unit variance.
 
     The weights live on a grid of DM bins (``bin_edges``), a spectator axis and a profile axis,
@@ -46,6 +48,14 @@ class ChimeVarianceEstimator:
     is 0 in bonsai, whose trees all start at DM 0, but not in pirate's downsampled trees
     (:class:`ChimeTreeAdapter` gives each tree's arguments).
 
+    Typically one of the ``estimators`` of a :class:`BonsaiSnrmapWeights`. To construct one for
+    tree ``i`` of a config::
+
+        est = ChimeVarianceEstimator(ctm.T[i], vrb, **adapter.estimator_kwargs(i))
+
+    with ``ctm`` a :class:`ChimeTransferMatrix`, ``vrb`` a :class:`ChimeVarianceRingbuf` and
+    ``adapter`` a :class:`ChimeTreeAdapter`.
+
     Attributes (read-only):
 
     - ``T`` -- the transfer matrix, shape ``(nfreq_bins, nbins, nspec, nprof)``, float64.
@@ -65,6 +75,7 @@ class ChimeVarianceEstimator:
       stream, or ``m`` was 0. Initially zero.
 
     ``omega`` and ``vhat`` are new arrays at every update, so a reference to one stays valid.
+
     """
 
     def __init__(self, T, vrb, ndm, *, nt_iter, t_pad, dsfac, nclip=32, dm_offset=0, nt_min=5,
@@ -167,8 +178,10 @@ class ChimeVarianceEstimator:
         self._predicted = False       # True between predict() and finish()
 
     def update(self, m):
-        """One iteration of the estimator (bonsai's ``process_variance()``): :meth:`predict`, then
-        :meth:`finish`. Returns the new weights, which are also stored as ``omega``.
+        """One iteration of the estimator (bonsai's ``process_variance()``).
+
+        This is :meth:`predict`, then :meth:`finish`. Returns the new weights, which are also stored as
+        ``omega``.
 
         Before the call, the variance record must cover this iteration's outputs: it must hold
         every chunk up to the one that contains data sample
@@ -191,6 +204,7 @@ class ChimeVarianceEstimator:
         -------
         numpy.ndarray
             ``omega``, shape ``(nbins, nspec, nprof)``.
+
         """
         m = self._checked_m(m)
         self.predict()
@@ -240,8 +254,9 @@ class ChimeVarianceEstimator:
         return m
 
     def interpolate(self, dm):
-        """The weights at arbitrary DM positions, interpolated linearly from the bins (bonsai's
-        ``_rv_update_wt()``, which evaluates this at every integer DM index).
+        """The weights at arbitrary DM positions, interpolated linearly from the bins.
+
+        (Bonsai's ``_rv_update_wt()``, which evaluates this at every integer DM index.)
 
         The bin values sit at the bin centers. A DM position gets weight 0 if either of the two
         bins it interpolates from has weight 0. Below the center of the first bin, the line
@@ -272,15 +287,17 @@ class ChimeVarianceEstimator:
         return np.where((w0 > 0) & (w1 > 0), (1.0 - dx) * w0 + dx * w1, 0.0)
 
     def bin_flags(self):
-        """Which bins have a reliable estimate, per spectator index: shape ``(nbins, nspec)``,
-        True if ``omega > 0`` for every profile. This is the intended rule of
-        notes/chimefrb.tex, section 9, not the one bonsai implements (see :meth:`trigger_mask`).
+        """Which bins have a reliable estimate, per spectator index.
+
+        Shape ``(nbins, nspec)``, True if ``omega > 0`` for every profile. This is the intended rule
+        of notes/chimefrb.tex, section 9, not the one bonsai implements (see :meth:`trigger_mask`).
         """
         return np.all(self.omega > 0, axis=2)
 
     def trigger_mask(self, ndm_coarse, flags=None):
-        """The coarse trigger cells to zero in this iteration (notes/chimefrb.tex, section 9):
-        a cell is masked if any DM bin that its DM indices interpolate from
+        """The coarse trigger cells to zero in this iteration (notes/chimefrb.tex, section 9).
+
+        A cell is masked if any DM bin that its DM indices interpolate from
         (:meth:`interpolate`) is flagged as unreliable.
 
         Coarse cell ``i`` holds the DM indices ``i*k <= d < (i+1)*k``, with ``k = ndm //
@@ -329,8 +346,9 @@ class ChimeVarianceEstimator:
         return (nbad[bmax + 1] - nbad[bmin]) > 0
 
     def _bin_coordinate(self, dm):
-        """The position of DM 'dm' on the axis of bins, on which bin b's center is at b. As in
-        bonsai, positions below nclip are moved up to nclip (where x = -0.5).
+        """The position of DM 'dm' on the axis of bins, on which bin b's center is at b.
+
+        As in bonsai, positions below nclip are moved up to nclip (where x = -0.5).
 
         For an integer 'dm', the result is exact whenever it is an integer or a half-integer,
         so a DM index exactly at a bin center is assigned to the bins on the same side as in
@@ -338,8 +356,9 @@ class ChimeVarianceEstimator:
         return np.maximum(dm - self.nclip, 0) * self.nbins / (self.ndm - self.nclip) - 0.5
 
     def _lower_bin(self, x):
-        """The lower of the two bins that position 'x' interpolates from, or 0 below the first
-        bin's center (bonsai's int(x), for x >= -0.5)."""
+        """The lower of the two bins that position 'x' interpolates from.
+
+        0 below the first bin's center (bonsai's int(x), for x >= -0.5)."""
         return np.floor(np.maximum(x, 0)).astype(np.int64)
 
     # The three steps of an iteration, split so that the spot check estimator_steps/ can run each
@@ -347,9 +366,10 @@ class ChimeVarianceEstimator:
     # _rv_update_wmedian()). Each works on ring-buffer row (niter % nt_max).
 
     def _update_vbuf(self):
-        """The predictions (vhat^-, vhat^+): the transfer matrix, applied to the smallest and
-        largest record values that the bin's sweeps cross. Zero for a bin whose sweeps reach
-        back past the start of the stream."""
+        """The predictions (vhat^-, vhat^+) for this iteration.
+
+        They are the transfer matrix, applied to the smallest and largest record values that the
+        bin's sweeps cross. Zero for a bin whose sweeps reach back past the start of the stream."""
 
         # The DM indices that are complete, i.e. whose sweeps for this iteration's first output
         # sample start at or after time 0. Index d sweeps (dm_offset + d) tree samples.
@@ -375,8 +395,10 @@ class ChimeVarianceEstimator:
         self._vbuf[self.niter % self.nt_max] = vbuf
 
     def _update_wbuf(self, m):
-        """The ratio r = sqrt(vhat/m), with vhat = (vhat^- + vhat^+)/2. Where m = 0, r = 0 and
-        the predictions are zeroed too, which makes the iteration unstable."""
+        """The ratio r = sqrt(vhat/m), with vhat = (vhat^- + vhat^+)/2.
+
+        Where m = 0, r = 0 and the predictions are zeroed too, which makes the iteration
+        unstable."""
 
         slot = self.niter % self.nt_max
         live = (m > 0)
@@ -408,8 +430,10 @@ class ChimeVarianceEstimator:
         return nstable
 
     def _median_weights(self):
-        """The weights from the ring buffers: Omega = median(r) / sqrt(vhat) over the longest
-        stable run of iterations ending at the current one, or 0 if the run is too short."""
+        """The weights from the ring buffers: Omega = median(r) / sqrt(vhat).
+
+        The median is over the longest stable run of iterations ending at the current one. Omega is
+        0 if the run is too short."""
 
         rows = self._recent_rows()
         nt = len(rows)

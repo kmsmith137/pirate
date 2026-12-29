@@ -296,8 +296,8 @@ dropped and why.
                          last mask_counter), so it compares byte for byte with a file's
                          rfi_mask; 100 MB per beam.  Not in runs made before 2026-12-07
 
-The triggers are in `.npy` files rather than bonsai's own HDF5 trigger file because pirate's
-python has no h5py.  `pirate_frb.chimefrb.BonsaiRunReader` reads a run directory, with
+The triggers are in `.npy` files rather than bonsai's own HDF5 trigger file because h5py is
+only an optional package of pirate.  `pirate_frb.chimefrb.BonsaiRunReader` reads a run directory, with
 the arrays memory-mapped.
 
 **Time.**  Sample 0 of a run is the first sample of the first file, at FPGA count `fpga0` in

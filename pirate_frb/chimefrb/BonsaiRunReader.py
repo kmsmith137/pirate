@@ -1,5 +1,6 @@
-"""BonsaiRunReader: reads a run directory of misc/chimefrb/02-run-oldpipe.py, the old CHIME search
-(its RFI chain and bonsai) run offline.
+"""BonsaiRunReader: reads a run directory of misc/chimefrb/02-run-oldpipe.py.
+
+That script runs the old CHIME search (its RFI chain and bonsai) offline.
 
 Needs only numpy: reading a run does not need the old pipeline built. The module function
 trigger_mask_percentage() is bonsai's trigger-mask statistic, which 02-run-oldpipe.py also
@@ -26,9 +27,10 @@ _BONSAI_PEAK_FINDERS = {4: ('ab4', ((1,), (1, 1), (1, 3, 1), (1, 2, 2, 1))),
 
 
 def trigger_mask_percentage(triggers, cell_dt, tmin=0.0):
-    """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells, from
-    its triggers: bonsai sets a trigger to exactly zero where its trigger mask zeroes it (and
-    where it has no estimate yet).
+    """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells.
+
+    Computed from its triggers: bonsai sets a trigger to exactly zero where its trigger mask zeroes
+    it (and where it has no estimate yet).
 
     'triggers' has one array per tree, as :meth:`BonsaiRunReader.triggers` gives it, and
     'cell_dt' each tree's COARSE_TRIGGER_DT in seconds; only the time samples whose cell centre
@@ -77,9 +79,10 @@ def trigger_mask_percentage(triggers, cell_dt, tmin=0.0):
 
 
 class BonsaiRunReader:
-    """Reads a run directory of misc/chimefrb/02-run-oldpipe.py: the old pipeline's search of
-    one beam of saved data. The arrays are memory-mapped, so opening a run is
-    cheap; the trigger files are 3.8 GB per 13-minute beam. Usage::
+    """Reads a run directory of the old pipeline's search of one beam of saved data.
+
+    The run directory is written by misc/chimefrb/02-run-oldpipe.py. The arrays are memory-mapped,
+    so opening a run is cheap; the trigger files are 3.8 GB per 13-minute beam. Usage::
 
         run = BonsaiRunReader('/scratch/oldpipe_runs/frb_B0458+46_2026-07-08-10-56/beam_0121')
         tm = run.triggers(0)                  # (nchunks, ndm_coarse, nsm, nbeta, nt_coarse_per_chunk)
@@ -145,8 +148,9 @@ class BonsaiRunReader:
         self._geometry = [self._make_geometry(i) for i in range(self.ntrees)]
 
     def _load(self, filename):
-        """An npy file of the run directory, memory-mapped, or None if there is no such file:
-        only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
+        """An npy file of the run directory, memory-mapped, or None if there is no such file.
+
+        Only its first chunks' rows, if the reader reads only those (:meth:`first_chunks`)."""
         path = os.path.join(self.rundir, filename)
         if not os.path.exists(path):
             return None
@@ -180,15 +184,16 @@ class BonsaiRunReader:
     # The common interface (see the class docstring, and ChimeRunReader's).
 
     def label(self):
-        """One line saying what the run is: the code, the bonsai config file, and (to set it
-        beside pirate's labels) that bonsai starts cold, has no subbands, and is unseeded."""
+        """One line saying what the run is.
+
+        Gives the code, the bonsai config file, and (to set it beside pirate's labels) that bonsai
+        starts cold, has no subbands, and is unseeded."""
         cfg = (self.manifest.get('inputs') or {}).get('bonsai_config') or {}
         name = os.path.basename(cfg['path']) if cfg.get('path') else None
         return ', '.join(['bonsai'] + ([name] if name else []) + ['no prelude', 'no subbands', 'unseeded'])
 
     def files(self):
-        """The data files, in order (``files.txt``), as a list of str; None if the run has no
-        ``files.txt``."""
+        """The data files, in order, as a list of str; None if the run has no ``files.txt``."""
         f = _read_files_txt(self.rundir)
         return None if (f is None) else _first_chunks(f, self.nchunks, self._nchunks_run, f'{self.rundir}/files.txt')
 
@@ -201,18 +206,20 @@ class BonsaiRunReader:
         return self._geometry[itree]
 
     def live_triggers(self, itree, rows=None):
-        """The triggers that bonsai produced, ``(nchunks, ndm_coarse, nt_coarse_per_chunk)``
-        float32, the maximum over its spectral-index trials, and the trial that won, uint8 of
-        the same shape: ``(triggers, trial)``. 'rows', a slice of coarse DM rows, reads only
-        those."""
+        """The triggers that bonsai produced, and the spectral-index trial that won each.
+
+        Returns ``(triggers, trial)``: the maximum over the spectral-index trials, ``(nchunks,
+        ndm_coarse, nt_coarse_per_chunk)`` float32, and the trial that won, uint8 of the same
+        shape. 'rows', a slice of coarse DM rows, reads only those."""
         rows = slice(None) if (rows is None) else rows
         x = np.asarray(self.triggers(itree)[:, rows, 0])                   # (nchunks, nr, nbeta, ntc)
         s = x.argmax(axis=2)
         return (np.take_along_axis(x, s[:, :, None, :], axis=2)[:, :, 0, :], s.astype(np.uint8))
 
     def winner(self, itree, ichunk, idm, it, s=0):
-        """What the run knows about the trial that won one coarse trigger, given the winning
-        spectral-index trial 's' from :meth:`live_triggers`: a dict with
+        """What the run knows about the trial that won one coarse trigger.
+
+        's' is the winning spectral-index trial, from :meth:`live_triggers`. Returns a dict with
 
         - ``tree``, and ``dm`` and ``time`` (:meth:`trigger_dm`, :meth:`trigger_time`; bonsai
           saves no finer position);
@@ -225,31 +232,36 @@ class BonsaiRunReader:
                 'trials': [(int(s), p) for p in range(g.nprofiles)], 'band': g.bands[int(s)]}
 
     def weight_dms(self, itree):
-        """``(nent,)``: the DM of each weight entry of the tree. Entry k is at fine DM index
-        ``weight_dm_stride * k + weight_dm_offset``, and fine index j is at DM
-        ``j * COARSE_TRIGGER_DM / dm_coarse_graining_factor``."""
+        """The DM of each weight entry of the tree, ``(nent,)``.
+
+        Entry k is at fine DM index ``weight_dm_stride * k + weight_dm_offset``, and fine index j
+        is at DM ``j * COARSE_TRIGGER_DM / dm_coarse_graining_factor``."""
         t = self.trees[itree]
         nent = int(self.weights(itree).shape[1])
         j = t['weight_dm_stride'] * np.arange(nent) + t['weight_dm_offset']
         return j * (t['COARSE_TRIGGER_DM'] / t['dm_coarse_graining_factor'])
 
     def weights_in_force(self, itree):
-        """``(nchunks, nent, nbeta, npf)`` float32: the weights in force for each chunk, at
-        :meth:`weight_dms`: the saved weights of the previous chunk, zero for chunk 0."""
+        """The weights in force for each chunk, ``(nchunks, nent, nbeta, npf)`` float32.
+
+        They are at the DMs :meth:`weight_dms`, and are the saved weights of the previous chunk, zero
+        for chunk 0."""
         w = np.asarray(self.weights(itree))                               # (nchunks, nent, nbeta, npf)
         return np.concatenate([np.zeros_like(w[:1]), w[:-1]])
 
     def _around(self, itree, dms):
-        """For each DM, the two weight entries bonsai interpolates between, and the fraction:
-        (k0, k1, frac), with the entries clamped at the ends of the tree."""
+        """For each DM, the two weight entries bonsai interpolates between, and the fraction.
+
+        Returns (k0, k1, frac), with the entries clamped at the ends of the tree."""
         e = self.weight_dms(itree)
         k = np.clip(np.searchsorted(e, dms), 1, len(e) - 1)
         frac = np.clip((dms - e[k - 1]) / (e[k] - e[k - 1]), 0.0, 1.0)
         return (k - 1, k, frac)
 
     def weights_at(self, itree, dms):
-        """``(nchunks, len(dms), nbeta, npf)`` float64: the weights in force at the given DMs,
-        by bonsai's rule: linear interpolation between the two weight entries around the DM,
+        """The weights in force at the given DMs, ``(nchunks, len(dms), nbeta, npf)`` float64.
+
+        By bonsai's rule: linear interpolation between the two weight entries around the DM,
         and zero if either entry is zero. Zero at a DM outside the tree's range."""
         g = self._geometry[itree]
         dms = np.asarray(dms, dtype=np.float64)
@@ -262,8 +274,10 @@ class BonsaiRunReader:
         return out
 
     def trial_live(self, itree):
-        """``(nchunks, ndm_coarse, nbeta, npf)`` bool: True where a trial (spectral-index trial,
-        profile) produces triggers in a coarse DM row in the chunk. That takes two things:
+        """Where each trial (spectral-index trial, profile) produces triggers, per chunk and DM row.
+
+        ``(nchunks, ndm_coarse, nbeta, npf)`` bool. For True in a coarse DM row and a chunk, two
+        things are needed:
 
         - its weights in force at both weight entries around the row's DM are nonzero (bonsai's
           rule, see :meth:`weights_at`);
@@ -283,14 +297,16 @@ class BonsaiRunReader:
         return live
 
     def live(self, itree):
-        """``(nchunks, ndm_coarse)`` bool: True where every trial of the tree produces triggers
-        in a coarse DM row in the chunk (:meth:`trial_live`)."""
+        """Where every trial of the tree produces triggers (:meth:`trial_live`).
+
+        ``(nchunks, ndm_coarse)`` bool, per chunk and coarse DM row."""
         return self.trial_live(itree).all(axis=(2, 3))
 
     def record(self):
-        """``(nchunks, nfreq_bins)`` float64: the variance record after each chunk, computed from
-        :meth:`filler` (W and V) by :func:`variance_record`, with the run's
-        ``variance_nfreq_bins``. None if the run has no ``filler.npy``."""
+        """The variance record after each chunk, or None if the run has no ``filler.npy``.
+
+        ``(nchunks, nfreq_bins)`` float64, computed from :meth:`filler` (W and V) by
+        :func:`variance_record`, with the run's ``variance_nfreq_bins``."""
         from .ChimeVarianceRingbuf import variance_record
         f = self.filler()
         if f is None:
@@ -299,17 +315,19 @@ class BonsaiRunReader:
         return np.stack([variance_record(f[c, 1], f[c, 0], nbins) for c in range(self.nchunks)])
 
     def trigger_mask_percentage(self, tmin=0.0):
-        """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells:
-        the module function ``trigger_mask_percentage()`` of pirate_frb/chimefrb/BonsaiRunReader.py
+        """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells.
+
+        The module function ``trigger_mask_percentage()`` of pirate_frb/chimefrb/BonsaiRunReader.py
         (whose docstring defines them) on this run's triggers. 02-run-oldpipe.py saves the value
         for tmin=0 in ``manifest['trigger_mask_percentage']``."""
         return trigger_mask_percentage([self.triggers(i) for i in range(self.ntrees)],
                                        [t['COARSE_TRIGGER_DT'] for t in self.trees], tmin)
 
     def first_chunks(self, nchunks):
-        """A reader of the same run that reads only its first 'nchunks' chunks and their files,
-        as if the run had stopped there (:meth:`ChimeRunReader.first_chunks`). Raises ValueError
-        unless ``1 <= nchunks <= self.nchunks``."""
+        """A reader of the same run that reads only its first 'nchunks' chunks and their files.
+
+        It is as if the run had stopped there (:meth:`ChimeRunReader.first_chunks`). Raises
+        ValueError unless ``1 <= nchunks <= self.nchunks``."""
         if not (1 <= nchunks <= self.nchunks):
             raise ValueError(f'BonsaiRunReader.first_chunks(): nchunks={nchunks}, expected 1 <= nchunks <= {self.nchunks}')
         ret = copy.copy(self)
@@ -317,22 +335,20 @@ class BonsaiRunReader:
         return ret
 
     def filler(self):
-        """The mask filler's state after each chunk, float32, memory-mapped; None if the run has
-        no ``filler.npy``.
+        """The mask filler's state after each chunk, or None if the run has no ``filler.npy``.
 
-        Shape (nchunks, 2, nfreq): the running weight [:, 0] and variance [:, 1] of each channel,
-        highest frequency first.
+        Float32, memory-mapped, shape (nchunks, 2, nfreq): the running weight [:, 0] and variance
+        [:, 1] of each channel, highest frequency first.
         """
         return self._load('filler.npy')
 
     def rfimask(self):
-        """The old RFI chain's mask for each file, uint8, memory-mapped, or None for a run made
-        before the runner saved it.
+        """The old RFI chain's mask for each file, or None for a run made before the runner saved it.
 
-        Shape (nfiles, nrfifreq, nt_file // 8), with nfiles = 4 * nchunks: for each file, the
-        mask the L1 server would have saved in it, bit-packed the same way (bit i of byte j of a
-        row is sample 8j+i, set where unmasked). So a file's ``AssembledChunk.rfi_mask`` and its
-        row here can be compared byte for byte, as can :meth:`ChimeRunReader.rfimask`.
+        Uint8, memory-mapped, shape (nfiles, nrfifreq, nt_file // 8), with nfiles = 4 * nchunks: for
+        each file, the mask the L1 server would have saved in it, bit-packed the same way (bit i of
+        byte j of a row is sample 8j+i, set where unmasked). So a file's ``AssembledChunk.rfi_mask``
+        and its row here can be compared byte for byte, as can :meth:`ChimeRunReader.rfimask`.
         """
         return self._load('rfimask.npy')
 
@@ -360,17 +376,19 @@ class BonsaiRunReader:
         return self._load(f'weights_tree{itree}.npy')
 
     def trigger_time(self, itree, ichunk, it):
-        """The arrival time at the bottom of the band (400 MHz) of a pulse whose trigger is at
-        coarse time index 'it' of chunk 'ichunk', in tree 'itree'. Works on arrays.
+        """The arrival time of a pulse at the bottom of the band (400 MHz), from its trigger's indices.
 
-        The centre of the coarse time cell, minus bonsai's trigger lag, as in bonsai.hpp (the
-        comment above coarse_trigger_set) and bonsai::global_max_tracker.
+        The trigger is at coarse time index 'it' of chunk 'ichunk', in tree 'itree'. Works on arrays.
+
+        The time is the centre of the coarse time cell, minus bonsai's trigger lag, as in bonsai.hpp
+        (the comment above coarse_trigger_set) and bonsai::global_max_tracker.
         """
         t = self.trees[itree]
         n = t['nt_coarse_per_chunk']
         return self.t0 + (np.asarray(ichunk) * n + np.asarray(it) + 0.5) * t['COARSE_TRIGGER_DT'] - t['trigger_lag_dt']
 
     def trigger_dm(self, itree, idm):
-        """The DM at the centre of coarse DM cell 'idm' of tree 'itree', as bonsai::global_max_tracker
-        reports it. Works on arrays."""
+        """The DM at the centre of coarse DM cell 'idm' of tree 'itree'.
+
+        As bonsai::global_max_tracker reports it. Works on arrays."""
         return (np.asarray(idm) + 0.5) * self.trees[itree]['COARSE_TRIGGER_DM']

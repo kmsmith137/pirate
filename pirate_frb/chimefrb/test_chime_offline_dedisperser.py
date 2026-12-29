@@ -129,8 +129,10 @@ def random_search_config(rng):
 
 
 def _draw_case(rng):
-    """A random case: (config, chain, chunks, nblocks, prescale, seed), with a :func:`random_search_config`. The chain has
-    no mask filler yet: :func:`with_filler` appends one, with the seed and a timescale the caller draws."""
+    """A random case: (config, chain, chunks, nblocks, prescale, seed).
+
+    The config is a :func:`random_search_config`. The chain has no mask filler yet: :func:`with_filler`
+    appends one, with the seed and a timescale the caller draws."""
 
     from .test_chime_pipeline import make_chunk_sequence, random_chain, random_postpadding_chunks
 
@@ -170,7 +172,10 @@ def _draw_case(rng):
 
 
 def with_filler(config, chain, tau, seed, prelude_timescale=None):
-    """'chain' followed by a BonsaiMaskFiller (test_chime_pipeline.append_filler()): at the config's sample length, bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), the given
+    """'chain' followed by a BonsaiMaskFiller.
+
+    The filler is appended by test_chime_pipeline.append_filler(). It is at the config's sample length,
+    bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), the given
     prelude_timescale (tau if None), and 'seed'."""
     from . import BonsaiMaskFiller
     from .test_chime_pipeline import append_filler
@@ -195,9 +200,11 @@ def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
 
 
 def _mask_diff(new, saved, reverse):
-    """Mask samples where the chain's masks of a block ('new', bit-packed) differ from the
-    files' saved masks, reversed in time first if 'reverse'; None if a saved mask is missing or
-    has another shape, or if 'new' is empty (a chain without extractor)."""
+    """The number of mask samples where the chain's masks differ from the saved ones.
+
+    The chain's masks of a block are 'new', bit-packed. The files' saved masks are reversed in time
+    first if 'reverse'; None if a saved mask is missing or has another shape, or if 'new' is empty
+    (a chain without extractor)."""
     if (not new) or any((b is None) or (np.shape(b) != a.shape) for (a, b) in zip(new, saved)):
         return None
     n = 0
@@ -210,8 +217,9 @@ def _mask_diff(new, saved, reverse):
 
 
 def _expect_raise(exc, f, *args, match=None, **kwds):
-    """Asserts that f(*args, **kwds) raises 'exc', with the substring 'match' in its message
-    if 'match' is not None."""
+    """Asserts that f(*args, **kwds) raises 'exc'.
+
+    If 'match' is not None, the exception's message must contain the substring 'match'."""
     name = getattr(f, "__name__", f)
     try:
         f(*args, **kwds)
@@ -251,11 +259,13 @@ def _run_and_check_freed(s, files, rundir):
 
 
 def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfreq_bins, toy):
-    """The run done by hand (module docstring), with a prelude of 'nprelude' blocks (0 for
-    none), on data of 'nblocks' blocks, of which all but the last are processed if the chain
-    has postpadding. 'chain' ends in its BonsaiMaskFiller (with_filler()). The weights are those of a
-    ReferenceBonsaiSnrmapWeights, or of 'toy' (a ToySnrmapWeights) if it is not None. Returns a dict of
-    what the run directory should hold (with 'toy': without BonsaiSnrmapWeights' diagnostics)."""
+    """The run done by hand (module docstring).
+
+    It has a prelude of 'nprelude' blocks (0 for none), on data of 'nblocks' blocks, of which all but
+    the last are processed if the chain has postpadding. 'chain' ends in its BonsaiMaskFiller
+    (with_filler()). The weights are those of a ReferenceBonsaiSnrmapWeights, or of 'toy' (a
+    ToySnrmapWeights) if it is not None. Returns a dict of what the run directory should hold (with
+    'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
     from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights, Pipeline
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
@@ -289,8 +299,10 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     seq = [(c, True) for c in chunks[:n][::-1]] + [(c, False) for c in chunks]
 
     def front_end(g):
-        """Block g of the sequence, postpadding included, through the chain, and the filler on
-        its unpadded part. Returns (x, masks, state, its unpadded chunks)."""
+        """Block g of the sequence, through the chain and the filler.
+
+        The chain sees the postpadding too, and the filler only the block's unpadded part. Returns
+        (x, masks, state, its unpadded chunks)."""
         cs = seq[cpb*g : cpb*g + cpb + p]
         t0 = t_prelude + g * ntime
         (masks, gi, gm) = oracle.launch(*decode_block([c for (c, _) in cs], prescale, [rev for (_, rev) in cs]),
@@ -358,8 +370,10 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
 
 
 def _check_common_accessors(rng, run, want, tag, toy=None):
-    """ChimeRunReader's side of the interface it shares with BonsaiRunReader, against the
-    by-hand arrays ('want', from _by_hand()) and the plan. 'toy' is the ToySnrmapWeights, if the run has one."""
+    """Checks ChimeRunReader's side of the interface it shares with BonsaiRunReader.
+
+    It is checked against the by-hand arrays ('want', from _by_hand()) and the plan. 'toy' is the
+    ToySnrmapWeights, if the run has one."""
     assert (run.code, run.deterministic) == ('pirate', True), tag
     edges = list(run.config.zone_freq_edges)
     assert run.freq_range() == (edges[0], edges[-1]), tag
