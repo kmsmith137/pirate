@@ -1,6 +1,7 @@
 #include "../../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
+#include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <random>
@@ -22,8 +23,8 @@ namespace chimefrb {
 
 // The algorithm is described in MaskFillingJointDetrender.hpp. The kernels of the three fits are in
 // JointDetrenderKernels.cu; the random noise is generated there too, by the passes over the data
-// that use it. The kernels here are what runs between the fits. They work on arrays with one value
-// per channel and 32-sample SEGMENT of the window, and test the per-beam flag 'failed'
+// that use it. The kernels here, and the two in MaskFillKernels.cu, are what runs between the fits. They work on
+// arrays with one value per channel and 32-sample SEGMENT of the window, and test the per-beam flag 'failed'
 // (jd_failure_test()) themselves, so nothing goes through the host.
 //
 // n'' does not appear in memory: at valid samples z = (r + n'' - fit) - n'' = r - fit, so it is
@@ -48,7 +49,7 @@ struct MfArgs
 
     // Scratch.
     float *V, *W;         // (B, F, NWW)
-    float *w2;            // (B, F, NWW): fit 2's weights, before the mask
+    float *w2;            // (B, F, NWW): fit 2's weights, before the mask (mf_launch_noise_model())
     float *amp;           // (B, F, NWW): the amplitude of n'', sqrt(3 x variance)
     float *vbar;          // (B,): 0 if no channel has an estimate
 };
@@ -115,82 +116,6 @@ __global__ void __launch_bounds__(1024) mf_estimator(const MfArgs m)
         state[0] = V;
         state[a.nfreq] = D;
         state[2L*a.nfreq] = W;
-    }
-}
-
-
-// The bits of a positive, normal, finite float order like the float. (A denormal V counts as 0
-// here, as it does in float32 arithmetic with flush-to-zero.)
-__device__ __forceinline__ bool positive_bits(uint x) { return (x >= 0x00800000u) && (x < 0x7f800000u); }
-
-
-// Block = one beam. Vbar: the exact lower median (rank (n-1)/2 of n) of the positive block-end V over
-// channels, by radix select on the bits of the floats: each pass histograms the next 8 bits of the
-// values that agree with the median in the bits found so far.
-__global__ void __launch_bounds__(256) mf_median(const MfArgs m)
-{
-    const int ib = blockIdx.x, th = threadIdx.x, F = m.jd.nfreq;
-    const float *V = m.state + (long)ib * 3 * F;
-    __shared__ uint hist[256];
-    __shared__ uint found;          // the median's bits, from the top, known after each pass
-
-    uint rank = 0;                  // of the median among the values that agree so far (thread 0)
-    bool none = false;              // no positive V (thread 0)
-    if (th == 0)
-        found = 0;
-
-    for (int shift = 24; shift >= 0; shift -= 8) {
-        __syncthreads();
-        hist[th] = 0;
-        const uint top = found;
-        __syncthreads();
-        for (int f = th; f < F; f += 256) {
-            const uint x = __float_as_uint(V[f]);
-            if (positive_bits(x) && ((shift == 24) || ((x >> (shift+8)) == (top >> (shift+8)))))
-                atomicAdd(&hist[(x >> shift) & 255u], 1u);
-        }
-        __syncthreads();
-        if (th == 0) {
-            if (shift == 24) {
-                uint n = 0;
-                for (int i = 0; i < 256; i++) n += hist[i];
-                none = (n == 0);
-                rank = none ? 0 : (n - 1) / 2;
-            }
-            uint bin = 0;
-            if (!none)
-                while (rank >= hist[bin]) rank -= hist[bin++];
-            found = top | (bin << shift);
-        }
-    }
-    __syncthreads();
-    if (th == 0)
-        m.vbar[ib] = none ? 0.0f : __uint_as_float(found);
-}
-
-
-// Elementwise over (beam, channel, segment): Nhat, and from it fit 2's weights Vbar/Nhat and the
-// amplitude of n'' (variance 2 Nhat - V). A channel without an estimate (V = 0) gets Nhat = Vbar, not
-// the floor, which would give it the largest weight in the fit. Zero weights if the beam has failed,
-// or has no Vbar: fit 2 then has nothing to fit, and the fill puts n' everywhere.
-__global__ void __launch_bounds__(128) mf_noise_model(const MfArgs m)
-{
-    const JdArgs &a = m.jd;
-    const int ib = blockIdx.y;
-    const float vbar = a.failed[ib] ? 0.0f : m.vbar[ib];
-    const long n = (long)a.nfreq * a.nww;
-    const float *V = m.V + ib * n;
-    float *w2 = m.w2 + ib * n, *amp = m.amp + ib * n;
-    for (long i = blockIdx.x * 128L + threadIdx.x; i < n; i += gridDim.x * 128L) {
-        float w = 0.0f, s = 0.0f;
-        if (vbar > 0.0f) {
-            const float v = V[i];
-            const float nhat = (v > 0.0f) ? fmaxf(v, m.variance_floor * vbar) : vbar;
-            w = vbar / nhat;
-            s = sqrtf(3.0f * (2.0f * nhat - v));
-        }
-        w2[i] = w;
-        amp[i] = s;
     }
 }
 
@@ -427,10 +352,8 @@ void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTim
     mf_estimator<<< dim3(cdiv(nfreq, 32), nbeams), dim3(32, 32), 0, stream >>> (m);
     CUDA_PEEK("mf_estimator");
     mark("", "estimator");
-    mf_median<<< int(nbeams), 256, 0, stream >>> (m);
-    CUDA_PEEK("mf_median");
-    mf_noise_model<<< dim3(min(cdiv(nfreq * a.nww, 128), 65536), nbeams), 128, 0, stream >>> (m);
-    CUDA_PEEK("mf_noise_model");
+    mf_launch_median(m.state, 3*nfreq, 1, nbeams, nfreq, m.vbar, stream);       // the first row of 'state' is V
+    mf_launch_noise_model(a, m.V, m.vbar, m.variance_floor, m.w2, m.amp, stream);
     mark("fit2.", "noise_model");
 
     // Fit 2, on the residual plus n'' (added on the fly by pass 1). The failure test comes before the

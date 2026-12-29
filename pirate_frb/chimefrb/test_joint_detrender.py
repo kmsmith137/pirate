@@ -47,6 +47,9 @@ samples or 256 channels, and have loops over 32 mask words or segments, which th
 ``test_weighted_joint_fits()`` checks the options of the same kernels that GpuJointDetrender does not
 use but MaskFillingJointDetrender does (through launch_weighted_for_test()): weights that differ
 per beam, channel and 32-sample segment, and the one-pass fit.
+
+``test_joint_fit_output_forms()`` checks the forms in which the kernels can write their result against each
+other. It is written in C++ (JointSplineFit::test_output_forms() in JointSplineFit.cu).
 """
 
 import numpy as np
@@ -1172,6 +1175,14 @@ def test_weighted_joint_fits(iteration=0, rng=None):
     rng = _default_rng(rng)
     for one_pass in (False, True):
         check_weighted_kernels(random_kernel_problem(rng), rng, one_pass)
+
+
+def test_joint_fit_output_forms(iteration=0):
+    """Three random draws of the C++ test (see the module docstring)."""
+    from ..pirate_pybind11 import test_joint_fit_output_forms as cpp_test
+
+    for _ in range(3):
+        cpp_test()
 
 
 # ------------------------------------------------------------------------------------------------

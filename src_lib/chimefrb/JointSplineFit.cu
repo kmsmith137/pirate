@@ -5,8 +5,10 @@
 #include "../../include/pirate/inlines.hpp"
 
 #include <cmath>
+#include <limits>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
+#include <ksgpu/rand_utils.hpp>
 #include <ksgpu/cuda_utils.hpp>
 
 using namespace std;
@@ -427,6 +429,171 @@ void JointSplineFit::write_output(const JdArgs &a, cudaStream_t stream) const
     if (a.one_pass)
         a2.b = a.z;
     jd_launch_pass2(a2, int(nfreq / nfreq_rfi), stream);
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// Unit test
+
+
+// Random mask words: a mask channel is dead (10%), or a mixture of words that are all good (60%), random, or 0.
+static Array<uint> _random_mask(long nbeams, long nfreq_rfi, long nwords)
+{
+    Array<uint> ret({nbeams, nfreq_rfi, nwords}, af_uhost);
+    for (long i = 0; i < nbeams * nfreq_rfi; i++) {
+        const bool dead = rand_bool(0.1);
+        for (long w = 0; w < nwords; w++) {
+            const double u = rand_uniform();
+            ret.data[i*nwords + w] = (dead || (u < 0.1)) ? 0u : ((u < 0.4) ? uint(rand_int(0, 1L << 32)) : ~0u);
+        }
+    }
+    return ret;
+}
+
+// Random numbers with the shape of JdArgs::W: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
+static Array<float> _random_segments(long nbeams, long nfreq, long nseg, double pzero)
+{
+    Array<float> ret({nbeams, nfreq, nseg}, af_uhost);
+    for (long i = 0; i < ret.size; i++)
+        ret.data[i] = rand_bool(pzero) ? 0.0f : float(rand_uniform(0.5, 2.0));
+    return ret;
+}
+
+
+void JointSplineFit::test_output_forms()
+{
+    // Up to 640 samples (two blocks of the kernel in time), and up to 320 channels (two blocks in frequency).
+    // nt_unpadded is often not a multiple of 128, the time samples of a warp.
+    const long HT = rand_element({32L, 64L, 128L});
+    const long U = HT * rand_int(1, min(640/HT, jd_nit_max - 3L) + 1), T = U + HT * rand_int(1, 3);
+    const long NIF = rand_int(1, 4), F = 16 * rand_int(max(NIF, 2L), 21), FR = rand_bool() ? F : (F/16);
+    const long NWW = (HT + T) / 32, B = rand_int(1, 4);
+    const JointSplineFit fit("JointSplineFit::test_output_forms()", B, F, FR, U, T - U, HT, NIF, max_iterations);
+
+    // Noise, with an offset per channel. (Junk under the mask is left to the tests of the transforms.)
+    Array<float> hd({B, F, T}, af_uhost), hl({B, F, HT}, af_uhost);
+    for (Array<float> h: {hd, hl}) {
+        h.randomize();
+        for (long i = 0; i < B*F; i++) {
+            const float offset = float(rand_uniform(-5.0, 5.0));
+            for (long t = 0; t < h.shape[2]; t++)
+                h.data[i*h.shape[2] + t] += offset;
+        }
+    }
+    const Array<uint> hm = _random_mask(B, FR, T/32), hlm = _random_mask(B, FR, HT/32);
+    const Array<float> hs = _random_segments(B, F, NWW, 0.1);
+    Array<int> hforce({B}, af_uhost);
+    for (long b = 0; b < B; b++)
+        hforce.data[b] = rand_bool(0.3) ? 1 : 0;
+
+    const Array<float> d = hd.to_gpu(), saved_look = hl.to_gpu();
+    const Array<uint> m = hm.to_gpu(), saved_mask = hlm.to_gpu();
+    const Array<float> W = _random_segments(B, F, NWW, rand_bool() ? 0.1 : 0.0).to_gpu();
+    const Array<float> V = _random_segments(B, F, NWW, 0.1).to_gpu(), scale = hs.to_gpu();
+    const Array<int> force = hforce.to_gpu();
+    Array<long> counts({3, B}, af_gpu | af_zero);
+
+    JdArgs a;
+    fit.init_args(a, d.data, m.data, saved_look.data, saved_mask.data);
+    const Array<char> scratch({fit.set_scratch(a, nullptr)}, af_gpu);
+    fit.set_scratch(a, scratch.data);
+    unsigned long long *cp = reinterpret_cast<unsigned long long *>(counts.data);
+    a.flag_counts = cp;
+    a.iteration_counts = cp + B;
+    a.failed_counts = cp + 2*B;
+    a.mask_if_unconverged = 1;
+    a.force_fail = force.data;
+    a.W = W.data;
+    a.W_beam_stride = F * NWW;
+    a.V = V.data;
+    a.fill_scale = scale.data;
+    a.key = make_uint2(uint(rand_int(0, 1L << 32)), uint(rand_int(0, 1L << 32)));
+    a.s0 = 128 * rand_int(0, 1L << 30) - HT;
+    a.out_look = 1;
+
+    fit.swap_lookback(a, nullptr);
+    fit.solve(a, nullptr);
+    jd_launch_failure_test(a, 0, nullptr);
+
+    // The same solution in four forms, each with its own copy of the window. The first three write over it, and the
+    // last must leave it as it is.
+    const Array<float> look0 = Array<float>({B, F, HT}, af_gpu);
+    CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+    Array<float> squares({B, F, U/32}, af_gpu);
+    CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
+    vector<Array<float>> look, block;
+    for (int form: {jd_out_fill, jd_out_fill_scaled, jd_out_residual, jd_out_squares}) {
+        const Array<float> x = d.clone(), l = look0.clone();
+        JdArgs a2 = a;
+        a2.intensity = x.data;
+        a2.look = l.data;
+        a2.out_mode = form;
+        a2.squares = (form == jd_out_squares) ? squares.data : nullptr;
+        fit.write_output(a2, nullptr);
+        CUDA_CALL(cudaDeviceSynchronize());
+        block.push_back(x.to_host());
+        look.push_back(l.to_host());
+    }
+    const Array<float> hsq = squares.to_host();
+
+    // The fit is computed again for each form, with the same formula. A compiler may round it differently, so the
+    // outputs can differ by some float32 roundings of the data (which are below 'dmax'). The tolerance is
+    // 'nround' roundings. MEASURED (1000 draws): at most 1.
+    const double eps = numeric_limits<float>::epsilon(), dmax = 10.0, nround = 10.0;
+    auto fail = [&](const char *what, long b, long f, long i, double x, double y) {
+        stringstream ss;
+        ss << "JointSplineFit::test_output_forms(): " << what << " at (beam, channel, index) = (" << b << ", " << f << ", " << i
+           << "): " << x << ", expected " << y << ". (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_padded, nt_node, nfreq_intervals) = ("
+           << B << ", " << F << ", " << FR << ", " << U << ", " << T << ", " << HT << ", " << NIF << ")";
+        throw runtime_error(ss.str());
+    };
+
+    for (long b = 0; b < B; b++) {
+        for (long f = 0; f < F; f++) {
+            const long ix = (b*F + f) * T, il = (b*F + f) * HT;
+            for (long t = 0; t < HT + T; t++) {
+                auto window = [&](int form) { return double((t < HT) ? look[form].data[il + t] : block[form].data[ix + t - HT]); };
+                const double x = window(1), y = window(0) * hs.data[(b*F + f) * NWW + t/32];
+                if (!(fabs(x - y) <= nround * eps * (fabs(y) + dmax)))
+                    fail("jd_out_fill_scaled", b, f, t, x, y);
+            }
+            for (long s = 0; s < U/32; s++) {
+                double y = 0.0, tol = 0.0;
+                for (long t = 32*s; t < 32*(s+1); t++) {
+                    const double r = block[2].data[ix + t];
+                    y += r*r;
+                    tol += nround * eps * fabs(r) * (fabs(r) + dmax);
+                }
+                const double x = hsq.data[(b*F + f) * (U/32) + s];
+                if (!(fabs(x - y) <= tol))
+                    fail("jd_out_squares", b, f, s, x, y);
+            }
+        }
+    }
+    xassert(memcmp(block[3].data, hd.data, hd.size * sizeof(float)) == 0);
+    xassert(memcmp(look[3].data, look0.to_host().data, look0.size * sizeof(float)) == 0);
+
+    // The failed beams' masks: first only the lookback's (which is now the end of this block), then both.
+    int hfailed[4];
+    CUDA_CALL(cudaMemcpy(hfailed, a.failed, B * sizeof(int), cudaMemcpyDeviceToHost));
+    for (int both = 0; both < 2; both++) {
+        if (both)
+            jd_launch_clear_failed(a, nullptr);
+        else
+            jd_launch_clear_failed_lookback(a, nullptr);
+        CUDA_CALL(cudaDeviceSynchronize());
+        const Array<uint> hm2 = m.to_host(), hlm2 = saved_mask.to_host();
+        for (long b = 0; b < B; b++) {
+            xassert(hfailed[b] || !hforce.data[b]);
+            for (long f = 0; f < FR; f++) {
+                for (long w = 0; w < T/32; w++)
+                    xassert_eq(hm2.at({b,f,w}), (both && hfailed[b]) ? 0u : hm.at({b,f,w}));
+                for (long w = 0; w < HT/32; w++)
+                    xassert_eq(hlm2.at({b,f,w}), hfailed[b] ? 0u : hm.at({b,f,(U - HT)/32 + w}));
+            }
+        }
+    }
 }
 
 

@@ -58,7 +58,8 @@ private:
 //
 // solve() and write_output() may be called again with other weights, on the same window mask. After
 // solve(), a caller that cares whether it converged runs jd_launch_failure_test(): before the next
-// solve(), and before write_output() if the output form is jd_out_fill, which depends on it.
+// solve(), and before write_output() if the output form is jd_out_fill or jd_out_fill_scaled, which
+// depend on it.
 
 class JointSplineFit
 {
@@ -106,8 +107,14 @@ public:
     // without iteration; the flag and the residual then mean nothing.
     void solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer = nullptr) const;
 
-    // Subtracts the fit, in place, in the form a.out_mode says (jd_out_* in JointDetrenderKernels.hpp).
+    // Subtracts the fit, in the form a.out_mode says (jd_out_* in JointDetrenderKernels.hpp): in place,
+    // except for jd_out_squares, which leaves the data as they are.
     void write_output(const JdArgs &a, cudaStream_t stream) const;
+
+    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output forms jd_out_fill_scaled
+    // and jd_out_squares against jd_out_fill and jd_out_residual, after the same solve(); and which masks
+    // jd_launch_clear_failed() and jd_launch_clear_failed_lookback() clear.
+    static void test_output_forms();
 
 private:
     // Read-only tables, built in the constructor.

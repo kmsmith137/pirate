@@ -388,6 +388,7 @@ def test(args):
             chimefrb_jd_tests.test_gpu_joint_detrender(i)
             chimefrb_jd_tests.test_joint_detrender_kernels(i)
             chimefrb_jd_tests.test_weighted_joint_fits(i)
+            chimefrb_jd_tests.test_joint_fit_output_forms(i)
             chimefrb_jd_tests.test_joint_detrender_large(i)
             chimefrb_mfjd_tests.test_mask_filling_yaml(i)
             chimefrb_mfjd_tests.test_mask_filling_recipe(i)

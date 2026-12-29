@@ -68,6 +68,7 @@
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../include/pirate/chimefrb/JointDetrender.hpp"
+#include "../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
 #include "../include/pirate/chimefrb/PipelineContext.hpp"
@@ -1076,6 +1077,10 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Run timing benchmarks at two positions of the joint detrender in CHIME's pipelines\n"
             "(called via 'python -m pirate_frb time --cfrb')")
         ;
+
+    m.def("test_joint_fit_output_forms", &JointSplineFit::test_output_forms, py::call_guard<py::gil_scoped_release>(),
+        "Randomized unit test of the kernels behind GpuJointDetrender and MaskFillingJointDetrender (called via\n"
+        "'python -m pirate_frb test --cfrb')");
 
     // MaskFillingJointDetrender: Python injections in cpp_transforms.py (the constructor's argument
     // checks, the yaml methods, yaml_context_keys and launch_for_test(); see the top of this file).

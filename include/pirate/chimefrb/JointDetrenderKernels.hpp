@@ -42,12 +42,16 @@ static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
 // failed: with "nothing to solve", rz stays at rz0 although the result is right.
 static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
 
-// What pass 2 writes over the data (JdArgs::out_mode), with 'fit' the sum of both families' fits, and
-// valid samples those that the mask keeps and whose weight is not 0.
+// The output of pass 2 (JdArgs::out_mode), with 'fit' the sum of both families' fits, and valid samples
+// those that the mask keeps and whose weight is not 0. The first four forms are written over the data. The
+// last one leaves the data as they are.
 static constexpr int jd_out_residual = 0;   // data - fit at valid samples, 0 at the others
 static constexpr int jd_out_fill = 1;       // data - fit at valid samples, noise of variance V at the others,
                                             //   and at every sample of a beam that has 'failed'
 static constexpr int jd_out_weighted = 2;   // W (data - fit); no mask (every sample counts as valid)
+static constexpr int jd_out_fill_scaled = 3;   // jd_out_fill, times the factor JdArgs::fill_scale
+static constexpr int jd_out_squares = 4;    // into JdArgs::squares: the sum of (data - fit)^2 over the valid samples of
+                                            //   every 32 samples of the unpadded block (0 if there are none)
 
 
 // Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
@@ -82,7 +86,7 @@ struct JdArgs
 
     int one_pass;             // the time fit, then the frequency fit, without iteration (see JointSplineFit::solve())
     int out_mode;             // jd_out_*
-    int out_look;             // pass 2 also writes the lookback's output, over 'look'
+    int out_look;             // pass 2 also writes the lookback's output, over 'look' (not in jd_out_squares)
 
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
@@ -109,7 +113,10 @@ struct JdArgs
     uint beam_id;
     long s0;                  // may be negative
     const float *amp;         // (B, F, NWW): pass 1 adds noise of this amplitude to the data. May be null.
-    const float *V;           // (B, F, NWW): the noise variance in jd_out_fill
+    const float *V;           // (B, F, NWW): the noise variance in jd_out_fill and jd_out_fill_scaled
+    const float *fill_scale;  // (B, F, NWW): the factor in jd_out_fill_scaled
+
+    float *squares;           // (B, F, nt_unpadded/32): the output of jd_out_squares
 
     // Diagnostic counters (B, ncount), cumulative: a column per fit of a launch.
     int ncount;
@@ -152,6 +159,7 @@ void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
 void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);   // after solve_final: 'failed', and the counters
 void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream);         // a failed beam's mask, in rfi_mask and pstate
+void jd_launch_clear_failed_lookback(const JdArgs &a, cudaStream_t stream);   // the same, only in pstate
 
 
 }}  // namespace pirate::chimefrb
