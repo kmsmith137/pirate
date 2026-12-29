@@ -31,12 +31,12 @@
 #
 # Two liveness gotchas this handles, both of which make a naive check lie:
 #
-#   - PID 1 does not reap in the sandbox, so an exited process lingers as a
+#   - An exited process that its parent has not reaped lingers as a
 #     zombie, and a zombie still answers kill(pid, 0). State 'Z' in
 #     /proc/PID/stat is therefore treated as exited.
 #   - 'pgrep -f pirate' matches the watcher's own command line. Children are
 #     found via 'pgrep -P' (parent pid) instead, which cannot self-match --
-#     this is how the production run's two 'run grouper' children, which
+#     this is how the children of 'run grouper' with several addresses, which
 #     have no pidfile of their own, get tracked.
 #
 # Afterwards, checks that the resources actually came back (HugePages_Free

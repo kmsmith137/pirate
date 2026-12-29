@@ -1,7 +1,7 @@
 #!/bin/bash
 #
-# Launch a pirate pipeline (sifter / grouper / server / fake X-engine /
-# rpc_status) downstream-first, gating each launch on the previous process's
+# Launch a pirate pipeline (sifter / server / fake X-engine / rpc_status, and
+# optionally a separate grouper) downstream-first, gating each launch on the previous process's
 # readiness marker, then block so the children stay alive.
 #
 # Usage:  launch-pipeline.sh PLANFILE LOGDIR
@@ -20,20 +20,22 @@
 #
 #   name     process name; also names the log (LOGDIR/name.log) and the
 #            pidfile (LOGDIR/name.pid). check-logs.py expects the names
-#            sifter, grouper, server, xengine, rpc_status.
+#            sifter, grouper (separate grouper process only), server,
+#            xengine, rpc_status.
 #   marker   substring to wait for in THIS process's log before launching
 #            the next one (fixed string, not a regex)
-#   count    how many times the marker must appear (2 for a two-grouper
-#            production run, where 'run grouper' forks one child per
+#   count    how many times the marker must appear (2 for a
+#            'run grouper' with two addresses, which forks one child per
 #            address; 1 otherwise)
 #   timeout  seconds to wait for the marker before giving up (the
 #            production server needs ~60 s to allocate its memory pools)
 #   command  the command to run, split on whitespace (no quoting/globbing)
 #
-# Blank lines and lines starting with '#' are ignored. Example:
+# Blank lines and lines starting with '#' are ignored. Example (the grouper runs
+# inside the server; for a separate one, add a 'grouper' line before the server's,
+# and -x to 'run server'):
 #
 #   sifter  | waiting for grouper(s) to connect | 1 |  30 | pirate_frb run toy_sifter 127.0.0.1:7500
-#   grouper | waiting for FrbServer to connect  | 1 |  30 | pirate_frb run grouper --toy -s 127.0.0.1:7500 127.0.0.1:7000
 #   server  | server(s) started                 | 1 |  90 | pirate_frb run server configs/frb_server/toy.yml configs/dedispersion/toy.yml
 #   xengine | FakeXEngine(s) running            | 1 |  30 | pirate_frb run fake_xengine -f -g 30 -s 127.0.0.1:7500 127.0.0.1:6000
 #   rpc_status | Running get_status             | 1 |  30 | pirate_frb rpc status 127.0.0.1:6000

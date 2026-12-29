@@ -31,10 +31,9 @@ stdev. The spikes are a large fraction of the sample at production scale
 (~12% of chunks), so they dominate a plain stdev and push the threshold above
 the very spikes it is meant to detect; see robust_sigma() below.
 
-Truth events in the first --warmup chunks of the acquisition are allowed to
-have no spike: dedispersion sums there extend back past the start of the
-acquired data (the documented "boundary effects near the beginning of the
-acquisition"). Those are reported as 'warm', separately from hard misses.
+Truth events whose dispersion sweep starts before the acquired data (plus
+--warmup chunks) are allowed to have no spike: part of the pulse is missing (the
+documented "boundary effects near the beginning of the acquisition"). Those are reported as 'warm', separately from hard misses.
 
 Exit status 0 if every non-warmup truth event matched, 1 otherwise, and 2 if
 the inputs could not be parsed. A run that parses no truth events, or no
@@ -151,8 +150,8 @@ def main():
                     help='band top in MHz (zone_freq_edges[-1]: 800 toy, '
                          '1500 production)')
     ap.add_argument('--warmup', type=int, default=8, metavar='N',
-                    help='truth events in the first N chunks of the acquisition '
-                         'may legitimately have no spike (default 8)')
+                    help='truth events whose sweep starts before chunk N of the '
+                         'acquisition may legitimately have no spike (default 8)')
     ap.add_argument('--window-before', type=int, default=4, metavar='N',
                     help='also accept a spike up to N chunks BEFORE the truth '
                          'tci (early-trigger trees, adjacent-chunk echoes; '
@@ -220,7 +219,7 @@ def main():
         if peak >= thresh:
             matched += 1
             tag = 'OK  '
-        elif (tci - lo) < args.warmup:
+        elif (tci - swc - lo) < args.warmup:
             warm += 1
             tag = 'warm'
         else:

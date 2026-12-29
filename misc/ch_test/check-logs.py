@@ -11,21 +11,26 @@ stay with the agent -- this prints the numbers it needs to make them.
 Expects the log names launch-pipeline.sh writes: server.log, grouper.log,
 sifter.log, xengine.log, rpc_status.log. Missing logs are reported and
 skipped, not treated as failures (a partial pipeline is a legitimate run).
+There is a grouper.log only if the grouper is a separate process ('run server
+-x' plus 'run grouper'); by default it runs inside the server.
 
 Checks, per log:
 
   server      per-chunk lines exist and ichunk advances monotonically within
               each beamset; the FIRST line is well-formed (a truncated first
               line has been a real bug)
-  grouper     coarse_snr_max baseline range over nevents=0 chunks, and the
-              spike count -- baseline should sit around 5-9, spikes near the
-              injected SNR. The baseline is SKIPPED when too few chunks were
-              quiet to measure one (see MIN_BASELINE_CHUNKS); that is the
-              normal outcome at production beam counts, not a failure.
+  grouper     (separate grouper process only) the baseline and spike count of
+              its chunk lines, as for the sifter below
   xengine     injected-FRB count, the distinct SNR values, and per-beam counts
   sifter      BOTH event streams present (FROM_SIMULATOR truth and grouper
               search events), and what fraction of search detections have a DM
-              within 2x of the nearest same-beam truth injection
+              within 2x of the nearest same-beam truth injection; the search
+              messages of each beamset cover consecutive chunks (none lost);
+              and the coarse_snr_max baseline range over the search messages
+              without events, and the number of messages with events. The
+              baseline should sit around 5-9, and is SKIPPED when too few
+              chunks were quiet to measure one (see MIN_BASELINE_CHUNKS); that
+              is the normal outcome at production beam counts, not a failure.
   rpc_status  every ring-buffer counter monotonically non-decreasing, per
               server address; connection count; number of streamed filenames
 
@@ -60,8 +65,9 @@ RE_GROUPER = re.compile(r'  chunk \d+  coarse_snr_max +(\S+)  events (\d+)')
 # "    injected FRB: beam_id=100, dm=1310, fpga_timestamp=..., snr=30"
 RE_INJECT = re.compile(
     r'injected FRB: beam_id=(\d+), dm=([\d.eE+-]+),\s*fpga_timestamp=(\d+).*?snr=([\d.eE+-]+)')
-# "toy_sifter FROM_SIMULATOR beamset=0 fpga=[..] coarse_snr_max=0"
-RE_SIFTER_HDR = re.compile(r'^toy_sifter (FROM_SIMULATOR )?beamset=')
+# "toy_sifter FROM_SIMULATOR beamset=0 fpga=[0:49920] coarse_snr_max=0"
+RE_SIFTER_HDR = re.compile(
+    r'^toy_sifter (FROM_SIMULATOR )?beamset=(\d+) fpga=\[(\d+):(\d+)\] coarse_snr_max=(\S+)')
 # "    beam_id=44, dm=2211, fpga_timestamp=472355961, ..., snr=30"
 RE_SIFTER_EV = re.compile(
     r'^\s+beam_id=(\d+), dm=([\d.eE+-]+), fpga_timestamp=(\d+).*?snr=([\d.eE+-]+)')
@@ -87,8 +93,8 @@ PROGRESS_RE = {
 MIN_CASCADE_LINES = 60
 
 # How many progress lines may follow an error and still read as shutdown.
-# A merged log is not perfectly ordered: the production grouper forks one child
-# per GPU into a SINGLE log, so one child can print its traceback while another
+# A merged log is not perfectly ordered: 'run grouper' with several addresses
+# forks one child per address into a SINGLE log, so one child can print its traceback while another
 # is still finishing the chunk it had in flight (observed: exactly 1 such line).
 # An error during healthy running is followed by the whole rest of the run --
 # hundreds or thousands of progress lines -- so the two cases sit orders of
@@ -96,14 +102,19 @@ MIN_CASCADE_LINES = 60
 MAX_TRAILING_PROGRESS = 10
 
 # Minimum nevents=0 chunks before the grouper baseline is worth reporting.
-# coarse_snr_max is a max over ALL of the grouper's beams (the chunk line of
-# GpuGrouperBase), and nevents counts the chunk's events in every beam,
+# coarse_snr_max is a max over ALL of the grouper's beams (one sifter message, or
+# one chunk line), and nevents counts the chunk's events in every beam,
 # so a chunk is "quiet" only when NO beam detected anything -- a population
 # that shrinks as beam count grows. A toy run (16 beams) leaves thousands of
 # quiet chunks; a production run (120 beams) left 2 out of 2122. Below this
 # count we skip rather than report a median computed from a handful of
 # samples, which would be a pass the data does not support.
 MIN_BASELINE_CHUNKS = 30
+
+# A chunk without events whose coarse_snr_max is above HIGH_SNR (the bowtie configs'
+# threshold is 9, plus a margin) should have a stronger event within NEIGHBORS messages.
+HIGH_SNR = 10.0
+NEIGHBORS = 10
 
 
 class Report:
@@ -162,33 +173,39 @@ def check_server(lines, r):
 
 
 def check_grouper(lines, r):
-    base, spikes = [], 0
-    for ln in lines:
-        m = RE_GROUPER.search(ln)
-        if not m:
-            continue
-        if m.group(1) == 'none':
-            continue
-        snr, nev = float(m.group(1)), int(m.group(2))
-        if nev == 0:
-            base.append(snr)
-        else:
-            spikes += 1
-    if not base and not spikes:
+    chunks = [(float(m.group(1)), int(m.group(2)))
+              for m in (RE_GROUPER.search(ln) for ln in lines)
+              if m and m.group(1) != 'none']
+    if not chunks:
         r.fail("no '... chunk C  coarse_snr_max X  events N' lines -- format changed?")
         return
+    check_baseline(chunks, r)
+
+
+def check_baseline(chunks, r):
+    """'chunks' is a nonempty list of (coarse_snr_max, nevents), one per chunk and beamset."""
+    base = [snr for snr, nev in chunks if nev == 0]
+    spikes = len(chunks) - len(base)
     if len(base) >= MIN_BASELINE_CHUNKS:
         r.ok(f"baseline (nevents=0): {len(base)} chunks, "
-             f"coarse_snr_max {min(base):.3g} .. {max(base):.3g}, "
-             f"median {statistics.median(base):.3g}")
-        if max(base) > 20:
-            r.warn(f"baseline max {max(base):.3g} is high for a no-event chunk")
+             f"coarse_snr_max median {statistics.median(base):.3g}, "
+             f"range {min(base):.3g} .. {max(base):.3g}")
     else:
         r.skip(f"baseline: only {len(base)}/{len(base) + spikes} chunk(s) had "
                f"nevents=0, too few to measure (want {MIN_BASELINE_CHUNKS}). "
                f"Expected when many beams are active -- see MIN_BASELINE_CHUNKS.")
-        r.info("the same noise floor is measured per-beam by check-truth.py, "
-               "from the offline-dedisperser log")
+    # The bowtie reports a pulse once, at its peak. Its S/N in the neighbouring chunks can be
+    # high too, without an event there. Anything else that is high without an event is suspicious.
+    high = [i for i, (snr, nev) in enumerate(chunks) if nev == 0 and snr > HIGH_SNR]
+    odd = [i for i in high
+           if not any(nev > 0 and snr >= chunks[i][0]
+                      for snr, nev in chunks[max(0, i - NEIGHBORS):i + NEIGHBORS + 1])]
+    if odd:
+        r.warn(f"{len(odd)} chunk(s) have coarse_snr_max > {HIGH_SNR:g} but no event, and no "
+               f"stronger event nearby (largest: {max(chunks[i][0] for i in odd):.3g})")
+    elif high:
+        r.info(f"{len(high)} no-event chunk(s) have coarse_snr_max > {HIGH_SNR:g}, each with "
+               f"a stronger event nearby (usually the same pulse)")
     r.ok(f"{spikes} chunk(s) with nevents >= 1")
     if spikes == 0:
         r.warn("no above-threshold events at all (expected if -f was omitted)")
@@ -214,11 +231,16 @@ def check_xengine(lines, r):
 
 def check_sifter(lines, r):
     truth, search = {}, []
+    windows = {}      # beamset -> [(fpga_start, fpga_end)] of its search messages
+    chunks = []       # [coarse_snr_max, nevents] per search message
     cur = None
     for ln in lines:
         h = RE_SIFTER_HDR.match(ln)
         if h:
             cur = 'truth' if h.group(1) else 'search'
+            if cur == 'search':
+                windows.setdefault(int(h.group(2)), []).append((int(h.group(3)), int(h.group(4))))
+                chunks.append([float(h.group(5)), 0])
             continue
         m = RE_SIFTER_EV.match(ln)
         if not m or cur is None:
@@ -229,18 +251,25 @@ def check_sifter(lines, r):
             truth.setdefault(beam, []).append((fpga, dm))
         else:
             search.append((beam, dm, fpga, snr))
+            chunks[-1][1] += 1
 
     n_truth = sum(len(v) for v in truth.values())
     if n_truth == 0 and not search:
         r.fail("no sifter event lines at all -- format changed?")
         return
+    for beamset, w in sorted(windows.items()):
+        gaps = sum(1 for i in range(1, len(w)) if w[i][0] != w[i - 1][1])
+        (r.fail if gaps else r.ok)(
+            f"beamset {beamset}: {len(w)} search messages, {gaps} gap(s) between consecutive chunks")
+    if chunks:
+        check_baseline(chunks, r)
     if n_truth == 0:
         r.fail("no FROM_SIMULATOR (truth) events -- was the fake X-engine "
                "given -s SIFTER_ADDR?")
     else:
         r.ok(f"truth stream: {n_truth} events across {len(truth)} beams")
     if not search:
-        r.fail("no search events from the grouper")
+        r.fail("no search events from the search's grouper")
         return
     snrs = [s[3] for s in search]
     r.ok(f"search stream: {len(search)} events, snr "
@@ -361,6 +390,13 @@ CHECKERS = {
 }
 
 
+def in_process_grouper(logdir):
+    """True if the server log says that the grouper runs inside the server."""
+    path = os.path.join(logdir, 'server.log')
+    return os.path.exists(path) and any(
+        re.search(r'^\s*grouper = \S+ \(in-process\)', ln) for ln in read_lines(path))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -382,6 +418,9 @@ def main():
         path = os.path.join(args.logdir, f'{name}.log')
         print(f"\n=== {name}.log ===")
         if not os.path.exists(path):
+            if name == 'grouper' and in_process_grouper(args.logdir):
+                r.info("none, as expected: the grouper ran inside the server")
+                continue
             r.warn(f"missing ({path}) -- skipped")
             continue
         lines = read_lines(path)

@@ -15,7 +15,7 @@
 #
 # Typical call at the end of a sweep:
 #
-#   inventory.sh --since $SCRATCH/sweep-start ~/pirate_toy /mnt/cs00/data/$USER
+#   inventory.sh --since $SCRATCH/sweep-start ~/pirate_toy /scratch/ch_test_DATE
 #
 # The sweep writes tens of GB and nothing here deletes anything -- the user
 # decides what to keep. The point of the "pre-existing" column is to let them
