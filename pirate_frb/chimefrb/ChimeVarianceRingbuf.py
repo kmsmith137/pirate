@@ -23,22 +23,22 @@ def make_delim(i0, i1, nbins):
     return np.array([i0 + (b * (i1 - i0)) // nbins for b in range(nbins + 1)], dtype=np.int64)
 
 
-def variance_record_from_state(state, nfreq_bins):
-    """One entry of the variance record, computed from one beam's variance estimates (the mask
-    filler's state).
+def variance_record(V, W, nfreq_bins):
+    """One entry of the variance record, computed from the mask filler's variance V and weight W of one
+    beam's channels.
 
     The entry is the predicted variance of the mask filler's output, averaged over frequency
     bins: the mean of ``W^2 V`` over the channels of each bin (notes/chimefrb.tex, section
-    5.3). The bins hold equal numbers of channels (:func:`make_delim`), and keep the state's
-    channel order, so bin 0 is the top of the band in CHIME's order.
+    5.3). The bins hold equal numbers of channels (:func:`make_delim`), and keep the
+    channel order of V and W, so bin 0 is the top of the band in CHIME's order.
 
     Parameters
     ----------
-    state : numpy.ndarray or cupy.ndarray
-        Shape ``(3, nfreq)``, with rows V, D, W: one beam's variance estimates ``bonsai_varest[b]``
-        after the chunk, from a chain that ends in a mask filler (see
-        :class:`GpuTransform`; the same array as :class:`BonsaiMaskFillingKernel`'s state). A
-        cupy array is reduced on the GPU, and only the result is copied (which synchronizes).
+    V, W : numpy.ndarray or cupy.ndarray
+        Shape ``(nfreq,)``: the values at the end of the chunk, i.e. of the last 32-sample segment of the
+        block's unpadded part (see the globals ``V`` and ``W`` of :class:`BonsaiMaskFiller`). Cupy arrays
+        are reduced on the GPU, and only the result is copied (which synchronizes). numpy and cupy sum in
+        different orders, so they agree only to float64 roundoff.
     nfreq_bins : int
         Number of frequency bins, ``1 <= nfreq_bins <= nfreq``.
 
@@ -48,17 +48,17 @@ def variance_record_from_state(state, nfreq_bins):
         Shape ``(nfreq_bins,)``, float64: the argument of :meth:`ChimeVarianceRingbuf.push`.
     """
     xp = np
-    if type(state).__module__.split('.')[0] == 'cupy':
+    if type(V).__module__.split('.')[0] == 'cupy':
         import cupy as xp
     else:
-        state = np.asarray(state)
+        (V, W) = (np.asarray(V), np.asarray(W))
 
-    if (state.ndim != 2) or (state.shape[0] != 3):
-        raise ValueError(f'variance_record_from_state(): expected a (3, nfreq) state array, got shape {state.shape}')
+    if (V.ndim != 1) or (V.shape != W.shape):
+        raise ValueError(f'variance_record(): expected V and W of the same shape (nfreq,), got {V.shape} and {W.shape}')
 
-    edges = make_delim(0, state.shape[1], nfreq_bins)
-    V = state[0].astype(xp.float64)
-    W = state[2].astype(xp.float64)
+    edges = make_delim(0, V.shape[0], nfreq_bins)
+    V = V.astype(xp.float64)
+    W = W.astype(xp.float64)
     y = W * W * V
 
     sums = xp.stack([y[edges[b]:edges[b+1]].sum() for b in range(nfreq_bins)])
@@ -74,7 +74,7 @@ class ChimeVarianceRingbuf:
 
     One per beam, shared by the beam's trees (one :class:`ChimeVarianceEstimator` each). After
     each chunk of ``nt_chunk`` data samples has gone through the mask filler, the caller pushes
-    one entry, computed from the filler's state by :func:`variance_record_from_state`.
+    one entry, computed from the filler's V and W by :func:`variance_record`.
 
     Times are in data samples since the start of the stream. Entry k is the record at the end of
     chunk k, i.e. at time ``(k+1) * nt_chunk``, and :meth:`eval` interpolates linearly between
@@ -169,7 +169,7 @@ class ChimeVarianceRingbuf:
         ----------
         vbar : array_like
             Shape ``(nfreq_bins,)``, finite and ``>= 0``, usually from
-            :func:`variance_record_from_state`.
+            :func:`variance_record`.
         """
         vbar = np.asarray(vbar, dtype=np.float64)
         if vbar.shape != (self.nfreq_bins,):

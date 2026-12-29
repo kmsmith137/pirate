@@ -14,7 +14,8 @@ Beyond the comparison with the reference, several properties hold BITWISE and ar
 such: the result does not depend on how the time axis is split into launches, on
 ``warps_per_block``, on the frequency strides of the three arrays (each can be a window of a
 larger one, and nothing outside the window is written), on whether the kernel runs in place,
-or on what the intensity holds under the mask.
+on what the intensity holds under the mask, or on whether the optional outputs V and W are wanted. These
+have the state after every block. They are compared with the reference's, with the same tolerance.
 
 WHAT THE COMPARISON WITH THE REFERENCE CANNOT ESTABLISH:
 
@@ -284,6 +285,33 @@ def _launch(cp, k, state, intensity, good, beam_id, t0):
     return (cp.asnumpy(go), cp.asnumpy(gs))
 
 
+def _launch_history(cp, rng, k, state, intensity, good, beam_id, t0):
+    """Like _launch(), with the optional outputs V and W, which are longer than the launch in half of the calls.
+    Returns numpy arrays (out, new_state, V, W), with V and W cut to the launch's blocks, after checking
+    that the final values are repeated in the rest, and that nothing is written outside of the arrays."""
+    nblocks = k.nt // 32
+    nout = nblocks + (int(rng.integers(1, 70)) if (rng.uniform() < 0.5) else 0)
+    (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
+    gm = cp.asarray(pack_rfi_mask(good))
+    go = cp.full(gi.shape, np.nan, dtype=cp.float32)
+
+    # V and W are in the middle of larger arrays. (NaN is what a missing value would be.)
+    n = k.nfreq * nout
+    bufs = [cp.full(n + 200, np.nan, dtype=cp.float32) for _ in range(2)]
+    for b in bufs:
+        b[:100] = b[-100:] = 137.0
+    (gV, gW) = (b[100:-100].reshape(k.nfreq, nout) for b in bufs)
+    k.launch(go, gs, gi, gm, beam_id, t0, V=gV, W=gW)
+    cp.cuda.get_current_stream().synchronize()
+
+    assert all(bool((b[:100] == 137).all() & (b[-100:] == 137).all()) for b in bufs), 'wrote outside V or W'
+    (out, new_state, V, W) = (cp.asnumpy(x) for x in (go, gs, gV, gW))
+    for (name, x, last) in (('V', V, new_state[0]), ('W', W, new_state[2])):
+        assert_same_bits(x[:, nblocks-1:], np.repeat(last[:, None], nout - nblocks + 1, axis=1),
+                         f'{name}: the last block of {nblocks}, and the {nout - nblocks} elements after it')
+    return (out, new_state, V[:, :nblocks], W[:, :nblocks])
+
+
 def _random_window(cp, rng, arr):
     """Copies a 2-d numpy array (float32 or uint32) to a window of a larger GPU array, at a random
     position, with random rows and columns around it (sometimes none). Returns (window, full
@@ -379,6 +407,23 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
     return ret
 
 
+def _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag):
+    """Compares V and W after every block with the reference (arguments as in _check_reference()). The tolerances
+    are those of the module docstring, with N = the number of blocks so far."""
+    ref1 = ReferenceBonsaiMaskFillingKernel(k.nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
+    (_, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
+    (Vr, _, Wr) = hist
+    n = 1 + np.arange(1, V.shape[1] + 1)
+    wmax = np.maximum(np.maximum.accumulate(Wr, axis=1), state0[2][:, None])
+    for (name, got, want, tol) in (('V', V, Vr, TOL_VD * EPS * n * np.abs(Vr)), ('W', W, Wr, TOL_W * EPS * n * wmax)):
+        bad = ~(np.abs(got - want) <= tol)
+        if bad.any():
+            i = tuple(int(x) for x in np.argwhere(bad)[0])
+            raise AssertionError(f'test_bonsai_mask_filling_kernel: {name} per block disagrees with the reference in'
+                                 f' {int(bad.sum())} of {bad.size} elements, first at {i}: got {got[i]}, want {want[i]},'
+                                 f' tolerance {tol[i]:.3g} {tag}')
+
+
 def random_r(rng):
     """r = nfreq/nfreq_rfi for a test: 1, 16 (as in the production chain), or anything between."""
     return int(rng.choice([1, 16, int(rng.integers(2, 16))]))
@@ -411,16 +456,26 @@ def _check_random(cp, rng, verbose):
     base = _launch(cp, k, state0, intensity, good, beam_id, t0)
     errs = _check_reference(base, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag)
 
+    # ---- The optional outputs: V and W after every block.
+
+    (o, s, V, W) = _launch_history(cp, rng, k, state0, intensity, good, beam_id, t0)
+    assert_same_bits(o, base[0], f'with the outputs V and W: out {tag}')
+    assert_same_bits(s, base[1], f'with the outputs V and W: state {tag}')
+    _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag)
+
     # ---- Splitting the time axis into launches, at random multiples of 128.
 
     n = nt // 128
     cuts = rng.permutation(np.arange(1, n))[:int(rng.integers(0, n))]
     edges = [0] + sorted(128 * int(i) for i in cuts) + [nt]
-    (outs, state) = ([], state0)
+    (pieces, state) = ([], state0)
     for (ta, tb) in zip(edges[:-1], edges[1:]):
-        (o, state) = _launch(cp, kernel(tb-ta, warps), state, intensity[:, ta:tb], good[:, ta:tb], beam_id, t0+ta)
-        outs.append(o)
-    _assert_equal((np.concatenate(outs, axis=1), state), base, f'launches split at {edges}', tag)
+        (o, state, v, w) = _launch_history(cp, rng, kernel(tb-ta, warps), state, intensity[:, ta:tb], good[:, ta:tb], beam_id, t0+ta)
+        pieces.append((o, v, w))
+    (o, v, w) = (np.concatenate(x, axis=1) for x in zip(*pieces))
+    _assert_equal((o, state), base, f'launches split at {edges}', tag)
+    assert_same_bits(v, V, f'launches split at {edges}: V {tag}')
+    assert_same_bits(w, W, f'launches split at {edges}: W {tag}')
 
     # ---- Another warps_per_block.
 
@@ -584,6 +639,21 @@ def _check_arguments(cp):
     _expect_raise('beam_id = 2^32', launch(beam_id=2**32))
     _expect_raise('t0 < 0', launch(t0=-128))
     _expect_raise('t0 is not a multiple of 128', launch(t0=32))
+
+    # The optional outputs: both or neither, of the same shape (F, nblocks >= nt/32), contiguous, on the GPU.
+    ns = nt // 32
+    launch(V=zeros(F, ns), W=zeros(F, ns))()
+    launch(V=zeros(F, ns+5), W=zeros(F, ns+5))()
+    for (what, V, W) in [('W is missing', zeros(F, ns), None), ('V is missing', None, zeros(F, ns)),
+                         ('V and W have different shapes', zeros(F, ns), zeros(F, ns+1)),
+                         ('V and W are too short', zeros(F, ns-1), zeros(F, ns-1)),
+                         ('V and W have the wrong number of channels', zeros(4, ns), zeros(4, ns)),
+                         ('V and W are 1-d', zeros(F*ns), zeros(F*ns)),
+                         ('V is not contiguous', zeros(F, ns+1)[:, :ns], zeros(F, ns)),
+                         ('W is on the host', zeros(F, ns), np.zeros((F, ns), dtype=np.float32))]:
+        _expect_raise(what, launch(V=V, W=W))
+    same = zeros(F, ns)
+    _expect_raise('V is W', launch(V=same, W=same))
 
     # Overlapping arrays. Running in place is allowed, but only with equal strides.
     a = zeros(F, nt)

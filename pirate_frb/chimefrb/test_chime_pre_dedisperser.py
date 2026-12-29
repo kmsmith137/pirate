@@ -19,7 +19,7 @@ into a column window of the intensity and of the mask, the decode of the postpad
 time into the next block, the block-by-block handshake, the per-chunk copy out, the chain's
 context, the blocks dropped at the end -- must change nothing, so every comparison is
 BITWISE: the masks, and the chain's output (filled, with a filler), the dedisperser's input x
-(which must be a view of the driver's intensity, not a copy) and bonsai_varest after every block.
+(which must be a view of the driver's intensity, not a copy) and the filler's globals V and W after every block.
 Those GPU arrays are copied right after the put_chunk() that launched the block (the one that
 returned True), on the CURRENT stream, with no 'with cpd.stream:', and compared at the end; the
 next put_chunk(), which assembles the next block in the same arrays, must not have touched them
@@ -291,19 +291,17 @@ def _compare_gpu(cp, got, want, tag):
 
 def snapshot(cp, cpd):
     """What a consumer sees after the put_chunk() that launched a block: (block_t0, beam_id,
-    intensity, rfi_mask, x, bonsai_varest), the arrays copied on the current stream and not
-    synchronized (x and bonsai_varest are None without a filler). The current stream must be the
+    intensity, rfi_mask, x, V, W), the arrays copied on the current stream and not
+    synchronized (the globals V and W are None without a filler). The current stream must be the
     driver's, which is the caller's job (see the module docstring). Also checks that x is the
     view intensity[:, :, :nt_unpadded], as the class docstring says: the dedisperser reads the
     filled block in place."""
     assert cp.cuda.get_current_stream().ptr == cpd.stream.ptr, 'snapshot() off the driver\'s stream'
-    if cpd.x is not None:
-        (x, a) = (cpd.x, cpd.intensity)
-        assert (x.data.ptr, x.strides, x.shape) == (a.data.ptr, a.strides, (1, cpd.nfreq, cpd.nt_unpadded)), \
-            f'x is not the view intensity[:, :, :nt_unpadded]: x {x.shape} {x.strides}, intensity {a.shape} {a.strides}'
-    copy = lambda a: None if (a is None) else a.copy()
-    return (cpd.block_t0, cpd.beam_id, copy(cpd.intensity), copy(cpd.rfi_mask),
-            copy(cpd.x), copy(cpd.bonsai_varest))
+    (x, a) = (cpd.x, cpd.intensity)
+    assert (x.data.ptr, x.strides, x.shape) == (a.data.ptr, a.strides, (1, cpd.nfreq, cpd.nt_unpadded)), \
+        f'x is not the view intensity[:, :, :nt_unpadded]: x {x.shape} {x.strides}, intensity {a.shape} {a.strides}'
+    (V, W) = (cpd.ctx.get_global(name).copy() if cpd.ctx.has_global(name) else None for name in ('V', 'W'))
+    return (cpd.block_t0, cpd.beam_id, a.copy(), cpd.rfi_mask.copy(), x.copy(), V, W)
 
 
 def run_single_threaded(cp, cpd, filenames, verbose, tag):
@@ -420,7 +418,7 @@ def check_run(cp, rng, verbose):
         assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt_postpadding, cpd.nt, cpd.chunks_per_block) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
         assert (cpd.beam_id, cpd.block_t0) == (None, None)
-        assert (cpd.x is None) == (cpd.bonsai_varest is None) == (filler is None), tag
+        assert cpd.ctx.has_global('V') == cpd.ctx.has_global('W') == (filler is not None), tag
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
@@ -450,15 +448,14 @@ def check_run(cp, rng, verbose):
             for (j, want) in enumerate(masks):
                 _compare(got[k*cpb + j], want, f'{tag} block {k} chunk {j}')
 
-            (s_t0, s_beam, s_intensity, s_mask, s_x, s_bonsai_varest) = snaps[k]
+            (s_t0, s_beam, s_intensity, s_mask, s_x, s_V, s_W) = snaps[k]
             assert (s_t0, s_beam) == (t0, beam_id), f'{tag} block {k}: (block_t0, beam_id) = {(s_t0, s_beam)}, expected {(t0, beam_id)}'
             _compare_gpu(cp, s_intensity, intensity, f'{tag} block {k} intensity')
             _compare_gpu(cp, s_mask, rfi_mask, f'{tag} block {k} rfi_mask')
-
+            _compare_gpu(cp, s_x, intensity[:, :, :U], f'{tag} block {k} x')
             if filler is not None:
-                # The dedisperser's input, the filled unpadded part, and the variance estimates.
-                _compare_gpu(cp, s_x, intensity[:, :, :U], f'{tag} block {k} x')
-                _compare_gpu(cp, s_bonsai_varest, oracle.ctx.get_global('bonsai_varest'), f'{tag} block {k} bonsai_varest')
+                _compare_gpu(cp, s_V, oracle.ctx.get_global('V'), f'{tag} block {k} V')
+                _compare_gpu(cp, s_W, oracle.ctx.get_global('W'), f'{tag} block {k} W')
 
     if verbose:
         atomic_print(f'    test_chime_pre_dedisperser: {tag}: ok')

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Spot test: the variance record, pirate vs bonsai::online_mask_filler.
 
-Compares pirate_frb.chimefrb.ChimeVarianceRingbuf (and variance_record_from_state()) with the
+Compares pirate_frb.chimefrb.ChimeVarianceRingbuf (and variance_record()) with the
 record part of bonsai::online_mask_filler: the ring buffer of W^2 V, averaged over frequency
 bins once per chunk, and its evaluation along a dispersion sweep (notes/chimefrb.tex, section
 5.3).
 
 (a) RECORD. The driver runs bonsai's process_chunk() over a few chunks of random intensity and
     weights, and returns the mask filler's state and the record entry after each chunk.
-    variance_record_from_state() on that state must give the entry.
+    variance_record() on that state's V and W must give the entry.
 
 (b) SWEEP. The driver writes a random history into bonsai's ring buffer, and calls
     eval_sweep_variance() at random (ns_d, ns_f), in groups of four chained with update=true,
@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import harness
 
 from pirate_frb.chimefrb import ChimeVarianceRingbuf
-from pirate_frb.chimefrb.ChimeVarianceRingbuf import make_delim, variance_record_from_state
+from pirate_frb.chimefrb.ChimeVarianceRingbuf import make_delim, variance_record
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED = 137
@@ -78,7 +78,7 @@ def check_record(t, rng, cfg):
     x = random_wi(rng, cfg['nfreq'], nchunks * cfg['nt_chunk'])
     (state, record) = harness.run_driver(HERE, x, params=dict(cfg, mode='record', **TIMESCALES), noutputs=2)
 
-    got = np.stack([variance_record_from_state(s, cfg['nfreq_bins']) for s in state])
+    got = np.stack([variance_record(V, W, cfg['nfreq_bins']) for (V, _, W) in state])
     n = int(np.diff(make_delim(0, cfg['nfreq'], cfg['nfreq_bins'])).max())
     t.check_allclose('record, %d chunks' % nchunks, got, record, rtol=(n + 2) * U,
                      why='bonsai sums %d positive float32 products W^2 V per bin, and divides:'

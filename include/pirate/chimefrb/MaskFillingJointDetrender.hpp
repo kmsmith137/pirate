@@ -64,9 +64,10 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 // for every transform, the postpadding's output is not meant to be used (V and W are held there).
 //
 // VARIANCE ESTIMATES. As in BonsaiMaskFiller (BonsaiMaskFiller.hpp), the estimator's state is a pstate array
-// of shape (nbeams, 3, nfreq), with rows V, D, W, and after each launch, a copy is in the global
-// 'bonsai_varest': the values at the end of the block's unpadded part. Channels without a V yet
-// (V = 0) get Nhat = Vbar if they have valid samples, and until any channel has one the output is 0.
+// of shape (nbeams, 3, nfreq), with rows V, D, W, and the transform creates the globals 'V' and 'W', of shape
+// (nbeams, nfreq, nt_padded/32): the values after each segment of the block, with the last value of the
+// unpadded part repeated in the postpadding. Channels without a V yet (V = 0) get Nhat = Vbar if they have
+// valid samples, and until any channel has one the output is 0.
 //
 // OTHER PERSISTENT STATE: the lookback's raw INPUT (intensity and mask words, as in
 // GpuJointDetrender), and V and W on its segments. All zeros is the start of a stream.
@@ -135,8 +136,8 @@ public:
     PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's segments
     PipelineArray<float> pa_saved_W;         // same, for W
 
-    // Global.
-    PipelineArray<float> pa_bonsai_varest;   // (nbeams, 3, nfreq): copy of the state
+    // Globals 'V' and 'W'.
+    PipelineArray<float> pa_block_V, pa_block_W;   // (nbeams, nfreq, nt_padded/32)
 
     // Scratch. The window arrays have one value per segment of the fit window, lookback included.
     PipelineArray<char> pa_fit_scratch;      // 1-d: see JointSplineFit::set_scratch()

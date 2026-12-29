@@ -20,7 +20,7 @@ class BonsaiMaskFillingKernelInjections:
     # Save reference to C++ method
     _cpp_launch = BonsaiMaskFillingKernel.launch
 
-    def launch(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None):
+    def launch(self, out, state, intensity, rfi_mask, beam_id, t0, stream=None, V=None, W=None):
         """GPU kernel launch (async, does not sync stream).
 
         One launch is one beam. Launches that share a ``state`` array must run in time order,
@@ -50,13 +50,21 @@ class BonsaiMaskFillingKernelInjections:
             only. In a chimefrb data file, it is ``fpga_begin / fpga_counts_per_sample``.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
+        V, W : cupy.ndarray or None, optional
+            Outputs (both, or neither): the history of the state's V and W. Shape ``(nfreq, nblocks)``,
+            float32, fully contiguous, with ``nblocks >= nt//32``. Element ``[f,s]`` is the value after
+            the 32-sample block ``s``, i.e. the one that block's output was computed with. For ``s >=
+            nt//32`` it is the final value.
         """
         import cupy as cp
 
         if stream is None:
             stream = cp.cuda.get_current_stream()
 
-        self._cpp_launch(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr)
+        # Must BE arrays: the ksgpu type caster has no conversion for None.
+        (V, W) = (cp.empty((0, 0), dtype=cp.float32) if (a is None) else a for a in (V, W))
+
+        self._cpp_launch(out, state, intensity, rfi_mask, beam_id, t0, stream.ptr, V, W)
 
     def make_state(self):
         """The ``state`` array at the start of a stream: a new cupy array of zeros, with shape

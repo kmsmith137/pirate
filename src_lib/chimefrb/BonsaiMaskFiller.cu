@@ -103,7 +103,8 @@ BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, l
 void BonsaiMaskFiller::declare_arrays(PipelineContext &ctx)
 {
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
-    pa_bonsai_varest = create_global<float> (ctx, "bonsai_varest", {nbeams, 3, nfreq});
+    pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
+    pa_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 }
 
 
@@ -133,6 +134,8 @@ void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_
     check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
 
     Array<float> state = ctx[pa_state];
+    Array<float> V = ctx[pa_V];
+    Array<float> W = ctx[pa_W];
 
     // Beam b: the kernel runs in place on the unpadded part of the beam's intensity, a column window
     // whose frequency stride is nt_padded, with the corresponding window of the mask. The postpadding
@@ -141,10 +144,8 @@ void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_
         Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
         Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);
         Array<float> s = state.slice(0, b);
-        _kernel.launch(x, s, x, m, ctx.beam_ids[b], ctx.t0, stream);
+        _kernel.launch(x, s, x, m, ctx.beam_ids[b], ctx.t0, stream, V.slice(0, b), W.slice(0, b));
     }
-
-    CUDA_CALL(cudaMemcpyAsync(ctx[pa_bonsai_varest].data, state.data, state.nbytes(), cudaMemcpyDeviceToDevice, stream));
 }
 
 

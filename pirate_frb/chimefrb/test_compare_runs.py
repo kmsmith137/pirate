@@ -186,7 +186,7 @@ def _bonsai_entries_around(e, dm):
 def test_bonsai_run_reader(iteration=0, rng=None):
     """One random case of BonsaiRunReader against brute force (see the module docstring)."""
     from .BonsaiRunReader import BonsaiRunReader
-    from .ChimeVarianceRingbuf import variance_record_from_state
+    from .ChimeVarianceRingbuf import variance_record
 
     rng = _default_rng(rng)
     tmp = _scratch_dir('bonsai_reader')
@@ -288,7 +288,7 @@ def test_bonsai_run_reader(iteration=0, rng=None):
         rec = r.record()
         f = w['filler'].astype(np.float32)
         c = int(rng.integers(nchunks))
-        want = variance_record_from_state(np.stack([f[c, 1], np.zeros_like(f[c, 1]), f[c, 0]]), w['nfreq_bins'])
+        want = variance_record(f[c, 1], f[c, 0], w['nfreq_bins'])
         assert rec.shape == (nchunks, w['nfreq_bins']) and np.array_equal(rec[c], want)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -42,8 +42,8 @@
 //     BEFORE a chain: launch() converts stream=None to the current cupy stream. Its class
 //     docstring is here (option 1), like the other kernels'.
 //   - BonsaiMaskFillingKernel (pirate_frb/chimefrb/BonsaiMaskFillingKernel.py), the step AFTER
-//     a chain: launch() converts stream=None to the current cupy stream, and the methods
-//     make_state() and from_timescales() are added.
+//     a chain: launch() converts stream=None to the current cupy stream, and V=None, W=None to
+//     empty arrays, and the methods make_state() and from_timescales() are added.
 //
 // The numpy reference for each transform and kernel is a file of its own,
 // pirate_frb/chimefrb/Reference<ClassName>.py, and holds no injections.
@@ -1109,9 +1109,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "``launch()`` replaces the intensity (on all ``nt_padded`` samples; only the unpadded part is meant\n"
         "to be used). As for :class:`BonsaiMaskFiller`, the estimator's state (V, D, W per channel) is a pstate\n"
-        "array, and after each launch, a copy is in the global ``bonsai_varest``. ``W**2 * V`` is the predicted\n"
-        "variance of each channel, before the outer fit's own suppression. The first blocks of a stream give 0 until a channel has an\n"
-        "estimate, and W ramps up from 0 over ``reweighting_timescale``.\n"
+        "array, and the globals ``V`` and ``W``, of shape (nbeams, nfreq, nt_padded//32), have the values after\n"
+        "each segment of the block. ``W**2 * V`` is the predicted variance of each channel, before the outer\n"
+        "fit's own suppression. The first blocks of a stream give 0 until a channel has an estimate, and W ramps\n"
+        "up from 0 over ``reweighting_timescale``.\n"
         "\n"
         "**Failed fits.** Fits 1 and 2 are iterative, and can fail as GpuJointDetrender's can. With\n"
         "``mask_if_unconverged`` true, a beam with a failed fit is treated as if the whole block were\n"
@@ -1235,10 +1236,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**The variance estimates.** The kernel's state is kept from block to block, in a pstate array of\n"
         "shape (nbeams, 3, nfreq). Its rows are ``V``, a running variance per channel; ``D``, its denominator\n"
-        "(0 means \"no estimate yet\", where ``V`` is meaningless); and ``W``, a running weight in [0, 1]. After\n"
-        "each launch, a copy is in the global ``bonsai_varest`` (see :class:`PipelineContext`): the values at\n"
-        "the end of the block's unpadded part. ``W**2 * V`` is the predicted variance of each channel of the\n"
-        "output.\n"
+        "(0 means \"no estimate yet\", where ``V`` is meaningless); and ``W``, a running weight in [0, 1].\n"
+        "\n"
+        "The transform creates two globals (see :class:`PipelineContext`), ``V`` and ``W``, float32, of shape\n"
+        "(nbeams, nfreq, nt_padded//32): the running variance and weight, updated every 32 samples. Element\n"
+        "``[b,f,s]`` is the value after samples ``32*s`` to ``32*s + 31`` of the block, which is the one that these\n"
+        "samples were filled and multiplied with. In the postpadding, the last value of the unpadded part is\n"
+        "repeated. ``W**2 * V`` is the predicted variance of the output.\n"
         "\n"
         "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
         "in time order, and the postpadding is the start of the next block, which fills it then.\n"
@@ -1798,7 +1802,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // BonsaiMaskFillingKernel: Python injections in BonsaiMaskFillingKernel.py:
-    //   - launch: converts stream=None to the current cupy stream
+    //   - launch: converts stream=None to the current cupy stream, and V=None, W=None to empty arrays
     //   - make_state: allocates a zeroed state array
     //   - from_timescales: classmethod, computes the parameters from bonsai's timescales
     py::class_<BonsaiMaskFillingKernel>(m, "BonsaiMaskFillingKernel",
@@ -1883,12 +1887,12 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def("launch",
             [](const BonsaiMaskFillingKernel &self, Array<float> &out, Array<float> &state,
                const Array<float> &intensity, const Array<uint> &rfi_mask, long beam_id, long t0,
-               uintptr_t stream_ptr) {
+               uintptr_t stream_ptr, const Array<float> &V, const Array<float> &W) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch(out, state, intensity, rfi_mask, beam_id, t0, stream);
+                self.launch(out, state, intensity, rfi_mask, beam_id, t0, stream, V, W);
             },
             py::arg("out"), py::arg("state"), py::arg("intensity"), py::arg("rfi_mask"),
-            py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
+            py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"), py::arg("V"), py::arg("W"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; body is pure C++
             "GPU kernel launch (async, does not sync stream). The injected launch() in\n"
             "BonsaiMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"

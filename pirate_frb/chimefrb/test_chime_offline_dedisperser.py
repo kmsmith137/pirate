@@ -205,7 +205,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
 
     from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ChimeRunningWeights, Pipeline
     from .ChimeDedisperser import ChimeDedisperser
-    from .ChimeVarianceRingbuf import variance_record_from_state
+    from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pre_dedisperser import OracleChain, decode_block
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
@@ -262,7 +262,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     for k in range(nproc):
         (x, masks, state_h, block) = front_end(nprelude + k)
         cd.process_chunk(x)
-        vbar = variance_record_from_state(state_h, nfreq_bins)
+        vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
         rw.update(vbar, cd.acc)
         for itree in range(cd.ntrees):
             ret['coarse_snr'][itree].append(cp.asnumpy(cd.coarse_snr[itree][0]))

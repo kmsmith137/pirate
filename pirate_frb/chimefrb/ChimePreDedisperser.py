@@ -1,5 +1,5 @@
 """ChimePreDedisperser: runs a chimefrb transform chain on a stream of AssembledChunks, and
-hands back, one chunk at a time, the RFI mask the chain's RfiMaskExtractor produces; with a
+hands back, one chunk at a time, the RFI mask the chain's RfiMaskExtractor produces. With a
 chain that ends in a mask filler, the chain's output is also the dedisperser's input.
 
 The driver that turns the pieces of this subpackage into the front half of the old CHIME
@@ -66,14 +66,12 @@ class ChimePreDedisperser:
     way out.
 
     THE CONTEXT. The class constructs the chain's :class:`PipelineContext`, ``ctx``, so the chain can't
-    be used by anything else, and a second stream of chunks needs a new chain.
+    be used by anything else, and a second stream of chunks needs a new chain. The caller can read the
+    chain's globals with ``ctx.get_global()``.
 
-    THE MASK FILLER. A mask filler (normally the chain's last element) creates the global
-    ``bonsai_varest``: after each launch, a copy of its running estimates of variance and weight. It
-    fills the masked samples of the block's unpadded part in place, so ``x``, the unpadded part of the chain's output (a view of
-    ``intensity``, no copy), is what :meth:`ChimeDedisperser.process_chunk` takes, and
-    ``bonsai_varest[0]`` (rows V, D, W) is what the variance record is computed from
-    (:func:`variance_record_from_state`). A driver that dedisperses does::
+    DEDISPERSION. ``x``, the unpadded part of the chain's output (a view of ``intensity``, no copy), is what
+    :meth:`ChimeDedisperser.process_chunk` takes, if the chain ends in a mask filler, which leaves no
+    masked samples. A driver that dedisperses does::
 
         with stream:                             # or no 'with' at all: the default stream
             cpd = ChimePreDedisperser(chain, 1.0e-4)    # a chain that ends in a BonsaiMaskFiller
@@ -81,16 +79,14 @@ class ChimePreDedisperser:
             for chunk in chunks:
                 if cpd.put_chunk(chunk):         # True: a block's chain was launched
                     cd.process_chunk(cpd.x)
-                    vbar = variance_record_from_state(cpd.bonsai_varest[0], 16)   # synchronizes the stream
+                    V = cpd.ctx.get_global('V')  # what the mask filler tells about the block
+                    ...
                     masks = [cpd.get_rfimask() for _ in range(cpd.chunks_per_block)]
             cpd.finish()                         # drops the last block, if it has no postpadding
 
-    If the chain has no mask filler, i.e. no such global, then ``bonsai_varest`` and ``x`` are None, and
-    the class only hands back masks.
-
     STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
     or by default the cupy stream that is current when the class is built, as for
-    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``bonsai_varest``, ``intensity`` and ``rfi_mask``
+    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``intensity``, ``rfi_mask`` and the chain's globals
     are valid ON THAT STREAM, from the ``put_chunk()`` that launches a block. So the simple
     way to be correct is the one above: build the class, and run everything that reads its
     arrays, on one stream. The ordering is then free, since the class's next writes are queued
@@ -104,10 +100,11 @@ class ChimePreDedisperser:
       before the producer's next ``put_chunk()``. (The chain modifies the postpadding in place,
       so the next block's first chunks are decoded again then, from raw copies kept on the GPU,
       rather than taken from the chain's output.)
-    - ``bonsai_varest`` is overwritten by the ``put_chunk()`` that launches the NEXT block. That call
+    - The chain's globals are overwritten by the ``put_chunk()`` that launches the NEXT block. That call
       first waits until this block's masks are taken, so work queued on the producer thread
       between the two calls is always in time, as above. A consumer on another thread would
-      have to queue its work before taking the block's last mask.
+      have to queue its work before taking the block's last mask, and take its views of the globals
+      (``ctx.get_global()``) before the first block, since ``ctx`` is for one thread at a time.
 
     MEMORY. A chunk read the default way lives in unpinned host memory, and its copy to the
     GPU is then staged by the CUDA runtime. Pinned chunks make the copies plain DMAs; the
@@ -131,11 +128,8 @@ class ChimePreDedisperser:
     - ``stream`` (``cupy.cuda.Stream``) -- where everything runs; see STREAMS.
     - ``x`` -- (1, nfreq, nt_unpadded) float32 cupy array, the view ``intensity[:, :,
       :nt_unpadded]`` (its rows are strided when there is postpadding): the chain's output on
-      the current block's unpadded part (the last block launched), highest frequency first,
-      which is the dedisperser's input. None if the chain has no mask filler.
-    - ``bonsai_varest`` -- (1, 3, nfreq) float32 cupy array: the global that the chain's mask filler
-      creates, its running estimates after the current block (rows V, D, W: see
-      :class:`BonsaiMaskFiller`). None if the chain has no mask filler.
+      the current block's unpadded part (the last block launched), highest frequency first
+      (see DEDISPERSION).
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
       nfreq_rfi, nt_padded//32) uint32 cupy array: the chain's output for the current block,
       postpadding included. These are the block itself (see STREAMS).
@@ -162,8 +156,7 @@ class ChimePreDedisperser:
             contains an :class:`RfiMaskExtractor` with the default ``array_name``. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
-            nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``. If it ends in
-            a mask filler, the class has ``bonsai_varest`` and ``x`` (see the class docstring).
+            nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -289,9 +282,7 @@ class ChimePreDedisperser:
             self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
             # The dedisperser reads the unpadded part of the block in place (ChimeDedisperser
             # takes strided rows), so 'x' is a view, valid until the next put_chunk().
-            has_filler = self.ctx.has_global('bonsai_varest')
-            self.x = self.intensity[:, :, :self.nt_unpadded] if has_filler else None
-            self.bonsai_varest = self.ctx.get_global('bonsai_varest') if has_filler else None
+            self.x = self.intensity[:, :, :self.nt_unpadded]
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
             self._h2d_event = cp.cuda.Event(block=True, disable_timing=True)
@@ -495,7 +486,7 @@ class ChimePreDedisperser:
         -------
         bool
             True if this call launched a block (whose masks :meth:`get_rfimask` then returns,
-            and whose ``x``, ``bonsai_varest``, ``intensity``, ``rfi_mask`` and ``block_t0`` are now the
+            and whose ``x``, ``intensity``, ``rfi_mask``, ``block_t0`` and globals are now the
             current ones); False otherwise.
 
         Raises

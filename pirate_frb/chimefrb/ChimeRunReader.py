@@ -97,10 +97,10 @@ class ChimeRunReader:
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
-      chunk (rows 2 and 0 of the chain's variance estimates ``bonsai_varest[0]``), highest frequency
-      first, laid out like the old pipeline's ``filler.npy``.
+      chunk (the chain's globals ``W`` and ``V``, at the last segment of the block's unpadded part),
+      highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
-      (:func:`variance_record_from_state`), which the running estimator reads.
+      (:func:`variance_record`), which the running estimator reads.
     - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, where nfreq_rfi is the
       number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
       chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).

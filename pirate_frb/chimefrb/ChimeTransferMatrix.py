@@ -33,7 +33,7 @@ class ChimeTransferMatrix:
 
     - Frequency bins: ``freq_bin_edges = make_delim(0, nfreq, nfreq_bins)``, over channels
       in the variance record's order, HIGHEST frequency first, as in
-      :func:`variance_record_from_state` and bonsai. (Pirate's own channel order is lowest
+      :func:`variance_record` and bonsai. (Pirate's own channel order is lowest
       first; the conversion is done here.)
     - DM bins: ``dm_bin_edges[itree] = make_delim(nclip, ndm, nbins)``, over the tree's own
       fine DM index ``0 <= d < ndm = 2^tree_rank``.

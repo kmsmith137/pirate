@@ -43,7 +43,8 @@ struct MfArgs
     float *state;             // (B, 3, F): V, D, W at the block end
     float *saved_V, *saved_W; // (B, F, HT/32): V and W on the lookback
 
-    float *bonsai_varest;     // (B, 3, F): the global, a copy of 'state'
+    // Globals: the part of V and W that belongs to the padded block.
+    float *block_V, *block_W; // (B, F, nt_padded/32)
 
     // Scratch.
     float *V, *W;         // (B, F, NWW)
@@ -303,7 +304,8 @@ void MaskFillingJointDetrender::declare_arrays(PipelineContext &ctx)
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});
     pa_saved_W = add_pstate<float> (ctx, "saved_W", {nbeams, nfreq, nt_node/32});
 
-    pa_bonsai_varest = create_global<float> (ctx, "bonsai_varest", {nbeams, 3, nfreq});
+    pa_block_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
+    pa_block_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 
     JdArgs unused;
     pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
@@ -352,7 +354,8 @@ void MaskFillingJointDetrender::_fill_args(MfArgs &m, Array<float> &intensity, A
     m.state = ctx[pa_state].data;
     m.saved_V = ctx[pa_saved_V].data;
     m.saved_W = ctx[pa_saved_W].data;
-    m.bonsai_varest = ctx[pa_bonsai_varest].data;
+    m.block_V = ctx[pa_block_V].data;
+    m.block_W = ctx[pa_block_W].data;
 
     m.V = ctx[pa_V].data;
     m.W = ctx[pa_W].data;
@@ -379,6 +382,15 @@ static Array<float> _copy(const float *src, initializer_list<long> shape, cudaSt
     Array<float> ret(shape, af_gpu);
     CUDA_CALL(cudaMemcpyAsync(ret.data, src, ret.size * sizeof(float), cudaMemcpyDeviceToDevice, stream));
     return ret;
+}
+
+
+// The rows of 'src' without the lookback: from the window's segments, (B, F, NWW), to the padded block's.
+static void _copy_block(float *dst, const float *src, const JdArgs &a, cudaStream_t stream)
+{
+    const long sf = sizeof(float), n = a.nt_padded / 32;
+    CUDA_CALL(cudaMemcpy2DAsync(dst, n * sf, src + a.ht / 32, a.nww * sf, n * sf, (long)a.nbeams * a.nfreq,
+                                cudaMemcpyDeviceToDevice, stream));
 }
 
 
@@ -449,7 +461,8 @@ void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTim
     mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, stream >>> (m);
     CUDA_PEEK("mf_epilogue");
     jd_launch_clear_failed(a, stream);
-    CUDA_CALL(cudaMemcpyAsync(m.bonsai_varest, m.state, nbeams * 3 * nfreq * sizeof(float), cudaMemcpyDeviceToDevice, stream));
+    _copy_block(m.block_V, m.V, a, stream);
+    _copy_block(m.block_W, m.W, a, stream);
     mark("", "epilogue");
 
     if (out) {

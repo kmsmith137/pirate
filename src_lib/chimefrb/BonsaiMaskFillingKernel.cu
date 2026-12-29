@@ -41,12 +41,16 @@ namespace chimefrb {
 // into launches. This works because every quantity in the update is a function of values that
 // are bitwise equal on all lanes, starting with the output of warp_sum(). (The update, warp_sum()
 // and the random number generator are in bonsai_device.hpp.)
+//
+// The optional outputs Vout, Wout (null pointers if not wanted) get V and W after every 32-sample block. Lane
+// (s % 32) keeps the values of block s, and the warp stores 32 blocks at once.
 
 
 __global__ void __launch_bounds__(1024)
 mask_filling_kernel(float *out, float *state, const float *intensity, const uint *rfi_mask,
                     long nfreq, long nt, long r, long o_fstride, long i_fstride, long m_fstride,
-                    float var_weight, float w_clamp, uint2 key, uint beam_id, uint64_t t0)
+                    float var_weight, float w_clamp, uint2 key, uint beam_id, uint64_t t0,
+                    float *Vout, float *Wout, long nout)
 {
     // The whole warp returns together, so that every shuffle below has all 32 lanes.
     const long f = long(blockIdx.x) * blockDim.y + threadIdx.y;
@@ -58,16 +62,22 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
     //   out, intensity:  shape (nfreq, nt), strides (fstride, 1) -> shape (nt,), contiguous
     //   rfi_mask:  shape (nfreq/r, nt/32), strides (m_fstride, 1) -> shape (nt/32,), contiguous
     //   state:  shape (3, nfreq), contiguous -> shape (3,), stride nfreq
+    //   Vout, Wout:  shape (nfreq, nout), contiguous -> shape (nout,), contiguous
     out += f * o_fstride;
     intensity += f * i_fstride;
     rfi_mask += (f/r) * m_fstride;
     state += f;
+    if (Vout) {
+        Vout += f * nout;
+        Wout += f * nout;
+    }
 
     const int lane = threadIdx.x;
 
     float V = state[0];
     float D = state[nfreq];
     float W = state[2*nfreq];
+    float vk = 0.0f, wk = 0.0f;     // V and W after this lane's 32-sample block
 
     for (long t = 0; t < nt; t += 128) {
         uint m[4];       // mask words, the same on all lanes
@@ -106,6 +116,27 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
             const float x = good[j] ? I[j] : (sqrtf(3.0f * V) * u);
 
             out[t + 32*j + lane] = W * x;
+
+            if ((((t >> 5) + j) & 31) == lane) {
+                vk = V;
+                wk = W;
+            }
+        }
+
+        // Store if the last of these 4 blocks is lane 31's. Then 's0' is lane 0's.
+        const long s0 = (t >> 5) - 28;
+        if (Vout && ((s0 & 31) == 0)) {
+            Vout[s0 + lane] = vk;
+            Wout[s0 + lane] = wk;
+        }
+    }
+
+    // What is left of Vout and Wout: the blocks since the last store, then the final values.
+    if (Vout) {
+        const long ns = nt >> 5;
+        for (long s = (ns & ~31L) + lane; s < nout; s += 32) {
+            Vout[s] = (s < ns) ? vk : V;
+            Wout[s] = (s < ns) ? wk : W;
         }
     }
 
@@ -205,7 +236,8 @@ static void _check_array(const Array<T> &arr, const char *name, long nrows, long
 
 void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
                                      const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                     long beam_id, long t0, cudaStream_t stream) const
+                                     long beam_id, long t0, cudaStream_t stream,
+                                     const Array<float> &V, const Array<float> &W) const
 {
     _check_array(out, "out", nfreq, nt);
     _check_array(intensity, "intensity", nfreq, nt);
@@ -231,6 +263,18 @@ void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
     xassert(state.data != intensity.data);
     xassert(state.data != mask_data);
 
+    const long nout = (V.size > 0) ? V.shape[V.ndim-1] : 0;
+    if ((V.size > 0) || (W.size > 0)) {
+        xassert_shape_eq(V, ({nfreq, nout}));
+        xassert_shape_eq(W, ({nfreq, nout}));
+        xassert_ge(nout, nt/32);
+        xassert(V.is_fully_contiguous() && W.is_fully_contiguous());
+        xassert(V.on_gpu() && W.on_gpu());
+        xassert(V.data != W.data);
+        for (const Array<float> &a: { V, W })
+            xassert((a.data != out.data) && (a.data != intensity.data) && (a.data != state.data) && (a.data != mask_data));
+    }
+
     const long nblocks = (nfreq + warps_per_block - 1) / warps_per_block;
     const dim3 nthreads(32, warps_per_block);
     const uint2 key = make_uint2(uint(seed), uint(seed >> 32));
@@ -240,7 +284,8 @@ void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
     mask_filling_kernel <<< nblocks, nthreads, 0, stream >>>
         (out.data, state.data, intensity.data, rfi_mask.data,
          nfreq, nt, nfreq / nfreq_rfi, out.strides[0], intensity.strides[0], rfi_mask.strides[0],
-         float(var_weight), float(w_clamp), key, uint(beam_id), uint64_t(t0));
+         float(var_weight), float(w_clamp), key, uint(beam_id), uint64_t(t0),
+         V.data, W.data, nout);
 
     CUDA_PEEK("mask_filling_kernel");
 }

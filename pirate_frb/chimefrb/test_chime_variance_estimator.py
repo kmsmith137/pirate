@@ -16,7 +16,7 @@ iterations from the record's startup ramp, so only bounds hold.
 
 import numpy as np
 
-from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record_from_state
+from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .testutils import default_rng as _default_rng
 
@@ -180,7 +180,7 @@ def _check_ringbuf_sweep(rng):
 
 
 def _check_variance_record(rng):
-    """variance_record_from_state(): the mean of W^2 V over each bin's channels, for numpy and
+    """variance_record(): the mean of W^2 V over each bin's channels, for numpy and
     cupy input. Bins hold equal channel counts, up to one."""
     import cupy as cp
 
@@ -191,26 +191,27 @@ def _check_variance_record(rng):
     sizes = np.diff(edges)
     assert (edges[0] == 0) and (edges[-1] == nfreq) and (sizes.max() - sizes.min() <= 1) and (sizes.min() >= 1)
 
-    state = rng.uniform(0.0, 2.0, size=(3, nfreq)).astype(np.float32)
-    state[:, rng.uniform(size=nfreq) < 0.2] = 0.0
+    (V, W) = rng.uniform(0.0, 2.0, size=(2, nfreq)).astype(np.float32)
+    for a in (V, W):
+        a[rng.uniform(size=nfreq) < 0.2] = 0.0
 
     # A matrix that averages over each bin, rather than a loop over bins.
     M = np.zeros((nfb, nfreq))
     for b in range(nfb):
         M[b, edges[b]:edges[b+1]] = 1.0 / sizes[b]
-    (V, W) = (state[0].astype(np.float64), state[2].astype(np.float64))
-    want = M @ (W * W * V)
+    want = M @ (W.astype(np.float64)**2 * V)
 
-    got = variance_record_from_state(state, nfb)
+    got = variance_record(V, W, nfb)
     assert isinstance(got, np.ndarray) and (got.dtype == np.float64)
-    _assert_close(got, want, 'variance_record_from_state(numpy)')
+    _assert_close(got, want, 'variance_record(numpy)')
 
-    got = variance_record_from_state(cp.asarray(state), nfb)
+    got = variance_record(cp.asarray(V), cp.asarray(W), nfb)
     assert isinstance(got, np.ndarray) and (got.dtype == np.float64)
-    _assert_close(got, want, 'variance_record_from_state(cupy)')
+    _assert_close(got, want, 'variance_record(cupy)')
 
-    _expect_raise(ValueError, variance_record_from_state, state[:2], nfb)
-    _expect_raise(ValueError, variance_record_from_state, state, nfreq + 1)
+    _expect_raise(ValueError, variance_record, V, np.append(W, W[:1]), nfb)
+    _expect_raise(ValueError, variance_record, V[None], W[None], nfb)
+    _expect_raise(ValueError, variance_record, V, W, nfreq + 1)
 
 
 ###################################   ChimeVarianceEstimator   ###################################

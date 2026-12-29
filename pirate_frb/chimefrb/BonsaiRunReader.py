@@ -289,15 +289,14 @@ class BonsaiRunReader:
 
     def record(self):
         """``(nchunks, nfreq_bins)`` float64: the variance record after each chunk, computed from
-        :meth:`filler` (W and V) by :func:`variance_record_from_state`, with the run's
+        :meth:`filler` (W and V) by :func:`variance_record`, with the run's
         ``variance_nfreq_bins``. None if the run has no ``filler.npy``."""
-        from .ChimeVarianceRingbuf import variance_record_from_state
+        from .ChimeVarianceRingbuf import variance_record
         f = self.filler()
         if f is None:
             return None
         nbins = int(self.manifest['variance_nfreq_bins'])
-        zero = np.zeros(self.nfreq, dtype=np.float32)
-        return np.stack([variance_record_from_state(np.stack([f[c, 1], zero, f[c, 0]]), nbins) for c in range(self.nchunks)])
+        return np.stack([variance_record(f[c, 1], f[c, 0], nbins) for c in range(self.nchunks)])
 
     def trigger_mask_percentage(self, tmin=0.0):
         """Bonsai's trigger mask after the burn-in, as percentages of coarse trigger cells:

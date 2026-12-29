@@ -8,9 +8,9 @@ geometry (beams, channels, mask channels, a block of a multiple of 128 samples, 
 none), launched through the transform (alone, or as the element of a Pipeline), must equal
 BonsaiMaskFillingKernel run by hand on each beam's unpadded window, BIT FOR BIT: the same kernel
 on the same inputs, in one process. That covers the filled samples, the filler's state (beam b's
-kernel state is ``state[b]``) and its copy, the global ``bonsai_varest``, the beam ids and the time
-samples (``t0`` of each block). The postpadding and the RFI mask must be left exactly as they were; the postpadding
-holds junk (NaN, infinities) at its masked samples, so a filler that ran on the padded window
+kernel state is ``state[b]``), the globals ``V`` and ``W`` (the kernel's optional outputs), the beam ids and
+the time samples (``t0`` of each block). The postpadding and the RFI mask must be left exactly as they were;
+the postpadding holds junk (NaN, infinities) at its masked samples, so a filler that ran on the padded window
 would change it.
 
 The rates (_check_rates()): the filler's var_weight and w_clamp against
@@ -92,7 +92,7 @@ def _check_against_kernel(cp, rng):
     filler = BonsaiMaskFiller(B, F, C, U, P, dt, tv, tr, tp, seed)
     chain = Pipeline([filler]) if case['in_pipeline'] else filler
     ctx = make_context(chain)
-    assert (ctx.scratch_nbytes == 0) and ctx.has_global('bonsai_varest')
+    assert ctx.scratch_nbytes == 0
 
     # The oracle: the kernel, built from the filler's OWN rates (so both sides share every number),
     # run by hand on each beam's unpadded window, with a state of its own.
@@ -117,17 +117,19 @@ def _check_against_kernel(cp, rng):
         chain.launch(gi, gm, ctx)
 
         want = np.empty((B, F, U), dtype=np.float32)
+        (gV, gW) = (cp.full((B, F, T // 32), np.nan, dtype=cp.float32) for _ in range(2))
         for b in range(B):
             go = cp.full((F, U), np.nan, dtype=cp.float32)
             gs = cp.asarray(states[b])
             kernel.launch(go, gs, cp.asarray(intensity[b, :, :U]), cp.asarray(pack_rfi_mask(good[b, :, :U])),
-                          beam_id + b, tb)
+                          beam_id + b, tb, V=gV[b], W=gW[b])
             (want[b], states[b]) = (cp.asnumpy(go), cp.asnumpy(gs))
 
         got = cp.asnumpy(gi)
         assert_same_bits(got[:, :, :U], want, f'{tag}: the filled unpadded part')
         assert_same_bits(cp.asnumpy(ctx[filler.pa_state]), np.stack(states), f'{tag}: the state')
-        assert_same_bits(cp.asnumpy(ctx.get_global('bonsai_varest')), np.stack(states), f'{tag}: bonsai_varest')
+        assert_same_bits(cp.asnumpy(ctx.get_global('V')), cp.asnumpy(gV), f'{tag}: V')
+        assert_same_bits(cp.asnumpy(ctx.get_global('W')), cp.asnumpy(gW), f'{tag}: W')
         assert_same_bits(got[:, :, U:], intensity[:, :, U:], f'{tag}: the postpadding (must be untouched)')
         assert np.array_equal(cp.asnumpy(gm), mask), f'{tag}: the RFI mask was modified'
 
@@ -262,9 +264,9 @@ def _check_reader_context(rng):
     assert chain.seed == want_seed, (tag, chain.seed, want_seed)
     assert chain.prelude_timescale == max(preludes), (tag, chain.prelude_timescale, preludes)
     if nfillers <= 1:
-        assert PipelineContext(chain).has_global('bonsai_varest') == (nfillers == 1), tag
+        assert PipelineContext(chain).has_global('V') == (nfillers == 1), tag
     else:
-        _expect_raise(RuntimeError, PipelineContext, chain, match="'bonsai_varest'")     # both create it
+        _expect_raise(RuntimeError, PipelineContext, chain, match="'V'")     # both create it
 
     back = chain_yaml_file_dict(chain)
     assert back == (dict(d, seed=want_seed) if override else d), f'{tag}: wrote back\n{back}\nnot\n{d}'

@@ -25,9 +25,12 @@ namespace chimefrb {
 //
 // The kernel's state is a pstate array of shape (nbeams, 3, nfreq). Its rows are V_f, a running variance
 // per channel; D_f, its denominator, where D_f = 0 means "no estimate yet" (V_f is meaningless there); and
-// W_f, a running weight in [0,1]. After each launch, a copy is in the global 'bonsai_varest'. So its
-// readers get the values at the end of the block's unpadded part. W_f^2 V_f is the predicted variance of
-// channel f of the output, on the unpadded part.
+// W_f, a running weight in [0,1].
+//
+// The transform creates two globals, 'V' and 'W', of shape (nbeams, nfreq, nt_padded/32): the running variance
+// and weight, updated every 32 samples. Element [b,f,s] is the value after samples 32*s ... 32*s+31 of the
+// block, which is the one that these samples were filled and multiplied with. In the postpadding, the last
+// value of the unpadded part is repeated. W^2 V is the predicted variance of the output.
 //
 // ONLY THE UNPADDED PART of the block is filled: the running estimates must see every sample once,
 // in time order, and the postpadding is the start of the next block, which fills it then. The
@@ -75,9 +78,9 @@ struct BonsaiMaskFiller : public GpuTransform
     const double var_weight;
     const double w_clamp;
 
-    // Both have shape (nbeams, 3, nfreq). See above.
-    PipelineArray<float> pa_state;           // pstate
-    PipelineArray<float> pa_bonsai_varest;   // global
+    // See above.
+    PipelineArray<float> pa_state;     // pstate, (nbeams, 3, nfreq)
+    PipelineArray<float> pa_V, pa_W;   // globals, (nbeams, nfreq, nt_padded/32)
 
     void declare_arrays(PipelineContext &ctx) override;
 

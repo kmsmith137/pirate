@@ -62,8 +62,8 @@ class ChimeOfflineDedisperser:
     make a new chain and a new ChimeOfflineDedisperser.
 
     The chain must end in a mask filler (a :class:`BonsaiMaskFiller` or a
-    :class:`MaskFillingJointDetrender`), whose output is what is dedispersed, and whose variance
-    estimates (the global ``bonsai_varest``) the running estimator reads. Its parameters, and the
+    :class:`MaskFillingJointDetrender`), whose output is what is dedispersed, and whose variance and
+    weight (the globals ``V`` and ``W``) the running estimator reads. Its parameters, and the
     seed that selects the noise put under the mask, are the chain's (in a chain file, the filler's element and the root key
     ``seed``).
 
@@ -113,7 +113,7 @@ class ChimeOfflineDedisperser:
       after FPGA count 0 (true of any real acquisition).
 
     THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every data
-    block from the variance record (from the chain's ``bonsai_varest``, the filler's state) and the
+    block from the variance record (from the chain's globals ``V`` and ``W``) and the
     dedisperser's ``acc``: its weights apply from the next block, and its trigger mask to the
     block's own triggers. The weights start at zero, so each DM bin has a startup: its sweeps must
     lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
@@ -410,7 +410,7 @@ class ChimeOfflineDedisperser:
         from . import AssembledChunkReader, ChimePreDedisperser
         from .ChimeDedisperser import ChimeDedisperser
         from .ChimeRunningWeights import ChimeRunningWeights
-        from .ChimeVarianceRingbuf import variance_record_from_state
+        from .ChimeVarianceRingbuf import variance_record
 
         nfreq = self.nfreq
         n = nprelude * cpb
@@ -419,10 +419,12 @@ class ChimeOfflineDedisperser:
 
         cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, cuda_device_id=self.cuda_device_id)
         # The dedisperser's input and the variance record come from the chain's mask filler.
-        if cpd.bonsai_varest is None:
+        if not (cpd.ctx.has_global('V') and cpd.ctx.has_global('W')):
             raise ValueError('ChimeOfflineDedisperser.run(): the chain has no mask filler: nothing would fill the'
                              ' masked samples for the dedisperser, or make the variance record. Append a'
                              ' BonsaiMaskFiller (pirate_frb cfrb json2yaml does)')
+        (gV, gW) = (cpd.ctx.get_global('V'), cpd.ctx.get_global('W'))       # (1, nfreq, nt_padded/32)
+        s_last = self.ntime // 32 - 1                                       # the last segment of the unpadded part
         cd = ChimeDedisperser(self.config)
         cd.allocate()
         mask_out = None      # cpd.get_rfimask()'s 'out' arrays, made after the first chunk
@@ -464,9 +466,9 @@ class ChimeOfflineDedisperser:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
                                    f' expected {b0 // fpc + k * self.ntime}')
             cd.process_chunk(cpd.x)
-            bonsai_varest = cpd.bonsai_varest[0].get()          # rows V, D, W
-            data_filler[k] = (bonsai_varest[2], bonsai_varest[0])
-            record[k] = variance_record_from_state(bonsai_varest, self.nfreq_bins)
+            (V, W) = cp.stack([gV[0, :, s_last], gW[0, :, s_last]]).get()
+            data_filler[k] = (W, V)
+            record[k] = variance_record(V, W, self.nfreq_bins)
             t1 = time.time()
             rw.update(record[k], cd.acc)
             t_est += time.time() - t1

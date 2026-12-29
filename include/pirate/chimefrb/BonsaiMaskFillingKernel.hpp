@@ -103,13 +103,20 @@ struct BonsaiMaskFillingKernel
     //
     //   stream      CUDA stream. NULL is allowed, but is not the default.
     //
+    //   V, W        optional outputs (both, or neither: empty arrays): the history of the state's V and W.
+    //               Shape (nfreq, nblocks), fully contiguous, with nblocks >= nt/32. Element [f,s] is the
+    //               value after the 32-sample block s, i.e. the one that block's output was computed
+    //               with. For s >= nt/32 it is the final value.
+    //
     // The time stride of (out, intensity, rfi_mask) must be 1, but the frequency stride is free
     // (at least the row length, and different for each array), so each can be a column window of a
     // wider block.
 
     void launch(ksgpu::Array<float> &out, ksgpu::Array<float> &state,
                 const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                long beam_id, long t0, cudaStream_t stream) const;
+                long beam_id, long t0, cudaStream_t stream,
+                const ksgpu::Array<float> &V = ksgpu::Array<float>(),
+                const ksgpu::Array<float> &W = ksgpu::Array<float>()) const;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times launch() for
     // one beam at the production geometry, and compares with global memory bandwidth.

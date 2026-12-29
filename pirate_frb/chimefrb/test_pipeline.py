@@ -536,12 +536,12 @@ def _check_json2yaml():
     f = chain.transforms[-1]
     assert isinstance(f, BonsaiMaskFiller) and (f.dt_sample, f.seed) == (CHIME_DT_SAMPLE, 0)
     assert (chain.seed, chain.prelude_timescale) == (0, 400.0)
-    assert PipelineContext(chain).has_global('bonsai_varest')
+    assert PipelineContext(chain).has_global('V')
     _expect_raise(ValueError, chain_from_yaml_file_dict, d, match='dt_sample', **G)
     chain0 = chain_from_yaml_file_dict(d0, **G)
     assert chain_yaml_file_dict(chain0) == d0
     assert (chain0.seed, chain0.prelude_timescale) == (None, 0.0)
-    assert not PipelineContext(chain0).has_global('bonsai_varest')
+    assert not PipelineContext(chain0).has_global('V')
 
 
 def _check_root_keys():
@@ -1153,7 +1153,7 @@ def _check_config_files(verbose=False):
                     (f'{path}: prelude_timescale {f.prelude_timescale} (chain: {chain.prelude_timescale}),'
                      f' reweighting_timescale {f.reweighting_timescale}')
                 ctx = PipelineContext(chain)
-                assert ctx.has_global('bonsai_varest'), path
+                assert ctx.has_global('V'), path
                 (scratch, pstate) = _CHAIN_NBYTES[os.path.basename(path)]
                 assert (ctx.scratch_nbytes <= scratch) and (ctx.pstate_nbytes <= pstate), \
                     f'{path}: the chain needs {ctx.scratch_nbytes} bytes of scratch and {ctx.pstate_nbytes} of pstate'

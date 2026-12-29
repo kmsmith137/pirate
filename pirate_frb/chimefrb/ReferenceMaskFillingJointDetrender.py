@@ -45,7 +45,7 @@ class ReferenceMaskFillingJointDetrender:
 
     **Persistent state.** ``pstate`` is a dict: ``d`` and ``m`` (bool), the input intensity and mask at the
     last ``nt_node`` samples of the unpadded block, shape (nfreq, nt_node); ``V`` and ``W``, the estimates
-    there, shape (nfreq, nt_node/32). ``bonsai_varest`` (3, nfreq), rows V, D, W, is the estimator's own state.
+    there, shape (nfreq, nt_node/32). ``state`` (3, nfreq), rows V, D, W, is the estimator's own state.
     """
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, w_clamp,
@@ -98,14 +98,14 @@ class ReferenceMaskFillingJointDetrender:
         """The residual of the first fit: 0 at masked samples."""
         return self.joint_fit(d, m.astype(np.float64), self.nt_node, self.nfreq_intervals)[0]
 
-    def estimate(self, r, m, pstate, bonsai_varest, failed1=False):
-        """Bonsai's estimator over the unpadded block. Returns (V, W, new_bonsai_varest), V and W per segment
+    def estimate(self, r, m, pstate, state, failed1=False):
+        """Bonsai's estimator over the unpadded block. Returns (V, W, new_state), V and W per segment
         of the window: the lookback's from pstate, then the running values, then the final ones over
         the postpadding. A segment whose mean square overflows float32 counts as masked."""
         (h, U) = (self.nt_node // BLOCK, self.nt_unpadded // BLOCK)
         (V, W) = (np.empty((self.nfreq, self.nt_window // BLOCK)) for _ in range(2))
         (V[:, :h], W[:, :h]) = (pstate['V'], pstate['W'])
-        state = np.array(bonsai_varest, dtype=np.float64)
+        state = np.array(state, dtype=np.float64)
         for s in range(h, h + U):
             t = slice(s*BLOCK, (s+1)*BLOCK)
             x = np.where(m[:, t], r[:, t], 0.0)
@@ -117,12 +117,12 @@ class ReferenceMaskFillingJointDetrender:
         (V[:, h+U:], W[:, h+U:]) = (state[0][:, None], state[2][:, None])
         return (V, W, state)
 
-    def noise_model(self, V, bonsai_varest, failed1=False):
-        """From V per segment and the block-end ``bonsai_varest``: (Vbar, w2, var2). Vbar is the lower median of
+    def noise_model(self, V, state, failed1=False):
+        """From V per segment and the block-end ``state``: (Vbar, w2, var2). Vbar is the lower median of
         the positive block-end V, or 0 if there is none. ``w2`` = Vbar/Nhat, the second fit's weights
         before the mask, and ``var2`` = 2 Nhat - V, the variance of n''. A channel with V = 0 has no
         estimate, and gets Nhat = Vbar. Without a Vbar, or after a failure of fit 1, w2 is 0."""
-        v = np.sort(bonsai_varest[0][bonsai_varest[0] > 0])
+        v = np.sort(state[0][state[0] > 0])
         vbar = v[(len(v) - 1) // 2] if len(v) else 0.0
         if failed1 or (vbar == 0):
             return (vbar, np.zeros(V.shape), np.zeros(V.shape))
@@ -147,7 +147,7 @@ class ReferenceMaskFillingJointDetrender:
 
     # ---- One block.
 
-    def apply(self, intensity, good, pstate, bonsai_varest, u, fail=(False, False)):
+    def apply(self, intensity, good, pstate, state, u, fail=(False, False)):
         """One block of one beam.
 
         Parameters
@@ -156,7 +156,7 @@ class ReferenceMaskFillingJointDetrender:
             Shape (nfreq, nt_padded). Its values at masked samples are not used (NaN allowed).
         good : numpy.ndarray
             The RFI mask, unpacked: bool, shape (nfreq_rfi, nt_padded).
-        pstate, bonsai_varest
+        pstate, state
             From :meth:`initial_pstate` and zeros of shape (3, nfreq) at the start of a stream, then what
             the previous call returned. Not modified.
         u : numpy.ndarray
@@ -166,13 +166,13 @@ class ReferenceMaskFillingJointDetrender:
 
         Returns
         -------
-        (x, new_good, new_pstate, new_bonsai_varest) : tuple
+        (x, new_good, new_pstate, new_state) : tuple
             The output, shape (nfreq, nt_padded); the RFI mask, cleared after a failure; the states.
         """
         (d, m) = self.window(intensity, good, pstate)
         r = self.fit1(d, m)
-        (V, W, new_bonsai_varest) = self.estimate(r, m, pstate, bonsai_varest, fail[0])
-        (_, w2, var2) = self.noise_model(V, new_bonsai_varest, fail[0])
+        (V, W, new_state) = self.estimate(r, m, pstate, state, fail[0])
+        (_, w2, var2) = self.noise_model(V, new_state, fail[0])
         z = self.fill(r, m, w2, var2, V, u, fail[0] or fail[1])
         x = self.outer(z, W)
 
@@ -180,4 +180,4 @@ class ReferenceMaskFillingJointDetrender:
         (U, h) = (self.nt_unpadded, self.nt_node)          # the next lookback: window samples U .. U+h-1
         seg = slice(U // BLOCK, (U + h) // BLOCK)
         new_pstate = dict(d=d[:, U:U+h], m=m[:, U:U+h] & (not failed), V=V[:, seg], W=W[:, seg])
-        return (x, good & (not failed), new_pstate, new_bonsai_varest)
+        return (x, good & (not failed), new_pstate, new_state)
