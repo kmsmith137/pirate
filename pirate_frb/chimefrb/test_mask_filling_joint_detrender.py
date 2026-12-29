@@ -588,7 +588,9 @@ def check_failures(rng):
                 assert np.array_equal(ve[b, 0], ve0[b, 0]) and (dw >= 0).all() and (dw <= 1.001 * (U // 32) * t.w_clamp).all(), \
                     f'mask filling: failures: V or W of beam {b} after a failure of fit 1, block {block} {tag}'
             else:
-                assert (ve[b, 0] != ve0[b, 0]).all(), f'mask filling: failures: V of beam {b} was not updated, block {block} {tag}'
+                # An updated V can have its old float32 value by chance, in a channel or two.
+                nsame = int((ve[b, 0] == ve0[b, 0]).sum())
+                assert nsame <= 2, f'mask filling: failures: V of beam {b} was not updated in {nsame} of {F} channels, block {block} {tag}'
 
 
 # check_invisibility(): beams (realizations of the noise), and the largest deviation, in standard

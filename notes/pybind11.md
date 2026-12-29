@@ -176,7 +176,7 @@ The rules:
   The holder matters only if C++ may keep the object. The chimefrb `GpuTransform` hierarchy
   also has a trampoline (python subclasses `GpuPythonTransform`), but keeps the default holder,
   since its containers keep their children in python. If C++ ever keeps transforms (e.g. a C++
-  chain runner), switch all seven of its bound classes to `py::smart_holder` together.
+  chain runner), switch all of its bound classes to `py::smart_holder` together.
 
 - A stoppable object whose C++ code calls into python must not save a `py::error_already_set`
   as its `error` (to rethrow later): pybind11 3.0.3 can raise one in python only once (a second

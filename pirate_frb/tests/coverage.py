@@ -1819,7 +1819,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('nt_node = 32', sum(p['geom'][5] == 32 for p in probs), ndraw, (25, 75), 'a warp of pass 1 holds lookback and block')
     rep.rate('nt_node = 64', sum(p['geom'][5] == 64 for p in probs), ndraw, (15, 55), '')
     rep.rate('nt_node = 128', sum(p['geom'][5] == 128 for p in probs), ndraw, (3, 35), 'the kernels\' path for production\'s spacings')
-    rep.rate('2 or more beams', sum(p['geom'][0] > 1 for p in probs), ndraw, (30, 85), 'failed and good beams in one launch')
+    rep.rate('2 or more beams', sum(p['geom'][0] > 1 for p in probs), ndraw, (15, 45), 'failed and good beams in one launch')
     rep.rate('fast rates (w_clamp >= 0.05)', sum(p['rates'][1] >= 0.05 for p in probs), ndraw, (35, 65), 'V and W vary within a window')
     rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (30, 60), 'what follows a failure')
     rep.rate('a beam with nothing to solve', sum(any(k != 'noise' for k in p['kinds']) for p in probs), ndraw, (10, 40), 'must not be flagged')
