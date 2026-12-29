@@ -2225,12 +2225,6 @@ def cfrb_time_pipeline(args):
         shape = (nbeams, nfreq, nt_padded)
         mask_shape = (nbeams, nfreq_rfi, nt_padded // 32)
 
-        # A chain with an RfiMaskExtractor refuses to launch with nothing planted, so plant a
-        # whole-block mask nobody reads: the copy is part of what is being timed.
-        ext = chain.get_mask_extractor()
-        if ext is not None:
-            ext.set_dst_rfi_mask(cp.empty((1, nbeams, ext.nfreq_rfi, ext.nt_unpadded // 8), dtype=cp.uint8))
-
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
         intensity = cp.empty(shape, dtype=cp.float32)

@@ -141,7 +141,7 @@ def _draw_case(rng):
     # Saved masks at the resolution of the chain's extractor, as in CHIME's files, so that the
     # mask counts are always compared. Random bits: a mask compared without its reversal, or
     # reversed twice, gives a different count.
-    nr = chain.get_mask_extractor().nfreq_rfi
+    nr = chain.nfreq_rfi
     for c in chunks:
         c.nrfifreq = nr
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)

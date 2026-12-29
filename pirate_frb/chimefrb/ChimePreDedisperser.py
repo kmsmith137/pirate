@@ -16,6 +16,7 @@ import numpy as np
 
 from .cpp_transforms import GpuTransform, PipelineContext
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
+from .RfiMaskExtractor import RfiMaskExtractor
 
 
 class ChimePreDedisperser:
@@ -33,9 +34,9 @@ class ChimePreDedisperser:
     pipeline.nt_postpadding // nt`` chunks after them (its postpadding, which the chain sees as
     context), so that consecutive blocks overlap by the postpadding. The chain runs on a block
     once its last postpadding chunk has arrived (with the block's ``beam_id`` and ``block_t0`` in
-    ``ctx.beam_ids`` and ``ctx.t0``: see :class:`PipelineContext`), and the extractor copies each chunk's
-    window of the unpadded part's mask into its own slice of one GPU array, from which
-    :meth:`get_rfimask` copies. So chunks must arrive in time order, without gaps; the first
+    ``ctx.beam_ids`` and ``ctx.t0``: see :class:`PipelineContext`), and the extractor copies the mask of the
+    unpadded part to a global array, which :meth:`get_rfimask` copies to the host and cuts into the
+    chunks' masks. So chunks must arrive in time order, without gaps; the first
     chunk of every block must start at a whole sample (``fpga_begin`` a multiple of
     ``fpga_counts_per_sample``, as in every CHIME file), so that ``t0`` is exact; and by default
     it must be aligned the way the CHIME L1 server aligned its 4096-sample blocks (``ichunk %
@@ -116,14 +117,13 @@ class ChimePreDedisperser:
     caller allocating its own ``out`` can do the same. Neither is required.
 
     On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the arrays in the
-    chain's context, the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each
-    for CHIME), and the extractor's array. The caller may drop a chunk as soon as ``put_chunk()`` returns. Nothing else is buffered, which is what the block-by-block
-    alternation above buys.
+    chain's context, and the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each
+    for CHIME). In pinned host memory: one block's RFI mask. The caller may drop a chunk as soon as
+    ``put_chunk()`` returns. Nothing else is buffered, which is what the block-by-block alternation above buys.
 
     Attributes (read-only):
 
-    - ``pipeline`` -- the chain, ``ctx`` -- its PipelineContext, and ``extractor`` -- its
-      RfiMaskExtractor.
+    - ``pipeline`` -- the chain, and ``ctx`` -- its PipelineContext.
     - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``,
       ``nt_padded`` -- the block's geometry, from the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
@@ -158,8 +158,8 @@ class ChimePreDedisperser:
         Parameters
         ----------
         pipeline : GpuTransform
-            The chain, newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1`` whose
-            ``get_mask_extractor()`` finds exactly one :class:`RfiMaskExtractor`. Its
+            The chain, newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1`` that
+            contains an :class:`RfiMaskExtractor` with the default ``array_name``. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
             nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``. If it ends in
@@ -205,24 +205,11 @@ class ChimePreDedisperser:
             raise ValueError(f'ChimePreDedisperser: expected a chain with nt_postpadding <= nt_unpadded, got'
                              f' nt_unpadded={pipeline.nt_unpadded}, nt_postpadding={pipeline.nt_postpadding}')
 
-        extractor = pipeline.get_mask_extractor()
-        if extractor is None:
-            raise ValueError('ChimePreDedisperser: the chain contains no RfiMaskExtractor, so there'
-                             ' is no mask to hand back; add one at the point where the mask is'
-                             ' to be taken (see RfiMaskExtractor)')
-        # The full time geometry, not only nt_padded: the extractor copies the unpadded part.
-        eg = (extractor.nt_unpadded, extractor.nt_postpadding, extractor.nfreq_rfi)
-        pg = (pipeline.nt_unpadded, pipeline.nt_postpadding, pipeline.nfreq_rfi)
-        if eg != pg:
-            raise ValueError(f'ChimePreDedisperser: the extractor has (nt_unpadded, nt_postpadding, nfreq_rfi) ='
-                             f' {eg}, but the chain has {pg}; the extractor must see the chain\'s RFI mask')
-
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
             raise ValueError(f'ChimePreDedisperser: expected a positive finite prescale, got {prescale!r}')
 
         self.pipeline = pipeline
-        self.extractor = extractor
         self.nbeams = 1
         self.nfreq = pipeline.nfreq
         self.nfreq_rfi = pipeline.nfreq_rfi
@@ -244,7 +231,6 @@ class ChimePreDedisperser:
         self._next_fpga_begin = None   # where the next chunk must start
         self._dqk = None
         self._g_scales = self._g_offsets = self._g_data = None
-        self._g_extracted = None
         self.beam_id = None
 
         # Producer side only. The absolute time of each block's first sample, recorded at its
@@ -294,18 +280,35 @@ class ChimePreDedisperser:
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
             self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_padded // 32), dtype=cp.uint32)
-            # Only the producer thread uses the context after this.
+            # Only the producer thread uses the context after this. A global stays at the same address, so one
+            # view of it, made here, serves all blocks.
             self.ctx = PipelineContext(pipeline)
             self.ctx.allocate()
+            self._g_mask = self._get_extracted_mask()
+            # The consumer's copy of the current block's mask (see get_rfimask()).
+            self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
             # The dedisperser reads the unpadded part of the block in place (ChimeDedisperser
-            # takes strided rows), so 'x' is a view, valid until the next put_chunk(). A global stays at
-            # the same address, so one view of it serves all blocks.
+            # takes strided rows), so 'x' is a view, valid until the next put_chunk().
             has_filler = self.ctx.has_global('bonsai_varest')
             self.x = self.intensity[:, :, :self.nt_unpadded] if has_filler else None
             self.bonsai_varest = self.ctx.get_global('bonsai_varest') if has_filler else None
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
             self._h2d_event = cp.cuda.Event(block=True, disable_timing=True)
+
+    def _get_extracted_mask(self):
+        """The global that the chain's RfiMaskExtractor creates, after checks."""
+        name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
+        if not self.ctx.has_global(name):
+            raise ValueError(f'ChimePreDedisperser: the chain creates no global {name!r}, so there is no RFI mask to'
+                             f' hand back. Add an RfiMaskExtractor at the point where the mask is to be taken'
+                             f' ("pirate_frb cfrb json2yaml" places one at the last mask_counter of a legacy chain)')
+        a = self.ctx.get_global(name)
+        want = (1, self.nfreq_rfi, self.nt_unpadded // 32)
+        if (a.shape != want) or (a.dtype != np.uint32):
+            raise ValueError(f'ChimePreDedisperser: expected the global {name!r} to be a uint32 array of shape'
+                             f' {want}, got {a.dtype} {a.shape}')
+        return a
 
     # ---------------------------------------------------------------------------------
     #
@@ -346,9 +349,7 @@ class ChimePreDedisperser:
             self._g_scales = cp.empty((p + 1, chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
             self._g_offsets = cp.empty((p + 1, chunk.nfreq_coarse, chunk.nt_coarse), dtype=cp.float32)
             self._g_data = cp.empty((p + 1, self.nfreq, nt), dtype=cp.uint8)
-            self._g_extracted = cp.empty((cpb, 1, self.nfreq_rfi, nt // 8), dtype=cp.uint8)
 
-        self.extractor.set_dst_rfi_mask(self._g_extracted)
         self.nt = nt
         self.chunks_per_block = cpb
         self.chunks_postpadding = p
@@ -548,7 +549,7 @@ class ChimePreDedisperser:
                 launched = (pos == cpb + p - 1)
                 if launched:
                     # The chain is about to overwrite the extractor's array: wait until the
-                    # consumer has copied every mask of the previous block out of it.
+                    # consumer has taken every mask of the previous block.
                     with self._cond:
                         while self._blocks_consumed < b:
                             self._raise_if_unusable('put_chunk')
@@ -583,8 +584,8 @@ class ChimePreDedisperser:
     def get_rfimask(self, out=None):
         """Take the next chunk's mask (consumer side).
 
-        Blocks until the chain has run on the block containing the next chunk, then copies
-        that chunk's slice of the mask out with one plain device-to-host copy.
+        Blocks until the chain has run on the block containing the next chunk. For the first chunk of a
+        block, the mask of the whole block is then copied from the GPU.
 
         Parameters
         ----------
@@ -631,9 +632,14 @@ class ChimePreDedisperser:
                                  f' uint8 numpy array of shape {shape}, got {type(out).__name__}'
                                  + (f' {out.dtype} {tuple(out.shape)}' if isinstance(out, np.ndarray) else ''))
 
-            with cp.cuda.Device(self.cuda_device_id):
-                self._event.synchronize()             # the chain that wrote the extractor's array is done
-                self._g_extracted[j, 0].get(out=out)  # one contiguous slice, synchronous copy
+            if j == 0:
+                with cp.cuda.Device(self.cuda_device_id):
+                    self._event.synchronize()          # the chain that wrote the extractor's array is done
+                    self._g_mask[0].get(out=self._h_mask)       # one contiguous array, synchronous copy
+
+            # A chunk's mask is a range of columns of the block's mask, seen as bytes.
+            nb = self.nt // 8
+            out[...] = self._h_mask.view(np.uint8)[:, j*nb:(j+1)*nb]
 
             with self._cond:
                 self._ngot += 1

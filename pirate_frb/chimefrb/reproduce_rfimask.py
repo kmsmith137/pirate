@@ -115,10 +115,6 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = nt_unpadded // md.nt
-    if chain.get_mask_extractor() is None:
-        raise ValueError(f'{yaml_file}: the chain contains no RfiMaskExtractor, so there is no'
-                         f' mask to compare; convert the legacy json with "pirate_frb cfrb'
-                         f' json2yaml", which places one at the last mask_counter')
 
     pairs = trim_to_blocks(pairs, chunks_per_block, nfiles)
     names = [name for (name, _) in pairs]

@@ -33,7 +33,7 @@ class RfiMaskPipeline(GpuContainerBase):
 
     Since the transforms work at another frequency resolution, they have globals of their own (see
     :class:`PipelineContext`): they don't see those of the enclosing pipeline, and what they create can't be
-    seen outside. So a mask filler doesn't belong in an RfiMaskPipeline: its output would be discarded, and
+    seen outside, unless it is exported (as :class:`RfiMaskExtractor` does). So a mask filler doesn't belong in an RfiMaskPipeline: its output would be discarded, and
     the driver would not find its variance estimates.
 
     An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally

@@ -486,12 +486,7 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     if nt_postpadding is None:
         nt_postpadding = 0
 
-    chain = transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-
-    if counters and (chain is not None) and (chain.get_mask_extractor() is None):
-        raise RuntimeError('legacy_chain_from_json: internal error: the marked mask_counter did'
-                           ' not become an RfiMaskExtractor')
-    return chain
+    return transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
 
 # CHIME's sample length in seconds, 384 FPGA counts of 2.56 us (bonsai's dt_sample). The default

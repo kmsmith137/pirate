@@ -13,8 +13,7 @@ sequence and launched block by block with a context of its own (the chain someti
 ToyStatefulTransform, which keeps state between blocks and changes the intensity and the mask on
 every sample, the postpadding included), with the beam id and the block's absolute time taken
 from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
-both), with its extractor planted on an array of its own, and sliced per chunk of the unpadded
-part. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
+both), and its extracted mask sliced per chunk of the unpadded part. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
 seed), which the oracle's copy runs too. What the driver adds on top of that -- the staged copies, the decode
 into a column window of the intensity and of the mask, the decode of the postpadding a second
 time into the next block, the block-by-block handshake, the per-chunk copy out, the chain's
@@ -247,16 +246,13 @@ def decode_block(chunks, prescale, reverse=False):
 
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain (copy_chain()), with its own
-    context, and its extractor planted on an array of its own, with one window per chunk of the
-    unpadded part (cpb windows)."""
+    context. 'cpb' is the number of chunks in the unpadded part of a block."""
 
     def __init__(self, cp, pipeline, cpb):
         self.cp = cp
+        self.cpb = cpb
         self.chain = copy_chain(pipeline)
         self.ctx = make_context(self.chain)
-        ext = self.chain.get_mask_extractor()
-        self.dst = cp.full((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), 0xAA, dtype=cp.uint8)
-        ext.set_dst_rfi_mask(self.dst)
 
     def launch(self, intensity, good, beam_id, t0):
         """One padded block, numpy (intensity, good) from decode_block(), through the chain,
@@ -270,7 +266,8 @@ class OracleChain:
         self.ctx.poison_for_test()
         self.chain.launch(gi, gm, self.ctx)
         cp.cuda.get_current_stream().synchronize()
-        return ([cp.asnumpy(self.dst[j, 0]) for j in range(self.dst.shape[0])], gi, gm)
+        mask = cp.asnumpy(self.ctx.get_global('extracted_rfi_mask'))[0].view(np.uint8)      # (nfreq_rfi, nt_unpadded/8)
+        return (np.split(mask, self.cpb, axis=1), gi, gm)
 
 
 def _compare(got, want, tag):
@@ -478,6 +475,7 @@ def check_errors(cp, rng):
 
     # Construction.
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)  # no extractor
+    _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 0, 'other_name')]), 1.0)
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt, 0)]), 1.0)     # nbeams
     _expect_raise(ValueError, ChimePreDedisperser, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, cpb * nt + nt)]), 1.0)  # P > U
     _expect_raise(ValueError, ChimePreDedisperser, chain(), 0.0)                                              # prescale

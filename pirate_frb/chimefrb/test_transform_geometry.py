@@ -4,7 +4,7 @@
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
 1. (U, P) AGAINST (U+P, 0), every iteration. Every leaf transform except RfiMaskExtractor
-   (whose unpadded windows test_rfi_mask_extractor checks) treats all nt_padded samples of a
+   (which copies the unpadded part, see test_rfi_mask_extractor) treats all nt_padded samples of a
    block alike, and so do the two containers. So the same transform built at (U, P) and at
    (U+P, 0) is the same computation on the same arrays, and the outputs must agree bit for
    bit. This is bitwise BY CONSTRUCTION: one build, one process, the same kernels at the same

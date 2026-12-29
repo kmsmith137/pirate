@@ -154,17 +154,6 @@ class GpuContainerBase(GpuPythonTransform):
         :class:`GpuTransform`): the chain has settled when its slowest element has."""
         return max(float(t.prelude_timescale) for t in self.transforms)
 
-    def get_mask_extractor(self):
-        """The unique :class:`RfiMaskExtractor` among this container's elements, at any depth,
-        or None; raises ``ValueError`` if there is more than one (see
-        :meth:`GpuTransform.get_mask_extractor`)."""
-        found = [e for e in (t.get_mask_extractor() for t in self.transforms) if e is not None]
-        if len(found) > 1:
-            raise ValueError(f'{type(self).__name__}.get_mask_extractor(): this container holds'
-                             f' {len(found)} RfiMaskExtractors, and a chain with more than one'
-                             f' extraction point has no single mask')
-        return found[0] if found else None
-
     # ---------------------------------------------------------------------------------
     #
     # The yaml and legacy-json forms of the element list
