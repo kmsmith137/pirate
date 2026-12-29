@@ -51,7 +51,7 @@ from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
-from .grouper_utils import (expected_chunk_line, grouper_file_text, make_xmd, random_timing,
+from .grouper_utils import (expected_chunk_line, expected_event_lines, grouper_file_text, make_xmd, random_timing,
                             random_token_arrays)
 from .utils import CaptureFd
 
@@ -638,9 +638,8 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
             assert lines[pos] == want, (lines[pos], want)
             pos += 1
             if verbose:
-                for i in range(ev.size):
-                    assert lines[pos].startswith(f'    snr {ev.snrs[i]:5.2f}  dm {ev.dms[i]:.2f}  '), lines[pos]
-                    assert f'  fpga {ev.fpga_timestamps[i]}  utc ' in lines[pos], lines[pos]
+                for want in expected_event_lines([ev], _oracle_xmd(case, sp), False):
+                    assert lines[pos] == want, (lines[pos], want)
                     pos += 1
 
     all_lists = [(sp, ev) for (sp, lists) in zip(case.segments, oracle) for ev in lists]

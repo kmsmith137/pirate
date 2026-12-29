@@ -1228,10 +1228,15 @@ void register_kernel_bindings(pybind11::module &m)
         "- ``print_chunks`` (bool, default False) -- if True, print one line per chunk, after\n"
         "  the chunk's last list (see \"Chunk lines\" in notes/grouper_interface.md). The line\n"
         "  comes before its list is handed off, so output printed after ``get_events()`` follows\n"
-        "  it.")
+        "  it.\n"
+        "- ``print_events`` (bool, default False) -- if True, ``print_chunks`` also prints one line\n"
+        "  per event, after the chunk's line. Needs ``xmd``.")
           .def_property("print_chunks",
                [](const GpuGrouperBase &self) { return self.print_chunks; },
                &GpuGrouperBase::set_print_chunks)
+          .def_property("print_events",
+               [](const GpuGrouperBase &self) { return self.print_events; },
+               &GpuGrouperBase::set_print_events)
           .def_readonly("plan", &GpuGrouperBase::plan)
           .def_readonly("grouper_config", &GpuGrouperBase::grouper_config)
           .def_readonly("cuda_device_id", &GpuGrouperBase::cuda_device_id)

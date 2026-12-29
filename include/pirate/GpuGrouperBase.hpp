@@ -99,6 +99,14 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //     events. A grouper with several beams adds the event's beam id ("  beam <id>").
 //   - The chunks that flush() processes end with "  (flush)".
 //
+// With 'print_events' also set, the chunk's events follow its line, one per line, in the order
+// of its lists (printed together with the line, so that nothing comes between them):
+//
+//     snr 31.20  dm 1310.40  width 3.99 ms  tree 1  band 400.0-800.0 MHz  fpga 51348180  utc 2026-12-29T14:01:49.310
+//
+// where "fpga" is the event's fpga_timestamp, "utc" is the same time, and a grouper with several
+// beams adds the event's beam id ("  beam <id>").
+//
 // A line is printed before its chunk's last list is handed off, so output that a caller prints
 // after get_events() returns that list comes after the line.
 //
@@ -222,6 +230,12 @@ struct GpuGrouperBase
     bool print_chunks = false;
     void set_print_chunks(bool print_chunks);
 
+    // If true, print_chunks also prints one line per event (without print_chunks, no effect). Set
+    // with set_print_events(), which throws after the first process_batch() or flush(), or if
+    // there is no 'xmd' (whose timing gives the events' UTC times).
+    bool print_events = false;
+    void set_print_events(bool print_events);
+
     // Blocking. Returns the next event list, or std::nullopt at the end of the stream (after the
     // lists of the last call made by flush()) or after a clean stop(), once the queue is empty.
     // Rethrows the error after an error stop. Throws if events go to the sifter client.
@@ -312,11 +326,13 @@ protected:
         bool has_best = false;    // the strongest event so far:
         double snr = 0.0, dm = 0.0, width_ms = 0.0, freq_lo_MHz = 0.0, freq_hi_MHz = 0.0;
         long beam_id = 0;
+        std::string event_lines;  // only if print_events: each event's line, after a newline
     };
     ChunkLine chunk_line;
 
     // Adds the list of call 'seq_id' to 'chunk_line'. After the chunk's last list, returns the
-    // chunk's line and resets 'chunk_line'; otherwise returns "". Caller holds 'mutex'.
+    // chunk's line (and its events' lines, if print_events) and resets 'chunk_line'; otherwise
+    // returns "". Caller holds 'mutex'.
     std::string _add_to_chunk_line(const FrbEventList &events, long seq_id);
 
     // Entry-point body. The public method stops the object if the body throws.

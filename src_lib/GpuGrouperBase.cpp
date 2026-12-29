@@ -8,6 +8,7 @@
 
 #include <algorithm>   // std::max()
 #include <chrono>      // try_get_events() deadline
+#include <ctime>       // gmtime_r() (event lines)
 #include <iomanip>     // std::setprecision(), std::setw() (chunk lines)
 #include <sstream>
 #include <stdexcept>
@@ -319,6 +320,43 @@ void GpuGrouperBase::set_print_chunks(bool print_chunks_)
 }
 
 
+void GpuGrouperBase::set_print_events(bool print_events_)
+{
+    // Under the mutex, as in set_print_chunks().
+    std::lock_guard<std::mutex> lock(mutex);
+
+    if ((next_seq_id > 0) || (flush_seq_id >= 0))
+        throw runtime_error("GpuGrouperBase: print_events can only be set before the first process_batch() or flush()");
+    if (print_events_ && !xmd)
+        throw runtime_error("GpuGrouperBase: print_events needs the X-engine metadata (xmd)");
+
+    this->print_events = print_events_;
+}
+
+
+// The UTC time of FPGA count 'fpga', with ms precision (rounded down), e.g. "2026-12-29T14:01:49.310".
+static string _utc_string(const XEngineMetadata &xmd, long fpga)
+{
+    long ns = xmd.unix_ns_at_seq_0 + fpga * xmd.dt_ns_per_seq;
+    long sec = ns / 1000000000L;
+    long rem = ns % 1000000000L;
+
+    if (rem < 0) {
+        sec--;
+        rem += 1000000000L;
+    }
+
+    time_t t = sec;
+    struct tm tm;
+    if (!gmtime_r(&t, &tm))
+        throw runtime_error("GpuGrouperBase: couldn't convert unix time " + to_string(sec) + " to UTC");
+
+    stringstream ss;
+    ss << std::put_time(&tm, "%Y-%m-%dT%H:%M:%S") << "." << std::setw(3) << std::setfill('0') << (rem / 1000000L);
+    return ss.str();
+}
+
+
 string GpuGrouperBase::_add_to_chunk_line(const FrbEventList &events, long seq_id)
 {
     ChunkLine &c = chunk_line;
@@ -346,11 +384,29 @@ string GpuGrouperBase::_add_to_chunk_line(const FrbEventList &events, long seq_i
         c.beam_id = events.beam_ids.data[i];
     }
 
+    if (print_events && (events.size > 0)) {
+        stringstream ss;
+        ss << std::fixed;
+        for (long i = 0; i < events.size; i++) {
+            ss << "\n    snr " << std::setw(5) << std::setprecision(2) << events.snrs.data[i]
+               << "  dm " << events.dms.data[i]
+               << "  width " << events.widths_ms.data[i] << " ms"
+               << "  tree " << events.tree_indices.data[i]
+               << "  band " << std::setprecision(1) << events.subband_freqs_lo_MHz.data[i]
+               << "-" << events.subband_freqs_hi_MHz.data[i] << " MHz"
+               << "  fpga " << events.fpga_timestamps.data[i]
+               << "  utc " << _utc_string(*xmd, events.fpga_timestamps.data[i]);
+            if (total_beams > 1)
+                ss << "  beam " << events.beam_ids.data[i];
+        }
+        c.event_lines += ss.str();
+    }
+
     if ((seq_id % nbatches) != (nbatches - 1))
         return "";
 
     // The chunk's last list: format the line ("Chunk lines" in GpuGrouperBase.hpp). The tests
-    // rebuild it in python (expected_chunk_line() in pirate_frb/tests/test_offline_grouper.py),
+    // rebuild it in python (expected_chunk_line() in pirate_frb/tests/grouper_utils.py),
     // and misc/ch_test/check-logs.py parses it: keep them in sync with any change here.
     stringstream ss;
     ss << std::fixed;
@@ -382,6 +438,7 @@ string GpuGrouperBase::_add_to_chunk_line(const FrbEventList &events, long seq_i
     if ((flush_seq_id >= 0) && (seq_id >= flush_seq_id))
         ss << "  (flush)";
 
+    ss << c.event_lines;
     chunk_line = ChunkLine();
     return ss.str();
 }

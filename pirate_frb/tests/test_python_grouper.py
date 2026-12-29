@@ -17,8 +17,9 @@ list with get_events() right away. It checks:
   - that flush_nchunks can't be assigned a negative value, or after the first call;
   - the chunk lines that GpuGrouperBase prints with print_chunks (set before or after allocate(),
     in about two thirds of the fault-free iterations), against grouper_utils.py's
-    expected_chunk_line(), and that nothing is printed without it; and that print_chunks can't be
-    set after the first call;
+    expected_chunk_line(), with or without the event lines of print_events (against
+    expected_event_lines()), and that nothing is printed without print_chunks; and that neither can
+    be set after the first call;
   - steady_state_mask() and full_steady_ichunk, against the plan's compute_steady_state_it0().
 
 In about half of the iterations (and always in the first), a fault at a random call: the hook
@@ -47,7 +48,7 @@ from .. import DedispersionConfig, DedispersionPlan, FrbEventList, FrbSnrMap
 from ..core import BumpAllocator
 from ..kernels import PythonGrouper
 from ..rpc import FrbSifterClient
-from .grouper_utils import expected_chunk_line, make_xmd, random_timing, random_token_arrays
+from .grouper_utils import expected_chunk_line, expected_event_lines, make_xmd, random_timing, random_token_arrays
 from .utils import CaptureFd, SifterServer, check_message_events
 
 
@@ -77,7 +78,7 @@ def test_python_grouper(iteration):
     atomic_print(f'test_python_grouper({iteration}): dtype={np.dtype(t.plan.config.dtype).name}, ntrees={t.plan.ntrees},'
                  f' beams={t.plan.beams_per_gpu} ({t.plan.beams_per_batch} per batch), chunks={t.nchunks},'
                  f' flush_nchunks={t.flush_nchunks} ({t.flush_mode}), calls={t.ncalls}, stream={t.stream_mode},'
-                 f' print_chunks={t.print_mode},'
+                 f' print_chunks={t.print_mode}, print_events={t.print_events},'
                  f' csm={t.csm_mode}, create_events from {t.events_mode},'
                  f' events={t.nevents}, sifter={t.sifter_desc}, fault={t.fault or "none"}')
 
@@ -228,6 +229,7 @@ class _Case:
         # Chunk lines: print_chunks set before or after allocate(), or not at all. (Not with a
         # fault, which ends the stream mid-chunk.)
         self.print_mode = 'off' if (self.fault is not None) else str(rng.choice(['off', 'before_allocate', 'after_allocate']))
+        self.print_events = bool(rng.integers(2))      # no effect if print_chunks is off
         self.got = []     # the lists that get_events() returned (or, with a sifter, the expected ones), in call order
 
         # The lists go to a sifter client instead of get_events().
@@ -286,6 +288,8 @@ class _Case:
 
         assert (g.flush_nchunks, g.zeroed_scratch_nelts, g.nbatches) == (self.flush_nchunks, 0, self.nbatches)
         assert g.print_chunks is False
+        assert g.print_events is False
+        g.print_events = self.print_events
         if self.print_mode == 'before_allocate':
             g.print_chunks = True
         if self.rng.uniform() < 0.5:
@@ -370,6 +374,7 @@ class _Case:
             # After the first call (here, after the whole stream), flush_nchunks and print_chunks are fixed.
             _expect_assignment_refused(g, self.flush_nchunks, 'before the first')
             _expect_assignment_refused(g, self.print_mode == 'off', 'before the first', attr='print_chunks')
+            _expect_assignment_refused(g, not self.print_events, 'before the first', attr='print_events')
             return nhanded
 
         # The fault: the right exception, from the faulty call.
@@ -425,8 +430,8 @@ class _Case:
         return want
 
     def _check_chunk_lines(self, text):
-        # With print_chunks, one line per chunk (data and flush), from the chunk's lists; without
-        # it, no output at all.
+        # With print_chunks, one line per chunk (data and flush), from the chunk's lists, each
+        # followed by its events' lines with print_events; without print_chunks, no output at all.
         lines = text.splitlines()
         if self.print_mode == 'off':
             assert lines == [], lines
@@ -435,8 +440,12 @@ class _Case:
         nb = self.nbatches
         multi = (self.plan.beams_per_gpu > 1)
         label = f'beamset {self.xmd.beamset}' if multi else f'beam {self.xmd.beam_ids[0]}'
-        want = [expected_chunk_line(label, c + self.initial_chunk, self.got[c*nb:(c+1)*nb], multi, c >= self.nchunks)
-                for c in range(self.nchunks + self.flush_nchunks)]
+        want = []
+        for c in range(self.nchunks + self.flush_nchunks):
+            lists = self.got[c*nb:(c+1)*nb]
+            want.append(expected_chunk_line(label, c + self.initial_chunk, lists, multi, c >= self.nchunks))
+            if self.print_events:
+                want += expected_event_lines(lists, self.xmd, multi)
         assert lines == want, f'chunk lines:\n  got:\n' + '\n'.join(lines) + '\n  expected:\n' + '\n'.join(want)
 
     def _check_hook_calls(self, g, calls, stream, dev):

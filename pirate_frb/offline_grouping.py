@@ -7,10 +7,9 @@ run_offline_grouper module docstring for what they mean), and their event files 
 checks.
 """
 
-import datetime
 import os
 
-from .utils import TIMING_KEYS, atomic_print
+from .utils import TIMING_KEYS
 
 
 class OfflineGrouperDriver:
@@ -37,7 +36,8 @@ class OfflineGrouperDriver:
     - ``ichunk_producer_start`` (int or None) -- where the beam's dedisperser started.
     - ``print_chunks`` (bool) -- if True, the grouper prints its chunk lines (see
       GpuGrouperBase).
-    - ``verbose`` (bool) -- if True, print one line per event after each chunk line.
+    - ``verbose`` (bool) -- if True, the chunk lines are followed by one line per event
+      (GpuGrouperBase's ``print_events``).
 
     Attributes (read-only): the constructor arguments, plus
 
@@ -79,6 +79,7 @@ class OfflineGrouperDriver:
 
         self.grouper = make_grouper(grouper_config, plan, cp.cuda.runtime.getDevice(), self.ichunk_first, xmd)
         self.grouper.print_chunks = self.print_chunks
+        self.grouper.print_events = self.verbose
         self.grouper.allocate(BumpAllocator('af_gpu | af_zero', -1), BumpAllocator('af_rhost', -1))
         self.flush_nchunks = self.grouper.flush_nchunks
         self._zeroed_scratch = cp.zeros(self.grouper.zeroed_scratch_nelts, dtype=cp.uint64)
@@ -110,25 +111,7 @@ class OfflineGrouperDriver:
 
     def _add(self, events):
         self.lists.append(events)
-        if self.verbose:
-            lines = [f'    {_event_line(events, i, self.xmd)}' for i in range(events.size)]
-            if lines:
-                atomic_print('\n'.join(lines))
         return events
-
-
-def _utc(fpga, xmd):
-    """The UTC time (str, ms precision) of FPGA count 'fpga', with the timing of 'xmd'."""
-    ns = xmd.unix_ns_at_seq_0 + int(fpga) * xmd.dt_ns_per_seq
-    (s, ns) = divmod(ns, 10**9)
-    t = datetime.datetime.fromtimestamp(s, tz=datetime.timezone.utc)
-    return t.strftime('%Y-%m-%dT%H:%M:%S') + f'.{ns // 10**6:03d}'
-
-
-def _event_line(events, i, xmd):
-    return (f'snr {events.snrs[i]:5.2f}  dm {events.dms[i]:.2f}  width {events.widths_ms[i]:.2f} ms'
-            f'  tree {events.tree_indices[i]}  band {events.subband_freqs_lo_MHz[i]:.1f}-{events.subband_freqs_hi_MHz[i]:.1f} MHz'
-            f'  fpga {events.fpga_timestamps[i]}  utc {_utc(events.fpga_timestamps[i], xmd)}')
 
 
 def totals_line(drivers):

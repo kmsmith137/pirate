@@ -1,8 +1,9 @@
 """Shared helpers for the grouper tests.
 
-They cover argmax tokens, timing and X-engine metadata, grouper-only yaml files, and the chunk lines
-that a grouper prints. (Generic test helpers are in utils.py.)"""
+They cover argmax tokens, timing and X-engine metadata, grouper-only yaml files, and the chunk
+and event lines that a grouper prints. (Generic test helpers are in utils.py.)"""
 
+import datetime
 import random
 
 import numpy as np
@@ -127,6 +128,26 @@ def make_xmd(config, beam_ids, timing=None):
 def grouper_file_text(gc):
     """The text of a grouper-only yaml file (see GrouperConfig.hpp) holding GrouperConfig 'gc'."""
     return 'grouper:\n' + ''.join(f'    {line}\n' for line in gc.to_yaml_string().splitlines())
+
+
+def expected_event_lines(lists, xmd, show_beam):
+    """The event lines that a grouper prints with print_events after a chunk's line.
+
+    A list of strings, rebuilt in python from the chunk's lists. See "Chunk lines" in
+    include/pirate/GpuGrouperBase.hpp. 'show_beam' is as in expected_chunk_line()."""
+
+    ret = []
+    for ev in lists:
+        for i in range(ev.size):
+            ns = xmd.unix_ns_at_seq_0 + int(ev.fpga_timestamps[i]) * xmd.dt_ns_per_seq
+            (s, ns) = divmod(ns, 10**9)
+            t = datetime.datetime.fromtimestamp(s, tz=datetime.timezone.utc)
+            utc = t.strftime('%Y-%m-%dT%H:%M:%S') + f'.{ns // 10**6:03d}'
+            line = (f'    snr {ev.snrs[i]:5.2f}  dm {ev.dms[i]:.2f}  width {ev.widths_ms[i]:.2f} ms  tree {ev.tree_indices[i]}'
+                    f'  band {ev.subband_freqs_lo_MHz[i]:.1f}-{ev.subband_freqs_hi_MHz[i]:.1f} MHz'
+                    f'  fpga {ev.fpga_timestamps[i]}  utc {utc}')
+            ret.append(line + (f'  beam {ev.beam_ids[i]}' if show_beam else ''))
+    return ret
 
 
 def expected_chunk_line(label, ichunk, lists, show_beam, flush):

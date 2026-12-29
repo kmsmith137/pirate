@@ -185,8 +185,9 @@ beam 100  chunk 46  coarse_snr_max  31.20  events 1  best: snr 31.20  dm 1310.4 
 That is: the chunk (absolute), the largest `coarse_snr_max` over the beams, the event count,
 and the strongest event (with its beam id, for a grouper with several beams, whose lines start
 with `beamset <b>`). The events of chunk C's line can come from earlier chunks (e.g. the
-bowtie's are a few columns late). `run grouper` and the offline commands turn it on. The
-exact format is in "Chunk lines" in `include/pirate/GpuGrouperBase.hpp`.
+bowtie's are a few columns late). `run grouper` and the offline commands turn it on. With
+`print_events` also set (`-v` in the offline commands), each chunk's line is followed by one line
+per event. The exact format is in "Chunk lines" in `include/pirate/GpuGrouperBase.hpp`.
 
 `pirate_frb run grouper`, `pirate_frb run offline_grouper` and `pirate_frb run offline_dedisperser`
 run any registered grouper type, selected by its config. To add a python grouper:
