@@ -2,7 +2,7 @@
 #define _PIRATE_CHIMEFRB_MASK_FILL_KERNELS_HPP
 
 // Kernels for the transforms that detrend a block and fill its RFI mask with noise
-// (MaskFillingJointDetrender.cu): what runs before the fit whose output form is jd_out_fill or jd_out_fill_scaled
+// (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit whose output form is jd_out_fill or jd_out_fill_scaled
 // (JointDetrenderKernels.hpp). Internal: nothing else should include this.
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't

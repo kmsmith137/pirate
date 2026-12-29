@@ -1856,6 +1856,22 @@ def _sec_chimefrb(rep, ndraw):
              'the block after a failure')
     rep.rate('a sum of squares that overflows', sum(r['overflow'] for r in recs), len(recs), (3, 20), 'the segment counts as masked')
 
+    # ---- The cautious pipeline's detrender (test_cautious_detrender)
+
+    from ..chimefrb import test_cautious_detrender as cdt
+
+    rep.section('chimefrb.test_cautious_detrender: random_cautious_problem(), check_cautious_chain()',
+                subtitle=f'the windows of {nwin} chains through the kernels', consumer='test --cfrb: test_cautious_detrender_kernels')
+    recs = []
+    for _ in range(nwin):
+        cdt.check_cautious_chain(cdt.random_cautious_problem(rng), measure=recs)
+    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (30, 80), 'the fit is compared with the reference')
+    rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (1, 25), 'the fit fails')
+    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (2, 25), 'the same')
+    rep.rate('a dead channel', sum(r['dead'] for r in recs), len(recs), (15, 65), 'it must be part of the final detrend')
+    rep.rate('a channel below the floor in the next lookback', sum(r['floor on the lookback'] for r in recs), len(recs), (35, 90),
+             'the factor must be kept, not computed again')
+
     # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
 
     nlarge = max(1, nwin // 4)

@@ -366,6 +366,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/BadChannelMask.cu \
   src_lib/chimefrb/BonsaiMaskFillingKernel.cu \
   src_lib/chimefrb/BonsaiMaskFiller.cu \
+  src_lib/chimefrb/CautiousDetrender.cu \
   src_lib/chimefrb/CautiousVarianceEstimator.cu \
   src_lib/chimefrb/ChimeDequantizationKernel.cu \
   src_lib/chimefrb/ClipperBase.cu \
@@ -699,6 +700,7 @@ HFILES = \
   include/pirate/chimefrb/BadChannelMask.hpp \
   include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp \
   include/pirate/chimefrb/BonsaiMaskFiller.hpp \
+  include/pirate/chimefrb/CautiousDetrender.hpp \
   include/pirate/chimefrb/CautiousVarianceEstimator.hpp \
   include/pirate/chimefrb/ChimeDequantizationKernel.hpp \
   include/pirate/chimefrb/ClipperAxis.hpp \

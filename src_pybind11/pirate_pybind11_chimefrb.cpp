@@ -29,6 +29,7 @@
 //     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
 //   - MaskFillingJointDetrender: as BonsaiMaskFiller, and launch_for_test() gets a python form.
 //   - CautiousVarianceEstimator: the same, but only with yaml_context_keys = ('dt_sample',).
+//   - CautiousDetrender: the same, with yaml_context_keys = ('dt_sample', 'seed', 'dedispersion_config').
 //   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
@@ -64,6 +65,7 @@
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
+#include "../include/pirate/chimefrb/CautiousDetrender.hpp"
 #include "../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
@@ -1343,6 +1345,140 @@ void register_chimefrb_bindings(pybind11::module &m)
             "the stages' durations in milliseconds (names: stage_names()).")
 
         .def_static("stage_names", &CautiousVarianceEstimator::stage_names)
+        ;
+
+    // CautiousDetrender: Python injections in cpp_transforms.py (the constructor's argument checks, the yaml
+    // methods, yaml_context_keys and launch_for_test(); see the top of this file).
+    py::class_<CautiousDetrender, GpuTransform>(m, "CautiousDetrender",
+        "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask\n"
+        "with simulated noise, and scales every channel to a noise variance ``N_out`` that changes slowly in\n"
+        "time. ``launch()`` replaces the intensity, reads the global ``V`` (the noise variance of every\n"
+        "channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
+        "\n"
+        "The last step is a detrender with equal weights in all channels, and without the mask. So it is the\n"
+        "same linear operation in every block, and the variance of the dedispersed data can be predicted\n"
+        "from ``N_out`` alone.\n"
+        "\n"
+        "Per beam, on the window of :class:`GpuJointDetrender` (the last block's last ``nt_node`` samples,\n"
+        "then the padded block):\n"
+        "\n"
+        "1. A joint spline fit to the raw data, with weight 1/Nhat at good samples. Here Nhat is V, or\n"
+        "   ``mask_fill_variance_floor`` times the median of V over channels, if that is larger. Good\n"
+        "   samples get the data minus the fit, masked samples get noise of variance V. (As in\n"
+        "   :class:`MaskFillingJointDetrender`, simulated noise makes up for the variance that the fit\n"
+        "   removes.)\n"
+        "2. ``N_out`` is computed, and every channel is multiplied by sqrt(``N_out``/Nhat).\n"
+        "3. The time fit, then the frequency fit, with weight 1 at every sample.\n"
+        "\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceCautiousDetrender` states the operation exactly.\n"
+        "\n"
+        "**The choice of N_out.** Let g be the good fraction of 32 samples. Then ``N_out`` is the running\n"
+        "average of g, times the running average of g/Nhat, times ``(nu/nu_mid)**(2*spectral_index)``. The\n"
+        "averages have the time constant ``n_out_timescale``, nu is the frequency of the channel, and nu_mid\n"
+        "the geometric mean of the band's edges. If a fraction f of the data is good all the time, this is\n"
+        "f**2/V, the variance after weighting with f/V. A channel that gets masked fades out, and one that\n"
+        "comes back fades in. ``N_out`` can fall by at most a factor exp(-2t/``n_out_timescale``) in a time t.\n"
+        "\n"
+        "**The global** ``N_out`` has shape (nbeams, nfreq, nt_padded//32), float32, like ``V``. It is the\n"
+        "variance of the noise before step 3. In a channel whose V is below the floor, the variance is\n"
+        "different: usually smaller, and at most 2 ``N_out``. In the postpadding, the last value of the\n"
+        "unpadded part is repeated. Its unit is 1/intensity**2, and that of the output 1/intensity.\n"
+        "\n"
+        "**No estimate yet.** Where V = 0, g counts as 0, and the scaled data are 0. So at the start of a\n"
+        "stream the output is 0, and it rises over ``n_out_timescale``.\n"
+        "\n"
+        "**Failed fits.** If the first fit fails as GpuJointDetrender's can (no convergence, or NaN or\n"
+        "infinity in the good data), then the beam's block is treated as if it were fully masked: the\n"
+        "output is made of noise, the RFI mask is cleared, and the next block gets no lookback. The RFI mask\n"
+        "is not modified otherwise. The last fit does not iterate, and can't fail.\n"
+        "\n"
+        "**The context's beam_ids and t0 are required**, with the rules of :class:`MaskFillingJointDetrender`. The\n"
+        "noise is the same function of (seed, beam id, channel, absolute time sample).\n"
+        "\n"
+        "**Geometry:** the rules of GpuJointDetrender, and ``nt_unpadded`` a multiple of 128. **Not\n"
+        "reproducible bit for bit**, like GpuJointDetrender.\n"
+        "\n"
+        "In a yaml file, ``dt_sample``, the seed and the band come from the reader (the band from the\n"
+        "dedispersion config, which must have a single frequency zone). Every key is required::\n"
+        "\n"
+        "    class_name: CautiousDetrender\n"
+        "    nt_node: 512\n"
+        "    nfreq_intervals: 6\n"
+        "    n_out_timescale: 8.0\n"
+        "    mask_fill_variance_floor: 0.02\n"
+        "    spectral_index: 0.0\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "  :class:`GpuTransform`.\n"
+        "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``n_out_timescale``, ``mask_fill_variance_floor``,\n"
+        "  ``spectral_index``, ``freq_range``, ``seed``, ``maxiter`` -- the constructor arguments.\n"
+        "- ``kappa`` -- the rate of the running averages per 32 samples,\n"
+        "  ``1 - exp(-32*dt_sample/n_out_timescale)``; ``nt_window`` (``nt_node + nt_padded``).\n"
+        "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
+        "  averages of g and g/Nhat.\n"
+        "- ``flag_counts``, ``iteration_counts``, ``failed_counts`` -- cupy int64 arrays (nbeams,): the\n"
+        "  launches whose first fit was flagged, the solver's iterations, the launches whose fit failed (see\n"
+        "  GpuJointDetrender), cumulative over the object's life.\n"
+        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end\n"
+        "  of the block, summed over launches.\n")
+
+        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, std::pair<double,double>, uint64_t, long>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
+            py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("nt_node"), py::arg("nfreq_intervals"),
+            py::arg("n_out_timescale"), py::arg("mask_fill_variance_floor"), py::arg("spectral_index"),
+            py::arg("freq_range"), py::arg("seed"),
+            py::kw_only(), py::arg("maxiter") = JointSplineFit::max_iterations,
+            "Create a CautiousDetrender (the C++ constructor; the python one in\n"
+            "cpp_transforms.py checks the arguments first, and maps maxiter=None to the default).\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+
+        .def_readonly("dt_sample", &CautiousDetrender::dt_sample)
+        .def_readonly("nt_node", &CautiousDetrender::nt_node)
+        .def_readonly("nfreq_intervals", &CautiousDetrender::nfreq_intervals)
+        .def_readonly("n_out_timescale", &CautiousDetrender::n_out_timescale)
+        .def_readonly("mask_fill_variance_floor", &CautiousDetrender::mask_fill_variance_floor)
+        .def_readonly("spectral_index", &CautiousDetrender::spectral_index)
+        .def_readonly("freq_range", &CautiousDetrender::freq_range)
+        .def_readonly("seed", &CautiousDetrender::seed)
+        .def_readonly("maxiter", &CautiousDetrender::maxiter)
+        .def_readonly("kappa", &CautiousDetrender::kappa)
+        .def_readonly("nt_window", &CautiousDetrender::nt_window)
+        .def_readonly("flag_counts", &CautiousDetrender::flag_counts)
+        .def_readonly("iteration_counts", &CautiousDetrender::iteration_counts)
+        .def_readonly("failed_counts", &CautiousDetrender::failed_counts)
+        .def_readonly("floored_counts", &CautiousDetrender::floored_counts)
+        .def_property_readonly("pa_averages", [](const CautiousDetrender &self) { return PipelineArray<void> (self.pa_averages); })
+
+        .def("launch_for_test",
+            [](const CautiousDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr, const Array<int> &force_fail) {
+                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+                CautiousDetrender::Intermediates x;
+                {
+                    py::gil_scoped_release release;
+                    x = self.launch_for_test(intensity, rfi_mask, ctx, stream, force_fail);
+                }
+                py::dict ret;
+                ret["vbar"] = x.vbar;  ret["w2"] = x.w2;  ret["scale"] = x.scale;  ret["scaled"] = x.scaled;
+                return ret;
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"))
+
+        .def("launch_timed",
+            [](const CautiousDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr) {
+                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),
+            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
+            "the stages' durations in milliseconds (names: stage_names()).")
+
+        .def_static("stage_names", &CautiousDetrender::stage_names)
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument

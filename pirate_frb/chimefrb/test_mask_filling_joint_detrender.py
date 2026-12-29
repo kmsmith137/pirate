@@ -288,8 +288,8 @@ def random_filling_problem(rng, shape=None):
     shape (as in FILLING_SHAPES) or of a random_filling_shape(): a dict with
     ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
     (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``state`` (the estimator's initial state: zero, or random),
-    ``kinds`` (BEAM_KINDS per beam), ``fail`` (nblocks, nbeams, 2: which fits to treat as failed, each with
-    probability 0.12, in half of the draws) and ``blocks``, a list of (intensity, good) as in
+    ``kinds`` (BEAM_KINDS per beam), ``sigma`` (nbeams, nfreq: the rms of the noise), ``fail`` (nblocks, nbeams, 2: which fits to
+    treat as failed, each with probability 0.12, in half of the draws) and ``blocks``, a list of (intensity, good) as in
     random_kernel_problem().
 
     The channels' variances span a factor of 1e3 to 1e5 within a beam (so that the floor binds in most
@@ -338,7 +338,7 @@ def random_filling_problem(rng, shape=None):
     fail = (rng.uniform(size=(FILLING_NBLOCKS, B, 2)) < 0.12) & (rng.uniform() < 0.5)
     return dict(geom=(B, F, C, U, P, h, nf), rates=random_rates(rng), floor=float(np.exp(rng.uniform(np.log(0.01), 0))),
                 miu=bool(rng.uniform() < 0.5), seed=seed, beam_id=min(beam_id, 2**32 - B), t0=t0, state=state,
-                kinds=kinds, masks=masks, fail=fail, blocks=blocks)
+                kinds=kinds, masks=masks, sigma=sigma, fail=fail, blocks=blocks)
 
 
 # Tolerances of check_filling_chain() that are not those of the joint detrender's tests.
