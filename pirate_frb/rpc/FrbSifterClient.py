@@ -21,15 +21,15 @@ class FrbSifterClientInjections:
 
     Constructor::
 
-        FrbSifterClient(sifter_ip_addr, from_simulator=False, rpc_timeout_ms=1000,
+        FrbSifterClient(sifter_ip_addr, from_simulator=False, rpc_timeout_ms=5000,
                         drop_on_failure=False, max_queued_messages=16)
 
     where:
 
     - ``sifter_ip_addr`` (str) is the sifter's ``ip:port`` address.
     - ``from_simulator`` (bool) is sent in each FrbEventsMessage.
-    - ``rpc_timeout_ms`` (int) is the deadline of each FrbEvents RPC, in milliseconds. Until it
-      expires, an unreachable sifter is waited for.
+    - ``rpc_timeout_ms`` (int) is the deadline of each FrbEvents RPC, in milliseconds (default:
+      ``constants.sifter_timeout_ms``). Until it expires, an unreachable sifter is waited for.
     - ``drop_on_failure`` (bool): if False (the default), a message whose RPC fails or expires
       stops the client, and the next ``send_events()`` or ``wait_until_sent()`` raises the
       error. If True, the message is dropped, counted by ``get_num_dropped()``, and reported

@@ -1836,7 +1836,7 @@ void register_core_bindings(pybind11::module &m)
                py::arg("drop_on_failure") = FrbSifterClient::Params().drop_on_failure,
                py::arg("max_queued_messages") = FrbSifterClient::Params().max_queued_messages)
           .def("ping", &FrbSifterClient::ping,
-               py::arg("timeout_ms") = constants::sifter_ping_timeout_ms,
+               py::arg("timeout_ms") = constants::sifter_timeout_ms,
                py::call_guard<py::gil_scoped_release>(),   // blocks up to timeout_ms when the sifter is down
                "Wait until the client's channel can reach the sifter (no RPC is sent). Raises\n"
                "RuntimeError (and stops the client) if it can't within ``timeout_ms``. For startup\n"

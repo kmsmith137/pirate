@@ -1,6 +1,6 @@
 #include "../include/pirate/FrbSifterClient.hpp"
 #include "../include/pirate/XEngineMetadata.hpp"
-#include "../include/pirate/constants.hpp"   // grpc_reconnect_backoff_ms, sifter_config_timeout_ms, default_poll_cadence_ms
+#include "../include/pirate/constants.hpp"   // grpc_reconnect_backoff_ms, sifter_timeout_ms, default_poll_cadence_ms
 #include "../include/pirate/utils.hpp"       // AtomicPrint
 
 #include <algorithm>   // std::min
@@ -272,7 +272,7 @@ void FrbSifterClient::_send_configuration(const XEngineMetadata &xmd, long time_
     // wait_for_ready is false (the default), so an unreachable sifter fails fast. The deadline
     // bounds a sifter that accepts the connection but never replies.
     grpc::ClientContext context;
-    context.set_deadline(chrono::system_clock::now() + chrono::milliseconds(constants::sifter_config_timeout_ms));
+    context.set_deadline(chrono::system_clock::now() + chrono::milliseconds(constants::sifter_timeout_ms));
 
     {
         std::lock_guard<std::mutex> lock(mutex);

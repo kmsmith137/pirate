@@ -2,7 +2,7 @@
 #define _PIRATE_FRB_SIFTER_CLIENT_HPP
 
 #include "FrbEventList.hpp"   // by-value members (the chunk being merged, the queue)
-#include "constants.hpp"      // default timeout of ping()
+#include "constants.hpp"      // sifter_timeout_ms
 
 #include <condition_variable>
 #include <deque>
@@ -59,7 +59,8 @@ struct FrbSifterClient
     struct Params {
         std::string sifter_ip_addr;      // "ip:port"
         bool from_simulator = false;     // FrbEventsMessage::from_simulator, see frb_sifter.proto
-        long rpc_timeout_ms = 1000;      // deadline of each FrbEvents RPC (wait_for_ready=true)
+        // Deadline of each FrbEvents RPC (wait_for_ready=true).
+        long rpc_timeout_ms = constants::sifter_timeout_ms;
         bool drop_on_failure = false;    // false: a failed or expired FrbEvents RPC stops the
                                          //   client (the next entry point rethrows). true: the
                                          //   message is dropped, counted and logged.
@@ -73,7 +74,7 @@ struct FrbSifterClient
     // Entry point. Waits until the client's channel can reach the sifter (no RPC is sent), and
     // throws if it can't within 'timeout_ms'. For startup checks (run_server calls it before its
     // slow allocations), since send_configuration() runs only once X-engine data has arrived.
-    void ping(int timeout_ms = constants::sifter_ping_timeout_ms);
+    void ping(int timeout_ms = constants::sifter_timeout_ms);
 
     // Entry point. Must be called once, before send_events(). Sends the CheckConfiguration
     // RPC and blocks for the reply; throws if the sifter is unreachable or rejects it. The
@@ -83,7 +84,7 @@ struct FrbSifterClient
     // (fake_xengine sends only the metadata).
     //
     // An unreachable sifter fails fast. A sifter that accepts the connection but never replies
-    // is bounded by constants::sifter_config_timeout_ms, or by stop() from another thread.
+    // is bounded by constants::sifter_timeout_ms, or by stop() from another thread.
     void send_configuration(const XEngineMetadata &xmd, long time_samples_per_chunk,
                             const std::string &pirate_yaml, const std::string &dedispersion_plan_yaml,
                             const std::string &grouper_yaml, const std::string &search_ip_addr);
