@@ -31,8 +31,8 @@ class FrbSifterClientInjections:
     - ``rpc_timeout_ms`` (int) is the deadline of each FrbEvents RPC, in milliseconds (default:
       ``constants.sifter_timeout_ms``). Until it expires, an unreachable sifter is waited for.
     - ``drop_on_failure`` (bool): if False (the default), a message whose RPC fails or expires
-      stops the client, and the next ``send_events()`` or ``wait_until_sent()`` raises the
-      error. If True, the message is dropped, counted by ``get_num_dropped()``, and reported
+      stops the client, and the next ``send_events()``, ``check()`` or ``wait_until_sent()``
+      raises the error. If True, the message is dropped, counted by ``get_num_dropped()``, and reported
       on stdout.
     - ``max_queued_messages`` (int): a queue of unsent messages this long means that the
       sifter is unreachable, or can't keep up, and ``send_events()`` raises. (A producer that

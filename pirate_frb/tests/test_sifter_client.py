@@ -487,6 +487,21 @@ def _test_failures():
             expect_raises(Exception, c.wait_until_sent, words="was not delivered")
         del c
 
+    # A sender that goes idle after the stalled message gets the error from check(). It is the
+    # caller's from then on, so close() doesn't print it.
+    with SifterServer() as server:
+        server.servicer.stall[ibad * fpc] = stall_sec
+        with CaptureFd(2) as cap:
+            with FrbSifterClient(server.addr, rpc_timeout_ms=rpc_timeout_ms) as c:
+                c.check()
+                send_all(c)
+                c.check()    # the stalled RPC hasn't expired yet
+                time.sleep((rpc_timeout_ms + stall_sec * 1000) / 2000)
+                expect_raises(Exception, c.check, words="was not delivered")
+                expect_raises(Exception, c.check, words="was not delivered")
+            del c
+        assert cap.text == '', cap.text
+
     # With drop_on_failure=True, the message is dropped and counted, and later messages arrive.
     with SifterServer() as server:
         server.servicer.stall[ibad * fpc] = stall_sec

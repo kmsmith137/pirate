@@ -66,6 +66,13 @@ void GpuGrouperBase::stop(std::exception_ptr e) const
 }
 
 
+void GpuGrouperBase::check()
+{
+    std::lock_guard<std::mutex> lock(mutex);
+    _throw_if_stopped("GpuGrouperBase::check");
+}
+
+
 void GpuGrouperBase::_throw_if_stopped(const char *method_name)
 {
     if (error)

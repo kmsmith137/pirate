@@ -1863,6 +1863,12 @@ void register_core_bindings(pybind11::module &m)
                "- Every event's beam id must be one of the range's beam ids.\n\n"
                "A chunk's message carries the events of its ranges in hand-off order, and the\n"
                "``coarse_snr_max`` of all beams, in beam order (in the proto field coarsegrain_snr).")
+          .def("check", &FrbSifterClient::check,
+               "Raise the saved error if the client has stopped, e.g. because a message couldn't be\n"
+               "delivered. Otherwise do nothing. Doesn't block.\n\n"
+               "For a caller that may have nothing to send for a while, and so wouldn't get the error\n"
+               "from ``send_events()``. Only failed deliveries are noticed, not a sifter that goes\n"
+               "away while no message is waiting to be sent.")
           .def("wait_until_sent", &FrbSifterClient::wait_until_sent,
                py::call_guard<py::gil_scoped_release>(),
                "Block until every queued message has been sent and answered (or dropped, with\n"
@@ -2070,6 +2076,8 @@ void register_core_bindings(pybind11::module &m)
                "Releases the GIL while blocked. Call in a loop with a short timeout\n"
                "(e.g. constants.default_poll_cadence_ms) so that Ctrl-C stays\n"
                "responsive: KeyboardInterrupt is raised between calls, never during one.\n\n"
+               "Also checks whether the grouper or the sifter client has failed, and if so,\n"
+               "stops the server with that error.\n\n"
                "Args:\n"
                "    timeout_ms: Maximum time to block, in milliseconds (must be >= 0).\n\n"
                "Returns:\n"

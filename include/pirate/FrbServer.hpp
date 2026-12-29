@@ -208,6 +208,10 @@ struct FrbServer
     // to an error, rethrows the saved exception (the root cause); a clean
     // stop returns true.
     //
+    // Before returning false, checks the grouper and the sifter client, and stops the
+    // server if either has failed. Their errors otherwise reach the server only when it
+    // has a batch or an event list for them, i.e. never, if no more data arrives.
+    //
     // Intended to be called in a loop from python (hence the name): each call
     // returns to the interpreter within 'timeout_ms', so that Ctrl-C
     // (KeyboardInterrupt) is delivered promptly. The pybind11 binding

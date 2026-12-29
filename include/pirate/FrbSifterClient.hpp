@@ -45,13 +45,14 @@ struct XEngineMetadata;   // defined in XEngineMetadata.hpp
 //   - close(), at the end.
 //
 // Thread-backed class (notes/thread_backed_class.md). Entry points: ping(),
-// send_configuration(), send_events() and wait_until_sent(). Teardown: close() and stop().
+// send_configuration(), send_events(), check() and wait_until_sent(). Teardown: close() and stop().
 // Stopped-tolerant accessor: get_num_dropped().
 //
 // Delivery. Each FrbEvents RPC has a deadline (Params::rpc_timeout_ms), during which it waits
 // for an unreachable sifter to come back. A failed or expired RPC either stops the client, so
 // that the next entry point rethrows the error (the default), or is dropped, counted and logged
-// (Params::drop_on_failure). A message that the sifter rejects (reply ok=false) is logged, and
+// (Params::drop_on_failure). A sender that may have nothing to send for a while should call
+// check() periodically, or it won't notice the error. A message that the sifter rejects (reply ok=false) is logged, and
 // doesn't stop the client.
 
 struct FrbSifterClient
@@ -65,7 +66,9 @@ struct FrbSifterClient
                                          //   client (the next entry point rethrows). true: the
                                          //   message is dropped, counted and logged.
         long max_queued_messages = 16;   // a full queue means the sifter is unreachable, or
-                                         //   can't keep up: send_events() throws
+                                         //   can't keep up: send_events() throws. FIXME: also with
+                                         //   drop_on_failure=true, so a long outage stops the client
+                                         //   if chunks are shorter than rpc_timeout_ms.
     };
 
     static std::shared_ptr<FrbSifterClient> create(const Params &params);
@@ -106,6 +109,11 @@ struct FrbSifterClient
     // A chunk's message carries its events in hand-off order. When the ranges cover all beams,
     // the message is queued; a full queue (Params::max_queued_messages) throws.
     void send_events(const FrbEventList &events);
+
+    // Entry point, non-blocking. Rethrows the saved error if the client has stopped (e.g. a
+    // message couldn't be delivered), and otherwise does nothing. It only reports failed
+    // deliveries: it doesn't notice that the sifter is gone if no message is waiting to be sent.
+    void check();
 
     // Entry point. Blocks until every queued message has been sent and answered (or dropped,
     // with drop_on_failure=true). A partly handed-off chunk isn't waited for. Rethrows the

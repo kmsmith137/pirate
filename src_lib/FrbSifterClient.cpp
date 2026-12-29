@@ -311,7 +311,7 @@ void FrbSifterClient::_send_configuration(const XEngineMetadata &xmd, long time_
 
 // -------------------------------------------------------------------------------------------------
 //
-// send_events() and wait_until_sent()
+// send_events(), check() and wait_until_sent()
 
 
 void FrbSifterClient::send_events(const FrbEventList &events)
@@ -447,6 +447,15 @@ void FrbSifterClient::_send_events(const FrbEventList &events)
     // notify_one: the worker is the only waiter.
     if (queued)
         queue_cv.notify_one();
+}
+
+
+void FrbSifterClient::check()
+{
+    // The only possible throw is from a client that has already stopped, so there is no
+    // catch block that stops it.
+    std::lock_guard<std::mutex> lock(mutex);
+    _throw_if_stopped("check");
 }
 
 

@@ -242,7 +242,9 @@ The `PythonGrouper` docstring has the full contract. In short:
  - The client copies the events it is given, so the caller may reuse its arrays at once.
 
  - If the sifter goes away, the worker's rpc fails after a deadline (5 seconds by default),
-   and the next `send_events()` raises. (With `drop_on_failure=True`, the message is
+   and the next `send_events()` raises. If no data arrives, there is no next call, so
+   `FrbServer.poll_from_python()` and `FrbGrouper.run()` also call `check()`, which raises
+   the same error. (With `drop_on_failure=True`, the message is
    dropped and counted instead.)
 
 ## Running a grouper process

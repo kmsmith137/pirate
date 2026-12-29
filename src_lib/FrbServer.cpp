@@ -512,8 +512,26 @@ bool FrbServer::poll_from_python(int timeout_ms) const
 
     unique_lock<std::mutex> lock(mutex);
 
-    if (!stop_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return is_stopped; }))
-        return false;
+    if (!stop_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms), [this] { return is_stopped; })) {
+        shared_ptr<GpuDedisperser> dd = dedisperser;   // null until the processing thread publishes it
+        lock.unlock();
+
+        try {
+            // The grouper last: if its error is only that the sifter client failed, the
+            // sifter client's own error says more.
+            if (params.sifter_client)
+                params.sifter_client->check();
+            if (dd && dd->params.grouper)
+                dd->params.grouper->check();
+            return false;
+        } catch (...) {
+            // If another thread has stopped the server meanwhile (which also stops the
+            // grouper), this does nothing, and the outcome of that stop is reported below.
+            stop(std::current_exception());
+        }
+
+        lock.lock();
+    }
 
     // Server is stopped: rethrow the root-cause error, or return true on a
     // clean stop.

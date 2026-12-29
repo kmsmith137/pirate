@@ -215,6 +215,9 @@ struct FrbGrouper
     // no sifter client, its event lists are discarded. run() doesn't stop the grouper: the
     // caller owns it.
     //
+    // While waiting for the producer, run() also checks the grouper's sifter client (if any), and
+    // rethrows its error if it has failed.
+    //
     // 'poll', if set, is called every constants::default_poll_cadence_ms while waiting for the
     // producer, and may throw to end run() (the python binding checks for Ctrl-C). FrbGrouper
     // keeps a C++ copy of the text of any exception that ends run() (it may be a python

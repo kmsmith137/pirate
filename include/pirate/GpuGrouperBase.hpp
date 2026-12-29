@@ -108,8 +108,8 @@ struct FrbSifterClient;    // defined in FrbSifterClient.hpp
 //
 // Stoppable class (notes/stoppable_class.md), with its stop-pattern state in the base class.
 // Subclasses classify their own methods. In the base class, process_batch(), flush(),
-// get_events() and try_get_events() (with a done value, see below) are entry points, and stop()
-// is not.
+// check(), get_events() and try_get_events() (the last two with a done value, see below) are entry
+// points, and stop() is not.
 
 struct GpuGrouperBase
 {
@@ -232,6 +232,11 @@ struct GpuGrouperBase
     // get_events() would have returned, and returns true. For a caller that must do something
     // between waits: the python binding of get_events() checks for Ctrl-C.
     bool try_get_events(long timeout_ms, std::optional<FrbEventList> &out);
+
+    // Non-blocking. Rethrows the saved error if the grouper has stopped, and otherwise does
+    // nothing. For a caller with no batches to process: some groupers have background threads,
+    // whose errors would otherwise reach the caller only at the next process_batch().
+    void check();
 
     // Puts the grouper in the stopped state (the first caller sets 'error'), wakes all waiters,
     // and cascades to the subclass, through _on_stop() (but not to the sifter client: see

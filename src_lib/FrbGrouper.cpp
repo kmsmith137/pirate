@@ -1,5 +1,6 @@
 #include "../include/pirate/FrbGrouper.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"  // DedispersionPlan::from_yaml_string()
+#include "../include/pirate/FrbSifterClient.hpp"   // FrbSifterClient::check()
 #include "../include/pirate/GpuGrouperBase.hpp"    // run()
 #include "../include/pirate/network_utils.hpp"    // parse_ip_address, is_loopback_address
 #include "../include/pirate/utils.hpp"            // AtomicPrint
@@ -1050,6 +1051,10 @@ void FrbGrouper::_run(const shared_ptr<GpuGrouperBase> &grouper, const std::func
         while (!_try_acquire_output(seq_id, constants::default_poll_cadence_ms, batch)) {
             if (poll)
                 poll();
+            // While no batches arrive, the grouper sends nothing, so it can't notice that the
+            // sifter client has failed.
+            if (grouper->sifter_client)
+                grouper->sifter_client->check();
         }
 
         grouper->process_batch(batch, zeroed_scratch, stream);
