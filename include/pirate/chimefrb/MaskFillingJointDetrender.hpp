@@ -20,8 +20,8 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 
 
 // MaskFillingJointDetrender: detrends a block and fills its RFI mask, so that the statistics of the
-// output do not depend on the mask. The last transform of a chain, in place of a GpuJointDetrender
-// and a BonsaiMaskFiller. Its python side is in pirate_frb/chimefrb/cpp_transforms.py, its docstring
+// output do not depend on the mask. It takes the place of a GpuJointDetrender
+// and a BonsaiMaskFiller, before the dedisperser. Its python side is in pirate_frb/chimefrb/cpp_transforms.py, its docstring
 // for users in the pybind11 binding; the operation is defined by the numpy reference
 // pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender. Theory: notes/detrending.tex.
 //

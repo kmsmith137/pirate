@@ -1081,8 +1081,8 @@ void register_chimefrb_bindings(pybind11::module &m)
     // checks, the yaml methods, yaml_context_keys and launch_for_test(); see the top of this file).
     py::class_<MaskFillingJointDetrender, GpuTransform>(m, "MaskFillingJointDetrender",
         "Detrends a block and fills its RFI mask, so that the statistics of the output do not depend\n"
-        "on the mask. The last transform of a chain, in place of a :class:`GpuJointDetrender` and a\n"
-        ":class:`BonsaiMaskFiller`.\n"
+        "on the mask. It takes the place of a :class:`GpuJointDetrender` and a\n"
+        ":class:`BonsaiMaskFiller`, before the dedisperser.\n"
         "\n"
         "Noise that is put under the mask after detrending has not gone through the detrender, so the\n"
         "variance of a dedispersed sum depends on how much of it is masked. This class combines the\n"
@@ -1229,7 +1229,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument
     // conversion, the yaml methods and yaml_context_keys; see the top of this file).
     py::class_<BonsaiMaskFiller, GpuTransform>(m, "BonsaiMaskFiller",
-        "Bonsai's mask filler as a transform, normally the last element of a chain: on each beam,\n"
+        "Bonsai's mask filler as a transform, the last one before the dedisperser's: on each beam,\n"
         "masked samples are replaced by noise of the channel's running variance, and every sample\n"
         "is multiplied by the channel's running weight, IN PLACE, by\n"
         ":class:`BonsaiMaskFillingKernel` (whose docstring has the algorithm).\n"
@@ -1808,7 +1808,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<BonsaiMaskFillingKernel>(m, "BonsaiMaskFillingKernel",
         "Bonsai's mask filler, the last step before tree gridding: turns an (intensity, rfi_mask)\n"
         "pair into the one array that is dedispersed, on the GPU. In a chain, the transform\n"
-        ":class:`BonsaiMaskFiller` runs it in place, as the chain's last element. A port of\n"
+        ":class:`BonsaiMaskFiller` runs it in place. A port of\n"
         "``rf_kernels::online_mask_filler``, in the form bonsai uses it.\n"
         "\n"
         "For each frequency channel independently, it estimates the variance of the unmasked\n"

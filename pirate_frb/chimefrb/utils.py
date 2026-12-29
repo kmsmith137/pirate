@@ -92,8 +92,8 @@ SERIALIZATION.
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
   the geometry); the seed, which a pipeline file stores once, at its
-  root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
-  arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+  root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's
+  factory takes the ones named in its class's ``yaml_context_keys`` as keyword arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
   :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper`, and only
   ``dedispersion_config`` for :class:`BonsaiSnrmapWeights` and :class:`ChimeDedisperser`; a
@@ -130,8 +130,7 @@ CHIME_FREQ_RANGE = (400.0, 800.0)
 
 
 def source_configs_dir():
-    """``configs/chimefrb/`` in pirate's source tree: the committed RFI chains and CHIME
-    dedispersion configs. ``configs/`` is not packaged, so the directory exists only in an
+    """``configs/chimefrb/`` in pirate's source tree: the committed pipelines. ``configs/`` is not packaged, so the directory exists only in an
     editable install (as in a development workspace); a caller that may run elsewhere checks."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                         'configs', 'chimefrb')

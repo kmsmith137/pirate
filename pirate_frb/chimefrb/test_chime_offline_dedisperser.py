@@ -11,7 +11,7 @@ ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
 hand, which share nothing with the driver but the kernels and the classes that the estimator consists of (tested
-on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ChimeRunningWeights. (A
+on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ReferenceBonsaiSnrmapWeights. (A
 block has 1, 2 or 4 chunks, since ChimeDedisperser's output variance is exact only if the number of samples is a power
 of 2.) A third of the draws have a testutils.ToySnrmapWeights instead of the BonsaiSnrmapWeights, and no output
 variance: random weights, and half of the time a random trigger mask. Then the run directory has no diagnostics of
@@ -30,7 +30,7 @@ postpadding, is not processed (N-1 of the N data blocks are):
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser (in a chain of its own, with a toy
     transform that creates the weights), and a
-    ChimeRunningWeights, updated after every block from the record entry and the output variance, whose
+    ReferenceBonsaiSnrmapWeights, updated after every block from the record entry and the output variance, whose
     weights are those of the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
@@ -249,10 +249,10 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     """The run done by hand (module docstring), with a prelude of 'nprelude' blocks (0 for
     none), on data of 'nblocks' blocks, of which all but the last are processed if the chain
     has postpadding. 'chain' ends in its BonsaiMaskFiller (with_filler()). The weights are those of a
-    ChimeRunningWeights, or of 'toy' (a ToySnrmapWeights) if it is not None. Returns a dict of
+    ReferenceBonsaiSnrmapWeights, or of 'toy' (a ToySnrmapWeights) if it is not None. Returns a dict of
     what the run directory should hold (with 'toy': without BonsaiSnrmapWeights' diagnostics)."""
 
-    from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ChimeRunningWeights, Pipeline
+    from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ReferenceBonsaiSnrmapWeights, Pipeline
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pipeline import OracleChain, decode_block
@@ -299,7 +299,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
         (_, masks, _, block) = front_end(g)
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], True))
 
-    rw = ChimeRunningWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
+    rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
     G = (1, nfreq, nfreq_rfi, ntime, 0)
     cd = ChimeDedisperser(*G, config)
     source = ToyGlobalSource(*G, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})

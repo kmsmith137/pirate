@@ -14,7 +14,6 @@ files are listed, and not compared.
 import os
 import queue
 import re
-import sys
 import threading
 import time
 

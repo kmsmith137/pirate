@@ -98,45 +98,25 @@ states the whole interface. A newly
 ported transform should follow it (constructor: geometry first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
 base is what prefixes its error messages), and only transforms
-with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts an
-old json chain to the yaml form, and appends the mask filler with bonsai's production
-timescales, since the old json chain has none (`--no-mask-filler` leaves it out);
-`pirate_frb cfrb joint_chain` derives from a yaml chain the same
-chain with each (`GpuPolynomialDetrender`, `GpuSplineDetrender`) pair replaced by one
-`GpuJointDetrender` (that is how `configs/chimefrb/rfi_21_03_07b.yml` is made), `pirate_frb cfrb
-mask_filling_chain` replaces the last two elements of that chain, a `GpuJointDetrender` and the
-mask filler, by one `MaskFillingJointDetrender` (`rfi_21_03_07c.yml`), `pirate_frb cfrb
-insert_transforms` adds transforms to a chain (`rfi_21_03_07d.yml`, which is 07c with four
-`GpuNestedBoxClipper`s), and `pirate_frb cfrb time_pipeline` times a chain on the GPU.
+with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts
+the RFI removal of an old json chain to yaml.
 
-A chain's yaml file records its time geometry, as two keys at the root (after `class_name`):
-`nt_unpadded`, and `nt_postpadding` (0 if absent); and, if and only if a transform of the
-chain draws random numbers (the mask filler), the chain's random seed, as the root key `seed`
-(0 in `configs/chimefrb/`). Only the root carries them. It does not record the channel counts,
-or `dt_sample`, the length of a time sample in seconds, which are properties of the data, so
-its readers take those
-(`Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, dt_sample=0.00098304)`
-for CHIME; `dt_sample` is needed by a chain with a mask filler, or with a `GpuNestedBoxClipper` that
-has a memory), with `nt_unpadded=` /
-`nt_postpadding=` / `seed=` arguments that override the file's. A transform's factory gets the
-values that its yaml dict does not hold, `dt_sample` and the seed (the "reader context"), as
-keyword arguments: the reader passes each transform the ones that its class names in
-`yaml_context_keys`, and passes a container all of them, to forward. Every reader of a chain
-file goes through one function, `chain_from_yaml_file_dict()` in `pirate_frb/chimefrb/utils.py`,
-which also refuses a root `seed` in a chain that draws no random numbers (it would be lost when
-the chain is written back); a factory that needs a seed or `dt_sample` refuses a missing one.
-The commands take
-`--nfreq-rfi` (1024 by default), and `--nt-unpadded` / `--nt-postpadding`: in `json2yaml`
-they set the root keys (`--nt-unpadded` defaults to the `nt_chunk` that the legacy clippers
-must all agree on), and in `time_pipeline`, `reproduce_rfimask` and `run_acq` (which has only
-`--nt-postpadding`, and refuses a file whose `nt_unpadded` is not the dedisperser config's
-`time_samples_per_chunk`) they override them. The length of a time sample comes from
-`--dt-sample` in `json2yaml`, `joint_chain`, `mask_filling_chain` and `insert_transforms` (CHIME's
-0.00098304 s by default; they build the chain with it, and the file they write does not record it),
-`--tsamp` in `time_pipeline` (in ms), the files' FPGA counts per sample in `reproduce_rfimask`, and
-the dedispersion config's
-`time_sample_ms` in `run_acq`, whose `--seed` overrides the file's seed (and is refused for a
-chain with no mask filler).
+A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's
+`nt_unpadded` and `nt_postpadding` (below), and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the
+place of the line `{include: rfi}` in that list. The *dedispersion file* is a `DedispersionConfig`. `configs/chimefrb/README.md`
+says what the files in `configs/chimefrb/` are, and how to make and change them. `ChimePipelineConfig` reads the three files
+and builds the chain. The commands are `pirate_frb cfrb run_acq`, which searches saved data with a pipeline;
+`time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file alone and compares its
+masks with the saved ones.
+
+The yaml form of a transform doesn't have the block's geometry, or the other values that are the same for the whole
+pipeline. Its factory gets the geometry as arguments, and three other values as keyword arguments (the "reader
+context"): `dt_sample`, the length of a time sample in seconds; `seed`; and `dedispersion_config`. The reader passes each transform
+the ones that its class names in `yaml_context_keys`, and passes a container all of them, to forward. In a pipeline, the number of
+channels and `dt_sample` come from the dedispersion file. To read an rfi file alone, the caller gives all of them
+(`RfiMaskPipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096, nt_postpadding=1024,
+dt_sample=0.00098304)` for CHIME). A factory that needs a value refuses a missing one. A pipeline file with a `seed` is
+refused if none of its transforms draws random numbers.
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
@@ -191,16 +171,16 @@ them before each launch; either may be unknown, and a transform that needs them 
 exception. The driver also sets `ctx.is_prelude` and `ctx.iblock`: whether the block is part of a prelude
 (see `ChimeOfflineDedisperser` below), and the number of blocks since its end.
 
-The globals of the chains in `configs/chimefrb/`, as `ChimeOfflineDedisperser` runs them, with one beam (`i` is the
-tree):
+The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRunWriter` writes the run directory:
 
 | global | shape | created by | read by |
 |---|---|---|---|
-| `extracted_rfi_mask` | (1, nfreq_rfi, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePreDedisperser` |
-| `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`; the driver, for the run directory |
-| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights` | the driver, for the dedisperser |
-| `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | the driver, for the run directory |
-| `output_variance_{i}` | (1, nrows, P) | the driver, after dedispersion | `BonsaiSnrmapWeights`, in the next launch |
+| `extracted_rfi_mask` | (1, nfreq_rfi, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipeline.get_rfimask()` |
+| `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
+| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
+| `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
+| `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
+| `output_variance_{i}` | (1, nrows, P) | `ChimeDedisperser` | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_rfi` channels with `GpuWiDownsamplingKernel` (each sample becomes the
@@ -226,8 +206,7 @@ bit less than the smallest lag). With `memory`, a box is masked only in a part o
 boxes have been flagged repeatedly, over about a minute. The numpy reference
 `ReferenceNestedBoxClipper` defines the operation.
 
-The chain `configs/chimefrb/rfi_21_03_07d.yml` has four of them, at the end of its
-`RfiMaskPipeline`. Two have small outer boxes and a memory, for broadband RFI and short bursts
+The rfi file `configs/chimefrb/rfi_21_03_07_nested_box.yml` has four of them, at its end. Two have small outer boxes and a memory, for broadband RFI and short bursts
 that come back. The other two have outer boxes of 1 second: one without lags at a high
 threshold, which also sees an increase of the noise, and one with lags of 12 to 48 samples at a
 lower threshold, to which pulses of up to 9 samples contribute nothing. The settings were chosen
@@ -274,7 +253,7 @@ output, the per-frequency and total counts of unmasked samples: their consumers 
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
 
-The last element of a chain that feeds the dedisperser is a mask filler: `BonsaiMaskFiller`, which
+The dedisperser needs data without masked samples, so a mask filler comes before it: `BonsaiMaskFiller`, which
 is bonsai's, or `MaskFillingJointDetrender`, which is not a port. This paragraph and the next describe
 `BonsaiMaskFiller`, and the one after them the other. What the rest of this note says of "the mask
 filler" (its state, seed and timescales, and what a driver does with them) holds for both.
@@ -301,7 +280,7 @@ starts, or on how it is split into launches; so it refuses a launch whose beam i
 unknown, or whose `t0` is not a multiple of 128. A driver gets the beam id from
 `AssembledChunk.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`.
 
-In a chain file, the filler's element holds bonsai's two timescales, `variance_timescale` and
+In a pipeline file, the filler's element holds bonsai's two timescales, `variance_timescale` and
 `reweighting_timescale` (200 and 400 s in CHIME's production config), and `prelude_timescale`,
 the time a driver that starts from zeroed estimates should run the chain before using its output
 (400 s, normally equal to the reweighting timescale: see `ChimeOfflineDedisperser` below; a
@@ -323,8 +302,8 @@ differs by up to 14% (of the larger of the two) for a few chunks in the channels
 `misc/chimefrb/README.md`.
 
 `MaskFillingJointDetrender` (`include/pirate/chimefrb/MaskFillingJointDetrender.hpp`) takes the place
-of the last detrender and `BonsaiMaskFiller` together, in `configs/chimefrb/rfi_21_03_07c.yml`. In the
-other chains the detrender runs first and noise is then put under the mask. That noise has not gone
+of the last detrender and `BonsaiMaskFiller` together, in `configs/chimefrb/pipeline_fake_bonsai.yml`. In the
+other two pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
 new class combines the two steps so that the mask leaves no trace in the variance (within one block and
 its lookback; see `notes/detrending.tex` for the theory, and the limit below). A launch makes three
@@ -386,8 +365,8 @@ loop).
 
 The estimator's two inputs from the dedisperser side come from `ChimeTransferMatrix`
 (`pirate_frb/chimefrb/ChimeTransferMatrix.py`, host-side python): the transfer matrix T of
-every tree of a `DedispersionConfig`, and `binned_mean_square()`, which reduces a tree's
-`GpuPfSquare` accumulator (numpy or cupy) to the binned mean square m that T predicts. Both use
+every tree of a `DedispersionConfig`, and `binned_mean_square()`, which reduces the output variances of a tree's
+rows (from `GpuPfSquare`, numpy or cupy) to the binned mean square m that T predicts. Both use
 one binning, implemented once: frequency bins in the record's order (highest frequency first,
 which is the opposite of pirate's), DM bins over each tree's own fine DM index, and subbands in
 place of bonsai's spectral indices. A subband below the top level has coarser DM resolution,
@@ -409,36 +388,28 @@ exactly. Pirate's downsampled trees keep only the upper half of their DM range, 
 index d is not a sweep of d tree samples, and their lowest DMs are not special; the per-tree
 `nclip` and the estimator's `dm_offset` handle that, and `ChimeTreeAdapter` (below) sets both.
 
-The dedisperser in between is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
-python on pirate's kernels), one beam per instance. It is a parallel path to `GpuDedisperser`,
+The dedisperser is `ChimeDedisperser` (`pirate_frb/chimefrb/ChimeDedisperser.py`,
+python on pirate's kernels, one beam), the last transform of a chain. It is a parallel path to `GpuDedisperser`,
 not a change to it. Up to the subband array `sb_out` that `GpuSbDedispersionKernel` writes, it
 launches the same kernels from python, on one cupy stream, as varmap's `_GpuPipeline` does; then
 it runs `GpuPeakFindingKernel` and `GpuPfSquare` on `sb_out`. `GpuDedisperser` fuses that second
 half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot give the estimator its
-input: `GpuPfSquare`'s accumulator `acc`, which `ChimeTransferMatrix.binned_mean_square()`
-reduces. The price is speed, which does not matter offline: at CHIME's size, 11.6 ms of GPU time
+input: the mean square of the unweighted peak-finder output, from `GpuPfSquare`. The price is speed, which does not matter offline: at CHIME's size, 11.6 ms of GPU time
 per 4096-sample chunk (4.03 s of data) with no subbands, and 18.4 ms with half-bands, against 8.1
 and 8.9 ms for `GpuDedisperser`.
 
-Using it: the config must be float32 (the subband kernel is float32-only), with one beam and the
+The config must be float32 (the subband kernel is float32-only), with one beam and the
 whole ring buffer on the GPU, as `configs/chimefrb/dedisperser_nosb.yml` and `dedisperser_sb.yml`
-are. The input is highest frequency first, as the mask filler writes it; its time axis must be
-contiguous, but its rows may be strided (`ChimePreDedisperser.x` is a view of a longer block,
-read in place: `GpuTreeGriddingKernel` takes a frequency stride). Like an RFI transform,
-an instance belongs to the CUDA device current at its construction (`cuda_device_id`), and every
-method raises if another device is current. Everything is queued on
-the current stream, and nothing synchronizes except `allocate()` and `set_weights()` given a
-cupy array (its check that the weights are finite and >= 0 reads a flag back). The outputs are valid once the
-stream has caught up, and the next chunk overwrites them, `acc` included: `acc` is one chunk's
-sum of squares (`GpuPfSquare` is launched with `accumulate=False`), which is what the estimator
-takes once per chunk. The peak-finding weights are the caller's, and every tree needs them
-before the first chunk.
-`set_weights()` copies them into the kernel's strided layout with cupy, on the same stream
-(`expand_pf_weights()`), so a change applies from exactly the next chunk, and cannot race the
-chunks already queued. (`GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the
-test's reference.) The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
-weights, changing mid-stream, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
-which also checks `sb_out`, and `acc` through `ReferencePfSquare`. The `coarse_snr` of
+are. The input is highest frequency first, as the mask filler writes it. The transform reads the block's unpadded part in
+place (`GpuTreeGriddingKernel` takes a frequency stride), and changes neither the intensity nor the mask. It takes the
+peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another way to compute weights
+is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
+(`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference). The outputs are the globals
+`coarse_snr_{i}`, `argmax_token_{i}`, and, unless `output_variance: false`, `output_variance_{i}`, the mean square over the
+block. Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
+is allocated when the context is constructed. The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
+weights, changing from block to block, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
+which also checks `sb_out`, and the output variance through `ReferencePfSquare`. The `coarse_snr` of
 `GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with half-bands,
 where the two kernels round the full band's rows differently.
 
@@ -447,7 +418,7 @@ What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 conventions, and the adapter maps each of pirate's trees onto them. From a `DedispersionConfig`
 it gives each tree's estimator arguments, the record's band, chunk and `max_delay`, and the
 per-tree `nclip` for `ChimeTransferMatrix`; and it maps an estimator's results back onto its
-tree, as weights in `set_weights()`'s layout and as the rows of this chunk's `coarse_snr` to zero.
+tree, as weights with the shape of the global `snrmap_weights_{i}`, and as the rows of this chunk's `coarse_snr` to zero.
 It builds nothing itself, and rejects configs with early triggers or several frequency zones.
 The conventions:
 
@@ -485,28 +456,26 @@ profile at its leading edge, pirate at its trailing edge), and the largest SNRs 
 inside the bound that pirate's coarser weights set.
 
 The per-chunk loop over these pieces is the transform `BonsaiSnrmapWeights`
-(`pirate_frb/chimefrb/BonsaiSnrmapWeights.py`, python, one beam), the last one of a chain. It builds the
+(`pirate_frb/chimefrb/BonsaiSnrmapWeights.py`, python, one beam), between the mask filler and the dedisperser. It builds the
 adapter, the transfer matrix, the record and one estimator per tree, with bonsai's tuning. The launch for block k
 runs before block k is dedispersed, and does two things. First it finishes block k-1: it reads the measured
-variance of that block's output (the globals `output_variance_{i}` of the previous launch, which are the
-dedisperser's `acc` divided by the number of samples), reduces it to m, and gets Omega from the comparison with the
+variance of that block's output (the globals `output_variance_{i}` of the previous launch), reduces it to m, and gets Omega from the comparison with the
 prediction, which gives the weights for block k. Then it pushes block k's entry of the record, and predicts
 the variance of block k's output, which gives the trigger mask of block k. The results are the globals
 `snrmap_weights_{i}` and `trigger_mask_{i}`. The weights of the first block are zero. Omega, m and vhat of a block are
 thus known one launch later; after the last launch, a driver that stores them calls `finish_block()`. Unlike
 other transforms, this one waits for the GPU, and works on the CPU, for a few milliseconds per block.
 
-`ChimeRunningWeights` (`pirate_frb/chimefrb/ChimeRunningWeights.py`, host-side python, one per beam) is the same
-loop outside of a chain, in bonsai's order: `update(vbar, acc)`, after a chunk is dedispersed, does the whole
-iteration, and leaves `weights[itree]` for the next chunk's `set_weights()` and
-`mask_rows[itree]`, the rows of this chunk's `coarse_snr` to zero. Only tests use it: that of
-`ChimeOfflineDedisperser` compares a run with the same pieces run by hand, this one in place of
-`BonsaiSnrmapWeights`. The two give the same numbers, except that `ChimeRunningWeights` also masks a row where
+`ReferenceBonsaiSnrmapWeights` (`pirate_frb/chimefrb/ReferenceBonsaiSnrmapWeights.py`, host-side python, one per beam) is the
+same loop outside of a chain, in bonsai's order: `update(vbar, output_variance)`, after a chunk is dedispersed, does the whole
+iteration, and leaves `weights[itree]` for the next chunk, and `mask_rows[itree]`, the rows of this chunk's `coarse_snr` to
+zero. Only a test uses it: that of `ChimeOfflineDedisperser` compares a run with the same pieces run by hand, this one in place of
+`BonsaiSnrmapWeights`. The two give the same numbers, except that `ReferenceBonsaiSnrmapWeights` also masks a row where
 m is exactly 0.
-Since the weights depend on m, `binned_mean_square()` reduces a cupy `acc` deterministically (a
+Since the weights depend on m, `binned_mean_square()` reduces a cupy array deterministically (a
 padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
-call), so a run's weights are reproducible bit for bit. `test --cfrb` checks each of the two classes against
-the four pieces run by hand, and `ChimeRunningWeights` on Gaussian noise through `ChimeDedisperser`. On noise at
+call), so a run's weights are reproducible bit for bit. `test --cfrb` checks `BonsaiSnrmapWeights` against
+the four pieces run by hand, and on Gaussian noise, followed by `ChimeDedisperser`. On noise at
 CHIME's size with a real beam's channel variances sigma_f^2 (measured once, by hand), the
 converged Omega is the exact E[m]^(-1/2) to better than 1% and scatters by 0.04-0.9% (no subbands; up to
 1.1% with half-bands) from chunk to chunk, nmsq agrees with its expectation, and each DM bin
@@ -523,93 +492,84 @@ extractor is normally inside the `RfiMaskPipeline`. A chain can have several ext
 its mask-saving role -- the CHIME L1 server saved the mask at the LAST mask_counter of its
 chain and used the others for statistics, so the legacy-json reader
 (`chimefrb.utils.legacy_chain_from_json`, behind `Pipeline.read_json_file` and `cfrb
-json2yaml`) turns that one into an extractor and skips the rest. The driver that reads the mask is
-`ChimePreDedisperser` (`pirate_frb/chimefrb/ChimePreDedisperser.py`, python): chunks in, one
-mask per chunk out, the
-decode, the chain and the copies in between, on one stream with no ring buffers. The chain's
-`nfreq_rfi` must be the chunks' number of coarse channels (`nfreq_coarse`), which the class
-checks. A chunk's mask is a range of columns of the block's mask: seen as bytes, it is what a data file
-stores as its `rfi_mask`. With postpadding, its blocks overlap: block k is the chunks of its unpadded part
-followed by the chunks after them, so the chain runs on block k only when block k+1's first
-chunks have arrived, and the last block of a stream, which never gets its postpadding, is
-dropped (`finish()`; N whole blocks give the masks of N-1). The postpadding must be a whole
-number of chunks, and at most one block. The class also constructs the chain's context (or takes one, from
-a driver that has globals of its own), so a second
-stream of chunks needs a new chain, and tells it the chunks' beam id and the block's `t0`
-(`block_t0`, from its first chunk, which must therefore start at a whole sample), and whether the block is a
-prelude block (`put_chunk(chunk, prelude=True)`).
-`pirate_frb cfrb reproduce_rfimask` runs it over an acquisition and compares
+json2yaml`) turns that one into an extractor and skips the rest.
+
+`ChimePipeline` (`pirate_frb/chimefrb/ChimePipeline.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
+them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver
+reads with `pipe.ctx.get_global()`. The class doesn't know what the chain computes. The chain can be RFI removal alone, or
+a whole search. The chain's `nfreq_rfi` must be the chunks' number of coarse channels (`nfreq_coarse`), which is checked. Points that matter
+to a driver (the class docstring has the details):
+
+  - *Blocks.* With postpadding, the blocks overlap: block k is the chunks of its unpadded part
+    followed by the chunks after them. So the chain runs on block k only when block k+1's first
+    chunks have arrived, and the last block of a stream, which never gets its postpadding, is
+    dropped (`finish()`; N whole blocks give the results of N-1). The postpadding must be a whole
+    number of chunks, and at most one block.
+  - *Context.* The class constructs the chain's context, so a second stream of chunks needs a new chain and a new
+    `ChimePipeline`. It tells the chain the chunks' beam id, the block's `t0` (from its first chunk, which must therefore start at a
+    whole sample), and whether the block is a prelude block (`put_chunk(chunk, prelude=True)`).
+  - *Validity.* `put_chunk()` returns True when it has launched a block. The block's results are then valid on the class's stream until
+    the next `put_chunk()`. The stream is the constructor's argument, by default the cupy stream that is current when the class is
+    built. So a driver that does everything inside one `with stream:` (or all on the default stream) is correct
+    without further thought.
+  - *RFI masks.* `get_rfimask()` returns the extracted mask of one chunk: a range of columns of the block's mask, which, seen as
+    bytes, is what a data file stores as its `rfi_mask`. A driver with one thread puts chunks until `put_chunk()` returns True, then
+    takes all masks of that block. Without an extractor in the chain there are none.
+
+`pirate_frb cfrb reproduce_rfimask` runs an rfi file over an acquisition and compares
 against the saved masks (of the processed files: with postpadding, it lists the last block's
-files as not compared; a mask filler in the chain runs too, and changes no mask).
-With a chain that ends in a mask filler, it is the
-whole front end of a search: `x`, the unpadded part of the chain's output, is `ChimeDedisperser`'s input. `x` is
-the view `intensity[:, :, :nt_unpadded]`, not a copy (`ChimeDedisperser` reads
-strided rows). The class knows nothing about variances and weights: a driver reads the chain's globals with
-`cpd.ctx.get_global()`. The class runs on the stream it is given (`stream=`), by default the
-cupy stream current when it is built, as `ChimeDedisperser` does; its GPU arrays (`x`, the chain's
-output, and its globals) are valid on that stream. So a driver that builds both classes, and
-does everything else, inside one `with stream:` (or all on the default stream) is correct
-without further thought: its work is queued between the `put_chunk()` that launches a block
-(it returns True) and the one that launches the next. A consumer on another thread has less
-time: `x` is part of the block itself, which the very next `put_chunk()` starts overwriting, so
-it must queue its dedisperser call before the producer's next `put_chunk()`. A single-threaded driver puts chunks until
-`put_chunk()` returns True, then takes that block's masks: with postpadding, the next block's
-first chunks go in before a block launches, so "put a block, then take its masks" would wait
-for itself. cupy's current stream is per thread, so a consumer on another thread enters
-`with cpd.stream:` itself. The class docstring has the loop.
-`pirate_frb cfrb compare_runs` compares this front end with the old pipeline's on real data,
+files as not compared). `pirate_frb cfrb compare_runs` compares the front end of a search with the old pipeline's on real data,
 from the masks and the filler's state that the two codes' run directories save (see the mask
-filler paragraph above). A chain keeps GPU memory from its construction, so it
+filler paragraph above).
+
+A chain keeps GPU memory from its construction, so it
 runs on the device it was built on: every transform records it (`cuda_device_id`),
 `GpuTransform::launch()` raises if another device is current, a container refuses elements
-built on another device, and `ChimePreDedisperser` and `ChimeOfflineDedisperser` default to
-the chain's device. (CUDA's current device is per thread, and a new thread starts on device
-0, so a producer thread must select it.)
+built on another device, and `ChimePipeline` runs on the chain's device. (CUDA's current device is per thread, and a new thread
+starts on device 0, so a producer thread must select it.)
 
-`ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`) is the whole
-search on one beam of saved data (another beam needs a new chain, and a new `ChimeOfflineDedisperser`): files -> `ChimePreDedisperser` (whose chain must end in
-the mask filler: its timescales are the chain file's, bonsai's production ones in
-`configs/chimefrb/`, and its seed is the file's root `seed`; the class appends a `BonsaiSnrmapWeights`) ->
-`ChimeDedisperser`, with the weights from the chain, into a run directory that `ChimeRunReader` reads
-(`pirate_frb cfrb run_acq`; it is pirate's counterpart of `02-run-oldpipe.py`, and both choose
-their files with `acquisition.select_files()`, so block k of one is block k of the other). The
-class takes no
-seed: its read-only `seed` is the chain's (`rfi_chain.seed`, the filler's seed, which selects
-the fill noise; the manifest's `inputs.seed`), set by the chain file's root key `seed`, by
-`read_yaml_file(..., seed=N)` (what `run_acq --seed N` does; it overrides the file, and raises
-for a chain with no random transform), or by `BonsaiMaskFiller(..., seed)` in python. With postpadding
-(`run_acq --nt-postpadding`), the last of the N selected blocks has no data after it, so N-1
+`ChimeOfflineDedisperser` (`pirate_frb/chimefrb/ChimeOfflineDedisperser.py`, `pirate_frb cfrb run_acq`) runs a pipeline on saved
+data, one beam after another. It is constructed from a `ChimePipelineConfig`. For each beam, `run(files, rundir)` builds a new chain, feeds the
+files to it with a `ChimePipeline`, and writes a run directory (`ChimeRunWriter`), which `ChimeRunReader` reads. It is pirate's
+counterpart of `02-run-oldpipe.py`, and both choose
+their files with `acquisition.select_files()`, so block k of one is block k of the other. The chain must create the globals
+`coarse_snr_{i}` and `argmax_token_{i}`. Everything else is optional.
+
+With postpadding, the last of the N selected blocks has no data after it, so N-1
 blocks are searched: the run directory's `files.txt`, `rfimask.npy` and `nchunks` cover those,
 the manifest records `nt_postpadding` and the unprocessed files
 (`inputs.files_without_postpadding`), and `compare_runs` compares such a run with a run of the
-same files without postpadding over the chunks both have. The filler starts
+same files without postpadding over the chunks both have.
+
+The mask filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
-grows and the estimator's stability test fails. So before the data, the front end is fed a
+grows and the estimator's stability test fails. So before the data, the chain is fed a
 PRELUDE: the data's first min(T, 2 tau), in whole blocks, where tau is the chain's
 `prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; data shorter than tau are
 refused), played backwards (the files in reverse
 order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
 postpadding is the data's first chunks). The filler's rules work the same in either direction,
-and so does the production RFI chain `rfi_21_03_07.yml` (no state between blocks, no
+and so does the production RFI removal, `rfi_21_03_07_original.yml` (no state between blocks, no
 postpadding, aligned windows). So the data start with the filler in its steady state. (A chain
 with postpadding or pstate sees its context on the other side of a block in the prelude, so its
 decisions there are not those it makes on the same data played forwards; the prelude is only
-there to settle the filler. `BonsaiSnrmapWeights` does nothing in the prelude.) The prelude's length comes from all N selected blocks, so runs of the same files
-with and without postpadding play the same files backwards. Only the data are dedispersed. After each
-launch of a data block, the class gives the globals `snrmap_weights_{i}` to `ChimeDedisperser`, dedisperses
-the block, and writes `output_variance_{i}` (from `acc`), for the next launch. So the weights for block k come from the
-blocks up to k-1 (zeros for block 0), and block k's trigger mask is saved beside its unmasked triggers
-(`ChimeRunReader.coarse_snr()` and `global_max()` apply it by default), with Omega, m and vhat.
-The record and the estimators start at the first data block, with the dedisperser.
+there to settle the filler.) `BonsaiSnrmapWeights` and `ChimeDedisperser` do nothing in the prelude, so the record, the
+estimators and the dedisperser start at the first data block. The prelude's length comes from all N selected blocks, so runs of the
+same files with and without postpadding play the same files backwards.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
-bonsai did, and has no minimum length. The run directory holds, per data block, the triggers
-(pirate's coarse SNR arrays, `coarse_snr`) and argmax tokens, in `snrmap.asdf` (pirate's snrmap
-file, see `notes/snrmap_format.md`), the weights, and `nmsq`, the variance of the SNR per weight
-element (`ChimeDedisperser.normalized_mean_square()`, from `acc`), with the filler's state, the
-variance record, per block the number of mask samples that differ from the saved masks (in the
-prelude, both reversed), and the RFI chain's mask of every data file (`rfimask.npy`, unless
-`save_rfimask=False`). On the 12 beams of B0458+46, the running weights normalize the output (the
+bonsai did, and has no minimum length.
+
+The run directory holds, per data block, the triggers
+(pirate's coarse SNR arrays, `coarse_snr`, unmasked) and argmax tokens, in `snrmap.asdf` (pirate's snrmap
+file, see `notes/snrmap_format.md`), the trigger mask, if the chain has one (`ChimeRunReader.coarse_snr()` and `global_max()` apply it by
+default), and the RFI mask of every data file (`rfimask.npy`, unless `save_rfimask=False`). The manifest has the texts of the three yaml
+files, and per block the number of mask samples that differ from the saved masks (in the prelude, both reversed). If the
+chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, `nmsq`, the variance of the SNR per weight
+element (`normalized_mean_square()` in `ChimeDedisperser.py`), Omega, m and vhat, the filler's V and W, and the variance record. `show_run`
+and `compare_runs` need these, and refuse a run without them.
+
+On the 12 beams of B0458+46, the running weights normalize the output (the
 variance of the SNR is 0.99-1.01 at every DM and profile, where exact weights from a per-channel
 variance, the rule of `fill_analytic_weights()`, give 0.78 for the widest profile, since they
 ignore the detrenders), the pulsar remains the global maximum of beams 2121 and 3121, and
@@ -621,7 +581,8 @@ pulse, best matched by pirate's widest profiles (31-47 ms), and bonsai's trees f
 8 ms have not started yet at that time (its run starts cold); limited to the widths of bonsai's
 tree 0, pirate gives 12.5. Without the prelude, pirate's trigger mask removes most of that
 event: the mask filler's weights are still rising then, and together with the burst they move
-the predicted variance by more than the 20% stability threshold. The class
+the predicted variance by more than the 20% stability threshold. (These numbers are from the pipeline
+`pipeline_fake_bonsai_original.yml`.) The class
 docstrings have the details; `pirate_frb cfrb show_run` reports on a run, and `compare_runs`
 compares two (below).
 

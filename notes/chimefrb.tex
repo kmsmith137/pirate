@@ -406,7 +406,7 @@ but a broadband burst with no dispersion is terrestrial anyway.)
 
 The production chain\footnote{The {\tt rf\_pipelines} json file
 {\tt 21-03-07-low-latency-uniform-badchannel-mask-noplot.json}, converted to pirate's yaml format
-as {\tt configs/chimefrb/rfi\_21\_03\_07.yml}.} is:
+as {\tt configs/chimefrb/rfi\_21\_03\_07\_original.yml}.} is:
 \begin{verbatim}
     downsample 16K -> 1K
     bad-channel mask
@@ -513,8 +513,9 @@ the 16K polynomial detrender can mask more. The saved mask is taken before this 
 
 \subsection{Pirate notes}
 
-The yaml file of \S\ref{sec:cf_rfi} contains this stage too: the two detrenders follow {\tt
-RfiMaskPipeline}, at 16K, and the mask filler (\S\ref{sec:cf_mask_filler}) follows them.
+In pirate, this stage is in the pipeline file, {\tt configs/chimefrb/pipeline\_fake\_bonsai\_original.yml}, which includes
+the yaml file of \S\ref{sec:cf_rfi} (an {\tt RfiMaskPipeline}): the two detrenders follow it, at 16K, and the mask filler
+(\S\ref{sec:cf_mask_filler}) follows them.
 Step~1 has no counterpart, since pirate has no 16K mask: the 1K mask
 that leaves the chain describes the 16K data directly, each bit covering the 16 channels of its
 coarse channel. When the 16K polynomial detrender finds a fit poorly constrained, it masks the
@@ -684,13 +685,13 @@ system, so two runs on the same data give different outputs.
 \subsection{Pirate notes}
 
 {\tt BonsaiMaskFillingKernel} is a port of the production (AVX2) kernel, with the same parameters,
-and {\tt BonsaiMaskFiller} runs it as the last transform of pirate's RFI chain. The differences:
+and {\tt BonsaiMaskFiller} runs it as a transform, after the detrenders. The differences:
 \begin{itemize}
-\item {\bf A transform in the chain.} The filler is the last element of the chain's yaml file
-(\S\ref{sec:cf_rfi}), whose element holds bonsai's {\tt variance\_timescale} and {\tt
-reweighting\_timescale} (200 and 400 s) and a third key, {\tt prelude\_timescale} (below). The
-filler's random seed is the root key {\tt seed} of the file, and $\Delta t$ is given to the
-reader, since it is a property of the data. The filler writes $x_{ft}$ in place, over the chain's
+\item {\bf A transform in the chain.} The filler is an element of the pipeline file, with two timescales of bonsai's, {\tt
+variance\_timescale} and {\tt reweighting\_timescale} (200 and 400 s), and a third key, {\tt
+prelude\_timescale} (below). The
+filler's random seed is the root key {\tt seed} of the file, and $\Delta t$ comes from the dedispersion
+config. The filler writes $x_{ft}$ in place, over the chain's
 own block, from which the dedisperser reads it. It fills only the block's 4096 samples, not the
 postpadding that follows them (\S\ref{sec:cf_decode}): its running estimates must see each sample
 once, in time order, and the postpadding is the start of the next block, which fills it then.
@@ -699,9 +700,9 @@ where the data are unmasked, and two runs of bonsai on the same data differ, sin
 its generator from the operating system. Pirate's random numbers are a function of the seed, the
 beam, the channel and the absolute sample index only, so its runs are reproducible, and do not
 depend on where a run starts.
-\item {\bf The variance record} is not computed inside the filler. After every block, the filler publishes
-its state $(V_f, D_f, W_f)$, an array of shape $(3, 16384)$ per beam, and the driver computes the record from it on the host
-({\tt variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf}
+\item {\bf The variance record} is not computed inside the filler. The filler publishes
+$V_f$ and $W_f$ (the global arrays {\tt V} and {\tt W}), and {\tt BonsaiSnrmapWeights} computes the record from them on the host
+({\tt variance\_record()}), with its history in {\tt ChimeVarianceRingbuf}
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
 from zero (the prelude of \S\ref{sec:cf_offline}). The prelude's length is set by the filler's
@@ -1317,12 +1318,12 @@ file, an array, or a constant.
 
 \subsection{Pirate notes}
 
-{\tt ChimeOfflineDedisperser} searches one beam of saved data ({\tt pirate\_frb
-cfrb run\_acq}): the RFI chain, which ends in the mask filler ({\tt ChimePreDedisperser}), then
-{\tt ChimeDedisperser} with bonsai's running normalization (\S\ref{sec:cf_normalization}), into a
-run directory of triggers (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
+{\tt ChimeOfflineDedisperser} searches saved data ({\tt pirate\_frb
+cfrb run\_acq}) with one chain of transforms: the RFI removal, the mask filler, bonsai's running normalization
+(\S\ref{sec:cf_normalization}), and {\tt ChimeDedisperser}. The results are a
+run directory of triggers per beam (Fig.~\ref{fig:cf_pirate}). It shortens the startup with a variant of the
 two-pass idea. Before
-the data, the front end is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm p})$ of the data
+the data, the chain is fed a {\em prelude}: the first $\min(T, 2\tau_{\rm p})$ of the data
 (at most 800 s, with the filler's $\tau_{\rm p} = 400$ s of \S\ref{sec:cf_mask_filler}), played
 backwards (the files in reverse order, each reversed in time), with
 timestamps that end where the data begin. The mask filler, whose rules work the same either way
@@ -1374,13 +1375,14 @@ on the same files, as a reference ({\tt misc/chimefrb/02-run-oldpipe.py}).
 \label{sec:cf_pirate}
 
 Pirate's port runs the search of \S\ref{sec:cf_decode}--\S\ref{sec:cf_trigger_mask} on saved data,
-one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). For each block $\ell$
-of 4096 samples, the work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
+one beam at a time ({\tt ChimeOfflineDedisperser}, \S\ref{sec:cf_offline}). The search is one chain of transforms, which
+{\tt ChimePipeline} runs on each block $\ell$ of 4096 samples. Three yaml files describe it: the pipeline file (the list of transforms),
+the rfi file (the RFI removal at 1K, which the pipeline file includes), and the dedispersion file. See {\tt
+configs/chimefrb/README.md}. The work falls into three parts, shown in Fig.~\ref{fig:cf_pirate}:
 \begin{itemize}
-\item the {\em pre-dedisperser} ({\tt ChimePreDedisperser}, on the GPU): decoding, and the RFI
-chain at 1K and 16K, which ends in the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}),
-with the RFI mask at 1K throughout, one bit per coarse channel and sample; one yaml file
-describes the whole chain, the filler included;
+\item the {\em pre-dedisperser} (on the GPU): decoding, and the RFI
+removal and detrending at 1K and 16K, up to the mask filler (\S\ref{sec:cf_decode}--\S\ref{sec:cf_mask_filler}),
+with the RFI mask at 1K throughout, one bit per coarse channel and sample;
 \item the {\em dedisperser} ({\tt ChimeDedisperser}, on the GPU): the trees, peak finding with the
 weights $\omega_{dsp}$, and coarse-graining (\S\ref{sec:cf_dedispersion}--\S\ref{sec:cf_peak_finding});
 \item the {\em normalization} ({\tt BonsaiSnrmapWeights}, on the CPU): the variance record, the

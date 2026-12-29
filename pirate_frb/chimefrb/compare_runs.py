@@ -6,8 +6,8 @@ beam, paired by name. Any pair works: the old pipeline against pirate, pirate ag
 (other configs, flags or seeds), the old pipeline against itself. Everything here goes through
 the readers' common accessors, so nothing depends on which code made a run, or on its config.
 
-Two runs of the same files can differ in length: a run of pirate whose RFI chain has
-postpadding ('run_acq --nt-postpadding') does not process the last block of the files, so it
+Two runs of the same files can differ in length: a run of a pirate pipeline with
+postpadding (nt_postpadding in the pipeline file) does not process the last block of the files, so it
 has one chunk fewer than a run without. Such runs are compared over the chunks both have
 (check_pair()), and the report says how many were left out.
 

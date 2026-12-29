@@ -227,8 +227,8 @@ million): the same kind of threshold decisions, mostly whole time samples across
 coarse channels.
 
 The GPU counterpart, running pirate's ported chain instead of the old code, is
-`pirate_frb cfrb reproduce_rfimask`, with the same file rules and the same report.  If the
-chain has postpadding (the yml root key `nt_postpadding`, or `--nt-postpadding`), each block
+`pirate_frb cfrb reproduce_rfimask <acqdir> configs/chimefrb/rfi_21_03_07_original.yml`, with the
+same file rules and the same report.  With postpadding (`--nt-postpadding P`; the default is 0), each block
 is run with the data after it as context, so the last block, which has none, is not processed:
 its files are listed, and not compared.
 
@@ -329,41 +329,39 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 ## Pirate's whole search of saved data
 
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
-(`ChimeOfflineDedisperser`): decode and the RFI chain, which ends in the mask filler
-(`ChimePreDedisperser`), then `ChimeDedisperser` normalized by bonsai's running estimator
-(`BonsaiSnrmapWeights`, appended to the chain, with its trigger mask), into one run directory per
-beam that `ChimeRunReader` reads:
+(`ChimeOfflineDedisperser`), into one run directory per beam that `ChimeRunReader` reads.  What it does is described
+by a pipeline file.  The three pipelines in `configs/chimefrb/` (see the README there) all consist of the RFI removal, a mask filler,
+bonsai's running estimator (`BonsaiSnrmapWeights`, with its trigger mask), and `ChimeDedisperser`:
 
-    python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]
-            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--nt-postpadding P]
-            [--no-rfimask] [-g GPU] [-v]
+    python -m pirate_frb cfrb run_acq <pipeline_yml> <acqdir> ... --outdir DIR --dedispersion YML
+            [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
 
-    # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude:
-    #   python -m pirate_frb cfrb run_acq /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* \
+    # e.g. all twelve beams of B0458+46, without and with subbands, and without the prelude, with the pipeline
+    # that is closest to the old one:
+    #   python -m pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai_original.yml \
+    #       /scratch/tweiss_rfi/frb_B0458+46_2026-07-08-10-56/beam_* --dedispersion configs/chimefrb/dedisperser_nosb.yml \
     #       --outdir /scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56/running/nosb
-    #   ... --config configs/chimefrb/dedisperser_sb.yml --outdir .../running/sb
+    #   ... --dedispersion configs/chimefrb/dedisperser_sb.yml --outdir .../running/sb
     #   ... --no-prelude --outdir .../running_noprelude/nosb
 
 The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
-pirate's block k is the old pipeline's chunk k.  The defaults are `dedisperser_nosb.yml`, the
-production RFI chain (`rfi_21_03_07.yml`), and the prescale 1e-4.  The mask filler is the last
-element of the `--rfi` chain (`BonsaiMaskFiller`, with bonsai's production timescales in
-`configs/chimefrb/`), and a chain without one is refused.  Before the data, the front end is fed
+pirate's block k is the old pipeline's chunk k.  The prescale is 1e-4.  Before the data, the pipeline is fed
 a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played backwards: 800 s
-for the default chain, whose filler has a prelude_timescale of 400 s), so that the filler's slow
+for the pipelines in `configs/chimefrb/`, whose filler has a prelude_timescale of 400 s), so that the filler's slow
 weights have settled when the data start; `--no-prelude` starts the whole search from zero at
-the first data block, as bonsai did.  With postpadding (`--nt-postpadding P`, or the chain
-file's root key `nt_postpadding`), the RFI chain sees each block followed by the P samples after
+the first data block, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
+`pipeline_fake_bonsai_original.yml` and 1024 in the other two), the transforms see each block followed by the samples after
 it, so the last block, which has none, is not searched: the run has one chunk fewer than the old
 pipeline's, its `files.txt` and `rfimask.npy` cover the searched blocks, and the manifest lists
-the last block's files (`inputs.files_without_postpadding`).  The run directory keeps
+the last block's files (`inputs.files_without_postpadding`).  The manifest also has the texts of the three yaml files.  The run
+directory keeps
 `coarse_snr` unmasked, with the argmax tokens, in `snrmap.asdf` (pirate's snrmap file,
 `notes/snrmap_format.md`), and adds the trigger mask and the estimator's state per block
 (`ChimeRunReader.coarse_snr()` applies the mask), and the manifest the percentage of trigger
 cells the mask zeroes after the burn-in (`ChimeRunReader.trigger_mask_percentage()`, also
-printed in the summary line).  Every run also saves the RFI chain's mask of each data file,
+printed in the summary line).  Every run also saves the mask of the RFI removal for each data file,
 `rfimask.npy`, bit-packed as in the files and as in the old pipeline's `rfimask.npy`, so the two
-chains' masks compare byte for byte (`ChimeRunReader.rfimask()`; 100 MB per beam; `--no-rfimask`
+codes' masks compare byte for byte (`ChimeRunReader.rfimask()`; 100 MB per beam; `--no-rfimask`
 leaves it out; runs made before 2026-12-13 do not have it).  The class docstrings have the
 details.  A beam takes about 22 s without subbands and 27 s with them (8 s of it the prelude),
 and 7 GB of GPU memory (8 GB with subbands), and writes 1.36 GB (1.44 GB with subbands), almost
@@ -373,8 +371,9 @@ all of it triggers.
 recorded in the manifest's `format_version`, or with per-tree files of the wrong shape. Such
 runs have to be regenerated.
 
-Each beam's `manifest['inputs']['command']` records the command that made it. Two parts of it
-should not be reused as they stand:
+Each beam's `manifest['inputs']['command']` records the command that made it. If it has `--config` and a chain file `rfi_21_03_*.yml`, the
+run is from before 2026-12-29, when a pipeline was described by one file. Then "Older names" in `configs/chimefrb/README.md` says
+which files to use now. Two parts of the command should not be reused as they stand:
 
 - **`command[0]`** is the path of the `__main__.py` that ran, which may be another checkout.
   Run `python -m pirate_frb` followed by `command[1:]`, from this repository.

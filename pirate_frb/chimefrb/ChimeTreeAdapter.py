@@ -21,7 +21,7 @@ class ChimeTreeAdapter:
     It builds nothing itself: :class:`BonsaiSnrmapWeights` builds the transfer matrix, the
     variance record and one estimator per tree from its outputs, and runs the per-chunk loop
     (``weights()`` for the next chunk, ``mask_rows()`` for this one's triggers). So does
-    :class:`ChimeRunningWeights`, outside of a chain.
+    :class:`ReferenceBonsaiSnrmapWeights`, outside of a chain.
 
     **The conventions.** One estimator iteration is one chunk, so ``nt_iter`` is the tree's
     samples per chunk, and the record gets one entry per chunk.

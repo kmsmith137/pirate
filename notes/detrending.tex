@@ -664,6 +664,24 @@ With these values, the fit window has $N_w = 5632$ samples and $J_t = 11$ time i
 coefficients per channel and $N_b = 14$ frequency coefficients per sample: at 16384 channels, $393{,}216$ and $78{,}848$
 in total.
 
+{\bf Names of the CHIME pipelines.} Results on real data in these notes are from pirate's search of CHIME data, with the
+following pipelines. The files are in {\tt configs/chimefrb}, and its {\tt README.md} describes them.
+\begin{center}
+\small
+\begin{tabular}{l l l}
+\toprule
+name & pipeline file & rfi file \\
+\midrule
+07 (chain a) & {\tt pipeline\_fake\_bonsai\_original.yml} & {\tt rfi\_21\_03\_07\_original.yml} \\
+07b (chain b) & {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} (*) \\
+07c (chain c) & {\tt pipeline\_fake\_bonsai.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} (*) \\
+07d & {\tt pipeline\_fake\_bonsai.yml} & {\tt rfi\_21\_03\_07\_nested\_box.yml} \\
+\bottomrule
+\end{tabular}
+\end{center}
+(*) Without the four {\tt GpuNestedBoxClipper}s in this file. 07b and 07c have the joint detrender in two places: inside the RFI removal, at 1024 channels, and after it, at 16384. In 07c the
+second one is part of {\tt MaskFillingJointDetrender}. Chain a' is 07 with a postpadding of 1024 samples.
+
 \subsection{The fit window and the persistent state}
 \label{sec:jd_window}
 
@@ -1226,10 +1244,10 @@ weights and noise of uniform variance, no output sample with variance above the 
 
 {\tt MaskFillingJointDetrender} is a chimefrb transform (a {\tt GpuTransform}). It carries out the posterior-sample
 fill of \S\ref{sec:proj_fill}, with the regularized noise model of Appendix~\ref{app:reg} and the outer operator of
-\S\ref{sec:pipeline}, using the joint spline fit of \S\ref{sec:jd} three times. It is the last element of the chain
-{\tt configs/chimefrb/rfi\_21\_03\_07c.yml}, where it replaces the pair {\tt GpuJointDetrender} + {\tt
-BonsaiMaskFiller} that ends {\tt rfi\_21\_03\_07b.yml}. (The command {\tt pirate\_frb cfrb mask\_filling\_chain} makes 07c
-from 07b.) The {\tt RfiMaskPipeline} before it is 07b's. Its code:
+\S\ref{sec:pipeline}, using the joint spline fit of \S\ref{sec:jd} three times. In pirate's CHIME pipelines, it comes right
+after the RFI removal: {\tt configs/chimefrb/pipeline\_fake\_bonsai.yml} has it in place of the pair {\tt GpuJointDetrender} + {\tt
+BonsaiMaskFiller} of {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}. These notes call the pipelines 07, 07b, 07c and 07d
+(see the table in \S\ref{sec:jd_overview}). The code of the class:
 \begin{center}
 \small
 \begin{tabular}{l p{0.37\textwidth}}
@@ -1259,8 +1277,8 @@ file & contents \\
   $(V_f, D_f, W_f)$ of each channel, where $V_f$ is the variance, $W_f$ follows the unmasked
   fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler}); the raw lookback
   (\S\ref{sec:jd_window}); and $V$ and $W$ on the lookback's 32-sample segments;
-\item the beam ids and {\tt t0} (from the {\tt PipelineContext}) and the chain file's {\tt seed}, which key the counter-based random numbers, and
-  {\tt dt\_sample}, from the chain reader;
+\item the beam ids and {\tt t0} (from the {\tt PipelineContext}) and the pipeline file's {\tt seed}, which key the counter-based random numbers, and
+  {\tt dt\_sample}, from the dedispersion config;
 \item yaml parameters:
   \begin{itemize}
   \item the spline geometry: {\tt nt\_node}, {\tt nfreq\_intervals} (512 and 6 in 07c);
@@ -1276,8 +1294,8 @@ file & contents \\
 \item the intensity, replaced by $x = {\cal O} z$ on the padded block (the unpadded part goes on to dedispersion): data
   whose only weights are the slowly varying $W_{ft}$, and whose statistics do not depend on the mask (Theorem E,
   Proposition R);
-\item the global array {\tt bonsai\_varest}, a copy of $(V_f, D_f, W_f)$ after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
-  normalization uses (bonsai's normalization, unchanged);
+\item the global arrays {\tt V} and {\tt W}, i.e.\ $V_f$ and $W_f$ in each 32-sample segment, from which {\tt BonsaiSnrmapWeights}
+  computes the variance record $W^2 V$ that the trigger normalization uses (bonsai's normalization, unchanged);
 \item the RFI mask, unchanged except after a failed fit;
 \item the pstate for the next block.
 \end{itemize}
@@ -1500,7 +1518,8 @@ POC=/home/kmsmith/ch/scratch/spline_detrender_poc        # the proof of concept 
 export CAP=/scratch/kmsmith/detrending_notes/k4cap       # capture of chain b's inputs (15 GB, local)
 \end{verbatim}
 \end{footnotesize}
-Scripts that use pirate run from {\tt cd \$ALT} with {\tt \$PY -I}. The proof-of-concept scripts use {\em its own}
+Scripts that use pirate run from {\tt cd \$ALT} with {\tt \$PY -I}. Two of them, {\tt k4\_chain\_b.py} and {\tt chain\_b\_light.py},
+need a source tree of pirate at commit 90dde5fd, since the class that runs a chain, and the yaml files, have changed since then. The proof-of-concept scripts use {\em its own}
 kernels (CHORD-like geometry: 32768 channels, 2048 mask channels, a 3072-sample window of which 2048 are output, 14
 time and 16 frequency coefficients), not pirate's; pirate recipes use CHIME's geometry (16384 or 1024 channels,
 \S\ref{sec:jd_overview}). Some scripts need the capture {\tt \$CAP}; it is remade in 21 s by
@@ -1509,7 +1528,7 @@ time and 16 frequency coefficients), not pirate's; pirate recipes use CHIME's ge
 cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I $R/k5/k4_chain_b.py $CAP
 \end{verbatim}
 \end{footnotesize}
-which runs chain b through {\tt ChimePreDedisperser} on 12 ``trace'' blocks and 3 runs of 3 consecutive blocks, from
+which runs chain b (up to its mask filler) on 12 ``trace'' blocks and 3 runs of 3 consecutive blocks, from
 six CHIME beams, and saves each joint detrender's inputs and outputs. ``Leak'' is the largest output sample
 when the input is an in-model baseline with no noise (it should be 0), in units of the noise rms, with channel
 offsets of 7 noise rms.

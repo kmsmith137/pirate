@@ -472,7 +472,7 @@ PYFILES = \
   pirate_frb/chimefrb/ChimeDedisperser.py \
   pirate_frb/chimefrb/ChimeTreeAdapter.py \
   pirate_frb/chimefrb/ChimeOfflineDedisperser.py \
-  pirate_frb/chimefrb/ChimeRunningWeights.py \
+  pirate_frb/chimefrb/ReferenceBonsaiSnrmapWeights.py \
   pirate_frb/chimefrb/BonsaiSnrmapWeights.py \
   pirate_frb/chimefrb/TreeGeometry.py \
   pirate_frb/chimefrb/ChimeRunWriter.py \
@@ -495,7 +495,6 @@ PYFILES = \
   pirate_frb/chimefrb/test_chime_dedisperser_kernels.py \
   pirate_frb/chimefrb/test_chime_dequantization_kernel.py \
   pirate_frb/chimefrb/test_chime_offline_dedisperser.py \
-  pirate_frb/chimefrb/test_chime_running_weights.py \
   pirate_frb/chimefrb/test_chime_transfer_matrix.py \
   pirate_frb/chimefrb/test_chime_tree_adapter.py \
   pirate_frb/chimefrb/test_chime_variance_estimator.py \

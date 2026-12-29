@@ -1,9 +1,7 @@
-"""ChimeRunningWeights: bonsai's running variance estimator for one beam of pirate's
-dedisperser, updated once per chunk: the peak-finding weights for the next chunk, and the
-trigger mask of this one.
+"""ReferenceBonsaiSnrmapWeights: what the transform BonsaiSnrmapWeights computes, outside of a chain, and in
+bonsai's order: one update after each chunk.
 
-The tests are test_chime_running_weights.py: the class against its four pieces run by hand, and
-running weights on Gaussian noise through ChimeDedisperser.
+Used by test_chime_offline_dedisperser.py.
 """
 
 import numpy as np
@@ -14,13 +12,13 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 
 
-class ChimeRunningWeights:
-    """Bonsai's running normalization for one beam of :class:`ChimeDedisperser`
-    (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
+class ReferenceBonsaiSnrmapWeights:
+    """The reference for :class:`BonsaiSnrmapWeights`, for tests. Bonsai's running normalization for one beam of
+    :class:`ChimeDedisperser` (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
     measured variance of the dedisperser's output, the peak-finding weights for the NEXT chunk, and the rows of THIS
     chunk's ``coarse_snr`` to zero (the trigger mask). Usage::
 
-        rw = ChimeRunningWeights(config)
+        rw = ReferenceBonsaiSnrmapWeights(config)
         for each chunk:
             ... dedisperse, with the weights rw.weights[itree] (for the first chunk: zeros)
             vbar = variance_record(V, W, rw.nfreq_bins)    # the mask filler's V and W after the chunk
@@ -60,6 +58,9 @@ class ChimeRunningWeights:
 
     Every update replaces these arrays with new ones, so references to an earlier chunk's stay
     valid.
+
+    One difference from BonsaiSnrmapWeights: a row is also masked where the measured variance is exactly 0. (The transform
+    computes the trigger mask before the chunk is dedispersed, when this is not known yet.)
     """
 
     def __init__(self, config, *, nfreq_bins=16, nbins=8, nclip0=32):
@@ -115,17 +116,17 @@ class ChimeRunningWeights:
         """
         vbar = np.asarray(vbar, dtype=np.float64)
         if vbar.shape != (self.nfreq_bins,):
-            raise ValueError(f'ChimeRunningWeights.update(): expected vbar of shape ({self.nfreq_bins},), got {vbar.shape}')
+            raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): expected vbar of shape ({self.nfreq_bins},), got {vbar.shape}')
         if not np.all(np.isfinite(vbar) & (vbar >= 0)):
-            raise ValueError('ChimeRunningWeights.update(): expected vbar to be finite and >= 0')
+            raise ValueError('ReferenceBonsaiSnrmapWeights.update(): expected vbar to be finite and >= 0')
         if len(output_variance) != self.ntrees:
-            raise ValueError(f'ChimeRunningWeights.update(): expected {self.ntrees} output_variance arrays (one per tree),'
+            raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): expected {self.ntrees} output_variance arrays (one per tree),'
                              f' got {len(output_variance)}')
 
         m = [self.transfer_matrix.binned_mean_square(i, x, 1) for (i, x) in enumerate(output_variance)]
         for (i, x) in enumerate(m):
             if not np.all(np.isfinite(x) & (x >= 0)):
-                raise ValueError(f'ChimeRunningWeights.update(): tree {i}\'s output_variance has values that are negative, inf or nan')
+                raise ValueError(f'ReferenceBonsaiSnrmapWeights.update(): tree {i}\'s output_variance has values that are negative, inf or nan')
 
         self.vrb.push(vbar)
         for (est, x) in zip(self.estimators, m):

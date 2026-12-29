@@ -1,26 +1,33 @@
-"""Pieces of the old CHIME FRB search, ported to pirate: a reader for its msgpack data files (one
-at a time with ``AssembledChunk``, or a whole list, several at once, with
-``AssembledChunkReader``), GPU ports of the transforms in its production RFI chain (each with a
-numpy reference), bonsai's mask filler as the chain's last transform (``BonsaiMaskFiller``,
-which runs the kernel ``BonsaiMaskFillingKernel``), the detrender that also fills the mask, which
-can take its place (``MaskFillingJointDetrender``, not part of the old code), and the two containers that chain them --
-Pipeline and RfiMaskPipeline -- which read the old json configs and read/write a yaml format of
-their own. Also bonsai's running variance estimator (``ChimeVarianceRingbuf``,
-``ChimeVarianceEstimator``), which normalizes the dedisperser's output, its transfer matrix for
-pirate's trees (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
-(``ChimeTreeAdapter``), the estimator as a transform (``BonsaiSnrmapWeights``) or outside of a
-chain (``ChimeRunningWeights``), the dedisperser, the last transform of a chain
-(``ChimeDedisperser``), and the driver that searches one beam of saved
-data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeRunReader``
-reads, and ``ChimeRunWriter`` writes). ``BonsaiRunReader`` reads the old pipeline's run
-directories, with the accessors ``ChimeRunReader`` has too; ``show_run.py`` reports on a run of
+"""Pieces of the old CHIME FRB search, ported to pirate, and new ones, combined into pipelines that search
+CHIME's saved data.
+
+A pipeline is a chain of transforms, launched on one block of data after another:
+
+- *RFI removal*: GPU ports of the transforms of the old search (each with a numpy reference), and new ones
+  (``GpuNestedBoxClipper``, ``GpuJointDetrender``), inside an ``RfiMaskPipeline``.
+- *Mask filling*: bonsai's mask filler (``BonsaiMaskFiller``, which runs the kernel
+  ``BonsaiMaskFillingKernel``), or a detrender that also fills the mask (``MaskFillingJointDetrender``, not part of the
+  old code).
+- *The peak finder's weights*: bonsai's running variance estimator (``BonsaiSnrmapWeights``), which normalizes the
+  dedisperser's output. Its parts are ``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``, ``ChimeTransferMatrix`` and
+  ``ChimeTreeAdapter``.
+- *Dedispersion and peak finding*: ``ChimeDedisperser``.
+
+Three yaml files describe a pipeline (``ChimePipelineConfig``). Those of our pipelines are in ``configs/chimefrb/``, with a
+README.
+
+Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
+``AssembledChunkReader`` for a list); ``ChimePipeline``, which runs a chain on a stream of these; and
+``ChimeOfflineDedisperser`` (``pirate_frb cfrb run_acq``), which searches saved data and writes a run directory per
+beam (``ChimeRunWriter``, ``ChimeRunReader``). ``BonsaiRunReader`` reads the old pipeline's run
+directories, with the accessors ``ChimeRunReader`` has too. ``show_run.py`` reports on a run of
 either code (``pirate_frb cfrb show_run``) and ``compare_runs.py`` compares two
 (``pirate_frb cfrb compare_runs``), both built on ``run_helpers.py``.
 
 Every transform is a subclass of ``GpuTransform`` (the interface is stated in
 ``utils.py``); one written in python subclasses ``GpuPythonTransform``, and the
 worked example ``ExamplePythonTransform`` shows how. One that RUNS other transforms
-subclasses ``GpuContainerBase``, as the two containers do.
+subclasses ``GpuContainerBase``, as ``Pipeline`` and ``RfiMaskPipeline`` do.
 
 Where things live: the ported transforms and kernels are C++, bound with pybind11, and
 their python side (the method injections) is in ``cpp_transforms.py``, except for the three
@@ -47,7 +54,7 @@ from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClippe
 # Three more classes with injections in files of their own, none of them a transform. The reader
 # (iteration, the context manager) and the kernel that turns a chunk into the (intensity,
 # rfi_mask) pair a chain runs on are steps before a chain; the kernel that fills the masked
-# samples with noise is what the transform BonsaiMaskFiller (above), a chain's last link, runs.
+# samples with noise is what the transform BonsaiMaskFiller (above) runs.
 from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
@@ -119,18 +126,14 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 # pirate_frb.chimefrb.ChimeDedisperser.
 from .ChimeDedisperser import ChimeDedisperser
 
-# The running estimator for one beam of the dedisperser, updated once per chunk: the record, the
-# transfer matrix, one estimator per tree, and the adapter, with the weights for the next chunk
-# and the trigger mask of this one as its outputs.
-from .ChimeRunningWeights import ChimeRunningWeights
-
-# The same as a transform, before the dedisperser: it computes a block's weights and trigger mask
+# The running estimator as a transform, before the dedisperser: it computes a block's weights and trigger mask
 # before the block is dedispersed, and reads the variance that the dedisperser measured in the
-# previous block.
+# previous block. The reference does the same outside of a chain, for tests.
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
+from .ReferenceBonsaiSnrmapWeights import ReferenceBonsaiSnrmapWeights
 
-# One beam of CHIME's saved data through all of the above (front end, dedisperser, running
-# weights), into a run directory; the writer of its per-chunk arrays; and the readers of run
+# The driver that searches CHIME's saved data with a pipeline, one beam after another, into a run directory
+# per beam; the writer of its per-chunk arrays; and the readers of run
 # directories, pirate's and the old pipeline's (misc/chimefrb/02-run-oldpipe.py), with the
 # accessors they share (TreeGeometry describes one tree in those shared terms). The readers
 # need no GPU, and BonsaiRunReader not even the old pipeline built.
