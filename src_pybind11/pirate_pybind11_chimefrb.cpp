@@ -29,6 +29,7 @@
 //     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
 //     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
 //   - MaskFillingJointDetrender: as BonsaiMaskFiller, and launch_for_test() gets a python form.
+//   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
 // the steps that surround a chain rather than links in it -- and each with its injections in
@@ -70,6 +71,7 @@
 #include "../include/pirate/chimefrb/JointDetrender.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
+#include "../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
@@ -190,6 +192,24 @@ struct PyGpuTransform : public GpuTransform
         f(intensity, rfi_mask, py::arg("bonsai_varest") = v, py::arg("pstate") = p, py::arg("scratch") = s,
           py::arg("beam_id") = beam_id, py::arg("t0") = t0,
           py::arg("stream_ptr") = reinterpret_cast<uintptr_t>(stream));
+    }
+
+    // Called by the PipelineContext constructor. A python class that declares no arrays doesn't define this
+    // method, and then the C++ default is called.
+    //
+    // The context is passed by reference: with the default policy, python would get a copy of it (or an
+    // error, since PipelineContext is noncopyable), and the declarations would be lost. While its constructor
+    // runs, the context has no python object yet. So the python method gets a temporary one, which doesn't own
+    // the context, and must not be kept.
+    void declare_arrays(PipelineContext &ctx) override
+    {
+        py::gil_scoped_acquire gil;
+
+        py::function f = py::get_override(static_cast<const GpuTransform *>(this), "declare_arrays");
+        if (f)
+            f(py::cast(&ctx, py::return_value_policy::reference));
+        else
+            GpuTransform::declare_arrays(ctx);
     }
 };
 
@@ -646,6 +666,124 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
 
+    // PipelineArray: python only sees T=void. A copy is as good as the original, since it's a description.
+    py::class_<PipelineArray<void>>(m, "PipelineArray",
+        "The description of one array in a :class:`PipelineContext`. It holds no memory: the array itself\n"
+        "is ``ctx[a]``.\n"
+        "\n"
+        "A transform gets its PipelineArrays from the methods :meth:`GpuTransform.add_scratch`,\n"
+        ":meth:`~GpuTransform.add_pstate`, :meth:`~GpuTransform.create_global` and\n"
+        ":meth:`~GpuTransform.attach_global`, and keeps them as attributes.\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``kind`` (str) -- ``'scratch'``, ``'pstate'`` or ``'global'``.\n"
+        "- ``dtype`` (numpy.dtype), ``shape`` (tuple).\n"
+        "- ``array_name`` (str), and ``class_name`` (str) -- the transform that declared the array (for a\n"
+        "  global, its creator).\n"
+        "- ``offset`` (int) -- in bytes, in the context's memory block for this kind.\n")
+
+        .def_property_readonly("kind", [](const PipelineArray<void> &self) { return kind_to_string(self.kind); })
+        .def_readonly("dtype", &PipelineArray<void>::dtype)
+        .def_property_readonly("shape", [](const PipelineArray<void> &self) { return py::tuple(py::cast(self.shape)); })
+        .def_readonly("array_name", &PipelineArray<void>::array_name)
+        .def_readonly("class_name", &PipelineArray<void>::class_name)
+        .def_readonly("offset", &PipelineArray<void>::offset)
+        ;
+
+    // PipelineContext: Python injections in cpp_transforms.py:
+    //   - poison_for_test: converts stream=None to the current cupy stream
+    //
+    // The python name of operator[] is __getitem__. The constructor keeps the GIL, since it calls the
+    // declare_arrays() of python transforms.
+    py::class_<PipelineContext>(m, "PipelineContext",
+        "Owns the GPU arrays of a chain of transforms, except the intensity and the RFI mask (which are\n"
+        "arguments of :meth:`GpuTransform.launch`). There are three kinds:\n"
+        "\n"
+        "- **scratch**: workspace. Private to the transform that declares it. Contains garbage at the start of\n"
+        "  a launch, since the transforms of a chain share the memory.\n"
+        "- **pstate** (\"persistent state\"): private to the transform that declares it. Zero before the first\n"
+        "  launch, and kept from one launch to the next.\n"
+        "- **global**: an array with a name, which one transform creates, and later transforms (and the code\n"
+        "  that launches the chain) can read. Undefined at the start of a launch. Its creator writes all of it\n"
+        "  in every launch, and nobody else modifies it.\n"
+        "\n"
+        "Each transform declares its arrays in ``declare_arrays()`` (see :class:`GpuPythonTransform`).\n"
+        "\n"
+        "Usage::\n"
+        "\n"
+        "    chain = Pipeline(...)               # or any other GpuTransform\n"
+        "    ctx = PipelineContext(chain)        # calls declare_arrays() of all transforms, in order\n"
+        "    ctx.allocate()\n"
+        "\n"
+        "    for (...):                          # blocks of data, in time order\n"
+        "        ctx.beam_ids = [...]\n"
+        "        ctx.t0 = ...\n"
+        "        chain.launch(intensity, rfi_mask, ctx)\n"
+        "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
+        "\n"
+        "A transform can only be used in one context, and a context for one stream of blocks: to start again\n"
+        "from \"no history\", make a new chain and a new context. One thread at a time may use the context. If\n"
+        "a launch raises an exception, then the context can't be used again.\n"
+        "\n"
+        "``ctx[a]`` is the array that the :class:`PipelineArray` ``a`` describes: a cupy array which is a view of\n"
+        "the context's memory.\n"
+        "\n"
+        "Attributes that are set before each launch, to tell the transforms about the block:\n"
+        "\n"
+        "- ``t0`` (int) -- absolute index (counted from FPGA count 0) of the time sample ``intensity[:,:,0]``;\n"
+        "  -1 (the default) means unknown.\n"
+        "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
+        "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
+        "\n"
+        "For ``declare_arrays()`` of a container, i.e. a transform that runs others (:class:`GpuContainerBase`):\n"
+        "\n"
+        "- ``scratch_pos`` (int) -- where the next scratch array starts, in bytes. The elements of a container\n"
+        "  run one after another, so they can use the same memory: the container saves the value before the\n"
+        "  first element is declared, and sets it again before each of the others.\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``cuda_device_id`` (int) -- the chain's.\n"
+        "- ``is_allocated`` (bool).\n"
+        "- ``scratch_nbytes``, ``pstate_nbytes``, ``global_nbytes`` (int) -- sizes of the memory blocks. They can\n"
+        "  be used before :meth:`allocate`.\n")
+
+        .def(py::init<GpuTransform &>(), py::arg("chain"),
+            "Calls ``declare_arrays()`` of the chain (a :class:`GpuTransform`). Does not allocate GPU memory.")
+
+        .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
+            "Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with ``cuda_device_id`` as\n"
+            "the current device. Synchronizes, so the first launch can be on any stream.")
+
+        .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
+        .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
+            "The global with this name, as a cupy array. Raises an exception if there is none.\n"
+            "\n"
+            "A global that is created inside an :class:`RfiMaskPipeline` is not visible.")
+        .def("has_global", &PipelineContext::has_global, py::arg("name"),
+            "Whether there is a global with this name. Can be used before :meth:`allocate`.")
+
+        .def("push_globals", &PipelineContext::push_globals,
+            "For ``declare_arrays()`` of a container: until :meth:`pop_globals`, transforms have globals of their\n"
+            "own. They can't see those that were created before, and what they create can't be seen afterwards.")
+        .def("pop_globals", &PipelineContext::pop_globals, "See :meth:`push_globals`.")
+
+        .def("poison_for_test", [](PipelineContext &self, uintptr_t stream_ptr) {
+                self.poison_for_test(reinterpret_cast<cudaStream_t>(stream_ptr));
+            },
+            py::arg("stream_ptr"), py::call_guard<py::gil_scoped_release>())
+
+        .def_readwrite("t0", &PipelineContext::t0)
+        .def_readwrite("beam_ids", &PipelineContext::beam_ids)
+        .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
+        .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
+        .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
+        .def_property_readonly("scratch_nbytes", &PipelineContext::scratch_nbytes)
+        .def_property_readonly("pstate_nbytes", &PipelineContext::pstate_nbytes)
+        .def_property_readonly("global_nbytes", &PipelineContext::global_nbytes)
+        ;
+
     // GpuTransform: the base class of every transform. Python injections in
     // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
     // (option 2 in notes/docstrings.md): the keyword-only launch() and its None conventions, the
@@ -693,6 +831,43 @@ void register_chimefrb_bindings(pybind11::module &m)
             "and pstate may be None (an empty array), and beam_id and t0 are integers (-1 for unknown).\n"
             "Python callers use the injected launch(intensity, rfi_mask, *, scratch, bonsai_varest=None,\n"
             "pstate=None, beam_id=None, t0=None, stream=None), which wraps this.")
+
+        // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
+        // is C++), but for the elements of the containers, which are python.
+        .def("declare_arrays", &GpuTransform::declare_arrays, py::arg("ctx"),
+            "Declares the arrays that the transform needs in ``ctx``, a :class:`PipelineContext`. Called once, by\n"
+            "the PipelineContext constructor. By default, a transform declares nothing.")
+
+        .def("add_scratch",
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+                return self.add_scratch<void> (ctx, name, dtype, shape);
+            },
+            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
+            "Declares a scratch array (see :class:`PipelineContext`), and returns a :class:`PipelineArray`. To be\n"
+            "called from ``declare_arrays()``, like the next three methods.\n"
+            "\n"
+            "The shape includes the beam axis, and dimensions can be zero. Within one transform, and one kind of\n"
+            "array, names must be unique.")
+        .def("add_pstate",
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+                return self.add_pstate<void> (ctx, name, dtype, shape);
+            },
+            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
+            "Declares a pstate array. See :meth:`add_scratch`.")
+        .def("create_global",
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+                return self.create_global<void> (ctx, name, dtype, shape);
+            },
+            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
+            "Declares a global that this transform writes. See :meth:`add_scratch`.")
+        .def("attach_global",
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype) {
+                return self.attach_global<void> (ctx, name, dtype, shape);
+            },
+            py::arg("ctx"), py::arg("name"), py::arg("shape") = py::none(), py::arg("dtype") = py::none(),
+            "Declares a global that this transform reads. An earlier transform of the same pipeline must have\n"
+            "created it, with the same shape and dtype. If they are omitted, then any shape or dtype is accepted\n"
+            "(see the ``shape`` and ``dtype`` of the :class:`PipelineArray` that is returned).")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and

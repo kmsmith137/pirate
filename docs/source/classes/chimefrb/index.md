@@ -51,6 +51,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 :width: 100%
 :class: chimefrb-classes
 
+* - [`PipelineContext`](PipelineContext.md)
+  - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from block to block, and named arrays that one transform passes to later ones.
 * - [`GpuTransform`](GpuTransform.md)
   - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the scratch and persistent-state sizes, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
@@ -255,6 +257,7 @@ GpuWiDownsamplingKernel
 GpuWrmsKernel
 MaskFillingJointDetrender
 Pipeline
+PipelineContext
 RfiMaskExtractor
 RfiMaskPipeline
 TreeGeometry

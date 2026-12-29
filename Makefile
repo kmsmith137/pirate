@@ -374,6 +374,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/MaskFillingJointDetrender.cu \
   src_lib/chimefrb/NestedBoxClipper.cu \
+  src_lib/chimefrb/PipelineContext.cpp \
   src_lib/chimefrb/PolynomialDetrender.cu \
   src_lib/chimefrb/SplineDetrender.cu \
   src_lib/chimefrb/StdDevClipper.cu \
@@ -501,6 +502,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_nested_box_clipper.py \
   pirate_frb/chimefrb/test_pipeline.py \
+  pirate_frb/chimefrb/test_pipeline_context.py \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pre_dedisperser.py \
@@ -694,6 +696,7 @@ HFILES = \
   include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/MaskFillingJointDetrender.hpp \
   include/pirate/chimefrb/NestedBoxClipper.hpp \
+  include/pirate/chimefrb/PipelineContext.hpp \
   include/pirate/chimefrb/PolynomialDetrender.hpp \
   include/pirate/chimefrb/SplineDetrender.hpp \
   include/pirate/chimefrb/StdDevClipper.hpp \

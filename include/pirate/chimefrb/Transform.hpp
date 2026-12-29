@@ -1,11 +1,16 @@
 #ifndef _PIRATE_CHIMEFRB_TRANSFORM_HPP
 #define _PIRATE_CHIMEFRB_TRANSFORM_HPP
 
+#include <map>
+#include <set>
 #include <string>
+#include <vector>
+#include <optional>
 #include <initializer_list>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
+#include "PipelineContext.hpp"
 #include "../constants.hpp"   // bytes_per_gpu_cache_line
 #include "../inlines.hpp"     // align_up()
 
@@ -242,6 +247,70 @@ struct GpuTransform
                                 ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                                 ksgpu::Array<float> &scratch, long beam_id, long t0,
                                 cudaStream_t stream) const = 0;
+
+    // declare_arrays(): declares the arrays that the transform needs in 'ctx' (PipelineContext.hpp), by
+    // calling the methods below, and keeps the PipelineArrays that they return. Called once, by the
+    // PipelineContext constructor, in the order in which the transforms of a chain are launched. By
+    // default, a transform declares nothing.
+    virtual void declare_arrays(PipelineContext &ctx);
+
+    // To be called from declare_arrays(). Shapes include the beam axis, and dimensions can be zero.
+    // Within one transform and one kind of array, names must be unique. If T=void, then call the version
+    // with a runtime 'dtype'.
+    //
+    // attach_global() is for a transform that reads a global. An earlier transform of the same pipeline must
+    // have created it, with the same shape and dtype. If the shape is omitted, then any shape is accepted (see
+    // the 'shape' member of the PipelineArray that is returned), and if also T=void, then any dtype.
+
+    template<typename T>
+    PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::scratch, name, ksgpu::Dtype::native<T>(), shape); }
+
+    template<typename T>
+    PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::scratch, name, dtype, shape); }
+
+    template<typename T>
+    PipelineArray<T> add_pstate(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::pstate, name, ksgpu::Dtype::native<T>(), shape); }
+
+    template<typename T>
+    PipelineArray<T> add_pstate(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::pstate, name, dtype, shape); }
+
+    template<typename T>
+    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::global, name, ksgpu::Dtype::native<T>(), shape); }
+
+    template<typename T>
+    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    { return _declare(ctx, PipelineArrayKind::global, name, dtype, shape); }
+
+    template<typename T>
+    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape = std::nullopt)
+    {
+        if constexpr (std::is_void_v<T>)
+            return _attach(ctx, name, ksgpu::Dtype(), shape);
+        else
+            return _attach(ctx, name, ksgpu::Dtype::native<T>(), shape);
+    }
+
+    template<typename T>
+    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::optional<std::vector<long>> &shape)
+    { return _attach(ctx, name, dtype, shape); }
+
+private:
+    // The names of the declared arrays, for each kind. A name that comes twice is an error, which also
+    // catches a transform that is used in two contexts, or twice in one chain.
+    std::map<PipelineArrayKind, std::set<std::string>> _declared_names;
+    void _record_name(PipelineArrayKind kind, const std::string &name);
+
+    PipelineArray<void> _declare(PipelineContext &ctx, PipelineArrayKind kind, const std::string &name,
+                                 ksgpu::Dtype dtype, const std::vector<long> &shape);
+
+    // An empty 'dtype' or 'shape' means "any".
+    PipelineArray<void> _attach(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype,
+                                const std::optional<std::vector<long>> &shape);
 };
 
 

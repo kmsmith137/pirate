@@ -266,6 +266,54 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Array<
 
 // -------------------------------------------------------------------------------------------------
 //
+// Declaring arrays in a PipelineContext
+
+
+void GpuTransform::declare_arrays(PipelineContext &ctx) { }
+
+
+void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)
+{
+    if (!_declared_names[kind].insert(name).second)
+        throw runtime_error(class_name + ": " + kind_to_string(kind) + " array '" + name + "' is declared twice. If"
+                            " declare_arrays() only declares it once, then this transform is used in two"
+                            " PipelineContexts, or twice in one chain: construct one transform for each use");
+}
+
+
+PipelineArray<void> GpuTransform::_declare(PipelineContext &ctx, PipelineArrayKind kind, const string &name,
+                                           Dtype dtype, const vector<long> &shape)
+{
+    _record_name(kind, name);
+    return ctx._declare(kind, class_name, name, dtype, shape);
+}
+
+
+PipelineArray<void> GpuTransform::_attach(PipelineContext &ctx, const string &name, Dtype dtype,
+                                          const optional<vector<long>> &shape)
+{
+    const string what = class_name + ".attach_global()";
+    ctx._check_declaring(what);
+    _record_name(PipelineArrayKind::global, name);
+
+    const PipelineArray<void> &a = ctx._find_global(what, name);
+    if ((!dtype.is_empty() && (dtype != a.dtype)) || (shape && (*shape != a.shape))) {
+        stringstream ss;
+        ss << what << ": expected global '" << name << "' to have";
+        if (!dtype.is_empty())
+            ss << " dtype " << dtype;
+        if (shape)
+            ss << (dtype.is_empty() ? "" : " and") << " shape " << _tuple_str(shape->size(), shape->data());
+        ss << ", but " << a.class_name << " created it with dtype " << a.dtype << " and shape "
+           << _tuple_str(a.shape.size(), a.shape.data());
+        throw runtime_error(ss.str());
+    }
+    return a;
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
 // ScratchLayout
 
 

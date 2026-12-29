@@ -2,9 +2,10 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. Six kinds of injection appear below,
+needs, with ksgpu.inject_methods, and re-exports them. Seven kinds of injection appear below,
 one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
-default on the two compute kernels' launch() and launch_masked(), the yaml / legacy-json
+default for PipelineContext.poison_for_test(), the same for the two compute kernels' launch()
+and launch_masked(), the yaml / legacy-json
 methods of the five ported RFI transforms, the yaml methods of GpuNestedBoxClipper, the
 constructor checks and yaml methods of GpuJointDetrender (these two are not ports, and have no
 legacy json form), and the constructor and yaml methods of the two mask fillers, BonsaiMaskFiller
@@ -32,7 +33,8 @@ import ksgpu
 
 from ..pirate_pybind11 import (BonsaiMaskFiller, GpuBadChannelMask, GpuIntensityClipper, GpuJointDetrender,
                                GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender)
+                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender,
+                               PipelineArray, PipelineContext)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -267,6 +269,30 @@ class GpuTransformInjections:
     def __repr__(self):
         return (f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
                 f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding})')
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# PipelineContext: owns the arrays that a chain of transforms declares. (PipelineArray has no injections.)
+
+
+@ksgpu.inject_methods(PipelineContext)
+class PipelineContextInjections:
+    # No class docstring here: PipelineContext's docstring lives in the pybind11 binding (option 1 in
+    # notes/docstrings.md).
+
+    # Save reference to C++ method
+    _cpp_poison_for_test = PipelineContext.poison_for_test
+
+    def poison_for_test(self, stream=None):
+        """For tests: fills scratch and globals with bytes 0xff, i.e. NaN for floating-point arrays, to
+        detect a transform that reads what it hasn't written. The pstate arrays are not touched.
+        Asynchronous on ``stream`` (default: the current cupy stream)."""
+        import cupy as cp
+
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        self._cpp_poison_for_test(stream.ptr)
 
 
 # -------------------------------------------------------------------------------------------------
