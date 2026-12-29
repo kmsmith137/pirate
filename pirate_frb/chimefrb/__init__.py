@@ -9,7 +9,8 @@ their own. Also bonsai's running variance estimator (``ChimeVarianceRingbuf``,
 ``ChimeVarianceEstimator``), which normalizes the dedisperser's output, its transfer matrix for
 pirate's trees (``ChimeTransferMatrix``), the conventions that connect it to pirate's trees
 (``ChimeTreeAdapter``), the dedisperser itself (``ChimeDedisperser``), the estimator wired to it
-one chunk at a time (``ChimeRunningWeights``), and the driver that searches one beam of saved
+as the last transform of a chain (``BonsaiSnrmapWeights``) or outside of a chain
+(``ChimeRunningWeights``), and the driver that searches one beam of saved
 data with all of these (``ChimeOfflineDedisperser``, whose run directory ``ChimeRunReader``
 reads, and ``ChimeRunWriter`` writes). ``BonsaiRunReader`` reads the old pipeline's run
 directories, with the accessors ``ChimeRunReader`` has too; ``show_run.py`` reports on a run of

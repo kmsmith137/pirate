@@ -91,8 +91,8 @@ class ChimeRunReader:
       (see :meth:`coarse_snr`), and the argmax tokens that say which trial won. In pirate's
       snrmap file format (:class:`SnrMapFile`, notes/snrmap_format.md).
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
-      each chunk (the same at every time of the weight grid): chunk c's are those from the
-      running estimator's update after chunk c-1.
+      each chunk (the same at every time of the weight grid). Chunk c's come from the Omega of
+      chunk c-1.
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
       chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
@@ -106,11 +106,12 @@ class ChimeRunReader:
       chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
       Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``).
 
-    From the running estimator (:class:`ChimeRunningWeights`), per chunk, from the update after
-    it, where the estimator has ``nbins`` DM bins:
+    From the running estimator (:class:`BonsaiSnrmapWeights`), per chunk, where the estimator has
+    ``nbins`` DM bins:
 
     - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
-      the chunk's ``coarse_snr`` is zeroed.
+      the chunk's ``coarse_snr`` is to be ignored, because the predicted variance was not stable for long
+      enough, up to and including this chunk. It doesn't depend on the measured variance.
     - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64: the bin
       weights Omega (which give the next chunk's weights), and the measured mean square of the
       unweighted output.

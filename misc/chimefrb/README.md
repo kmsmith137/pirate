@@ -331,7 +331,7 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
 (`ChimeOfflineDedisperser`): decode and the RFI chain, which ends in the mask filler
 (`ChimePreDedisperser`), then `ChimeDedisperser` normalized by bonsai's running estimator
-(`ChimeRunningWeights`, updated every block, with its trigger mask), into one run directory per
+(`BonsaiSnrmapWeights`, appended to the chain, with its trigger mask), into one run directory per
 beam that `ChimeRunReader` reads:
 
     python -m pirate_frb cfrb run_acq <acqdir> ... --outdir DIR [--config YML]

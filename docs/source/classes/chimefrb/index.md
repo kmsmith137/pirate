@@ -37,14 +37,14 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask fil
 :class: chimefrb-classes
 
 * - [`ChimePreDedisperser`](ChimePreDedisperser.md)
-  - Drives a stream of chunks through decode and the RFI chain; hands back one RFI mask per chunk, and, with a chain that ends in the mask filler, the dedisperser's input *x*<sub>*ft*</sub> (a view of the chain's block) and the variance estimates. Also used alone by `pirate_frb cfrb reproduce_rfimask`.
+  - Drives a stream of chunks through decode and the RFI chain; hands back one RFI mask per chunk, and, with a chain that ends in the mask filler, the dedisperser's input *x*<sub>*ft*</sub> (a view of the chain's block). Also used alone by `pirate_frb cfrb reproduce_rfimask`.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
 ```
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. The chain's last element is normally a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, whose output is what is dedispersed, and which creates the global `bonsai_varest`, its running estimates of variance and weight per channel. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. The last element of a chain file is normally a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, whose output is what is dedispersed, and which creates the globals `V` and `W`, its running variance and weight per channel, every 32 samples. For a search, `ChimeOfflineDedisperser` appends a `BonsaiSnrmapWeights` (see "Normalization" below). `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -64,7 +64,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
   - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection, CUDA kernels), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)
-  - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the global `bonsai_varest`, a copy of its state. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
+  - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the globals `V` and `W`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
@@ -86,7 +86,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
   - *Subclass.* A worked example in fifty lines: a 3-sigma clip per channel.
 * - &emsp;&emsp;&#8627;&nbsp;[`RfiMaskExtractor`](RfiMaskExtractor.md)
-  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point.
+  - *Subclass.* Placed in a chain to mark where the RFI mask is taken (the old mask_counter); copies the mask at that point to the global `extracted_rfi_mask`.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuContainerBase`](GpuContainerBase.md)
   - *Subclass.* Base class of a transform that runs other transforms.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
@@ -106,7 +106,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the caller's weights &&omega;;<sub>*dsp*</sub>. Also the sum of squares (acc) that normalization reads.
 ```
 
-## Normalization (CPU, once per chunk)
+## Normalization (CPU, once per block)
 
 Bonsai's running variance estimator, ported to python on the host: it chooses the weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio.
 
@@ -115,8 +115,10 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 :width: 100%
 :class: chimefrb-classes
 
+* - [`BonsaiSnrmapWeights`](BonsaiSnrmapWeights.md)
+  - A transform (subclass of `GpuPythonTransform`), the last one of a chain. From the mask filler's `V` and `W`, and the variance that was measured in the dedisperser's output of the previous block: the weights &omega;<sub>*dsp*</sub> and the trigger mask of the block. Holds the pieces below.
 * - [`ChimeRunningWeights`](ChimeRunningWeights.md)
-  - Once per chunk, from the variance record and the dedisperser's acc: the weights &&omega;;<sub>*dsp*</sub> for the next chunk and the trigger mask for this one. Holds the pieces below.
+  - The same outside of a chain, in bonsai's order: once per chunk, after it is dedispersed. Used only by tests, as a reference.
 * - &emsp;&#8627;&nbsp;[`ChimeTreeAdapter`](ChimeTreeAdapter.md)
   - *Helper.* The conventions that map pirate's trees onto the estimator: its arguments per tree, and its weights and trigger mask in the dedisperser's layout.
 * - &emsp;&#8627;&nbsp;[`ChimeVarianceRingbuf`](ChimeVarianceRingbuf.md)
@@ -135,7 +137,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 :class: chimefrb-classes
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
-  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser`, with a chain that ends in the mask filler (after a time-reversed prelude, whose length the chain's `prelude_timescale` sets), `ChimeDedisperser` and `ChimeRunningWeights`, into a run directory.
+  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser`, with a chain that ends in the mask filler, followed by `BonsaiSnrmapWeights`, and `ChimeDedisperser`, into a run directory. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
   - *Helper.* Writes the run directory's per-chunk arrays (triggers, weights, trigger mask, estimator state).
 ```
@@ -198,7 +200,16 @@ class MyTransform(GpuPythonTransform):
 The three kinds of arrays are described in the `PipelineContext` docstring. A transform declares scratch arrays
 with `add_scratch()`; arrays that keep their contents from block to block with `add_pstate()`; an array for
 later transforms with `create_global()`; and an array that an earlier transform has created with
-`attach_global()`. To run a chain, construct its context, and allocate it:
+`attach_global()`. Two flags are for special cases:
+
+- `create_global(..., export=True)`: a transform inside an `RfiMaskPipeline` creates the global in the outermost
+  pipeline. The caller and later transforms outside can then read it. (Otherwise the elements of an
+  `RfiMaskPipeline` have globals of their own.)
+- `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
+  values of the previous launch, or zeros in the first launch. The creator can also be the caller, with
+  `ctx.create_global()`.
+
+To run a chain, construct its context, and allocate it:
 
 ```python
 ctx = PipelineContext(chain)
