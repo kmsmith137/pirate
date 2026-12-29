@@ -211,12 +211,15 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
 
 def random_filler(rng, chain):
     """A BonsaiMaskFiller at the geometry of 'chain', with a random sample length (about 1 ms),
-    random timescales, log-uniform in samples -- the variance timescale from about 2100 samples
-    (var_weight just below its limit 0.2) to 10^6, the reweighting timescale from 10 to 10^6
+    random timescales, log-uniform in samples -- the variance timescale from 4200 samples
+    (var_weight = 0.12, see below) to 10^6, the reweighting timescale from 10 to 10^6
     (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the state, and a random seed
     of up to 64 bits. Its prelude_timescale is random too: nothing here reads it."""
     dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
-    tvar = dt_sample * float(np.exp(rng.uniform(np.log(2100.0), np.log(1.0e6))))
+    # The filler needs var_weight = 32 * (dt_sample / tvar)^(2/3) < 0.2, i.e. tvar > 2024 * dt_sample. This must also hold
+    # with CHIME's dt_sample = 0.983 ms, up to 1.97 times ours, since test_chime_pipeline_config.py builds the filler again
+    # with that one.
+    tvar = dt_sample * float(np.exp(rng.uniform(np.log(4200.0), np.log(1.0e6))))
     trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
     seed = int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2))
     G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
