@@ -54,6 +54,8 @@
 \section{Introduction}
 \label{sec:pipeline}
 
+\subsection{Pipeline diagram}
+
 The real-time pipeline is currently in a state of experimentation.
 We have a few different prototype pipelines exploring different ideas:
 \begin{itemize}
@@ -96,6 +98,8 @@ The dashed arrow is only present in some prototype pipelines.}
 \end{figure}
 
 \clearpage
+
+\subsection{Overview of each stage}
 
 \par\noindent
 {\bf RFI removal.} 
@@ -258,6 +262,13 @@ list of events.
 
 \end{itemize}
 
+\subsection{The ``cautious'' pipeline (placeholder)}
+
+\subsection{The ``aspirational'' pipeline (placeholder)}
+
+\subsection{The ``fake-bonsai'' pipeline (placeholder)}
+
+
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \section{RFI removal (placeholder)}
@@ -316,7 +327,7 @@ some of the transforms.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-\section{Projection detrenders and the mask fill}
+\section{Detrending part 1: general properties of projection detrenders}
 \label{sec:proj}
 
 Before dedispersion, the intensity of each beam must be {\em detrended}: a slowly varying baseline (gain drift,
