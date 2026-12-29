@@ -329,6 +329,9 @@ class _Case:
                         break
                     batch = FrbSnrMap.from_arrays([cp.asarray(a) for a in snr], [cp.asarray(a) for a in tok],
                                                   ichunk, ichunk + self.initial_chunk, ibatch * bpb)
+                    # cp.asarray() only queues its copies, on cupy's default stream, and 'stream'
+                    # doesn't wait for that stream.
+                    cp.cuda.get_current_stream().synchronize()
                     call(g.process_batch, batch, zeroed_scratch)
                     if client is None:
                         self._check_list(g.get_events(), k, calls[k])
@@ -339,6 +342,7 @@ class _Case:
                 shapes = [(bpb, t.ndm_out, t.nt_out) for t in plan.trees]
                 scratch = FrbSnrMap.from_arrays([cp.full(s, 7, dtype=dtype) for s in shapes],
                                                 [cp.full(s, 7, dtype=cp.uint32) for s in shapes], 0, self.initial_chunk, 0)
+                cp.cuda.get_current_stream().synchronize()     # as above
                 call(g.flush, scratch, zeroed_scratch)
                 if client is None:
                     for k in range(k, len(calls)):
