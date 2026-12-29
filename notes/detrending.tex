@@ -60,14 +60,12 @@ We have a few different prototype pipelines exploring different ideas:
 \item The {\tt fake-bonsai} pipeline, which is intended to be as similar as possible to the CHIME/bonsai
  code written in 2018, within differences imposed by the old/new code (e.g.\ {\tt bonsai} uses trial spectral
  indices, whereas {\tt pirate} uses a subbanded search).
-\item The {\tt regulated} pipeline, which applies smoothing operations to the data (in the ``final detrend'' stage 
+\item The {\tt cautious} pipeline, which applies smoothing operations to the data (in the ``final detrend'' stage 
  in Fig.\ \ref{fig:pipeline}) in order to make snrmap weight estimation more robust.
 \item The {\tt jagged} pipeline, which filters the data in a way which is in principle more optimal,
  but may make snrmap weight estimation more approximate and/or unreliable.
 \end{itemize}
 The general sequence of steps is pinned down pretty well (Fig.~\ref{fig:pipeline}).
-I'd like to refactor so that all steps before ``Dedispersion'' are implemented
-by {\tt GpuTransform} objects, but I haven't done this yet.
 
 \begin{figure}[ht]
 \centering
