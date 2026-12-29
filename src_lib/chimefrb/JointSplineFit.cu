@@ -185,10 +185,7 @@ JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfre
     maxiter(maxiter_),
     nt_window(nt_node_ + nt_padded),
     nint_t(nt_window / nt_node_),
-    nrow_stride(_nrow_stride(nfreq_, nfreq_intervals_)),
-    // The lookback's intensity (nfreq, nt_node) and mask words (nfreq_rfi, nt_node/32), padded so
-    // that what follows starts 128-byte aligned (the kernels read the intensity as float4).
-    lookback_nelts(align_up(nfreq_ * nt_node_ + nfreq_rfi_ * (nt_node_/32), 32L))
+    nrow_stride(_nrow_stride(nfreq_, nfreq_intervals_))
 {
     const long HT = nt_node, TPI = nt_node / 16, NIF = nfreq_intervals, NG = nfreq / 16;
 
@@ -292,84 +289,58 @@ JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfre
 // One launch
 
 
-// See JdArgs in JointDetrenderKernels.hpp for the arrays. In sizing mode (a == nullptr) only the
-// sizes count.
-void JointSplineFit::carve(ScratchLayout &lay, JdArgs *a) const
+// See JdArgs in JointDetrenderKernels.hpp for the arrays.
+long JointSplineFit::set_scratch(JdArgs &a, char *base) const
 {
     const long B = nbeams, F = nfreq, FR = nfreq_rfi, nrs = nrow_stride;
     const long ntw = nt_window, ntws = nt_window/16, nww = nt_window/32, nit = nint_t, nn = nint_t + 1;
     const long nsb = (ntw + 127) / 128;
+    long pos = 0;
 
-    auto carve = [&lay](long nfloat) -> float * {
-        Array<float> x = lay.carve({ max(nfloat, 1L) });
-        return x.data;
+    // Assigns 'ptr' to the next n elements of the block.
+    auto next = [&](auto *&ptr, long n) {
+        using T = remove_reference_t<decltype(*ptr)>;
+        ptr = base ? reinterpret_cast<T *> (base + pos) : nullptr;
+        pos += align_up(n * long(sizeof(T)), constants::bytes_per_gpu_cache_line);
     };
-    auto words = [](long nbytes) { return (nbytes + 3) / 4; };
 
-    float *look = carve(B*F*nt_node);
-    float *mw = carve(B*FR*nww);
-    float *alive = carve(words(B*FR));
-    float *rowF = carve(B*nrs);
-    float *rowI = carve(B*nrs);
-    float *nrow = carve(B);
-    float *Cr = carve(B*nrs*16);
-    float *Wr = carve(B*ntws*nrs*16);
-    float *Mr = carve(B*ntws*nrs);
-    float *Gd = carve(B*nit*nrs*16*10*2);
-    float *La = carve(B*2*nn*nrs*16*4);
-    float *Gf = carve(B*ntw*70);
-    float *Lb = carve(B*16*ntw*4);
-    float *Bb = carve(B*16*ntw*4);
-    float *u = carve(B*F*nit*4);
-    float *v = carve(B*ntw*16);
-    float *b = carve(B*ntw*16);
-    float *p = carve(B*ntw*16);
-    float *z = carve(B*ntw*16);
-    float *r = carve(B*ntw*16);
-    float *q = carve(B*ntw*16);
-    float *ctw = carve(B*ntw*16);
-    float *gr = carve(B*nit*nrs*16*4);
-    float *aa = carve(B*nn*nrs*16*2);
-    float *ww = carve(B*nn*nrs*16*2);
-    float *ac = carve(B*F*nn*2);
-    float *st = carve(words(B * long(sizeof(JdCgState))));
-    float *part = carve(B*nsb*2);
-    float *cnt = carve(B);
-    float *flag = carve(B);
-    float *failed = carve(B);
+    next(a.look, B*F*nt_node);
+    next(a.mw, B*FR*nww);
+    next(a.alive, B*FR);
+    next(a.rowF, B*nrs);
+    next(a.rowI, B*nrs);
+    next(a.nrow, B);
+    next(a.Cr, B*nrs*4);
+    next(a.Wr, B*ntws*nrs*16);
+    next(a.Mr, B*ntws*nrs);
+    next(a.Gd, B*nit*nrs*16*10);
+    next(a.La, B*2*nn*nrs*16);
+    next(a.Gf, B*ntw*7*10);
+    next(a.Lb, B*16*ntw);
+    next(a.Bb, B*16*ntw);
+    next(a.u, B*F*nit);
+    next(a.v, B*ntw*16);
+    next(a.b, B*ntw*16);
+    next(a.p, B*ntw*16);
+    next(a.z, B*ntw*16);
+    next(a.r, B*ntw*16);
+    next(a.q, B*ntw*16);
+    next(a.ctw, B*ntw*16);
+    next(a.gr, B*nit*nrs*16);
+    next(a.a, B*nn*nrs*16);
+    next(a.w, B*nn*nrs*16);
+    next(a.ac, B*F*nn);
+    next(a.st, B);
+    next(a.part, B*nsb);
+    next(a.cnt, B);
+    next(a.flag, B);
+    next(a.failed, B);
 
-    if (!a)
-        return;
-
-    a->look = look;
-    a->mw = reinterpret_cast<uint *>(mw);
-    a->alive = reinterpret_cast<unsigned char *>(alive);
-    a->rowF = reinterpret_cast<int *>(rowF);
-    a->rowI = reinterpret_cast<int *>(rowI);
-    a->nrow = reinterpret_cast<int *>(nrow);
-    a->Cr = reinterpret_cast<float4 *>(Cr);
-    a->Wr = Wr;
-    a->Mr = reinterpret_cast<uint *>(Mr);
-    a->Gd = reinterpret_cast<float2 *>(Gd);
-    a->La = reinterpret_cast<float4 *>(La);
-    a->Gf = Gf;
-    a->Lb = reinterpret_cast<float4 *>(Lb);
-    a->Bb = reinterpret_cast<float4 *>(Bb);
-    a->u = reinterpret_cast<float4 *>(u);
-    a->v = v; a->b = b; a->p = p; a->z = z; a->r = r; a->q = q; a->ctw = ctw;
-    a->gr = reinterpret_cast<float4 *>(gr);
-    a->a = reinterpret_cast<float2 *>(aa);
-    a->w = reinterpret_cast<float2 *>(ww);
-    a->ac = reinterpret_cast<float2 *>(ac);
-    a->st = reinterpret_cast<JdCgState *>(st);
-    a->part = reinterpret_cast<float2 *>(part);
-    a->cnt = reinterpret_cast<int *>(cnt);
-    a->flag = reinterpret_cast<int *>(flag);
-    a->failed = reinterpret_cast<int *>(failed);
+    return pos;
 }
 
 
-void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *pstate, long pstate_beam_stride) const
+void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *saved_look, uint *saved_mask) const
 {
     a = JdArgs();     // zeroes everything not set below: a full solve, no noise, output mode jd_out_residual
 
@@ -400,9 +371,8 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
 
     a.intensity = intensity;
     a.rfi_mask = rfi_mask;
-    a.pstate = pstate;
-    a.lookback_nelts = lookback_nelts;
-    a.pstate_beam_stride = pstate_beam_stride;
+    a.saved_look = saved_look;
+    a.saved_mask = saved_mask;
     a.ncount = 1;
 
     a.Ht = reinterpret_cast<const float4 *>(_Ht.data);

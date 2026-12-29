@@ -927,7 +927,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "least-squares projection, with persistent state carrying a lookback from block to block.\n"
         "\n"
         "Per beam, the fit covers a window of ``nt_node + nt_padded`` samples: the ``nt_node``\n"
-        "samples before the block (the \"lookback\", kept in ``pstate`` from the previous launch),\n"
+        "samples before the block (the \"lookback\", kept in pstate arrays from the previous launch),\n"
         "then the whole block, postpadding included. The splines are cubic and C^1: in time, per\n"
         "channel, with a node every ``nt_node`` samples; in frequency, per time sample, with\n"
         "``nfreq_intervals`` equal intervals over the band. Both families are fitted together to\n"
@@ -945,12 +945,12 @@ void register_chimefrb_bindings(pybind11::module &m)
         "the solve broke down numerically (NaN, infinities or huge values in the data). Both are\n"
         "counted, whatever ``mask_if_unconverged`` is (``flag_counts``, ``failed_counts``).\n"
         "\n"
-        "**Persistent state.** ``pstate`` holds the lookback: a copy of the transform's INPUT\n"
+        "**Persistent state.** The pstate arrays hold the lookback: a copy of the transform's INPUT\n"
         "intensity and mask at the last ``nt_node`` samples of the block's UNPADDED part, which are\n"
-        "the samples just before the next block. So the launches of one ``pstate`` must be\n"
+        "the samples just before the next block. So the launches must be\n"
         "consecutive blocks of one stream (a transform cannot check that: unrelated blocks give a\n"
-        "meaningless but harmless lookback), and an all-zero ``pstate`` is a fully masked lookback,\n"
-        "the right start of a stream. If the mask is cleared, so is the lookback.\n"
+        "meaningless but harmless lookback). At the start of a stream, pstate is zero, which is a fully masked\n"
+        "lookback. If the mask is cleared, so is the lookback.\n"
         "\n"
         "**Geometry.** ``nfreq/nfreq_rfi`` is 16 or 1 (the compiled mask tiles) and ``nfreq`` a\n"
         "multiple of 16; ``1 <= nfreq_intervals <= 7`` and ``nfreq >= 16*nfreq_intervals``;\n"
@@ -972,16 +972,17 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,\n"
-        "  ``scratch_nelts``, ``pstate_nelts`` -- see :class:`GpuTransform`.\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "  :class:`GpuTransform`.\n"
         "- ``nt_node``, ``nfreq_intervals``, ``mask_if_unconverged``, ``maxiter`` -- the constructor\n"
         "  arguments; ``nt_window`` (``nt_node + nt_padded``), ``nint_t`` (its time intervals).\n"
         "- ``flag_counts`` -- cupy int64 array (nbeams,): per beam, the launches whose solve did not\n"
-        "  converge, cumulative over the object's life (the caller reads and differences it; a\n"
-        "  chain shared by several streams adds them up).\n"
+        "  converge, cumulative over the object's life (the caller reads and differences it).\n"
         "- ``iteration_counts`` -- the same shape: the solver's iterations, summed over launches.\n"
         "- ``failed_counts`` -- the launches whose solve failed (see above).\n"
-        "- ``slow_counts`` -- the launches that did not reach 3e-5 within ``maxiter`` iterations.\n")
+        "- ``slow_counts`` -- the launches that did not reach 3e-5 within ``maxiter`` iterations.\n"
+        "- ``pa_saved_look``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the pstate arrays: the lookback's\n"
+        "  intensity, shape (nbeams, nfreq, nt_node), and its mask words, shape (nbeams, nfreq_rfi, nt_node//32).\n")
 
         .def(py::init<long, long, long, long, long, long, long, bool, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
@@ -1012,15 +1013,15 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("iteration_counts", &GpuJointDetrender::iteration_counts)
         .def_readonly("failed_counts", &GpuJointDetrender::failed_counts)
         .def_readonly("slow_counts", &GpuJointDetrender::slow_counts)
+        .def_property_readonly("pa_saved_look", [](const GpuJointDetrender &self) { return PipelineArray<void> (self.pa_saved_look); })
+        .def_property_readonly("pa_saved_mask", [](const GpuJointDetrender &self) { return PipelineArray<void> (self.pa_saved_mask); })
 
         .def("launch_timed",
-            [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               Array<float> &pstate, Array<float> &scratch, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                return self.launch_timed(intensity, rfi_mask, pstate, scratch, stream);
+            [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr) {
+                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("pstate"), py::arg("scratch"),
-            py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),
             "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
             "the stages' durations in milliseconds (names: stage_names()).")
@@ -1029,12 +1030,12 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("launch_weighted_for_test",
             [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, const Array<float> &weights,
-               Array<float> &pstate, Array<float> &scratch, uintptr_t stream_ptr, bool one_pass) {
+               PipelineContext &ctx, uintptr_t stream_ptr, bool one_pass) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                self.launch_weighted_for_test(intensity, rfi_mask, weights, pstate, scratch, stream, one_pass);
+                self.launch_weighted_for_test(intensity, rfi_mask, weights, ctx, stream, one_pass);
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("weights"), py::kw_only(), py::arg("pstate"),
-            py::arg("scratch"), py::arg("stream_ptr"), py::arg("one_pass") = false,
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("weights"), py::arg("ctx"), py::arg("stream_ptr"),
+            py::arg("one_pass") = false,
             py::call_guard<py::gil_scoped_release>(),
             "FOR TESTS: launch() with weights, shape (nbeams, nfreq, nt_window/32), constant over 32\n"
             "samples of the window; with one_pass, the time fit and then the frequency fit, not iterated\n"
@@ -1077,9 +1078,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "among 2.56 million samples of real CHIME masks.\n"
         "\n"
         "``launch()`` replaces the intensity (on all ``nt_padded`` samples; only the unpadded part is meant\n"
-        "to be used), and updates ``bonsai_varest``, the estimator's state (V, D, W per channel, as for\n"
-        "BonsaiMaskFiller: afterwards ``W**2 * V`` is the predicted variance of each channel, before the\n"
-        "outer fit's own suppression). The first blocks of a stream give 0 until a channel has an\n"
+        "to be used). As for :class:`BonsaiMaskFiller`, the estimator's state (V, D, W per channel) is a pstate\n"
+        "array, and after each launch, a copy is in the global ``bonsai_varest``. ``W**2 * V`` is the predicted\n"
+        "variance of each channel, before the outer fit's own suppression. The first blocks of a stream give 0 until a channel has an\n"
         "estimate, and W ramps up from 0 over ``reweighting_timescale``.\n"
         "\n"
         "**Failed fits.** Fits 1 and 2 are iterative, and can fail as GpuJointDetrender's can. With\n"
@@ -1089,9 +1090,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "except that a numerical breakdown (NaN, infinities or huge values in the data) always has\n"
         "this effect. The RFI mask is not modified otherwise.\n"
         "\n"
-        "**beam_id and t0 are required**, with BonsaiMaskFiller's rules: the noise is a function of (seed,\n"
-        "beam id, channel, absolute time sample), the same one. ``pstate`` keeps the lookback, as in\n"
-        "GpuJointDetrender, and V and W there.\n"
+        "**The context's beam_ids and t0 are required**, with BonsaiMaskFiller's rules: the noise is a function of\n"
+        "(seed, beam id, channel, absolute time sample), the same one. The beam ids must be consecutive. The\n"
+        "other pstate arrays keep the lookback, as in GpuJointDetrender, and V and W there.\n"
         "\n"
         "**Geometry:** the rules of GpuJointDetrender, and ``nt_unpadded`` a multiple of 128. **Not\n"
         "reproducible bit for bit**, like GpuJointDetrender.\n"
@@ -1116,9 +1117,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,\n"
-        "  ``scratch_nelts``, ``pstate_nelts``, ``uses_variance_estimates`` (True) -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
+        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array with the estimator's state.\n"
         "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``variance_timescale``,\n"
         "  ``reweighting_timescale``, ``prelude_timescale``, ``mask_fill_variance_floor``,\n"
         "  ``mask_if_unconverged``, ``seed``, ``maxiter`` -- the constructor arguments.\n"
@@ -1159,32 +1160,29 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("iteration_counts", &MaskFillingJointDetrender::iteration_counts)
         .def_readonly("failed_counts", &MaskFillingJointDetrender::failed_counts)
         .def_readonly("floored_counts", &MaskFillingJointDetrender::floored_counts)
+        .def_property_readonly("pa_state", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_state); })
 
         .def("launch_for_test",
-            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-               Array<float> &pstate, Array<float> &scratch, long beam_id, long t0, uintptr_t stream_ptr,
-               const Array<int> &force_fail) {
+            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr, const Array<int> &force_fail) {
                 cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
                 MaskFillingJointDetrender::Intermediates x;
                 {
                     py::gil_scoped_release release;
-                    x = self.launch_for_test(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0, stream, force_fail);
+                    x = self.launch_for_test(intensity, rfi_mask, ctx, stream, force_fail);
                 }
                 py::dict ret;
                 ret["r"] = x.r;  ret["V"] = x.V;  ret["W"] = x.W;  ret["w2"] = x.w2;  ret["vbar"] = x.vbar;  ret["z"] = x.z;
                 return ret;
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
-            py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"), py::arg("force_fail"))
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"))
 
         .def("launch_timed",
-            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-               Array<float> &pstate, Array<float> &scratch, long beam_id, long t0, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                return self.launch_timed(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0, stream);
+            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr) {
+                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
-            py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),
             "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
             "the stages' durations in milliseconds (names: stage_names()).")

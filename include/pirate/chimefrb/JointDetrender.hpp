@@ -41,10 +41,10 @@ namespace chimefrb {
 // data). With mask_if_unconverged = true, a failed beam has its RFI mask cleared over the whole
 // padded block (the only way this class changes the mask), and its lookback reset to "no history".
 //
-// PERSISTENT STATE. pstate holds, per beam, this launch's INPUT, intensity and mask words, at the
+// PERSISTENT STATE. The pstate arrays hold this launch's INPUT, intensity and mask words, at the
 // last nt_node samples of the block's UNPADDED part (the samples just before the next block). So
-// consecutive launches sharing a pstate must be consecutive blocks of one stream (a
-// transform cannot check that); all zeros is a fully masked lookback, the right start of a stream.
+// launches must be consecutive blocks of one stream (a transform cannot check that); all zeros is a fully
+// masked lookback, the right start of a stream.
 //
 // NOT REPRODUCIBLE BIT FOR BIT: sums over channels use float atomics, so two runs differ at the
 // level of float32 rounding. Results are compared with tolerances, never bitwise.
@@ -57,10 +57,6 @@ namespace chimefrb {
 //     intervals or aligned pieces of them);
 //   - nt_unpadded and nt_postpadding are multiples of nt_node, nt_postpadding >= nt_node, and the
 //     window has at most 15 time intervals.
-//
-// Concurrency: the tables are read-only and the per-launch workspace comes from the caller's
-// scratch, so one instance may be launched on several streams at once (one scratch and one pstate
-// per stream). The diagnostic counters are updated with atomics, so they stay right then too.
 //
 // The fit itself (geometry rules, tables, workspace, launch sequence) is in JointSplineFit.hpp,
 // which MaskFillingJointDetrender shares.
@@ -86,8 +82,6 @@ public:
 
     ~GpuJointDetrender();
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_padded,
-    // scratch_nelts, pstate_nelts, launch().
     const long nt_node;
     const long nfreq_intervals;
     const bool mask_if_unconverged;
@@ -102,7 +96,7 @@ public:
     static constexpr long max_iterations = JointSplineFit::max_iterations;
 
     // Diagnostic counters, shape (nbeams,), int64 on the GPU, cumulative over the object's life
-    // (read them and difference them; a chain shared by several streams adds them up):
+    // (read them and difference them):
     //   flag_counts       launches whose solve was flagged;
     //   iteration_counts  CG iterations done, summed over launches;
     //   failed_counts     launches whose solve failed (see the class comment), whatever
@@ -113,21 +107,21 @@ public:
     ksgpu::Array<long> failed_counts;
     ksgpu::Array<long> slow_counts;
 
-    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing.
+    PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
+    PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
+    PipelineArray<char> pa_fit_scratch;     // scratch, 1-d: see JointSplineFit::set_scratch()
+
+    void declare_arrays(PipelineContext &ctx) override;
+
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing.
     // Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
-    //                  minus the fit at valid samples, 0 at masked ones.
-    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
-    //                  mask_if_unconverged.
-    //   bonsai_varest  unused: empty (uses_variance_estimates is false).
-    //   pstate         exactly pstate_nelts elements; read, then overwritten with the next lookback.
-    //   scratch        exactly scratch_nelts elements; garbage on entry and on exit.
-    //   beam_id, t0  unused.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    //   intensity   shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
+    //               minus the fit at valid samples, 0 at masked ones.
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
+    //               mask_if_unconverged.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'): the two CHIME
     // positions of chain b, per stage and in total.
@@ -137,8 +131,7 @@ public:
     // computation (stage_names()) and returns their durations in milliseconds, synchronizing the
     // stream.
     std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                     ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch,
-                                     cudaStream_t stream) const;
+                                     PipelineContext &ctx, cudaStream_t stream) const;
 
     // The names of the stages launch_timed() reports.
     static std::vector<std::string> stage_names();
@@ -148,21 +141,16 @@ public:
     // With one_pass, not the joint fit but the time fit, then the frequency fit of what it leaves;
     // no failure test then, and no counters. Does not synchronize.
     void launch_weighted_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  const ksgpu::Array<float> &weights, ksgpu::Array<float> &pstate,
-                                  ksgpu::Array<float> &scratch, cudaStream_t stream, bool one_pass) const;
+                                  const ksgpu::Array<float> &weights, PipelineContext &ctx,
+                                  cudaStream_t stream, bool one_pass) const;
 
 private:
     // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
     void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    ksgpu::Array<float> &pstate, ksgpu::Array<float> &scratch) const;
+                    PipelineContext &ctx) const;
 
     // The launch sequence; 'timer' may be null.
     void _launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const;
-
-    // The checks of the entry points that bypass GpuTransform::launch(): what the launch sequence
-    // relies on (launch()'s device and overlap checks are not repeated).
-    void _check_direct_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                              const ksgpu::Array<float> &pstate, const ksgpu::Array<float> &scratch) const;
 };
 
 

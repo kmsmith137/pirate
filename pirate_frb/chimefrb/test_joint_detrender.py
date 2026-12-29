@@ -549,7 +549,8 @@ def _check_forced_flag(cp, rng, geom):
     # With the failed beams' lookback saved with a cleared mask, the two agree there.
     (t2, t3) = (GpuJointDetrender(B, F, C, U, P, h, nf, flag) for _ in range(2))
     (ctx2, ctx3) = (make_context(t2), make_context(t3))
-    ctx2[t2.pa_legacy_pstate][...] = ctx1[t1.pa_legacy_pstate]
+    ctx2[t2.pa_saved_look][...] = ctx1[t1.pa_saved_look]
+    ctx2[t2.pa_saved_mask][...] = ctx1[t1.pa_saved_mask]
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
     t2.launch(intensity, rfi_mask, ctx2)
@@ -1130,8 +1131,7 @@ def check_weighted_kernels(prob, rng, one_pass, measure=None):
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
     rf = F // C
     t = GpuJointDetrender(B, F, C, U, P, h, nf, False)
-    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    ctx = make_context(t)
     look = np.zeros((2, B, F, h))         # the lookback's data and mask, from the test's own copy of the last block
 
     for (k, (intensity, good)) in enumerate(prob['blocks']):
@@ -1140,8 +1140,8 @@ def check_weighted_kernels(prob, rng, one_pass, measure=None):
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts)]
         c0 = counts()
-        t.launch_weighted_for_test(x, m, cp.asarray(w), pstate=pstate, scratch=scratch,
-                                   stream_ptr=cp.cuda.get_current_stream().ptr, one_pass=one_pass)
+        t.launch_weighted_for_test(x, m, cp.asarray(w), ctx, stream_ptr=cp.cuda.get_current_stream().ptr,
+                                   one_pass=one_pass)
         (flags, iters) = [c1 - c for (c1, c) in zip(counts(), c0)]
         out = cp.asnumpy(x).astype(np.float64)
 

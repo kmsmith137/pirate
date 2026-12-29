@@ -87,9 +87,10 @@ struct JdArgs
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
     uint *rfi_mask;           // (B, FR, nt_padded/32)
-    float *pstate;            // (B, pstate_beam_stride): the raw lookback: intensity (F, HT) | mask (FR, HT/32) | pad
-    long lookback_nelts;      // the size of that, padding included
-    long pstate_beam_stride;  // may be larger than the lookback: what follows it is the transform's business
+
+    // The transform's pstate: the raw lookback, i.e. the input at the HT samples before the next block.
+    float *saved_look;        // (B, F, HT): intensity
+    uint *saved_mask;         // (B, FR, HT/32): mask
 
     // Tables (read only).
     const float4 *Ht;         // (HT,): H_j at sample tau of an interval
@@ -116,8 +117,8 @@ struct JdArgs
     unsigned long long *slow_counts;    // may be null
 
     // Scratch.
-    float *look;              // (B, F, HT): the lookback's intensity, copied from pstate by jd_swap_lookback()
-    uint *mw;                 // (B, FR, NWW): the window's mask (lookback words from pstate, then rfi_mask)
+    float *look;              // (B, F, HT): the lookback's intensity, copied from 'saved_look' by jd_swap_lookback()
+    uint *mw;                 // (B, FR, NWW): the window's mask (from 'saved_mask', then from 'rfi_mask')
     unsigned char *alive;     // (B, FR): mask channel has a valid sample in the window
     int *rowF, *rowI, *nrow;  // (B, NROW): group of 16 channels (-1: padding row), frequency interval; (B,) rows used
     float4 *Cr;               // (B, NROW, 4): the row's phi as cubics in rho
@@ -140,7 +141,7 @@ struct JdArgs
 
 
 // The launchers, one per stage (JointDetrenderKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
-void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then pstate -> look -> next pstate
+void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then the lookback: pstate -> look, block -> pstate
 void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);             // zeroes the targets of atomics
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // rows, packing, Gram matrices
 void jd_launch_factor(const JdArgs &a, cudaStream_t stream);               // both factorizations

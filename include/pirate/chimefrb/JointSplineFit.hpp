@@ -13,7 +13,6 @@ namespace chimefrb {
 #endif
 
 struct JdArgs;         // defined in JointDetrenderKernels.hpp
-class ScratchLayout;   // defined in Transform.hpp
 
 
 // StageTimer: times the stages of a launch, for a transform's launch_timed(). Each mark() records a
@@ -49,9 +48,8 @@ private:
 // Everything about one launch is in a JdArgs (JointDetrenderKernels.hpp). Usage, per launch:
 //
 //     JdArgs a;
-//     fit.init_args(a, intensity, rfi_mask, pstate, pstate_beam_stride);
-//     ScratchLayout lay(scratch);
-//     fit.carve(lay, &a);
+//     fit.init_args(a, intensity, rfi_mask, saved_look, saved_mask);
+//     fit.set_scratch(a, scratch);
 //     // ... set the members of 'a' that the caller owns: weights, counters, options
 //
 //     fit.swap_lookback(a, stream);    // once per launch
@@ -85,19 +83,20 @@ public:
     const long nt_window;      // nt_node + nt_padded: the samples of the fit window
     const long nint_t;         // nt_window / nt_node: the time intervals of the window
     const long nrow_stride;    // array stride of the kernels' row layout
-    const long lookback_nelts; // float32 elements per beam of the raw lookback in pstate, a multiple of 32
 
-    // Fills in the geometry, the constants, the tables and the caller's arrays. The raw lookback is
-    // at the start of each beam's part of 'pstate' (JdArgs says how); parts are pstate_beam_stride
-    // elements apart. The other members get defaults: weights 1, a full solve, no noise, and the
+    // Fills in the geometry, the constants, the tables and the caller's arrays. 'saved_look' and
+    // 'saved_mask' are pstate arrays of the transform (JdArgs has their shapes), for the raw lookback.
+    // The other members get defaults: weights 1, a full solve, no noise, and the
     // residual on the block as output. The counters are left null: the caller must set them.
-    void init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *pstate, long pstate_beam_stride) const;
+    void init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *saved_look, uint *saved_mask) const;
 
-    // The workspace: sizes it (a == nullptr), or carves it into 'a'.
-    void carve(ScratchLayout &lay, JdArgs *a) const;
+    // The fit has many small work arrays, which share one block of scratch memory. set_scratch() points the
+    // scratch members of 'a' into the block that starts at 'base' (128-byte aligned), and returns the block's
+    // size in bytes. If 'base' is null, then it only computes the size.
+    long set_scratch(JdArgs &a, char *base) const;
 
-    // The window's mask from pstate and rfi_mask, then the old raw lookback from pstate to a.look
-    // and the next one from the block to pstate. To be called ONCE per launch, before anything
+    // The window's mask from saved_mask and rfi_mask, then the old raw lookback from saved_look to a.look
+    // and the next one from the block to saved_look and saved_mask. To be called ONCE per launch, before anything
     // overwrites the intensity.
     void swap_lookback(const JdArgs &a, cudaStream_t stream) const;
 

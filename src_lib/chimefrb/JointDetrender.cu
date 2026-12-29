@@ -23,7 +23,7 @@ namespace chimefrb {
 
 GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
                                        long nt_node_, long nfreq_intervals_, bool mask_if_unconverged_, long maxiter_) :
-    GpuTransform("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, 0, 0),
+    GpuTransform("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     _fit("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
          nfreq_intervals_, maxiter_),
     nt_node(nt_node_),
@@ -34,11 +34,6 @@ GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_,
     nint_t(_fit.nint_t),
     nrow_stride(_fit.nrow_stride)
 {
-    ScratchLayout lay;
-    _fit.carve(lay, nullptr);
-    scratch_nelts = lay.nelts();
-    pstate_nelts = nbeams * _fit.lookback_nelts;
-
     flag_counts = Array<long>({nbeams}, af_gpu | af_zero);
     iteration_counts = Array<long>({nbeams}, af_gpu | af_zero);
     failed_counts = Array<long>({nbeams}, af_gpu | af_zero);
@@ -49,10 +44,19 @@ GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_,
 GpuJointDetrender::~GpuJointDetrender() { }
 
 
-void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask,
-                                    Array<float> &pstate, Array<float> &scratch) const
+void GpuJointDetrender::declare_arrays(PipelineContext &ctx)
 {
-    _fit.init_args(a, intensity.data, rfi_mask.data, pstate.data, _fit.lookback_nelts);
+    JdArgs unused;
+    pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
+    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
+    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
+}
+
+
+void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx) const
+{
+    _fit.init_args(a, intensity.data, rfi_mask.data, ctx[pa_saved_look].data, ctx[pa_saved_mask].data);
+    _fit.set_scratch(a, ctx[pa_fit_scratch].data);
     a.mask_if_unconverged = mask_if_unconverged ? 1 : 0;
 
     static_assert(sizeof(long) == sizeof(unsigned long long));
@@ -60,10 +64,6 @@ void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uin
     a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
     a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
     a.slow_counts = reinterpret_cast<unsigned long long *>(slow_counts.data);
-
-    ScratchLayout lay(scratch);
-    _fit.carve(lay, &a);
-    xassert_eq(lay.nelts(), scratch_nelts);
 }
 
 
@@ -90,36 +90,19 @@ vector<string> GpuJointDetrender::stage_names()
 }
 
 
-void GpuJointDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                        cudaStream_t stream) const
+void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     JdArgs a;
-    _fill_args(a, intensity, rfi_mask, pstate, scratch);
+    _fill_args(a, intensity, rfi_mask, ctx);
     _launch(a, stream, nullptr);
 }
 
 
-void GpuJointDetrender::_check_direct_launch(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                             const Array<float> &pstate, const Array<float> &scratch) const
+vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    xassert_shape_eq(intensity, ({nbeams, nfreq, nt_padded}));
-    xassert_shape_eq(rfi_mask, ({nbeams, nfreq_rfi, nt_padded/32}));
-    xassert(intensity.is_fully_contiguous() && intensity.on_gpu());
-    xassert(rfi_mask.is_fully_contiguous() && rfi_mask.on_gpu());
-    xassert((pstate.ndim == 1) && pstate.is_fully_contiguous() && pstate.on_gpu() && (pstate.shape[0] >= pstate_nelts));
-    xassert((scratch.ndim == 1) && scratch.is_fully_contiguous() && scratch.on_gpu() && (scratch.shape[0] >= scratch_nelts));
-}
-
-
-vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask,
-                                                Array<float> &pstate, Array<float> &scratch, cudaStream_t stream) const
-{
-    _check_direct_launch(intensity, rfi_mask, pstate, scratch);
-    Array<float> p = pstate.slice(0, 0, pstate_nelts);
-    Array<float> s = scratch.slice(0, 0, scratch_nelts);
+    check_launch_args(intensity, rfi_mask, ctx);
     JdArgs a;
-    _fill_args(a, intensity, rfi_mask, p, s);
+    _fill_args(a, intensity, rfi_mask, ctx);
 
     StageTimer timer(stream);
     _launch(a, stream, &timer);
@@ -129,17 +112,14 @@ vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<ui
 
 
 void GpuJointDetrender::launch_weighted_for_test(Array<float> &intensity, Array<uint> &rfi_mask, const Array<float> &weights,
-                                                 Array<float> &pstate, Array<float> &scratch, cudaStream_t stream,
-                                                 bool one_pass) const
+                                                 PipelineContext &ctx, cudaStream_t stream, bool one_pass) const
 {
-    _check_direct_launch(intensity, rfi_mask, pstate, scratch);
+    check_launch_args(intensity, rfi_mask, ctx);
     xassert_shape_eq(weights, ({nbeams, nfreq, nt_window/32}));
     xassert(weights.is_fully_contiguous() && weights.on_gpu());
 
-    Array<float> p = pstate.slice(0, 0, pstate_nelts);
-    Array<float> s = scratch.slice(0, 0, scratch_nelts);
     JdArgs a;
-    _fill_args(a, intensity, rfi_mask, p, s);
+    _fill_args(a, intensity, rfi_mask, ctx);
     a.W = weights.data;
     a.W_beam_stride = nfreq * (nt_window/32);
     a.one_pass = one_pass ? 1 : 0;
@@ -169,8 +149,8 @@ void GpuJointDetrender::time_selected()
         for (int imask = 0; imask < 2; imask++) {
             GpuJointDetrender det(B, c.nfreq, c.nfreq_rfi, U, P, HT, NIF, false);
             const long T = U + P;
-            Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
-            Array<float> pstate({det.pstate_nelts}, af_gpu | af_zero);
+            PipelineContext ctx(det);
+            ctx.allocate();
             Array<float> intensity({B, c.nfreq, T}, af_gpu);
             Array<uint> mask({B, c.nfreq_rfi, T/32}, af_gpu);
             Array<float> d0({B, c.nfreq, T}, af_uhost);
@@ -196,7 +176,7 @@ void GpuJointDetrender::time_selected()
             for (long i = 0; i < niter; i++) {
                 intensity.fill(d0);
                 mask.fill(m0);
-                vector<double> dt = det.launch_timed(intensity, mask, pstate, scratch, nullptr);
+                vector<double> dt = det.launch_timed(intensity, mask, ctx, nullptr);
                 if (i < 2)
                     continue;    // warm-up
                 for (size_t s = 0; s < dt.size(); s++)

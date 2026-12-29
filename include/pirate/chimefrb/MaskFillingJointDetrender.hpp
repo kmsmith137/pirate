@@ -63,20 +63,21 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 // The RFI mask is otherwise unchanged. The intensity is replaced by x on all nt_padded samples; as
 // for every transform, the postpadding's output is not meant to be used (V and W are held there).
 //
-// VARIANCE ESTIMATES. uses_variance_estimates is true: bonsai_varest (V, D, W per channel, see GpuTransform)
-// is the estimator's state, updated by every launch as BonsaiMaskFiller does. Channels without a V yet
+// VARIANCE ESTIMATES. As in BonsaiMaskFiller (BonsaiMaskFiller.hpp), the estimator's state is a pstate array
+// of shape (nbeams, 3, nfreq), with rows V, D, W, and after each launch, a copy is in the global
+// 'bonsai_varest': the values at the end of the block's unpadded part. Channels without a V yet
 // (V = 0) get Nhat = Vbar if they have valid samples, and until any channel has one the output is 0.
 //
-// PERSISTENT STATE. Per beam: the lookback's raw INPUT (intensity and mask words, as in
-// GpuJointDetrender), then V and W on its segments. All zeros is the start of a stream.
+// OTHER PERSISTENT STATE: the lookback's raw INPUT (intensity and mask words, as in
+// GpuJointDetrender), and V and W on its segments. All zeros is the start of a stream.
 //
-// NOISE. n' and n'' are uniform, from one random field that is a function of (seed, beam_id + b,
-// channel, absolute time sample): the field BonsaiMaskFillingKernel uses. So launch() needs the
-// block's beam_id and t0 (-1, "unknown", is refused), and t0 must be a multiple of 128.
+// NOISE. n' and n'' are uniform, from one random field that is a function of (seed, beam id,
+// channel, absolute time sample): the field BonsaiMaskFillingKernel uses. So launch() needs
+// PipelineContext::beam_ids and t0 (unknown ones are refused). The beam ids must be consecutive, and t0
+// must be a multiple of 128.
 //
 // GEOMETRY RULES: GpuJointDetrender's (JointDetrender.hpp), and nt_unpadded a multiple of 128.
-// Like GpuJointDetrender, not reproducible bit for bit, and one instance may be launched on several
-// streams at once.
+// Like GpuJointDetrender, not reproducible bit for bit.
 
 struct MaskFillingJointDetrender : public GpuTransform
 {
@@ -99,8 +100,6 @@ public:
 
     ~MaskFillingJointDetrender();
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_padded,
-    // scratch_nelts, pstate_nelts, uses_variance_estimates (true), launch().
     const double dt_sample;
     const long nt_node;
     const long nfreq_intervals;
@@ -129,22 +128,34 @@ public:
     ksgpu::Array<long> failed_counts;
     ksgpu::Array<long> floored_counts;
 
-    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing. Called by
+    // Pstate.
+    PipelineArray<float> pa_state;           // (nbeams, 3, nfreq): the estimator's V, D, W at the block end
+    PipelineArray<float> pa_saved_look;      // (nbeams, nfreq, nt_node): the lookback's intensity
+    PipelineArray<uint> pa_saved_mask;       // (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
+    PipelineArray<float> pa_saved_V;         // (nbeams, nfreq, nt_node/32): V on the lookback's segments
+    PipelineArray<float> pa_saved_W;         // same, for W
+
+    // Global.
+    PipelineArray<float> pa_bonsai_varest;   // (nbeams, 3, nfreq): copy of the state
+
+    // Scratch. The window arrays have one value per segment of the fit window, lookback included.
+    PipelineArray<char> pa_fit_scratch;      // 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<float> pa_V, pa_W;         // (nbeams, nfreq, nt_window/32)
+    PipelineArray<float> pa_w2, pa_amp;      // same: fit 2's weights before the mask, and the amplitude of n''
+    PipelineArray<float> pa_vbar;            // (nbeams,)
+
+    void declare_arrays(PipelineContext &ctx) override;
+
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing. Called by
     // GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded). Overwritten with the output x.
-    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam with a failed fit.
-    //   bonsai_varest  shape (nbeams, 3, nfreq). Read and updated.
-    //   pstate, scratch  as in GpuTransform.
-    //   beam_id        beam b's random numbers are those of beam id beam_id + b, which must be < 2^32.
-    //   t0             the absolute index of the first sample, a multiple of 128.
+    //   intensity   shape (nbeams, nfreq, nt_padded). Overwritten with the output x.
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam with a failed fit.
     //
-    // Throws if beam_id or t0 is -1 (unknown), if t0 is not a multiple of 128, or if
-    // beam_id + nbeams > 2^32.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    // Throws if the context's beam_ids or t0 are unknown, if the beam_ids are not consecutive, or if t0 is
+    // not a multiple of 128.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // FOR TESTS: launch(), which also returns copies of what the stages hand to each other, each a new
     // GPU array filled on 'stream'. The window arrays cover nt_window samples, lookback included.
@@ -159,39 +170,26 @@ public:
         ksgpu::Array<float> z;     // (nbeams, nfreq, nt_window): the filled data
     };
     Intermediates launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                                  ksgpu::Array<float> &scratch, long beam_id, long t0, cudaStream_t stream,
+                                  PipelineContext &ctx, cudaStream_t stream,
                                   const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
     std::vector<double> launch_timed(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                     ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                                     ksgpu::Array<float> &scratch, long beam_id, long t0,
-                                     cudaStream_t stream) const;
+                                     PipelineContext &ctx, cudaStream_t stream) const;
     static std::vector<std::string> stage_names();
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'), at CHIME's geometry.
     static void time_selected();
 
 private:
-    const long _pstate_beam_stride;    // elements: the fit's lookback, then V and W on its segments
-
-    // Fills an MfArgs (what the kernels need) for one launch.
+    // Checks the context's beam_ids and t0 (see launch_checked()), and fills an MfArgs (what the kernels
+    // need) for one launch.
     void _fill_args(MfArgs &m, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                    ksgpu::Array<float> &scratch, long beam_id, long t0) const;
-
-    // The workspace, sized (m == nullptr) or carved: the fit's, then this class's own.
-    void _carve(ScratchLayout &lay, MfArgs *m) const;
+                    PipelineContext &ctx) const;
 
     // The launch sequence; 'timer' and 'out' may be null.
     void _launch(MfArgs &m, cudaStream_t stream, StageTimer *timer, Intermediates *out) const;
-
-    // The argument checks of launch(), for the two entry points that bypass it.
-    void _check_direct_launch(const ksgpu::Array<float> &intensity, const ksgpu::Array<uint> &rfi_mask,
-                              const ksgpu::Array<float> &bonsai_varest, const ksgpu::Array<float> &pstate,
-                              const ksgpu::Array<float> &scratch) const;
 };
 
 

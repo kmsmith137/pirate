@@ -966,8 +966,8 @@ class MaskFillingJointDetrenderInjections:
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
                    *(d[k] for k in MASK_FILLING_JOINT_DETRENDER_YAML_KEYS), seed)
 
-    def launch_for_test(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch` (whose arguments these are, all required), which also returns what the
+    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
+        """FOR TESTS: :meth:`launch` (whose arguments these are), which also returns what the
         stages hand to each other, as a dict of new cupy arrays: ``r`` and ``z``, shape (nbeams, nfreq,
         nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and ``w2``, shape (nbeams, nfreq,
         nt_window/32), the estimates per segment and fit 2's weights before the mask; ``vbar``, shape
@@ -979,5 +979,4 @@ class MaskFillingJointDetrenderInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
         force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch,
-                                         beam_id=beam_id, t0=t0, stream_ptr=stream.ptr, force_fail=force_fail)
+        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)

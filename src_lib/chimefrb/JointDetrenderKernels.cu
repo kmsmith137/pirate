@@ -342,15 +342,15 @@ __device__ __forceinline__ void jd_solve_a(const float4 *L, long cs, int P, floa
 //
 // The raw lookback, and the window's mask.
 //
-// pstate holds, per beam, the block's intensity and mask words at its samples nt_unpadded - ht ..
-// nt_unpadded - 1, the ones just before the next block. They are raw INPUT, so they must be saved
+// The pstate arrays 'saved_look' and 'saved_mask' hold the block's intensity and mask words at its samples
+// nt_unpadded - ht .. nt_unpadded - 1, the ones just before the next block. They are raw INPUT, so they must be saved
 // before pass 2 overwrites the intensity. Both kernels below read an element of the old lookback
 // and then overwrite it with the new one, so each may run only once per launch.
 
 
-// Warp = one mask channel of one beam: the window's mask words (lookback from pstate, then the
+// Warp = one mask channel of one beam: the window's mask words (from 'saved_mask', then from the
 // block's rfi_mask), and whether the mask channel has any valid sample in the window. Then the
-// next lookback's words into pstate.
+// next lookback's words into 'saved_mask'.
 __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
 {
     const int ib = blockIdx.y, lane = threadIdx.x & 31;
@@ -359,7 +359,7 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
         return;
 
     const int nlw = a.ht / 32, nbw = a.nt_padded / 32;
-    uint *ps = reinterpret_cast<uint *>(a.pstate + ib * a.pstate_beam_stride + (long)a.nfreq * a.ht) + (long)F*nlw;
+    uint *ps = a.saved_mask + ((long)ib * a.nfreq_rfi + F) * nlw;
     const uint *bm = a.rfi_mask + ((long)ib * a.nfreq_rfi + F) * nbw;
     uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
 
@@ -379,14 +379,14 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
 
 
 // Warp = one channel of one beam, lane = 4 consecutive samples: the old lookback's intensity from
-// pstate to 'look', and the next one's from the block to pstate. Copied as it is, masked samples
+// 'saved_look' to 'look', and the next one's from the block to 'saved_look'. Copied as it is, masked samples
 // included (they may be NaN; nothing reads a masked sample).
 __global__ void __launch_bounds__(128) jd_swap_lookback(const JdArgs a)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5);
     if (f >= a.nfreq)
         return;
-    float4 *ps = reinterpret_cast<float4 *>(a.pstate + ib * a.pstate_beam_stride + (long)f * a.ht);
+    float4 *ps = reinterpret_cast<float4 *>(a.saved_look + ((long)ib * a.nfreq + f) * a.ht);
     float4 *lk = reinterpret_cast<float4 *>(a.look + ((long)ib * a.nfreq + f) * a.ht);
     const float4 *d = reinterpret_cast<const float4 *>(a.intensity + ((long)ib * a.nfreq + f) * a.nt_padded + a.nt_unpadded - a.ht);
     for (int i = threadIdx.x & 31; i < a.ht/4; i += 32) {
@@ -1824,7 +1824,7 @@ __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int
 }
 
 
-// Clears a failed beam's mask words, in rfi_mask and in the lookback just saved in pstate: the next
+// Clears a failed beam's mask words, in rfi_mask and in 'saved_mask', the lookback just saved: the next
 // block then sees "no history" (the intensity there does not matter, once it is all masked).
 __global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
 {
@@ -1833,7 +1833,7 @@ __global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
         return;
     const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32), nl = (long)a.nfreq_rfi * (a.ht / 32);
     uint *bm = a.rfi_mask + ib * nb;
-    uint *ps = reinterpret_cast<uint *>(a.pstate + ib * a.pstate_beam_stride + (long)a.nfreq * a.ht);
+    uint *ps = a.saved_mask + ib * nl;
     for (long i = blockIdx.x * 128L + threadIdx.x; i < nb; i += gridDim.x * 128L) {
         bm[i] = 0u;
         if (i < nl)                                        // nl <= nb, since ht <= nt_padded

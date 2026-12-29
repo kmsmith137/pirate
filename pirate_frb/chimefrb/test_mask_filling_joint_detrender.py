@@ -382,23 +382,23 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
     tag = (f"(geom={prob['geom']}, rates=({vw:.3g}, {wc:.3g}), floor={prob['floor']:.3g}, miu={prob['miu']}, kinds={prob['kinds']},"
            f" masks={prob['masks']}, t0={t0})")
 
-    scratch = cp.full(t.scratch_nelts, np.nan, dtype=cp.float32)
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
-    bonsai_varest = cp.asarray(prob['bonsai_varest'])
+    ctx = make_context(t)
+    ctx[t.pa_state][...] = cp.asarray(prob['bonsai_varest'])
+    ctx.beam_ids = [beam_id + b for b in range(B)]
     look = [ref.initial_pstate() for _ in range(B)]
     counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)] + [cp.asnumpy(t.floored_counts)]
 
     for (k, (intensity, good)) in enumerate(prob['blocks']):
-        ve0 = cp.asnumpy(bonsai_varest).astype(np.float64)
+        ve0 = cp.asnumpy(ctx[t.pa_state]).astype(np.float64)
         (gx, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         c0 = counts()
         fail = prob['fail'][k]
-        out = t.launch_for_test(gx, gm, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch, beam_id=beam_id, t0=t0 + k*U,
-                                force_fail=(fail if fail.any() else None))
+        ctx.t0 = t0 + k*U
+        out = t.launch_for_test(gx, gm, ctx, force_fail=(fail if fail.any() else None))
         (flags, iters, failed, floored) = [c1 - c for (c1, c) in zip(counts(), c0)]
         out = {key: cp.asnumpy(v).astype(np.float64) for (key, v) in out.items()}
         (x, mask) = (cp.asnumpy(gx).astype(np.float64), unpack_rfi_mask(cp.asnumpy(gm)))
-        ve = cp.asnumpy(bonsai_varest).astype(np.float64)
+        ve = cp.asnumpy(ctx.get_global('bonsai_varest')).astype(np.float64)
 
         for b in range(B):
             where = f'block {k}, beam {b} {tag}'
@@ -520,18 +520,19 @@ def check_estimator_against_bonsai(rng):
     (B, F, C, U, P, h, nf) = prob['geom']
     t = filler_from_rates(prob['geom'], *prob['rates'], prob['floor'], False, prob['seed'])
     k = BonsaiMaskFillingKernel(F, C, U, t.var_weight, t.w_clamp, prob['seed'])
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
-    bonsai_varest = cp.asarray(prob['bonsai_varest'])
+    ctx = make_context(t)
+    ctx[t.pa_state][...] = cp.asarray(prob['bonsai_varest'])
+    ctx.beam_ids = [prob['beam_id'] + b for b in range(B)]
     same = True
     for (i, (intensity, good)) in enumerate(prob['blocks']):
-        want = bonsai_varest.copy()
+        want = ctx[t.pa_state].copy()
         t0 = prob['t0'] + i*U
-        out = t.launch_for_test(cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)), bonsai_varest=bonsai_varest, pstate=pstate,
-                                scratch=cp.zeros(t.scratch_nelts, dtype=cp.float32), beam_id=prob['beam_id'], t0=t0)
+        ctx.t0 = t0
+        out = t.launch_for_test(cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)), ctx)
         for b in range(B):
             r = cp.ascontiguousarray(out['r'][b, :, h:h+U])
             k.launch(cp.empty((F, U), dtype=cp.float32), want[b], r, cp.asarray(pack_rfi_mask(good[b, :, :U])), prob['beam_id'] + b, t0)
-        (got, want) = (cp.asnumpy(bonsai_varest), cp.asnumpy(want))
+        (got, want) = (cp.asnumpy(ctx[t.pa_state]), cp.asnumpy(want))
         same = same and np.array_equal(got, want)
         assert np.allclose(got, want, rtol=1.0e-6, atol=0), f"mask filling: bonsai_varest against BonsaiMaskFillingKernel, block {i} {prob['geom']}"
     return same
