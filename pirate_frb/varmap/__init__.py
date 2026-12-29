@@ -13,6 +13,9 @@
 #                       appendix "Detrender-free computation of the variance map".
 #   DetrendedResponse.py  for a dedisperser with a detrender in front of it (equal weights in all
 #                       channels): the arrays that determine the variance of every output.
+#   DetrendedVarianceMap.py  class DetrendedVarianceMap: with this detrender, the variances of all
+#                       outputs at the granularity of the weights array, approximately. The noise
+#                       can change with time. Builds in a few seconds, and is evaluated with cupy.
 #   ExactDetrendedRows.py  single rows of the variance map with this detrender, exactly. For tests.
 #   brute_force.py      the brute-force sweep through the real dedisperser: the ground truth.
 #   mc.py               the Monte-Carlo check behind 'pirate_frb varmap mc'.
@@ -20,4 +23,5 @@
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
 from .VarianceMap import VarianceMap, coarse_grain_vector, restrict_fine_vector, expand_fine_vectors
+from .DetrendedVarianceMap import DetrendedVarianceMap
 from .detrender_free import SdPlan

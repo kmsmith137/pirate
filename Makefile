@@ -562,6 +562,7 @@ PYFILES = \
   pirate_frb/detrending/lps2d/tests.py \
   pirate_frb/varmap/__init__.py \
   pirate_frb/varmap/DetrendedResponse.py \
+  pirate_frb/varmap/DetrendedVarianceMap.py \
   pirate_frb/varmap/ExactDetrendedRows.py \
   pirate_frb/varmap/PfVarianceConvolver.py \
   pirate_frb/varmap/SparseTile.py \

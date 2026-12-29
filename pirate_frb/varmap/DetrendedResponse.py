@@ -200,7 +200,9 @@ class DetrendedResponse:
         """The autocorrelation of each kernel after the time fit, shape (nprofiles[gamma], nlags). It is 0 beyond nlags."""
 
         theta = self.theta(gamma)
-        A = self.A[:self.nprofiles[gamma]]
+        nprof = self.nprofiles[gamma]
+        nlags = np.flatnonzero(self.A[nprof-1])[-1] + 1    # the last kernel is the longest
+        A = self.A[:nprof, :nlags]
         (theta, A) = (np.concatenate([x[..., :0:-1], x], axis=-1) for x in (theta, A))    # all lags, also negative
         full = scipy.signal.fftconvolve(A, theta[None, :], axes=1)
         return full[:, full.shape[1] // 2:]
