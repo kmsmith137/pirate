@@ -1,6 +1,5 @@
-# Created with: pirate_frb cfrb insert_transforms configs/chimefrb/rfi_21_03_07c.yml --before RfiMaskExtractor --transform '{class_name: GpuNestedBoxClipper, outer: [16, 16], inner: [16, 1], sigma: 4.5, lags: null, memory: [60.0, 0.003]}' --transform '{class_name: GpuNestedBoxClipper, outer: [64, 64], inner: [64, 4], sigma: 4.5, lags: null, memory: [60.0, 0.003]}' --transform '{class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 64], sigma: 7.0, lags: null, memory: null}' --transform '{class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 4], sigma: 4.5, lags: [3, 12], memory: null}' --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --dt-sample 0.00098304 -w 130
-
-# Derived from configs/chimefrb/rfi_21_03_07c.yml: the same chain, with the 4 transform(s) above inserted before the RfiMaskExtractor.
+# Derived from configs/chimefrb/rfi_21_03_07c.yml: the same chain, with four GpuNestedBoxClippers
+# inserted before the RfiMaskExtractor.
 
 # This is the "pirate" yaml format for a CHIMEFRB transform chain.
 # To read it:

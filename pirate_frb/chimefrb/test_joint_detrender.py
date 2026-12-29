@@ -47,14 +47,7 @@ samples or 256 channels, and have loops over 32 mask words or segments, which th
 ``test_weighted_joint_fits()`` checks the options of the same kernels that GpuJointDetrender does not
 use but MaskFillingJointDetrender does (through launch_weighted_for_test()): weights that differ
 per beam, channel and 32-sample segment, and the one-pass fit.
-
-``test_joint_chain()`` checks joint_chain_file_dict(), the conversion behind ``pirate_frb cfrb
-joint_chain``, on random chain dicts whose expected conversion the test builds independently (see
-random_joint_chain_case()): the dict it returns, its refusal of a broken or missing detrender
-pair, and that the result builds.
 """
-
-import copy
 
 import numpy as np
 import yaml
@@ -64,8 +57,7 @@ from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, bas
                                       joint_detrend, joint_detrend_cg, one_pass_detrend)
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
                         random_good_samples)
-from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask,
-                    transform_from_yaml_dict, unpack_rfi_mask, yaml_string)
+from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
 
 
 # Tolerances of the reference's tests (_tolerance()). A comparison of two float64 projections
@@ -1344,159 +1336,3 @@ def test_joint_detrender_large(iteration=0, rng=None):
         return
     rng = _default_rng(rng)
     check_kernels_against_reference(random_kernel_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
-
-
-# ------------------------------------------------------------------------------------------------
-#
-# joint_chain_file_dict() (pirate_frb cfrb joint_chain): replacing the detrender pairs of a chain.
-
-
-_JOINT_FAULTS = ('lone polynomial', 'lone spline', 'pair swapped', 'polynomial axis', 'spline axis', 'pair split')
-
-
-def random_joint_chain_case(rng):
-    """A random chain FILE dict with detrender pairs, and what joint_chain_file_dict() must make
-    of it, built independently: a random TEMPLATE tree (Pipelines, RfiMaskPipelines,
-    GpuBadChannelMask and GpuStdDevClipper leaves, and placeholders) is expanded twice, each
-    placeholder becoming a (GpuPolynomialDetrender, GpuSplineDetrender) pair in the input and one
-    GpuJointDetrender in the expected output.
-
-    In about a third of the cases one pair is broken in one of the ways of _JOINT_FAULTS, and the
-    conversion must raise; in a few the template has no placeholder at all ('no pair'), which must
-    raise too. Returns a dict: geom (nbeams, nfreq, nfreq_rfi, nt_unpadded) for building the
-    output; params (nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged); d_in;
-    d_out (None if it must raise); fault (None, a name from _JOINT_FAULTS, or 'no pair');
-    npairs; deep (a pair inside a nested container)."""
-
-    # A geometry that GpuJointDetrender and the leaves accept at both levels, nfreq and (inside an
-    # RfiMaskPipeline, which downsamples) nfreq_rfi: nfreq/nfreq_rfi = 16, one of the kernels'
-    # compiled ratios, and nfreq_rfi >= 16 nfreq_intervals.
-    nfreq_rfi = int(rng.choice([32, 64]))
-    nfreq = 16 * nfreq_rfi
-    nbeams = int(rng.integers(1, 3))
-    nt_node = 32 * int(rng.integers(1, 3))
-    nt_unpadded = nt_node * int(rng.integers(1, 4))
-    params = (nt_node * int(rng.integers(1, 3)), nt_node, int(rng.integers(1, nfreq_rfi // 16 + 1)),
-              bool(rng.uniform() < 0.5))
-
-    JOINT = object()   # the placeholder
-
-    def leaf(level):
-        if (level == 'rfi') and (rng.uniform() < 0.5):
-            return {'class_name': 'GpuStdDevClipper', 'axis': str(rng.choice(['time', 'freq'])), 'sigma': 3.0,
-                    'Df': 1, 'Dt': 1, 'two_pass': bool(rng.uniform() < 0.5)}
-        lo = float(rng.integers(400, 790)) + 0.25
-        return {'class_name': 'GpuBadChannelMask', 'freq_range': [400.0, 800.0], 'mask_ranges': [[lo, lo + 5.5]]}
-
-    def template(level, depth):
-        # 'level' is 'full' (nfreq channels) or 'rfi' (nfreq_rfi channels, inside an RfiMaskPipeline).
-        items = []
-        for _ in range(int(rng.integers(1, 5))):
-            r = rng.uniform()
-            if r < 0.4:
-                items.append(JOINT)
-            elif (r < 0.65) and (depth < 2):
-                cls = 'RfiMaskPipeline' if ((level == 'full') and (rng.uniform() < 0.6)) else 'Pipeline'
-                items.append((cls, template('rfi' if (cls == 'RfiMaskPipeline') else level, depth + 1)))
-            else:
-                items.append(leaf(level))
-        return items
-
-    tmpl = template('full', 0)
-
-    def has_joint(items):
-        return any((x is JOINT) or (isinstance(x, tuple) and has_joint(x[1])) for x in items)
-
-    # Most templates have a placeholder; make the 'no pair' case about 5%.
-    if (not has_joint(tmpl)) and (rng.uniform() < 0.8):
-        tmpl.insert(int(rng.integers(0, len(tmpl) + 1)), JOINT)
-
-    (h, nf, flag) = params[1:]
-    joint = {'class_name': 'GpuJointDetrender', 'nt_node': h, 'nfreq_intervals': nf, 'mask_if_unconverged': flag}
-    pairs = []     # (the input list holding the pair, the index of its polynomial, depth)
-
-    def expand(items, depth, as_input):
-        out = []
-        for x in items:
-            if x is JOINT and as_input:
-                pairs.append((out, len(out), depth))
-                out.append({'class_name': 'GpuPolynomialDetrender', 'polydeg': int(rng.integers(0, 6)),
-                            'epsilon': 0.01, 'nt_chunk': 1024, 'axis': 'time'})
-                out.append({'class_name': 'GpuSplineDetrender', 'nbins': int(rng.integers(1, 9)), 'epsilon': 3.0e-4,
-                            'axis': 'freq'})
-            elif x is JOINT:
-                out.append(dict(joint))
-            elif isinstance(x, tuple):
-                out.append({'class_name': x[0], 'transforms': expand(x[1], depth + 1, as_input)})
-            else:
-                out.append(dict(x))
-        return out
-
-    # The input's root nt_postpadding: absent, or any value (the conversion replaces it).
-    d_in = {'class_name': 'Pipeline', 'nt_unpadded': nt_unpadded}
-    if rng.uniform() < 0.7:
-        d_in['nt_postpadding'] = int(rng.choice([0, 32, 1024]))
-    d_in['transforms'] = expand(tmpl, 0, True)
-    d_out = {'class_name': 'Pipeline', 'nt_unpadded': nt_unpadded, 'nt_postpadding': params[0],
-             'transforms': expand(tmpl, 0, False)}
-
-    fault = None if pairs else 'no pair'
-    if pairs and (rng.uniform() < 0.35):
-        fault = str(rng.choice(_JOINT_FAULTS))
-        (ts, i, _) = pairs[int(rng.integers(0, len(pairs)))]
-        if fault == 'lone polynomial':
-            del ts[i+1]
-        elif fault == 'lone spline':
-            del ts[i]
-        elif fault == 'pair swapped':
-            (ts[i], ts[i+1]) = (ts[i+1], ts[i])
-        elif fault == 'polynomial axis':
-            ts[i]['axis'] = str(rng.choice(['freq', 'none']))
-        elif fault == 'spline axis':
-            ts[i+1]['axis'] = str(rng.choice(['time', 'none']))
-        else:
-            ts.insert(i + 1, leaf('full'))
-
-    return dict(geom=(nbeams, nfreq, nfreq_rfi, nt_unpadded), params=params, d_in=d_in,
-                d_out=(None if fault else d_out), fault=fault, npairs=len(pairs),
-                deep=any(depth > 0 for (_, _, depth) in pairs))
-
-
-def _joint_detrenders(t):
-    """The GpuJointDetrender instances in a built chain, in chain order."""
-    if isinstance(t, GpuJointDetrender):
-        return [t]
-    return [j for s in getattr(t, 'transforms', ()) for j in _joint_detrenders(s)]
-
-
-def test_joint_chain(iteration=0, rng=None):
-    """joint_chain_file_dict() on one random_joint_chain_case(): the expected dict (and the input
-    untouched), or ValueError on a broken or missing pair; and the expected chain builds, with its
-    GpuJointDetrenders where the pairs were, and writes back the same file dict."""
-    rng = _default_rng(rng)
-    case = random_joint_chain_case(rng)
-    (d_in, d_out, fault) = (case['d_in'], case['d_out'], case['fault'])
-    (P, h, nf, flag) = case['params']
-    saved = copy.deepcopy(d_in)
-
-    if fault is not None:
-        try:
-            joint_chain_file_dict(d_in, P, h, nf, flag)
-        except ValueError:
-            assert d_in == saved, 'joint_chain_file_dict modified its argument'
-            return
-        raise AssertionError(f'joint_chain_file_dict: expected ValueError ({fault})')
-
-    out = joint_chain_file_dict(d_in, P, h, nf, flag)
-    assert d_in == saved, 'joint_chain_file_dict modified its argument'
-    assert out == d_out, f'joint_chain_file_dict:\n got {out}\n expected {d_out}'
-    assert list(out) == ['class_name', 'nt_unpadded', 'nt_postpadding', 'transforms'], list(out)
-    assert yaml.safe_load(yaml_string(out)) == out
-
-    (B, F, C, U) = case['geom']
-    chain = chain_from_yaml_file_dict(out, B, F, C)
-    assert (chain.nt_unpadded, chain.nt_postpadding) == (U, P)
-    joints = _joint_detrenders(chain)
-    assert len(joints) == case['npairs']
-    assert all((j.nt_node, j.nfreq_intervals, j.mask_if_unconverged) == (h, nf, flag) for j in joints)
-    assert chain_yaml_file_dict(chain) == out

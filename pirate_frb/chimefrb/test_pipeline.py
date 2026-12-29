@@ -1096,8 +1096,8 @@ def _check_example_transform(cp, rng):
 
 
 # The channel counts of CHIME's data, at which the committed chains are meant to run: one beam,
-# 16384 channels, a mask of 1024 coarse channels (the defaults of pirate_frb cfrb json2yaml,
-# joint_chain and time_pipeline). A chain file records only its time geometry.
+# 16384 channels, a mask of 1024 coarse channels (the defaults of pirate_frb cfrb json2yaml
+# and time_pipeline). A chain file records only its time geometry.
 _CHIME_CHANNELS = dict(nbeams=1, nfreq=16384, nfreq_rfi=1024)
 
 
@@ -1114,7 +1114,7 @@ def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is. A chain file (one with a
     root ``class_name``) must build at CHIME's channel counts and sample length and at its own
     time geometry and seed (its root keys), and write back exactly the dict in the file: so a
-    committed chain that 'make' was not rerun on after a change of the format, or of a
+    committed chain that was not updated after a change of the format, or of a
     transform's yaml keys, fails here. The production chains (rfi_21_03_07*.yml) must end in a
     mask filler (rfi_21_03_07c.yml and 07d: a MaskFillingJointDetrender, the others a BonsaiMaskFiller)
     whose prelude_timescale is its reweighting_timescale (as long as its weights take to settle), and the
@@ -1144,7 +1144,7 @@ def _check_config_files(verbose=False):
         if isinstance(d, dict) and ('class_name' in d):
             chain = chain_from_yaml_file_dict(d, where=path, dt_sample=CHIME_DT_SAMPLE, **_CHIME_CHANNELS)
             assert chain_yaml_file_dict(chain) == d, \
-                f'{path}: the chain built from the file writes back a different dict (run make to regenerate it?)'
+                f'{path}: the chain built from the file writes back a different dict'
             if os.path.basename(path).startswith('rfi_21_03_07'):
                 f = chain.transforms[-1]
                 cls = MaskFillingJointDetrender if path.endswith(('07c.yml', '07d.yml')) else BonsaiMaskFiller

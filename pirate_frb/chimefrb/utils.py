@@ -89,16 +89,10 @@ SERIALIZATION.
   dict with more keys after ``class_name``: ``nt_unpadded`` and ``nt_postpadding``, the time
   geometry the chain is meant to run at, and ``seed``, the chain's random seed, present if and
   only if a transform of the chain draws random numbers (:func:`chain_yaml_file_dict`). Only
-  the root of a file carries them, and only the file readers (``read_yaml_file()``,
-  ``pirate_frb cfrb joint_chain``, ``mask_filling_chain`` and ``time_pipeline``, through
-  :func:`chain_from_yaml_file_dict`) take them off; arguments of the same names override them.
+  the root of a file carries them, and only the file readers (``read_yaml_file()`` and
+  ``pirate_frb cfrb time_pipeline``, through :func:`chain_from_yaml_file_dict`) take them off; arguments of the same names override them.
   A ``from_yaml_dict()`` never sees them, so a nested container that carries them, or a root
-  dict handed to ``from_yaml_dict()`` directly, is refused. ``pirate_frb cfrb joint_chain``
-  derives a chain file from another, with its detrender pairs replaced by GpuJointDetrender
-  (:func:`joint_chain_file_dict`), and ``pirate_frb cfrb mask_filling_chain`` one from that, with
-  its last detrender and mask filler replaced by MaskFillingJointDetrender
-  (:func:`mask_filling_chain_file_dict`). ``pirate_frb cfrb insert_transforms`` derives one with
-  extra transforms (:func:`insert_transforms_file_dict`).
+  dict handed to ``from_yaml_dict()`` directly, is refused.
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
   the geometry) that the reader is given; and the seed, which the file stores once, at its
@@ -490,8 +484,7 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
 
 
 # CHIME's sample length in seconds, 384 FPGA counts of 2.56 us (bonsai's dt_sample). The default
-# --dt-sample of 'pirate_frb cfrb json2yaml', 'joint_chain' and 'mask_filling_chain', which build a
-# chain only to validate it.
+# --dt-sample of 'pirate_frb cfrb json2yaml', which builds a chain only to validate it.
 CHIME_DT_SAMPLE = 0.00098304
 
 # The mask filler of CHIME's production bonsai config (bonsai_production_fixed_coarse_graining_
@@ -657,8 +650,8 @@ def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, seed=None, wher
 def chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, *, nt_unpadded=None, nt_postpadding=None,
                               dt_sample=None, seed=None, classes=None, root_class=None, where='yaml file'):
     """Build the chain that a chain FILE describes, from the file's dict (``read_yaml()`` of
-    the file, root keys included). Every reader of a chain file calls this (``read_yaml_file()``,
-    ``pirate_frb cfrb joint_chain`` and ``time_pipeline``), so that the file's root keys and the
+    the file, root keys included). Every reader of a chain file calls this (``read_yaml_file()``
+    and ``pirate_frb cfrb time_pipeline``), so that the file's root keys and the
     reader's arguments meet in one place:
 
     - The root keys are taken off by :func:`yaml_root_geometry`: an argument that is not None
@@ -691,171 +684,6 @@ def chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, *, nt_unpadded=None, 
                          f' random numbers (the chain\'s seed is None), so the seed would be lost when the chain'
                          f' is written back. Remove it')
     return chain
-
-
-# The pair of detrenders that joint_chain_file_dict() replaces, as (class_name, axis): the old
-# chain's time detrender immediately followed by its frequency detrender, which is how both
-# detrender positions of rfi_21_03_07.yml look.
-JOINT_CHAIN_PAIR = (('GpuPolynomialDetrender', 'time'), ('GpuSplineDetrender', 'freq'))
-
-
-def joint_chain_file_dict(d, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged):
-    """A chain file's dict with its detrenders replaced by :class:`GpuJointDetrender`: the
-    conversion that ``pirate_frb cfrb joint_chain`` writes out (``configs/chimefrb/rfi_21_03_07b.yml``
-    is made from ``rfi_21_03_07.yml`` this way).
-
-    ``d`` is the dict of a chain FILE, root keys included (``read_yaml()`` of the file). The
-    result is a new dict holding the same chain, except that
-
-    - every ADJACENT pair of a ``GpuPolynomialDetrender`` with ``axis: time`` followed by a
-      ``GpuSplineDetrender`` with ``axis: freq``, in any ``transforms`` list at any depth, is
-      replaced by one ``GpuJointDetrender`` with the given ``nt_node``, ``nfreq_intervals`` and
-      ``mask_if_unconverged``. The pair's own parameters are dropped: matching the joint
-      detrender to them is the caller's business;
-    - the root key ``nt_postpadding`` is set to the argument (GpuJointDetrender needs a
-      postpadding of at least ``nt_node``).
-
-    Raises ValueError, naming the element, if a polynomial or spline detrender is not part of such
-    a pair (alone, with another axis, or in the other order), so that a chain is never half
-    converted; and if the chain has no pair at all. ``d`` is not modified, and nothing is built
-    here: the caller builds the result to validate it, which is where GpuJointDetrender's
-    geometry rules are checked.
-    """
-
-    if not isinstance(d, dict):
-        raise ValueError(f'joint_chain_file_dict: expected the dict of a chain file, got {type(d).__name__}')
-
-    detrenders = [name for (name, _) in JOINT_CHAIN_PAIR]
-    joint = {'class_name': 'GpuJointDetrender', 'nt_node': nt_node, 'nfreq_intervals': nfreq_intervals,
-             'mask_if_unconverged': mask_if_unconverged}
-    npairs = 0
-
-    def class_and_axis(t):
-        return (t.get('class_name'), t.get('axis')) if isinstance(t, dict) else (None, None)
-
-    def refuse(where, t):
-        (name, axis) = class_and_axis(t)
-        raise ValueError(f'joint_chain_file_dict: {where} is a {name} with axis {axis!r} that is not part of an'
-                         f' adjacent pair ({JOINT_CHAIN_PAIR[0][0]} with axis {JOINT_CHAIN_PAIR[0][1]!r}, then'
-                         f' {JOINT_CHAIN_PAIR[1][0]} with axis {JOINT_CHAIN_PAIR[1][1]!r}): only such pairs are'
-                         f' replaced, and converting the rest would leave the chain half converted')
-
-    def convert(node, where):
-        # A leaf (no 'transforms' list) is copied as it is; a container gets its list converted.
-        nonlocal npairs
-        if not (isinstance(node, dict) and isinstance(node.get('transforms'), list)):
-            return copy.deepcopy(node)
-
-        (ts, out, i) = (node['transforms'], [], 0)
-        while i < len(ts):
-            here = f'{where}transforms[{i}]'
-            if class_and_axis(ts[i])[0] in detrenders:
-                nxt = ts[i+1] if (i + 1 < len(ts)) else None
-                if (class_and_axis(ts[i]), class_and_axis(nxt)) != JOINT_CHAIN_PAIR:
-                    refuse(here, ts[i])
-                out.append(dict(joint))
-                npairs += 1
-                i += 2
-            else:
-                out.append(convert(ts[i], f'{here}.'))
-                i += 1
-
-        return {k: (out if (k == 'transforms') else copy.deepcopy(v)) for (k, v) in node.items()}
-
-    if class_and_axis(d)[0] in detrenders:
-        refuse('the root', d)
-    out = convert(d, '')
-    if npairs == 0:
-        raise ValueError(f'joint_chain_file_dict: the chain has no adjacent ({JOINT_CHAIN_PAIR[0][0]},'
-                         f' {JOINT_CHAIN_PAIR[1][0]}) pair to replace')
-
-    # The root keys in their usual order (chain_yaml_file_dict): class_name, nt_unpadded, nt_postpadding,
-    # then the others (seed).
-    root = {k: out[k] for k in ('class_name', 'nt_unpadded') if k in out}
-    root['nt_postpadding'] = nt_postpadding
-    root.update((k, v) for (k, v) in out.items() if k not in root)
-    return root
-
-
-def mask_filling_chain_file_dict(d, mask_fill_variance_floor, mask_if_unconverged):
-    """A chain file's dict with its last two elements, a :class:`GpuJointDetrender` and a
-    :class:`BonsaiMaskFiller`, replaced by one :class:`MaskFillingJointDetrender`: the conversion that
-    ``pirate_frb cfrb mask_filling_chain`` writes out (``configs/chimefrb/rfi_21_03_07c.yml`` is made from
-    ``rfi_21_03_07b.yml`` this way).
-
-    ``d`` is the dict of a chain FILE, root keys included. The new element has the detrender's splines
-    (``nt_node``, ``nfreq_intervals``), the filler's three timescales, and the two arguments. The
-    detrender's own ``mask_if_unconverged`` is dropped. Everything else is copied, a GpuJointDetrender
-    inside an RfiMaskPipeline included.
-
-    Raises ValueError if the root is not a Pipeline that ends in these two elements, in this order, each
-    with exactly its yaml keys. ``d`` is not modified, and nothing is built here: the caller builds
-    the result to validate it."""
-    from .cpp_transforms import BONSAI_MASK_FILLER_YAML_KEYS, JOINT_DETRENDER_YAML_KEYS
-
-    def fail(msg):
-        raise ValueError(f'mask_filling_chain_file_dict: {msg}')
-
-    if not isinstance(d, dict):
-        fail(f'expected the dict of a chain file, got {type(d).__name__}')
-    ts = d.get('transforms')
-    if (d.get('class_name') != 'Pipeline') or not isinstance(ts, list):
-        fail(f"expected a chain file whose root is a Pipeline, got class_name {d.get('class_name')!r}")
-    names = [(t.get('class_name') if isinstance(t, dict) else None) for t in ts[-2:]]
-    if names != ['GpuJointDetrender', 'BonsaiMaskFiller']:
-        fail(f'expected the last two elements of the chain to be a GpuJointDetrender and a BonsaiMaskFiller, got {names}')
-    for (t, keys) in zip(ts[-2:], (JOINT_DETRENDER_YAML_KEYS, BONSAI_MASK_FILLER_YAML_KEYS)):
-        if set(t) != {'class_name', *keys}:
-            fail(f"expected the {t['class_name']} to have the keys {sorted(keys)}, got {sorted(set(t) - {'class_name'})}")
-
-    (joint, filler) = ts[-2:]
-    new = {'class_name': 'MaskFillingJointDetrender', 'nt_node': joint['nt_node'], 'nfreq_intervals': joint['nfreq_intervals'],
-           **{k: filler[k] for k in BONSAI_MASK_FILLER_YAML_KEYS},
-           'mask_fill_variance_floor': mask_fill_variance_floor, 'mask_if_unconverged': mask_if_unconverged}
-    out = copy.deepcopy(d)
-    out['transforms'][-2:] = [new]
-    return out
-
-
-def insert_transforms_file_dict(d, before, new):
-    """A chain file's dict with the transforms ``new`` (a list of yaml dicts) inserted just before the element
-    whose ``class_name`` is ``before``, in the same container: the conversion that ``pirate_frb cfrb
-    insert_transforms`` writes out (``configs/chimefrb/rfi_21_03_07d.yml`` is made from
-    ``rfi_21_03_07c.yml`` this way).
-
-    ``d`` is the dict of a chain FILE, root keys included. The element can be at any depth, and there must be
-    exactly one. Raises ValueError otherwise, and if an entry of ``new`` is not a dict with a
-    ``class_name``. ``d`` and ``new`` are not modified, and nothing is built here: the caller builds the
-    result to validate it."""
-
-    def fail(msg):
-        raise ValueError(f'insert_transforms_file_dict: {msg}')
-
-    if not isinstance(d, dict):
-        fail(f'expected the dict of a chain file, got {type(d).__name__}')
-    if not new:
-        fail('expected at least one transform to insert')
-    for t in new:
-        if not (isinstance(t, dict) and isinstance(t.get('class_name'), str)):
-            fail(f"expected each transform to be a dict with a 'class_name', got {t!r}")
-
-    out = copy.deepcopy(d)
-    places = []       # (list of transforms, index)
-
-    def visit(node):
-        ts = node.get('transforms') if isinstance(node, dict) else None
-        for (i, t) in enumerate(ts if isinstance(ts, list) else []):
-            if isinstance(t, dict) and (t.get('class_name') == before):
-                places.append((ts, i))
-            visit(t)
-
-    visit(out)
-    if len(places) != 1:
-        fail(f'expected exactly one {before} in the chain, found {len(places)}')
-
-    (ts, i) = places[0]
-    ts[i:i] = copy.deepcopy(new)
-    return out
 
 
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml

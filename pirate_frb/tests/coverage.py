@@ -1861,22 +1861,6 @@ def _sec_chimefrb(rep, ndraw):
     for i in (1, 2, 3):
         rep.rate(f'MaskFillingJointDetrender: windows where fit {i} is compared', sum(r[f'well{i}'] for r in recs2), len(recs2), (35, 100), '')
 
-    # ---- joint_chain_file_dict()'s cases
-
-    rep.section('chimefrb.test_joint_detrender: random_joint_chain_case()', subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: test_joint_chain')
-
-    cases = [jdt.random_joint_chain_case(rng) for _ in range(ndraw)]
-    rep.rate('converted (no fault)', sum(c['fault'] is None for c in cases), ndraw, (45, 80),
-             'the expected dict, and the result builds')
-    rep.rate('converted, 2 or more pairs', sum((c['fault'] is None) and (c['npairs'] >= 2) for c in cases), ndraw,
-             (20, 60), 'several pairs, as in the production chain')
-    rep.rate('converted, a pair inside a nested container', sum((c['fault'] is None) and c['deep'] for c in cases),
-             ndraw, (15, 55), 'a pair at depth, as inside the production chain\'s RfiMaskPipeline')
-    rep.rate('no pair at all', sum(c['fault'] == 'no pair' for c in cases), ndraw, (1, 12), 'refused')
-    for f in jdt._JOINT_FAULTS:
-        rep.rate(f'refused: {f}', sum(c['fault'] == f for c in cases), ndraw, (1, 15), 'a broken pair')
-
 
 def report_coverage(select=(), scale=1.0):
     """Print the coverage report. 'select' is a subset of _SECTIONS (empty = all).

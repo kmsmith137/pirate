@@ -1,5 +1,3 @@
-# Created with: pirate_frb cfrb joint_chain configs/chimefrb/rfi_21_03_07.yml --nt-postpadding 1024 --nt-node 512 --nfreq-intervals 6 --mask-if-unconverged false --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --dt-sample 0.00098304 -w 130
-
 # Derived from configs/chimefrb/rfi_21_03_07.yml: the same chain, with each adjacent (GpuPolynomialDetrender axis time,
 # GpuSplineDetrender axis freq) pair replaced by one GpuJointDetrender, and nt_postpadding 1024.
 

@@ -19,16 +19,13 @@ samples and up to about 1000 channels, which reach code paths that small windows
 BonsaiMaskFillingKernel, real failed fits, and, by a Monte Carlo on the GPU, that the mask is invisible in
 the output's variance.
 
-``test_mask_filling_chain()`` checks the yaml form, the refusals, and mask_filling_chain_file_dict(), the
-conversion behind ``pirate_frb cfrb mask_filling_chain``.
+``test_mask_filling_yaml()`` checks the yaml form and the refusals.
 """
-
-import copy
 
 import numpy as np
 import yaml
 
-from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender, PipelineContext
+from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, joint_detrend
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, per_sample
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
@@ -38,8 +35,7 @@ from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KIN
                                    DenseProjection, KernelWindow, LargeKernelWindow, _kernel_mask, _unit_diagonal, _unknowns,
                                    float32_tolerance, kernel_mask_probs, kernel_tolerance, random_large_shape)
 from .test_pipeline import _expect_raise
-from .utils import (CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, mask_filling_chain_file_dict,
-                    pack_rfi_mask, unpack_rfi_mask, yaml_string)
+from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
 
 
 # ------------------------------------------------------------------------------------------------
@@ -720,7 +716,7 @@ def test_mask_filling_properties(iteration=0, rng=None):
 
 # ------------------------------------------------------------------------------------------------
 #
-# The yaml form, the refusals, and the conversion of a chain (pirate_frb cfrb mask_filling_chain).
+# The yaml form and the refusals.
 
 
 def _check_refusals(cp):
@@ -760,90 +756,30 @@ def _check_refusals(cp):
     _expect_raise(RuntimeError, launch([0, 2], 0), match='consecutive')
 
 
-_CHAIN_FAULTS = ('swapped', 'no filler', 'no detrender', 'an element after them', 'extra key', 'missing key', 'root class')
+def _check_yaml(rng):
+    """The yaml form: a round trip through text, with dt_sample and the seed from the reader. The reader refuses the dict
+    without one of the two, or with a missing key."""
+    g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 32)
+    (dt, seed) = (float(rng.uniform(0.5e-3, 1.5e-3)), int(rng.integers(0, 1 << 62)))
+    timescales = {k: float(rng.uniform(100.0, 500.0)) for k in ('variance_timescale', 'reweighting_timescale', 'prelude_timescale')}
+    d = {'class_name': 'MaskFillingJointDetrender', 'nt_node': 32, 'nfreq_intervals': int(rng.integers(1, 4)), **timescales,
+         'mask_fill_variance_floor': float(rng.uniform(0.001, 1.0)), 'mask_if_unconverged': bool(rng.uniform() < 0.5)}
+    assert yaml.safe_load(yaml_string(d)) == d
+
+    t = transform_from_yaml_dict(d, *g, dt_sample=dt, seed=seed)
+    assert isinstance(t, MaskFillingJointDetrender) and (t.to_yaml_dict() == d)
+    assert (t.dt_sample, t.seed, t.prelude_timescale) == (dt, seed, d['prelude_timescale'])
+
+    _expect_raise(ValueError, transform_from_yaml_dict, d, *g, seed=seed, match='dt_sample=')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, *g, dt_sample=dt, match="root key 'seed'")
+    k = str(rng.choice([k for k in d if k != 'class_name']))
+    _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, *g, dt_sample=dt, seed=seed, match=k)
 
 
-def random_mask_filling_chain_case(rng):
-    """A random chain FILE dict that ends in a GpuJointDetrender and a BonsaiMaskFiller, after 0 to 3
-    elements that the conversion must leave alone (other GpuJointDetrenders, also inside an
-    RfiMaskPipeline, and GpuBadChannelMasks), and what mask_filling_chain_file_dict() must make of it. In
-    a third of the cases the chain is broken in one of the ways of _CHAIN_FAULTS, and it must raise.
-    Returns a dict: geom (nbeams, nfreq, nfreq_rfi), args (the floor, mask_if_unconverged), d_in, d_out
-    (None if it must raise), fault."""
-    h = 32 * int(rng.integers(1, 3))
-    (C, B) = (32, int(rng.integers(1, 3)))
-    joint = lambda: {'class_name': 'GpuJointDetrender', 'nt_node': h, 'nfreq_intervals': int(rng.integers(1, 3)),
-                     'mask_if_unconverged': bool(rng.uniform() < 0.5)}
-
-    def other():
-        lo = float(rng.integers(400, 790)) + 0.25
-        bad = {'class_name': 'GpuBadChannelMask', 'freq_range': [400.0, 800.0], 'mask_ranges': [[lo, lo + 5.5]]}
-        return [bad, joint(), {'class_name': 'RfiMaskPipeline', 'transforms': [bad, joint()]}][int(rng.integers(0, 3))]
-
-    (j, others) = (joint(), [other() for _ in range(int(rng.integers(0, 4)))])
-    times = {'variance_timescale': float(rng.uniform(100, 300)), 'reweighting_timescale': float(rng.uniform(100, 500)),
-             'prelude_timescale': float(rng.uniform(0, 500))}
-    args = (float(np.exp(rng.uniform(np.log(0.01), 0))), bool(rng.uniform() < 0.5))
-    root = {'class_name': 'Pipeline', 'nt_unpadded': 128 * int(rng.integers(1, 3)), 'nt_postpadding': h * int(rng.integers(1, 3)),
-            'seed': int(rng.integers(0, 2**40))}
-    ts = others + [j, {'class_name': 'BonsaiMaskFiller', **times}]
-    d_in = copy.deepcopy({**root, 'transforms': ts})
-    new = {'class_name': 'MaskFillingJointDetrender', 'nt_node': h, 'nfreq_intervals': j['nfreq_intervals'], **times,
-           'mask_fill_variance_floor': args[0], 'mask_if_unconverged': args[1]}
-    d_out = copy.deepcopy({**root, 'transforms': others + [new]})
-
-    fault = str(rng.choice(_CHAIN_FAULTS)) if (rng.uniform() < 0.35) else None
-    t = d_in['transforms']
-    if fault == 'swapped':
-        (t[-2], t[-1]) = (t[-1], t[-2])
-    elif fault == 'no filler':
-        del t[-1]
-    elif fault == 'no detrender':
-        t[-2:-1] = [{'class_name': 'RfiMaskPipeline', 'transforms': [joint()]}]
-    elif fault == 'an element after them':
-        t.append(joint())
-    elif fault == 'extra key':
-        t[int(rng.integers(-2, 0))]['maxiter'] = 3
-    elif fault == 'missing key':
-        del t[-1]['prelude_timescale']
-    elif fault == 'root class':
-        d_in['class_name'] = 'RfiMaskPipeline'
-    return dict(geom=(B, 16*C, C), args=args, d_in=d_in, d_out=(None if fault else d_out), fault=fault)
-
-
-def test_mask_filling_chain(iteration=0, rng=None):
-    """mask_filling_chain_file_dict() on one random_mask_filling_chain_case(): the expected dict (and the
-    input untouched), or ValueError on a broken chain; and the result builds, through yaml text, with the
-    reader's dt_sample and the file's seed, and writes back the same dict. On iteration 0 also the
-    refusals."""
+def test_mask_filling_yaml(iteration=0, rng=None):
+    """The yaml form, with random parameters. On iteration 0 also the refusals."""
     import cupy as cp
 
-    rng = _default_rng(rng)
+    _check_yaml(_default_rng(rng))
     if iteration == 0:
         _check_refusals(cp)
-
-    case = random_mask_filling_chain_case(rng)
-    (d_in, d_out, args) = (case['d_in'], case['d_out'], case['args'])
-    saved = copy.deepcopy(d_in)
-    if case['fault'] is not None:
-        _expect_raise(ValueError, mask_filling_chain_file_dict, d_in, *args, match='mask_filling_chain_file_dict')
-        assert d_in == saved, 'mask_filling_chain_file_dict modified its argument'
-        return
-
-    out = mask_filling_chain_file_dict(d_in, *args)
-    assert (d_in == saved) and (out == d_out), f'mask_filling_chain_file_dict:\n got {out}\n expected {d_out}'
-    d = yaml.safe_load(yaml_string(out))
-    dt = float(rng.uniform(0.5e-3, 1.5e-3))
-    chain = chain_from_yaml_file_dict(d, *case['geom'], dt_sample=dt)
-    t = chain.transforms[-1]
-    assert isinstance(t, MaskFillingJointDetrender) and (t.dt_sample, t.seed) == (dt, d['seed']), t
-    assert (chain.seed, chain.prelude_timescale) == (d['seed'], t.prelude_timescale)
-    assert PipelineContext(chain).has_global('V')
-    assert chain_yaml_file_dict(chain) == d_out
-    _expect_raise(ValueError, chain_from_yaml_file_dict, d, *case['geom'], match='dt_sample=')
-    _expect_raise(ValueError, chain_from_yaml_file_dict, {k: v for (k, v) in d.items() if k != 'seed'}, *case['geom'],
-                  dt_sample=dt, match="root key 'seed'")
-    for k in ('nt_node', 'mask_fill_variance_floor', 'mask_if_unconverged'):
-        bad = copy.deepcopy(d)
-        del bad['transforms'][-1][k]
-        _expect_raise(ValueError, chain_from_yaml_file_dict, bad, *case['geom'], dt_sample=dt, match=k)

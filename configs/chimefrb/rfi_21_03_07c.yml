@@ -1,5 +1,3 @@
-# Created with: pirate_frb cfrb mask_filling_chain configs/chimefrb/rfi_21_03_07b.yml --mask-fill-variance-floor 0.02 --mask-if-unconverged true --nbeams 1 --nfreq 16384 --nfreq-rfi 1024 --dt-sample 0.00098304 -w 130
-
 # Derived from configs/chimefrb/rfi_21_03_07b.yml: the same chain, with its last two elements,
 # GpuJointDetrender and BonsaiMaskFiller, replaced by one MaskFillingJointDetrender.
 
