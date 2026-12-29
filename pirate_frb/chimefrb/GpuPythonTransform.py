@@ -52,7 +52,8 @@ class GpuPythonTransform(GpuTransform):
 
     - ``declare_arrays()`` is called once, when the context is constructed. **Don't keep its argument
       ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
-    - A transform that needs an earlier block's values of a global keeps a copy in a pstate array.
+    - A transform that needs an earlier block's values of a global keeps a copy in a pstate array. If the
+      global is created by a later transform of the chain, then attach it with ``previous_launch=True``.
     - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
       large, or if there are many.
     - A transform is only used in one context. So it can also keep state in python attributes.
@@ -73,7 +74,8 @@ class GpuPythonTransform(GpuTransform):
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
     - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
       ``ctx.t0`` the absolute index of the block's first time sample, or -1. A transform that needs
-      them must refuse unknown ones.
+      them must refuse unknown ones. See :class:`PipelineContext` for ``ctx.is_prelude`` and
+      ``ctx.iblock``.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
     - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that

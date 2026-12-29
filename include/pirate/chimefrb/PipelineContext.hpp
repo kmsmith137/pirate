@@ -39,7 +39,7 @@ struct PipelineArray
     std::vector<long> shape;
     long offset = 0;               // in bytes, in the context's memory block for this kind
     std::string array_name;
-    std::string class_name;        // the transform that declared the array (for a global: its creator)
+    std::string class_name;        // the transform that declared the array (for a global: its creator, if known)
     long context_id = 0;           // the PipelineContext that the array was declared in
 
     PipelineArray() = default;
@@ -71,6 +71,11 @@ struct PipelineArray
 //             that launches the chain) can read. Undefined at the start of a launch. Its creator writes
 //             all of it in every launch, and nobody else modifies it.
 //
+// A global can also be read by a transform that comes BEFORE its creator, if it asks for the values of the
+// previous launch (GpuTransform::attach_global() with previous_launch=true). This is for feedback from a late
+// step of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays
+// (its 'kind' is pstate), so it is zero in the first launch, and keeps its values until its creator runs.
+//
 // How to use it:
 //
 //   Pipeline chain(...);            // or any other GpuTransform
@@ -79,7 +84,7 @@ struct PipelineArray
 //
 //   for (...) {                     // blocks of data, in time order
 //       ctx.beam_ids = ...;
-//       ctx.t0 = ...;
+//       ctx.t0 = ...;               // and is_prelude, iblock
 //       chain.launch(intensity, rfi_mask, ctx, stream);
 //       Array<float> a = ctx.get_global<float> ("name");    // valid on 'stream', until the next launch
 //   }
@@ -100,8 +105,20 @@ struct PipelineContext
 
     const int cuda_device_id;      // same as GpuTransform::cuda_device_id of the chain
 
+    // For the code that launches the chain, between the constructor and allocate(): creates a global that
+    // this code writes itself, after each launch. This only makes sense if a transform reads the global with
+    // previous_launch=true. If T=void, then call the version with a runtime 'dtype'.
+    template<typename T>
+    PipelineArray<T> create_global(const std::string &name, const std::vector<long> &shape)
+    { return _create_drivers_global(name, ksgpu::Dtype::native<T>(), shape); }
+
+    template<typename T>
+    PipelineArray<T> create_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    { return _create_drivers_global(name, dtype, shape); }
+
     // Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with 'cuda_device_id'
-    // as the current device. Synchronizes, so the first launch can be on any stream.
+    // as the current device. Synchronizes, so the first launch can be on any stream. Throws an exception if
+    // a transform reads a global with previous_launch=true, and nobody has created it.
     void allocate();
     bool is_allocated() const { return _allocated; }
 
@@ -115,7 +132,8 @@ struct PipelineContext
     }
 
     // For the code that launches the chain: the globals by name. A global that is created inside an
-    // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible.
+    // RfiMaskPipeline (more generally, between push_globals() and pop_globals()) is not visible, unless its
+    // creator exports it (GpuTransform::create_global()).
     template<typename T>
     ksgpu::Array<T> get_global(const std::string &name) const
     { return (*this)[PipelineArray<T>(_find_global("PipelineContext.get_global()", name))]; }
@@ -126,6 +144,12 @@ struct PipelineContext
     long t0 = -1;                  // absolute index (counted from FPGA count 0) of time sample intensity[:,:,0]. -1 = unknown
     std::vector<long> beam_ids;    // length nbeams. Empty = unknown
 
+    // A prelude is data that a stream starts with only to let slow transforms settle, before the data that
+    // are searched. In a prelude block, a transform that works on the chain's result (such as the SNR-map
+    // weights) does nothing, and does not write its globals.
+    bool is_prelude = false;
+    long iblock = -1;              // blocks since the first one that is not prelude: 0, 1, 2, ... -1 = prelude, or unknown
+
     // The rest is for declare_arrays() of a transform that runs other transforms, such as Pipeline and
     // RfiMaskPipeline in python.
     //
@@ -134,7 +158,7 @@ struct PipelineContext
     // before the first element is declared, and sets it again before each of the others.
     //
     // Between push_globals() and pop_globals(), transforms have globals of their own. They can't see
-    // those that were created before, and what they create can't be seen afterwards.
+    // those that were created before, and what they create can't be seen afterwards (unless it is exported).
     long scratch_pos = 0;
     void push_globals();
     void pop_globals();
@@ -162,15 +186,36 @@ private:
     ksgpu::Array<char> _pstate_mem;
     ksgpu::Array<char> _global_mem;
 
-    // A stack, see push_globals(). The last element is in use.
-    std::vector<std::map<std::string, PipelineArray<void>>> _globals;
+    // The globals of one pipeline. A global in 'waiting' was attached with previous_launch=true, by a transform
+    // that comes before its creator. It moves to 'created' when the creator declares it.
+    struct GlobalMaps {
+        std::map<std::string, PipelineArray<void>> created;
+        std::map<std::string, PipelineArray<void>> waiting;
+    };
 
-    // Assigns memory to a new array. A global is also added to _globals.
-    PipelineArray<void> _declare(PipelineArrayKind kind, const std::string &class_name, const std::string &name,
-                                 ksgpu::Dtype dtype, const std::vector<long> &shape);
+    // A stack, see push_globals(). The last element is in use, and the first is the outermost pipeline's.
+    std::vector<GlobalMaps> _globals;
+
+    // Assigns memory to a new array.
+    PipelineArray<void> _new_array(PipelineArrayKind kind, const std::string &class_name, const std::string &name,
+                                   ksgpu::Dtype dtype, const std::vector<long> &shape);
+
+    // Creates a global: with new memory, or that of a reader that waits for it. If 'do_export', then it belongs
+    // to the outermost pipeline. 'class_name' is for messages.
+    PipelineArray<void> _create_global(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,
+                                       const std::vector<long> &shape, bool do_export);
+
+    PipelineArray<void> _create_drivers_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape);
+
+    // attach_global() with previous_launch=true.
+    PipelineArray<void> _attach_previous(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,
+                                         const std::vector<long> &shape);
 
     // Throws an exception if there is no such global. The message starts with 'caller'.
     const PipelineArray<void> &_find_global(const std::string &caller, const std::string &name) const;
+
+    // Throws an exception if the innermost pipeline has globals that are still waiting for their creator.
+    void _check_none_waiting(const std::string &caller) const;
 
     ksgpu::Array<void> _view(PipelineArrayKind kind, ksgpu::Dtype dtype, const std::vector<long> &shape, long offset,
                              const std::string &name, const std::string &class_name, long context_id) const;

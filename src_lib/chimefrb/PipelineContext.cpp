@@ -75,15 +75,15 @@ void PipelineContext::pop_globals()
     _check_declaring("PipelineContext.pop_globals()");
     if (_globals.size() < 2)
         throw runtime_error("PipelineContext.pop_globals(): there was no push_globals()");
+    _check_none_waiting("PipelineContext.pop_globals()");
     _globals.pop_back();
 }
 
 
-PipelineArray<void> PipelineContext::_declare(PipelineArrayKind kind, const string &class_name, const string &name,
-                                              Dtype dtype, const vector<long> &shape)
+PipelineArray<void> PipelineContext::_new_array(PipelineArrayKind kind, const string &class_name, const string &name,
+                                                Dtype dtype, const vector<long> &shape)
 {
     const string what = class_name + ": array '" + name + "'";
-    _check_declaring(what);
 
     if (!dtype.is_valid())
         throw runtime_error(what + ": invalid dtype " + dtype.str());
@@ -125,27 +125,108 @@ PipelineArray<void> PipelineContext::_declare(PipelineArrayKind kind, const stri
     }
     else {
         xassert(kind == PipelineArrayKind::global);
-        if (has_global(name))
-            throw runtime_error(class_name + ": can't create global '" + name + "', since "
-                                + _find_global(class_name, name).class_name + " has already created one with this name");
         a.offset = _global_nbytes;
         _global_nbytes += nbytes;
-        _globals.back()[name] = a;
     }
 
     return a;
 }
 
 
+// For messages: "dtype float32 and shape {1,4}".
+static string _dtype_and_shape(Dtype dtype, const vector<long> &shape)
+{
+    return "dtype " + dtype.str() + " and shape " + _tuple_str(shape.size(), shape.data());
+}
+
+
+PipelineArray<void> PipelineContext::_create_global(const string &class_name, const string &name, Dtype dtype,
+                                                    const vector<long> &shape, bool do_export)
+{
+    GlobalMaps &g = do_export ? _globals.front() : _globals.back();
+
+    auto c = g.created.find(name);
+    if (c != g.created.end())
+        throw runtime_error(class_name + ": can't create global '" + name + "', since " + c->second.class_name
+                            + " has already created one with this name");
+
+    PipelineArray<void> a;
+    auto w = g.waiting.find(name);
+
+    if (w == g.waiting.end())
+        a = _new_array(PipelineArrayKind::global, class_name, name, dtype, shape);
+    else {
+        a = w->second;
+        if ((dtype != a.dtype) || (shape != a.shape))
+            throw runtime_error(class_name + ": can't create global '" + name + "' with " + _dtype_and_shape(dtype, shape)
+                                + ", since " + a.class_name + " has attached it (with previous_launch=True) with "
+                                + _dtype_and_shape(a.dtype, a.shape));
+        a.class_name = class_name;
+        g.waiting.erase(w);
+    }
+
+    g.created[name] = a;
+    return a;
+}
+
+
+PipelineArray<void> PipelineContext::_create_drivers_global(const string &name, Dtype dtype, const vector<long> &shape)
+{
+    if (_declaring)
+        throw runtime_error("PipelineContext.create_global(): this method is for the code that launches the chain. In"
+                            " declare_arrays(), a transform calls its own method GpuTransform.create_global()");
+    if (_allocated)
+        throw runtime_error("PipelineContext.create_global(): can't create global '" + name + "' after allocate()");
+    return _create_global("the driver", name, dtype, shape, /*do_export=*/false);
+}
+
+
+PipelineArray<void> PipelineContext::_attach_previous(const string &class_name, const string &name, Dtype dtype,
+                                                      const vector<long> &shape)
+{
+    GlobalMaps &g = _globals.back();
+    const string what = class_name + ".attach_global(): global '" + name + "'";
+
+    auto c = g.created.find(name);
+    if (c != g.created.end())
+        throw runtime_error(what + " has already been created, by " + c->second.class_name + ", an earlier transform, so"
+                            " this transform would get the values of the same launch. The flag previous_launch=True"
+                            " is for a global that a later transform creates");
+
+    // Two readers can wait for the same global.
+    auto w = g.waiting.find(name);
+    if (w != g.waiting.end()) {
+        const PipelineArray<void> &a = w->second;
+        if ((dtype != a.dtype) || (shape != a.shape))
+            throw runtime_error(what + ": expected " + _dtype_and_shape(dtype, shape) + ", but " + a.class_name
+                                + " has attached it (with previous_launch=True) with " + _dtype_and_shape(a.dtype, a.shape));
+        return a;
+    }
+
+    PipelineArray<void> a = _new_array(PipelineArrayKind::pstate, class_name, name, dtype, shape);
+    g.waiting[name] = a;
+    return a;
+}
+
+
+void PipelineContext::_check_none_waiting(const string &caller) const
+{
+    for (const auto &p: _globals.back().waiting)
+        throw runtime_error(caller + ": nobody has created global '" + p.first + "', which " + p.second.class_name
+                            + " has attached with previous_launch=True (the creator must be a later transform of the same"
+                            " pipeline, or, for the outermost pipeline, the code that launches the chain)");
+}
+
+
 bool PipelineContext::has_global(const string &name) const
 {
-    return _globals.back().count(name) > 0;
+    return _globals.back().created.count(name) > 0;
 }
 
 
 const PipelineArray<void> &PipelineContext::_find_global(const string &caller, const string &name) const
 {
-    const map<string, PipelineArray<void>> &m = _globals.back();
+    const map<string, PipelineArray<void>> &m = _globals.back().created;
     auto it = m.find(name);
     if (it != m.end())
         return it->second;
@@ -155,6 +236,11 @@ const PipelineArray<void> &PipelineContext::_find_global(const string &caller, c
     if (_declaring)
         ss << " at this point (a transform can only use globals that an earlier transform of the same pipeline"
            << " has created)";
+
+    auto w = _globals.back().waiting.find(name);
+    if (w != _globals.back().waiting.end())
+        ss << ". " << w->second.class_name << " has attached it with previous_launch=True, but it has not been created yet";
+
     ss << ". The globals are: ";
     if (m.empty())
         ss << "none";
@@ -168,6 +254,7 @@ void PipelineContext::allocate()
 {
     if (_allocated)
         throw runtime_error("PipelineContext.allocate(): called twice");
+    _check_none_waiting("PipelineContext.allocate()");
 
     int dev = -1;
     CUDA_CALL(cudaGetDevice(&dev));

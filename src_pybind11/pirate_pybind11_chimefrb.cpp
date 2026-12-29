@@ -669,7 +669,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``kind`` (str) -- ``'scratch'``, ``'pstate'`` or ``'global'``.\n"
         "- ``dtype`` (numpy.dtype), ``shape`` (tuple).\n"
         "- ``array_name`` (str), and ``class_name`` (str) -- the transform that declared the array (for a\n"
-        "  global, its creator).\n"
+        "  global, its creator, if known).\n"
         "- ``offset`` (int) -- in bytes, in the context's memory block for this kind.\n")
 
         .def_property_readonly("kind", [](const PipelineArray<void> &self) { return kind_to_string(self.kind); })
@@ -697,6 +697,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  that launches the chain) can read. Undefined at the start of a launch. Its creator writes all of it\n"
         "  in every launch, and nobody else modifies it.\n"
         "\n"
+        "A global can also be read by a transform that comes *before* its creator, if it asks for the values of\n"
+        "the previous launch: ``attach_global(..., previous_launch=True)``. This is for feedback from a late step\n"
+        "of the chain to an early step of the next block. Such a global is in the memory of the pstate arrays, so\n"
+        "it is zero in the first launch, and keeps its values until its creator runs.\n"
+        "\n"
         "Each transform declares its arrays in ``declare_arrays()`` (see :class:`GpuPythonTransform`).\n"
         "\n"
         "Usage::\n"
@@ -707,7 +712,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "    for (...):                          # blocks of data, in time order\n"
         "        ctx.beam_ids = [...]\n"
-        "        ctx.t0 = ...\n"
+        "        ctx.t0 = ...                    # and is_prelude, iblock\n"
         "        chain.launch(intensity, rfi_mask, ctx)\n"
         "        a = ctx.get_global('name')      # valid on the launch stream, until the next launch\n"
         "\n"
@@ -724,6 +729,12 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  -1 (the default) means unknown.\n"
         "- ``beam_ids`` (list of int) -- one per beam; empty (the default) means unknown. Assign a new list:\n"
         "  ``ctx.beam_ids.append(...)`` has no effect, since python gets a copy.\n"
+        "- ``is_prelude`` (bool, default False) -- whether the block is part of a prelude: data that a stream\n"
+        "  starts with only to let slow transforms settle, before the data that are searched. In a prelude\n"
+        "  block, a transform that works on the chain's result (such as the SNR-map weights) does nothing, and\n"
+        "  does not write its globals.\n"
+        "- ``iblock`` (int) -- blocks since the first one that is not prelude: 0, 1, 2, ...; -1 (the default) in\n"
+        "  the prelude, or if unknown.\n"
         "\n"
         "For ``declare_arrays()`` of a container, i.e. a transform that runs others (:class:`GpuContainerBase`):\n"
         "\n"
@@ -741,21 +752,34 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def(py::init<GpuTransform &>(), py::arg("chain"),
             "Calls ``declare_arrays()`` of the chain (a :class:`GpuTransform`). Does not allocate GPU memory.")
 
+        .def("create_global",
+            [](PipelineContext &self, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
+                return self.create_global<void> (name, dtype, shape);
+            },
+            py::arg("name"), py::arg("shape"), py::arg("dtype"),
+            "For the code that launches the chain, between the constructor and :meth:`allocate`: creates a global\n"
+            "that this code writes itself, after each launch, and returns a :class:`PipelineArray`. This only makes\n"
+            "sense if a transform reads the global with ``previous_launch=True``. (A transform creates its globals\n"
+            "with :meth:`GpuTransform.create_global`.)")
+
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
             "Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with ``cuda_device_id`` as\n"
-            "the current device. Synchronizes, so the first launch can be on any stream.")
+            "the current device. Synchronizes, so the first launch can be on any stream. Raises an exception if a\n"
+            "transform reads a global with ``previous_launch=True``, and nobody has created it.")
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
         .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
             "The global with this name, as a cupy array. Raises an exception if there is none.\n"
             "\n"
-            "A global that is created inside an :class:`RfiMaskPipeline` is not visible.")
+            "A global that is created inside an :class:`RfiMaskPipeline` is not visible, unless its creator exports\n"
+            "it (:meth:`GpuTransform.create_global`).")
         .def("has_global", &PipelineContext::has_global, py::arg("name"),
             "Whether there is a global with this name. Can be used before :meth:`allocate`.")
 
         .def("push_globals", &PipelineContext::push_globals,
             "For ``declare_arrays()`` of a container: until :meth:`pop_globals`, transforms have globals of their\n"
-            "own. They can't see those that were created before, and what they create can't be seen afterwards.")
+            "own. They can't see those that were created before, and what they create can't be seen afterwards\n"
+            "(unless it is exported).")
         .def("pop_globals", &PipelineContext::pop_globals, "See :meth:`push_globals`.")
 
         .def("poison_for_test", [](PipelineContext &self, uintptr_t stream_ptr) {
@@ -765,6 +789,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_readwrite("t0", &PipelineContext::t0)
         .def_readwrite("beam_ids", &PipelineContext::beam_ids)
+        .def_readwrite("is_prelude", &PipelineContext::is_prelude)
+        .def_readwrite("iblock", &PipelineContext::iblock)
         .def_readwrite("scratch_pos", &PipelineContext::scratch_pos)
         .def_readonly("cuda_device_id", &PipelineContext::cuda_device_id)
         .def_property_readonly("is_allocated", &PipelineContext::is_allocated)
@@ -830,19 +856,31 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
             "Declares a pstate array. See :meth:`add_scratch`.")
         .def("create_global",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.create_global<void> (ctx, name, dtype, shape);
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype,
+               bool do_export) {
+                return self.create_global<void> (ctx, name, dtype, shape, do_export);
             },
-            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
-            "Declares a global that this transform writes. See :meth:`add_scratch`.")
+            py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"), py::kw_only(), py::arg("export") = false,
+            "Declares a global that this transform writes. See :meth:`add_scratch`.\n"
+            "\n"
+            "With ``export=True``, a transform inside an :class:`RfiMaskPipeline` creates the global in the outermost\n"
+            "pipeline. So the code that launches the chain can read it, and so can later transforms of the\n"
+            "outermost pipeline, but not those inside the RfiMaskPipeline.")
         .def("attach_global",
-            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype) {
-                return self.attach_global<void> (ctx, name, dtype, shape);
+            [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype,
+               bool previous_launch) {
+                return self.attach_global<void> (ctx, name, dtype, shape, previous_launch);
             },
-            py::arg("ctx"), py::arg("name"), py::arg("shape") = py::none(), py::arg("dtype") = py::none(),
+            py::arg("ctx"), py::arg("name"), py::arg("shape") = py::none(), py::arg("dtype") = py::none(), py::kw_only(),
+            py::arg("previous_launch") = false,
             "Declares a global that this transform reads. An earlier transform of the same pipeline must have\n"
             "created it, with the same shape and dtype. If they are omitted, then any shape or dtype is accepted\n"
-            "(see the ``shape`` and ``dtype`` of the :class:`PipelineArray` that is returned).")
+            "(see the ``shape`` and ``dtype`` of the :class:`PipelineArray` that is returned).\n"
+            "\n"
+            "With ``previous_launch=True``, the transform gets the values that the global had after the previous\n"
+            "launch, and zeros in the first launch. Then the creator must be a *later* transform of the same\n"
+            "pipeline (or, in the outermost one, the code that launches the chain: see\n"
+            ":meth:`PipelineContext.create_global`), and shape and dtype can't be omitted.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and

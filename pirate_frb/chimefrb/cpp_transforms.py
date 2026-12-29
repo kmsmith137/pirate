@@ -138,7 +138,8 @@ class GpuTransformInjections:
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
-            and allocated. Its ``beam_ids`` and ``t0`` describe the block, and are set by the caller.
+            and allocated. Its ``beam_ids``, ``t0``, ``is_prelude`` and ``iblock`` describe the block, and
+            are set by the caller.
         stream : cupy.cuda.Stream or None, optional
             CUDA stream to use. If None, uses current cupy stream.
 
@@ -147,7 +148,7 @@ class GpuTransformInjections:
         RuntimeError
             If the current CUDA device is not ``cuda_device_id``; if an array has the wrong shape, is
             not C-contiguous, is not on the GPU, or overlaps the other one; if ``ctx`` is not
-            allocated, or if its ``beam_ids`` or ``t0`` are invalid; or if this transform's arrays were
+            allocated, or if its ``beam_ids``, ``t0`` or ``iblock`` are invalid; or if this transform's arrays were
             declared in another context.
         TypeError
             If an argument is not a cupy array, or has the wrong dtype.

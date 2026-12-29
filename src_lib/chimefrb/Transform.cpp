@@ -168,6 +168,8 @@ void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<
             fail("expected PipelineContext.beam_ids to be in [0, 2^32), got " + to_string(id));
     if (ctx.t0 < -1)
         fail("expected PipelineContext.t0 to be -1 (unknown) or >= 0, got " + to_string(ctx.t0));
+    if (ctx.iblock < -1)
+        fail("expected PipelineContext.iblock to be -1 (prelude, or unknown) or >= 0, got " + to_string(ctx.iblock));
 }
 
 
@@ -196,19 +198,30 @@ void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)
 
 
 PipelineArray<void> GpuTransform::_declare(PipelineContext &ctx, PipelineArrayKind kind, const string &name,
-                                           Dtype dtype, const vector<long> &shape)
+                                           Dtype dtype, const vector<long> &shape, bool do_export)
 {
+    ctx._check_declaring(class_name + ": array '" + name + "'");
     _record_name(kind, name);
-    return ctx._declare(kind, class_name, name, dtype, shape);
+
+    if (kind == PipelineArrayKind::global)
+        return ctx._create_global(class_name, name, dtype, shape, do_export);
+    return ctx._new_array(kind, class_name, name, dtype, shape);
 }
 
 
 PipelineArray<void> GpuTransform::_attach(PipelineContext &ctx, const string &name, Dtype dtype,
-                                          const optional<vector<long>> &shape)
+                                          const optional<vector<long>> &shape, bool previous_launch)
 {
     const string what = class_name + ".attach_global()";
     ctx._check_declaring(what);
     _record_name(PipelineArrayKind::global, name);
+
+    if (previous_launch) {
+        if (dtype.is_empty() || !shape)
+            throw runtime_error(what + ": global '" + name + "': with previous_launch=True, the shape and the dtype can't be"
+                                " omitted, since the array has not been created yet");
+        return ctx._attach_previous(class_name, name, dtype, *shape);
+    }
 
     const PipelineArray<void> &a = ctx._find_global(what, name);
     if ((!dtype.is_empty() && (dtype != a.dtype)) || (shape && (*shape != a.shape))) {

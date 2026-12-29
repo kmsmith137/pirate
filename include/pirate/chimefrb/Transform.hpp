@@ -62,7 +62,8 @@ namespace chimefrb {
 // The context also says which block it is: PipelineContext::beam_ids, and PipelineContext::t0, the
 // absolute index of the time sample intensity[:,:,0], the first of the unpadded part. (Postpadding sample
 // j is then t0 + nt_unpadded + j, the index the next block gives it.) Either can be unknown; a transform
-// that needs them throws an exception then.
+// that needs them throws an exception then. And it says whether the block is part of a prelude
+// (PipelineContext::is_prelude, iblock).
 //
 // The base class owns the part of the interface that is the same for every transform: the
 // array geometry, and launch(), which checks its arguments and then calls the virtual
@@ -122,8 +123,8 @@ struct GpuTransform
     //               intensity at a masked sample can be anything, including NaN.
     //
     //   ctx         the context that this transform's arrays were declared in, i.e. the one that was
-    //               constructed from the chain that contains it. The caller sets ctx.beam_ids and ctx.t0
-    //               before each launch of the chain.
+    //               constructed from the chain that contains it. The caller sets ctx.beam_ids, ctx.t0,
+    //               ctx.is_prelude and ctx.iblock before each launch of the chain.
     //
     // The intensity and the mask must not overlap, and may both be modified in place, as the subclass sees
     // fit. A failed check throws std::runtime_error with a message that names the transform and says what
@@ -146,9 +147,17 @@ struct GpuTransform
     // Within one transform and one kind of array, names must be unique. If T=void, then call the version
     // with a runtime 'dtype'.
     //
+    // create_global(): with do_export=true, a transform inside an RfiMaskPipeline creates the global in the
+    // outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the
+    // outermost pipeline, but not those inside the RfiMaskPipeline. (In python, the argument is 'export'.)
+    //
     // attach_global() is for a transform that reads a global. An earlier transform of the same pipeline must
     // have created it, with the same shape and dtype. If the shape is omitted, then any shape is accepted (see
     // the 'shape' member of the PipelineArray that is returned), and if also T=void, then any dtype.
+    //
+    // attach_global() with previous_launch=true: the transform gets the values that the global had after the
+    // previous launch, and zeros in the first launch. Then the creator must be a LATER transform of the same
+    // pipeline (or, in the outermost one, the code that launches the chain), and shape and dtype can't be omitted.
 
     template<typename T>
     PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
@@ -167,25 +176,28 @@ struct GpuTransform
     { return _declare(ctx, PipelineArrayKind::pstate, name, dtype, shape); }
 
     template<typename T>
-    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::global, name, ksgpu::Dtype::native<T>(), shape); }
+    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, bool do_export = false)
+    { return _declare(ctx, PipelineArrayKind::global, name, ksgpu::Dtype::native<T>(), shape, do_export); }
 
     template<typename T>
-    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
-    { return _declare(ctx, PipelineArrayKind::global, name, dtype, shape); }
+    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape,
+                                   bool do_export = false)
+    { return _declare(ctx, PipelineArrayKind::global, name, dtype, shape, do_export); }
 
     template<typename T>
-    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape = std::nullopt)
+    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, const std::optional<std::vector<long>> &shape = std::nullopt,
+                                   bool previous_launch = false)
     {
         if constexpr (std::is_void_v<T>)
-            return _attach(ctx, name, ksgpu::Dtype(), shape);
+            return _attach(ctx, name, ksgpu::Dtype(), shape, previous_launch);
         else
-            return _attach(ctx, name, ksgpu::Dtype::native<T>(), shape);
+            return _attach(ctx, name, ksgpu::Dtype::native<T>(), shape, previous_launch);
     }
 
     template<typename T>
-    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::optional<std::vector<long>> &shape)
-    { return _attach(ctx, name, dtype, shape); }
+    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::optional<std::vector<long>> &shape,
+                                   bool previous_launch = false)
+    { return _attach(ctx, name, dtype, shape, previous_launch); }
 
 protected:
     // The checks that launch() makes, for a subclass with another entry point.
@@ -198,12 +210,13 @@ private:
     std::map<PipelineArrayKind, std::set<std::string>> _declared_names;
     void _record_name(PipelineArrayKind kind, const std::string &name);
 
+    // 'do_export' is only used for a global.
     PipelineArray<void> _declare(PipelineContext &ctx, PipelineArrayKind kind, const std::string &name,
-                                 ksgpu::Dtype dtype, const std::vector<long> &shape);
+                                 ksgpu::Dtype dtype, const std::vector<long> &shape, bool do_export = false);
 
     // An empty 'dtype' or 'shape' means "any".
     PipelineArray<void> _attach(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype,
-                                const std::optional<std::vector<long>> &shape);
+                                const std::optional<std::vector<long>> &shape, bool previous_launch);
 };
 
 

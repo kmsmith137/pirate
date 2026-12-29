@@ -215,15 +215,16 @@ class _ToySpy(GpuPythonTransform):
 
 class _ToyGlobal(GpuPythonTransform):
     """If 'value' is not None: creates the global 'x' and sets it to this value. Otherwise: reads the global
-    'x', and keeps its value in the attribute 'seen'."""
+    'x', and keeps its value in the attribute 'seen'. 'kwargs': for create_global() or attach_global()."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, value=None):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, value=None, **kwargs):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.value = value
+        self.kwargs = kwargs
 
     def declare_arrays(self, ctx):
         f = self.attach_global if (self.value is None) else self.create_global
-        self.pa_x = f(ctx, 'x', (3,), 'float32')
+        self.pa_x = f(ctx, 'x', (3,), 'float32', **self.kwargs)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         if self.value is None:
@@ -751,6 +752,9 @@ def _check_base_class(cp):
         (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
         _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match=match)
     (ctx.beam_ids, ctx.t0) = ([(1 << 32) - 1, 0], 1 << 62)
+    ctx.iblock = -2
+    _expect_raise(RuntimeError, spy.launch, intensity, rfi_mask, ctx, match='iblock')
+    ctx.iblock = -1
     spy.launch(intensity, rfi_mask, ctx)
     assert (spy.seen['beam_ids'], spy.seen['t0']) == ([(1 << 32) - 1, 0], 1 << 62), spy.seen
 
@@ -829,7 +833,8 @@ def _check_launch_arguments(cp, rng):
 
 def _check_globals(cp):
     """Which transforms share globals: those of a Pipeline, including a Pipeline inside it. The transforms of
-    an RfiMaskPipeline have their own, so the same name is another array there."""
+    an RfiMaskPipeline have their own, so the same name is another array there, unless it is exported. And a
+    global that is read before it is created, in the previous launch's version."""
 
     (B, F, C, T) = (1, 64, 32, 32)
     G = (B, F, C, T, 0)
@@ -848,6 +853,27 @@ def _check_globals(cp):
                   match="no global 'x'")
     _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([_ToyGlobal(*g, value=1)], F), _ToyGlobal(*G)]),
                   match="no global 'x'")
+
+    # An exported global does pass from an RfiMaskPipeline to later transforms outside, and to the caller. The
+    # transforms inside don't see it: there, 'x' is another array.
+    (r1, r2) = (_ToyGlobal(*g), _ToyGlobal(*G))
+    inner = [_ToyGlobal(*g, value=1), Pipeline([_ToyGlobal(*g, value=2, export=True)]), r1]
+    chain = Pipeline([Pipeline([RfiMaskPipeline(inner, F)]), r2])
+    ctx = make_context(chain)
+    chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
+    assert (r1.seen, r2.seen) == ([1]*3, [2]*3), (r1.seen, r2.seen)
+    assert ctx.get_global('x').get().tolist() == [2]*3
+    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([_ToyGlobal(*g, value=1, export=True), _ToyGlobal(*g)], F),
+                  match="no global 'x'")
+
+    # The previous launch's values, inside an RfiMaskPipeline: zeros, then what the creator wrote last time.
+    (r1, w1) = (_ToyGlobal(*g, previous_launch=True), _ToyGlobal(*g, value=5))
+    chain = Pipeline([RfiMaskPipeline([r1, w1], F)])
+    ctx = make_context(chain)
+    for want in (0, 5, 6):
+        chain.launch(cp.zeros((B, F, T), dtype=cp.float32), cp.zeros((B, C, T // 32), dtype=cp.uint32), ctx)
+        assert r1.seen == [want]*3, (want, r1.seen)
+        w1.value = 6
 
 
 def _check_stateful_toys(cp, rng):
