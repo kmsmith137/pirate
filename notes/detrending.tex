@@ -187,6 +187,29 @@ The last two steps have equal weights in all channels ($W=1$), so they are a fix
 the dedispersion output follows from $N_{\rm out}$ alone
 (\vmnotes{Variance map with a detrender: a fast low-rank algorithm}).
 
+\item
+{\em The {\tt cautious} pipeline in detail.} Two transforms do the work, {\tt CautiousVarianceEstimator} and {\tt
+CautiousDetrender}.
+
+The first one subtracts a joint fit with weights $M$, and averages the square of the residual over the last 3.4 seconds of
+good samples. This is $V$, one value per channel and vbin. (It is multiplied by 1.0044, since the fit removes a little noise
+together with the baseline.) The residual is then thrown away.
+
+The second one starts again from the raw intensity $I$. It computes $z$ with a second joint fit, where $N$ is given by $V$.
+Then it chooses $N_{\rm out}$. Let $g$ be the good fraction of the 32 samples in a vbin, and let $\langle \cdot \rangle$ be a
+running average with a time constant of 8 seconds, separately in every channel. Then
+\begin{equation}
+N_{\rm out} \;=\; \langle g \rangle \, \bigg\langle \frac{g}{\hat N} \bigg\rangle \, \left( \frac{\nu_f}{\nu_{\rm mid}} \right)^{2\alpha} .
+\end{equation}
+If a constant fraction $g$ of the samples is good, and $\alpha = 0$, this is $g^2/N$. In words: every channel gets the variance that it
+would have after weighting it with $g/N$, so that noisy channels, and channels that are often masked, contribute little. Since $N_{\rm
+out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked fades out: in one second,
+$N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_f$ is the frequency of the channel, $\nu_{\rm mid}$ the
+geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = 0$.)
+
+Note that $N_{\rm out}$ is a choice, not an estimate. Whatever its value is, the rescaled data have this variance, as long as
+$V$ is right.
+
 \end{itemize}
 
 \par\noindent
@@ -211,6 +234,8 @@ Indeed, this is the hardest problem that we need to solve!
 I'd say we have some promising candidates for algorithms, but I wouldn't say we've 
 conclusively solved this problem yet.
 Our different prototype pipelines use different approaches.
+The {\tt fake-bonsai} pipeline measures the variance of the dedispersion output in the previous chunks, and compares it with
+a prediction. The {\tt cautious} pipeline only predicts it, from $N_{\rm out}$ and the variance map.
 Some general considerations follow.
 
 \item
@@ -2027,6 +2052,7 @@ $B_X^{(t)}$, $D_X^{(t)}$; $B_X^{(f)}$, $D_X^{(f)}$ & the same for the time fit a
 $A = (A_t, A_f)$, $G_X$ & modes (columns), time and frequency; weighted Gram matrix $A^T X A$ & \ref{sec:proj_def} \\
 $P$ & $M B_{MN^{-1}}$, the $N^{-1}$-orthogonal projector onto the modes seen on valid samples & \ref{sec:proj_def} \\
 $n'$, $n''$, $\epsilon$ & simulated noise of covariance $N$ (fill; posterior sample); one field for both; with a regularized model, variances $N$ and $2\hat N - N$ & \ref{sec:proj_fill}, \ref{app:reg} \\
+$N_{\rm out}$, $g$ & variance that the {\tt cautious} pipeline gives to each channel; good fraction of a vbin & \ref{sec:pipeline} \\
 $V_{ft}$, $W_{ft}$ & bonsai's running variance estimate and weight, per channel and 32-sample segment & \ref{sec:mf_intro} \\
 $f_{\rm floor}$, $\bar V$ & {\tt mask\_fill\_variance\_floor}; the median of the block-end $V_f$ & \ref{app:reg} \\
 $\hat N$, $\Delta$ & regularized noise model of the inner weights (a floor); $\hat N - N$ & \ref{app:reg} \\

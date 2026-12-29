@@ -153,7 +153,8 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
   - *Pstate* (`add_pstate()`), "persistent state", is private to the transform too, zero before the first
     launch, and kept from block to block. The ported transforms have none; `GpuJointDetrender` keeps a
     lookback (its input at the last `nt_node` samples of the unpadded part), `GpuNestedBoxClipper` a running
-    average of what it flags, if its `memory` is on, and the mask fillers their running estimates.
+    average of what it flags, if its `memory` is on, and the mask fillers and the transforms of the cautious pipeline
+    (below) their running estimates.
   - A *global* (`create_global()`, `attach_global()`) has a name. One transform creates it, and later
     transforms, and the driver (`ctx.get_global()`), can read it until the next launch. The
     elements of an `RfiMaskPipeline` work at another frequency resolution, so they have globals of their
@@ -488,6 +489,29 @@ differs from E[m] by up to 0.4% (3% for a half-band), since the record averages 
 frequency bins in which half the channels are masked; a converged Omega does not see that, as
 it tends to E[m]^(-1/2) whatever the (constant) record.
 
+**The cautious pipeline.** The pipeline `configs/chimefrb/pipeline_cautious.yml` has none of the pieces of the last few
+paragraphs, except `ChimeDedisperser`. In place of a mask filler and `BonsaiSnrmapWeights`, it has three transforms that are not
+ports. The theory is in `notes/detrending.tex`, section "Introduction", and in `notes/variance_map.tex`, section "Variance map
+with a detrender: a fast low-rank algorithm".
+
+  - `CautiousVarianceEstimator` (C++) estimates the noise variance of every channel: a joint spline fit removes the baseline,
+    and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the
+    intensity and the mask alone. So the global `V` is all that it passes on.
+  - `CautiousDetrender` (C++) starts again from the raw intensity. A second joint fit removes the baseline, masked samples are
+    filled with noise of variance V, and every channel is scaled to a variance `N_out` that we choose, and that changes over
+    about 8 s. At last, it detrends with equal weights in all channels. This step is the same linear operation in every
+    block. So the variance of every dedispersed output is a fixed function of the global `N_out`.
+  - `CautiousSnrmapWeights` (python, one beam) evaluates this function, with `pirate_frb.varmap.DetrendedVarianceMap`. A pulse can
+    take 4 minutes to cross the band, and each channel must contribute the `N_out` of the time when the pulse was there. So
+    the transform keeps the last 4.4 minutes of `N_out`, as sums over 256 groups of channels, in steps of 512 samples. The
+    weights change from step to step, i.e. 8 times per block.
+
+What differs from the fake-bonsai pipelines, for a driver: the weights don't depend on the output of the block before, so
+nothing has to be finished after the last block. There is no trigger mask. Where a weight can't be trusted (at
+the start of a run, below DM 13, in a subband with little noise), it is 0, and so is the SNR. Early triggers are
+allowed. The two fits can fail independently: then the estimator keeps its V, or the detrender treats the block as
+fully masked, and clears the RFI mask.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
 it sees (the block's unpadded part only) to the global `extracted_rfi_mask`. The global is exported, since the
@@ -549,8 +573,8 @@ The mask filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
 grows and the estimator's stability test fails. So before the data, the chain is fed a
 PRELUDE: the data's first min(T, 2 tau), in whole blocks, where tau is the chain's
-`prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; data shorter than tau are
-refused), played backwards (the files in reverse
+`prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; in the cautious pipeline 60 s, which is the memory of
+two of the clippers; data shorter than tau are refused), played backwards (the files in reverse
 order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
 postpadding is the data's first chunks). The filler's rules work the same in either direction,
