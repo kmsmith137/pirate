@@ -8,14 +8,16 @@ import os
 import numpy as np
 
 from ..SnrMapFile import SnrMapWriter
+from .ChimeDedisperser import normalized_mean_square
 
 
 class ChimeRunWriter:
     """Writes the per-chunk arrays of a run directory (see :class:`ChimeRunReader`), one chunk at a time:
     ``snrmap.asdf`` (every tree's ``coarse_snr`` and ``argmax_token``), ``weights_tree<i>.npy``,
-    ``nmsq_tree<i>.npy`` and ``mask_tree<i>.npy``, from a :class:`ChimeDedisperser` and the globals of its
-    chain (:meth:`write_chunk`); and ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, from
-    the chain's :class:`BonsaiSnrmapWeights` (:meth:`write_estimator`).
+    ``nmsq_tree<i>.npy`` and ``mask_tree<i>.npy``, from the globals of a chain that ends in a
+    :class:`BonsaiSnrmapWeights` and a :class:`ChimeDedisperser` (:meth:`write_chunk`); and
+    ``omega_tree<i>.npy``, ``m_tree<i>.npy`` and ``vhat_tree<i>.npy``, from the BonsaiSnrmapWeights
+    itself (:meth:`write_estimator`).
 
     The per-tree ``.npy`` files are memory-mapped, and created full size by the constructor.
     The SNR maps go to ``snrmap.asdf`` through a :class:`SnrMapWriter`, in pirate's snrmap file
@@ -28,33 +30,39 @@ class ChimeRunWriter:
     value. Increment it whenever a change would make ChimeRunReader misread a run directory
     written before the change. (``snrmap.asdf`` also has versions of its own, which
     :class:`SnrMapFile` checks.)
+
+    Attributes (read-only):
+
+    - ``nchunks`` (int) -- the constructor's.
+    - ``trees`` (list of DedispersionTree) -- the config's trees.
     """
 
     FORMAT_VERSION = 3
 
-    def __init__(self, rundir, cd, nchunks, weights, *, beam_id, ichunk_first, seq_per_frb_time_sample,
+    def __init__(self, rundir, config, nchunks, weights, *, beam_id, ichunk_first, seq_per_frb_time_sample,
                  dt_ns_per_seq, unix_ns_at_seq_0, input_path):
         """
         Parameters
         ----------
         rundir : str
             An existing directory.
-        cd : ChimeDedisperser
-            Allocated; it fixes the shapes, and its ``config`` goes into ``snrmap.asdf``.
+        config : DedispersionConfig
+            The dedisperser's. It fixes the shapes, and goes into ``snrmap.asdf``.
         nchunks : int
             Chunks to be written.
         weights : BonsaiSnrmapWeights
-            The transform that computes the weights of 'cd': it fixes the shapes of the estimator's files.
+            The chain's: it fixes the shapes of the estimator's files.
         beam_id, ichunk_first, seq_per_frb_time_sample, dt_ns_per_seq, unix_ns_at_seq_0, input_path
             The metadata of ``snrmap.asdf``, as in :class:`SnrMapWriter`. ``ichunk_first`` is
             the absolute chunk index of the run's chunk 0, where the dedisperser starts (the
             file's ``ichunk_producer_start``).
         """
         from numpy.lib.format import open_memmap
+        from ..pirate_pybind11 import DedispersionPlan
 
         self.rundir = rundir
         self.nchunks = int(nchunks)
-        self.ntrees = cd.ntrees
+        self.trees = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees      # the minimal plan (no GPU)
         self._arrays = {key: [] for key in ('weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')}
 
         def mm(key, itree, dtype, shape):
@@ -62,12 +70,11 @@ class ChimeRunWriter:
                             shape=(self.nchunks,) + tuple(shape))
             self._arrays[key].append(a)
 
-        if weights.ntrees != cd.ntrees:
-            raise ValueError(f'ChimeRunWriter: the BonsaiSnrmapWeights has {weights.ntrees} trees, the'
-                             f' ChimeDedisperser {cd.ntrees}')
+        if weights.ntrees != len(self.trees):
+            raise ValueError(f'ChimeRunWriter: the BonsaiSnrmapWeights has {weights.ntrees} trees, the config {len(self.trees)}')
 
-        for (itree, tree) in enumerate(cd.trees):
-            (_, ndm_wt, _, N, P) = cd.wt_shapes[itree]
+        for (itree, tree) in enumerate(self.trees):
+            (ndm_wt, N, P) = (int(tree.ndm_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
             mm('weights', itree, np.float32, (ndm_wt, N, P))
             mm('nmsq', itree, np.float32, (ndm_wt, N, P))
             shape = weights.estimators[itree].omega.shape       # (nbins, N, P)
@@ -79,35 +86,35 @@ class ChimeRunWriter:
         # Created last, so that nothing above can fail with the file open. (If the constructor
         # fails, the npy files are left behind, but a run directory without manifest.json is
         # not a run.)
-        self._snrmap = SnrMapWriter(os.path.join(rundir, 'snrmap.asdf'), cd.config, self.nchunks,
+        self._snrmap = SnrMapWriter(os.path.join(rundir, 'snrmap.asdf'), config, self.nchunks,
                                     beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_first,
                                     seq_per_frb_time_sample=seq_per_frb_time_sample, dt_ns_per_seq=dt_ns_per_seq,
                                     unix_ns_at_seq_0=unix_ns_at_seq_0, xengine_metadata_yaml=None,
                                     input_path=input_path)
 
-    def write_chunk(self, ichunk, cd, ctx):
+    def write_chunk(self, ichunk, ctx):
         """Copy chunk 'ichunk' to the files: its ``coarse_snr`` and ``argmax_token``, the weights
-        it used, :meth:`ChimeDedisperser.normalized_mean_square`, and its trigger mask. The copies are
-        queued on the current stream, which must be the one the chunk ran on, and wait for it.
+        it used, their :func:`~pirate_frb.chimefrb.ChimeDedisperser.normalized_mean_square`, and its trigger mask. The
+        copies are queued on the current stream, which must be the one the chain was launched on, and wait for it.
 
         Parameters
         ----------
         ichunk : int
             The chunk's index in the run (0 for the run's first chunk). The chunks must be
             written in order.
-        cd : ChimeDedisperser
-            Right after its ``process_chunk()`` for this chunk.
         ctx : PipelineContext
-            The chain's, before the next launch. Its globals ``snrmap_weights_{i}`` are the weights that the chunk
-            was dedispersed with. They must be the same at every time of the weight grid (time index 0 is
-            written). Its globals ``trigger_mask_{i}`` are the chunk's trigger mask.
+            The chain's, between the launch for this chunk and the next one. The weights (the globals
+            ``snrmap_weights_{i}``) must be the same at every time of the weight grid (time index 0 is written).
         """
-        self._snrmap.write_chunk(cd.coarse_snr, cd.argmax_token, ichunk=self._snrmap.ichunk_first + ichunk)
+        get = lambda name: [ctx.get_global(f'{name}_{itree}') for itree in range(len(self.trees))]
+        self._snrmap.write_chunk(get('coarse_snr'), get('argmax_token'), ichunk=self._snrmap.ichunk_first + ichunk)
+
         a = self._arrays
-        for itree in range(self.ntrees):
-            a['nmsq'][itree][ichunk] = cd.normalized_mean_square(itree).get()
-            a['weights'][itree][ichunk] = ctx.get_global(f'snrmap_weights_{itree}')[0, :, 0].get()
-            a['mask'][itree][ichunk] = ctx.get_global(f'trigger_mask_{itree}')[0].get()
+        (weights, masks, variances) = (get('snrmap_weights'), get('trigger_mask'), get('output_variance'))
+        for (itree, tree) in enumerate(self.trees):
+            a['nmsq'][itree][ichunk] = normalized_mean_square(tree, variances[itree], weights[itree]).get()
+            a['weights'][itree][ichunk] = weights[itree][0, :, 0].get()
+            a['mask'][itree][ichunk] = masks[itree][0].get()
 
     def write_estimator(self, ichunk, weights):
         """Copy the estimator's results for chunk 'ichunk' to the files: Omega, m and vhat. 'weights' is the

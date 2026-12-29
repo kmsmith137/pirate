@@ -15,7 +15,7 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 class ChimeTreeAdapter:
     """Maps each tree of a pirate DedispersionConfig onto the conventions of
     :class:`ChimeVarianceEstimator`, which are bonsai's, and maps the estimator's results back
-    onto the tree: weights for ``ChimeDedisperser.set_weights()``, and the rows of ``coarse_snr``
+    onto the tree: the peak-finding weights of :class:`ChimeDedisperser`, and the rows of ``coarse_snr``
     to zero.
 
     It builds nothing itself: :class:`BonsaiSnrmapWeights` builds the transfer matrix, the
@@ -138,8 +138,8 @@ class ChimeTreeAdapter:
         return dict(self._kwargs[self._check_itree(itree, 'estimator_kwargs')])
 
     def weights(self, itree, est):
-        """The peak-finding weights of tree 'itree', from the estimator's last update: the
-        argument of ``ChimeDedisperser.set_weights()``, for the next chunk.
+        """The peak-finding weights of tree 'itree' for the next chunk, from the estimator's last
+        update.
 
         Weight cell ``i`` gets ``est.interpolate()`` at its centre, ``i*k + (k-1)/2`` with
         ``k = ndm // ndm_wt``, for each (subband, profile); and 0 where ``est.interpolate()``

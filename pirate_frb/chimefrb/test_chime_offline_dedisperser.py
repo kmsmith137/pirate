@@ -10,9 +10,9 @@ ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
 hand, which share nothing with the driver but the kernels and the classes that the estimator consists of (tested
-on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ChimeRunningWeights. (The
-driver divides acc by the number of samples of a block, where the by-hand side divides the binned sums. The two
-agree exactly only for a power of 2, so a block has 1, 2 or 4 chunks.) The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
+on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ChimeRunningWeights. (A
+block has 1, 2 or 4 chunks, since ChimeDedisperser's output variance is exact only if the number of samples is a power
+of 2.) The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
 BonsaiMaskFiller), built from the filler's own var_weight and w_clamp, so that the two sides
 share every number. By hand, the prelude and the data are ONE sequence of chunks, block g being
 the chunks cpb*g ... cpb*g + cpb + p - 1 of it, so that with postpadding the last prelude
@@ -25,9 +25,10 @@ postpadding, is not processed (N-1 of the N data blocks are):
     one context, which the data blocks continue from too) and a BonsaiMaskFillingKernel on each
     block's unpadded part, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
-  - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
-    second ChimeRunningWeights, updated after every block from the record entry and acc, its
-    weights set for the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
+  - the data, forwards, through the same chain and filler, a second ChimeDedisperser (in a chain of its own, with a toy
+    transform that creates the weights), and a
+    ChimeRunningWeights, updated after every block from the record entry and the output variance, whose
+    weights are those of the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
     does not save it, and the reader gives None). The trigger mask is equal in every block and tree in which
@@ -58,8 +59,8 @@ have nonzero weights in force within the run.
 
   - The prelude's files in forward order (each still reversed), or the prelude's chunks put without
     the prelude flag: 11, every draw with a prelude.
-  - The output variances written before the block is dedispersed (so those of the block before): 20.
-  - The weights set after the block is dedispersed, so one block late: 15, every draw with
+  - BonsaiSnrmapWeights given the output variances of the block before: 20.
+  - The weights applied one block late: 15, every draw with
     nonzero weights in force.
   - Omega, m and vhat written to the row of the next block, or the last block not finished: 20.
 """
@@ -109,7 +110,7 @@ def _draw_case(rng):
             config.validate()
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
                 continue
-            ChimeDedisperser(config)
+            ChimeDedisperser(1, nfreq, nfreq_coarse, cpb * nt, 0, config)
             # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32), as the driver uses them.
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
@@ -204,9 +205,10 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     what the run directory should hold."""
 
     from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ChimeRunningWeights, Pipeline
-    from .ChimeDedisperser import ChimeDedisperser
+    from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
     from .test_chime_pre_dedisperser import OracleChain, decode_block
+    from .testutils import ToyGlobalSource, make_context
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
     (nfreq, ntime) = (chain.nfreq, chain.nt_unpadded)
@@ -250,32 +252,36 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], True))
 
     rw = ChimeRunningWeights(config, nfreq_bins=nfreq_bins)
-    weights = rw.weights
-    cd = ChimeDedisperser(config)
-    cd.allocate()
-    for (itree, wt) in enumerate(weights):
-        cd.set_weights(itree, wt)
+    G = (1, nfreq, nfreq_rfi, ntime, 0)
+    cd = ChimeDedisperser(*G, config)
+    source = ToyGlobalSource(*G, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    dd_chain = Pipeline([source, cd])
+    ctx = make_context(dd_chain)
+    rfi_mask = cp.zeros((1, nfreq_rfi, ntime // 32), dtype=cp.uint32)      # not used
 
     keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
-    ret.update({key: [[] for _ in weights] for key in keys})
+    ret.update({key: [[] for _ in rw.weights] for key in keys})
     ret.update(filler=[], record=[], masks=[], rfimask=[])
     for k in range(nproc):
         (x, masks, state_h, block) = front_end(nprelude + k)
-        cd.process_chunk(x)
+        weights = rw.weights                                                      # in force for block k
+        source.values = {f'snrmap_weights_{i}': w for (i, w) in enumerate(weights)}
+        ctx.poison_for_test()
+        ctx.iblock = k
+        dd_chain.launch(x, rfi_mask, ctx)
         vbar = variance_record(state_h[0], state_h[2], nfreq_bins)
-        rw.update(vbar, cd.acc)
-        for itree in range(cd.ntrees):
-            ret['coarse_snr'][itree].append(cp.asnumpy(cd.coarse_snr[itree][0]))
-            ret['argmax_token'][itree].append(cp.asnumpy(cd.argmax_token[itree][0]))
-            ret['nmsq'][itree].append(cp.asnumpy(cd.normalized_mean_square(itree)).astype(np.float32))
-            ret['weights'][itree].append(np.array(weights[itree][0, :, 0]))       # in force for block k
+        variances = [ctx.get_global(f'output_variance_{i}') for i in range(cd.ntrees)]
+        rw.update(vbar, variances)
+        for (itree, tree) in enumerate(cd.trees):
+            nmsq = normalized_mean_square(tree, variances[itree], ctx.get_global(f'snrmap_weights_{itree}'))
+            ret['coarse_snr'][itree].append(cp.asnumpy(ctx.get_global(f'coarse_snr_{itree}')[0]))
+            ret['argmax_token'][itree].append(cp.asnumpy(ctx.get_global(f'argmax_token_{itree}')[0]))
+            ret['nmsq'][itree].append(cp.asnumpy(nmsq).astype(np.float32))
+            ret['weights'][itree].append(np.array(weights[itree][0, :, 0]))
             ret['mask'][itree].append(rw.mask_rows[itree])
             ret['omega'][itree].append(rw.estimators[itree].omega)
             ret['m'][itree].append(rw.m[itree])
             ret['vhat'][itree].append(rw.estimators[itree].vhat)
-        weights = rw.weights
-        for (itree, wt) in enumerate(weights):
-            cd.set_weights(itree, wt)
         ret['filler'].append(np.stack([state_h[2], state_h[0]]))
         ret['record'].append(vbar)
         ret['masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], False))

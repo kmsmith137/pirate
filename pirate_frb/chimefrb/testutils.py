@@ -260,6 +260,27 @@ def make_context(t):
     return ctx
 
 
+class ToyGlobalSource(GpuPythonTransform):
+    """Takes the place of an earlier transform in a test: creates globals with given names, and fills them at each launch
+    with values that the test has set.
+
+    'arrays' is a dict ``{name: (shape, dtype)}``. Before the first launch, the test sets ``values[name]`` for every name: a
+    numpy or cupy array that can be broadcast to the shape. It can change the values before any launch."""
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, arrays):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        self.arrays = dict(arrays)
+        self.values = {}
+
+    def declare_arrays(self, ctx):
+        self.pa = {name: self.create_global(ctx, name, shape, dtype) for (name, (shape, dtype)) in self.arrays.items()}
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        import cupy as cp
+        for (name, pa) in self.pa.items():
+            ctx[pa][...] = cp.asarray(self.values[name])
+
+
 class ToyStatefulTransform(GpuPythonTransform):
     """A deterministic transform that keeps state between blocks (pstate), for the tests of the
     code that carries that state: the containers (test_pipeline.py) and the drivers

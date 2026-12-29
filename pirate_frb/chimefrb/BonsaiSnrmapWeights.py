@@ -15,7 +15,7 @@ from .GpuPythonTransform import GpuPythonTransform
 
 class BonsaiSnrmapWeights(GpuPythonTransform):
     """Bonsai's running normalization of the dedisperser's output (notes/chimefrb.tex, sections 8 and 9), as a
-    transform: the last one of a chain, after a mask filler and before the dedisperser.
+    transform: after a mask filler, and before the dedisperser.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
     dedisperser's input, and compares the predictions with the variances that were measured in the last blocks.
@@ -27,10 +27,10 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
     - Reads ``V`` and ``W``, the mask filler's variance and weight per channel, at the end of the block's
       unpadded part.
     - Reads ``output_variance_{i}``, shape (1, nrows, P), float64, of the PREVIOUS launch: the mean square of the
-      peak finder's unweighted output over the block (``ChimeDedisperser.acc``, divided by the
-      number of time samples). It is created by a later transform, or by the code that launches the chain.
-    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights, the
-      argument of :meth:`ChimeDedisperser.set_weights`.
+      peak finder's unweighted output over the block. It is created by a later transform
+      (:class:`ChimeDedisperser`), or by the code that launches the chain.
+    - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights, which
+      :class:`ChimeDedisperser` reads. They are finite and nonnegative.
     - Creates ``trigger_mask_{i}``, shape (1, ndm_out), uint8: 1 where the weights of the block are not
       reliable, so that the row of ``coarse_snr`` should be ignored.
 
@@ -141,8 +141,10 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
             stable = est.predict()
             ctx[self.pa_trigger_mask[i]][0] = cp.asarray(self.adapter.mask_rows(i, est, stable))
             # The weights are the same in all time cells of the block. One is sent, and the GPU repeats it.
-            w = self.adapter.weights(i, est)
-            ctx[self.pa_weights[i]][...] = cp.asarray(w[:, :, :1])
+            w = self.adapter.weights(i, est)[:, :, :1]
+            if not np.all(np.isfinite(w) & (w >= 0)):
+                raise RuntimeError(f'BonsaiSnrmapWeights: the weights of tree {i} have values that are negative, inf or nan')
+            ctx[self.pa_weights[i]][...] = cp.asarray(w)
 
         self.nblocks += 1
         self._unfinished = True

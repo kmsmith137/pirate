@@ -46,10 +46,10 @@ def _count_mask_differences(new, saved):
 
 
 class ChimeOfflineDedisperser:
-    """Searches one beam of CHIME's saved data with pirate: the files go through the front end
-    (:class:`ChimePreDedisperser`: decode, and the RFI chain, which ends in the mask filler) and
-    the dedisperser (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
-    (:class:`BonsaiSnrmapWeights`), and the triggers go to a run directory, read by
+    """Searches one beam of CHIME's saved data with pirate: a :class:`ChimePreDedisperser` feeds the files to
+    a chain of transforms, which consists of the RFI chain (ending in the mask filler), bonsai's running
+    estimator (:class:`BonsaiSnrmapWeights`), which computes the peak-finding weights, and the dedisperser
+    (:class:`ChimeDedisperser`). The triggers go to a run directory, read by
     :class:`ChimeRunReader`. Usage::
 
         files = select_files(acqdir)                       # (pirate_frb.chimefrb.acquisition)
@@ -97,7 +97,7 @@ class ChimeOfflineDedisperser:
     in the prelude, so its decisions there are not those it makes on the same data played
     forwards; the prelude only has to settle the filler. The prelude flows
     straight into the data, as one stream of chunks: with postpadding, the last prelude block's
-    postpadding is the data's first chunks. The prelude is only run through the front end: it is
+    postpadding is the data's first chunks. The prelude is only run through the RFI chain: it is
     not dedispersed, and the dedisperser starts at the first data block with an empty memory
     (outputs whose sweeps reach back before the data are not steady:
     :meth:`ChimeRunReader.steady`).
@@ -112,11 +112,12 @@ class ChimeOfflineDedisperser:
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    THE WEIGHTS. The run appends a :class:`BonsaiSnrmapWeights`, bonsai's running estimator, to the RFI chain.
-    For each data block, it computes the block's weights and trigger mask before the block is
+    THE WEIGHTS. The run appends a :class:`BonsaiSnrmapWeights`, bonsai's running estimator, and a
+    :class:`ChimeDedisperser` to the RFI chain.
+    For each data block, the former computes the block's weights and trigger mask before the block is
     dedispersed, from the mask filler's globals ``V`` and ``W``, and from the output variance of the
-    blocks before, which the run hands back to it after each block (the globals
-    ``output_variance_{i}``). The weights start at zero, so each DM bin has a startup: its sweeps must
+    blocks before, which it reads from the dedisperser (the globals
+    ``output_variance_{i}`` of the previous launch). The weights start at zero, so each DM bin has a startup: its sweeps must
     lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
     estimators start at the first data block, as the dedisperser does. With ``prelude=True`` (the
     default) the filler is settled by then; with ``prelude=False``, the whole search starts from
@@ -355,8 +356,8 @@ class ChimeOfflineDedisperser:
         self._was_run = True
 
         with cp.cuda.Device(self.cuda_device_id):
-            # One stream for everything: ChimePreDedisperser, ChimeDedisperser and every copy
-            # run on it, since each is made or called inside this block.
+            # One stream for everything: ChimePreDedisperser and every copy run on it, since each is
+            # made or called inside this block.
             with cp.cuda.Stream(non_blocking=True):
                 try:
                     m = self._run(paths, rundir, cpb, nblocks, nproc, nprelude, b0, span, first)
@@ -399,40 +400,30 @@ class ChimeOfflineDedisperser:
     def _run(self, paths, rundir, cpb, nblocks, nproc, nprelude, b0, span, first):
         """The GPU part of run(), on the current device and stream. Returns the manifest so far.
 
-        The front end sees ONE stream of chunks: the prelude's, then the data's. Each
+        The chain sees ONE stream of chunks: the prelude's, then the data's. Each
         put_chunk() that launches a block is followed by that block's handling, in the stream's
         order: block g < nprelude is a prelude block (its masks are compared with the saved
-        ones), and block g >= nprelude is data block k = g - nprelude (dedispersed and
+        ones), and block g >= nprelude is data block k = g - nprelude (whose results are
         written). With postpadding, a block is launched by the first chunks of the next one, so
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (cpd.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, BonsaiSnrmapWeights, ChimePreDedisperser, Pipeline, PipelineContext
-        from .ChimeDedisperser import ChimeDedisperser
+        from . import AssembledChunkReader, BonsaiSnrmapWeights, ChimeDedisperser, ChimePreDedisperser, Pipeline
 
         nfreq = self.nfreq
         n = nprelude * cpb
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        # The chain: the RFI chain, then the weights for the dedisperser. The weights are computed from the
-        # variance of the previous block's output, which is not known in the chain: the globals
-        # 'output_variance_{i}' are created here, and written after each block (see put() below).
+        # The chain: the RFI chain, then the weights for the dedisperser, then the dedisperser.
         t0 = time.time()
-        weights = BonsaiSnrmapWeights(1, nfreq, self.nfreq_rfi, self.ntime, self.nt_postpadding, self.config,
-                                      nfreq_bins=self.nfreq_bins)
+        geometry = (1, nfreq, self.nfreq_rfi, self.ntime, self.nt_postpadding)
+        weights = BonsaiSnrmapWeights(*geometry, self.config, nfreq_bins=self.nfreq_bins)
         t_weights = time.time() - t0
-        chain = Pipeline([self.rfi_chain, weights])
-        ctx = PipelineContext(chain)
+        chain = Pipeline([self.rfi_chain, weights, ChimeDedisperser(*geometry, self.config)])
 
-        cd = ChimeDedisperser(self.config)
-        cd.allocate()
-        nt_ds = [int(tree.nt_ds) for tree in cd.trees]
-        for (i, acc) in enumerate(cd.acc):
-            ctx.create_global(f'output_variance_{i}', acc.shape, 'float64')
-        ctx.allocate()
-
-        cpd = ChimePreDedisperser(chain, self.prescale, ctx=ctx, cuda_device_id=self.cuda_device_id)
+        cpd = ChimePreDedisperser(chain, self.prescale, cuda_device_id=self.cuda_device_id)
+        ctx = cpd.ctx
         (gV, gW) = (ctx.get_global('V'), ctx.get_global('W'))       # (1, nfreq, nt_padded/32)
         s_last = self.ntime // 32 - 1                               # the last segment of the unpadded part
 
@@ -475,17 +466,10 @@ class ChimeOfflineDedisperser:
             if cpd.block_t0 != b0 // fpc + k * self.ntime:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
                                    f' expected {b0 // fpc + k * self.ntime}')
-            for i in range(cd.ntrees):
-                cd.set_weights(i, ctx.get_global(f'snrmap_weights_{i}'))
-            cd.process_chunk(cpd.x)
-            for i in range(cd.ntrees):
-                # The mean over the block's tree samples. The next launch reads it.
-                cp.divide(cd.acc[i], nt_ds[i], out=ctx.get_global(f'output_variance_{i}'))
-
             (V, W) = cp.stack([gV[0, :, s_last], gW[0, :, s_last]]).get()
             data_filler[k] = (W, V)
             record[k] = weights.record
-            writer.write_chunk(k, cd, ctx)
+            writer.write_chunk(k, ctx)
             if k > 0:
                 writer.write_estimator(k - 1, weights)      # the launch for block k has finished block k-1
             data_mask_diff.append(take_masks(block_saved))
@@ -510,11 +494,11 @@ class ChimeOfflineDedisperser:
                     put(rc, rc.rfi_mask, True)
         t_prelude = time.time() - t0
 
-        # The data, forwards: the front end, the dedisperser, and the writer, block by block.
+        # The data, forwards: the chain and the writer, block by block.
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, cd, nproc, weights, beam_id=int(first.beam_id),
+        writer = ChimeRunWriter(rundir, self.config, nproc, weights, beam_id=int(first.beam_id),
                                 ichunk_first=b0 // (fpc * self.ntime), seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
@@ -550,7 +534,7 @@ class ChimeOfflineDedisperser:
             nbytes += os.path.getsize(os.path.join(rundir, name))
 
         trees = []
-        for (itree, tree) in enumerate(cd.trees):
+        for tree in writer.trees:
             trees.append({'ndm_out': int(tree.ndm_out), 'nt_out': int(tree.nt_out),
                           'ndm_wt': int(tree.ndm_wt), 'nt_wt': int(tree.nt_wt),
                           'nprofiles': int(tree.nprofiles), 'nsubbands': int(tree.frequency_subbands.N),
@@ -565,7 +549,7 @@ class ChimeOfflineDedisperser:
             'nfreq': nfreq,
             'files_per_chunk': cpb,
             'dt_sample': self.dt_sample,
-            'ntrees': cd.ntrees,
+            'ntrees': len(trees),
             'trees': trees,
             # Sample 0 of the run is the first sample of the first data file (t0 is filled in
             # by run()).

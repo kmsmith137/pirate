@@ -17,20 +17,15 @@ from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 class ChimeRunningWeights:
     """Bonsai's running normalization for one beam of :class:`ChimeDedisperser`
     (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
-    dedisperser's ``acc``, the peak-finding weights for the NEXT chunk, and the rows of THIS
+    measured variance of the dedisperser's output, the peak-finding weights for the NEXT chunk, and the rows of THIS
     chunk's ``coarse_snr`` to zero (the trigger mask). Usage::
 
         rw = ChimeRunningWeights(config)
-        for itree in range(rw.ntrees):
-            cd.set_weights(itree, rw.weights[itree])       # zeros: no estimate yet
-
         for each chunk:
-            cd.process_chunk(x)
+            ... dedisperse, with the weights rw.weights[itree] (for the first chunk: zeros)
             vbar = variance_record(V, W, rw.nfreq_bins)    # the mask filler's V and W after the chunk
-            rw.update(vbar, cd.acc)
-            ... this chunk's triggers: cd.coarse_snr[itree], with rows rw.mask_rows[itree] zeroed
-            for itree in range(rw.ntrees):
-                cd.set_weights(itree, rw.weights[itree])   # from the next chunk on
+            rw.update(vbar, output_variance)               # the dedisperser's output_variance_{i}
+            ... this chunk's triggers: coarse_snr_{i}, with rows rw.mask_rows[itree] zeroed
 
     It holds the pieces, and applies nothing: a :class:`ChimeTreeAdapter` (the conventions
     that map pirate's trees onto the estimator's), a :class:`ChimeTransferMatrix`, the beam's
@@ -55,8 +50,8 @@ class ChimeRunningWeights:
       (list of :class:`ChimeVarianceEstimator`) -- the pieces. ``estimators[itree].omega`` and
       ``.vhat`` are the bin weights and the prediction of the last update.
     - ``nchunks`` (int) -- updates so far.
-    - ``weights`` -- per tree, ``(1, ndm_wt, nt_wt, N, P)`` float32, read-only: the argument of
-      ``ChimeDedisperser.set_weights()`` for the next chunk. All zero before the first update.
+    - ``weights`` -- per tree, ``(1, ndm_wt, nt_wt, N, P)`` float32, read-only: the dedisperser's weights
+      (``snrmap_weights_{i}``) for the next chunk. All zero before the first update.
     - ``mask_rows`` -- per tree, ``(ndm_out,)`` bool: the rows of the last updated chunk's
       ``coarse_snr`` to zero. All True before the first update.
     - ``m`` -- per tree, ``(nbins, N, P)`` float64: the last update's binned mean square of the
@@ -101,11 +96,11 @@ class ChimeRunningWeights:
         self.nchunks = 0
         self._set_outputs([np.zeros(est.omega.shape) for est in self.estimators])
 
-    def update(self, vbar, acc):
+    def update(self, vbar, output_variance):
         """Update with one chunk: push the record entry, compute each tree's ``m`` from its
-        ``acc``, update the estimators, and replace ``weights``, ``mask_rows`` and ``m``.
+        ``output_variance``, update the estimators, and replace ``weights``, ``mask_rows`` and ``m``.
 
-        The arguments are checked before anything changes. With a cupy ``acc``, the reduction
+        The arguments are checked before anything changes. With cupy arrays, the reduction
         runs on the current stream, and the small result is copied to the host (which
         synchronizes).
 
@@ -114,23 +109,23 @@ class ChimeRunningWeights:
         vbar : array_like
             Shape ``(nfreq_bins,)``, finite and ``>= 0``: the record entry for the chunk,
             :func:`variance_record` of the mask filler's V and W after it.
-        acc : list of numpy.ndarray or cupy.ndarray
-            One per tree: ``ChimeDedisperser.acc``, the chunk's sum of squares of the
-            unweighted peak-finder output, shape ``(1, Dpf*M, P)``.
+        output_variance : list of numpy.ndarray or cupy.ndarray
+            One per tree: the mean square over the chunk of the unweighted peak-finder output, shape
+            ``(1, Dpf*M, P)`` (the global ``output_variance_{i}`` of :class:`ChimeDedisperser`).
         """
         vbar = np.asarray(vbar, dtype=np.float64)
         if vbar.shape != (self.nfreq_bins,):
             raise ValueError(f'ChimeRunningWeights.update(): expected vbar of shape ({self.nfreq_bins},), got {vbar.shape}')
         if not np.all(np.isfinite(vbar) & (vbar >= 0)):
             raise ValueError('ChimeRunningWeights.update(): expected vbar to be finite and >= 0')
-        if len(acc) != self.ntrees:
-            raise ValueError(f'ChimeRunningWeights.update(): expected {self.ntrees} acc arrays (one per tree), got {len(acc)}')
+        if len(output_variance) != self.ntrees:
+            raise ValueError(f'ChimeRunningWeights.update(): expected {self.ntrees} output_variance arrays (one per tree),'
+                             f' got {len(output_variance)}')
 
-        # One estimator iteration is one chunk, so the samples in acc are the tree's nt_iter.
-        m = [self.transfer_matrix.binned_mean_square(i, acc[i], est.nt_iter) for (i, est) in enumerate(self.estimators)]
+        m = [self.transfer_matrix.binned_mean_square(i, x, 1) for (i, x) in enumerate(output_variance)]
         for (i, x) in enumerate(m):
             if not np.all(np.isfinite(x) & (x >= 0)):
-                raise ValueError(f'ChimeRunningWeights.update(): tree {i}\'s acc has values that are negative, inf or nan')
+                raise ValueError(f'ChimeRunningWeights.update(): tree {i}\'s output_variance has values that are negative, inf or nan')
 
         self.vrb.push(vbar)
         for (est, x) in zip(self.estimators, m):

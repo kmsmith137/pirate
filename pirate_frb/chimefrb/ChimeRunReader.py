@@ -94,7 +94,7 @@ class ChimeRunReader:
       each chunk (the same at every time of the weight grid). Chunk c's come from the Omega of
       chunk c-1.
     - ``nmsq_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the variance of the SNR in each
-      chunk, per weight element (:meth:`ChimeDedisperser.normalized_mean_square`), with the
+      chunk, per weight element (:func:`~pirate_frb.chimefrb.ChimeDedisperser.normalized_mean_square`), with the
       weights in force. 1 is a perfect normalization.
     - ``filler.npy`` -- ``(nchunks, 2, nfreq)`` float32: the mask filler's W and V after each
       chunk (the chain's globals ``W`` and ``V``, at the last segment of the block's unpadded part),

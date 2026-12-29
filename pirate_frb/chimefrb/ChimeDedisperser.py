@@ -1,45 +1,71 @@
-"""ChimeDedisperser: one beam of CHIME data through pirate's dedispersion kernels, with the
-peak-finding weights set by the caller and the sum of squares that bonsai's running variance
-estimator needs. Also expand_pf_weights(), which puts peak-finding weights into the GPU layout.
+"""ChimeDedisperser: a chimefrb transform that dedisperses one beam of CHIME data with pirate's
+dedispersion kernels. Also strided_pf_weights() and expand_pf_weights(), which put peak-finding
+weights into the kernels' GPU layout, and normalized_mean_square(), the variance of the
+signal-to-noise ratio.
 
 The test is test_chime_dedisperser.py, which compares the class with the float32 GpuDedisperser
-and with ReferenceDedisperser, and normalized_mean_square() with a loop over acc.
+and with ReferenceDedisperser, and normalized_mean_square() with a loop over rows.
 """
 
 import numpy as np
 
+from .GpuPythonTransform import GpuPythonTransform
 
-def expand_pf_weights(layout, wt, out=None):
-    """Expand logical peak-finding weights into the GPU layout that a peak-finding kernel reads.
 
-    This is what ``GpuPfWeightLayout.to_gpu()`` does, but done by cupy on the current stream,
-    with no host loop and no synchronization: the copy is queued behind whatever the stream is
-    already doing. That is what makes it safe to change the weights of a dedisperser while
-    earlier chunks are still running on the same stream.
+def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
+    """An array in the GPU layout that a peak-finding kernel reads its weights from, as a view of
+    a block of memory.
 
     Parameters
     ----------
     layout : GpuPfWeightLayout
         From ``GpuPeakFindingKernel.pf_weight_layout``.
-    wt : cupy.ndarray or numpy.ndarray
-        float32, logical shape ``(nbeams, ndm_wt, nt_wt, N, P)``, with ``(N, P)`` the
-        layout's. A numpy array is copied to the GPU first, on the current stream.
-    out : cupy.ndarray, optional
-        Where to write: shape ``layout.get_shape(nbeams, ndm_wt, nt_wt)``, the layout's dtype,
-        and the strides of ``layout.get_strides()`` (which are padded, so 'out' is not
-        contiguous). The array returned by a previous call is one. Every element is
-        overwritten. If None, a new zero-padded array is allocated.
+    mem : cupy.ndarray
+        One-dimensional and contiguous, of the layout's dtype, with ``nbeams *
+        layout.get_strides(nbeams, ndm_wt, nt_wt)[0]`` elements.
+    nbeams, ndm_wt, nt_wt : int
+        The first three axes of the weights.
 
     Returns
     -------
     cupy.ndarray
-        'out', or the new array. Profiles past P-1, if the layout has any, repeat profile
-        P-1, and float32 is rounded to the layout's dtype, as in ``to_gpu()``.
+        Shape ``layout.get_shape(nbeams, ndm_wt, nt_wt)``. The strides are ``layout.get_strides()``,
+        which are padded, so the array is not contiguous.
     """
 
     import cupy as cp
 
-    wt = cp.asarray(wt)
+    dtype = np.dtype(layout.dtype)
+    shape = tuple(layout.get_shape(nbeams, ndm_wt, nt_wt))      # raises unless Tinner divides nt_wt
+    strides = tuple(int(s) for s in layout.get_strides(nbeams, ndm_wt, nt_wt))      # in elements
+    if (mem.dtype != dtype) or (mem.shape != (nbeams * strides[0],)):
+        raise ValueError(f'strided_pf_weights: expected a {dtype} array of shape ({nbeams * strides[0]},),'
+                         f' got {mem.dtype} {mem.shape}')
+    return cp.ndarray(shape, dtype=dtype, memptr=mem.data, strides=tuple(s * dtype.itemsize for s in strides))
+
+
+def expand_pf_weights(layout, wt, out):
+    """Expand logical peak-finding weights into the GPU layout that a peak-finding kernel reads.
+
+    This is what ``GpuPfWeightLayout.to_gpu()`` does, but done by cupy on the current stream,
+    with no host loop and no synchronization: the copy is queued behind whatever the stream is
+    already doing.
+
+    Parameters
+    ----------
+    layout : GpuPfWeightLayout
+        From ``GpuPeakFindingKernel.pf_weight_layout``.
+    wt : cupy.ndarray
+        float32, logical shape ``(nbeams, ndm_wt, nt_wt, N, P)``, with ``(N, P)`` the
+        layout's.
+    out : cupy.ndarray
+        Where to write: an array made by :func:`strided_pf_weights`. Every element is
+        overwritten. Profiles past P-1, if the layout has any, repeat profile P-1, and float32 is
+        rounded to the layout's dtype, as in ``to_gpu()``.
+    """
+
+    import cupy as cp
+
     if wt.dtype != np.float32:
         raise ValueError(f'expand_pf_weights: expected float32 weights, got {wt.dtype}')
     if (wt.ndim != 5) or (wt.shape[3:] != (layout.N, layout.P)):
@@ -49,18 +75,9 @@ def expand_pf_weights(layout, wt, out=None):
     (B, D, T, N, P) = wt.shape
     shape = tuple(layout.get_shape(B, D, T))        # raises unless Tinner divides nt_wt
     (Touter, Pouter, Tinner, Pinner) = (shape[2], shape[3], shape[5], shape[6])
-    dtype = np.dtype(layout.dtype)
-    strides = tuple(s * dtype.itemsize for s in layout.get_strides(B, D, T))
-
-    if out is None:
-        # strides[0] is one beam's footprint, padding included.
-        nbytes = B * strides[0]
-        mem = cp.zeros(nbytes // dtype.itemsize, dtype=dtype)
-        out = cp.ndarray(shape, dtype=dtype, memptr=mem.data, strides=strides)
-    elif (out.shape != shape) or (out.dtype != dtype) or (out.strides != strides):
-        raise ValueError(f'expand_pf_weights: expected out.shape={shape}, out.dtype={dtype},'
-                         f' out.strides={strides} (bytes), got {out.shape}, {out.dtype},'
-                         f' {out.strides}')
+    if (out.shape != shape) or (out.dtype != np.dtype(layout.dtype)):
+        raise ValueError(f'expand_pf_weights: expected out.shape={shape}, out.dtype={np.dtype(layout.dtype)},'
+                         f' got {out.shape}, {out.dtype}')
 
     # out[b, d, to, po, n, ti, pi] = wt[b, d, to*Tinner + ti, n, min(po*Pinner + pi, P-1)].
     # The profile axis is padded first, then both axes are split and moved into place. The
@@ -69,118 +86,183 @@ def expand_pf_weights(layout, wt, out=None):
     w = wt[..., pidx]                                           # (B, D, T, N, Pouter*Pinner)
     w = w.reshape(B, D, Touter, Tinner, N, Pouter, Pinner)
     out[...] = w.transpose(0, 1, 2, 5, 4, 3, 6)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
-    return out
 
 
-class ChimeDedisperser:
-    """One beam of CHIME data through pirate's dedispersion kernels, with peak-finding weights
-    set by the caller.
+def normalized_mean_square(tree, output_variance, weights):
+    """The variance of the signal-to-noise ratio in one block, per weight element: the mean
+    square of the peak finder's WEIGHTED output, before the maximum is taken.
 
-    This is the dedisperser of the chimefrb port, which emulates the old CHIME pipeline with
-    pirate's kernels. Per tree, it produces the coarse SNR array and the argmax token array
-    (``coarse_snr``, ``argmax_token``), and the sum of squares that bonsai's running variance
-    estimator needs (``acc``, the input of :meth:`ChimeTransferMatrix.binned_mean_square`).
-    Usage::
+    For pure noise and weights that normalize it exactly, every element is 1. Element
+    ``[d, n, p]`` is ``w^2``, where ``w`` is the element's weight, times the mean of
+    ``output_variance`` over the rows of the dedispersed array that are in weight DM cell ``d`` and
+    subband ``n``. Since ``output_variance`` is an average over the block, the weights must be the
+    same at every time of the weight grid (as :class:`BonsaiSnrmapWeights`' are); otherwise this
+    raises an exception. That check waits for the current CUDA stream.
 
-        cd = ChimeDedisperser(config)       # e.g. configs/chimefrb/dedisperser_nosb.yml
-        cd.allocate()
-        for itree in range(cd.ntrees):
-            cd.set_weights(itree, wt)       # wt: float32, shape cd.wt_shapes[itree]
-        for x in chunks:                    # x: (1, nfreq, nt_in) float32 cupy, highest frequency first
-            cd.process_chunk(x)
-            ... read cd.coarse_snr[itree], cd.argmax_token[itree], cd.acc[itree], cd.sb_out[itree]
+    Parameters
+    ----------
+    tree : DedispersionTree
+        From ``DedispersionPlan.trees``.
+    output_variance : cupy.ndarray
+        The tree's global ``output_variance_{i}`` (:class:`ChimeDedisperser`), of one beam: shape
+        (1, nrows, P), float64.
+    weights : cupy.ndarray
+        The tree's global ``snrmap_weights_{i}``, with which the block was dedispersed: shape
+        (1, ndm_wt, nt_wt, N, P), float32.
 
-    The chain is varmap's ``_GpuPipeline`` (``pirate_frb/varmap/brute_force.py``) with
+    Returns
+    -------
+    cupy.ndarray
+        Shape ``(ndm_wt, N, P)`` (the weights' layout without the beam and time axes),
+        float64.
+    """
+
+    import cupy as cp
+
+    fs = tree.frequency_subbands
+    (M, N, R, P) = (int(fs.M), int(fs.N), int(fs.pf_rank), int(tree.nprofiles))
+    (ndm_wt, nt_wt) = (int(tree.ndm_wt), int(tree.nt_wt))
+    Dpf = 1 << (int(tree.tree_rank) - R)                        # coarse DMs of the dedispersed array
+
+    if output_variance.shape != (1, Dpf*M, P):
+        raise ValueError(f'normalized_mean_square: expected output_variance of shape {(1, Dpf*M, P)}, got {output_variance.shape}')
+    if weights.shape != (1, ndm_wt, nt_wt, N, P):
+        raise ValueError(f'normalized_mean_square: expected weights of shape {(1, ndm_wt, nt_wt, N, P)}, got {weights.shape}')
+    if not bool(cp.all(weights == weights[:, :, :1])):
+        raise ValueError('normalized_mean_square: the weights vary along the time axis of the weight grid, and'
+                         ' output_variance is an average over the block')
+
+    # Which weight element each row belongs to. Row c*M + mult, of coarse DM c, has fine DMs starting
+    # at c * 2^R (whatever its subband's level), so its weight DM cell is c // (wt_dm_downsampling / 2^R),
+    # and its subband is m_to_n[mult]. The multiplets are ordered by subband (subband n is the range
+    # mbase[n] to mbase[n+1]), which is what makes the reduction one slice per subband.
+    m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
+    assert (Dpf % ndm_wt == 0) and np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == N-1), (Dpf, ndm_wt, m_to_n)
+    ncell_rows = Dpf // ndm_wt
+    mbase = np.searchsorted(m_to_n, np.arange(N + 1))
+
+    # The sum over the rows of each (weight DM cell, subband): first over the cell's coarse
+    # DMs, then over the subband's multiplets. Plain reductions, so that the result is
+    # deterministic (atomic adds in some order would not be).
+    a = output_variance.reshape(ndm_wt, ncell_rows, M, P).sum(axis=1)       # (ndm_wt, M, P)
+    sums = cp.stack([a[:, mbase[n]:mbase[n+1], :].sum(axis=1) for n in range(N)], axis=1)
+    nrows = ncell_rows * np.diff(mbase)                                    # (N,)
+    m = sums / cp.asarray(nrows[:, None], dtype=cp.float64)                # (ndm_wt, N, P)
+
+    w = weights[0, :, 0, :, :].astype(cp.float64)                          # (ndm_wt, N, P)
+    return m * w * w
+
+
+class ChimeDedisperser(GpuPythonTransform):
+    """Dedisperses one beam of CHIME data with pirate's dedispersion kernels, with peak-finding
+    weights from an earlier transform.
+
+    It is the last transform of a chain. It reads the unpadded part of the intensity, which must
+    have no masked samples (a mask filler such as :class:`MaskFillingJointDetrender` comes before
+    it), and changes neither the intensity nor the RFI mask. The intensity has frequency
+    channel 0 at the HIGHEST frequency, as CHIME's data do.
+
+    **Globals** (see :class:`PipelineContext`), where ``i`` is the tree. The shapes are attributes of
+    the tree, ``plan.trees[i]``, with ``N`` frequency subbands and ``P`` peak-finding profiles:
+
+    - Reads ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's
+      peak-finding weights. They must be finite and nonnegative, which is not checked.
+    - Creates ``coarse_snr_{i}``, shape (1, ndm_out, nt_out), float32: the SNR map, i.e. the weighted
+      peak-finder output, maximized over each coarse cell's trials.
+    - Creates ``argmax_token_{i}``, shape (1, ndm_out, nt_out), uint32: which trial that was; see
+      ``plan.decode_argmax()``.
+    - Creates ``output_variance_{i}``, shape (1, nrows, P), float64, unless the constructor's
+      ``output_variance`` is False: the mean square, over the block, of the peak-finder output
+      BEFORE weights are applied. The rows are those of the dedispersed array ``sb_out`` below: ``nrows
+      = Dpf * M``, and row ``c*M + m`` is ``sb_out[0, c, m]``. :class:`BonsaiSnrmapWeights` reads it in
+      the next launch, and :func:`normalized_mean_square` turns it into the variance of the SNR. It
+      is exactly the sum of squares over the block divided by the number of samples, if that is a
+      power of 2, as in CHIME's configs. Otherwise it is rounded.
+
+    In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock``
+    must count the blocks 0, 1, 2, ..., since the kernels carry state from block to block.
+
+    The launch sequence is varmap's ``_GpuPipeline`` (``pirate_frb/varmap/brute_force.py``) with
     peak-finding added::
 
-        x -> GpuTreeGriddingKernel -> stage-1 GpuDedispersionKernel, per primary tree
-             [+ GpuLaggedDownsamplingKernel] -> ring buffer
-          -> GpuSbDedispersionKernel, per tree -> sb_out -> GpuPeakFindingKernel -> coarse_snr, argmax_token
-                                                        -> GpuPfSquare -> acc
+        intensity -> GpuTreeGriddingKernel -> stage-1 GpuDedispersionKernel, per primary tree
+                     [+ GpuLaggedDownsamplingKernel] -> ring buffer
+                  -> GpuSbDedispersionKernel, per tree -> sb_out -> GpuPeakFindingKernel -> coarse_snr, argmax_token
+                                                                 -> GpuPfSquare -> output_variance
 
     The production dedisperser, ``GpuDedisperser``, does the second half in one kernel,
-    ``CoalescedDdKernel2``, which never writes ``sb_out``. This chain is slower, but its
-    ``sb_out`` is what ``acc`` is computed from. ``GpuDedisperser`` on the same config computes
+    ``CoalescedDdKernel2``, which never writes ``sb_out``. This class is slower, but its
+    ``sb_out`` is what ``output_variance`` is computed from. ``GpuDedisperser`` on the same config computes
     the same ``coarse_snr``, up to float32 rounding, which is one way this class is tested.
 
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large
     ``max_gpu_clag``), and give every tree a stage-2 ``dd_rank >= 3``. The constructor lists
-    every problem before raising. At CHIME's size, one instance uses 6.1 GB of GPU memory (no
-    subbands) or 7.3 GB (half-bands), mostly the 4.2 GB ring buffer, so several beams means
-    several instances.
+    every problem before raising.
 
-    **Streams.** Everything is queued on the current cupy stream, and nothing synchronizes,
-    except :meth:`allocate` and :meth:`set_weights` with a cupy array (see there). After :meth:`process_chunk`, the
-    outputs are valid on that stream, and for the host once the stream has caught up. The
-    next :meth:`process_chunk` overwrites them. Use one stream for everything: work on another
-    stream is not ordered with respect to the chunks.
+    **Memory.** At CHIME's size, 6.1 GB (no subbands) or 7.3 GB (half-bands). The ring buffer (4.2 GB) is
+    a pstate array of the context, and ``sb_out`` (0.8 GB with no subbands) is scratch. The kernels have
+    memory of their own (about 1 GB), which is not in the context: it is allocated by
+    ``declare_arrays()``, i.e. when the context is constructed. The constructor allocates nothing.
 
-    **Device.** The instance belongs to the CUDA device current at construction
-    (``cuda_device_id``): its GPU memory and its kernels' settings are there. Every method
-    raises RuntimeError if another device is current. The current device is per thread, and a
-    new thread starts on device 0, so a thread that uses the instance must select it first
-    (``with cupy.cuda.Device(cd.cuda_device_id):``).
-
-    **Arrays.** All are cupy, and keep the kernels' leading beam axis, of length 1. The input
-    ``x`` has frequency channel 0 at the HIGHEST frequency, as CHIME's data and
-    ``BonsaiMaskFillingKernel``'s output do (the plan is built with
-    ``input_freq_descending=True``). ``acc`` is the last chunk's sum of squares, not a running
-    total: pass ``nsamples = nt_ds`` with it to :meth:`ChimeTransferMatrix.binned_mean_square`.
-    :meth:`normalized_mean_square` turns it into the variance of the SNR per weight element.
-
-    Attributes (read-only). The per-tree ones are lists of length ``ntrees``, and
-    ``Dpf = 2^(r-R)`` is a tree's number of coarse DMs in ``sb_out``:
+    Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``config`` -- the DedispersionConfig.
-    - ``cuda_device_id`` (int) -- the CUDA device current at construction (see "Device").
-    - ``plan`` -- its DedispersionPlan, built with ``input_freq_descending=True``.
-    - ``nfreq``, ``nt_in`` (int) -- input channels, and time samples per chunk.
+    - ``output_variance`` (bool) -- the constructor's argument.
+    - ``plan`` -- the config's DedispersionPlan, built with ``input_freq_descending=True``.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
-    - ``wt_shapes`` (list of tuple) -- the logical weight shape ``(1, ndm_wt, nt_wt, N, P)``
-      that :meth:`set_weights` takes, where N is the number of frequency subbands and P of
-      peak-finding profiles.
-    - ``sb_out`` -- ``(1, Dpf, M, nt_ds)`` float32, the dedispersed subband array. M is the
-      number of (subband, DM) pairs, and ``nt_ds = nt_in / 2^primary_tree_index``.
-    - ``coarse_snr`` -- ``(1, ndm_out, nt_out)`` float32, the coarse SNR array (the weighted
-      peak-finder output, maximized over each coarse cell's trials).
-    - ``argmax_token`` -- ``(1, ndm_out, nt_out)`` uint32, argmax tokens; see
-      ``plan.decode_argmax()``.
-    - ``acc`` -- ``(1, Dpf*M, P)`` float64, the sum over the last chunk's ``nt_ds`` samples of
-      ``(h_p * y)^2``, for each row ``y`` of ``sb_out`` (row ``c*M + m`` is ``sb_out[0, c,
-      m]``) and each profile ``h_p``.
-    - ``nchunks`` (int) -- chunks processed so far.
-    - ``is_allocated`` (bool)
+    - ``wt_shapes`` (list of tuple) -- the shapes of the globals ``snrmap_weights_{i}``.
+    - ``nblocks`` (int) -- blocks dedispersed so far.
+    - ``pa_sb_out`` (list of :class:`PipelineArray`) -- the dedispersed subband array, ``(1, Dpf, M, nt_ds)``,
+      float32, where ``Dpf`` is the number of coarse DMs, ``M`` the number of (subband, fine DM) pairs, and
+      ``nt_ds = nt_unpadded / 2^primary_tree_index``. It is scratch: ``ctx[cd.pa_sb_out[i]]`` is only
+      valid between this transform's launch and the next launch of any transform (for tests).
     - ``npri`` (int) -- the number of primary trees.
     - ``tg_kernel``, ``dd1_kernels``, ``lds_kernel``, ``sb_kernels``, ``pf_kernels``,
-      ``pfsq_kernels`` -- the kernels of the chain above, for inspection (e.g.
+      ``pfsq_kernels`` -- the kernels of the launch sequence above, for inspection (e.g.
       ``pf_kernels[itree].K``). ``dd1_kernels`` is per primary tree, ``lds_kernel`` is None
-      with one primary tree, and the others after ``tg_kernel`` are per tree.
-
-    The arrays exist after :meth:`allocate`.
+      with one primary tree, ``pfsq_kernels`` is empty if ``output_variance`` is False, and the others
+      after ``tg_kernel`` are per tree.
     """
 
-    def __init__(self, config):
-        """Build the plan and every kernel, and check that the config is usable.
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True):
+        """Build the plan and every kernel, and check that the config is usable. Takes one or two
+        seconds at CHIME's size.
 
-        Raises RuntimeError listing every problem with the config, or the kernel registry's
-        message if a kernel is not compiled.
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`), with ``nbeams = 1``. ``nfreq`` and ``nt_unpadded`` must be the
+            channels and the ``time_samples_per_chunk`` of ``dedispersion_config``.
+        dedispersion_config : DedispersionConfig
+            E.g. ``configs/chimefrb/dedisperser_nosb.yml``. See the class docstring for the requirements.
+        output_variance : bool, optional
+            Whether to compute and create the globals ``output_variance_{i}``.
+
+        Raises
+        ------
+        ValueError
+            If the geometry is not that of the config.
+        RuntimeError
+            If the config is not usable (the message lists every problem), or if a kernel is not compiled (the
+            kernel registry's message).
         """
 
-        import cupy as cp
         from ..pirate_pybind11 import DedispersionPlan
         from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel,
                                GpuPeakFindingKernel, GpuPfSquare, GpuSbDedispersionKernel,
                                GpuTreeGriddingKernel)
 
-        # Recorded before any kernel is built: some kernel constructors set per-device CUDA
-        # attributes (e.g. the shared memory limit), and allocate() puts the GPU memory on the
-        # current device, so both must happen on this device.
-        self.cuda_device_id = int(cp.cuda.Device().id)
-        self.config = config
-        self.plan = plan = DedispersionPlan(config, input_freq_descending=True)
-        self.nfreq = int(plan.nfreq)
-        self.nt_in = int(plan.nt_in)
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+
+        want = (1, int(dedispersion_config.get_total_nfreq()), int(dedispersion_config.time_samples_per_chunk))
+        if (nbeams, nfreq, nt_unpadded) != want:
+            raise ValueError(f'ChimeDedisperser: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion'
+                             f' config (one beam only), got ({nbeams}, {nfreq}, {nt_unpadded})')
+
+        self.config = dedispersion_config
+        self.output_variance = bool(output_variance)
+        self.plan = plan = DedispersionPlan(dedispersion_config, input_freq_descending=True)
         self.ntrees = int(plan.ntrees)
         self.trees = plan.trees     # plan.trees builds a new list on each access
 
@@ -226,7 +308,6 @@ class ChimeDedisperser:
         self.sb_kernels, self.pf_kernels, self.pfsq_kernels = [], [], []
         self.wt_shapes = []
         self._sb_shapes = []         # (Dpf, M, nt_ds) per tree
-        self._nmsq_geometry = []     # (rows per weight DM cell, subband multiplet edges) per tree
 
         for (itree, tree) in enumerate(self.trees):
             fs = tree.frequency_subbands
@@ -243,61 +324,59 @@ class ChimeDedisperser:
 
             # GpuPfSquare treats every axis but time as a spectator, so it sees sb_out with
             # its (Dpf, M) pair flattened into one row axis.
-            self.pfsq_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1,
-                                                 Dpf * M, nt_ds))
+            if self.output_variance:
+                self.pfsq_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1,
+                                                     Dpf * M, nt_ds))
             self.sb_kernels.append(sb)
             self.pf_kernels.append(pf)
             self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(fs.N),
                                    int(pf.nprofiles)))
             self._sb_shapes.append((Dpf, M, nt_ds))
 
-            # For normalized_mean_square(): which weight element each row of sb_out belongs to.
-            # A row (c, mult) has fine DMs starting at c * 2^R (whatever its subband's level), so
-            # its weight DM cell is c >> (log2(wt_dm_downsampling) - R); its subband is
-            # m_to_n[mult]. The multiplets are ordered by subband (subband n is a contiguous
-            # range of them), which is what makes the reduction one slice per subband.
-            R = int(fs.pf_rank)
-            shift = int(np.log2(int(tree.primary_tree.wt_dm_downsampling))) - R
-            m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
-            assert (shift >= 0) and ((Dpf >> shift) == int(pfp.ndm_wt)), (itree, shift, Dpf, int(pfp.ndm_wt))
-            assert np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == int(fs.N) - 1), (itree, m_to_n)
-            mbase = np.searchsorted(m_to_n, np.arange(int(fs.N) + 1))
-            self._nmsq_geometry.append((1 << shift, mbase))
+        self.nblocks = 0
 
-        self.nchunks = 0
-        self.is_allocated = False
-
-    def _check_device(self, method):
-        """Raise RuntimeError unless the current CUDA device is ``cuda_device_id``. Called first
-        by every method, so that the wrong device always gives this one error. Without it the
-        symptoms vary: process_chunk() fails converting an array, set_weights() and
-        normalized_mean_square() quietly work across devices through cupy's peer access, and
-        allocate() puts the memory on a device the kernels were not set up for."""
-
+    def declare_arrays(self, ctx):
         import cupy as cp
 
+        # The constructor of a PipelineContext does not check this, and _allocate_kernels() below puts
+        # memory on the current device.
         dev = int(cp.cuda.Device().id)
         if dev != self.cuda_device_id:
-            raise RuntimeError(f'ChimeDedisperser.{method}(): the current CUDA device is {dev}, but'
-                               f' the dedisperser was constructed on device {self.cuda_device_id},'
-                               f' where its GPU memory is (call it inside'
-                               f" 'with cupy.cuda.Device({self.cuda_device_id}):')")
+            raise RuntimeError(f'ChimeDedisperser.declare_arrays(): the current CUDA device is {dev}, but the transform'
+                               f' was constructed on device {self.cuda_device_id}. Construct the PipelineContext inside'
+                               f" 'with cupy.cuda.Device({self.cuda_device_id}):'")
 
-    def allocate(self):
-        """Allocate GPU memory: the kernels' persistent state, the ring buffer, the outputs and
-        the weights. Everything starts at zero. Synchronizes the device before returning, so
-        the zeroing is complete before any chunk, on any stream.
+        rb_nelts = int(self.plan.mega_ringbuf.gpu_global_nseg) * int(self.plan.nelts_per_segment)
+        self.pa_ringbuf = self.add_pstate(ctx, 'ringbuf', (rb_nelts,), 'float32')
 
-        Each tree's weights must still be set with :meth:`set_weights` before the first chunk.
-        """
+        (self.pa_sb_out, self.pa_kernel_weights, self.pa_weights) = ([], [], [])
+        (self.pa_coarse_snr, self.pa_argmax_token, self.pa_output_variance) = ([], [], [])
+
+        for (i, tree) in enumerate(self.trees):
+            (Dpf, M, nt_ds) = self._sb_shapes[i]
+            out_shape = (1, int(tree.ndm_out), int(tree.nt_out))
+            self.pa_sb_out.append(self.add_scratch(ctx, f'sb_out_{i}', (1, Dpf, M, nt_ds), 'float32'))
+
+            # The weights in the peak finder's layout, for strided_pf_weights().
+            nelts = int(self.pf_kernels[i].pf_weight_layout.get_strides(*self.wt_shapes[i][:3])[0])     # one beam
+            self.pa_kernel_weights.append(self.add_scratch(ctx, f'kernel_weights_{i}', (nelts,), 'float32'))
+
+            self.pa_weights.append(self.attach_global(ctx, f'snrmap_weights_{i}', self.wt_shapes[i], 'float32'))
+            self.pa_coarse_snr.append(self.create_global(ctx, f'coarse_snr_{i}', out_shape, 'float32'))
+            self.pa_argmax_token.append(self.create_global(ctx, f'argmax_token_{i}', out_shape, 'uint32'))
+            if self.output_variance:
+                self.pa_output_variance.append(self.create_global(ctx, f'output_variance_{i}',
+                                                                  (1, Dpf*M, int(tree.nprofiles)), 'float64'))
+
+        self._allocate_kernels()
+
+    def _allocate_kernels(self):
+        """Allocates the memory that is not in the PipelineContext: the kernels' own state, and the buffer
+        between the gridding kernel and the stage-1 dedispersion kernels. All of it is zeroed."""
 
         import cupy as cp
         from ..core import BumpAllocator
         from ..kernels import DedispersionBuffer
-
-        self._check_device('allocate')
-        if self.is_allocated:
-            raise RuntimeError('ChimeDedisperser.allocate(): called twice')
 
         # Dummy mode (capacity -1): each allocation is independent.
         allocator = BumpAllocator('af_gpu | af_zero', -1)
@@ -308,7 +387,7 @@ class ChimeDedisperser:
         for k in kernels:
             k.allocate(allocator)
 
-        # The stage-1 inputs are one DedispersionBuffer rather than per-tree cupy arrays:
+        # The stage-1 inputs are one DedispersionBuffer rather than arrays of the context:
         # GpuLaggedDownsamplingKernel reads bufs[0] and writes bufs[1:] with a single beam
         # stride, so they must be sub-arrays of one allocation. bufs[0] is also the gridding
         # kernel's output.
@@ -325,194 +404,49 @@ class ChimeDedisperser:
             self._tree_in.append(b.reshape(1, 1 << int(p1.amb_rank), 1 << int(p1.dd_rank),
                                            b.shape[2]))
 
-        rb_nelts = int(self.plan.mega_ringbuf.gpu_global_nseg) * int(self.plan.nelts_per_segment)
-        self._ringbuf = cp.zeros(rb_nelts, dtype=np.float32)
-
-        self.sb_out, self.coarse_snr, self.argmax_token, self.acc, self._wt = [], [], [], [], []
-        for (itree, tree) in enumerate(self.trees):
-            (Dpf, M, nt_ds) = self._sb_shapes[itree]
-            P = int(tree.nprofiles)
-            out_shape = (1, int(tree.ndm_out), int(tree.nt_out))
-            self.sb_out.append(cp.zeros((1, Dpf, M, nt_ds), dtype=np.float32))
-            self.coarse_snr.append(cp.zeros(out_shape, dtype=np.float32))
-            self.argmax_token.append(cp.zeros(out_shape, dtype=np.uint32))
-            self.acc.append(cp.zeros((1, Dpf * M, P), dtype=np.float64))
-            self._wt.append(expand_pf_weights(self.pf_kernels[itree].pf_weight_layout,
-                                              cp.zeros(self.wt_shapes[itree], dtype=np.float32)))
-
-        # Zero weights would give coarse_snr = 0 silently, so process_chunk() refuses to run
-        # until every tree has had weights set.
-        self._wt_is_set = [False] * self.ntrees
-
-        # The logical weights given to set_weights() (a cupy copy), and whether they are the same
-        # at every time of the weight grid; and both again as the last chunk used them, for
-        # normalized_mean_square().
-        self._wt_logical = [None] * self.ntrees
-        self._wt_time_constant = [False] * self.ntrees
-        self._wt_last_chunk = [None] * self.ntrees
-        self._wt_last_chunk_time_constant = [False] * self.ntrees
-
-        # The kernels' state is zeroed on the legacy default stream (BumpAllocator's af_zero)
-        # and the arrays above on the current stream, but the chunks may run on a non-blocking
-        # stream, which is ordered with neither.
+        # The memory is zeroed on the legacy default stream (BumpAllocator's af_zero), but the first
+        # launch may be on a non-blocking stream, which is not ordered with it.
         cp.cuda.Device(self.cuda_device_id).synchronize()
-        self.is_allocated = True
 
-    def set_weights(self, itree, wt):
-        """Set the peak-finding weights of one tree, from the next :meth:`process_chunk` on.
-
-        The weights are copied into the kernel's layout on the current stream (see
-        :func:`expand_pf_weights`), so the chunks already queued keep the weights they were
-        queued with. 'wt' may be reused as soon as this returns (a cupy array, by work on the
-        same stream).
-
-        The weights are checked: every one must be finite and >= 0. For a cupy array, the
-        check synchronizes the current stream.
-
-        Parameters
-        ----------
-        itree : int
-            Tree index, ``0 <= itree < ntrees``.
-        wt : numpy.ndarray or cupy.ndarray
-            float32, shape ``wt_shapes[itree]``, i.e. ``(1, ndm_wt, nt_wt, N, P)``. Element
-            ``[0, d, t, n, p]`` multiplies DM ``d`` and time ``t`` of the tree's weight grid,
-            subband ``n`` and profile ``p``.
-        """
-
+    def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        self._check_device('set_weights')
-        if not self.is_allocated:
-            raise RuntimeError('ChimeDedisperser.set_weights(): allocate() must be called first')
-        if not (0 <= itree < self.ntrees):
-            raise ValueError(f'ChimeDedisperser.set_weights(): expected 0 <= itree < {self.ntrees},'
-                             f' got {itree}')
+        if ctx.is_prelude:
+            return
+        if ctx.iblock != self.nblocks:
+            raise RuntimeError(f'ChimeDedisperser: expected ctx.iblock={self.nblocks}, got {ctx.iblock}: either the code that'
+                               f' launches the chain does not set ctx.iblock, or it has skipped a block')
 
-        if not isinstance(wt, (np.ndarray, cp.ndarray)):
-            raise TypeError(f'ChimeDedisperser.set_weights(): expected a numpy or cupy array,'
-                            f' got {type(wt)}')
-
-        xp = cp.get_array_module(wt)
-        if (wt.dtype != np.float32) or (tuple(wt.shape) != self.wt_shapes[itree]):
-            raise ValueError(f'ChimeDedisperser.set_weights(): tree {itree} expects float32 weights'
-                             f' of shape {self.wt_shapes[itree]}, got {wt.dtype} {tuple(wt.shape)}')
-        if not bool(xp.all(xp.isfinite(wt) & (wt >= 0))):
-            raise ValueError(f'ChimeDedisperser.set_weights(): tree {itree} has weights that'
-                             ' are negative, inf or nan')
-
-        expand_pf_weights(self.pf_kernels[itree].pf_weight_layout, wt, out=self._wt[itree])
-        self._wt_is_set[itree] = True
-        self._wt_logical[itree] = cp.array(wt, copy=True)       # a new array: see process_chunk()
-        self._wt_time_constant[itree] = bool(xp.all(wt == wt[:, :, :1]))
-
-    def process_chunk(self, x):
-        """Dedisperse the next chunk, on the current cupy stream. Does not synchronize.
-
-        Fills ``sb_out``, ``coarse_snr``, ``argmax_token`` and ``acc``. Chunks must be passed in
-        order, with none skipped: every kernel carries state from one chunk to the next.
-
-        Parameters
-        ----------
-        x : cupy.ndarray
-            float32, shape ``(1, nfreq, nt_in)``, highest frequency first. The time axis must
-            be contiguous, but the frequency stride may exceed ``nt_in``: e.g. a view of the
-            first ``nt_in`` samples of a longer array. The kernels read it later, on the
-            stream, so it must not change until the stream has caught up (writes queued on the
-            same stream are fine).
-        """
-
-        import cupy as cp
-
-        self._check_device('process_chunk')
-        if not self.is_allocated:
-            raise RuntimeError('ChimeDedisperser.process_chunk(): allocate() must be called first')
-        if not all(self._wt_is_set):
-            missing = [i for i in range(self.ntrees) if not self._wt_is_set[i]]
-            raise RuntimeError(f'ChimeDedisperser.process_chunk(): no weights were set for'
-                               f' trees {missing} (see set_weights())')
-        if not isinstance(x, cp.ndarray):
-            raise TypeError(f'ChimeDedisperser.process_chunk(): expected a cupy array, got {type(x)}')
-        if (x.dtype != np.float32) or (x.shape != (1, self.nfreq, self.nt_in)):
-            raise ValueError(f'ChimeDedisperser.process_chunk(): expected float32 input of shape'
-                             f' (1, {self.nfreq}, {self.nt_in}), got {x.dtype} {x.shape}')
-
-        ichunk = self.nchunks
+        iblock = self.nblocks
         sptr = cp.cuda.get_current_stream().ptr
+        ringbuf = ctx[self.pa_ringbuf]
 
-        # The gridding kernel's output, (1, nchan, nt_in), is primary tree 0's stage-1 input.
-        self.tg_kernel.launch(self._tree_in[0].reshape(1, self._nchan, self.nt_in), x, sptr)
+        # The gridding kernel's output, (1, nchan, nt_unpadded), is primary tree 0's stage-1 input. Its
+        # input can have strided rows.
+        self.tg_kernel.launch(self._tree_in[0].reshape(1, self._nchan, self.nt_unpadded),
+                              intensity[:, :, :self.nt_unpadded], sptr)
 
         # The downsampled primary trees' inputs, from primary tree 0's.
         if self.lds_kernel is not None:
-            self.lds_kernel.launch(self._stage1_buf, ichunk, 0, sptr)
+            self.lds_kernel.launch(self._stage1_buf, iblock, 0, sptr)
 
         for ipri in range(self.npri):
-            self.dd1_kernels[ipri].launch(self._tree_in[ipri], self._ringbuf, ichunk, 0, sptr)
+            self.dd1_kernels[ipri].launch(self._tree_in[ipri], ringbuf, iblock, 0, sptr)
 
-        for itree in range(self.ntrees):
-            (Dpf, M, nt_ds) = self._sb_shapes[itree]
-            sb_out = self.sb_out[itree]
-            self.sb_kernels[itree].launch(sb_out, self._ringbuf, ichunk, 0, sptr)
-            self.pf_kernels[itree].launch(self.coarse_snr[itree], self.argmax_token[itree], sb_out,
-                                          self._wt[itree], 0, sptr)
-            self.pfsq_kernels[itree].launch(self.acc[itree], sb_out.reshape(1, Dpf * M, nt_ds),
-                                            0, sptr, accumulate=False)
+        for i in range(self.ntrees):
+            (Dpf, M, nt_ds) = self._sb_shapes[i]
+            sb_out = ctx[self.pa_sb_out[i]]
+            self.sb_kernels[i].launch(sb_out, ringbuf, iblock, 0, sptr)
 
-        # set_weights() makes a new array every time, so these references keep this chunk's.
-        self._wt_last_chunk = list(self._wt_logical)
-        self._wt_last_chunk_time_constant = list(self._wt_time_constant)
-        self.nchunks += 1
+            layout = self.pf_kernels[i].pf_weight_layout
+            wt = strided_pf_weights(layout, ctx[self.pa_kernel_weights[i]], *self.wt_shapes[i][:3])
+            expand_pf_weights(layout, ctx[self.pa_weights[i]], out=wt)
+            self.pf_kernels[i].launch(ctx[self.pa_coarse_snr[i]], ctx[self.pa_argmax_token[i]], sb_out, wt, 0, sptr)
 
-    def normalized_mean_square(self, itree):
-        """The variance of the signal-to-noise ratio in the last chunk, per weight element:
-        the mean square of the peak-finder's WEIGHTED output, before the maximum is taken.
+            if self.output_variance:
+                # The kernel writes the sum of squares over the block.
+                var = ctx[self.pa_output_variance[i]]
+                self.pfsq_kernels[i].launch(var, sb_out.reshape(1, Dpf*M, nt_ds), 0, sptr, accumulate=False)
+                cp.divide(var, nt_ds, out=var)
 
-        For pure noise and weights that normalize it exactly, every element is 1. Element
-        ``[d, n, p]`` is the mean, over the rows of ``sb_out`` in weight DM cell ``d`` and
-        subband ``n``, and over the chunk's ``nt_ds`` samples, of ``(w * (h_p * y))^2``, where
-        ``w`` is the element's weight in the last chunk. It is computed from ``acc``, which
-        sums over the chunk, so the last chunk's weights must be the same at every time of the
-        weight grid (as ChimeTreeAdapter's are); otherwise this raises. Weights set since
-        that chunk play no role.
-
-        Queued on the current stream; does not synchronize.
-
-        Parameters
-        ----------
-        itree : int
-            Tree index, ``0 <= itree < ntrees``.
-
-        Returns
-        -------
-        cupy.ndarray
-            Shape ``(ndm_wt, N, P)`` (the weights' layout without the beam and time axes),
-            float64.
-        """
-
-        import cupy as cp
-
-        self._check_device('normalized_mean_square')
-        if self.nchunks == 0:
-            raise RuntimeError('ChimeDedisperser.normalized_mean_square(): no chunk processed yet')
-        if not (0 <= itree < self.ntrees):
-            raise ValueError(f'ChimeDedisperser.normalized_mean_square(): expected 0 <= itree <'
-                             f' {self.ntrees}, got {itree}')
-        if not self._wt_last_chunk_time_constant[itree]:
-            raise RuntimeError(f'ChimeDedisperser.normalized_mean_square(): the last chunk\'s weights'
-                               f' in tree {itree} vary along the time axis of the weight grid, and acc'
-                               ' sums over the chunk')
-
-        (Dpf, M, nt_ds) = self._sb_shapes[itree]
-        (ncell_rows, mbase) = self._nmsq_geometry[itree]
-        (_, ndm_wt, _, N, P) = self.wt_shapes[itree]
-
-        # Sums over the rows of each (weight DM cell, subband): first over the cell's coarse
-        # DMs, then over the subband's contiguous multiplets. Plain reductions, so that the
-        # result is deterministic (atomic adds in some order would not be).
-        a = self.acc[itree].reshape(ndm_wt, ncell_rows, M, P).sum(axis=1)       # (ndm_wt, M, P)
-        sums = cp.stack([a[:, mbase[n]:mbase[n+1], :].sum(axis=1) for n in range(N)], axis=1)
-        nrows = ncell_rows * np.diff(mbase)                                    # (N,)
-        m = sums / cp.asarray(nrows[:, None] * nt_ds, dtype=cp.float64)        # (ndm_wt, N, P)
-
-        w = self._wt_last_chunk[itree][0, :, 0, :, :].astype(cp.float64)       # (ndm_wt, N, P)
-        return m * w * w
+        self.nblocks += 1

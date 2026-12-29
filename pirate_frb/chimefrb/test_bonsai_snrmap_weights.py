@@ -3,9 +3,9 @@
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
 A random config and random arguments, as in test 1 of test_chime_running_weights.py. The chain is a toy transform that
-creates the globals V and W, with random values, and then BonsaiSnrmapWeights. The test plays the role of the driver:
-it creates the globals output_variance_{i}, launches a few prelude blocks and then the data blocks, and writes
-random variances after every launch. There is no dedisperser.
+creates the globals V and W, with random values, and then BonsaiSnrmapWeights. There is no dedisperser. The test creates the
+globals output_variance_{i} in its place, launches a few prelude blocks and then the data blocks, and writes
+random variances after every launch.
 
 By hand, the four pieces (ChimeTreeAdapter, ChimeTransferMatrix, ChimeVarianceRingbuf, and one
 ChimeVarianceEstimator per tree) run in bonsai's order: the whole update of block k, the prediction included,
@@ -22,7 +22,7 @@ Also: the prelude launches change nothing; the last block is finished with finis
 
 import numpy as np
 
-from . import BonsaiSnrmapWeights, GpuPythonTransform, Pipeline, PipelineContext
+from . import BonsaiSnrmapWeights, Pipeline, PipelineContext
 from ..utils import atomic_print
 from .ChimeTransferMatrix import ChimeTransferMatrix
 from .ChimeTreeAdapter import ChimeTreeAdapter
@@ -30,21 +30,13 @@ from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_chime_running_weights import _first_good, _random_rw_kwargs
 from .test_pipeline import _expect_raise
-from .testutils import default_rng as _default_rng, random_nt_postpadding
+from .testutils import ToyGlobalSource, default_rng as _default_rng, random_nt_postpadding
 
 
-class ToyVarianceSource(GpuPythonTransform):
-    """In the place of a mask filler: creates the globals V and W, and sets them to the numpy arrays 'V' and 'W', shape
-    (nfreq, nt_padded/32), which the test assigns before each launch."""
-
-    def declare_arrays(self, ctx):
-        shape = (1, self.nfreq, self.nt_padded // 32)
-        (self.pa_V, self.pa_W) = (self.create_global(ctx, name, shape, 'float32') for name in ('V', 'W'))
-
-    def launch_checked(self, intensity, rfi_mask, ctx):
-        import cupy as cp
-        ctx[self.pa_V][0] = cp.asarray(self.V)
-        ctx[self.pa_W][0] = cp.asarray(self.W)
+def toy_variance_source(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    """In the place of a mask filler: a ToyGlobalSource for the globals V and W."""
+    shape = (nbeams, nfreq, (nt_unpadded + nt_postpadding) // 32)
+    return ToyGlobalSource(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, {'V': (shape, 'float32'), 'W': (shape, 'float32')})
 
 
 def random_config_and_kwargs(rng):
@@ -97,7 +89,7 @@ def _check_run(cp, rng):
     est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
 
     # The chain, and what a driver does.
-    source = ToyVarianceSource(*G)
+    source = toy_variance_source(*G)
     t = BonsaiSnrmapWeights(*G, config, **kw)
     chain = Pipeline([source, t])
     ctx = PipelineContext(chain)
@@ -132,7 +124,7 @@ def _check_run(cp, rng):
 
     # The prelude: nothing changes, and the globals are not written.
     for _ in range(int(rng.integers(0, 4))):
-        (source.V, source.W) = random_VW()
+        (source.values['V'], source.values['W']) = random_VW()
         ctx.poison_for_test()
         launch(-1, is_prelude=True)
         assert (t.nblocks, t.vrb.nchunks, t.record) == (0, 0, None) and all(e.niter == 0 for e in t.estimators)
@@ -161,9 +153,9 @@ def _check_run(cp, rng):
                 nexceptions += int(np.count_nonzero(want & ~masks[i]))
 
     for k in range(nblocks):
-        (source.V, source.W) = random_VW()
-        source.V[:, s] = V0 * walk[k]
-        source.W[:, s] = W0
+        (V, W) = random_VW()
+        (V[:, s], W[:, s]) = (V0 * walk[k], W0)
+        (source.values['V'], source.values['W']) = (V, W)
 
         if rng.uniform() < 0.05:
             # A wrong block index is refused, before anything changes.
@@ -174,7 +166,7 @@ def _check_run(cp, rng):
         if k > 0:
             check_finished(k - 1)
         assert (t.nblocks, t.vrb.nchunks) == (k + 1, k + 1)
-        vbar = variance_record(source.V[:, s], source.W[:, s], nfb)
+        vbar = variance_record(V[:, s], W[:, s], nfb)
         assert np.array_equal(t.record, vbar), f'test_bonsai_snrmap_weights: block {k}: the variance record differs'
 
         # The weights for block k are those from the update after block k-1, zeros for block 0.
@@ -207,7 +199,7 @@ def _check_run(cp, rng):
 
 
 def _check_errors(cp, rng):
-    """The constructor's and the context's refusals, and a bad measured variance."""
+    """The constructor's and the context's refusals, a bad measured variance, and bad weights."""
 
     (config, kw) = random_config_and_kwargs(rng)
     G = (1, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), 0)
@@ -218,17 +210,23 @@ def _check_errors(cp, rng):
 
     # No mask filler; and nobody creates the measured variances.
     _expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), match="'V'")
-    _expect_raise(RuntimeError, PipelineContext(Pipeline([ToyVarianceSource(*G), new()])).allocate, match="'output_variance_0'")
+    _expect_raise(RuntimeError, PipelineContext(Pipeline([toy_variance_source(*G), new()])).allocate, match="'output_variance_0'")
+
+    (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))
+
+    def new_chain():
+        """Returns (BonsaiSnrmapWeights, its chain, the chain's context)."""
+        (source, t) = (toy_variance_source(*G), new())
+        source.values = {'V': np.ones(1), 'W': np.ones(1)}
+        chain = Pipeline([source, t])
+        ctx = PipelineContext(chain)
+        for i in range(t.ntrees):
+            ctx.create_global(f'output_variance_{i}', (1, t.transfer_matrix.nrows[i], t.adapter.wt_shapes[i][4]), 'float64')
+        ctx.allocate()
+        return (t, chain, ctx)
 
     # The caller doesn't set iblock; then a measured variance that is NaN or negative.
-    (source, t) = (ToyVarianceSource(*G), new())
-    chain = Pipeline([source, t])
-    ctx = PipelineContext(chain)
-    for i in range(t.ntrees):
-        ctx.create_global(f'output_variance_{i}', (1, t.transfer_matrix.nrows[i], t.adapter.wt_shapes[i][4]), 'float64')
-    ctx.allocate()
-    (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))
-    source.V = source.W = np.ones((G[1], G[3]//32), dtype=np.float32)
+    (t, chain, ctx) = new_chain()
     _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='iblock')
     ctx.iblock = 0
     chain.launch(intensity, rfi_mask, ctx)
@@ -237,6 +235,12 @@ def _check_errors(cp, rng):
         _expect_raise(ValueError, t.finish_block, ctx, match="'output_variance_0'")
     ctx.get_global('output_variance_0')[...] = 1.0
     t.finish_block(ctx)
+
+    # Weights that are not finite.
+    (t, chain, ctx) = new_chain()
+    ctx.iblock = 0
+    t.adapter.weights = lambda i, est: np.full(t.adapter.wt_shapes[i], np.nan, dtype=np.float32)
+    _expect_raise(RuntimeError, chain.launch, intensity, rfi_mask, ctx, match='negative, inf or nan')
 
 
 def test_bonsai_snrmap_weights(iteration=0, rng=None):
