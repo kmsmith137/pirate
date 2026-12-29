@@ -101,7 +101,7 @@ class ChimePipelineConfig:
           - {include: rfi}               # replaced by the contents of the rfi file
           - {class_name: MaskFillingJointDetrender, nt_node: 512, ...}
           - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
-          - {class_name: ChimeDedisperser, output_variance: true}
+          - {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 
     - The **rfi file** is an :class:`RfiMaskPipeline` (``class_name`` and ``transforms``, no other keys). A pipeline
       without ``{include: rfi}`` has no rfi file.

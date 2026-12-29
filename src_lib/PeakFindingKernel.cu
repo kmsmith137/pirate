@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <ksgpu/Array.hpp>
 #include <ksgpu/cuda_utils.hpp>
+#include <ksgpu/test_utils.hpp>  // make_random_strides(), assert_arrays_equal()
 
 using namespace std;
 using namespace ksgpu;
@@ -1805,9 +1806,12 @@ template<int W>
 __global__ void __launch_bounds__(32 * pfsq_warps_per_block, 1)
 gpu_pf_square_kernel(
     double *acc,        // shape (nrows, P), accumulated into (or overwritten, if !accumulate)
-    const float *in,    // shape (nrows, nt_in)
+    const float *in,    // shape (nrows/ndm, ndm, nt_in), strides (in_bstride, in_dstride, 1)
     float *pstate,      // shape (nrows, tpad), already sliced to this batch
     long nrows,
+    long ndm,
+    long in_bstride,
+    long in_dstride,
     int nt_in,
     int tpad,
     bool accumulate)
@@ -1829,11 +1833,12 @@ gpu_pf_square_kernel(
 
     // Apply per-warp offsets.
     //   acc:     before shape (nrows,P) contiguous;      after: length P, contiguous
-    //   in:      before shape (nrows,nt_in) contiguous;  after: length nt_in, contiguous
+    //   in:      before shape (nrows/ndm, ndm, nt_in), strides (in_bstride, in_dstride, 1);
+    //            after: length nt_in, contiguous
     //   pstate:  before shape (nrows,tpad) contiguous;   after: length tpad, contiguous
 
     acc += row * P;
-    in += row * long(nt_in);
+    in += (row / ndm) * in_bstride + (row % ndm) * in_dstride;
     pstate += row * long(tpad);
 
     float accum[P];
@@ -2061,9 +2066,9 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     xassert_shape_eq(acc, ({ beams_per_batch, ndm, nprofiles }));
     xassert_shape_eq(in, ({ beams_per_batch, ndm, nt_in }));
 
-    // The kernel derives all of its strides from (nt_in, tpad, nprofiles).
+    // The kernel derives the strides of 'acc' and 'pstate' from (nprofiles, tpad).
     xassert(acc.is_fully_contiguous());
-    xassert(in.is_fully_contiguous());
+    xassert(in.get_ncontig() >= 1);    // time axis must be contiguous
     xassert(acc.on_gpu());
     xassert(in.on_gpu());
 
@@ -2080,7 +2085,7 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     // only (1 + log2(constants::max_pf_width)) possible values, so a switch is enough -- no
     // KernelRegistry is needed, unlike the peak-finding kernels above.
 
-    void (*kernel)(double *, const float *, float *, long, int, int, bool) = nullptr;
+    void (*kernel)(double *, const float *, float *, long, long, long, long, int, int, bool) = nullptr;
 
     switch (integer_log2(max_kernel_width)) {
         case 0: kernel = gpu_pf_square_kernel<0>; break;
@@ -2099,7 +2104,7 @@ void GpuPfSquare::launch(Array<double> &acc, const Array<float> &in, long ibatch
     expected_ibatch = (ibatch + 1) % nbatches;
 
     kernel <<< grid_dims, block_dims, 0, stream >>>
-        (acc.data, in.data, pstate.data, nrows, int(nt_in), int(tpad), accumulate);
+        (acc.data, in.data, pstate.data, nrows, ndm, in.strides[0], in.strides[1], int(nt_in), int(tpad), accumulate);
 
     CUDA_PEEK("GpuPfSquare::launch");
 }
@@ -2188,8 +2193,13 @@ void GpuPfSquare::test_random()
             bool accumulate = (rand_uniform() < 0.5);
             naccumulate += accumulate ? 1 : 0;
 
-            Array<float> in_cpu({beams_per_batch, ndm, nt_in}, af_uhost | af_random);
-            Array<float> in_gpu = in_cpu.to_gpu();
+            // The GPU kernel's input is contiguous in half of the calls, and has random strides
+            // (except along the time axis) in the others.
+            vector<long> in_shape = { beams_per_batch, ndm, nt_in };
+            vector<long> in_strides = ksgpu::make_random_strides(in_shape, 1);
+            Array<float> in_cpu(in_shape, af_uhost | af_random);
+            Array<float> in_gpu = (rand_uniform() < 0.5) ? Array<float> (in_shape, af_gpu) : Array<float> (in_shape, in_strides, af_gpu);
+            in_gpu.fill(in_cpu);
 
             Array<double> gpu_slice = acc_gpu.slice(0, b0, b0 + beams_per_batch);
             gpu_kernel.launch(gpu_slice, in_gpu, ibatch, nullptr, accumulate);   // null stream

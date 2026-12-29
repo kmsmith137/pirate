@@ -181,6 +181,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
 | `output_variance_{i}` | (1, nrows, P) | `ChimeDedisperser` | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
+| `normalized_mean_square_{i}` | (1, ndm_wt, N, P) | `ChimeDedisperser`, if asked | nobody (a diagnostic) |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
 from `nfreq` to `nfreq_rfi` channels with `GpuWiDownsamplingKernel` (each sample becomes the
@@ -405,7 +406,9 @@ peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care whi
 is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
 (`expand_pf_weights()`; `GpuPfWeightLayout.to_gpu()`, a synchronous host loop, is only the test's reference). The outputs are the globals
 `coarse_snr_{i}`, `argmax_token_{i}`, and, unless `output_variance: false`, `output_variance_{i}`, the mean square over the
-block. Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
+block. With `normalized_mean_square: true`, there is also `normalized_mean_square_{i}`, the mean of (weight times output)^2, which is 1 if
+the weights are right. It is for weights that change within a block: the block is divided into pieces of 512 input samples, in which the
+weights must be constant. Nothing synchronizes. The ring buffer is a pstate array, but the kernels also have about 1 GB of their own, which
 is allocated when the context is constructed. The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
 weights, changing from block to block, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
 which also checks `sb_out`, and the output variance through `ReferencePfSquare`. The `coarse_snr` of

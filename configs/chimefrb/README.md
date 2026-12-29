@@ -149,6 +149,12 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | | `mask_if_unconverged: true` | a block whose fit fails is treated as fully masked |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
 | `ChimeDedisperser` | `output_variance: true` | required by `BonsaiSnrmapWeights` |
+| | `normalized_mean_square: false` | see below |
+
+`normalized_mean_square` is a check of the peak finder's weights: the measured variance of the output divided by the predicted one,
+which is 1 if the weights are right. It is made for weights that change within a block. Those of `BonsaiSnrmapWeights` don't, and
+`run_acq` then computes the same numbers from the output variance (`nmsq_tree<i>.npy` in the run directory). `true` costs time (5 ms per
+block with `dedisperser_sb.yml`), and changes nothing else.
 
 A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
 200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.

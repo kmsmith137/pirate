@@ -185,7 +185,7 @@ def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
     transforms = chain.to_yaml_dict()['transforms']
     transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': nfreq_bins, 'nbins': 8} if (toy is None) else toy.to_yaml_dict())
     if dedisperse:
-        transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': (toy is None)})
+        transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': (toy is None), 'normalized_mean_square': False})
     return make_pipeline_config(rng, transforms, chain.nt_unpadded, chain.nt_postpadding, chain.seed, config)
 
 

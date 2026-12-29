@@ -254,7 +254,7 @@ transforms:
   mask_fill_variance_floor: 0.02
   mask_if_unconverged: true
 - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
-- {class_name: ChimeDedisperser, output_variance: true}
+- {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 ```
 
 Then give both files to `run_acq` (or to `time_pipeline`, to see how fast it is). Nothing in pirate has to be changed:

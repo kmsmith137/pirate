@@ -80,7 +80,9 @@ def _check_random_pipeline(rng, tmp):
     search = (rng.uniform() < 0.5)
     if search:
         transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)), 'nbins': 8})
-        transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': bool(rng.uniform() < 0.5)})
+        flags = {k: bool(rng.uniform() < 0.5) for k in ('output_variance', 'normalized_mean_square')}
+        flags['normalized_mean_square'] &= (dd.num_primary_trees <= 5)      # with more, ChimeDedisperser refuses it
+        transforms.append({'class_name': 'ChimeDedisperser', **flags})
 
     defaults = tuple(None if (rng.uniform() < 0.5) else f'defaults/{x}.yml' for x in ('rfi', 'dd'))
     (pipeline_yaml, rfi_yaml) = write_pipeline_texts(rng, transforms, G[3], G[4], seed, defaults)
@@ -106,6 +108,8 @@ def _check_random_pipeline(rng, tmp):
             assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
         if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
             assert t.config is config.dedispersion_config, tag
+        if isinstance(t, ChimeDedisperser):
+            assert {k: getattr(t, k) for k in flags} == flags, tag
 
     n = int(rng.integers(1, len(transforms) + 1))
     assert build(ntransforms=n).to_yaml_dict()['transforms'] == transforms[:n], tag
@@ -210,10 +214,12 @@ def _check_errors(tmp):
     _expect_raise(ValueError, ChimePipelineConfig, good, rfi, dd, {'config': 'x.yml'}, match='expected filenames')
 
     # The yaml forms of the two transforms that need the dedispersion config.
-    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s}\n'
-    _expect_raise(ValueError, make(good + ext % '"false"').build_chain, match='output_variance must be true or false')
+    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s, normalized_mean_square: %s}\n'
+    _expect_raise(ValueError, make(good + ext % ('"false"', 'false')).build_chain, match='output_variance must be true or false')
+    _expect_raise(ValueError, make(good + ext % ('true', '1')).build_chain, match='normalized_mean_square must be true or false')
     for cls in (BonsaiSnrmapWeights, ChimeDedisperser):
-        d = {'class_name': cls.__name__, **({'output_variance': True} if (cls is ChimeDedisperser) else {'nfreq_bins': 16, 'nbins': 8})}
+        d = {'class_name': cls.__name__, **({'output_variance': True, 'normalized_mean_square': False} if (cls is ChimeDedisperser) else
+                                            {'nfreq_bins': 16, 'nbins': 8})}
         _expect_raise(ValueError, cls.from_yaml_dict, d, 1, 16384, 1024, 4096, 0, match='needs the dedispersion config')
 
     # load_module_classes().

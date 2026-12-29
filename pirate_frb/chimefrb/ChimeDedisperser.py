@@ -1,15 +1,20 @@
 """ChimeDedisperser: a chimefrb transform that dedisperses one beam of CHIME data with pirate's
 dedispersion kernels. Also strided_pf_weights() and expand_pf_weights(), which put peak-finding
 weights into the kernels' GPU layout, and normalized_mean_square(), the variance of the
-signal-to-noise ratio.
+signal-to-noise ratio, for weights that don't change within a block.
 
 The test is test_chime_dedisperser.py, which compares the class with the float32 GpuDedisperser
-and with ReferenceDedisperser, and normalized_mean_square() with a loop over rows.
+and with ReferenceDedisperser, its global normalized_mean_square_{i} with plain numpy, and
+normalized_mean_square() with a loop over rows.
 """
 
 import numpy as np
 
 from .GpuPythonTransform import GpuPythonTransform
+
+
+# The global normalized_mean_square_{i} assumes that the weights are constant in pieces of this many input samples.
+PIECE_NT = 512
 
 
 def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
@@ -88,6 +93,36 @@ def expand_pf_weights(layout, wt, out):
     out[...] = w.transpose(0, 1, 2, 5, 4, 3, 6)                 # (B, D, Touter, Pouter, N, Tinner, Pinner)
 
 
+def _average_rows(tree, x):
+    """The average of 'x', a cupy array of shape (..., nrows, P), over the rows of the dedispersed array that share a
+    peak-finding weight. The rows are those of ChimeDedisperser's 'sb_out', and 'tree' is a DedispersionTree. Returns
+    shape (..., ndm_wt, N, P)."""
+
+    import cupy as cp
+
+    fs = tree.frequency_subbands
+    (M, N, R, P) = (int(fs.M), int(fs.N), int(fs.pf_rank), int(tree.nprofiles))
+    ndm_wt = int(tree.ndm_wt)
+    Dpf = 1 << (int(tree.tree_rank) - R)                        # coarse DMs of the dedispersed array
+
+    # Which weight element each row belongs to. Row c*M + mult, of coarse DM c, has fine DMs starting
+    # at c * 2^R (whatever its subband's level), so its weight DM cell is c // (wt_dm_downsampling / 2^R),
+    # and its subband is m_to_n[mult]. The multiplets are ordered by subband (subband n is the range
+    # mbase[n] to mbase[n+1]), which is what makes the reduction one slice per subband.
+    m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
+    assert (Dpf % ndm_wt == 0) and np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == N-1), (Dpf, ndm_wt, m_to_n)
+    ncell_rows = Dpf // ndm_wt
+    mbase = np.searchsorted(m_to_n, np.arange(N + 1))
+
+    # The sum over the rows of each (weight DM cell, subband): first over the cell's coarse
+    # DMs, then over the subband's multiplets. Plain reductions, so that the result is
+    # deterministic (atomic adds in some order would not be).
+    a = x.reshape(x.shape[:-2] + (ndm_wt, ncell_rows, M, P)).sum(axis=-3)       # (..., ndm_wt, M, P)
+    sums = cp.stack([a[..., mbase[n]:mbase[n+1], :].sum(axis=-2) for n in range(N)], axis=-2)
+    nrows = ncell_rows * np.diff(mbase)                                        # (N,)
+    return sums / cp.asarray(nrows[:, None], dtype=cp.float64)                 # (..., ndm_wt, N, P)
+
+
 def normalized_mean_square(tree, output_variance, weights):
     """The variance of the signal-to-noise ratio in one block, per weight element: the mean
     square of the peak finder's WEIGHTED output, before the maximum is taken.
@@ -97,7 +132,8 @@ def normalized_mean_square(tree, output_variance, weights):
     ``output_variance`` over the rows of the dedispersed array that are in weight DM cell ``d`` and
     subband ``n``. Since ``output_variance`` is an average over the block, the weights must be the
     same at every time of the weight grid (as :class:`BonsaiSnrmapWeights`' are); otherwise this
-    raises an exception. That check waits for the current CUDA stream.
+    raises an exception. That check waits for the current CUDA stream. For weights that change within the block,
+    use :class:`ChimeDedisperser`'s global ``normalized_mean_square_{i}``.
 
     Parameters
     ----------
@@ -132,23 +168,7 @@ def normalized_mean_square(tree, output_variance, weights):
         raise ValueError('normalized_mean_square: the weights vary along the time axis of the weight grid, and'
                          ' output_variance is an average over the block')
 
-    # Which weight element each row belongs to. Row c*M + mult, of coarse DM c, has fine DMs starting
-    # at c * 2^R (whatever its subband's level), so its weight DM cell is c // (wt_dm_downsampling / 2^R),
-    # and its subband is m_to_n[mult]. The multiplets are ordered by subband (subband n is the range
-    # mbase[n] to mbase[n+1]), which is what makes the reduction one slice per subband.
-    m_to_n = np.asarray(fs.m_to_n, dtype=np.int64)
-    assert (Dpf % ndm_wt == 0) and np.all(np.diff(m_to_n) >= 0) and (m_to_n[-1] == N-1), (Dpf, ndm_wt, m_to_n)
-    ncell_rows = Dpf // ndm_wt
-    mbase = np.searchsorted(m_to_n, np.arange(N + 1))
-
-    # The sum over the rows of each (weight DM cell, subband): first over the cell's coarse
-    # DMs, then over the subband's multiplets. Plain reductions, so that the result is
-    # deterministic (atomic adds in some order would not be).
-    a = output_variance.reshape(ndm_wt, ncell_rows, M, P).sum(axis=1)       # (ndm_wt, M, P)
-    sums = cp.stack([a[:, mbase[n]:mbase[n+1], :].sum(axis=1) for n in range(N)], axis=1)
-    nrows = ncell_rows * np.diff(mbase)                                    # (N,)
-    m = sums / cp.asarray(nrows[:, None], dtype=cp.float64)                # (ndm_wt, N, P)
-
+    m = _average_rows(tree, output_variance[0])                            # (ndm_wt, N, P)
     w = weights[0, :, 0, :, :].astype(cp.float64)                          # (ndm_wt, N, P)
     return m * w * w
 
@@ -178,6 +198,22 @@ class ChimeDedisperser(GpuPythonTransform):
       the next launch, and :func:`normalized_mean_square` turns it into the variance of the SNR. It
       is exactly the sum of squares over the block divided by the number of samples, if that is a
       power of 2, as in CHIME's configs. Otherwise it is rounded.
+    - Creates ``normalized_mean_square_{i}``, shape (1, ndm_wt, N, P), float32, if the constructor's
+      ``normalized_mean_square`` is True: tells whether the weights are right (1 = yes). See below.
+
+    **normalized_mean_square_{i}** is the mean over the block of (weight times output)^2, where the output is that of
+    the peak finder before the maximum is taken. The mean is over all rows of ``sb_out`` that share the weight, and over all
+    time samples at which the weight is not 0. So it is the measured variance divided by the predicted one, for a weight
+    that is meant to be 1/sqrt(variance).
+
+    - 0 means that the weight is 0 in the whole block.
+    - NaN means that the weight changes within one of the pieces of 512 input samples into which the block is
+      divided. The weights may change from piece to piece, but not faster. (Their time grid can be finer, if neighbours are
+      equal, or coarser.) This is the only sign: no exception is raised, since that would mean waiting for the GPU.
+    - A weight that is inf or NaN, which is not allowed, gives inf or NaN.
+
+    For weights that are constant within a block, it is equal to :func:`normalized_mean_square` of the global
+    ``output_variance_{i}``, up to rounding.
 
     In a prelude block (``ctx.is_prelude``), the transform does nothing. After that, ``ctx.iblock``
     must count the blocks 0, 1, 2, ..., since the kernels carry state from block to block.
@@ -189,6 +225,7 @@ class ChimeDedisperser(GpuPythonTransform):
                      [+ GpuLaggedDownsamplingKernel] -> ring buffer
                   -> GpuSbDedispersionKernel, per tree -> sb_out -> GpuPeakFindingKernel -> coarse_snr, argmax_token
                                                                  -> GpuPfSquare -> output_variance
+                                                                 -> GpuPfSquare, piece by piece -> normalized_mean_square
 
     The production dedisperser, ``GpuDedisperser``, does the second half in one kernel,
     ``CoalescedDdKernel2``, which never writes ``sb_out``. This class is slower, but its
@@ -198,21 +235,23 @@ class ChimeDedisperser(GpuPythonTransform):
     The config must be float32 (``GpuSbDedispersionKernel`` is float32-only), have one beam
     (``beams_per_gpu = 1``), keep the ring buffer entirely on the GPU (a large
     ``max_gpu_clag``), and give every tree a stage-2 ``dd_rank >= 3``. The constructor lists
-    every problem before raising.
+    every problem before raising. For ``normalized_mean_square``, the block must be a multiple of 512 input samples, and
+    a tree's data can be downsampled in time by at most 16.
 
     **Memory.** At CHIME's size, 6.1 GB (no subbands), 7.3 GB (half-bands), or 9.8 GB (16 subbands and early
     triggers). The ring buffer (4.2 GB) is a pstate array of the context, and ``sb_out`` (0.8, 1.9 or 4.3 GB) is
     scratch. The kernels have memory of their own (about 1 GB), which is not in the context: it is allocated by
     ``declare_arrays()``, i.e. when the context is constructed. The constructor allocates nothing.
+    ``normalized_mean_square`` adds 0.1 to 0.3 GB, and 5 ms (half-bands) or 11 ms (16 subbands) per block.
 
     In a yaml file::
 
-        {class_name: ChimeDedisperser, output_variance: true}
+        {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``config`` -- the DedispersionConfig.
-    - ``output_variance`` (bool) -- the constructor's argument.
+    - ``output_variance``, ``normalized_mean_square`` (bool) -- the constructor's arguments.
     - ``plan`` -- the config's DedispersionPlan, built with ``input_freq_descending=True``.
     - ``ntrees`` (int), ``trees`` (list of DedispersionTree) -- as in ``plan``.
     - ``wt_shapes`` (list of tuple) -- the shapes of the globals ``snrmap_weights_{i}``.
@@ -223,13 +262,14 @@ class ChimeDedisperser(GpuPythonTransform):
       valid between this transform's launch and the next launch of any transform (for tests).
     - ``npri`` (int) -- the number of primary trees.
     - ``tg_kernel``, ``dd1_kernels``, ``lds_kernel``, ``sb_kernels``, ``pf_kernels``,
-      ``pfsq_kernels`` -- the kernels of the launch sequence above, for inspection (e.g.
+      ``pfsq_kernels``, ``piece_kernels`` -- the kernels of the launch sequence above, for inspection (e.g.
       ``pf_kernels[itree].K``). ``dd1_kernels`` is per primary tree, ``lds_kernel`` is None
-      with one primary tree, ``pfsq_kernels`` is empty if ``output_variance`` is False, and the others
-      after ``tg_kernel`` are per tree.
+      with one primary tree, and the others after ``tg_kernel`` are per tree. ``pfsq_kernels`` is empty if
+      ``output_variance`` is False, and ``piece_kernels`` if ``normalized_mean_square`` is False.
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True,
+                 normalized_mean_square=False):
         """Build the plan and every kernel, and check that the config is usable. Takes one or two
         seconds at CHIME's size.
 
@@ -242,6 +282,8 @@ class ChimeDedisperser(GpuPythonTransform):
             E.g. ``configs/chimefrb/dedisperser_nosb.yml``. See the class docstring for the requirements.
         output_variance : bool, optional
             Whether to compute and create the globals ``output_variance_{i}``.
+        normalized_mean_square : bool, optional
+            Whether to compute and create the globals ``normalized_mean_square_{i}``.
 
         Raises
         ------
@@ -266,6 +308,7 @@ class ChimeDedisperser(GpuPythonTransform):
 
         self.config = dedispersion_config
         self.output_variance = bool(output_variance)
+        self.normalized_mean_square = bool(normalized_mean_square)
         self.plan = plan = DedispersionPlan(dedispersion_config, input_freq_descending=True)
         self.ntrees = int(plan.ntrees)
         self.trees = plan.trees     # plan.trees builds a new list on each access
@@ -295,6 +338,16 @@ class ChimeDedisperser(GpuPythonTransform):
                             ' GpuSbDedispersionKernel needs >= 3: raise toplevel_tree_rank,'
                             ' or use fewer early triggers')
 
+        if self.normalized_mean_square:
+            # GpuPfSquare works on multiples of 32 samples. The grid of the weights needs no check: one cell is a
+            # power of 2, so it is a multiple of a piece, or a fraction 1/2, 1/4, ... of it.
+            if nt_unpadded % PIECE_NT:
+                errs.append(f'time_samples_per_chunk = {nt_unpadded}, expected a multiple of {PIECE_NT} (for normalized_mean_square)')
+            ds = 1 << (int(plan.num_primary_trees) - 1)
+            if PIECE_NT % (32 * ds):
+                errs.append(f'there is a primary tree that is downsampled in time by {ds}, expected at most {PIECE_NT // 32}'
+                            f' (for normalized_mean_square)')
+
         if errs:
             raise RuntimeError('ChimeDedisperser: the config is not usable:\n  - '
                                + '\n  - '.join(errs))
@@ -309,7 +362,7 @@ class ChimeDedisperser(GpuPythonTransform):
         # filled, but its output sequence is empty).
         self.lds_kernel = GpuLaggedDownsamplingKernel(plan.lds_params) if (self.npri > 1) else None
 
-        self.sb_kernels, self.pf_kernels, self.pfsq_kernels = [], [], []
+        self.sb_kernels, self.pf_kernels, self.pfsq_kernels, self.piece_kernels = [], [], [], []
         self.wt_shapes = []
         self._sb_shapes = []         # (Dpf, M, nt_ds) per tree
 
@@ -331,6 +384,9 @@ class ChimeDedisperser(GpuPythonTransform):
             if self.output_variance:
                 self.pfsq_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1,
                                                      Dpf * M, nt_ds))
+            if self.normalized_mean_square:
+                self.piece_kernels.append(GpuPfSquare(int(tree.primary_tree.max_width), 1, 1, Dpf * M,
+                                                      PIECE_NT >> int(tree.primary_tree_index)))
             self.sb_kernels.append(sb)
             self.pf_kernels.append(pf)
             self.wt_shapes.append((1, int(pfp.ndm_wt), int(pfp.nt_wt), int(fs.N),
@@ -342,18 +398,22 @@ class ChimeDedisperser(GpuPythonTransform):
     yaml_context_keys = ('dedispersion_config',)
 
     def to_yaml_dict(self):
-        return {'class_name': 'ChimeDedisperser', 'output_variance': self.output_variance}
+        return {'class_name': 'ChimeDedisperser', 'output_variance': self.output_variance,
+                'normalized_mean_square': self.normalized_mean_square}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
         """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
-        cls.check_yaml_keys(d, ['output_variance'])
-        if not isinstance(d['output_variance'], bool):
-            raise ValueError(f"ChimeDedisperser.from_yaml_dict: output_variance must be true or false, got {d['output_variance']!r}")
+        flags = ['output_variance', 'normalized_mean_square']
+        cls.check_yaml_keys(d, flags)
+        for k in flags:
+            if not isinstance(d[k], bool):
+                raise ValueError(f'ChimeDedisperser.from_yaml_dict: {k} must be true or false, got {d[k]!r}')
         if dedispersion_config is None:
             raise ValueError('ChimeDedisperser.from_yaml_dict: needs the dedispersion config (the dedispersion_config= argument of'
                              ' the reader)')
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, d['output_variance'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config,
+                   **{k: d[k] for k in flags})
 
     def declare_arrays(self, ctx):
         import cupy as cp
@@ -371,6 +431,7 @@ class ChimeDedisperser(GpuPythonTransform):
 
         (self.pa_sb_out, self.pa_kernel_weights, self.pa_weights) = ([], [], [])
         (self.pa_coarse_snr, self.pa_argmax_token, self.pa_output_variance) = ([], [], [])
+        self.pa_normalized_mean_square = []
 
         for (i, tree) in enumerate(self.trees):
             (Dpf, M, nt_ds) = self._sb_shapes[i]
@@ -387,6 +448,14 @@ class ChimeDedisperser(GpuPythonTransform):
             if self.output_variance:
                 self.pa_output_variance.append(self.create_global(ctx, f'output_variance_{i}',
                                                                   (1, Dpf*M, int(tree.nprofiles)), 'float64'))
+            if self.normalized_mean_square:
+                (_, ndm_wt, _, N, P) = self.wt_shapes[i]
+                self.pa_normalized_mean_square.append(self.create_global(ctx, f'normalized_mean_square_{i}', (1, ndm_wt, N, P), 'float32'))
+
+        if self.normalized_mean_square:
+            # The sums of squares, for all pieces of one tree. The trees use the same memory.
+            nelts = max(Dpf * M * int(tree.nprofiles) for ((Dpf, M, _), tree) in zip(self._sb_shapes, self.trees))
+            self.pa_piece_sums = self.add_scratch(ctx, 'piece_sums', (self.nt_unpadded // PIECE_NT * nelts,), 'float64')
 
         self._allocate_kernels()
 
@@ -401,7 +470,7 @@ class ChimeDedisperser(GpuPythonTransform):
         # Dummy mode (capacity -1): each allocation is independent.
         allocator = BumpAllocator('af_gpu | af_zero', -1)
         kernels = ([self.tg_kernel] + self.dd1_kernels + self.sb_kernels + self.pf_kernels
-                   + self.pfsq_kernels)
+                   + self.pfsq_kernels + self.piece_kernels)
         if self.lds_kernel is not None:
             kernels.append(self.lds_kernel)
         for k in kernels:
@@ -468,5 +537,42 @@ class ChimeDedisperser(GpuPythonTransform):
                 var = ctx[self.pa_output_variance[i]]
                 self.pfsq_kernels[i].launch(var, sb_out.reshape(1, Dpf*M, nt_ds), 0, sptr, accumulate=False)
                 cp.divide(var, nt_ds, out=var)
+            if self.normalized_mean_square:
+                self._launch_normalized_mean_square(i, sb_out, ctx, sptr)
 
         self.nblocks += 1
+
+    def _launch_normalized_mean_square(self, i, sb_out, ctx, sptr):
+        """Computes the global normalized_mean_square_{i} (see the class docstring) of tree i. Doesn't wait for the GPU."""
+        import cupy as cp
+
+        (Dpf, M, nt_ds) = self._sb_shapes[i]
+        (_, ndm_wt, nt_wt, N, P) = self.wt_shapes[i]
+        npieces = self.nt_unpadded // PIECE_NT
+        nt = nt_ds // npieces                       # samples of the tree per piece
+
+        # The sums of squares over each piece. The kernel remembers the end of the last piece it has seen, and at the
+        # start of a block, this is the last piece of the previous block. So the pieces must come in order.
+        x = sb_out.reshape(1, Dpf*M, nt_ds)
+        sums = ctx[self.pa_piece_sums][:(npieces * Dpf*M * P)].reshape(npieces, Dpf*M, P)
+        for k in range(npieces):
+            self.piece_kernels[i].launch(sums[k:k+1], x[:, :, k*nt:(k+1)*nt], 0, sptr, accumulate=False)
+        var = _average_rows(self.trees[i], sums) / nt                       # (npieces, ndm_wt, N, P), float64
+
+        # The weights in each piece, shape (ndm_wt, npieces, N, P).
+        w = ctx[self.pa_weights[i]][0]
+        changes = None
+        if nt_wt > npieces:
+            w = w.reshape(ndm_wt, npieces, nt_wt // npieces, N, P)
+            changes = (w != w[:, :, :1]).any(axis=(1, 2))                   # (ndm_wt, N, P)
+            w = w[:, :, 0]
+        elif nt_wt < npieces:
+            w = cp.repeat(w, npieces // nt_wt, axis=1)
+        w = w.transpose(1, 0, 2, 3).astype(cp.float64)                      # (npieces, ndm_wt, N, P)
+
+        nonzero = (w != 0)
+        total = cp.where(nonzero, var * w * w, 0.0).sum(axis=0)
+        ret = total / cp.maximum(nonzero.sum(axis=0), 1)
+        if changes is not None:
+            ret = cp.where(changes, np.nan, ret)
+        ctx[self.pa_normalized_mean_square[i]][0] = ret                     # rounded to float32
