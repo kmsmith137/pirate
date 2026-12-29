@@ -64,14 +64,21 @@ struct GpuNestedBoxClipper : public GpuTransform
     const std::optional<std::array<double,2>> memory;
     const std::optional<double> dt_sample;
 
+    // Scratch arrays.
+    PipelineArray<float> pa_mean, pa_var;  // (nbeams*nfreq,)
+    PipelineArray<float> pa_cells;         // (nbeams, frequency cells, time cells, 2)
+    PipelineArray<uint> pa_flags;          // (nbeams, half outer boxes in frequency, half outer boxes in time)
+    PipelineArray<float> pa_wrms;          // GpuWrmsKernel's own. Can have size zero.
+
+    // Pstate, only declared if there is a 'memory': shape (nbeams, nfreq/(outer[0]/2)), the running average of
+    // the flagged fraction, per half outer box in frequency.
+    PipelineArray<float> pa_average;
+
+    void declare_arrays(PipelineContext &ctx) override;
+
     // See GpuTransform::launch(). The intensity is only read, and bits of the RFI mask are cleared.
-    // 'bonsai_varest', 'beam_id' and 't0' are not used. With 'memory', pstate has shape
-    // (nbeams, nfreq/(outer[0]/2)): the running average of the flagged fraction, per half outer box in
-    // frequency. Otherwise it is empty.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the four settings
     // of the chain configs/chimefrb/rfi_21_03_07d.yml.
@@ -81,17 +88,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     struct Geometry;
 
 private:
-    // The per-launch workspace, laid out in one place, for the constructor (which only needs its size)
-    // and for legacy_launch_checked(). See ScratchLayout in Transform.hpp.
-    struct Workspace {
-        ksgpu::Array<float> mean, var;     // (nbeams*nfreq,)
-        ksgpu::Array<float> wrms;          // GpuWrmsKernel's own; can be empty
-        ksgpu::Array<float> cells;         // (nbeams, frequency cells, time cells, 2)
-        ksgpu::Array<uint> flags;          // (nbeams, half boxes in frequency, half boxes in time)
-    };
-
     Geometry _geometry() const;
-    Workspace _carve(ScratchLayout &lay) const;
 
     const GpuWrmsKernel _wrms_kernel;
 };

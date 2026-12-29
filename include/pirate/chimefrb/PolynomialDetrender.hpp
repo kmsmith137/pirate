@@ -48,8 +48,7 @@ namespace chimefrb {
 // which also implements the old code's AXIS_FREQ variant; misc/chimefrb/spot_checks/rfi_polynomial_detrender/
 // is the spot check against the old code itself.
 //
-// STATELESS: no tables, so one instance may be used from any number of streams at once (with one
-// scratch per stream).
+// STATELESS: nothing is kept from one block to the next.
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
@@ -78,49 +77,36 @@ struct GpuPolynomialDetrender : public GpuTransform
                            long warps_per_block = 16);
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-    // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), scratch_nelts (the
-    // float32 elements launch() needs), and launch().
+    // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), and launch().
     const long polydeg;                // degree; the fit has polydeg+1 coefficients
     const double epsilon;              // gate threshold (the production chain uses 0.01)
     const long nt_chunk;               // samples per independent fit; positive multiple of 64
     const long warps_per_block;        // 4, 8 or 16
 
-    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // Scratch array of shape (nbeams, nfreq_rfi, nt_padded/nt_chunk, nrec), where nrec is the size of what
+    // the first kernel computes for the second (see the .cu file).
+    PipelineArray<float> pa_records;
+
+    void declare_arrays(PipelineContext &ctx) override;
+
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
-    //                  per (beam, channel, chunk). The fitted polynomial is subtracted in place
-    //                  at every sample of a row that passes the gate; a row that fails is left
-    //                  untouched.
+    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
+    //               per (beam, channel, chunk). The fitted polynomial is subtracted in place
+    //               at every sample of a row that passes the gate; a row that fails is left
+    //               untouched.
     //
-    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //                  PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
-    //                  are cleared. No other bit changes.
-    //
-    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
-    //
-    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
-    //
-    //   scratch        1-d, exactly scratch_nelts elements. Contents on entry are ignored and
-    //                  on exit are garbage.
-    //
-    //   beam_id, t0  Unused.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //               PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
+    //               are cleared. No other bit changes.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // production configuration at the two channel counts the old chain runs it at, for
     // every warps_per_block, against the traffic an ideal implementation would move.
     static void time_selected();
-
-private:
-    // The per-launch workspace: shape (nbeams, nfreq_rfi, nt_padded/nt_chunk, nrec), where nrec is the
-    // size of what the first kernel computes for the second (see the .cu file). This is the ONLY
-    // description of the layout: the constructor runs it in sizing mode to get scratch_nelts,
-    // legacy_launch_checked() runs it in carving mode. See ScratchLayout in Transform.hpp.
-    ksgpu::Array<float> _carve_records(ScratchLayout &lay) const;
 };
 
 

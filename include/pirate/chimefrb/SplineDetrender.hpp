@@ -53,9 +53,7 @@ namespace chimefrb {
 // table. The time window of that detrender is not used: this class runs the kernels at
 // (n, W) = (0, 0), one independent fit per time sample. See the .cu file.
 //
-// STATELESS across launches: an instance holds only read-only tables, and its per-launch
-// workspace is carved from the caller's scratch array, so one instance may be used from any
-// number of streams at once (with one scratch per stream).
+// STATELESS: nothing is kept from one block to the next.
 //
 // See GpuTransform in Transform.hpp for launch(), and notes/chimefrb.md for the porting rules this
 // class follows.
@@ -77,8 +75,7 @@ struct GpuSplineDetrender : public GpuTransform
     ~GpuSplineDetrender();
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-    // nt_padded (the array geometry), scratch_nelts (the float32 elements launch() needs), and
-    // launch().
+    // nt_padded (the array geometry), and launch().
     const long nbins;                  // equal bins; the spline is C^1 across bin edges
     const double epsilon;              // regularization strength (see the class comment)
 
@@ -92,27 +89,23 @@ struct GpuSplineDetrender : public GpuTransform
     // so that a test can check them against the reference rather than recompute them.
     std::vector<long> bin_edges() const;
 
-    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // Scratch arrays, which the three kernels pass on to each other. ('ncomp' is a private member below.)
+    PipelineArray<float> pa_gu;       // (nbeams, nfrange, ncomp, nt_padded)
+    PipelineArray<float> pa_acoef;    // (nbeams, N_phi, nt_padded)
+    PipelineArray<float> pa_rmin;     // (nbeams, 1, nt_padded)
+
+    void declare_arrays(PipelineContext &ctx) override;
+
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
-    //                  fitted baseline is subtracted in place at EVERY channel, masked or not.
-    //                  A time sample that is masked in every channel is left untouched.
+    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
+    //               fitted baseline is subtracted in place at EVERY channel, masked or not.
+    //               A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
-    //
-    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
-    //
-    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
-    //
-    //   scratch        1-d, exactly scratch_nelts elements. Contents on entry are ignored and
-    //                  on exit are garbage.
-    //
-    //   beam_id, t0  Unused.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb'). Times the
     // two shapes the old search's production RFI chain uses this detrender at, and
@@ -121,19 +114,8 @@ struct GpuSplineDetrender : public GpuTransform
     static void time_selected();
 
 private:
-    // The per-launch workspace. Filled by _carve(), which is the ONLY description of the
-    // layout: the constructor runs it in sizing mode to get scratch_nelts, legacy_launch_checked()
-    // runs it in carving mode to get the sub-arrays. See ScratchLayout in Transform.hpp.
-    struct Scratch {
-        ksgpu::Array<float> gu;       // (nbeams, nfrange, ncomp, nt_padded)
-        ksgpu::Array<float> acoef;    // (nbeams, N_phi, nt_padded)
-        ksgpu::Array<float> rmin;     // (nbeams, 1, nt_padded)
-    };
-
-    Scratch _carve(ScratchLayout &lay) const;
-
     // Everything the constructor derives from (nfreq, nt_padded, nbins) alone: the bin edges,
-    // the freq-range decomposition, and the counts that fix the scratch layout. Computed by
+    // the freq-range decomposition, and the counts that fix the scratch arrays' shapes. Computed by
     // _geometry() before the base class is constructed, and the public constructor delegates
     // to the private one below with the result -- which is how the several const members
     // taken from it can all come out of one _geometry() call.
@@ -165,7 +147,7 @@ private:
     ksgpu::Array<int> zone_desc;      // (1, 4)
 
     // Per-freq-range components the first kernel accumulates (14 for the cubic Hermite
-    // basis); with N_phi it fixes the scratch layout that legacy_launch_checked() carves.
+    // basis).
     const long ncomp;
 
     const std::vector<long> _bin_edges;

@@ -93,19 +93,13 @@ GpuClipperBase::GpuClipperBase(const char *class_name_, long nbeams_, long nfreq
     GpuTransform(class_name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
                  _checked_nt_unpadded(class_name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
                                       niter_, iter_sigma_),
-                 nt_postpadding_,
-                 /*scratch_nelts=*/0,       // set in the body: the layout needs the members below
-                 /*pstate_nelts=*/0),
+                 nt_postpadding_),
     axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
     F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_padded, Dt_)),
     wrms_L(_wrms_L(axis_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_))),
     wrms_R(_wrms_R(axis_, nbeams_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_)))
-{
-    ScratchLayout lay;
-    _carve_statistic(lay);
-    scratch_nelts = lay.nelts();
-}
+{ }
 
 
 // -------------------------------------------------------------------------------------------------
@@ -197,59 +191,47 @@ static void _launch_transpose(Array<float> &out_i, Array<uint> &out_mask,
 // The statistic: steps 1-2 of the comment in ClipperBase.hpp.
 
 
-// The per-launch workspace, and the ONLY description of its layout: the constructor runs this
-// in sizing mode for scratch_nelts, _launch_statistic() below runs it in carving mode for the
-// arrays. Both take the same branches, since every condition is a const member -- which is what
-// makes the two agree by construction rather than by review.
-GpuClipperBase::StatisticScratch GpuClipperBase::_carve_statistic(ScratchLayout &lay) const
+void GpuClipperBase::declare_arrays(PipelineContext &ctx)
 {
     const bool need_ds = (Df != 1) || (Dt != 1);
-    StatisticScratch s;
 
     // The downsampled pair. At (Df,Dt) == (1,1) the downsample is the identity, and the
     // full-resolution arrays are used in place.
     if (need_ds) {
-        s.cell_i = lay.carve({nbeams, F_ds, T_ds});
-        s.cell_w = lay.carve({nbeams, F_ds, T_ds});
+        pa_cell_i = add_scratch<float> (ctx, "cell_i", {nbeams, F_ds, T_ds});
+        pa_cell_w = add_scratch<float> (ctx, "cell_w", {nbeams, F_ds, T_ds});
     }
 
     // The transposed pair. The second array is either float32 weights or mask bits.
     if (axis == ClipperAxis::FREQ) {
-        s.stat_i = lay.carve({nbeams, T_ds, F_ds});
+        pa_stat_i = add_scratch<float> (ctx, "stat_i", {nbeams, T_ds, F_ds});
         if (need_ds)
-            s.stat_w = lay.carve({nbeams, T_ds, F_ds});
+            pa_stat_w = add_scratch<float> (ctx, "stat_w", {nbeams, T_ds, F_ds});
         else
-            s.stat_mask = lay.carve_words({nbeams, T_ds, F_ds/32});
+            pa_stat_mask = add_scratch<uint> (ctx, "stat_mask", {nbeams, T_ds, F_ds/32});
     }
 
-    s.mean = lay.carve({wrms_R});
-    s.var = lay.carve({wrms_R});
+    pa_mean = add_scratch<float> (ctx, "mean", {wrms_R});
+    pa_var = add_scratch<float> (ctx, "var", {wrms_R});
 
-    // GpuWrmsKernel's own scratch: zero on the shared-memory path, and then nothing is carved.
-    long nw = GpuWrmsKernel(wrms_L, niter, iter_sigma, two_pass).scratch_nelts(wrms_R);
-    if (nw > 0)
-        s.wrms = lay.carve({nw});
-
-    return s;
+    GpuWrmsKernel wrms(wrms_L, niter, iter_sigma, two_pass);
+    pa_wrms = add_scratch<float> (ctx, "wrms", {wrms.scratch_nelts(wrms_R)});
 }
 
 
 GpuClipperBase::StatisticOutputs
 GpuClipperBase::_launch_statistic(const Array<float> &intensity, const Array<uint> &rfi_mask,
-                                  Array<float> &scratch, cudaStream_t stream) const
+                                  PipelineContext &ctx, cudaStream_t stream) const
 {
     const bool need_ds = (Df != 1) || (Dt != 1);
     const bool need_transpose = (axis == ClipperAxis::FREQ);
 
-    ScratchLayout lay(scratch);
-    StatisticScratch s = _carve_statistic(lay);
-    xassert_eq(lay.nelts(), scratch_nelts);   // the constructor sized from this same function
-
     StatisticOutputs out;
-    out.mean = s.mean;
-    out.var = s.var;
+    out.mean = ctx[pa_mean];
+    out.var = ctx[pa_var];
 
     GpuWrmsKernel wrms(wrms_L, niter, iter_sigma, two_pass);
+    Array<float> wrms_scratch = ctx[pa_wrms];
 
     // In both cases below, the last step reads its input as a contiguous (R, L) array, one row per
     // output. This is a reshape, and no data moves: (nbeams,F_ds,T_ds) -> (nbeams*F_ds, T_ds) for
@@ -265,32 +247,33 @@ GpuClipperBase::_launch_statistic(const Array<float> &intensity, const Array<uin
         Array<uint> stat_mask = rfi_mask;
 
         if (need_transpose) {
-            stat_i = s.stat_i;
-            stat_mask = s.stat_mask;
+            stat_i = ctx[pa_stat_i];
+            stat_mask = ctx[pa_stat_mask];
             _launch_transpose(stat_i, stat_mask, intensity, rfi_mask, stream);
         }
 
         wrms.launch_masked(out.mean, out.var, stat_i.reshape({wrms_R, wrms_L}),
-                           stat_mask.reshape({wrms_R, wrms_L/32}), s.wrms, stream);
+                           stat_mask.reshape({wrms_R, wrms_L/32}), wrms_scratch, stream);
     }
     else {
-        out.cell_i = s.cell_i;
-        Array<float> stat_i = s.cell_i;
-        Array<float> stat_w = s.cell_w;
+        Array<float> cell_w = ctx[pa_cell_w];
+        out.cell_i = ctx[pa_cell_i];
+        Array<float> stat_i = out.cell_i;
+        Array<float> stat_w = cell_w;
 
         // After this, the weight of a cell is its number of good samples.
-        GpuWiDownsamplingKernel(Df, Dt, false).launch_masked(s.cell_i, s.cell_w, intensity, rfi_mask, stream);
+        GpuWiDownsamplingKernel(Df, Dt, false).launch_masked(out.cell_i, cell_w, intensity, rfi_mask, stream);
 
         // The downsampled arrays are transposed, rather than downsampling a second time with
         // transpose=true, which would read the full-resolution intensity twice.
         if (need_transpose) {
-            stat_i = s.stat_i;
-            stat_w = s.stat_w;
-            GpuWiDownsamplingKernel(1, 1, true).launch(stat_i, stat_w, s.cell_i, s.cell_w, stream);
+            stat_i = ctx[pa_stat_i];
+            stat_w = ctx[pa_stat_w];
+            GpuWiDownsamplingKernel(1, 1, true).launch(stat_i, stat_w, out.cell_i, cell_w, stream);
         }
 
         wrms.launch(out.mean, out.var, stat_i.reshape({wrms_R, wrms_L}),
-                    stat_w.reshape({wrms_R, wrms_L}), s.wrms, stream);
+                    stat_w.reshape({wrms_R, wrms_L}), wrms_scratch, stream);
     }
 
     return out;

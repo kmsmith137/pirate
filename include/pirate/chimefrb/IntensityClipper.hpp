@@ -82,33 +82,20 @@ struct GpuIntensityClipper : public GpuClipperBase
 
     // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_rfi
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, niter, iter_sigma,
-    // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; scratch_nelts; and launch().
+    // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; the scratch arrays; and launch().
 
-    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     // All arrays are fully contiguous, and in GPU memory.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
-    //                  be anything, including NaN, where masked.
+    //   intensity   shape (nbeams, nfreq, nt_padded), float32. Read only, never modified. Can
+    //               be anything, including NaN, where masked.
     //
-    //   rfi_mask       shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //                  PLACE: bits are cleared where the clip fires, and no bit is ever set.
-    //
-    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
-    //
-    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
-    //
-    //   scratch        1-d, float32, exactly scratch_nelts elements. Contents on entry are ignored
-    //                  and on exit are garbage.
-    //
-    //   beam_id, t0  Unused.
-    //
-    //   stream         CUDA stream.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    //   rfi_mask    shape (nbeams, nfreq, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //               PLACE: bits are cleared where the clip fires, and no bit is ever set.
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the four configurations the old search's production RFI chain uses, at every

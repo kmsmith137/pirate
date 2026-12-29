@@ -173,8 +173,7 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_,
                                      const Array<uint8_t> &host_keep) :
-    GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0, /*pstate_nelts=*/0),
+    GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     mask_ranges(mask_ranges_),
     freq_range(freq_range_),
     warps_per_block(_checked_warps(warps_per_block_)),
@@ -183,9 +182,7 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
 { }
 
 
-void GpuBadChannelMask::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                       Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                       cudaStream_t stream) const
+void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     // The kernel would do nothing, but it would still cost a launch.
     if (nmasked == 0)

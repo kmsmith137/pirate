@@ -246,13 +246,11 @@ GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long nt_unpadded_,
 { }
 
 
-void GpuStdDevClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                      Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                      cudaStream_t stream) const
+void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel at niter = 1). Only st.var is used;
     // the mean is computed and discarded.
-    StatisticOutputs st = _launch_statistic(intensity, rfi_mask, scratch, stream);
+    StatisticOutputs st = _launch_statistic(intensity, rfi_mask, ctx, stream);
 
     // Step 3, in place on st.var.
     const long nrows = wrms_R / nbeams;

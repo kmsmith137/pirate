@@ -126,12 +126,10 @@ GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpa
 { }
 
 
-void GpuIntensityClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                         cudaStream_t stream) const
+void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     // Steps 1-2 (downsample, transpose if FREQ, GpuWrmsKernel).
-    StatisticOutputs st = _launch_statistic(intensity, rfi_mask, scratch, stream);
+    StatisticOutputs st = _launch_statistic(intensity, rfi_mask, ctx, stream);
 
     // Step 3: the final clip. Note that this reads the UNTRANSPOSED downsampled intensity
     // (st.cell_i): the statistic wants frequency contiguous, and the mask application

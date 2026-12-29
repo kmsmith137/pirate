@@ -33,7 +33,7 @@ namespace chimefrb {
 //
 // The kernel writes only the masked channels, so its cost is proportional to their number. The
 // intensity is never touched: it is a launch() argument only because every chimefrb transform
-// takes the same arguments (see GpuTransform in Transform.hpp).
+// takes the same arguments (see GpuTransform in Transform.hpp). The transform declares no arrays.
 //
 // See notes/chimefrb.md for the porting rules this class follows.
 
@@ -66,39 +66,24 @@ struct GpuBadChannelMask : public GpuTransform
                       std::pair<double,double> freq_range,
                       long warps_per_block = 4);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-    // nt_padded (the array geometry), scratch_nelts (always 0: the kernel needs no scratch),
-    // pstate_nelts (always 0), and launch().
     const std::vector<std::pair<double,double>> mask_ranges;   // MHz, as given
     const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band
     const long warps_per_block;                                // 4, 8, 16 or 32
     const long nmasked;                                        // number of mask channels with keep == 0
     const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_rfi,), IN GPU MEMORY, 0 or 1
 
-    // legacy_launch_checked(): asynchronously launch the kernel, and return without synchronizing
+    // launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
-    //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
-    //                  Never touched.
+    //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
+    //               Never touched.
     //
-    //   rfi_mask       shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
-    //                  PLACE: every bit of a masked channel is cleared, and no other bit changes.
-    //
-    //   bonsai_varest  Unused: empty (uses_variance_estimates is false).
-    //
-    //   pstate         Unused: pstate_nelts == 0 (no state between blocks).
-    //
-    //   scratch        Unused: scratch_nelts == 0.
-    //
-    //   beam_id, t0  Unused.
-    //
-    //   stream         CUDA stream.
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //               PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
     // When nmasked == 0, returns without launching.
-    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                        ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                        ksgpu::Array<float> &scratch, long beam_id, long t0,
-                        cudaStream_t stream) const override;
+    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                        PipelineContext &ctx, cudaStream_t stream) const override;
 
     // Static timing function (called via 'python -m pirate_frb time --cfrb').
     // Times the kernel at the production array size, for masks from one channel to all of

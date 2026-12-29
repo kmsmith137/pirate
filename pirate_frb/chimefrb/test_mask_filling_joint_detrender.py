@@ -745,8 +745,8 @@ def _check_refusals(cp):
         return f
 
     launch([0, 1], 0)()
-    _expect_raise(RuntimeError, launch([], 0), match='known beam_id')
-    _expect_raise(RuntimeError, launch([0, 1], -1), match='known beam_id')
+    _expect_raise(RuntimeError, launch([], 0), match='expected known')
+    _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
     _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
     _expect_raise(RuntimeError, launch([0, 2], 0), match='consecutive')
 

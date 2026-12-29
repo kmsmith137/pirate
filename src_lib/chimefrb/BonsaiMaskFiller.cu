@@ -3,6 +3,7 @@
 #include <cmath>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
+#include <ksgpu/cuda_utils.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -81,8 +82,7 @@ double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweigh
 BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
                                    double dt_sample_, double variance_timescale_, double reweighting_timescale_,
                                    double prelude_timescale_, uint64_t seed_) :
-    GpuTransform("BonsaiMaskFiller", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0, /*pstate_nelts=*/0, /*uses_variance_estimates=*/true),
+    GpuTransform("BonsaiMaskFiller", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     dt_sample(checked_dt_sample(class_name, nt_unpadded_, dt_sample_, variance_timescale_, reweighting_timescale_,
                                 prelude_timescale_)),
     variance_timescale(variance_timescale_),
@@ -97,24 +97,28 @@ BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, l
 
 // -------------------------------------------------------------------------------------------------
 //
-// legacy_launch_checked()
+// Arrays and launch
 
 
-void BonsaiMaskFiller::check_beam_id_and_t0(const string &class_name, long nbeams, long beam_id, long t0)
+void BonsaiMaskFiller::declare_arrays(PipelineContext &ctx)
+{
+    pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
+    pa_bonsai_varest = create_global<float> (ctx, "bonsai_varest", {nbeams, 3, nfreq});
+}
+
+
+void BonsaiMaskFiller::check_beam_ids_and_t0(const string &class_name, const vector<long> &beam_ids, long t0)
 {
     stringstream ss;
     ss << class_name << ".launch(): ";
 
-    if ((beam_id < 0) || (t0 < 0))
-        ss << "expected a known beam_id and t0, got beam_id=" << beam_id << ", t0=" << t0 << " (-1 is"
-           << " unknown): the fill noise is a function of the beam id and the absolute time sample, and"
-           << " a default would repeat the same noise in every block";
+    if (beam_ids.empty() || (t0 < 0))
+        ss << "expected known PipelineContext.beam_ids and PipelineContext.t0, got " << beam_ids.size() << " beam_ids"
+           << " and t0=" << t0 << " (-1 is unknown): the fill noise is a function of the beam id and the absolute time"
+           << " sample, and a default would repeat the same noise in every block";
     else if (t0 % 128)
-        ss << "expected t0 to be a multiple of 128 (the samples that share one call of the random number"
+        ss << "expected PipelineContext.t0 to be a multiple of 128 (the samples that share one call of the random number"
            << " generator), got t0=" << t0;
-    else if (beam_id + nbeams > (1L << 32))
-        ss << "beam b of the block has beam id beam_id + b, which must be < 2^32, got beam_id=" << beam_id
-           << " and nbeams=" << nbeams;
     else
         return;
 
@@ -122,13 +126,13 @@ void BonsaiMaskFiller::check_beam_id_and_t0(const string &class_name, long nbeam
 }
 
 
-void BonsaiMaskFiller::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                      Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                      cudaStream_t stream) const
+void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    // GpuTransform::launch() has checked the arrays, and that beam_id and t0 are -1 or valid. What is
+    // GpuTransform::launch() has checked the arrays, and that beam_ids and t0 are valid or unknown. What is
     // left are the kernel's own rules, checked here so that the messages name the transform.
-    check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
+    check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
+
+    Array<float> state = ctx[pa_state];
 
     // Beam b: the kernel runs in place on the unpadded part of the beam's intensity, a column window
     // whose frequency stride is nt_padded, with the corresponding window of the mask. The postpadding
@@ -136,9 +140,11 @@ void BonsaiMaskFiller::legacy_launch_checked(Array<float> &intensity, Array<uint
     for (long b = 0; b < nbeams; b++) {
         Array<float> x = intensity.slice(0, b).slice(1, 0, nt_unpadded);
         Array<uint> m = rfi_mask.slice(0, b).slice(1, 0, nt_unpadded / 32);
-        Array<float> state = bonsai_varest.slice(0, b);
-        _kernel.launch(x, state, x, m, beam_id + b, t0, stream);
+        Array<float> s = state.slice(0, b);
+        _kernel.launch(x, s, x, m, ctx.beam_ids[b], ctx.t0, stream);
     }
+
+    CUDA_CALL(cudaMemcpyAsync(ctx[pa_bonsai_varest].data, state.data, state.nbytes(), cudaMemcpyDeviceToDevice, stream));
 }
 
 

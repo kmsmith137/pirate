@@ -166,17 +166,11 @@ GpuSplineDetrender::Geometry GpuSplineDetrender::_geometry(long nfreq, long nt_u
 }
 
 
-// The per-launch workspace: three sub-arrays of the caller's scratch, each starting on a
-// 128-byte boundary (ScratchLayout::carve()). This is the ONLY place the layout is written --
-// the constructor runs it in sizing mode for scratch_nelts, legacy_launch_checked() in carving mode
-// for the arrays -- so the size and the carving cannot drift apart.
-GpuSplineDetrender::Scratch GpuSplineDetrender::_carve(ScratchLayout &lay) const
+void GpuSplineDetrender::declare_arrays(PipelineContext &ctx)
 {
-    Scratch s;
-    s.gu    = lay.carve({nbeams, nfrange, ncomp, nt_padded});
-    s.acoef = lay.carve({nbeams, N_phi, nt_padded});
-    s.rmin  = lay.carve({nbeams, 1, nt_padded});
-    return s;
+    pa_gu = add_scratch<float> (ctx, "gu", {nbeams, nfrange, ncomp, nt_padded});
+    pa_acoef = add_scratch<float> (ctx, "acoef", {nbeams, N_phi, nt_padded});
+    pa_rmin = add_scratch<float> (ctx, "rmin", {nbeams, 1, nt_padded});
 }
 
 
@@ -190,18 +184,11 @@ GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi
 GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
                                        long nt_postpadding_, long nbins_, double epsilon_,
                                        const Geometry &g) :
-    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0, /*pstate_nelts=*/0),
+    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
     N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
     ncomp(g.ncomp), _bin_edges(g.bin_edges)
 {
-    // scratch_nelts, from the layout itself (see _carve()). Has to be here rather than in
-    // the initializer list: the members _carve() reads do not exist until now.
-    ScratchLayout lay;
-    _carve(lay);
-    scratch_nelts = lay.nelts();
-
     // ---- Basis tables, built in float64 and cast. Channel f in bin b has fractional
     // bin coordinate x = nbins*(f+1/2)/nfreq - b, in [0,1]; again the old code's
     // expression, in its order.
@@ -303,21 +290,14 @@ vector<long> GpuSplineDetrender::bin_edges() const
 }
 
 
-void GpuSplineDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                        cudaStream_t stream) const
+void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     using In = CoarseBitMaskInput;
     const In::arg_t mask = { rfi_mask.data, int(nfreq / nfreq_rfi) };
 
-    // The per-launch workspace. _carve() is the same function the constructor sized from,
-    // so the assert can only fail if _carve() ever reads something that is not a const
-    // member -- which is exactly what it is here to catch.
-    ScratchLayout lay(scratch);
-    Scratch s = _carve(lay);
-    xassert_eq(lay.nelts(), scratch_nelts);
-
-    Array<float> gu = s.gu, acoef = s.acoef, rmin = s.rmin;
+    Array<float> gu = ctx[pa_gu];
+    Array<float> acoef = ctx[pa_acoef];
+    Array<float> rmin = ctx[pa_rmin];
 
     const TimeStencils &tb = *reinterpret_cast<const TimeStencils *>(tb_blob);
 

@@ -207,8 +207,10 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
     clipper = GpuNestedBoxClipper(**args)
     ctx = make_context(clipper)
     (B, F, T) = (args['nbeams'], args['nfreq'], clipper.nt_padded)
-    half_boxes = (B, F // (args['outer'][0] // 2))
-    assert (ctx.pstate_nbytes > 0) == (args['memory'] is not None)
+    if args['memory'] is None:
+        assert ctx.pstate_nbytes == 0
+    else:
+        assert clipper.pa_average.shape == (B, F // (args['outer'][0] // 2))
 
     tol = significance_tolerance(args['outer'], args['inner'], args['sigma'], args['lags'])
     state_tol = 1.0e-6     # float32 rounding of a number in [0,1], after a few updates
@@ -236,7 +238,7 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
         nbad = int((good_lo & ~got).sum() + (got & ~good_hi).sum())
         assert nbad == 0, f'block {k}: {nbad} of {got.size} samples are masked by one of the GPU and the reference only ({args})'
         if args['memory'] is not None:
-            m = cp.asnumpy(ctx[clipper.pa_legacy_pstate]).reshape(half_boxes)
+            m = cp.asnumpy(ctx[clipper.pa_average])
             assert np.all((m <= state_lo + state_tol) & (m >= state_hi - state_tol)), f'block {k}: wrong running average ({args})'
 
         ngood += int(good.sum())

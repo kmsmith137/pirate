@@ -426,24 +426,18 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long n
                                                long nt_postpadding_, long polydeg_, double epsilon_,
                                                long nt_chunk_, long warps_per_block_) :
     GpuTransform("GpuPolynomialDetrender", nbeams_, nfreq_, nfreq_rfi_,
-                 _checked_nt_unpadded(nt_unpadded_, nt_postpadding_, nt_chunk_), nt_postpadding_,
-                 /*scratch_nelts=*/0,       // set in the body: the layout needs the members below
-                 /*pstate_nelts=*/0),
+                 _checked_nt_unpadded(nt_unpadded_, nt_postpadding_, nt_chunk_), nt_postpadding_),
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
     nt_chunk(_checked_nt_chunk(nt_chunk_)),
     warps_per_block(_checked_warps(warps_per_block_))
-{
-    ScratchLayout lay;
-    _carve_records(lay);
-    scratch_nelts = lay.nelts();
-}
+{ }
 
 
-// The per-launch workspace: one factor record per row of the mask (see poly_gate_kernel).
-Array<float> GpuPolynomialDetrender::_carve_records(ScratchLayout &lay) const
+void GpuPolynomialDetrender::declare_arrays(PipelineContext &ctx)
 {
-    return lay.carve({nbeams, nfreq_rfi, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
+    // One factor record per row of the mask (see poly_gate_kernel).
+    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_rfi, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
 }
 
 
@@ -465,9 +459,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 }
 
 
-void GpuPolynomialDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                            Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                            cudaStream_t stream) const
+void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     // The fit kernel loads and stores float2, so the base pointer must be 8-byte aligned. A
     // cudaMalloc'ed array always is; a contiguous view starting at an odd element offset
@@ -480,13 +472,9 @@ void GpuPolynomialDetrender::legacy_launch_checked(Array<float> &intensity, Arra
 
     const long r = nfreq / nfreq_rfi;
 
-    ScratchLayout lay(scratch);
-    Array<float> records = _carve_records(lay);
-    xassert_eq(lay.nelts(), scratch_nelts);   // the constructor sized from this same function
-
     float *ip = intensity.data;
     uint *mp = rfi_mask.data;
-    float *rp = records.data;
+    float *rp = ctx[pa_records].data;
     const long n = nt_chunk;
     const long W = warps_per_block;
 
@@ -501,7 +489,7 @@ void GpuPolynomialDetrender::legacy_launch_checked(Array<float> &intensity, Arra
         case 7: _launch<8> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
         case 8: _launch<9> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
         default:
-            throw logic_error("GpuPolynomialDetrender::legacy_launch_checked(): polydeg out of range (constructor should have caught this)");
+            throw logic_error("GpuPolynomialDetrender::launch_checked(): polydeg out of range (constructor should have caught this)");
     }
 }
 

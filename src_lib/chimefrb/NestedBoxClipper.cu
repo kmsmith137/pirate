@@ -395,8 +395,7 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(long nbeams_, long nfreq_, long nt_unpa
                                          const array<long,2> &outer_, const array<long,2> &inner_, double sigma_,
                                          const optional<array<long,2>> &lags_, const optional<array<double,2>> &memory_,
                                          const optional<double> &dt_sample_) :
-    GpuTransform("GpuNestedBoxClipper", nbeams_, nfreq_, nfreq_, nt_unpadded_, nt_postpadding_,
-                 /*scratch_nelts=*/0, /*pstate_nelts=*/0),
+    GpuTransform("GpuNestedBoxClipper", nbeams_, nfreq_, nfreq_, nt_unpadded_, nt_postpadding_),
     outer(outer_),
     inner(inner_),
     sigma(_checked_sigma(class_name, nfreq_, nt_unpadded_, outer_, inner_, sigma_, lags_, memory_, dt_sample_)),
@@ -404,14 +403,7 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(long nbeams_, long nfreq_, long nt_unpa
     memory(memory_),
     dt_sample(dt_sample_),
     _wrms_kernel(nt_padded, /*niter=*/1, /*iter_sigma=*/0.0, /*two_pass=*/true)
-{
-    ScratchLayout lay;
-    _carve(lay);
-    scratch_nelts = lay.nelts();
-
-    if (memory)
-        pstate_nelts = nbeams * _geometry().P;
-}
+{ }
 
 
 GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
@@ -437,59 +429,56 @@ GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const
 }
 
 
-GpuNestedBoxClipper::Workspace GpuNestedBoxClipper::_carve(ScratchLayout &lay) const
+void GpuNestedBoxClipper::declare_arrays(PipelineContext &ctx)
 {
     const Geometry g = _geometry();
-    Workspace ws;
 
-    ws.mean = lay.carve({nbeams * nfreq});
-    ws.var = lay.carve({nbeams * nfreq});
-    ws.cells = lay.carve({nbeams, g.NF, g.NT, 2});
-    ws.flags = lay.carve_words({nbeams, g.P, g.Q});
+    pa_mean = add_scratch<float> (ctx, "mean", {nbeams * nfreq});
+    pa_var = add_scratch<float> (ctx, "var", {nbeams * nfreq});
+    pa_cells = add_scratch<float> (ctx, "cells", {nbeams, g.NF, g.NT, 2});
+    pa_flags = add_scratch<uint> (ctx, "flags", {nbeams, g.P, g.Q});
+    pa_wrms = add_scratch<float> (ctx, "wrms", {_wrms_kernel.scratch_nelts(nbeams * nfreq)});
 
-    const long nwrms = _wrms_kernel.scratch_nelts(nbeams * nfreq);
-    if (nwrms > 0)
-        ws.wrms = lay.carve({nwrms});
-
-    return ws;
+    if (memory)
+        pa_average = add_pstate<float> (ctx, "average", {nbeams, g.P});
 }
 
 
-void GpuNestedBoxClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                         cudaStream_t stream) const
+void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     const Geometry g = _geometry();
 
-    ScratchLayout lay(scratch);
-    Workspace ws = _carve(lay);
-    xassert_eq(lay.nelts(), scratch_nelts);
+    Array<float> mean = ctx[pa_mean];
+    Array<float> var = ctx[pa_var];
+    Array<uint> flags = ctx[pa_flags];
+    Array<float> wrms_scratch = ctx[pa_wrms];
+    float2 *cells = reinterpret_cast<float2 *> (ctx[pa_cells].data);
+    float *average = memory ? ctx[pa_average].data : nullptr;
 
     // Step 1. One row per beam and channel.
     const long nrows = nbeams * nfreq;
-    _wrms_kernel.launch_masked(ws.mean, ws.var, intensity.reshape({nrows, nt_padded}),
-                               rfi_mask.reshape({nrows, nt_padded/32}), ws.wrms, stream);
+    _wrms_kernel.launch_masked(mean, var, intensity.reshape({nrows, nt_padded}),
+                               rfi_mask.reshape({nrows, nt_padded/32}), wrms_scratch, stream);
 
     const dim3 nthreads(32, warps_per_block);
     auto nblocks = [](long nwarps) { return (nwarps + warps_per_block - 1) / warps_per_block; };
-    float2 *cells = reinterpret_cast<float2 *> (ws.cells.data);
 
     // Step 2. The number of warps per frequency cell must be 'ntiles' in the kernel.
     const long ncwarps = nbeams * g.NF * ((g.T / 32) / max(g.ct / 32, 1));
     nested_box_cells_kernel <<< nblocks(ncwarps), nthreads, 0, stream >>>
-        (cells, intensity.data, rfi_mask.data, ws.mean.data, ws.var.data, g, ncwarps);
+        (cells, intensity.data, rfi_mask.data, mean.data, var.data, g, ncwarps);
     CUDA_PEEK("nested_box_cells_kernel");
 
     // Step 3.
     nested_box_flags_kernel <<< nblocks(nbeams * g.P * g.Q), nthreads, 0, stream >>>
-        (ws.flags.data, cells, float(sigma), lags ? (*lags)[0] : 0, lags ? (*lags)[1] : 0, g);
+        (flags.data, cells, float(sigma), lags ? (*lags)[0] : 0, lags ? (*lags)[1] : 0, g);
     CUDA_PEEK("nested_box_flags_kernel");
 
     // Step 4. The weight of the present block in the running average is 1 - exp(-block/timescale).
     const double weight = memory ? -expm1(-nt_unpadded * (*dt_sample) / (*memory)[0]) : 0.0;
     const double threshold = memory ? (*memory)[1] : 0.0;
     nested_box_apply_kernel <<< nblocks(nbeams * g.P), nthreads, 0, stream >>>
-        (rfi_mask.data, ws.flags.data, memory ? pstate.data : nullptr, float(weight), float(threshold), g);
+        (rfi_mask.data, flags.data, average, float(weight), float(threshold), g);
     CUDA_PEEK("nested_box_apply_kernel");
 }
 

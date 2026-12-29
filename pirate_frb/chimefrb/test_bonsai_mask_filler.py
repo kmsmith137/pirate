@@ -314,8 +314,8 @@ def _check_refusals(cp):
             f.launch(intensity, rfi_mask, ctx)
         return g
 
-    _expect_raise(RuntimeError, launch([], 0), match='known beam_id')
-    _expect_raise(RuntimeError, launch([0, 1], -1), match='known beam_id')
+    _expect_raise(RuntimeError, launch([], 0), match='expected known')
+    _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
     _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
     launch([2**32 - 2, 2**32 - 1], 128)()
 

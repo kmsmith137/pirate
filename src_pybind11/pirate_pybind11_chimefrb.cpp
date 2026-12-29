@@ -876,9 +876,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "the GPU kernels are those of :class:`pirate_frb.kernels.GpuDetrenderLps2d`,\n"
         "instantiated with the Hermite basis.\n"
         "\n"
-        "Stateless across launches: the instance holds only read-only tables, and its\n"
-        "workspace comes from the caller's scratch array, so one instance may be used from\n"
-        "any number of streams at once (with one scratch per stream).\n"
+        "Stateless: nothing is kept from one block to the next.\n"
         "\n"
         "launch() modifies ``intensity`` only; ``rfi_mask`` is read.\n"
         "\n"
@@ -886,8 +884,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nbins``,\n"
         "  ``epsilon`` -- the constructor arguments; ``nt_padded`` -- the arrays' time length.\n"
-        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs; ``pstate_nelts``\n"
-        "  (int) -- always 0: no state between blocks.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
         "- ``nfrange``, ``channels_per_range``, ``solve_threads`` -- launch geometry, derived\n"
         "  in the constructor; of interest to timing runs only.\n")
@@ -1209,21 +1205,22 @@ void register_chimefrb_bindings(pybind11::module &m)
         "is multiplied by the channel's running weight, IN PLACE, by\n"
         ":class:`BonsaiMaskFillingKernel` (whose docstring has the algorithm).\n"
         "\n"
-        "The kernel's state, the three numbers (V, D, W) per channel, is the chain's variance\n"
-        "estimates ``bonsai_varest`` (see :class:`GpuTransform`): ``uses_variance_estimates`` is True,\n"
-        "and ``bonsai_varest[b]`` is beam b's state, read and updated by every launch. After the filler,\n"
-        "``W**2 * V`` is the predicted variance of each channel of the output.\n"
+        "**The variance estimates.** The kernel's state is kept from block to block, in a pstate array of\n"
+        "shape (nbeams, 3, nfreq). Its rows are ``V``, a running variance per channel; ``D``, its denominator\n"
+        "(0 means \"no estimate yet\", where ``V`` is meaningless); and ``W``, a running weight in [0, 1]. After\n"
+        "each launch, a copy is in the global ``bonsai_varest`` (see :class:`PipelineContext`): the values at\n"
+        "the end of the block's unpadded part. ``W**2 * V`` is the predicted variance of each channel of the\n"
+        "output.\n"
         "\n"
         "**Only the unpadded part is filled:** the running estimates must see every sample once,\n"
         "in time order, and the postpadding is the start of the next block, which fills it then.\n"
         "The postpadding and the RFI mask are left untouched. The filler should be the last\n"
         "transform that changes the intensity or the mask (this is not enforced): a sample that a\n"
-        "later transform masks is not filled, and a later change to the intensity breaks the\n"
-        "``bonsai_varest`` contract (``W**2 * V`` is the predicted variance of the chain's output).\n"
+        "later transform masks is not filled, and after a later change to the intensity, ``W**2 * V`` is\n"
+        "no longer the predicted variance of the chain's output.\n"
         "\n"
-        "**beam_id and t0 are required** (``launch()`` refuses None): the noise is a function of\n"
-        "(seed, beam id, channel, absolute time sample), with beam id ``beam_id + b`` for beam b.\n"
-        "``t0`` must be a multiple of 128.\n"
+        "**The context's beam_ids and t0 are required** (``launch()`` refuses unknown ones): the noise is a\n"
+        "function of (seed, beam id, channel, absolute time sample). ``t0`` must be a multiple of 128.\n"
         "\n"
         "The parameters are bonsai's timescales, in seconds. With ``dt_sample`` the length of a\n"
         "time sample, the kernel's rates are (as in\n"
@@ -1233,7 +1230,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    w_clamp = 32 dt_sample / reweighting_timescale\n"
         "\n"
         "``prelude_timescale`` is not used by the filler itself: it is the time a driver that starts\n"
-        "from zeroed ``bonsai_varest`` runs the chain before using its output, so that W, which ramps up\n"
+        "from zeroed estimates runs the chain before using its output, so that W, which ramps up\n"
         "by at most 1 per ``reweighting_timescale``, can settle. It is normally equal to\n"
         "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
         ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
@@ -1249,9 +1246,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,\n"
-        "  ``scratch_nelts`` (0), ``pstate_nelts`` (0), ``uses_variance_estimates`` (True) -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
+        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array.\n"
         "- ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale``\n"
         "  (float, seconds), ``seed`` (int, 64 bits) -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` (float) -- the kernel's rates, from the formulas above.\n")
@@ -1283,6 +1280,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("seed", &BonsaiMaskFiller::seed)
         .def_readonly("var_weight", &BonsaiMaskFiller::var_weight)
         .def_readonly("w_clamp", &BonsaiMaskFiller::w_clamp)
+        .def_property_readonly("pa_state", [](const BonsaiMaskFiller &self) { return PipelineArray<void> (self.pa_state); })
         ;
 
     // GpuPolynomialDetrender: Python injections in cpp_transforms.py (the yaml and
@@ -1311,8 +1309,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "against :class:`ReferencePolynomialDetrender`, a transcription of the old kernel,\n"
         "which also implements the old code's 'freq' variant.\n"
         "\n"
-        "Stateless: one instance may be used from any number of streams at once, with one\n"
-        "scratch per stream.\n"
+        "Stateless: nothing is kept from one block to the next.\n"
         "\n"
         "launch() modifies both arrays: ``intensity`` on rows that pass the gate, ``rfi_mask``\n"
         "on rows that fail it.\n"
@@ -1321,9 +1318,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``polydeg``,\n"
         "  ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments;\n"
-        "  ``nt_padded`` -- the arrays' time length.\n"
-        "- ``scratch_nelts`` (int) -- float32 scratch elements launch() needs; ``pstate_nelts``\n"
-        "  (int) -- always 0: no state between blocks.\n")
+        "  ``nt_padded`` -- the arrays' time length.\n")
 
         .def(py::init<long, long, long, long, long, long, double, long, long>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
@@ -1363,7 +1358,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<GpuClipperBase, GpuTransform>(m, "GpuClipperBase",
         "What the chimefrb clippers have in common, on top of GpuTransform: axis,\n"
         "(Df, Dt), the per-row mean and variance of the good samples (downsample, transpose if\n"
-        "axis == FREQ, then GpuWrmsKernel), and the scratch layout. Not constructible on its own:\n"
+        "axis == FREQ, then GpuWrmsKernel), and the scratch arrays. Not constructible on its own:\n"
         "GpuIntensityClipper and GpuStdDevClipper derive from it.\n"
         "\n"
         "A clipper's RFI mask has the frequency resolution of the intensity: ``nfreq_rfi`` is\n"
@@ -1585,8 +1580,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- ``outer``, ``inner``, ``sigma``, ``lags``, ``memory``, ``dt_sample`` -- the constructor\n"
         "  arguments (None if not given).\n"
-        "- ``pstate_nelts`` (int) -- one number per beam and half outer box in frequency with\n"
-        "  ``memory``, and otherwise 0.\n")
+        "- ``pa_average`` (:class:`PipelineArray`) -- with ``memory``, the pstate array with the running average,\n"
+        "  one number per beam and half outer box in frequency.\n")
 
         .def(py::init<long, long, long, long, const std::array<long,2> &, const std::array<long,2> &, double,
                       const std::optional<std::array<long,2>> &, const std::optional<std::array<double,2>> &,
@@ -1617,6 +1612,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("lags", &GpuNestedBoxClipper::lags)
         .def_readonly("memory", &GpuNestedBoxClipper::memory)
         .def_readonly("dt_sample", &GpuNestedBoxClipper::dt_sample)
+        .def_property_readonly("pa_average", [](const GpuNestedBoxClipper &self) { return PipelineArray<void> (self.pa_average); })
 
         .def_static("time_selected", &GpuNestedBoxClipper::time_selected,
             py::call_guard<py::gil_scoped_release>(),
@@ -1652,9 +1648,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  ``mask_ranges``, ``freq_range``, ``warps_per_block`` -- the constructor arguments;\n"
         "  ``nt_padded`` -- the arrays' time length.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask.\n"
-        "- ``keep`` (cupy uint8 array, shape (nfreq_rfi,)) -- 1 = keep, 0 = mask.\n"
-        "- ``scratch_nelts`` (int) -- always 0: launch() needs no scratch; ``pstate_nelts``\n"
-        "  (int) -- always 0: no state between blocks.\n")
+        "- ``keep`` (cupy uint8 array, shape (nfreq_rfi,)) -- 1 = keep, 0 = mask.\n")
 
         .def(py::init<long, long, long, long, long, const std::vector<std::pair<double,double>> &,
                       std::pair<double,double>, long>(),

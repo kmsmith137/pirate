@@ -15,7 +15,7 @@ namespace chimefrb {
 
 
 // GpuClipperBase: what the chimefrb clippers have in common -- axis, (Df, Dt), the per-row
-// wrms statistic, the chunking, and the scratch layout -- on top of GpuTransform
+// wrms statistic, the chunking, and the scratch arrays -- on top of GpuTransform
 // (Transform.hpp), which supplies the array geometry and the checked launch(). Not a
 // transform on its own: GpuIntensityClipper and GpuStdDevClipper derive from it, each
 // adding its own threshold and its own final kernel(s).
@@ -54,14 +54,14 @@ namespace chimefrb {
 // nt_padded = N*nt_chunk, so those semantics are pinned down and tested.
 //
 // Not constructible on its own (the constructor is protected), and adds no virtual
-// functions of its own: the virtual legacy_launch_checked() that the clippers override is
+// functions of its own: the virtual launch_checked() that the clippers override is
 // GpuTransform's.
 
 struct GpuClipperBase : public GpuTransform
 {
     // Inherited from GpuTransform: class_name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
-    // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_rfi (== nfreq),
-    // scratch_nelts, and launch().
+    // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_rfi (== nfreq), and
+    // launch().
     const ClipperAxis axis;
     const long Df, Dt;             // downsampling factors
     const long niter;              // TOTAL passes of the statistic (1 for GpuStdDevClipper)
@@ -75,9 +75,8 @@ struct GpuClipperBase : public GpuTransform
     const long wrms_L;             // samples per statistic row
     const long wrms_R;             // statistic rows: nbeams*F_ds (TIME), nbeams*T_ds (FREQ), nbeams (NONE)
 
-    // scratch_nelts (inherited) covers the downsampled and transposed arrays, the (mean, var)
-    // outputs, and GpuWrmsKernel's own scratch. Never zero: (mean, var) always live there. A chain
-    // should allocate the max over its transforms once and share one array.
+    // Declares the scratch arrays below, which are all that the clippers need.
+    void declare_arrays(PipelineContext &ctx) override;
 
 protected:
     // 'class_name' prefixes every exception message, so that a caller sees "GpuStdDevClipper:
@@ -91,23 +90,17 @@ protected:
                    long nt_postpadding, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);
 
-    // The per-launch workspace of steps 1-2. Filled by _carve_statistic(), which is the ONLY
-    // description of the layout: the constructor runs it in sizing mode to get scratch_nelts,
-    // _launch_statistic() runs it in carving mode to get the sub-arrays. See ScratchLayout in
-    // Transform.hpp. Note the layout is CONDITIONAL -- the pieces a configuration does not
-    // need are empty Arrays, and cost nothing -- which is exactly why writing it once matters.
-    struct StatisticScratch {
-        ksgpu::Array<float> cell_i, cell_w;   // (nbeams, F_ds, T_ds); empty unless (Df,Dt) != (1,1)
-        ksgpu::Array<float> stat_i;           // (nbeams, T_ds, F_ds); empty unless axis == FREQ
-        ksgpu::Array<float> stat_w;           // same shape; empty unless axis == FREQ and (Df,Dt) != (1,1)
-        ksgpu::Array<uint> stat_mask;         // (nbeams, T_ds, F_ds/32); empty unless axis == FREQ and (Df,Dt) == (1,1)
-        ksgpu::Array<float> mean, var;        // (wrms_R,)
-        ksgpu::Array<float> wrms;             // GpuWrmsKernel's own; empty on the shared-memory path
-    };
+    // Scratch arrays of steps 1-2. Those with a condition are only declared if it holds.
+    PipelineArray<float> pa_cell_i;       // (nbeams, F_ds, T_ds), if (Df,Dt) != (1,1)
+    PipelineArray<float> pa_cell_w;       // same
+    PipelineArray<float> pa_stat_i;       // (nbeams, T_ds, F_ds), if axis == FREQ
+    PipelineArray<float> pa_stat_w;       // (nbeams, T_ds, F_ds), if axis == FREQ and (Df,Dt) != (1,1)
+    PipelineArray<uint> pa_stat_mask;     // (nbeams, T_ds, F_ds/32), if axis == FREQ and (Df,Dt) == (1,1)
+    PipelineArray<float> pa_mean;         // (wrms_R,)
+    PipelineArray<float> pa_var;          // (wrms_R,)
+    PipelineArray<float> pa_wrms;         // GpuWrmsKernel's own. Has size zero on the shared-memory path.
 
-    StatisticScratch _carve_statistic(ScratchLayout &lay) const;
-
-    // What steps 1-2 leave behind. 'mean' and 'var' are views into the caller's scratch;
+    // What steps 1-2 leave behind. 'mean' and 'var' are scratch arrays;
     // 'cell_i' is the UNTRANSPOSED downsampled intensity, which the clip kernels read,
     // and IS 'intensity' when (Df,Dt) == (1,1).
     struct StatisticOutputs {
@@ -117,11 +110,10 @@ protected:
     };
 
     // Launches steps 1-2 on 'stream', without synchronizing. Called from the clippers'
-    // legacy_launch_checked(), so the arguments have already been checked by
-    // GpuTransform::launch(), and 'scratch' holds exactly scratch_nelts elements.
+    // launch_checked(), so the arguments have already been checked by GpuTransform::launch().
     StatisticOutputs _launch_statistic(const ksgpu::Array<float> &intensity,
                                        const ksgpu::Array<uint> &rfi_mask,
-                                       ksgpu::Array<float> &scratch,
+                                       PipelineContext &ctx,
                                        cudaStream_t stream) const;
 };
 

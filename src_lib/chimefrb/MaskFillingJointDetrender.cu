@@ -372,6 +372,16 @@ static Array<float> _copy(const float *src, initializer_list<long> shape, cudaSt
 static inline int cdiv(long n, long d) { return int((n + d - 1) / d); }
 
 
+// TEMPORARY, until this class has the new launch_checked().
+static void _check_beam_id_and_t0(const string &class_name, long beam_id, long t0)
+{
+    vector<long> beam_ids;
+    if (beam_id >= 0)
+        beam_ids.push_back(beam_id);
+    BonsaiMaskFiller::check_beam_ids_and_t0(class_name, beam_ids, t0);
+}
+
+
 void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTimer *timer, Intermediates *out) const
 {
     JdArgs &a = m.jd;
@@ -451,7 +461,7 @@ void MaskFillingJointDetrender::legacy_launch_checked(Array<float> &intensity, A
                                                Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                                cudaStream_t stream) const
 {
-    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
+    _check_beam_id_and_t0(class_name, beam_id, t0);
     MfArgs m;
     _fill_args(m, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0);
     _launch(m, stream, nullptr, nullptr);
@@ -479,7 +489,7 @@ MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> 
                                            cudaStream_t stream, const Array<int> &force_fail) const
 {
     _check_direct_launch(intensity, rfi_mask, bonsai_varest, pstate, scratch);
-    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
+    _check_beam_id_and_t0(class_name, beam_id, t0);
     if (force_fail.size > 0) {
         xassert_shape_eq(force_fail, ({nbeams, 2}));
         xassert(force_fail.is_fully_contiguous() && force_fail.on_gpu());
@@ -502,7 +512,7 @@ vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, 
                                                        cudaStream_t stream) const
 {
     _check_direct_launch(intensity, rfi_mask, bonsai_varest, pstate, scratch);
-    BonsaiMaskFiller::check_beam_id_and_t0(class_name, nbeams, beam_id, t0);
+    _check_beam_id_and_t0(class_name, beam_id, t0);
     Array<float> p = pstate.slice(0, 0, pstate_nelts);
     Array<float> s = scratch.slice(0, 0, scratch_nelts);
     MfArgs m;
