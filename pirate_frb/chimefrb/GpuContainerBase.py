@@ -55,7 +55,7 @@ class GpuContainerBase(GpuPythonTransform):
     merely LOOKING like a container is not enough: the argument would be dropped, and the
     container's own elements would then fail to resolve.
 
-    The same test decides who gets the READER CONTEXT (``dt_sample`` and the seed, see
+    The same test decides who gets the READER CONTEXT (``dt_sample``, the seed and the dedispersion config, see
     ``chimefrb.utils``): a container gets all of it, as keyword arguments, and passes it on to
     :meth:`transforms_from_yaml_list` with ``classes``, whatever its elements need.
 
@@ -169,7 +169,7 @@ class GpuContainerBase(GpuPythonTransform):
         """The inverse: the transforms that ``d['transforms']`` describes, built at the
         given geometry -- which is the geometry the container RUNS them at, so a container
         that downsamples passes the inner one. ``classes`` and the reader context
-        (``**context``: ``dt_sample`` and ``seed``, see the class docstring) are passed down,
+        (``**context``, see the class docstring) are passed down,
         so that a transform of the caller's own is found, and a transform that needs the
         context gets it, at any depth."""
 

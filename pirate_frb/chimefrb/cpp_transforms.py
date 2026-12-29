@@ -102,9 +102,10 @@ class GpuTransformInjections:
 
     - ``yaml_context_keys`` (tuple of str, a class attribute) -- the values that the chain
       reader passes to the class's ``from_yaml_dict()`` as keyword arguments, beyond the yaml
-      dict and the geometry: a subset of ``('dt_sample', 'seed')`` (the "reader context",
-      ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
-      :class:`MaskFillingJointDetrender` take both, and :class:`GpuNestedBoxClipper` ``dt_sample``.
+      dict and the geometry: a subset of ``('dt_sample', 'seed', 'dedispersion_config')`` (the "reader
+      context", ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
+      :class:`MaskFillingJointDetrender` take the first two, :class:`GpuNestedBoxClipper` ``dt_sample``, and
+      :class:`BonsaiSnrmapWeights` and :class:`ChimeDedisperser` ``dedispersion_config``.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
       elements'. A chain file stores it once, as the root key ``seed``.

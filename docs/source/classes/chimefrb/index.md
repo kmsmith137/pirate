@@ -38,6 +38,8 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask fil
 
 * - [`ChimePipeline`](ChimePipeline.md)
   - Drives a stream of chunks through decode and the RFI chain; hands back one RFI mask per chunk, and, with a chain that ends in the mask filler, the dedisperser's input *x*<sub>*ft*</sub> (a view of the chain's block). Also used alone by `pirate_frb cfrb reproduce_rfimask`.
+* - &emsp;&#8627;&nbsp;[`ChimePipelineConfig`](ChimePipelineConfig.md)
+  - *Helper.* A pipeline described by three yaml files (pipeline, RFI removal, dedispersion). Builds its chain.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
 ```
@@ -258,6 +260,7 @@ ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
 ChimePipeline
+ChimePipelineConfig
 ChimeRunningWeights
 ChimeRunReader
 ChimeRunWriter

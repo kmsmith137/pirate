@@ -1,0 +1,329 @@
+"""Test of ChimePipelineConfig: a pipeline described by three yaml files.
+
+Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
+
+Every iteration draws a random chain (test_chime_pipeline.random_chain(), sometimes with a mask filler, and sometimes
+with BonsaiSnrmapWeights and ChimeDedisperser at the end), and writes it as the texts of the yaml files, with comments. If the
+chain has an RfiMaskPipeline, it goes into an rfi file half of the time. Then:
+
+  - the chain that build_chain() makes has the yaml form and the geometry that were written, and its transforms got the
+    right sample length, seed and dedispersion config from the reader;
+  - from_files() gives the texts exactly as they are in the files, with the defaults of the pipeline file (relative to its
+    directory) or the files that are given, and with another seed.
+
+On iteration 0 also the errors, each identified by its message; and load_module_classes(), with a file that has two
+transforms: RunningVariance, which publishes a running average of the variance per channel, and DumpGlobal, which writes a
+global to disk. The pipeline runs on a few chunks, and the numbers on disk are compared with numpy.
+"""
+
+import os
+import shutil
+import sys
+import tempfile
+import textwrap
+
+import numpy as np
+
+from . import AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig
+from ..utils import atomic_print
+from .test_pipeline import _expect_raise
+from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
+from .utils import load_module_classes, yaml_string
+
+
+TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform]
+
+
+def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, defaults=(None, None)):
+    """Returns (pipeline_yaml, rfi_yaml), for a pipeline with the given transforms (a list of yaml dicts) and seed (or None).
+    If there is an RfiMaskPipeline among the transforms, it goes to an rfi file half of the time. Otherwise, rfi_yaml is
+    None. 'defaults' are the default filenames of the rfi and dedispersion files, or None."""
+
+    (transforms, rfi_yaml) = (list(transforms), None)
+    places = [i for (i, t) in enumerate(transforms) if t['class_name'] == 'RfiMaskPipeline']
+    if places and (rng.uniform() < 0.5):
+        rfi_yaml = '# An rfi file\n' + yaml_string(transforms[places[0]])
+        transforms[places[0]] = {'include': 'rfi'}
+
+    name = lambda f: 'null' if (f is None) else f
+    lines = ['# A pipeline file', 'class_name: ChimePipeline', '', 'default_files:']
+    lines += ([] if (rfi_yaml is None) else [f'  rfi: {name(defaults[0])}   # a comment'])
+    lines += [f'  dedispersion: {name(defaults[1])}', '', f'nt_unpadded: {nt_unpadded}', f'nt_postpadding: {nt_postpadding}']
+    lines += ([] if (seed is None) else [f'seed: {seed}     # the seed: 17, for example'])
+    return ('\n'.join(lines) + '\n\n' + yaml_string({'transforms': transforms}), rfi_yaml)
+
+
+def make_pipeline_config(rng, transforms, nt_unpadded, nt_postpadding, seed, dedispersion_config):
+    """The ChimePipelineConfig for a pipeline with these transforms (a list of yaml dicts)."""
+    (pipeline_yaml, rfi_yaml) = write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed)
+    return ChimePipelineConfig(pipeline_yaml, rfi_yaml, dedispersion_config.to_yaml_string())
+
+
+def _scratch_dir():
+    from .test_assembled_chunk import _SCRATCH_DIR
+    return tempfile.mkdtemp(prefix=f'pirate_cpc_{os.getpid()}_', dir=_SCRATCH_DIR)
+
+
+def _check_random_pipeline(rng, tmp):
+    """One random pipeline (see the module docstring). Returns a summary string."""
+    from .test_chime_offline_dedisperser import random_search_config
+    from .test_chime_pipeline import append_filler, random_chain, random_filler, random_postpadding_chunks
+
+    (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    nt = 16 * nt_coarse
+    G = (1, nfreq_coarse * nupfreq, nfreq_coarse, cpb * nt, nt * random_postpadding_chunks(rng, cpb))
+    chain = random_chain(rng, *G[1:])
+    if rng.uniform() < 0.7:
+        chain = append_filler(chain, random_filler(rng, chain))
+    seed = chain.seed
+    transforms = chain.to_yaml_dict()['transforms']
+    search = (rng.uniform() < 0.5)
+    if search:
+        transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)), 'nbins': 8})
+        transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': bool(rng.uniform() < 0.5)})
+
+    defaults = tuple(None if (rng.uniform() < 0.5) else f'defaults/{x}.yml' for x in ('rfi', 'dd'))
+    (pipeline_yaml, rfi_yaml) = write_pipeline_texts(rng, transforms, G[3], G[4], seed, defaults)
+    dd_yaml = '# A dedispersion file\n' + dd.to_yaml_string() + '\n'
+    tag = f'test_chime_pipeline_config:\n{pipeline_yaml}\n{rfi_yaml}'
+
+    # The texts.
+    config = ChimePipelineConfig(pipeline_yaml, rfi_yaml, dd_yaml)
+    assert (config.pipeline_yaml, config.rfi_yaml, config.dedispersion_yaml) == (pipeline_yaml, rfi_yaml, dd_yaml)
+    assert (config.nt_unpadded, config.nt_postpadding, config.seed) == (G[3], G[4], seed), tag
+    assert config.dedispersion_config.to_yaml_string() == dd.to_yaml_string()
+    assert config.filenames == dict(pipeline=None, rfi=None, dedispersion=None)
+
+    # The chain: a new one in every call.
+    build = lambda **kw: config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES, **kw)
+    (c1, c2) = (build(), build())
+    assert c1 is not c2 and not any(t1 is t2 for (t1, t2) in zip(c1.transforms, c2.transforms))
+    for c in (c1, c2):
+        assert c.to_yaml_dict() == {'class_name': 'Pipeline', 'transforms': transforms}, f'{tag}\n{c.to_yaml_dict()}'
+        assert (c.nbeams, c.nfreq, c.nfreq_rfi, c.nt_unpadded, c.nt_postpadding) == G and (c.seed == seed), tag
+    for t in c1.transforms:
+        if isinstance(t, BonsaiMaskFiller):
+            assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
+        if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
+            assert t.config is config.dedispersion_config, tag
+
+    n = int(rng.integers(1, len(transforms) + 1))
+    assert build(ntransforms=n).to_yaml_dict()['transforms'] == transforms[:n], tag
+    for bad in (0, len(transforms) + 1):
+        _expect_raise(ValueError, build, ntransforms=bad, match='out of range')
+
+    # The files: the defaults are in a subdirectory. The other files are different.
+    files = {'pipeline.yml': pipeline_yaml, 'defaults/rfi.yml': rfi_yaml, 'defaults/dd.yml': dd_yaml,
+             'rfi2.yml': None if (rfi_yaml is None) else (rfi_yaml + '# another one\n'), 'dd2.yml': dd_yaml + '# another one\n'}
+    os.makedirs(os.path.join(tmp, 'defaults'), exist_ok=True)
+    for (name, text) in files.items():
+        if text is not None:
+            with open(os.path.join(tmp, name), 'w') as f:
+                f.write(text)
+    path = lambda name: os.path.join(tmp, name)
+
+    give_rfi = (rfi_yaml is not None) and ((defaults[0] is None) or (rng.uniform() < 0.5))
+    give_dd = (defaults[1] is None) or (rng.uniform() < 0.5)
+    kw = {**({'rfi': path('rfi2.yml')} if give_rfi else {}), **({'dedispersion': path('dd2.yml')} if give_dd else {})}
+    config = ChimePipelineConfig.from_files(path('pipeline.yml'), **kw)
+    (rfi_name, dd_name) = ('rfi2.yml' if give_rfi else 'defaults/rfi.yml', 'dd2.yml' if give_dd else 'defaults/dd.yml')
+    assert (config.pipeline_yaml, config.rfi_yaml, config.dedispersion_yaml) == (pipeline_yaml, files[rfi_name], files[dd_name]), tag
+    assert config.filenames == dict(pipeline=path('pipeline.yml'), rfi=(None if (rfi_yaml is None) else path(rfi_name)),
+                                    dedispersion=path(dd_name)), (tag, config.filenames)
+
+    for (role, default) in zip(('rfi', 'dedispersion'), defaults):
+        if (role in kw) and (default is None):
+            _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'),
+                          **{k: v for (k, v) in kw.items() if k != role}, match=f'no default {role} file')
+    if rfi_yaml is None:
+        _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, rfi=path('dd2.yml'), match="doesn't use an rfi file")
+
+    # Another seed changes one number in the text.
+    new_seed = int(rng.integers(0, 1 << 62))
+    if seed is None:
+        _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, seed=new_seed, match="no line 'seed: N'")
+    else:
+        config = ChimePipelineConfig.from_files(path('pipeline.yml'), **kw, seed=new_seed)
+        assert config.seed == new_seed and config.pipeline_yaml == pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {new_seed} '), tag
+        assert config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES).seed == new_seed
+
+    return f'{[t["class_name"] for t in transforms]}, rfi file: {rfi_yaml is not None}'
+
+
+def _check_errors(tmp):
+    """Every error in the texts, by its message."""
+    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
+
+    dd = CHIME_CONFIG_YAML.format(subband_counts=[0, 0, 0, 0, 1])                     # 4096 samples per chunk
+    rfi = 'class_name: RfiMaskPipeline\ntransforms:\n- {class_name: RfiMaskExtractor}\n'
+    good = textwrap.dedent("""\
+        class_name: ChimePipeline
+        default_files: {rfi: null, dedispersion: null}
+        nt_unpadded: 4096
+        nt_postpadding: 0
+        seed: 5
+        transforms:
+        - {include: rfi}
+        - {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}
+        """)
+    names = dict(pipeline='p.yml', rfi='r.yml', dedispersion='d.yml')
+    make = lambda p=good, r=rfi, d=dd: ChimePipelineConfig(p, r, d, names)
+    make().build_chain()
+
+    def bad(old, new, match, build=False, exc=ValueError):
+        """The pipeline text with 'old' replaced by 'new' is refused."""
+        assert good.count(old) == 1
+        f = (lambda: make(good.replace(old, new)).build_chain()) if build else (lambda: make(good.replace(old, new)))
+        _expect_raise(exc, f, match=match)
+
+    # The pipeline file.
+    bad('class_name: ChimePipeline', 'class_name: Pipeline', 'p.yml: expected a pipeline file')
+    bad('class_name: ChimePipeline\n', '', "got class_name None")
+    bad('nt_postpadding: 0\n', '', "missing ['nt_postpadding']")
+    bad('nt_postpadding: 0\n', 'nt_postpadding: 0\nnfreq: 7\n', "unexpected ['nfreq']")
+    bad('nt_unpadded: 4096', 'nt_unpadded: 4096.0', 'nt_unpadded must be an integer')
+    bad('nt_unpadded: 4096', 'nt_unpadded: 2048', 'd.yml has time_samples_per_chunk=4096')
+    bad('seed: 5', 'seed: -1', 'p.yml: seed must be an integer')
+    bad('seed: 5\n', '', "root key 'seed'", build=True)
+    bad('{class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}',
+        '{class_name: RfiMaskExtractor, array_name: other}', 'no transform of the pipeline draws random numbers', build=True)
+    bad('{include: rfi}', '{include: grouper}', "the only include that is allowed")
+    bad('{include: rfi}', '{include: rfi, x: 1}', "the only include that is allowed")
+    bad('- {include: rfi}\n', '- {include: rfi}\n- {include: rfi}\n', "the only include that is allowed")
+    bad('- {include: rfi}\n', '- {include: rfi}\n- {class_name: Pipeline, transforms: [{include: rfi}]}\n', 'not of a transform inside it')
+    bad('- {include: rfi}\n', '', "'default_files' must list the files that the pipeline uses, ['dedispersion']")
+    bad('{rfi: null, dedispersion: null}', '{dedispersion: null}', "'default_files' must list the files that the pipeline uses, ['dedispersion', 'rfi']")
+    bad('{rfi: null, dedispersion: null}', '{rfi: null, dedispersion: 3}', 'default_files.dedispersion must be a filename or null')
+    bad(good[good.index('transforms:'):], 'transforms: []\n', 'non-empty list')
+    bad('transforms:', 'transforms: [', 'p.yml: not valid yaml')
+    _expect_raise(ValueError, make, 'just text', match='p.yml: expected a yaml mapping')
+    _expect_raise(TypeError, make, None, match='p.yml: expected the text')
+
+    # The other two files.
+    _expect_raise(ValueError, make, r=None, match='no rfi file was given')
+    no_rfi = good.replace('- {include: rfi}\n', '').replace('rfi: null, ', '')
+    make(no_rfi, None).build_chain()
+    _expect_raise(ValueError, make, no_rfi, match="doesn't use an rfi file")
+    _expect_raise(ValueError, make, r=rfi.replace('RfiMaskPipeline', 'Pipeline'), match='r.yml: expected an rfi file')
+    _expect_raise(ValueError, make, r=rfi + 'nt_unpadded: 4096\n', match='r.yml: expected an rfi file')
+    _expect_raise(ValueError, make, d=dd.replace('dtype: float32', 'dtype: float31'), match='d.yml: ')
+    _expect_raise(ValueError, ChimePipelineConfig, good, rfi, dd, {'config': 'x.yml'}, match='expected filenames')
+
+    # The yaml forms of the two transforms that need the dedispersion config.
+    ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s}\n'
+    _expect_raise(ValueError, make(good + ext % '"false"').build_chain, match='output_variance must be true or false')
+    for cls in (BonsaiSnrmapWeights, ChimeDedisperser):
+        d = {'class_name': cls.__name__, **({'output_variance': True} if (cls is ChimeDedisperser) else {'nfreq_bins': 16, 'nbins': 8})}
+        _expect_raise(ValueError, cls.from_yaml_dict, d, 1, 16384, 1024, 4096, 0, match='needs the dedispersion config')
+
+    # load_module_classes().
+    write = lambda name, text: open(os.path.join(tmp, name), 'w').write(text) and os.path.join(tmp, name)
+    path = list(sys.path)
+    try:
+        _expect_raise(ValueError, load_module_classes, write('numpy.py', 'x = 1\n'), match='gives another module')
+        _expect_raise(ValueError, load_module_classes, write(f'pirate_cpc_{os.getpid()}_a.py', 'from pirate_frb.chimefrb import Pipeline\n'),
+                      match='defines no transform class')
+        _expect_raise(ValueError, load_module_classes, write('x.txt', 'x = 1\n'), match='NAME.py')
+        _expect_raise(FileNotFoundError, load_module_classes, os.path.join(tmp, 'nothing.py'), match='no such file')
+    finally:
+        sys.path[:] = path
+
+
+_MODULE_TEXT = '''
+import cupy as cp
+import numpy as np
+from pirate_frb.chimefrb import GpuPythonTransform
+
+
+class RunningVariance(GpuPythonTransform):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        self.tau = float(tau)           # in blocks
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        cls.check_yaml_keys(d, ['tau'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['tau'])
+
+    def declare_arrays(self, ctx):
+        self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
+        self.pa_V = self.create_global(ctx, 'running_variance', (self.nbeams, self.nfreq), 'float32')
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        v = cp.var(intensity[:, :, :self.nt_unpadded], axis=2)
+        avg = ctx[self.pa_avg]
+        avg += (v - avg) / self.tau
+        ctx[self.pa_V][...] = avg
+
+
+class DumpGlobal(GpuPythonTransform):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, array_name, outdir):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        (self.array_name, self.outdir) = (array_name, outdir)
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        cls.check_yaml_keys(d, ['array_name', 'outdir'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['array_name'], d['outdir'])
+
+    def declare_arrays(self, ctx):
+        self.pa = self.attach_global(ctx, self.array_name)
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        if not ctx.is_prelude:
+            np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
+'''
+
+
+def _check_module(rng, tmp):
+    """A pipeline with two transforms from a file (see the module docstring)."""
+    from .test_assembled_chunk_reader import TempChunkFiles
+    from .test_chime_offline_dedisperser import random_search_config
+    from .test_chime_pipeline import decode_block, make_chunk_sequence
+
+    (dd, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
+    (tau, nblocks, npre, ichunk0) = (float(rng.uniform(1.0, 5.0)), 4, 1, 8 * cpb)
+    transforms = [{'class_name': 'RunningVariance', 'tau': tau}, {'class_name': 'DumpGlobal', 'array_name': 'running_variance', 'outdir': tmp}]
+    config = make_pipeline_config(rng, transforms, cpb * nt, 0, None, dd)
+    _expect_raise(ValueError, config.build_chain, nfreq_rfi=nfreq_coarse, match="unknown transform class_name 'RunningVariance'")
+
+    name = f'pirate_cpc_{os.getpid()}_b'
+    with open(os.path.join(tmp, name + '.py'), 'w') as f:
+        f.write(_MODULE_TEXT)
+    path = list(sys.path)
+    try:
+        classes = load_module_classes(os.path.join(tmp, name + '.py'))
+    finally:
+        sys.path[:] = path
+        sys.modules.pop(name, None)
+    assert [c.__name__ for c in classes] == ['RunningVariance', 'DumpGlobal']
+
+    pipe = ChimePipeline(config.build_chain(nfreq_rfi=nfreq_coarse, classes=classes), 1.0)
+    chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
+    avg = np.zeros((1, nfreq))
+    with TempChunkFiles(chunks, rng) as filenames:
+        chunks = [AssembledChunk.from_msgpack(f) for f in filenames]
+        for (i, c) in enumerate(chunks):
+            pipe.put_chunk(c, prelude=(i < npre * cpb))
+        for k in range(nblocks):
+            (intensity, _) = decode_block(chunks[cpb*k : cpb*(k+1)], 1.0)
+            avg += (np.var(intensity, axis=2, dtype=np.float64) - avg) / tau
+            f = os.path.join(tmp, f'running_variance_{(ichunk0 + cpb*k) * nt}.npy')
+            assert os.path.exists(f) == (k >= npre), (k, f)
+            if k >= npre:
+                assert np.allclose(np.load(f), avg, rtol=1e-4, atol=0), f'test_chime_pipeline_config: block {k}: the global on disk is wrong'
+
+
+def test_chime_pipeline_config(iteration=0, rng=None):
+    """One random pipeline; on iteration 0, also the errors, and transforms from a file (see the module docstring)."""
+    rng = _default_rng(rng)
+    tmp = _scratch_dir()
+    try:
+        s = _check_random_pipeline(rng, tmp)
+        if iteration == 0:
+            _check_errors(tmp)
+            _check_module(rng, tmp)
+            atomic_print(f'    test_chime_pipeline_config: {s}')
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

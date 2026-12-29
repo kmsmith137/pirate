@@ -93,7 +93,8 @@ class GpuPythonTransform(GpuTransform):
     file, and the arguments of those names override it; ``dt_sample``, the length of a time
     sample in seconds, is needed if the chain has a mask filler.) A transform
     whose factory needs a value that its yaml dict does not hold -- the length of a time sample
-    ``dt_sample``, or the chain's random seed, which a file stores at its root -- names it in the
+    ``dt_sample``, the chain's random ``seed``, which a file stores at its root, or the
+    ``dedispersion_config`` (a DedispersionConfig) -- names it in the
     class attribute ``yaml_context_keys`` and takes it as a keyword argument of
     ``from_yaml_dict()``, which must refuse None (the reader passes None when it was not given
     the value), with a message that says where the value comes from; one that draws random

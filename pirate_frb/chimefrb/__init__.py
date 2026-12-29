@@ -95,6 +95,9 @@ from .RfiMaskPipeline import RfiMaskPipeline
 # one RFI mask per chunk. Not a transform.
 from .ChimePipeline import ChimePipeline
 
+# The description of a pipeline (three yaml files), and the chain that it describes.
+from .ChimePipelineConfig import ChimePipelineConfig
+
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are
 # computed from the mask filler's V and W by variance_record(), which is not re-exported: import

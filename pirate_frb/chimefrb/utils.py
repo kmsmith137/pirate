@@ -95,11 +95,12 @@ SERIALIZATION.
   dict handed to ``from_yaml_dict()`` directly, is refused.
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
-  the geometry) that the reader is given; and the seed, which the file stores once, at its
-  root. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
+  the geometry) that the reader is given; the seed, which the file stores once, at its
+  root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
   arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
-  :class:`MaskFillingJointDetrender`), and only ``dt_sample`` for :class:`GpuNestedBoxClipper`; a
+  :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper`, and only
+  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights` and :class:`ChimeDedisperser`; a
   container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
@@ -109,12 +110,13 @@ SERIALIZATION.
 
 HOW A class_name BECOMES A CLASS. :func:`resolve_class` looks the name up first among the
 ``classes`` the caller passed in (matched by ``__name__``; this is how a transform you wrote
-yourself, in your own module or in a notebook, gets found), then as an attribute of the
+yourself, in a notebook or in your own module, gets found: :func:`load_module_classes`), then as an attribute of the
 ``pirate_frb.chimefrb`` package. For the legacy json, a fixed table maps the old names to
 class names first.
 """
 
 import copy
+import importlib
 import json
 import operator
 import os
@@ -268,6 +270,53 @@ def resolve_class(class_name, classes=None):
     return _checked_transform_class(cls, class_name)
 
 
+def load_module_classes(filename):
+    """The transform classes in a python file of your own, for the ``classes`` argument of the readers.
+
+    The file is imported as a normal module: its directory is added to ``sys.path``, so it can import other files from
+    there. Classes that it has imported from ``pirate_frb`` are left out.
+
+    Parameters
+    ----------
+    filename : str
+        A python file, ``NAME.py``.
+
+    Returns
+    -------
+    list of type
+
+    Raises
+    ------
+    ValueError
+        If there is another module with the same name (e.g. a file called ``numpy.py``), or if the file has no transform
+        class.
+    OSError
+        If there is no such file.
+    """
+    from .cpp_transforms import GpuTransform   # here, not at module level: import cycle
+
+    path = os.path.abspath(filename)
+    (directory, basename) = os.path.split(path)
+    (name, ext) = os.path.splitext(basename)
+    if (ext != '.py') or ('.' in name):
+        raise ValueError(f'load_module_classes: expected a python file NAME.py, without other dots in the name, got {filename!r}')
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'load_module_classes: no such file: {path}')
+
+    if directory not in sys.path:
+        sys.path.insert(0, directory)
+    module = importlib.import_module(name)
+    found = getattr(module, '__file__', None)
+    if (found is None) or not os.path.samefile(found, path):
+        raise ValueError(f'load_module_classes: importing {name!r} gives another module ({found}), not {path}. Rename the file')
+
+    ret = [c for c in vars(module).values() if isinstance(c, type) and issubclass(c, GpuTransform)
+           and (c.__module__.split('.')[0] != 'pirate_frb')]
+    if not ret:
+        raise ValueError(f'load_module_classes: {path} defines no transform class (a subclass of GpuPythonTransform)')
+    return ret
+
+
 def _checked_transform_class(cls, class_name):
     from .cpp_transforms import GpuTransform   # here, not at module level: import cycle
     if not (isinstance(cls, type) and issubclass(cls, GpuTransform)):
@@ -278,11 +327,11 @@ def _checked_transform_class(cls, class_name):
 # The READER CONTEXT: values that the reader of a chain file is given (or that the file stores
 # at its root, like the seed), and that some transforms' yaml factories need. A transform names
 # the ones it takes in its class attribute yaml_context_keys (see GpuTransform).
-YAML_CONTEXT_KEYS = ('dt_sample', 'seed')
+YAML_CONTEXT_KEYS = ('dt_sample', 'seed', 'dedispersion_config')
 
 
 def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, *,
-                             dt_sample=None, seed=None):
+                             dt_sample=None, seed=None, dedispersion_config=None):
     """Build the transform that the yaml dict ``d`` describes, at the given geometry.
 
     Dispatches on ``d['class_name']`` (see :func:`resolve_class`). Two kinds of argument go
@@ -292,8 +341,8 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
     - ``classes`` goes only to a CONTAINER -- a transform that runs other transforms, i.e. a
       :class:`GpuContainerBase` -- which needs it in order to resolve its own elements, at
       any depth.
-    - The reader context, ``dt_sample`` (the length of a time sample, in seconds) and ``seed``
-      (the chain's random seed), keyword-only, goes WHOLE to a container, which passes it on
+    - The reader context, ``dt_sample`` (the length of a time sample, in seconds), ``seed``
+      (the chain's random seed) and ``dedispersion_config`` (a DedispersionConfig), keyword-only, goes WHOLE to a container, which passes it on
       to its elements, and to a leaf only as the keywords named in its class's
       ``yaml_context_keys``: none, for most transforms. None means "not given"; a factory that
       needs a value refuses None.
@@ -304,7 +353,7 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
-    context = {'dt_sample': dt_sample, 'seed': seed}
+    context = {'dt_sample': dt_sample, 'seed': seed, 'dedispersion_config': dedispersion_config}
     cls = resolve_class(d['class_name'], classes)
     if issubclass(cls, GpuContainerBase):
         return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes,

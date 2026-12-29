@@ -465,6 +465,7 @@ PYFILES = \
   pirate_frb/chimefrb/RfiMaskPipeline.py \
   pirate_frb/chimefrb/RfiMaskExtractor.py \
   pirate_frb/chimefrb/ChimePipeline.py \
+  pirate_frb/chimefrb/ChimePipelineConfig.py \
   pirate_frb/chimefrb/ChimeVarianceRingbuf.py \
   pirate_frb/chimefrb/ChimeVarianceEstimator.py \
   pirate_frb/chimefrb/ChimeTransferMatrix.py \
@@ -508,6 +509,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_rfi_mask.py \
   pirate_frb/chimefrb/test_rfi_mask_extractor.py \
   pirate_frb/chimefrb/test_chime_pipeline.py \
+  pirate_frb/chimefrb/test_chime_pipeline_config.py \
   pirate_frb/chimefrb/test_polynomial_detrender.py \
   pirate_frb/chimefrb/test_show_run.py \
   pirate_frb/chimefrb/test_spline_detrender.py \

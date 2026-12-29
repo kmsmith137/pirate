@@ -49,7 +49,11 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
 
     It is built from a :class:`ChimeTreeAdapter`, a :class:`ChimeTransferMatrix`, the variance record (a
     :class:`ChimeVarianceRingbuf`), and one :class:`ChimeVarianceEstimator` per tree, with bonsai's production
-    parameters. There is no yaml form, so a chain that contains a BonsaiSnrmapWeights can't be written to a file.
+    parameters.
+
+    In a yaml file::
+
+        {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
@@ -77,7 +81,8 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
             The dedisperser's: one frequency zone, and no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of
-            the tree that starts at DM 0. The defaults are bonsai's production values.
+            the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a
+            yaml file can't set it.)
         """
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
@@ -102,6 +107,21 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
         self.record = None
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
         self._unfinished = False        # the last block's launch was not followed by finish_block() yet
+
+    yaml_context_keys = ('dedispersion_config',)
+
+    def to_yaml_dict(self):
+        return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
+        """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
+        cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
+        if dedispersion_config is None:
+            raise ValueError('BonsaiSnrmapWeights.from_yaml_dict: needs the dedispersion config (the dedispersion_config= argument of'
+                             ' the reader)')
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, nfreq_bins=d['nfreq_bins'],
+                   nbins=d['nbins'])
 
     def declare_arrays(self, ctx):
         (self.pa_output_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])

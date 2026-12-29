@@ -72,7 +72,7 @@ class Pipeline(GpuContainerBase):
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
         """The inverse of :meth:`to_yaml_dict`, at the given geometry. ``classes`` and the reader
-        context (``dt_sample``, ``seed``) are passed to the reader of each element (see
+        context (``dt_sample`` etc.) are passed to the reader of each element (see
         :meth:`read_yaml_file`)."""
         cls.check_yaml_keys(d, ['transforms'])
         return cls(cls.transforms_from_yaml_list(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,

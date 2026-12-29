@@ -205,6 +205,10 @@ class ChimeDedisperser(GpuPythonTransform):
     memory of their own (about 1 GB), which is not in the context: it is allocated by
     ``declare_arrays()``, i.e. when the context is constructed. The constructor allocates nothing.
 
+    In a yaml file::
+
+        {class_name: ChimeDedisperser, output_variance: true}
+
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``config`` -- the DedispersionConfig.
@@ -334,6 +338,22 @@ class ChimeDedisperser(GpuPythonTransform):
             self._sb_shapes.append((Dpf, M, nt_ds))
 
         self.nblocks = 0
+
+    yaml_context_keys = ('dedispersion_config',)
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ChimeDedisperser', 'output_variance': self.output_variance}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
+        """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
+        cls.check_yaml_keys(d, ['output_variance'])
+        if not isinstance(d['output_variance'], bool):
+            raise ValueError(f"ChimeDedisperser.from_yaml_dict: output_variance must be true or false, got {d['output_variance']!r}")
+        if dedispersion_config is None:
+            raise ValueError('ChimeDedisperser.from_yaml_dict: needs the dedispersion config (the dedispersion_config= argument of'
+                             ' the reader)')
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, d['output_variance'])
 
     def declare_arrays(self, ctx):
         import cupy as cp

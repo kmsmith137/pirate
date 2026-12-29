@@ -76,20 +76,17 @@ from ..utils import atomic_print
 from .testutils import default_rng as _default_rng
 
 
-def _draw_case(rng):
-    """A random case: (config, chain, chunks, nblocks, prescale, seed). The config is a small
-    random one (as in test_chime_dedisperser) with the chunks' channel count and a block of
-    cpb chunks; a draw that ChimeDedisperser or ChimeRunningWeights rejects (early triggers, or
-    a tree too small for its default DM bins) is redrawn. The chain has no mask filler yet:
-    :func:`with_filler` appends one, with the seed and a timescale the caller draws."""
+def random_search_config(rng):
+    """A small random DedispersionConfig for data in chunks, and the geometry of the chunks: (config, nfreq_coarse, nupfreq,
+    nt_coarse, cpb), with cpb chunks per block. Configs that ChimeDedisperser or BonsaiSnrmapWeights reject (early
+    triggers, or a tree too small for its default DM bins) are redrawn."""
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .ChimeDedisperser import ChimeDedisperser
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
-    from .test_chime_pipeline import (make_chunk_sequence, random_chain, random_coarse_geometry,
-                                             random_postpadding_chunks)
+    from .test_chime_pipeline import random_coarse_geometry
 
     for _ in range(200):
         (nfreq_coarse, nupfreq) = random_coarse_geometry(rng)
@@ -112,14 +109,24 @@ def _draw_case(rng):
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
                 continue
             ChimeDedisperser(1, nfreq, nfreq_coarse, cpb * nt, 0, config)
-            # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32), as the driver uses them.
+            # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
         except (RuntimeError, ValueError):
             continue
-        break
-    else:
-        raise RuntimeError('test_chime_offline_dedisperser: no usable config in 200 draws')
+        return (config, nfreq_coarse, nupfreq, nt_coarse, cpb)
+
+    raise RuntimeError('test_chime_offline_dedisperser: no usable config in 200 draws')
+
+
+def _draw_case(rng):
+    """A random case: (config, chain, chunks, nblocks, prescale, seed), with a :func:`random_search_config`. The chain has
+    no mask filler yet: :func:`with_filler` appends one, with the seed and a timescale the caller draws."""
+
+    from .test_chime_pipeline import make_chunk_sequence, random_chain, random_postpadding_chunks
+
+    (config, nfreq_coarse, nupfreq, nt_coarse, cpb) = random_search_config(rng)
+    (nfreq, nt) = (nfreq_coarse * nupfreq, 16 * nt_coarse)
 
     # Enough blocks for some of the estimator's weights to become nonzero: a bin's first
     # prediction comes once its sweeps lie inside the data, and its first weights 4 blocks
