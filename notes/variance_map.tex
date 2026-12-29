@@ -1865,20 +1865,24 @@ output at time $t_0$ would then have the variance
 \hat y(t_0) \;=\; 2^{-c_n} \Bigg\{ & \sum_{j \in n} \big( C^{\rm free} - C^{\rm sub} \big) \, {\cal
   V}_j(t_0 - \tau_j) \;+\; \bigg[ \sum_{j \in n} \big( \Delta C^{\rm free} + \Delta C^{\rm sub}
   \big)^2 {\cal Q}_j(t_0 - \tau_j) \bigg]^{1/2} \nn \\
-& +\; \sum_{j \notin n} C^{\rm out} \, {\cal V}_j(t_0) \Bigg\} ,
+& +\; \sum_{j \notin n} C^{\rm out} \, {\cal V}_j(t_0 - \bar\tau_n) \Bigg\} ,
 \label{eq:lr_smear}
 \end{align}
 where the $C$'s have the same indices as in (\ref{eq:lr_result}), and $\tau_j$ is the lag of group
 $j$ in input samples: Eq.\ (\ref{eq:dw_T}), with $\Delta = 2^{\gamma-e} \, \delta$ for the delay
-$\delta = 64 \, (d_c + \frac12)$. {\bf This has not been tested.} Only the case of constant $v_F$
-has. Three remarks:
+$\delta = 64 \, (d_c + \frac12)$. The lag $\bar\tau_n$ is the same expression, with $j + \frac12$
+replaced by the middle of subband $n$. {\bf This has not been tested} with real or simulated data.
+Only the case of constant $v_F$ has. Three remarks:
 \begin{itemize}
 \item {\em How fast may $v_F$ change?} The derivation needs a constant $v_F$ only over the
   reach of $\tilde A_{\gamma p}$, a few hundred samples, and not over the sweep. So we expect that a
   time scale of a few seconds is slow enough.
 \item {\em The noise from outside} enters while the pulse crosses the subband, not at a time that
-  belongs to group $j$. It matters only at low DM, where the sweep is short. There, the present
-  state is as good as any other.
+  belongs to group $j$. So all groups outside are read at one common time, when the pulse is in the
+  middle of the subband. The output time $t_0$ would be a bad choice. It is the arrival time at the
+  bottom of the band, seconds after the pulse has left a high-frequency subband. If the whole band
+  is masked in between, the variance would be underestimated, by tens of percent if the subband is
+  weaker than the rest of the band.
 \item {\em Early triggers} need sums of their own. Eq.\ (\ref{eq:lr_et}) compares outputs with equal
   $v_F$. But at equal output times $t_0$, the trees $(\gamma,e)$ and $(\gamma,0)$ see a group at
   different times.

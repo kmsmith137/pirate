@@ -175,7 +175,16 @@ Finally, another possibility is to perform the ``mask fill'' (\S\ref{sec:proj_fi
 x = {\mathcal O} z  \hspace{1.5cm} \mbox{where } z = M D_{MN^{-1}} I - M B_{MN^{-1}} n'' + (1-M) n'
 \end{equation}
 where $\mathcal O = W D_W$ or $\mathcal O = W D_W^{(f)} D_W^{(t)}$. Note that $\mathcal O$ does not contain the mask.
-Here, $N$ is the noise covariance (estimated by $B$), and $n',n''$ are simulated noise.
+Here, $N$ is the noise covariance (estimated by $V$), and $n',n''$ are simulated noise.
+
+In the {\tt cautious} pipeline, the outer operator also rescales each channel, from its variance $N$ to a
+variance $N_{\rm out}$ which we choose, and which varies slowly in time:
+\begin{equation}
+{\mathcal O} = D_1^{(f)} D_1^{(t)} \left( \frac{N_{\rm out}}{N} \right)^{1/2}
+\end{equation}
+The last two steps have equal weights in all channels ($W=1$), so they are a fixed linear operation. Then the variance of
+the dedispersion output follows from $N_{\rm out}$ alone
+(\vmnotes{Variance map with a detrender: a fast low-rank algorithm}).
 
 \end{itemize}
 
