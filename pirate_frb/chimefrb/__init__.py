@@ -10,7 +10,7 @@ A pipeline is a chain of transforms, launched on one block of data after another
   old code).
 - *The peak finder's weights*: bonsai's running variance estimator (``BonsaiSnrmapWeights``), which normalizes the
   dedisperser's output. Its parts are ``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``, ``ChimeTransferMatrix`` and
-  ``ChimeTreeAdapter``.
+  ``ChimeTreeAdapter``. Or ``CautiousSnrmapWeights``, which computes the weights from the known noise level of every channel.
 - *Dedispersion and peak finding*: ``ChimeDedisperser``.
 
 Three yaml files describe a pipeline (``ChimePipelineConfig``). Those of our pipelines are in ``configs/chimefrb/``, with a
@@ -138,6 +138,10 @@ from .ChimeDedisperser import ChimeDedisperser
 # previous block. The reference does the same outside of a chain, for tests.
 from .BonsaiSnrmapWeights import BonsaiSnrmapWeights
 from .ReferenceBonsaiSnrmapWeights import ReferenceBonsaiSnrmapWeights
+
+# The other way to normalize the dedisperser's output: a transform that predicts the output's variance from the noise level of every
+# channel of the input, which an earlier transform has chosen.
+from .CautiousSnrmapWeights import CautiousSnrmapWeights
 
 # The driver that searches CHIME's saved data with a pipeline, one beam after another, into a run directory
 # per beam; the writer of its per-chunk arrays; and the readers of run

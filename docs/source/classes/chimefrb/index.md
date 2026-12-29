@@ -113,9 +113,9 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - A transform (subclass of `GpuPythonTransform`), the last one of a chain. One beam through pirate's GPU kernels: *x*<sub>*ft*</sub> -> dedispersed trees -> peak finding with the weights &omega;<sub>*dsp*</sub> that an earlier transform has created. Also the variance of the output before weighting, which the normalization reads.
 ```
 
-## Normalization (CPU, once per block)
+## Normalization (once per block)
 
-Bonsai's running variance estimator, ported to python on the host: it chooses the weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio.
+The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-to-noise ratio. There are two ways to compute them: bonsai's running variance estimator, ported to python on the host, which measures the variance of the output; and `CautiousSnrmapWeights`, which predicts it.
 
 ```{list-table}
 :widths: 36 64
@@ -134,6 +134,8 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
   - *Helper.* Per tree, the matrix T from the variance record to the predicted mean square per DM bin, and the measured mean square m in the same bins.
 * - &emsp;&#8627;&nbsp;[`ChimeVarianceEstimator`](ChimeVarianceEstimator.md)
   - *Helper, one per tree.* Bonsai's estimator: bin weights &Omega; from predicted and measured variance, interpolated to &omega;; and the trigger mask.
+* - [`CautiousSnrmapWeights`](CautiousSnrmapWeights.md)
+  - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.varmap.DetrendedVarianceMap` does most of the work.)
 ```
 
 ## Running the whole search on saved data
@@ -330,6 +332,7 @@ BonsaiMaskFillingKernel
 BonsaiRunReader
 BonsaiSnrmapWeights
 CautiousDetrender
+CautiousSnrmapWeights
 CautiousVarianceEstimator
 ChimeDedisperser
 ChimeDequantizationKernel

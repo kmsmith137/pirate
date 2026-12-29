@@ -97,7 +97,7 @@ SERIALIZATION.
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
   :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper` and
   :class:`CautiousVarianceEstimator`, and only
-  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights` and :class:`ChimeDedisperser`, and all
+  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights` and :class:`ChimeDedisperser`, and all
   three for :class:`CautiousDetrender`; a
   container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).

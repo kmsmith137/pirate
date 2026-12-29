@@ -144,6 +144,8 @@ class DetrendedVarianceMap:
         group_size = r.ntree // _NGROUPS
         assert np.all(r.flo % group_size == 0) and np.all(r.fhi % group_size == 0)
         (self._jlo, self._jhi) = (r.flo // group_size, r.fhi // group_size)
+        j = np.arange(_NGROUPS)
+        self._in_band = ((j >= self._jlo[:, None]) & (j < self._jhi[:, None])).astype(np.float64)      # (nsubbands, 256)
 
         self.group_share = self._sum_over_blocks(_NGROUPS) @ r.w
         self.group_share.sort_indices()
@@ -173,7 +175,7 @@ class DetrendedVarianceMap:
         out.group_share = cupyx.scipy.sparse.csr_matrix(self.group_share)
         for name in ['C_in', 'C_guard', 'C_out', 'node_weights']:
             setattr(out, name, [[None if (x is None) else cupy.asarray(x) for x in xs] for xs in getattr(self, name)])
-        for name in ['_gbar', '_rho', 'pair_acf']:
+        for name in ['_gbar', '_in_band', '_rho', 'pair_acf']:
             x = getattr(self, name)
             setattr(out, name, None if (x is None) else cupy.asarray(x))
         return out
@@ -560,7 +562,8 @@ class DetrendedVarianceMap:
 
         for (i, n) in enumerate(n_map):
             (V, Q) = state[:2, :, self._jlo[n]:self._jhi[n]]
-            C_out = xp.tensordot(self.node_weights[gamma][n], self.C_out[gamma][n], axes=1)
+            C_out = self.C_out[gamma][n]
+            C_out = (self.node_weights[gamma][n] @ C_out.reshape(len(C_out), -1)).reshape((-1,) + C_out.shape[1:])
             out = (self.C_in[gamma][n] @ V) + (C_out @ V_outside[:, i])
             if self.guard:
                 out += xp.sqrt(self.C_guard[gamma][n] @ Q)
@@ -579,23 +582,22 @@ class DetrendedVarianceMap:
         of :meth:`variances`.
 
         An output is flagged if its subband has no noise, or less than 200 effective channels, or if its mean variance per
-        channel is below 1% of the mean over the band, or if the noise is not finite.
+        channel is below 1% of the mean over the band, or if any of the noise in its 'state' or 'V_outside' is not finite.
         """
 
         xp = self._xp
         (gamma, e, n_map) = self._get_tree(itree)
         (state, V_outside) = self._check_states(itree, state, V_outside)
-        bad = xp.empty((len(self.C_in[gamma][0]), len(n_map), state.shape[3]), dtype=bool)
 
-        for (i, n) in enumerate(n_map):
-            band = slice(self._jlo[n], self._jhi[n])
-            sums = xp.sum(state[:, :, band], axis=2, dtype=xp.float64)
-            (V, Q) = sums[:2]
-            mean_all = xp.sum(V_outside[:, i], axis=1, dtype=xp.float64) / self.response.nfreq
-            mean = V / xp.sum(self._gbar[band])
-            good = (V > 0) & (V**2 >= _MIN_EFFECTIVE_CHANNELS * Q) & (mean >= _MIN_RELATIVE_NOISE * mean_all)
-            bad[:, i] = ~(good & xp.isfinite(sums).all(axis=0))      # if mean_all is not finite, 'good' is False
+        # Sums over the groups of each subband, shape (nsubbands, C, K).
+        in_band = self._in_band[n_map]
+        (V, Q) = (xp.tensordot(in_band[:, :state.shape[2]], x.astype(xp.float64), axes=(1, 1)) for x in state[:2])
+        mean = V / (in_band @ self._gbar)[:, None, None]
+        mean_all = xp.sum(V_outside, axis=2, dtype=xp.float64).transpose(1, 0, 2) / self.response.nfreq
 
+        good = (V > 0) & (V**2 >= _MIN_EFFECTIVE_CHANNELS * Q) & (mean >= _MIN_RELATIVE_NOISE * mean_all)
+        good &= xp.isfinite(state).all(axis=(0, 2))                  # if mean_all is not finite, 'good' is False already
+        bad = xp.broadcast_to(~good.transpose(1, 0, 2), (len(self.C_in[gamma][0]), len(n_map), state.shape[3]))
         return bad.reshape((-1, 2**e) + bad.shape[1:]).any(axis=1)
 
 

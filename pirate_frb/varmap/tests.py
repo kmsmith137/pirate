@@ -818,7 +818,7 @@ def _variance_by_loops(m, itree, dc, i, p, state, V_outside):
             y *= 1 + pairs / V_sum
 
         mean_all = sum(float(x) for x in V_outside[c]) / r.nfreq
-        flag |= not (np.isfinite(V_sum) and np.isfinite(pairs) and np.isfinite(mean_all) and (V_sum > 0) and (V_sum**2 >= 200 * Q_sum)
+        flag |= not (np.all(np.isfinite(state[:, c])) and np.isfinite(mean_all) and (V_sum > 0) and (V_sum**2 >= 200 * Q_sum)
                      and (V_sum / nchan >= 0.01 * mean_all))
         out = max(out, y)
         scale = max(scale, float(r.A[p, 0]) * (V_sum + mean_all * r.nfreq) / (fhi - flo))
