@@ -206,7 +206,7 @@ def _plan(config):
 #                         VarianceMap's row tables (test_apply_restriction, test_variance_map).
 #   R == 0                Degenerate subband geometry, N = M = 1, no coarse DM axis to speak
 #                         of (test_varmap_vs_sweep, test_index_arithmetic).
-#   nfreq < 2^r           The production-like regime -- chord_sb2_et.yml grids 28160 channels
+#   nfreq < 2^r           The production-like regime -- chord_sb2_et.yml grids 30208 channels
 #                         onto 65536 tree-freqs -- and the one that widens footprints.
 #   N > 1                 More than one subband, so that selecting a subband's multiplets --
 #                         VarianceMap's coarse row tables, coarse_grain_vector() -- has

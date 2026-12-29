@@ -2955,7 +2955,7 @@ static DedispersionConfig make_chord_sb2_et(Dtype dtype, long beams_per_batch)
 {
     DedispersionConfig ret;
     ret.zone_freq_edges = { 300, 350, 450, 600, 800, 1500 };
-    ret.zone_nfreq = { 8192, 8192, 6144, 2048, 3584 };
+    ret.zone_nfreq = { 8192, 8192, 6144, 4096, 3584 };
     ret.time_sample_ms = 1.0;
     ret.beams_per_gpu = 60;
     ret.dtype = dtype;

@@ -16,10 +16,10 @@ version: 2
 #   zone_nfreq: [2*N,N]  zone_freq_edges: [400,600,800]  width (100/N), (200/N) MHz in lower/upper band
 #
 # In this config, we have:
-#  Total frequency channels: 28160
-#  Channel widths (MHz): [ 0.00610352, 0.012207, 0.0244141, 0.0976562, 0.195312 ]
+#  Total frequency channels: 30208
+#  Channel widths (MHz): [ 0.00610352, 0.012207, 0.0244141, 0.0488281, 0.195312 ]
 
-zone_nfreq: [8192, 8192, 6144, 2048, 3584]
+zone_nfreq: [8192, 8192, 6144, 4096, 3584]
 zone_freq_edges: [300, 350, 450, 600, 800, 1500]
 
 # Optional: which frequency channels are present?
@@ -27,7 +27,7 @@ zone_freq_edges: [300, 350, 450, 600, 800, 1500]
 # Only makes sense when this file represents the data sent by a single X-engine
 # node, to indicate which frequency channels are sent by that node.
 
-freq_channels: [ 0, 10000, 20000, 28159 ]
+freq_channels: [ 0, 10000, 20000, 30207 ]
 
 # Data for each beam received by this node.
 # beamset: an integer identifier for this set of beams

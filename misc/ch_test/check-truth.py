@@ -51,7 +51,7 @@ K_DM_MS = 4.148808e6   # pirate::constants::k_dm, in ms MHz^2
 
 # "beam 100  chunk 45  snr_max   5.43" (run offline_dedisperser -G; the chunk is the tci)
 RE_CHUNK = re.compile(r'^beam (\d+)  chunk (\d+)  snr_max +(\S+)$')
-# "  nfreq=28160, nt_in=2048, ntrees=4, dtype=float16, time_sample_ms=0.9984"
+# "  nfreq=30208, nt_in=2048, ntrees=4, dtype=float16, time_sample_ms=0.9984"
 RE_DEDISP_HDR = re.compile(r'nt_in=(\d+).*?time_sample_ms=([\d.eE+-]+)')
 # "    injected FRB: beam_id=100, dm=1310, fpga_timestamp=52428800, ..."
 RE_INJECT = re.compile(

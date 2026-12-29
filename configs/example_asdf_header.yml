@@ -50,7 +50,7 @@ file_format_version: 1
 # has a skywards-directed unit vector b.  The grid_x and grid_y values
 # are the x & y direction cosines: b.x and b.y.
 
-nfreq: 28160
+nfreq: 30208
 beam_id: 100
 beam_position_x: 0.0
 beam_position_y: 0.0
@@ -80,7 +80,7 @@ xengine_metadata:
         -   8192
         -   8192
         -   6144
-        -   2048
+        -   4096
         -   3584
     zone_freq_edges:
         -   300.0
@@ -177,7 +177,7 @@ scales_offsets: !core/ndarray-1.1.0
     source: 0
     datatype: float16
     byteorder: little
-    shape: [28160, 1, 2]
+    shape: [30208, 1, 2]
 
 # data: int4 intensity samples, shape (nfreq, ntime). int4 is stored on
 # disk as uint8 with shape (nfreq, ntime/2): two int4 values are packed
@@ -188,4 +188,4 @@ data: !core/ndarray-1.1.0
     source: 1
     datatype: uint8
     byteorder: little
-    shape: [28160, 128]
+    shape: [30208, 128]

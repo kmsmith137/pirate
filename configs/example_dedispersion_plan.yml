@@ -5,7 +5,7 @@
 # and won't be needed in the grouper.)
 
 dtype: float16                 # Data type for dedispersion computations
-nfreq: 28160                   # Total number of frequency channels across all zones
+nfreq: 30208                   # Total number of frequency channels across all zones
 nt_in: 2048                    # Number of time samples per input chunk
 toplevel_tree_rank: 16         # Same as config toplevel_tree_rank
 num_primary_trees: 4           # Number of primary trees (one per DM range searched)
@@ -330,7 +330,7 @@ trees:
 mega_ringbuf:
   host_zones: 368.39 GiB
   gpu_zones: 22.14 GiB
-  h2g bandwidth: 8.966 GB/s  # plus raw data: 0.845 GB/s if 4-bit, 1.690 GB/s if 8-bit
+  h2g bandwidth: 8.966 GB/s  # plus raw data: 0.906 GB/s if 4-bit, 1.812 GB/s if 8-bit
   g2h bandwidth: 7.226 GB/s
   et_h2h bandwidth: 3.480 GB/s
   max_clag: 254

@@ -1771,7 +1771,7 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
 {
     // Parameters modelled on configs/dedispersion/chord_sb0.yml:
     //   zone_freq_edges: [300, 350, 450, 600, 800, 1500]
-    //   zone_nfreq: [8192, 8192, 6144, 2048, 3584]   # total = 28160
+    //   zone_nfreq: [8192, 8192, 6144, 4096, 3584]   # total = 30208
     //   toplevel_tree_rank: 16
     //   time_samples_per_chunk: 2048
     //   beams_per_batch: 2
@@ -1787,7 +1787,7 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
 
     DedispersionConfig ret;
     ret.zone_freq_edges = { 300, 350, 450, 600, 800, 1500 };
-    ret.zone_nfreq = { 8192, 8192, 6144, 2048, 3584 };
+    ret.zone_nfreq = { 8192, 8192, 6144, 4096, 3584 };
     ret.toplevel_tree_rank = 16;
     ret.time_sample_ms = 1.0;
     ret.time_samples_per_chunk = 2048;

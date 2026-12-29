@@ -2,7 +2,7 @@
 
 # Overrideable params: frequency channels, time sample length, number of beams.
 zone_freq_edges: [300, 350, 450, 600, 800, 1500]
-zone_nfreq: [ 8192, 8192, 6144, 2048, 3584 ]  # U = 32,16,8,4,1 (28160 freq channels total)
+zone_nfreq: [ 8192, 8192, 6144, 4096, 3584 ]  # U = 32,16,8,4,1 (30208 freq channels total)
 time_sample_ms: 1.0
 beams_per_gpu: 60
 
