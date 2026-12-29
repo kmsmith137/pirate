@@ -1066,10 +1066,11 @@ def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
       - A pipeline file (class_name ChimePipeline) builds with its default rfi file, at CHIME's channel counts: with its
-        default dedispersion file, or with each of the dedispersion files if it has no default.
+        default dedispersion file, or with each of the dedispersion files if it has no default. An exception:
+        BonsaiSnrmapWeights refuses a dedispersion file with early triggers, and the check is that it does.
       - An rfi file (class_name RfiMaskPipeline) is read, for blocks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
-      - Any other file is a dedispersion config.
+      - Any other file is a dedispersion config, which ChimeDedisperser accepts.
 
     Some files are checked further:
 
@@ -1083,6 +1084,7 @@ def _check_config_files(verbose=False):
 
     import glob
     from . import BonsaiSnrmapWeights, ChimeDedisperser, ChimePipelineConfig
+    from ..pirate_pybind11 import DedispersionConfig
     from .utils import CHIME_DT_SAMPLE, read_yaml, source_configs_dir
 
     paths = sorted(glob.glob(os.path.join(source_configs_dir(), '*.yml')))
@@ -1110,11 +1112,18 @@ def _check_config_files(verbose=False):
     assert (len(clippers) >= 2) and all(c == clippers[0] for c in clippers), \
         'the files configs/chimefrb/rfi_21_03_07_*.yml have different bad channels or clippers'
 
+    for path in dedispersion:
+        ChimeDedisperser(1, 16384, 1024, 4096, 0, DedispersionConfig.from_yaml(path))
+
     for path in pipelines:
-        has_default = (read_yaml(path)['default_files']['dedispersion'] is not None)
-        for dd in ([None] if has_default else dedispersion):
-            config = ChimePipelineConfig.from_files(path, dedispersion=dd)
-            chain = config.build_chain()
+        d = read_yaml(path)
+        bonsai = any(t.get('class_name') == 'BonsaiSnrmapWeights' for t in d['transforms'])
+        for dd in ([None] if (d['default_files']['dedispersion'] is not None) else dedispersion):
+            c = ChimePipelineConfig.from_files(path, dedispersion=dd)
+            if bonsai and any(pt.num_early_triggers for pt in c.dedispersion_config.primary_trees):
+                _expect_raise(ValueError, c.build_chain, match='expected no early triggers')
+            else:
+                (config, chain) = (c, c.build_chain())
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
 

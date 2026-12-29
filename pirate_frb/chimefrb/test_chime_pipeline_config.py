@@ -154,7 +154,7 @@ def _check_errors(tmp):
     """Every error in the texts, by its message."""
     from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 
-    dd = CHIME_CONFIG_YAML.format(subband_counts=[0, 0, 0, 0, 1])                     # 4096 samples per chunk
+    dd = CHIME_CONFIG_YAML['dedisperser_nosb.yml']                                    # 4096 samples per chunk
     rfi = 'class_name: RfiMaskPipeline\ntransforms:\n- {class_name: RfiMaskExtractor}\n'
     good = textwrap.dedent("""\
         class_name: ChimePipeline

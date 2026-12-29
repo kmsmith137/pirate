@@ -366,11 +366,10 @@ def _check_startup(rng, ad, plan, nbins=None, max_nbins=8):
 
 
 def chime_configs():
-    """The two committed CHIME configs, as in test_chime_dedisperser.test_chime_configs(), from
+    """The two committed CHIME configs without early triggers (which ChimeTreeAdapter refuses), from
     the in-code copy (the files are not packaged): {name: config}."""
     from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-    return {name: DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML.format(subband_counts=sbc))
-            for (name, sbc) in [('nosb', [0,0,0,0,1]), ('sb', [0,0,0,3,1])]}
+    return {name: DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[f'dedisperser_{name}.yml']) for name in ('nosb', 'sb')}
 
 
 def _test_startup(rng, chime=False):

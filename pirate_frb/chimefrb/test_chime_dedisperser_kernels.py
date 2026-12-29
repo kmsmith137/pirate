@@ -9,11 +9,10 @@ The chain, for each target config, is::
         -> GpuSbDedispersionKernel -> sb_out -> GpuPeakFindingKernel  (per tree)
                                             -> GpuPfSquare
 
-and the target configs are configs/dedispersion/chime.yml in float32, at 4096-sample chunks
-of CHIME's 0.98304 ms samples and one beam, with the ring buffer entirely on the GPU
-(max_gpu_clag 10000), for two subband vectors: [0,0,0,0,1] (no subbands) and [0,0,0,3,1]
-(three overlapping half-bands plus the full band). They are written out below rather than
-read from configs/, which is not packaged with pirate_frb.
+and the target configs are the dedispersion files in configs/chimefrb/: 4096-sample chunks of
+CHIME's 0.98304 ms samples, float32, one beam, the ring buffer entirely on the GPU. They are
+written out below (CHIME_CONFIG_YAML) rather than read from configs/, which is not packaged with
+pirate_frb. test_chime_dedisperser.test_chime_configs() checks that the two agree.
 
 Nothing is launched: the check constructs and allocates every kernel, which is enough to
 fail, with the kernel registry's message, if a row is missing from makefile_helper.py.
@@ -28,7 +27,14 @@ from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel, GpuPe
 from ..utils import atomic_print
 
 
-CHIME_CONFIG_YAML = """
+def _config_yaml(subband_counts, num_early_triggers, wt_time_downsampling):
+    """A dedispersion config of configs/chimefrb/, as yaml text. The last two arguments are lists with one
+    element per primary tree."""
+
+    trees = [f'  - {{num_early_triggers: {e}, max_width: {w}, wt_dm_downsampling: 64, wt_time_downsampling: {t}}}'
+             for (e, w, t) in zip(num_early_triggers, [32, 16, 8, 4], wt_time_downsampling)]
+
+    return f"""
 zone_nfreq: [16384]
 zone_freq_edges: [400, 800]
 time_sample_ms: 0.98304
@@ -37,10 +43,7 @@ time_samples_per_chunk: 4096
 dtype: float32
 frequency_subband_counts: {subband_counts}
 primary_trees:
-  - {{num_early_triggers: 0, max_width: 32, wt_dm_downsampling: 64, wt_time_downsampling: 64}}
-  - {{num_early_triggers: 0, max_width: 16, wt_dm_downsampling: 64, wt_time_downsampling: 64}}
-  - {{num_early_triggers: 0, max_width:  8, wt_dm_downsampling: 64, wt_time_downsampling: 64}}
-  - {{num_early_triggers: 0, max_width:  4, wt_dm_downsampling: 64, wt_time_downsampling: 64}}
+""" + '\n'.join(trees) + """
 beams_per_gpu: 1
 beams_per_batch: 1
 num_active_batches: 1
@@ -48,7 +51,14 @@ future_write_max_samples: 0
 max_gpu_clag: 10000
 """
 
-SUBBAND_COUNTS = [ [0,0,0,0,1], [0,0,0,3,1] ]
+
+# The dedispersion files in configs/chimefrb/: {filename: yaml text}. No subbands; three overlapping half-bands plus the
+# full band; 16 subbands and early triggers.
+CHIME_CONFIG_YAML = {
+    'dedisperser_nosb.yml': _config_yaml([0,0,0,0,1], [0,0,0,0], [64,64,64,64]),
+    'dedisperser_sb.yml': _config_yaml([0,0,0,3,1], [0,0,0,0], [64,64,64,64]),
+    'dedisperser_sb2_et_wt64.yml': _config_yaml([0,5,7,3,1], [0,1,2,3], [512,256,128,64]),
+}
 
 
 def _construct(tag, what, cls, *args):
@@ -60,9 +70,10 @@ def _construct(tag, what, cls, *args):
         raise RuntimeError(f'test_chime_dedisperser_kernels: {tag}: {what}: {e}') from e
 
 
-def _check_config(subband_counts):
-    tag = f'chime.yml, float32, subbands={subband_counts}'
-    config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML.format(subband_counts=subband_counts))
+def _check_config(tag):
+    """'tag' is a key of CHIME_CONFIG_YAML."""
+
+    config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[tag])
     plan = DedispersionPlan(config)
     npri = plan.num_primary_trees
     B = plan.beams_per_batch
@@ -117,5 +128,5 @@ def test_chime_dedisperser_kernels(iteration=0):
     if iteration != 0:
         return
 
-    for subband_counts in SUBBAND_COUNTS:
-        _check_config(subband_counts)
+    for name in CHIME_CONFIG_YAML:
+        _check_config(name)

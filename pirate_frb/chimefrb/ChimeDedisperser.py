@@ -200,9 +200,9 @@ class ChimeDedisperser(GpuPythonTransform):
     ``max_gpu_clag``), and give every tree a stage-2 ``dd_rank >= 3``. The constructor lists
     every problem before raising.
 
-    **Memory.** At CHIME's size, 6.1 GB (no subbands) or 7.3 GB (half-bands). The ring buffer (4.2 GB) is
-    a pstate array of the context, and ``sb_out`` (0.8 GB with no subbands) is scratch. The kernels have
-    memory of their own (about 1 GB), which is not in the context: it is allocated by
+    **Memory.** At CHIME's size, 6.1 GB (no subbands), 7.3 GB (half-bands), or 9.8 GB (16 subbands and early
+    triggers). The ring buffer (4.2 GB) is a pstate array of the context, and ``sb_out`` (0.8, 1.9 or 4.3 GB) is
+    scratch. The kernels have memory of their own (about 1 GB), which is not in the context: it is allocated by
     ``declare_arrays()``, i.e. when the context is constructed. The constructor allocates nothing.
 
     In a yaml file::

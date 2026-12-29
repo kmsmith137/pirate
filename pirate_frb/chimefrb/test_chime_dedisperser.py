@@ -6,7 +6,7 @@ test_normalized_mean_square(), described at the end), which runs the test body o
 random config. test_chime_dedisperser_random() also checks that no memory is allocated on a CUDA
 device other than the one the transform was built on (with two or more
 GPUs). The same body, test_chime_dedisperser(), is run
-by hand on the two CHIME configs, since at that size the CPU reference takes minutes::
+by hand on the CHIME configs, since at that size the CPU reference takes minutes::
 
     from pirate_frb.chimefrb.test_chime_dedisperser import test_chime_configs
     test_chime_configs('configs/chimefrb', nchunks=8)
@@ -287,6 +287,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
             # bit for bit in 100 random draws and at CHIME's size with no subbands; with CHIME's
             # half-bands, 1-10 ulp in a few percent of elements, all of them won by the full
             # band (any profile), so the two kernels round the full band's rows differently.
+            # With 16 subbands, the same for the full band and some of the wider subbands.
             n = int(tree.primary_tree_index) + int(tree.tree_rank)
             (epsabs, epsrel) = peak_finding_test_tolerance(np.float32, n,
                                                            float(np.max(np.abs(ref_coarse_snr))))
@@ -583,14 +584,13 @@ def test_normalized_mean_square(iteration=0, rng=None):
 
 
 def test_chime_configs(config_dir, nchunks=8, sophistication=None):
-    """test_chime_dedisperser() on the two committed CHIME configs, by hand.
+    """test_chime_dedisperser() on the committed CHIME configs, by hand.
 
-    'config_dir' is the directory holding dedisperser_nosb.yml and dedisperser_sb.yml
-    (configs/chimefrb/ in the source tree, which is not packaged). First asserts that each file
-    loads to the same config as the in-code copy in test_chime_dedisperser_kernels.py, so that
-    the two cannot drift apart.
+    'config_dir' is the directory with the dedispersion files (configs/chimefrb/ in the source tree,
+    which is not packaged). First asserts that each file loads to the same config as the in-code
+    copy in test_chime_dedisperser_kernels.py, so that the two cannot drift apart.
 
-    Each config takes 6 or 7 GB of GPU memory for ChimeDedisperser (twice that in a draw with a
+    Each config takes 6 to 10 GB of GPU memory for ChimeDedisperser (twice that in a draw with a
     second one), and 5.6 GB for the GpuDedisperser beside it. Returns {filename:
     test_chime_dedisperser()'s dict, plus 'seconds'}.
     """
@@ -601,10 +601,9 @@ def test_chime_configs(config_dir, nchunks=8, sophistication=None):
     from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 
     ret = {}
-    for (name, subband_counts) in [('dedisperser_nosb.yml', [0,0,0,0,1]),
-                                   ('dedisperser_sb.yml', [0,0,0,3,1])]:
+    for (name, text) in CHIME_CONFIG_YAML.items():
         config = DedispersionConfig.from_yaml(os.path.join(config_dir, name))
-        ref = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML.format(subband_counts=subband_counts))
+        ref = DedispersionConfig.from_yaml_string(text)
         assert config.to_yaml_string() == ref.to_yaml_string(), \
             f'{name} differs from the in-code copy in test_chime_dedisperser_kernels.py'
 

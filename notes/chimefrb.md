@@ -396,11 +396,10 @@ it runs `GpuPeakFindingKernel` and `GpuPfSquare` on `sb_out`. `GpuDedisperser` f
 half into `CoalescedDdKernel2`, which never writes `sb_out`, so it cannot give the estimator its
 input: the mean square of the unweighted peak-finder output, from `GpuPfSquare`. The price is speed, which does not matter offline: at CHIME's size, 11.6 ms of GPU time
 per 4096-sample chunk (4.03 s of data) with no subbands, and 18.4 ms with half-bands, against 8.1
-and 8.9 ms for `GpuDedisperser`.
+and 8.9 ms for `GpuDedisperser`. With 16 subbands and early triggers (`dedisperser_sb2_et_wt64.yml`), it is 33 ms.
 
 The config must be float32 (the subband kernel is float32-only), with one beam and the
-whole ring buffer on the GPU, as `configs/chimefrb/dedisperser_nosb.yml` and `dedisperser_sb.yml`
-are. The input is highest frequency first, as the mask filler writes it. The transform reads the block's unpadded part in
+whole ring buffer on the GPU, as the files `configs/chimefrb/dedisperser_*.yml` are. The input is highest frequency first, as the mask filler writes it. The transform reads the block's unpadded part in
 place (`GpuTreeGriddingKernel` takes a frequency stride), and changes neither the intensity nor the mask. It takes the
 peak-finding weights from the globals `snrmap_weights_{i}`, and doesn't care which transform has created them: another way to compute weights
 is another transform. The weights are copied into the kernel's strided layout with cupy, on the launch stream
@@ -410,8 +409,8 @@ block. Nothing synchronizes. The ring buffer is a pstate array, but the kernels 
 is allocated when the context is constructed. The test, in `test --cfrb` and by hand at CHIME size, feeds the same input and
 weights, changing from block to block, to the float32 `GpuDedisperser`, and to `ReferenceDedisperser`,
 which also checks `sb_out`, and the output variance through `ReferencePfSquare`. The `coarse_snr` of
-`GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with half-bands,
-where the two kernels round the full band's rows differently.
+`GpuDedisperser` agrees bit for bit with no subbands, and to a few float32 ulp with subbands,
+where the two kernels round the rows of some wide subbands differently.
 
 What connects the estimator to the dedisperser is `ChimeTreeAdapter`
 (`pirate_frb/chimefrb/ChimeTreeAdapter.py`, host-side python). The estimator keeps bonsai's

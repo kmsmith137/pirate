@@ -1,0 +1,46 @@
+# Dedispersion config for ChimeDedisperser (pirate_frb.chimefrb), with 16 frequency subbands and
+# early triggers.
+#
+# The trees and subbands are those of configs/dedispersion/chime_sb2_et.yml. Each field that
+# differs from that file has a comment saying why. For documentation on the file format, see
+# configs/dedispersion/chord_sb2_et.yml.
+#
+# It doesn't work with BonsaiSnrmapWeights (the pipelines pipeline_fake_bonsai*.yml), which
+# refuses early triggers.
+
+zone_nfreq: [16384]
+zone_freq_edges: [400, 800]
+
+# CHIME's real sample (chime_sb2_et.yml rounds it to 1.0), so that the trees' DM ranges are right.
+time_sample_ms: 0.98304
+
+# ChimeDedisperser runs GpuSbDedispersionKernel, which is float32-only (chime_sb2_et.yml: float16).
+dtype: float32
+
+# The block of the RFI removal, 4096 samples (4.03 s) (chime_sb2_et.yml: 2048).
+time_samples_per_chunk: 4096
+
+frequency_subband_counts: [0,5,7,3,1]
+
+# One beam per ChimeDedisperser (chime_sb2_et.yml: 200 beams, in batches of 2).
+beams_per_gpu: 1
+beams_per_batch: 1
+num_active_batches: 1
+
+# The ring buffer entirely on the GPU, which ChimeDedisperser requires (chime_sb2_et.yml: 3).
+max_gpu_clag: 10000
+
+# Dedispersion tree configuration follows.
+toplevel_tree_rank: 15
+
+# The peak finder's weights have one value per 64 trial DMs (the "wt64" in the filename) and per
+# 512 input samples. A primary tree works on data that are downsampled in time by 1, 2, 4, 8, and
+# wt_time_downsampling counts downsampled samples (chime_sb2_et.yml: 64 in all four).
+primary_trees:
+  - {num_early_triggers: 0, max_width: 32, wt_dm_downsampling: 64, wt_time_downsampling: 512}
+  - {num_early_triggers: 1, max_width: 16, wt_dm_downsampling: 64, wt_time_downsampling: 256}
+  - {num_early_triggers: 2, max_width:  8, wt_dm_downsampling: 64, wt_time_downsampling: 128}
+  - {num_early_triggers: 3, max_width:  4, wt_dm_downsampling: 64, wt_time_downsampling: 64}
+
+# ChimeDedisperser serves no WriteFiles requests, which this bounds (chime_sb2_et.yml: 235000).
+future_write_max_samples: 0

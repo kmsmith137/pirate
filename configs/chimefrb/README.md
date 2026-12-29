@@ -57,7 +57,7 @@ docstring of `ChimePipelineConfig`.
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
 
 ("Bonsai" is the CHIME search code of 2018. These pipelines use its method for the variance estimates and the weights, hence
-"fake-bonsai".)
+"fake-bonsai".) They don't work with the third dedispersion file, `dedisperser_sb2_et_wt64.yml`, which has early triggers.
 
 ## The files, one by one
 
@@ -188,6 +188,20 @@ The old json file has no mask filler and no weights, since these were steps of b
 **How to create them.** From `configs/dedispersion/chime.yml`. Every field that differs has a comment that says why. The two files only
 differ in `frequency_subband_counts`.
 
+### `dedisperser_sb2_et_wt64.yml`
+
+**What it is.** A dedispersion config with 16 frequency subbands, which overlap and have different widths, and with early
+triggers: the trees and subbands of `configs/dedispersion/chime_sb2_et.yml`. An early trigger is an additional tree that only
+uses the upper part of the band, so that a pulse with a high DM is found before it reaches the lowest frequencies. There are 10
+trees instead of 4, and the dedisperser needs about 10 GB of GPU memory instead of 7.
+
+**When to use it.** With a pipeline whose weights can handle early triggers. `BonsaiSnrmapWeights` can't, and says so, so none of the
+`pipeline_fake_bonsai*.yml` works with this file.
+
+**How to create it.** From `configs/dedispersion/chime_sb2_et.yml`. Every field that differs has a comment that says why. The name
+says how fine the grid of the peak finder's weights is: `wt64` means one weight per 64 trial DMs. In time, there is one weight per 512
+input samples, in every tree. (A finer grid needs another file, not another value here.)
+
 ## What must be changed together
 
 - **The bad channels and the 108 clippers** are the same in both rfi files, and the test below checks that they are the same in all
@@ -208,7 +222,7 @@ differ in `frequency_subband_counts`.
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
-  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the two files.
+  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the three files.
 
 If a transform gets a new parameter, all files with this transform need it. The test below names them.
 
@@ -219,9 +233,9 @@ OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a 
 ```
 
 This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the pipeline
-file has one). It also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New files are included without
-further changes. The test finds wrong or missing parameters, and what the list above says is checked. It doesn't search any data. For
-that:
+file has one). The exception is `BonsaiSnrmapWeights` with early triggers, which must be refused. The test also reads every rfi file, for
+blocks of 4096 samples and a postpadding of 1024. New files are included without further changes. The test finds wrong or missing
+parameters, and what the list above says is checked. It doesn't search any data. For that:
 
 ```
 pirate_frb cfrb time_pipeline PIPELINE_YML --dedispersion DEDISPERSION_YML      # speed, on random data
