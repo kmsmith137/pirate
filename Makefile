@@ -450,6 +450,7 @@ PYFILES = \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
   pirate_frb/chimefrb/ReferenceBonsaiMaskFillingKernel.py \
+  pirate_frb/chimefrb/ReferenceCautiousDetrender.py \
   pirate_frb/chimefrb/ReferenceCautiousVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceIntensityClipper.py \
   pirate_frb/chimefrb/ReferenceJointDetrender.py \
@@ -494,6 +495,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_bonsai_mask_filler.py \
   pirate_frb/chimefrb/test_bonsai_mask_filling_kernel.py \
   pirate_frb/chimefrb/test_bonsai_snrmap_weights.py \
+  pirate_frb/chimefrb/test_cautious_detrender.py \
   pirate_frb/chimefrb/test_cautious_variance_estimator.py \
   pirate_frb/chimefrb/test_chime_dedisperser.py \
   pirate_frb/chimefrb/test_chime_dedisperser_kernels.py \

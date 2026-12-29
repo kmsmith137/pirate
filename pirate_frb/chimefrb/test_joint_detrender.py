@@ -53,6 +53,7 @@ other. It is written in C++ (JointSplineFit::test_output_forms() in JointSplineF
 """
 
 import numpy as np
+import scipy.linalg
 import yaml
 
 from . import GpuJointDetrender, Pipeline, PipelineContext, RfiMaskPipeline
@@ -226,7 +227,11 @@ class DenseProjection:
 
         self.Uk = np.zeros((B.shape[0], 0))
         if B.shape[1] > 0:
-            (U, s, _) = np.linalg.svd(B, full_matrices=False)
+            try:
+                (U, s, _) = np.linalg.svd(B, full_matrices=False)
+            except np.linalg.LinAlgError:
+                # numpy's driver (gesdd) fails for a rare matrix ("SVD did not converge"). This one is slower, and does not.
+                (U, s, _) = scipy.linalg.svd(B, full_matrices=False, lapack_driver='gesvd')
             self.Uk = U[:, s**2 > rcond * s[0]**2]
 
     def apply(self, d):

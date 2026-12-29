@@ -90,6 +90,10 @@ from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrend
 # The numpy reference of the running variance per channel: the joint detrender's fit, and bonsai's variance estimator.
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 
+# The numpy reference of the detrender that uses these variances: a mask fill, every channel scaled to a slowly varying
+# variance, and a second detrender with equal weights.
+from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
+
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform).
 from .RfiMaskExtractor import RfiMaskExtractor
