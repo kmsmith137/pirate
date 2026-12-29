@@ -30,7 +30,7 @@ yaml round trip and the keys it refuses, the constructor's checks, a forced conv
 (a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and
 ``mask_if_unconverged``, and running inside a Pipeline and an RfiMaskPipeline. GpuJointDetrender is
 never put in the random chains of the container and driver tests (test_pipeline,
-test_chime_pre_dedisperser), whose comparisons are bitwise.
+test_chime_pipeline), whose comparisons are bitwise.
 
 ``test_joint_detrender_kernels()`` checks GpuJointDetrender's CUDA kernels against the
 reference: random chains of blocks with the kernels' pstate carried, compared block by block

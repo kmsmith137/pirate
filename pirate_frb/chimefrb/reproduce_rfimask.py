@@ -1,5 +1,5 @@
 """The 'pirate_frb cfrb reproduce_rfimask' subcommand: rerun an acquisition's RFI chain on
-the GPU, with ChimePreDedisperser, and compare the mask with the one the CHIME L1 server
+the GPU, with ChimePipeline, and compare the mask with the one the CHIME L1 server
 saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
@@ -7,7 +7,7 @@ old code, and whose file rules and report format this follows so that the two re
 side: the files must be consecutive, they are trimmed at either end to whole blocks aligned
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
 of the four (saved, new) x (masked, unmasked) combinations. With a chain whose nt_postpadding is
-not 0, the last block has no postpadding and is not processed (see ChimePreDedisperser): its
+not 0, the last block has no postpadding and is not processed (see ChimePipeline): its
 files are listed, and not compared. A chain that ends in a mask filler (as those in
 configs/chimefrb/ do) runs it too, at the files' sample length; it does not change the masks, which
 are taken before it.
@@ -93,7 +93,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     if not None, and its sample length (for a mask filler) that of the first file. The files of
     the last block are not compared if the chain has postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePreDedisperser, Pipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, Pipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from ..core import SlabAllocator
 
@@ -101,7 +101,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
 
     # The first file's header fixes the chunk length, the channel counts and the sample length,
     # which the chain is built for: the RFI mask has one channel per coarse channel. Every later
-    # file must match (ChimePreDedisperser checks).
+    # file must match (ChimePipeline checks).
     md = AssembledChunk.from_msgpack(os.path.join(acqdir, pairs[0][0]), metadata_only=True)
 
     # The chain's transforms keep GPU memory from their construction, on the current device,
@@ -133,7 +133,10 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     # GPU arrays, so no other code needs to know which stream it is.
     with cp.cuda.Device(gpu):
         stream = cp.cuda.Stream(non_blocking=True)
-    cpd = ChimePreDedisperser(chain, prescale, stream=stream, cuda_device_id=gpu)
+    pipe = ChimePipeline(chain, prescale, stream=stream, cuda_device_id=gpu)
+    if not pipe.has_rfimask:
+        raise ValueError(f'{yaml_file}: the chain has no RfiMaskExtractor, so there is no RFI mask to compare. Add one at'
+                         f' the point of the chain where the mask is to be taken')
 
     # The producer: files -> chunks -> the driver, passing each file's saved mask to the
     # consumer through a queue (the chunk itself is dropped once put_chunk() returns).
@@ -149,11 +152,11 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
                         raise ValueError(f'{chunk.filename}: no RFI mask saved (nrfifreq={chunk.nrfifreq});'
                                          f' the L1 server that wrote this acquisition was not saving masks')
                     saved_masks.put(np.array(chunk.rfi_mask))
-                    cpd.put_chunk(chunk)
-            cpd.finish()
+                    pipe.put_chunk(chunk)
+            pipe.finish()
         except BaseException as e:
             producer_error.append(e)
-            cpd.stop(e)
+            pipe.stop(e)
 
     t0 = time.time()
     thread = threading.Thread(target=producer, name='reproduce_rfimask_producer')
@@ -165,7 +168,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     nfiles_done = 0
     try:
         while True:
-            new = cpd.get_rfimask()
+            new = pipe.get_rfimask()
             if new is None:
                 break
             saved = saved_masks.get()
@@ -193,7 +196,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     except BaseException as e:
         # Wake the producer, which may be blocked in put_chunk() waiting for masks that this
         # thread will no longer take: without this, join() below would wait forever.
-        cpd.stop(e)
+        pipe.stop(e)
         raise
     finally:
         thread.join()
@@ -202,7 +205,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     if producer_error:
         raise producer_error[0]
     # The files whose block was not processed (the last block, with postpadding) have no mask.
-    ndropped = cpd.nchunks_dropped
+    ndropped = pipe.nchunks_dropped
     if nfiles_done + ndropped != len(names):
         raise RuntimeError(f'got {nfiles_done} masks for {len(names)} files, of which {ndropped} were dropped')
     ncompared = len(names) - ndropped

@@ -284,7 +284,7 @@ class ToyGlobalSource(GpuPythonTransform):
 class ToyStatefulTransform(GpuPythonTransform):
     """A deterministic transform that keeps state between blocks (pstate), for the tests of the
     code that carries that state: the containers (test_pipeline.py) and the drivers
-    (test_chime_pre_dedisperser.py, test_chime_offline_dedisperser.py). It is not an RFI
+    (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an RFI
     algorithm.
 
     The state is one float32 number s per (beam, channel) row, zero at the start of a stream.
@@ -347,7 +347,7 @@ class ToyStatefulTransform(GpuPythonTransform):
 class ToyClockTransform(GpuPythonTransform):
     """A deterministic transform whose output depends on the block's beam ids and ``t0``
     (see :class:`PipelineContext`), for the tests that check that the right ones reach a chain: the
-    drivers' (test_chime_pre_dedisperser.py, test_chime_offline_dedisperser.py). It is not an
+    drivers' (test_chime_pipeline.py, test_chime_offline_dedisperser.py). It is not an
     RFI algorithm.
 
     A launch adds c(beam_ids[b], t0 + t) to the intensity of beam b at time t (counted from the

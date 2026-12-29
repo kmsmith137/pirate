@@ -36,7 +36,7 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask fil
 :width: 100%
 :class: chimefrb-classes
 
-* - [`ChimePreDedisperser`](ChimePreDedisperser.md)
+* - [`ChimePipeline`](ChimePipeline.md)
   - Drives a stream of chunks through decode and the RFI chain; hands back one RFI mask per chunk, and, with a chain that ends in the mask filler, the dedisperser's input *x*<sub>*ft*</sub> (a view of the chain's block). Also used alone by `pirate_frb cfrb reproduce_rfimask`.
 * - &emsp;&#8627;&nbsp;[`ChimeDequantizationKernel`](ChimeDequantizationKernel.md)
   - *Helper.* Decodes one block of data files into the intensity (times the prescale) and the RFI mask that the RFI chain runs on. A coarse channel is masked where any of its fine channels is missing.
@@ -137,7 +137,7 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 :class: chimefrb-classes
 
 * - [`ChimeOfflineDedisperser`](ChimeOfflineDedisperser.md)
-  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePreDedisperser`, with a chain that ends in the mask filler, followed by `BonsaiSnrmapWeights`, and `ChimeDedisperser`, into a run directory. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
+  - One beam of saved data end to end (`pirate_frb cfrb run_acq`): `ChimePipeline`, with a chain that ends in the mask filler, followed by `BonsaiSnrmapWeights`, and `ChimeDedisperser`, into a run directory. The data are preceded by a time-reversed prelude, whose length the chain's `prelude_timescale` sets.
 * - &emsp;&#8627;&nbsp;[`ChimeRunWriter`](ChimeRunWriter.md)
   - *Helper.* Writes the run directory's per-chunk arrays (triggers, weights, trigger mask, estimator state).
 ```
@@ -257,7 +257,7 @@ BonsaiSnrmapWeights
 ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser
-ChimePreDedisperser
+ChimePipeline
 ChimeRunningWeights
 ChimeRunReader
 ChimeRunWriter

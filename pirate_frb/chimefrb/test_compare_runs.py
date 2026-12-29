@@ -664,7 +664,7 @@ def test_end_to_end(iteration=0, rng=None):
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
     from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, with_filler
-    from .test_chime_pre_dedisperser import copy_chain
+    from .test_chime_pipeline import copy_chain
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
@@ -755,14 +755,18 @@ def test_end_to_end(iteration=0, rng=None):
         (rc, rcut) = (ChimeRunReader(dirs['c']), ChimeRunReader(dirs['a']).first_chunks(nc))
         assert rc.files() == rcut.files(), tag
         if c_is_prefix:
-            for name in ('filler', 'record', 'rfimask'):
+            for name in ('filler', 'record') + (() if (rc.rfimask() is None) else ('rfimask',)):
                 _bitwise_equal(getattr(rc, name)(), getattr(rcut, name)(), f'{tag}: {name}')
             for itree in range(rc.ntrees):
                 for name in ('trigger_mask', 'weights', 'nmsq', 'omega', 'm', 'vhat', 'argmax_token'):
                     _bitwise_equal(getattr(rc, name)(itree), getattr(rcut, name)(itree), f'{tag}: tree {itree}: {name}')
                 _bitwise_equal(rc.coarse_snr(itree, masked=False), rcut.coarse_snr(itree, masked=False), f'{tag}: tree {itree}: coarse_snr')
             assert rc.trigger_mask_percentage() == rcut.trigger_mask_percentage(), tag
-            assert list(res['frontend']['masks']['counts'][1:3]) == [0, 0], (tag, res['frontend']['masks']['counts'])
+            masks = res['frontend']['masks']
+            if rc.rfimask() is None:       # the chain has no RfiMaskExtractor
+                assert masks['missing'] == ['A', 'B'], (tag, masks)
+            else:
+                assert list(masks['counts'][1:3]) == [0, 0], (tag, masks['counts'])
             assert all(e['matched'] for recs in res['events'].values() for e in recs), tag
 
         # Pirate against its own triggers in the old format: every event matches, with equal values.

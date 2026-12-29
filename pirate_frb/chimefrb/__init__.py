@@ -81,7 +81,7 @@ from .ReferenceJointDetrender import ReferenceJointDetrender
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
-# GpuPythonTransform); a chain reproducing the old real-time mask has exactly one.
+# GpuPythonTransform).
 from .RfiMaskExtractor import RfiMaskExtractor
 
 # The two pipeline classes that run transforms. Nothing from utils.py is re-exported either
@@ -91,10 +91,9 @@ from .GpuContainerBase import GpuContainerBase
 from .Pipeline import Pipeline
 from .RfiMaskPipeline import RfiMaskPipeline
 
-# The driver: a stream of AssembledChunks in, one RFI mask per chunk out, with the chain and the
-# GPU in between; with a chain that ends in the mask filler, the chain's output is the
-# dedisperser's input. Not a transform.
-from .ChimePreDedisperser import ChimePreDedisperser
+# The driver: runs a chain on a stream of AssembledChunks. The results are the chain's globals, and
+# one RFI mask per chunk. Not a transform.
+from .ChimePipeline import ChimePipeline
 
 # Bonsai's running variance estimator, which normalizes the dedisperser's output (python, host
 # only): the beam's variance record, and one estimator per tree. The record's entries are

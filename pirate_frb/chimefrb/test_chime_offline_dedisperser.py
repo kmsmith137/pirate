@@ -2,7 +2,7 @@
 
 Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU.
 
-A random small config, a random chain (test_chime_pre_dedisperser.random_chain(), with a random
+A random small config, a random chain (test_chime_pipeline.random_chain(), with a random
 postpadding of p chunks, 0 half of the time) ending in a BonsaiMaskFiller with the drawn seed
 and a reweighting timescale (= its prelude timescale, except as below) of a few blocks, and a
 few blocks of random chunks (its make_chunk_sequence()) go through
@@ -31,7 +31,8 @@ postpadding, is not processed (N-1 of the N data blocks are):
     weights are those of the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
-    does not save it, and the reader gives None). The trigger mask is equal in every block and tree in which
+    does not save it, and in a fifth the chain has no extractor: the reader then gives None, and without an
+    extractor the counts are None too). The trigger mask is equal in every block and tree in which
     m is positive everywhere; otherwise more rows can be masked by hand, but not fewer (see
     test_bonsai_snrmap_weights.py). The chunks have stationary statistics, and
     there are enough blocks, that the estimator's weights become nonzero within the run;
@@ -87,7 +88,7 @@ def _draw_case(rng):
     from .ChimeOfflineDedisperser import NANOSECONDS_PER_FPGA_COUNT
     from .ChimeTreeAdapter import ChimeTreeAdapter
     from .ChimeTransferMatrix import ChimeTransferMatrix
-    from .test_chime_pre_dedisperser import (make_chunk_sequence, random_chain, random_coarse_geometry,
+    from .test_chime_pipeline import (make_chunk_sequence, random_chain, random_coarse_geometry,
                                              random_postpadding_chunks)
 
     for _ in range(200):
@@ -153,12 +154,12 @@ def _draw_case(rng):
 
 
 def with_filler(config, chain, tau, seed, prelude_timescale=None):
-    """'chain' followed by a BonsaiMaskFiller (test_chime_pre_dedisperser.append_filler()), the
+    """'chain' followed by a BonsaiMaskFiller (test_chime_pipeline.append_filler()), the
     chain a ChimeOfflineDedisperser runs: at the config's sample length (as run_acq reads a chain
     file), bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), the given
     prelude_timescale (tau if None), and 'seed'."""
     from . import BonsaiMaskFiller
-    from .test_chime_pre_dedisperser import append_filler
+    from .test_chime_pipeline import append_filler
     G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
     ptau = tau if (prelude_timescale is None) else prelude_timescale
     return append_filler(chain, BonsaiMaskFiller(*G, config.time_sample_ms * 1e-3, 200.0, tau, ptau, seed))
@@ -167,8 +168,8 @@ def with_filler(config, chain, tau, seed, prelude_timescale=None):
 def _mask_diff(new, saved, reverse):
     """Mask samples where the chain's masks of a block ('new', bit-packed) differ from the
     files' saved masks, reversed in time first if 'reverse'; None if a saved mask is missing or
-    has another shape."""
-    if any((b is None) or (np.shape(b) != a.shape) for (a, b) in zip(new, saved)):
+    has another shape, or if 'new' is empty (a chain without extractor)."""
+    if (not new) or any((b is None) or (np.shape(b) != a.shape) for (a, b) in zip(new, saved)):
         return None
     n = 0
     for (a, b) in zip(new, saved):
@@ -207,7 +208,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     from . import AssembledChunk, BonsaiMaskFiller, BonsaiMaskFillingKernel, ChimeRunningWeights, Pipeline
     from .ChimeDedisperser import ChimeDedisperser, normalized_mean_square
     from .ChimeVarianceRingbuf import variance_record
-    from .test_chime_pre_dedisperser import OracleChain, decode_block
+    from .test_chime_pipeline import OracleChain, decode_block
     from .testutils import ToyGlobalSource, make_context
 
     chunks = [AssembledChunk.from_msgpack(fn) for fn in filenames]
@@ -355,7 +356,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_pre_dedisperser import copy_chain
+    from .test_chime_pipeline import copy_chain
 
     rng = _default_rng(rng)
     prelude = (rng.uniform() < 0.5)
@@ -462,7 +463,9 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
         assert f.provenance['input_path'] == acqdir, (tag, f.provenance['input_path'], acqdir)
         del f
 
-        assert None not in want['prelude_masks'] + want['masks'], tag      # the counts are compared
+        # The counts are compared, unless the chain has no extractor. Then there are none.
+        has_rfimask = (len(want['rfimask']) > 0)
+        assert all((n is not None) == has_rfimask for n in want['prelude_masks'] + want['masks']), tag
         if nprelude > 0:
             assert m['prelude']['nblocks'] == nprelude, tag
             assert m['prelude']['mask_mismatch_samples'] == want['prelude_masks'], \
@@ -473,7 +476,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             f"{tag}: data mask counts {m['data']['mask_mismatch_samples']}, by hand {want['masks']}"
 
         _bitwise_equal(run.filler(), np.stack(want['filler']), f'{tag}: filler')
-        if save_rfimask:
+        if save_rfimask and has_rfimask:
             _bitwise_equal(run.rfimask(), np.stack(want['rfimask']), f'{tag}: rfimask')
         else:
             assert run.rfimask() is None, tag

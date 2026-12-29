@@ -1622,17 +1622,17 @@ def _sec_chimefrb(rep, ndraw):
 
     # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
 
-    from ..chimefrb import test_chime_pre_dedisperser as cpdt
+    from ..chimefrb import test_chime_pipeline as cpt
 
-    rep.section('chimefrb ChimePreDedisperser test draws',
-                subtitle=f'{ndraw} draws each of test_chime_pre_dedisperser.random_run_geometry() and'
+    rep.section('chimefrb ChimePipeline test draws',
+                subtitle=f'{ndraw} draws each of test_chime_pipeline.random_run_geometry() and'
                          f' random_chain_layout() (with and without a sub-pipeline)',
-                consumer='test --cfrb: test_chime_pre_dedisperser, test_chime_offline_dedisperser (P only),'
+                consumer='test --cfrb: test_chime_pipeline, test_chime_offline_dedisperser (P only),'
                          ' test_compare_runs, test_show_run (through _draw_case)')
 
     (p0, pmid, pfull, partial, none) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
-        (_, cpb, p, nchunks) = cpdt.random_run_geometry(rng)
+        (_, cpb, p, nchunks) = cpt.random_run_geometry(rng)
         p0 += (p == 0)
         pmid += (0 < p < cpb)
         pfull += (p == cpb) and (p > 0)
@@ -1647,9 +1647,10 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_run_geometry: no block processed', none, ndraw, (1, 20),
              'too few chunks for one block and its postpadding: no mask at all')
 
-    (none_, outer, inner, clock) = (0, 0, 0, 0)
+    (none_, outer, inner, clock, no_ext) = (0, 0, 0, 0, 0)
     for _ in range(ndraw):
-        (toy, _, c) = cpdt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
+        (toy, extractor, c) = cpt.random_chain_layout(rng, bool(rng.uniform() < 0.5))
+        no_ext += (extractor is None)
         none_ += (toy is None)
         outer += (toy == 'outer')
         inner += (toy == 'inner')
@@ -1661,6 +1662,7 @@ def _sec_chimefrb(rep, ndraw):
              'its pstate array, declared two containers deep')
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
              'the driver must launch the chain with the block\'s own beam_id and t0')
+    rep.rate('random_chain_layout: no RfiMaskExtractor', no_ext, ndraw, (8, 35), 'nobody takes masks, and put_chunk() must not wait for that')
 
     # ---- ReferenceJointDetrender's problems
 

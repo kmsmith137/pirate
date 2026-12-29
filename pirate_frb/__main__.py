@@ -49,7 +49,7 @@ from .chimefrb import test_pipeline_context as chimefrb_ctx_tests
 from .chimefrb import test_pipeline as chimefrb_pipe_tests
 from .chimefrb import test_rfi_mask_extractor as chimefrb_rme_tests
 from .chimefrb import test_transform_geometry as chimefrb_geom_tests
-from .chimefrb import test_chime_pre_dedisperser as chimefrb_cpd_tests
+from .chimefrb import test_chime_pipeline as chimefrb_cp_tests
 from .chimefrb import test_chime_dedisperser_kernels as chimefrb_cdk_tests
 from .chimefrb import test_chime_variance_estimator as chimefrb_cve_tests
 from .chimefrb import test_chime_transfer_matrix as chimefrb_ctm_tests
@@ -400,8 +400,8 @@ def test(args):
             chimefrb_pipe_tests.test_pipeline(i)
             chimefrb_rme_tests.test_rfi_mask_extractor(i)
             chimefrb_geom_tests.test_transform_geometry(i)
-            chimefrb_cpd_tests.test_chime_pre_dedisperser(i)
-            chimefrb_cpd_tests.test_reproduce_rfimask(i)
+            chimefrb_cp_tests.test_chime_pipeline(i)
+            chimefrb_cp_tests.test_reproduce_rfimask(i)
             chimefrb_cdk_tests.test_chime_dedisperser_kernels(i)
             chimefrb_cve_tests.test_chime_variance_estimator(i)
             chimefrb_ctm_tests.test_chime_transfer_matrix(i)
@@ -2301,7 +2301,7 @@ def parse_cfrb_reproduce_rfimask(subparsers):
 
 def cfrb_reproduce_rfimask(args):
     """The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py: the same file rules and
-    the same report, with pirate's transforms driven by ChimePreDedisperser. Exit status 0 if
+    the same report, with pirate's transforms driven by ChimePipeline. Exit status 0 if
     the masks are identical, 2 if they differ, 1 on an error."""
     from .chimefrb.reproduce_rfimask import reproduce_rfimask
 

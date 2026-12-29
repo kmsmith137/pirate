@@ -1,13 +1,11 @@
-"""ChimePreDedisperser: runs a chimefrb transform chain on a stream of AssembledChunks, and
-hands back, one chunk at a time, the RFI mask the chain's RfiMaskExtractor produces. With a
-chain that ends in a mask filler, the chain's output is also the dedisperser's input.
+"""ChimePipeline: runs a chain of chimefrb transforms on a stream of AssembledChunks.
 
-The driver that turns the pieces of this subpackage into the front half of the old CHIME
-search: chunks in (AssembledChunkReader), decode (ChimeDequantizationKernel), the chain
-(Pipeline, normally ending in a mask filler), the mask out
-(RfiMaskExtractor), and the filled block to ChimeDedisperser. See the class docstring for the
-contract, and 'pirate_frb cfrb reproduce_rfimask' for the comparison against the masks the
-telescope saved.
+Chunks go in (e.g. from an AssembledChunkReader), are decoded on the GPU (ChimeDequantizationKernel), and are
+assembled into blocks, on which the chain is launched. The results are in the chain's global arrays. The class
+knows nothing about what the chain computes. See the class docstring.
+
+ChimeOfflineDedisperser uses it to search saved data, and 'pirate_frb cfrb reproduce_rfimask' to compare the
+RFI mask of a chain with the masks that the telescope saved. The test is test_chime_pipeline.py.
 """
 
 import threading
@@ -19,146 +17,110 @@ from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .RfiMaskExtractor import RfiMaskExtractor
 
 
-class ChimePreDedisperser:
-    """Runs a chimefrb transform chain on a stream of AssembledChunks, and hands back, one
-    chunk at a time, the RFI mask the chain's :class:`RfiMaskExtractor` produces. With a chain
-    that ends in a mask filler (:class:`BonsaiMaskFiller` or
-    :class:`MaskFillingJointDetrender`), the chain's output is also the input
-    of :class:`ChimeDedisperser`.
+class ChimePipeline:
+    """Runs a chain of transforms on one beam's stream of :class:`AssembledChunk` objects. Usage::
 
-    Chunks go in with :meth:`put_chunk`, masks come out with :meth:`get_rfimask`, each covering
-    one chunk's ``nt`` samples. Inside, the chunks are decoded into GPU blocks of intensity and
-    RFI mask, of the chain's geometry (see :class:`GpuTransform`): block k is the
-    ``chunks_per_block = pipeline.nt_unpadded // nt`` chunks starting at chunk
-    ``k * chunks_per_block`` (its unpadded part), followed by the ``chunks_postpadding =
-    pipeline.nt_postpadding // nt`` chunks after them (its postpadding, which the chain sees as
-    context), so that consecutive blocks overlap by the postpadding. The chain runs on a block
-    once its last postpadding chunk has arrived (with the block's ``beam_id`` and ``block_t0`` in
-    ``ctx.beam_ids`` and ``ctx.t0``: see :class:`PipelineContext`), and the extractor copies the mask of the
-    unpadded part to a global array, which :meth:`get_rfimask` copies to the host and cuts into the
-    chunks' masks. So chunks must arrive in time order, without gaps; the first
-    chunk of every block must start at a whole sample (``fpga_begin`` a multiple of
-    ``fpga_counts_per_sample``, as in every CHIME file), so that ``t0`` is exact; and by default
-    it must be aligned the way the CHIME L1 server aligned its 4096-sample blocks (``ichunk %
-    chunks_per_block == 0``, with ``ichunk = fpga_begin // (fpga_counts_per_sample * nt)``) --
-    all of which is checked, so that a mistake is an exception rather than a silently shifted
-    mask.
+        pipe = ChimePipeline(chain, 1.0e-4)          # constructs and allocates the chain's context, pipe.ctx
+        for chunk in chunks:                         # in time order
+            if pipe.put_chunk(chunk):                # True: a block was launched
+                snr = pipe.ctx.get_global('coarse_snr_0')
+                ...                                  # read the block's results, on the same CUDA stream
+        pipe.finish()
 
-    The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which
-    must be the chain's ``nfreq_rfi``, and a coarse channel is masked at a time sample if any
-    of its fine channels is missing there (see :class:`ChimeDequantizationKernel`).
+    The chain can be anything from RFI removal alone to a whole search. The class only knows its geometry (see
+    :class:`GpuTransform`), and that it may contain an :class:`RfiMaskExtractor`.
 
-    THE LAST BLOCK. With postpadding, a stream's last block never gets its postpadding, so it is
-    never processed: :meth:`finish` drops it, and any partial block, and :attr:`nchunks_dropped`
-    counts the chunks put whose masks will never come. A stream of N whole blocks thus gives the
-    masks of N-1 blocks (all N if ``nt_postpadding`` is 0).
+    **Blocks.** The chunks are decoded into GPU blocks of intensity and RFI mask. Block k is the
+    ``chunks_per_block = nt_unpadded // nt`` chunks starting at chunk ``k * chunks_per_block`` (its unpadded part),
+    followed by the ``chunks_postpadding = nt_postpadding // nt`` chunks after them (its postpadding, which the
+    chain sees as context), where ``nt`` is the number of samples in a chunk. So consecutive blocks overlap by the
+    postpadding, and a block is launched once its last postpadding chunk has arrived. With postpadding, a stream's
+    last block is never launched: :meth:`finish` drops it, and any partial block, and :attr:`nchunks_dropped` says how
+    many chunks that were.
 
-    THREADS. Meant for one producer thread calling ``put_chunk()`` and one consumer thread
-    calling ``get_rfimask()``. The two alternate block by block: the ``put_chunk()`` call that
-    launches a block's chain first waits until every mask of the previous block has been taken.
-    ``put_chunk()`` returns True when it launched a block, so a SINGLE thread can drive it -- put
-    chunks until ``put_chunk()`` returns True, then get ``chunks_per_block`` masks, and repeat --
-    but must keep that order: putting chunks until the next launch before taking the masks waits
-    for a consumer that never comes. (With postpadding, the first chunks of the next block are
-    put before a block launches, so "put a block, then take its masks" is not that order.) Errors
-    latch: after any failure every later call raises the same error, and :meth:`stop` wakes a
-    thread blocked in either call. Use it as a context manager to have ``stop()`` called on the
-    way out.
+    Chunks must arrive without gaps, and have the same parameters. The first chunk of every block must start at a whole
+    sample (``fpga_begin`` a multiple of ``fpga_counts_per_sample``, as in every CHIME file). By default, it must also be
+    aligned the way the CHIME L1 server aligned its 4096-sample blocks: ``ichunk % chunks_per_block == 0``, with
+    ``ichunk = fpga_begin // (fpga_counts_per_sample * nt)``. All of this is checked.
 
-    THE CONTEXT. A chain belongs to one :class:`PipelineContext`, ``ctx``, so it can't be used by anything
-    else, and a second stream of chunks needs a new chain. The class constructs the context, unless the caller
-    gives one (e.g. with globals of its own: :meth:`PipelineContext.create_global`). The caller can read
-    the chain's globals with ``ctx.get_global()``.
+    The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which must be the chain's
+    ``nfreq_rfi``. A coarse channel is masked at a time sample if any of its fine channels is missing there
+    (:class:`ChimeDequantizationKernel`).
 
-    THE PRELUDE. A stream can start with blocks that are only there to let slow transforms settle: see
-    ``is_prelude`` in :class:`PipelineContext`. Their chunks are put with ``put_chunk(chunk, prelude=True)``.
-    The class sets ``ctx.is_prelude`` and ``ctx.iblock`` before each launch.
+    **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
+    block to block. So a second stream of chunks (another beam, or data after a gap) needs a new chain and a new
+    ChimePipeline. Before each launch, the class sets ``ctx.beam_ids``, ``ctx.t0``, ``ctx.is_prelude`` and
+    ``ctx.iblock``.
 
-    DEDISPERSION. ``x``, the unpadded part of the chain's output (a view of ``intensity``, no copy), is what
-    :meth:`ChimeDedisperser.process_chunk` takes, if the chain ends in a mask filler, which leaves no
-    masked samples. A driver that dedisperses does::
+    **Prelude.** A stream can start with blocks that are only there to let slow transforms settle (see ``is_prelude`` in
+    :class:`PipelineContext`). Their chunks are put with ``put_chunk(chunk, prelude=True)``.
 
-        with stream:                             # or no 'with' at all: the default stream
-            cpd = ChimePreDedisperser(chain, 1.0e-4)    # a chain that ends in a BonsaiMaskFiller
-            ...                                  # and the ChimeDedisperser 'cd'
-            for chunk in chunks:
-                if cpd.put_chunk(chunk):         # True: a block's chain was launched
-                    cd.process_chunk(cpd.x)
-                    V = cpd.ctx.get_global('V')  # what the mask filler tells about the block
-                    ...
-                    masks = [cpd.get_rfimask() for _ in range(cpd.chunks_per_block)]
-            cpd.finish()                         # drops the last block, if it has no postpadding
+    **RFI masks.** If the chain has an RfiMaskExtractor with the default ``array_name`` (``has_rfimask``), its mask
+    can be taken with :meth:`get_rfimask`, one chunk at a time, in the format of the masks in CHIME's data files. Then
+    ALL masks of a block must be taken: the ``put_chunk()`` call that would launch the next block waits until they are.
+    There are two ways to do this:
 
-    STREAMS. All of the class's GPU work is queued on ``stream``: the constructor's argument,
-    or by default the cupy stream that is current when the class is built, as for
-    :class:`ChimeDedisperser`. The GPU arrays ``x``, ``intensity``, ``rfi_mask`` and the chain's globals
-    are valid ON THAT STREAM, from the ``put_chunk()`` that launches a block. So the simple
-    way to be correct is the one above: build the class, and run everything that reads its
-    arrays, on one stream. The ordering is then free, since the class's next writes are queued
-    behind that work. Work on any other stream is not ordered with respect to the class's, and
-    races it silently. Note that cupy's current stream is per thread: on a thread other than
-    the one that built the class, use ``with cpd.stream:``.
+    - On the same thread, as soon as ``put_chunk()`` has returned True::
 
-    - ``intensity``, ``rfi_mask`` and ``x`` (a view of ``intensity``) are overwritten from the
-      next ``put_chunk()`` on, which starts assembling the next block in the same arrays. So a
-      consumer on another thread must queue its work on them (e.g. the dedisperser's call)
-      before the producer's next ``put_chunk()``. (The chain modifies the postpadding in place,
-      so the next block's first chunks are decoded again then, from raw copies kept on the GPU,
-      rather than taken from the chain's output.)
-    - The chain's globals are overwritten by the ``put_chunk()`` that launches the NEXT block. That call
-      first waits until this block's masks are taken, so work queued on the producer thread
-      between the two calls is always in time, as above. A consumer on another thread would
-      have to queue its work before taking the block's last mask, and take its views of the globals
-      (``ctx.get_global()``) before the first block, since ``ctx`` is for one thread at a time.
+          if pipe.put_chunk(chunk):
+              masks = [pipe.get_rfimask() for _ in range(pipe.chunks_per_block)]
 
-    MEMORY. A chunk read the default way lives in unpinned host memory, and its copy to the
-    GPU is then staged by the CUDA runtime. Pinned chunks make the copies plain DMAs; the
-    simplest way to get them is a dummy-mode allocator handed to the reader,
-    ``AssembledChunkReader(paths, allocator=SlabAllocator('af_rhost'))``. Likewise on the way
-    out: ``get_rfimask(out=None)`` returns a pinned array (``cupyx.empty_pinned``), and a
-    caller allocating its own ``out`` can do the same. Neither is required.
+      Any later is too late: the ``put_chunk()`` that launches the next block would wait forever.
+    - On a second thread, which calls ``get_rfimask()`` until it returns None. This is the only method (besides
+      :meth:`stop`) that a second thread may call, and ``ctx`` is for the first thread only.
 
-    On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the arrays in the
-    chain's context, and the raw arrays of one chunk and of the postpadding's chunks (about 17 MB each
-    for CHIME). In pinned host memory: one block's RFI mask. The caller may drop a chunk as soon as
-    ``put_chunk()`` returns. Nothing else is buffered, which is what the block-by-block alternation above buys.
+    Without an extractor, there is nothing to take, and ``put_chunk()`` doesn't wait.
+
+    **CUDA streams.** Everything is queued on ``stream``: the constructor's argument, or by default the cupy stream
+    that is current when the class is built. The results of a block (``intensity``, ``rfi_mask``, and the chain's globals) are valid
+    on that stream, after the ``put_chunk()`` call that launched it, and until the next call of ``put_chunk()``. So the
+    simple way to be correct is to construct the class, and to run everything that reads its arrays, inside one
+    ``with stream:`` (or no ``with`` at all, i.e. on the default stream). The class's next writes are then queued behind
+    that work. Work on any other stream is not ordered with respect to the class's. (cupy's current stream is per
+    thread.) In detail, ``intensity`` and ``rfi_mask`` are overwritten by the next ``put_chunk()`` call, which starts to
+    assemble the next block in the same arrays, and the globals by the call that launches the next block.
+
+    **Errors** latch: after an exception in :meth:`put_chunk` or :meth:`get_rfimask`, every later call reports the same
+    error. :meth:`stop` wakes a thread that is blocked in either. Used as a context manager, the class calls ``stop()`` at the
+    end.
+
+    **Memory.** On the GPU: one (1, nfreq, nt_padded) block of intensity and its RFI mask, the chain's context, and the raw
+    arrays of one chunk and of the postpadding's chunks (about 17 MB each for CHIME). In pinned host memory: one block's
+    extracted RFI mask. The caller may drop a chunk as soon as ``put_chunk()`` returns. Chunks in pinned
+    memory make the copies to the GPU faster: ``AssembledChunkReader(paths, allocator=SlabAllocator('af_rhost'))``.
 
     Attributes (read-only):
 
-    - ``pipeline`` -- the chain, and ``ctx`` -- its PipelineContext.
+    - ``chain`` -- the constructor's argument, and ``ctx`` -- its PipelineContext.
     - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``,
       ``nt_padded`` -- the block's geometry, from the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
       1e-4 (its ``intensity_prescale``).
-    - ``stream`` (``cupy.cuda.Stream``) -- where everything runs; see STREAMS.
-    - ``x`` -- (1, nfreq, nt_unpadded) float32 cupy array, the view ``intensity[:, :,
-      :nt_unpadded]`` (its rows are strided when there is postpadding): the chain's output on
-      the current block's unpadded part (the last block launched), highest frequency first
-      (see DEDISPERSION).
+    - ``stream`` (``cupy.cuda.Stream``) -- where everything runs.
+    - ``cuda_device_id`` (int) -- the GPU, which is the chain's.
+    - ``has_rfimask`` (bool) -- whether the chain has an RfiMaskExtractor with the default ``array_name``.
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
-      nfreq_rfi, nt_padded//32) uint32 cupy array: the chain's output for the current block,
-      postpadding included. These are the block itself (see STREAMS).
+      nfreq_rfi, nt_padded//32) uint32 cupy array: the current block (the last one launched), as the chain has left it,
+      postpadding included.
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample (the first
-      of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first chunk: the
-      ``t0`` the chain gets, and the time reference of anything computed from the block. None
+      of its unpadded part), ``fpga_begin / fpga_counts_per_sample`` of its first chunk. None
       until the first block is launched.
     - ``nt``, ``chunks_per_block``, ``chunks_postpadding`` -- samples per chunk, chunks per
       block (its unpadded part) and chunks of postpadding; None until the first chunk, which
       fixes them (and the chunk parameters every later one must match).
     - ``nchunks_put``, ``nchunks_got``, ``nblocks_launched``, ``is_stopped``.
-    - ``nchunks_dropped`` -- the chunks put whose masks will never come (see THE LAST BLOCK):
-      0 until :meth:`finish` is called.
+    - ``nchunks_dropped`` -- the chunks put that are not in the unpadded part of any launched block: 0 until
+      :meth:`finish` is called.
     """
 
-    def __init__(self, pipeline, prescale, *, ctx=None, stream=None, check_alignment=True, cuda_device_id=None):
-        """Create a ChimePreDedisperser.
+    def __init__(self, chain, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
+        """Create a ChimePipeline.
 
         Parameters
         ----------
-        pipeline : GpuTransform
-            The chain, newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1`` that
-            contains an :class:`RfiMaskExtractor` with the default ``array_name``. Its
+        chain : GpuTransform
+            Newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1``. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
             nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
@@ -167,11 +129,8 @@ class ChimePreDedisperser:
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
             pass 1e-4 to reproduce the real-time masks, 1 to see whether they reproduce
             without it.
-        ctx : PipelineContext or None, optional
-            The context that was constructed from ``pipeline``, allocated, and not used yet. None means
-            that the class constructs one.
         stream : cupy.cuda.Stream or None, optional
-            Where all of the class's GPU work is queued (see STREAMS in the class docstring),
+            Where all of the class's GPU work is queued (see the class docstring),
             on the device ``cuda_device_id``. None means the stream that is current on that
             device when the class is built (the default stream, outside any ``with``).
         check_alignment : bool, optional
@@ -179,50 +138,49 @@ class ChimePreDedisperser:
             (see the class docstring). On by default; turn off for data that was not
             produced by an L1 server with a matching ``nt_align``.
         cuda_device_id : int or None, optional
-            The GPU that the class runs on. None means the chain's (``pipeline.cuda_device_id``,
+            The GPU that the class runs on. None means the chain's (``chain.cuda_device_id``,
             the device it was built on); a transform keeps its GPU memory there, so any other
             value is an error.
 
         Raises
         ------
         ValueError
-            If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or no
-            extractor, or ``prescale`` is not a positive number, or ``cuda_device_id``, the
-            stream or ``ctx`` is on a device other than the chain's, or ``ctx`` is not allocated.
+            If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or ``prescale``
+            is not a positive number, or ``cuda_device_id`` or the stream is not on the chain's device.
         RuntimeError
             If the chain's arrays can't be declared, e.g. because it was used before.
         """
         import cupy as cp
 
-        if not isinstance(pipeline, GpuTransform):
-            raise TypeError(f'ChimePreDedisperser: expected a transform (a GpuTransform subclass),'
-                            f' got {type(pipeline).__name__}')
-        if pipeline.nbeams != 1:
-            raise ValueError(f'ChimePreDedisperser: expected a chain with nbeams == 1 (this version'
-                             f' drives one beam), got nbeams={pipeline.nbeams}')
+        if not isinstance(chain, GpuTransform):
+            raise TypeError(f'ChimePipeline: expected a transform (a GpuTransform subclass),'
+                            f' got {type(chain).__name__}')
+        if chain.nbeams != 1:
+            raise ValueError(f'ChimePipeline: expected a chain with nbeams == 1 (this version'
+                             f' drives one beam), got nbeams={chain.nbeams}')
         # A longer postpadding would have three blocks or more in assembly at once, which the
         # single block buffer (see put_chunk()) does not support.
-        if pipeline.nt_postpadding > pipeline.nt_unpadded:
-            raise ValueError(f'ChimePreDedisperser: expected a chain with nt_postpadding <= nt_unpadded, got'
-                             f' nt_unpadded={pipeline.nt_unpadded}, nt_postpadding={pipeline.nt_postpadding}')
+        if chain.nt_postpadding > chain.nt_unpadded:
+            raise ValueError(f'ChimePipeline: expected a chain with nt_postpadding <= nt_unpadded, got'
+                             f' nt_unpadded={chain.nt_unpadded}, nt_postpadding={chain.nt_postpadding}')
 
         prescale = float(prescale)
         if not (prescale > 0.0) or not np.isfinite(prescale):
-            raise ValueError(f'ChimePreDedisperser: expected a positive finite prescale, got {prescale!r}')
+            raise ValueError(f'ChimePipeline: expected a positive finite prescale, got {prescale!r}')
 
-        self.pipeline = pipeline
+        self.chain = chain
         self.nbeams = 1
-        self.nfreq = pipeline.nfreq
-        self.nfreq_rfi = pipeline.nfreq_rfi
-        self.nt_unpadded = pipeline.nt_unpadded
-        self.nt_postpadding = pipeline.nt_postpadding
-        self.nt_padded = pipeline.nt_padded
+        self.nfreq = chain.nfreq
+        self.nfreq_rfi = chain.nfreq_rfi
+        self.nt_unpadded = chain.nt_unpadded
+        self.nt_postpadding = chain.nt_postpadding
+        self.nt_padded = chain.nt_padded
         self.prescale = prescale
         self.check_alignment = bool(check_alignment)
-        self.cuda_device_id = pipeline.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
-        if self.cuda_device_id != pipeline.cuda_device_id:
-            raise ValueError(f'ChimePreDedisperser: cuda_device_id={self.cuda_device_id}, but the chain was'
-                             f' built on device {pipeline.cuda_device_id}, where its GPU memory is')
+        self.cuda_device_id = chain.cuda_device_id if (cuda_device_id is None) else int(cuda_device_id)
+        if self.cuda_device_id != chain.cuda_device_id:
+            raise ValueError(f'ChimePipeline: cuda_device_id={self.cuda_device_id}, but the chain was'
+                             f' built on device {chain.cuda_device_id}, where its GPU memory is')
 
         # Fixed by the first chunk (see _initialize()).
         self.nt = None
@@ -252,7 +210,7 @@ class ChimePreDedisperser:
 
         # The producer/consumer handshake. Everything below the condition is protected by it.
         # Waiters and predicates:
-        #   put_chunk(), before launching block k:  _blocks_consumed >= k, or stopped
+        #   put_chunk(), before launching block k:  no extractor, or _blocks_consumed >= k, or stopped
         #   get_rfimask(), for chunk i:  blocks launched * chunks_per_block > i, or (finished and
         #     no block holding chunk i will be launched), or stopped
         # Signaled with notify_all on every change, since the two predicates differ.
@@ -277,47 +235,36 @@ class ChimePreDedisperser:
             if stream is None:
                 stream = cp.cuda.get_current_stream()
             elif not isinstance(stream, (cp.cuda.Stream, cp.cuda.ExternalStream)):
-                raise TypeError(f'ChimePreDedisperser: expected stream to be a cupy stream or None,'
+                raise TypeError(f'ChimePipeline: expected stream to be a cupy stream or None,'
                                 f' got {type(stream).__name__}')
             # The legacy default stream has device_id -1: it is every device's.
             if stream.device_id not in (-1, self.cuda_device_id):
-                raise ValueError(f'ChimePreDedisperser: the stream is on device {stream.device_id},'
+                raise ValueError(f'ChimePipeline: the stream is on device {stream.device_id},'
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
             self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_padded // 32), dtype=cp.uint32)
-            # Only the producer thread uses the context after this. A global stays at the same address, so one
-            # view of it, made here, serves all blocks.
-            if ctx is None:
-                ctx = PipelineContext(pipeline)
-                ctx.allocate()
-            elif not isinstance(ctx, PipelineContext):
-                raise TypeError(f'ChimePreDedisperser: expected ctx to be a PipelineContext or None, got {type(ctx).__name__}')
-            elif (not ctx.is_allocated) or (ctx.cuda_device_id != self.cuda_device_id):
-                raise ValueError(f'ChimePreDedisperser: expected ctx to be allocated, and on device {self.cuda_device_id}'
-                                 f' as the chain, got is_allocated={ctx.is_allocated}, cuda_device_id={ctx.cuda_device_id}')
-            self.ctx = ctx
-            self._g_mask = self._get_extracted_mask()
-            # The consumer's copy of the current block's mask (see get_rfimask()).
-            self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
-            # The dedisperser reads the unpadded part of the block in place (ChimeDedisperser
-            # takes strided rows), so 'x' is a view, valid until the next put_chunk().
-            self.x = self.intensity[:, :, :self.nt_unpadded]
+            self.ctx = PipelineContext(chain)
+            self.ctx.allocate()
+
+            # Only the producer thread uses the context after this. The global that an RfiMaskExtractor creates
+            # stays at the same address, so the consumer can use one view of it for all blocks.
+            self.has_rfimask = self.ctx.has_global(RfiMaskExtractor.DEFAULT_ARRAY_NAME)
+            if self.has_rfimask:
+                self._g_mask = self._get_extracted_mask()
+                # The consumer's copy of the current block's mask (see get_rfimask()).
+                self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
             # Blocking-sync events sleep a waiting thread instead of spinning it.
             self._event = cp.cuda.Event(block=True, disable_timing=True)
             self._h2d_event = cp.cuda.Event(block=True, disable_timing=True)
 
     def _get_extracted_mask(self):
-        """The global that the chain's RfiMaskExtractor creates, after checks."""
+        """The global that the chain's RfiMaskExtractor has created, after checks."""
         name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
-        if not self.ctx.has_global(name):
-            raise ValueError(f'ChimePreDedisperser: the chain creates no global {name!r}, so there is no RFI mask to'
-                             f' hand back. Add an RfiMaskExtractor at the point where the mask is to be taken'
-                             f' ("pirate_frb cfrb json2yaml" places one at the last mask_counter of a legacy chain)')
         a = self.ctx.get_global(name)
         want = (1, self.nfreq_rfi, self.nt_unpadded // 32)
         if (a.shape != want) or (a.dtype != np.uint32):
-            raise ValueError(f'ChimePreDedisperser: expected the global {name!r} to be a uint32 array of shape'
+            raise ValueError(f'ChimePipeline: expected the global {name!r} to be a uint32 array of shape'
                              f' {want}, got {a.dtype} {a.shape}')
         return a
 
@@ -333,7 +280,7 @@ class ChimePreDedisperser:
         """Fix the chunk geometry from the first chunk, and allocate what depends on it."""
         import cupy as cp
 
-        who = 'ChimePreDedisperser'
+        who = 'ChimePipeline'
         if chunk.nfreq != self.nfreq:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq} channels, the chain {self.nfreq}')
         if chunk.nfreq_coarse != self.nfreq_rfi:
@@ -375,7 +322,7 @@ class ChimePreDedisperser:
         starts at a whole sample and is aligned. The flag 'prelude' only changes at a block start, and
         only from True to False. At a block start, also records the block's absolute time and its flag."""
 
-        who = 'ChimePreDedisperser.put_chunk()'
+        who = 'ChimePipeline.put_chunk()'
         if chunk.metadata_only:
             raise ValueError(f'{who}: {chunk.filename!r} was read with metadata_only=True and has no arrays')
         if chunk.binning != 1:
@@ -433,11 +380,11 @@ class ChimePreDedisperser:
 
     def _raise_if_unusable(self, where):
         if self._error is not None:
-            raise RuntimeError(f'ChimePreDedisperser.{where}(): a previous call raised'
+            raise RuntimeError(f'ChimePipeline.{where}(): a previous call raised'
                                f' ({self._error!r}); the GPU state may be out of sync, so construct'
-                               f' a fresh ChimePreDedisperser') from self._error
+                               f' a fresh ChimePipeline') from self._error
         if self._stopped:
-            raise RuntimeError(f'ChimePreDedisperser.{where}(): called on a stopped instance')
+            raise RuntimeError(f'ChimePipeline.{where}(): called on a stopped instance')
 
     def stop(self, e=None):
         """Put the instance in the stopped state and wake any thread blocked in
@@ -498,10 +445,9 @@ class ChimePreDedisperser:
 
         Copies the chunk's arrays to the GPU and decodes them into the block in assembly; the
         call that completes a block's postpadding (its unpadded part when there is none) also
-        launches the chain -- after waiting until the consumer has taken every mask of the
-        previous block. Returns once the chunk's arrays are no longer needed (the copies to the
-        GPU are complete), so the caller may drop the chunk.
-        Work queued on ``stream`` since the previous block (e.g. a dedisperser reading ``x``)
+        launches the chain -- if the chain has an extractor, after waiting until every mask of the
+        previous block was taken. Returns once the chunk's arrays are no longer needed (the copies to the
+        GPU are complete), so the caller may drop the chunk. Work queued on ``stream`` before
         is waited for too, since the copies are queued behind it.
 
         Parameters
@@ -510,7 +456,7 @@ class ChimePreDedisperser:
             Fully read (not ``metadata_only``), with the same parameters as the first chunk,
             starting where the previous one ended.
         prelude : bool, optional
-            Whether the block whose UNPADDED part holds the chunk is a prelude block (see THE PRELUDE in the
+            Whether the block whose UNPADDED part holds the chunk is a prelude block (see the
             class docstring). It must be the same for all chunks of a block, and prelude blocks can only come
             first. (With postpadding, the last prelude block is launched by the first chunks after the prelude,
             and is still a prelude block.)
@@ -518,9 +464,8 @@ class ChimePreDedisperser:
         Returns
         -------
         bool
-            True if this call launched a block (whose masks :meth:`get_rfimask` then returns,
-            and whose ``x``, ``intensity``, ``rfi_mask``, ``block_t0`` and globals are now the
-            current ones); False otherwise.
+            True if this call launched a block, whose results are now available: the globals in ``ctx``,
+            ``intensity``, ``rfi_mask``, ``block_t0``, and the masks for :meth:`get_rfimask`. False otherwise.
 
         Raises
         ------
@@ -535,7 +480,7 @@ class ChimePreDedisperser:
         with self._cond:
             self._raise_if_unusable('put_chunk')
             if self._finished:
-                raise RuntimeError('ChimePreDedisperser.put_chunk(): called after finish()')
+                raise RuntimeError('ChimePipeline.put_chunk(): called after finish()')
             i = self._nput
 
         try:
@@ -555,8 +500,8 @@ class ChimePreDedisperser:
                 if self._redecode:
                     # The previous call launched block b-1, whose postpadding chunks are block
                     # b's first p chunks. The chain modified them in place, so they are decoded
-                    # again, from their raw arrays, now rather than in that call: 'intensity' and
-                    # 'rfi_mask' kept block b-1's chain output until this call (see STREAMS).
+                    # again, from their raw arrays, now rather than in that call: the caller can read
+                    # block b-1's 'intensity' and 'rfi_mask' until this call.
                     for q in range(p):
                         self._decode(q, q)
                     self._redecode = False
@@ -576,7 +521,7 @@ class ChimePreDedisperser:
                     # The chain is about to overwrite the extractor's array: wait until the
                     # consumer has taken every mask of the previous block.
                     with self._cond:
-                        while self._blocks_consumed < b:
+                        while self.has_rfimask and (self._blocks_consumed < b):
                             self._raise_if_unusable('put_chunk')
                             self._cond.wait()
                     # Block b's own t0 and flag, taken BEFORE the launch: with postpadding, block b+1's first
@@ -588,8 +533,8 @@ class ChimePreDedisperser:
                     self.ctx.is_prelude = is_prelude
                     self.ctx.iblock = -1 if is_prelude else self._ndata_blocks
                     self._ndata_blocks += (0 if is_prelude else 1)
-                    self.pipeline.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
-                    self._event.record(s)       # get_rfimask() waits for the whole chain, filler included
+                    self.chain.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
+                    self._event.record(s)       # for get_rfimask(), which waits for the whole chain
                     self._redecode = (p > 0)
                     with self._cond:
                         self.block_t0 = t0
@@ -633,9 +578,13 @@ class ChimePreDedisperser:
         Raises
         ------
         RuntimeError
-            If the instance is stopped, or a previous call raised.
+            If the chain has no extractor (see ``has_rfimask``), or the instance is stopped, or a previous call raised.
         """
         import cupy as cp
+
+        if not self.has_rfimask:
+            raise RuntimeError(f'ChimePipeline.get_rfimask(): the chain has no RfiMaskExtractor with the default array_name'
+                               f' ({RfiMaskExtractor.DEFAULT_ARRAY_NAME!r}), so there are no masks to take')
 
         with self._cond:
             self._raise_if_unusable('get_rfimask')
@@ -657,7 +606,7 @@ class ChimePreDedisperser:
                 out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \
                     or (tuple(out.shape) != shape) or (not out.flags.c_contiguous):
-                raise ValueError(f'ChimePreDedisperser.get_rfimask(): expected out to be a C-contiguous'
+                raise ValueError(f'ChimePipeline.get_rfimask(): expected out to be a C-contiguous'
                                  f' uint8 numpy array of shape {shape}, got {type(out).__name__}'
                                  + (f' {out.dtype} {tuple(out.shape)}' if isinstance(out, np.ndarray) else ''))
 
@@ -692,6 +641,6 @@ class ChimePreDedisperser:
             self._cond.notify_all()
 
     def __repr__(self):
-        return (f'ChimePreDedisperser(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'
+        return (f'ChimePipeline(nfreq={self.nfreq}, nt_unpadded={self.nt_unpadded},'
                 f' nt_postpadding={self.nt_postpadding}, nt={self.nt}, prescale={self.prescale:g},'
                 f' put={self.nchunks_put}, got={self.nchunks_got})')
