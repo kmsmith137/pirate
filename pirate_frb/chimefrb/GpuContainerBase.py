@@ -6,9 +6,8 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform
-from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, legacy_chain_from_json, padded_scratch_nelts,
-                    pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict,
-                    write_yaml)
+from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header,
+                    read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml)
 
 
 class GpuContainerBase(GpuPythonTransform):
@@ -22,30 +21,30 @@ class GpuContainerBase(GpuPythonTransform):
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__()``, passing ``scratch_nelts``, ``pstate_nelts`` and
-    ``uses_variance_estimates`` for its elements, then sets ``self.transforms``), its
+    ``super().__init__()``, then sets ``self.transforms``), its ``declare_arrays()`` and
     ``launch_checked()``, and its yaml and legacy-json methods.
-    This class supplies the pieces those share: the validation, the sizes, the sequential
-    launch, the yaml list of elements, the two element-building helpers, the three file
-    methods, and the container's ``seed`` and ``prelude_timescale`` (see :class:`GpuTransform`),
-    which it derives from its elements': their common seed, and the largest prelude.
+    This class supplies the pieces those share: the validation, the yaml list of elements, the two
+    element-building helpers, the three file methods, and the container's ``seed`` and
+    ``prelude_timescale`` (see :class:`GpuTransform`), which it derives from its elements': their common
+    seed, and the largest prelude.
 
-    SCRATCH AND PSTATE. The elements run one after another, so they share one scratch array,
-    and a container needs the largest of their ``scratch_nelts`` (:meth:`max_scratch_nelts`),
-    plus whatever it needs itself. Persistent state is different: each element keeps its own
-    from block to block, so each gets a slice of the container's ``pstate`` of its own, at a
-    fixed offset, in element order, each slice starting on a 128-byte boundary, and the
-    container's ``pstate_nelts`` is the SUM (:meth:`pstate_layout`). Two elements never share
-    state, and an element with ``pstate_nelts == 0`` gets None. Setting ``self.transforms`` lays
-    the slices out, and refuses a container whose ``pstate_nelts`` is too small for them.
+    DECLARE_ARRAYS() of a container declares the container's own arrays, and then calls
+    ``declare_arrays()`` of the elements, in launch order. The elements run one after another, so they
+    can use the same scratch memory (see :class:`PipelineContext`)::
 
-    VARIANCE ESTIMATES, BEAM_ID AND T0. The variance estimates ``bonsai_varest`` (see
-    :class:`GpuTransform`) are NOT sliced: every element with ``uses_variance_estimates`` gets
-    the container's whole ``bonsai_varest``, in element order, and every other element gets None. So a
-    container whose elements use them must set the flag itself (:meth:`any_uses_variance_estimates`):
-    setting ``self.transforms`` refuses such elements in a container without the flag, since
-    ``launch()`` would give it no ``bonsai_varest`` to pass on. ``beam_id`` and ``t0`` describe the
-    block, and every element gets the container's.
+        def declare_arrays(self, ctx):
+            # The container's own arrays, if any. Declared before 'pos' is taken, so that the
+            # elements' scratch arrays come after its own.
+            self.pa_x = self.add_scratch(ctx, 'x', ...)
+
+            pos = ctx.scratch_pos
+            for t in self.transforms:
+                ctx.scratch_pos = pos
+                t.declare_arrays(ctx)
+
+    With ``ctx.push_globals()`` before the elements and ``ctx.pop_globals()`` after them, the elements have
+    globals of their own, as in an RfiMaskPipeline. Without, they share the globals of the pipeline that
+    the container is in.
 
     WHY THIS CLASS IS A SEPARATE ONE, and not just shared code. A container's
     ``from_yaml_dict()`` takes an argument that a leaf transform's does not -- ``classes`` --
@@ -73,8 +72,8 @@ class GpuContainerBase(GpuPythonTransform):
 
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
       container runs them. Set by the subclass's ``__init__``.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded``,
-      ``scratch_nelts``, ``pstate_nelts``, ``uses_variance_estimates`` -- as for any transform.
+    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
+      any transform.
     - ``seed`` -- the common ``seed`` of the elements that have one (at any depth), or None if
       none has; ``ValueError`` if they disagree, since a chain file stores one seed.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
@@ -82,9 +81,8 @@ class GpuContainerBase(GpuPythonTransform):
 
     # ---------------------------------------------------------------------------------
     #
-    # Construction. A subclass calls these BEFORE super().__init__(), since what they
-    # return is what the constructor needs -- and an attribute cannot be set before the
-    # base class is initialized anyway.
+    # Construction. A subclass calls this BEFORE super().__init__(), since what it returns is
+    # what the constructor needs.
 
     @classmethod
     def check_transforms(cls, transforms):
@@ -135,80 +133,9 @@ class GpuContainerBase(GpuPythonTransform):
 
         return (transforms, geometry)
 
-    @staticmethod
-    def max_scratch_nelts(transforms):
-        """The largest ``scratch_nelts`` among ``transforms``: what a container needs for
-        them, since they run one after another and share one scratch array."""
-        return max(t.scratch_nelts for t in transforms)
-
-    @staticmethod
-    def any_uses_variance_estimates(transforms):
-        """Whether any of ``transforms`` uses the variance estimates: what a container that
-        passes ``bonsai_varest`` on to its elements needs as its own ``uses_variance_estimates``."""
-        return any(t.uses_variance_estimates for t in transforms)
-
-    @staticmethod
-    def pstate_layout(transforms):
-        """Where each of ``transforms`` keeps its persistent state in a container's ``pstate``
-        (see the class docstring): returns ``(offsets, pstate_nelts)``, a tuple of one offset
-        per element, in order, and the total the container needs. Each element's slice starts
-        on a 128-byte boundary (``chimefrb.utils.padded_scratch_nelts``), so the total is the
-        SUM of the padded sizes, never a max: elements must not share state."""
-        offsets = []
-        pos = 0
-        for t in transforms:
-            offsets.append(pos)
-            pos += padded_scratch_nelts(t.pstate_nelts)
-        return (tuple(offsets), pos)
-
-    @property
-    def transforms(self):
-        """The elements, in launch order, as a tuple (see the class docstring)."""
-        return self._transforms
-
-    @transforms.setter
-    def transforms(self, transforms):
-        # The pstate slices are laid out here, once, rather than in launch_transforms(): the
-        # elements' pstate_nelts never change, and a launch should not pay for this.
-        transforms = tuple(transforms)
-        (offsets, nelts) = self.pstate_layout(transforms)
-        if self.pstate_nelts < nelts:
-            raise ValueError(f'{type(self).__name__}: pstate_nelts={self.pstate_nelts}, but its transforms need'
-                             f' {nelts} (GpuContainerBase.pstate_layout()); pass that as pstate_nelts to'
-                             f' super().__init__()')
-        # Likewise the flag: without it, launch() refuses a bonsai_varest, so the elements that need
-        # one could never be given it.
-        if self.any_uses_variance_estimates(transforms) and not self.uses_variance_estimates:
-            raise ValueError(f'{type(self).__name__}: uses_variance_estimates is false, but some of its transforms'
-                             f' use variance estimates; pass uses_variance_estimates='
-                             f'GpuContainerBase.any_uses_variance_estimates(transforms) to super().__init__()')
-        self._transforms = transforms
-        self._pstate_slices = tuple((o, t.pstate_nelts) for (o, t) in zip(offsets, transforms))
-
     # ---------------------------------------------------------------------------------
     #
-    # Launching
-
-    def element_pstates(self, pstate):
-        """The slice of the container's ``pstate`` that each element of ``self.transforms``
-        gets (see the class docstring), in order: a view of ``pstate``, or None for an element
-        with ``pstate_nelts == 0``. For code that launches the elements one by one, the way
-        :meth:`launch_transforms` does, e.g. to look at the data between them."""
-        return [(pstate[o:o+n] if n else None) for (o, n) in self._pstate_slices]
-
-    def launch_transforms(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0):
-        """Launch every element of ``self.transforms``, in order, on the current stream, each
-        with the whole of ``scratch``, its own slice of ``pstate``, the whole of ``bonsai_varest`` if
-        it uses the variance estimates (None otherwise), and ``beam_id`` and ``t0`` (see the
-        class docstring). The arguments are those of the subclass's ``launch_checked()``.
-
-        Called from a subclass's ``launch_checked()``, so the stream is already current.
-        Each element checks its own arguments, which is why a container does not check them
-        again: a too-small scratch or a wrong-shaped array is reported by the first element,
-        naming that element."""
-        for (t, p) in zip(self._transforms, self.element_pstates(pstate)):
-            v = bonsai_varest if t.uses_variance_estimates else None
-            t.launch(intensity, rfi_mask, bonsai_varest=v, pstate=p, scratch=scratch, beam_id=beam_id, t0=t0)
+    # Properties of the container that are derived from its elements
 
     @property
     def seed(self):

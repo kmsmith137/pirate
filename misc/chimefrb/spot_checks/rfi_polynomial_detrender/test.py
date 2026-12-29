@@ -172,7 +172,7 @@ def main():
     gpu = None
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuPolynomialDetrender
+        from pirate_frb.chimefrb import GpuPolynomialDetrender, PipelineContext
         gpu = (cp, GpuPolynomialDetrender)
     except ImportError:
         t.note("GpuPolynomialDetrender or cupy not available: comparing the numpy reference only")
@@ -198,7 +198,9 @@ def main():
             det = Gpu(1, F, F, T, 0, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))
-            det.launch(gi, gm, scratch=None)
+            ctx = PipelineContext(det)
+            ctx.allocate()
+            det.launch(gi, gm, ctx)
             cp.cuda.get_current_stream().synchronize()
             (gi, gw) = (cp.asnumpy(gi)[0], unpack_rfi_mask(cp.asnumpy(gm))[0].astype(np.float32))
             gpu_masked = compare(t, "GPU vs reference", x, gi, gw, ref, model)

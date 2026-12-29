@@ -90,7 +90,7 @@ vector<string> GpuJointDetrender::stage_names()
 }
 
 
-void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuJointDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                         cudaStream_t stream) const
 {

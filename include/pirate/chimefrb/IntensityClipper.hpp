@@ -84,7 +84,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, niter, iter_sigma,
     // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; scratch_nelts; and launch().
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     // All arrays are fully contiguous, and in GPU memory.
@@ -105,7 +105,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     //   beam_id, t0  Unused.
     //
     //   stream         CUDA stream.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;

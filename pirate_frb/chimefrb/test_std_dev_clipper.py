@@ -148,7 +148,7 @@ from .ReferenceStdDevClipper import clip_1d as _clip_1d, std_dev_apply
 from . import (GpuStdDevClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
                ReferenceStdDevClipper)
 from ..utils import atomic_print
-from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
+from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context,
                         plant_degenerate_rows, random_good, random_wi_pair)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
@@ -258,13 +258,13 @@ def random_arrays(rng, B, F, T, axis, Df, Dt):
     return (x.intensity.astype(np.float32), random_good(rng, x.weights > 0))
 
 
-def _run_gpu(cp, sd, in_i, good):
+def _run_gpu(cp, sd, ctx, in_i, good):
     """Run one GpuStdDevClipper on numpy inputs, where 'good' is a bool mask; returns the output
     mask, as weights: float32, 1 at a good sample and 0 at a masked one."""
 
     g_i = cp.asarray(in_i)
     g_m = cp.asarray(pack_rfi_mask(good))
-    sd.launch(g_i, g_m, scratch=None)
+    sd.launch(g_i, g_m, ctx)
     cp.cuda.get_current_stream().synchronize()
 
     assert_same_bits(cp.asnumpy(g_i), in_i, 'GpuStdDevClipper modified the intensity')
@@ -338,8 +338,9 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     W64 = in_w.astype(np.float64)
 
     sd = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
-    assert (sd.nfreq_rfi == F) and (sd.scratch_nelts > 0)
-    w_gpu = _run_gpu(cp, sd, in_i, good)
+    ctx = make_context(sd)
+    assert (sd.nfreq_rfi == F) and (ctx.scratch_nbytes > 0)
+    w_gpu = _run_gpu(cp, sd, ctx, in_i, good)
     v_gpu = _run_statistic(cp, sd, in_i, good)
 
     if ill_conditioned(v_gpu).any():
@@ -381,7 +382,8 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # within roundoff of its threshold would then flip.
     if (Df, Dt) == (1, 1) and (axis == 'freq'):
         sd_t = GpuStdDevClipper(B, T, F, 0, 'time', sigma, 1, 1, two_pass, warps)
-        w_t = _run_gpu(cp, sd_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
+        ctx_t = make_context(sd_t)
+        w_t = _run_gpu(cp, sd_t, ctx_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
                        np.ascontiguousarray(np.swapaxes(good, 1, 2)))
         assert np.array_equal(np.swapaxes(w_t, 1, 2), w_gpu), \
             "axis 'freq' disagrees with 'time' on the transposed input"
@@ -412,11 +414,12 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     for w2 in WARP_COUNTS:
         if w2 != warps:
             sd2 = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, w2)
-            assert np.array_equal(_run_gpu(cp, sd2, in_i, good), w_gpu), \
+            ctx2 = make_context(sd2)
+            assert np.array_equal(_run_gpu(cp, sd2, ctx2, in_i, good), w_gpu), \
                 f'warps_per_block {warps} vs {w2}: different result'
 
     # Structural check 5: determinism.
-    assert np.array_equal(_run_gpu(cp, sd, in_i, good), w_gpu), 'GpuStdDevClipper is not deterministic'
+    assert np.array_equal(_run_gpu(cp, sd, ctx, in_i, good), w_gpu), 'GpuStdDevClipper is not deterministic'
 
     # Structural check 6: a bit of the mask is only ever cleared, never set.
     assert np.all(w_gpu <= in_w), 'a masked sample became good'
@@ -424,13 +427,14 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # Structural check 7: the intensity at a masked sample is unused, whatever it holds: NaN,
     # infinities and large numbers (testutils.fill_masked_samples()).
     junk = fill_masked_samples(rng, in_i, good)
-    assert np.array_equal(_run_gpu(cp, sd, junk, good), w_gpu), 'the intensity at a masked sample changed the result'
+    assert np.array_equal(_run_gpu(cp, sd, ctx, junk, good), w_gpu), 'the intensity at a masked sample changed the result'
 
     # Structural check 8: B is a spectator.
     if B > 1:
         sd1 = GpuStdDevClipper(1, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
+        ctx1 = make_context(sd1)
         for b in range(B):
-            assert np.array_equal(_run_gpu(cp, sd1, in_i[b:b+1], good[b:b+1])[0], w_gpu[b]), \
+            assert np.array_equal(_run_gpu(cp, sd1, ctx1, in_i[b:b+1], good[b:b+1])[0], w_gpu[b]), \
                 f'beam {b} depends on the other beams'
 
     # Structural check 9: the reference's T = N*nt_chunk is N independent calls. Checked

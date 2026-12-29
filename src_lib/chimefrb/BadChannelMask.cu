@@ -183,7 +183,7 @@ GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_,
 { }
 
 
-void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuBadChannelMask::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                        cudaStream_t stream) const
 {
@@ -251,12 +251,9 @@ void GpuBadChannelMask::time_selected()
     const int niter_timing = 20;
 
     // The kernel never reads the mask, so one array serves every launch, and its contents do not
-    // matter. The intensity is checked and never read; the scratch is unused.
+    // matter. The intensity is checked and never read.
     Array<float> intensity({B, F, T}, af_gpu | af_zero);
     Array<uint> rfi_mask({B, F, T/32}, af_gpu | af_zero);
-    Array<float> scratch({1}, af_gpu | af_zero);
-    Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
-    Array<float> pstate;     // empty: pstate_nelts == 0
     const double full = 4.0 * rfi_mask.size;
 
     for (int which = 0; which < 4; which++) {
@@ -274,11 +271,14 @@ void GpuBadChannelMask::time_selected()
 
         for (long W: warp_counts) {
             GpuBadChannelMask bcm(B, F, F, T, /*nt_postpadding=*/0, ranges, band, W);
+            PipelineContext ctx(bcm);
+            ctx.allocate();
+
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
 
             while (kt.next()) {
-                bcm.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                bcm.launch(intensity, rfi_mask, ctx, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

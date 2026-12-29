@@ -9,10 +9,9 @@
 //     cupy stream, and launch_masked() converts out_w=None to an empty array
 //   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
 //     stream, and let the caller omit the scratch array
-//   - GpuTransform: the python side shared by every transform, C++ or python -- the
-//     keyword-only launch() (its None conventions for bonsai_varest, pstate, scratch, beam_id, t0 and
-//     stream), the check_yaml_keys() classmethod, __repr__, and the defaults of three
-//     python-side declarations: yaml_context_keys = (), seed = None and
+//   - GpuTransform: the python side shared by every transform, C++ or python -- launch() (converts
+//     stream=None to the current cupy stream), the check_yaml_keys() classmethod, __repr__, and
+//     the defaults of three python-side declarations: yaml_context_keys = (), seed = None and
 //     prelude_timescale = 0.0 (see cpp_transforms.py). The python side specific to
 //     transforms WRITTEN in python (the constructor, the launch_checked() and yaml stubs, the
 //     hook the trampoline below calls) is the plain python class GpuPythonTransform, not an
@@ -154,27 +153,22 @@ static Array<float> _decode_dst(const AssembledChunk &self, optional<Array<float
 
 // PyGpuTransform: the python side of GpuTransform (a pybind11 "trampoline"). When a
 // python class subclasses GpuTransform, pybind11 constructs this class in its place, so
-// that launch_checked() -- called by GpuTransform::launch() after the argument checks --
-// reaches the python subclass. It hands everything to ONE python method,
-// GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
-// which makes the stream current and calls the subclass's launch_checked(intensity,
-// rfi_mask, bonsai_varest=..., pstate=..., scratch=..., beam_id=..., t0=...). Keeping that handling
-// in python keeps it readable from python. A python class that subclasses GpuTransform
-// directly, rather than GpuPythonTransform, has no such method, and its first launch() is
-// refused here.
-//
-// The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
-// DLPack export), so in-place writes in launch_checked() land in the caller's arrays.
-// 'bonsai_varest' is passed as None when uses_variance_estimates is false, 'pstate' when
-// pstate_nelts == 0, and 'scratch' when scratch_nelts == 0. Everything after rfi_mask is
-// passed BY KEYWORD: bonsai_varest, pstate and scratch are all float32 arrays, and beam_id and t0
-// both integers, so a swap in a positional call would not be caught by any type.
+// that the virtual methods launch_checked() and declare_arrays() reach the python subclass.
 struct PyGpuTransform : public GpuTransform
 {
     using GpuTransform::GpuTransform;
 
-    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                        Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+    // Called by GpuTransform::launch() after the argument checks. Hands everything to ONE python method,
+    // GpuPythonTransform._dispatch_launch_checked() (pirate_frb/chimefrb/GpuPythonTransform.py),
+    // which makes the stream current and calls the subclass's launch_checked(intensity,
+    // rfi_mask, ctx). Keeping that handling in python keeps it readable from python. A python class that
+    // subclasses GpuTransform directly, rather than GpuPythonTransform, has no such method, and its first
+    // launch() is refused here.
+    //
+    // The arrays reach python as new cupy objects on the caller's memory (the ksgpu caster's
+    // DLPack export), so in-place writes in launch_checked() land in the caller's arrays. The context is
+    // the caller's python object.
+    void launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
                         cudaStream_t stream) const override
     {
         py::gil_scoped_acquire gil;   // launch() is bound with the GIL released
@@ -186,12 +180,7 @@ struct PyGpuTransform : public GpuTransform
                                      " GpuPythonTransform (pirate_frb.chimefrb), not from"
                                      " GpuTransform directly; see GpuPythonTransform.py");
 
-        py::object v = uses_variance_estimates ? py::cast(bonsai_varest) : py::object(py::none());
-        py::object p = (pstate_nelts > 0) ? py::cast(pstate) : py::object(py::none());
-        py::object s = (scratch_nelts > 0) ? py::cast(scratch) : py::object(py::none());
-        f(intensity, rfi_mask, py::arg("bonsai_varest") = v, py::arg("pstate") = p, py::arg("scratch") = s,
-          py::arg("beam_id") = beam_id, py::arg("t0") = t0,
-          py::arg("stream_ptr") = reinterpret_cast<uintptr_t>(stream));
+        f(intensity, rfi_mask, py::cast(&ctx, py::return_value_policy::reference), reinterpret_cast<uintptr_t>(stream));
     }
 
     // Called by the PipelineContext constructor. A python class that declares no arrays doesn't define this
@@ -786,19 +775,19 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     // GpuTransform: the base class of every transform. Python injections in
     // pirate_frb/chimefrb/cpp_transforms.py, which also carries the class docstring
-    // (option 2 in notes/docstrings.md): the keyword-only launch() and its None conventions, the
+    // (option 2 in notes/docstrings.md): launch() with stream=None, the
     // check_yaml_keys() classmethod, and __repr__. The python-only side is GpuPythonTransform
     // (see the trampoline above).
     //
-    // The py::arg names of the constructor and of launch() must stay in step with the C++
-    // argument lists: python callers pass most of them by keyword (GpuPythonTransform.__init__(),
-    // the injected launch()), so a stale name on a reordered slot would bind a value to the
-    // wrong argument.
+    // The py::arg names of the constructor must stay in step with the C++ argument list:
+    // GpuPythonTransform.__init__() passes most of them by keyword, so a stale name on a reordered slot
+    // would bind a value to the wrong argument.
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        .def(py::init<const std::string &, long, long, long, long, long, long, long, bool>(),
+        // TEMPORARY: py::init_alias instead of py::init, since GpuTransform is not abstract while it has the
+        // bridge (see Transform.hpp). With py::init, a bare GpuTransform would not be a PyGpuTransform.
+        .def(py::init_alias<const std::string &, long, long, long, long, long>(),
             py::arg("class_name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
-            py::arg("nt_unpadded"), py::arg("nt_postpadding"), py::arg("scratch_nelts"),
-            py::arg("pstate_nelts"), py::arg("uses_variance_estimates") = false,
+            py::arg("nt_unpadded"), py::arg("nt_postpadding"),
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
             "name. Not for direct use: a bare GpuTransform has no computation to launch.")
 
@@ -809,28 +798,22 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
+
+        // TEMPORARY: the bridge (see Transform.hpp).
         .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
         .def_readonly("pstate_nelts", &GpuTransform::pstate_nelts)
-        .def_readonly("uses_variance_estimates", &GpuTransform::uses_variance_estimates)
+        .def_property_readonly("pa_state", [](const GpuTransform &self) { return PipelineArray<void> (self.pa_state); })
+        .def_property_readonly("pa_legacy_pstate", [](const GpuTransform &self) { return PipelineArray<void> (self.pa_legacy_pstate); })
 
-        // 'bonsai_varest' and 'pstate' None are empty arrays here, so that the injected launch() need
-        // not allocate one per launch of a transform that does not use them (most of a chain).
         .def("launch",
-            [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask,
-               optional<Array<float>> &bonsai_varest, optional<Array<float>> &pstate, Array<float> &scratch,
-               long beam_id, long t0, uintptr_t stream_ptr) {
-                cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
-                Array<float> v = bonsai_varest ? *bonsai_varest : Array<float>();
-                Array<float> p = pstate ? *pstate : Array<float>();
-                self.launch(intensity, rfi_mask, v, p, scratch, beam_id, t0, stream);
+            [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr) {
+                self.launch(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
-            py::arg("intensity"), py::arg("rfi_mask"), py::kw_only(), py::arg("bonsai_varest"), py::arg("pstate"),
-            py::arg("scratch"), py::arg("beam_id"), py::arg("t0"), py::arg("stream_ptr"),
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
             py::call_guard<py::gil_scoped_release>(),   // async launch; a python subclass re-acquires
-            "The raw form of launch(), keyword-only after rfi_mask: stream_ptr is an integer, bonsai_varest\n"
-            "and pstate may be None (an empty array), and beam_id and t0 are integers (-1 for unknown).\n"
-            "Python callers use the injected launch(intensity, rfi_mask, *, scratch, bonsai_varest=None,\n"
-            "pstate=None, beam_id=None, t0=None, stream=None), which wraps this.")
+            "The raw form of launch(), where stream_ptr is an integer. Python callers use the injected\n"
+            "launch(intensity, rfi_mask, ctx, stream=None), which wraps this.")
 
         // Not called through these bindings for a chain's outermost transform (the PipelineContext constructor
         // is C++), but for the elements of the containers, which are python.

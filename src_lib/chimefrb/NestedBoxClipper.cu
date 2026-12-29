@@ -455,7 +455,7 @@ GpuNestedBoxClipper::Workspace GpuNestedBoxClipper::_carve(ScratchLayout &lay) c
 }
 
 
-void GpuNestedBoxClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuNestedBoxClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                          cudaStream_t stream) const
 {
@@ -539,15 +539,12 @@ void GpuNestedBoxClipper::time_selected()
 
         for (const Setting &s: settings) {
             GpuNestedBoxClipper c(B, F, U, P, s.outer, s.inner, s.sigma, s.lags, s.memory, dt_sample);
-            Array<float> scratch({c.scratch_nelts}, af_gpu | af_zero);
-            Array<float> pstate;
-            Array<float> bonsai_varest;   // empty: uses_variance_estimates is false
-            if (c.pstate_nelts > 0)
-                pstate = Array<float> ({c.pstate_nelts}, af_gpu | af_zero);
+            PipelineContext ctx(c);
+            ctx.allocate();
 
             KernelTimer kt(niter_timing, 1);
             while (kt.next())
-                c.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                c.launch(intensity, rfi_mask, ctx, kt.stream);
 
             cout << "    outer = (" << s.outer[0] << "," << s.outer[1] << "), inner = (" << s.inner[0] << ","
                  << s.inner[1] << ")" << (s.lags ? ", lags" : "") << (s.memory ? ", memory" : "")

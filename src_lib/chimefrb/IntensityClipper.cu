@@ -126,7 +126,7 @@ GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpa
 { }
 
 
-void GpuIntensityClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuIntensityClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                          cudaStream_t stream) const
 {
@@ -220,10 +220,6 @@ void GpuIntensityClipper::time_selected()
             nbytes += 2.0 * pair;
         nbytes += pair * double(nsteps) + dsize + (need_ds ? 0.0 : mask);
 
-        Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
-        Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
-        Array<float> pstate;     // empty: pstate_nelts == 0
-
         cout << "\nGpuIntensityClipper::time_selected()\n"
              << "    axis=" << axis_to_string(c.axis) << ", (Df,Dt)=(" << c.Df << "," << c.Dt
              << "), sigma=" << c.sigma << ", niter=" << c.niter
@@ -238,6 +234,9 @@ void GpuIntensityClipper::time_selected()
         for (long W: warp_counts) {
             GpuIntensityClipper ic(B, F, T, /*nt_postpadding=*/0, c.axis, c.sigma, c.Df, c.Dt,
                                    c.niter, c.iter_sigma, two_pass, W);
+            PipelineContext ctx(ic);
+            ctx.allocate();
+
             KernelTimer kt(niter_timing, 1);
             double dt = 0.0;
 
@@ -245,7 +244,7 @@ void GpuIntensityClipper::time_selected()
                 // Safe to reuse 'rfi_mask' across iterations: the clipper modifies it in
                 // place, but on this data the clip fires on nothing, so it comes back
                 // unchanged.
-                ic.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                ic.launch(intensity, rfi_mask, ctx, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

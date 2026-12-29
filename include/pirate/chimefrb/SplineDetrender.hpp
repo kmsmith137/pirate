@@ -57,9 +57,8 @@ namespace chimefrb {
 // workspace is carved from the caller's scratch array, so one instance may be used from any
 // number of streams at once (with one scratch per stream).
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, bonsai_varest, pstate, scratch,
-// beam_id, t0, stream); see GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting
-// rules this class follows.
+// See GpuTransform in Transform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// class follows.
 
 struct GpuSplineDetrender : public GpuTransform
 {
@@ -93,7 +92,7 @@ struct GpuSplineDetrender : public GpuTransform
     // so that a test can check them against the reference rather than recompute them.
     std::vector<long> bin_edges() const;
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. The
@@ -110,7 +109,7 @@ struct GpuSplineDetrender : public GpuTransform
     //                  on exit are garbage.
     //
     //   beam_id, t0  Unused.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
@@ -123,7 +122,7 @@ struct GpuSplineDetrender : public GpuTransform
 
 private:
     // The per-launch workspace. Filled by _carve(), which is the ONLY description of the
-    // layout: the constructor runs it in sizing mode to get scratch_nelts, launch_checked()
+    // layout: the constructor runs it in sizing mode to get scratch_nelts, legacy_launch_checked()
     // runs it in carving mode to get the sub-arrays. See ScratchLayout in Transform.hpp.
     struct Scratch {
         ksgpu::Array<float> gu;       // (nbeams, nfrange, ncomp, nt_padded)
@@ -166,7 +165,7 @@ private:
     ksgpu::Array<int> zone_desc;      // (1, 4)
 
     // Per-freq-range components the first kernel accumulates (14 for the cubic Hermite
-    // basis); with N_phi it fixes the scratch layout that launch_checked() carves.
+    // basis); with N_phi it fixes the scratch layout that legacy_launch_checked() carves.
     const long ncomp;
 
     const std::vector<long> _bin_edges;

@@ -101,7 +101,7 @@ def main():
 
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuSplineDetrender
+        from pirate_frb.chimefrb import GpuSplineDetrender, PipelineContext
     except ImportError:
         cp = None
         t.note("cupy not available: comparing the numpy reference only")
@@ -144,7 +144,9 @@ def main():
         if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
             det = GpuSplineDetrender(1, nfreq, nfreq, NT, 0, nbins, epsilon)
             gi = cp.asarray(x[0][None, :, :])
-            det.launch(gi, cp.asarray(pack_rfi_mask(x[1][None, :, :] > 0)), scratch=None)
+            ctx = PipelineContext(det)
+            ctx.allocate()
+            det.launch(gi, cp.asarray(pack_rfi_mask(x[1][None, :, :] > 0)), ctx)
             cp.cuda.get_current_stream().synchronize()
             base_gpu = x[0].astype(np.float64) - cp.asnumpy(gi)[0]
 

@@ -7,7 +7,7 @@ for the plain (undownsampled) container.
 
 from .GpuContainerBase import GpuContainerBase
 from .cpp_transforms import GpuWiDownsamplingKernel
-from .utils import check_json_keys, padded_scratch_nelts
+from .utils import check_json_keys
 
 
 class RfiMaskPipeline(GpuContainerBase):
@@ -18,7 +18,7 @@ class RfiMaskPipeline(GpuContainerBase):
     chain this way: at 1024 channels instead of 16384, so that 108 clippers cost a sixteenth
     of what they would at full resolution. One launch does two things:
 
-    1. Downsample the intensity from ``nfreq`` to ``nfreq_rfi`` channels, into scratch, with
+    1. Downsample the intensity from ``nfreq`` to ``nfreq_rfi`` channels, into a scratch array, with
        :class:`GpuWiDownsamplingKernel`: each downsampled sample is the mean of the good
        samples of its ``nfreq/nfreq_rfi`` channels, or 0 if there are none. The time axis is
        not downsampled.
@@ -26,31 +26,24 @@ class RfiMaskPipeline(GpuContainerBase):
        has ``nfreq_rfi`` channels already. So whatever they mask is masked in the caller's mask.
 
     Two consequences worth knowing: ``launch()`` never modifies the full-resolution INTENSITY,
-    and whatever the transforms do to the downsampled intensity is discarded with the scratch.
-    For the same reason, a transform that uses the variance estimates (``uses_variance_estimates``,
-    see :class:`GpuTransform`), which are per channel of the full-resolution intensity, is
-    refused: the pipeline itself never uses them, and its transforms are launched without them.
-    The block's ``beam_id`` and ``t0`` are passed on to the transforms.
+    and whatever the transforms do to the downsampled intensity is discarded.
     The transforms' geometry is (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding); the
     pipeline's own is (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). The downsampled
     intensity covers all ``nt_padded`` samples.
 
+    Since the transforms work at another frequency resolution, they have globals of their own (see
+    :class:`PipelineContext`): they don't see those of the enclosing pipeline, and what they create can't be
+    seen outside. So a mask filler doesn't belong in an RfiMaskPipeline: its output would be discarded, and
+    the driver would not find its variance estimates.
+
     An RfiMaskPipeline is itself a transform (a :class:`GpuContainerBase`), so it is normally
-    one element of a :class:`Pipeline`. Like a Pipeline it holds no per-launch state (its
-    transforms' persistent state is in the caller's ``pstate``, one slice each), so one
-    instance may be launched on several streams at once with one scratch and one pstate per
-    stream; and one ``launch()`` processes exactly one block, which the caller assembles.
+    one element of a :class:`Pipeline`.
 
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order, at the inner geometry.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the FULL-RESOLUTION geometry.
-    - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the downsampled
-      intensity plus what the transforms need.
-    - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
-      sum of the transforms' (see :class:`GpuContainerBase`); the pipeline keeps none of its own.
-    - ``uses_variance_estimates`` (bool) -- always False.
     """
 
     def __init__(self, transforms, nfreq):
@@ -70,8 +63,7 @@ class RfiMaskPipeline(GpuContainerBase):
         Raises
         ------
         ValueError
-            On a geometry that breaks those rules, or a transform with
-            ``uses_variance_estimates`` (see the class docstring).
+            On a geometry that breaks those rules.
         """
         (transforms, (nbeams, nfreq_in, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
 
@@ -91,40 +83,30 @@ class RfiMaskPipeline(GpuContainerBase):
         if nfreq_rfi % 32:
             raise ValueError(f'RfiMaskPipeline: nfreq_rfi={nfreq_rfi} must be a multiple of 32, the'
                              f' output tile of GpuWiDownsamplingKernel')
-        for (i, t) in enumerate(transforms):
-            if t.uses_variance_estimates:
-                raise ValueError(f'RfiMaskPipeline: transforms[{i}] ({type(t).__name__}) uses variance'
-                                 f' estimates, which an RfiMaskPipeline cannot give it: its transforms run on'
-                                 f' a discarded copy of the intensity downsampled to nfreq_rfi channels, and'
-                                 f' bonsai_varest is per channel of the full-resolution intensity. Put it in the'
-                                 f' enclosing Pipeline instead')
 
-        # Scratch layout: the downsampled intensity, then the transforms' own scratch. The first
-        # piece is padded to a 128-byte boundary (padded_scratch_nelts()), so that the second
-        # starts on a cache line.
-        nt_padded = nt_unpadded + nt_postpadding
-        ds_nelts = nbeams * nfreq_rfi * nt_padded
-        sub_offset = padded_scratch_nelts(ds_nelts)
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                         scratch_nelts=sub_offset + self.max_scratch_nelts(transforms),
-                         pstate_nelts=self.pstate_layout(transforms)[1])
-
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.transforms = transforms
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_rfi, 1, False)
-        self._ds_shape = (nbeams, nfreq_rfi, nt_padded)
-        self._ds_nelts = ds_nelts
-        self._sub_offset = sub_offset
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def declare_arrays(self, ctx):
+        # The downsampled intensity. Declared before 'pos' is taken, so that the transforms' scratch arrays
+        # come after it.
+        self.pa_i_ds = self.add_scratch(ctx, 'i_ds', (self.nbeams, self.nfreq_rfi, self.nt_padded), 'float32')
+
+        ctx.push_globals()              # the transforms get globals of their own
+        pos = ctx.scratch_pos
+        for t in self.transforms:
+            ctx.scratch_pos = pos       # all transforms use the same scratch memory
+            t.declare_arrays(ctx)
+        ctx.pop_globals()
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
         # Steps 1-2 of the class docstring. The pipeline's stream is current
-        # (GpuTransform.launch() made it so), and every launch below defaults to it. 'bonsai_varest'
-        # is empty (the pipeline's uses_variance_estimates is false), and no transform here
-        # uses it, so none is passed in.
-        i_ds = scratch[:self._ds_nelts].reshape(self._ds_shape)
-        sub = scratch[self._sub_offset:]
-
+        # (GpuTransform.launch() made it so), and every launch below defaults to it.
+        i_ds = ctx[self.pa_i_ds]
         self._downsampler.launch_masked(i_ds, None, intensity, rfi_mask)
-        self.launch_transforms(i_ds, rfi_mask, bonsai_varest=None, pstate=pstate, scratch=sub, beam_id=beam_id, t0=t0)
+        for t in self.transforms:
+            t.launch(i_ds, rfi_mask, ctx)
 
     def to_yaml_dict(self):
         """``{'class_name': 'RfiMaskPipeline', 'transforms': [...]}``."""

@@ -75,7 +75,7 @@ struct GpuBadChannelMask : public GpuTransform
     const long nmasked;                                        // number of mask channels with keep == 0
     const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_rfi,), IN GPU MEMORY, 0 or 1
 
-    // launch_checked(): asynchronously launch the kernel, and return without synchronizing
+    // legacy_launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
@@ -95,7 +95,7 @@ struct GpuBadChannelMask : public GpuTransform
     //   stream         CUDA stream.
     //
     // When nmasked == 0, returns without launching.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;

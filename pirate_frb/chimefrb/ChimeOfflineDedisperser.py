@@ -58,11 +58,13 @@ class ChimeOfflineDedisperser:
         s = ChimeOfflineDedisperser(dd_config, rfi_chain)  # or prelude=False
         s.run(files, rundir)
 
+    :meth:`run` can be called once, since a chain keeps state from block to block. To search another beam,
+    make a new chain and a new ChimeOfflineDedisperser.
+
     The chain must end in a mask filler (a :class:`BonsaiMaskFiller` or a
-    :class:`MaskFillingJointDetrender`; any chain with
-    ``uses_variance_estimates``), whose output is what is dedispersed, and whose variance
-    estimates the running estimator reads. Its parameters, and the seed that selects the noise
-    put under the mask, are the chain's (in a chain file, the filler's element and the root key
+    :class:`MaskFillingJointDetrender`), whose output is what is dedispersed, and whose variance
+    estimates (the global ``bonsai_varest``) the running estimator reads. Its parameters, and the
+    seed that selects the noise put under the mask, are the chain's (in a chain file, the filler's element and the root key
     ``seed``).
 
     The command line is ``pirate_frb cfrb run_acq``. The class is pirate's
@@ -122,10 +124,10 @@ class ChimeOfflineDedisperser:
     mask beside it (:meth:`ChimeRunReader.trigger_mask`).
 
     A run takes about 7 GB of GPU memory, mostly for one :class:`ChimeDedisperser`, which is
-    made by each run and freed afterwards (it has no reset). Everything runs on one
+    made by the run and freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB, almost all of it triggers, and 100 MB the RFI chain's masks (see
-    ``save_rfimask``). Each run also builds a :class:`ChimeRunningWeights`, whose transfer
+    ``save_rfimask``). The run also builds a :class:`ChimeRunningWeights`, whose transfer
     matrix takes a second or two.
 
     Attributes (read-only):
@@ -156,12 +158,12 @@ class ChimeOfflineDedisperser:
             must have one frequency zone and no early triggers (:class:`ChimeTreeAdapter`), as
             the CHIME configs do.
         rfi_chain : GpuTransform
-            The RFI chain, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
+            The RFI chain, newly constructed, e.g. a :class:`Pipeline` read from ``configs/chimefrb/rfi_21_03_07.yml``,
             with ``nbeams = 1``, the config's channels, ``nt_unpadded`` equal to the config's
             ``time_samples_per_chunk`` (one block), ``nt_postpadding`` at most that and a
             multiple of the files' length (see POSTPADDING in the class docstring), and the data
             files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`,
-            and end in a mask filler (``uses_variance_estimates`` set): see the class docstring.
+            and end in a mask filler (which :meth:`run` checks): see the class docstring.
             Its ``prelude_timescale`` sets the prelude's length, and with ``prelude=True`` must be
             0 or at least half a block. The run uses the GPU the chain was built on (its
             ``cuda_device_id``): a transform keeps its GPU memory there.
@@ -188,7 +190,7 @@ class ChimeOfflineDedisperser:
         TypeError
             If ``rfi_chain`` is not a :class:`GpuTransform`.
         ValueError
-            If the chain has the wrong geometry (above), no mask filler, elements with different
+            If the chain has the wrong geometry (above), elements with different
             seeds (from ``rfi_chain.seed``), or a positive ``prelude_timescale`` shorter than half
             a block (with ``prelude``), or the config's ``time_sample_ms`` is not positive, or
             ``cuda_device_id`` is not None and not the chain's device.
@@ -212,12 +214,6 @@ class ChimeOfflineDedisperser:
         if rfi_chain.nt_postpadding > ntime:
             raise ValueError(f'ChimeOfflineDedisperser: the chain has nt_postpadding={rfi_chain.nt_postpadding},'
                              f' more than one block ({ntime}), which ChimePreDedisperser does not support')
-
-        # The dedisperser's input and the variance record come from the chain's mask filler.
-        if not rfi_chain.uses_variance_estimates:
-            raise ValueError('ChimeOfflineDedisperser: the chain does not use variance estimates, so it has no'
-                             ' mask filler: nothing would fill the masked samples for the dedisperser, or make the'
-                             ' variance record. Append a BonsaiMaskFiller (pirate_frb cfrb json2yaml does)')
 
         # The config's sample time, in seconds (it is also the one that run() checks against the
         # files, through SnrMapWriter).
@@ -250,6 +246,7 @@ class ChimeOfflineDedisperser:
             raise ValueError(f'ChimeOfflineDedisperser: cuda_device_id={self.cuda_device_id}, but the chain was'
                              f' built on device {rfi_chain.cuda_device_id}, where its GPU memory is')
         self.verbose = bool(verbose)
+        self._was_run = False
 
     def prelude_blocks(self, nblocks):
         """The number of prelude blocks for data of 'nblocks' blocks: ``min(T, 2 tau)`` in whole
@@ -288,10 +285,21 @@ class ChimeOfflineDedisperser:
         -------
         dict
             The run's manifest (also written as ``manifest.json``).
+
+        Raises
+        ------
+        RuntimeError
+            If run() was called before (see the class docstring).
+        ValueError
+            If the files break the rules above, or if the chain has no mask filler.
         """
         import cupy as cp
         from . import AssembledChunk
         from .acquisition import FileSelection
+
+        if self._was_run:
+            raise RuntimeError('ChimeOfflineDedisperser.run(): called twice. The chain has state from the first run'
+                               ' (or from a run that failed): make a new chain and a new ChimeOfflineDedisperser')
 
         t_start = time.time()
         selection = files if isinstance(files, FileSelection) else None
@@ -343,6 +351,7 @@ class ChimeOfflineDedisperser:
         rundir = os.path.abspath(rundir)
         if os.path.exists(rundir) and os.listdir(rundir):
             raise ValueError(f'ChimeOfflineDedisperser.run(): {rundir} exists and is not empty')
+        self._was_run = True
         os.makedirs(rundir, exist_ok=True)
 
         with cp.cuda.Device(self.cuda_device_id):
@@ -409,6 +418,11 @@ class ChimeOfflineDedisperser:
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
         cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, cuda_device_id=self.cuda_device_id)
+        # The dedisperser's input and the variance record come from the chain's mask filler.
+        if cpd.bonsai_varest is None:
+            raise ValueError('ChimeOfflineDedisperser.run(): the chain has no mask filler: nothing would fill the'
+                             ' masked samples for the dedisperser, or make the variance record. Append a'
+                             ' BonsaiMaskFiller (pirate_frb cfrb json2yaml does)')
         cd = ChimeDedisperser(self.config)
         cd.allocate()
         mask_out = None      # cpd.get_rfimask()'s 'out' arrays, made after the first chunk

@@ -465,7 +465,7 @@ static void _launch(float *intensity, uint *rfi_mask, float *records, long nrows
 }
 
 
-void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuPolynomialDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                             Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                             cudaStream_t stream) const
 {
@@ -501,7 +501,7 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
         case 7: _launch<8> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
         case 8: _launch<9> (ip, mp, rp, nrows, nchunk, r, n, epsilon, W, stream); break;
         default:
-            throw logic_error("GpuPolynomialDetrender::launch_checked(): polydeg out of range (constructor should have caught this)");
+            throw logic_error("GpuPolynomialDetrender::legacy_launch_checked(): polydeg out of range (constructor should have caught this)");
     }
 }
 
@@ -553,14 +553,13 @@ void GpuPolynomialDetrender::time_selected()
         for (long W: warp_counts) {
             GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, polydeg, epsilon,
                                        nt_chunk, W);
-            Array<float> scratch({det.scratch_nelts}, af_gpu | af_zero);
-            Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
-            Array<float> pstate;     // empty: pstate_nelts == 0
+            PipelineContext ctx(det);
+            ctx.allocate();
 
             KernelTimer kt(niter, 1);
             double dt = 0.0;
             while (kt.next()) {
-                det.launch(intensity, rfi_mask, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                det.launch(intensity, rfi_mask, ctx, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

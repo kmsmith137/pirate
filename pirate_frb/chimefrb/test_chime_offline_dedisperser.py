@@ -20,7 +20,7 @@ postpadding, is not processed (N-1 of the N data blocks are):
   - the prelude: the files in reverse order, each decoded on the CPU (the intensity, and the
     RFI mask from the CPU's weights) and reversed in time with numpy (not
     AssembledChunk.time_reversed()), through a second copy of the chain WITHOUT its filler (with
-    one pstate, which the data blocks continue from too) and a BonsaiMaskFillingKernel on each
+    one context, which the data blocks continue from too) and a BonsaiMaskFillingKernel on each
     block's unpadded part, with one state (which the data blocks then continue from);
     the masks compared with the saved masks reversed by numpy (the manifest's counts);
   - the data, forwards, through the same chain and filler, a second ChimeDedisperser, and a
@@ -349,6 +349,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk import _SCRATCH_DIR
     from .test_assembled_chunk_reader import TempChunkFiles
+    from .test_chime_pre_dedisperser import copy_chain
 
     rng = _default_rng(rng)
     prelude = (rng.uniform() < 0.5)
@@ -372,9 +373,9 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     kwds = dict(prelude=prelude, prescale=prescale, nfreq_bins=nfreq_bins, save_rfimask=save_rfimask,
                 nthreads=int(rng.integers(1, 4)))
 
-    # The chain must have a mask filler; with the prelude, its prelude timescale must be 0 or at
-    # least half a block (the filler's other parameters are its own business).
-    _expect_raise(ValueError, ChimeOfflineDedisperser, config, chain, **kwds, match='mask filler')
+    # With the prelude, the chain's prelude timescale must be 0 or at least half a block (the
+    # filler's other parameters are its own business).
+    no_filler = copy_chain(chain)
     short = with_filler(config, chain, ntime * dt_sample * rng.uniform(0.01, 0.49), seed)
     if prelude:
         _expect_raise(ValueError, ChimeOfflineDedisperser, config, short, **kwds, match='half a block')
@@ -414,7 +415,11 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 _expect_raise(ValueError, s.run, filenames[:nshort * cpb], rundir)
                 assert not os.path.exists(rundir), tag
 
+            # run() refuses a chain without a mask filler, and a second run.
+            _expect_raise(ValueError, ChimeOfflineDedisperser(config, no_filler, **kwds).run, filenames, rundir,
+                          match='mask filler')
             m = s.run(filenames, rundir)
+            _expect_raise(RuntimeError, s.run, filenames, rundir, match='called twice')
             want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfreq_bins)
             acqdir = os.path.dirname(os.path.abspath(filenames[0]))
 

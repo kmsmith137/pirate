@@ -447,7 +447,7 @@ void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTim
 }
 
 
-void MaskFillingJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void MaskFillingJointDetrender::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                                Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                                cudaStream_t stream) const
 {

@@ -664,16 +664,15 @@ def test_end_to_end(iteration=0, rng=None):
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
     from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, with_filler
+    from .test_chime_pre_dedisperser import copy_chain
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
     ntime = chain.nt_unpadded
     cpb = ntime // chunks[0].nt                              # files per block
     p = int(chain.nt_postpadding > 0)                        # with postpadding, the last block is not processed
-    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run. The
-    # seed is the chain's: run 'b' gets a chain of its own, with another seed.
+    # A reweighting timescale of at most 2 blocks: the weights become nonzero within the run.
     tau = ntime * config.time_sample_ms * 1e-3 * rng.uniform(0.5, 2.0)
-    chains = {sd: with_filler(config, chain, tau, sd) for sd in (seed, seed + 1)}
     prelude = (rng.uniform() < 0.5)
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
     # Run 'c' searches the first k blocks only (at least 2, which tau and postpadding need).
@@ -683,7 +682,9 @@ def test_end_to_end(iteration=0, rng=None):
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
             for (name, sd, nb) in (('a', seed, nblocks), ('a2', seed, nblocks), ('b', seed + 1, nblocks), ('c', seed, k)):
-                s = ChimeOfflineDedisperser(config, chains[sd], prelude=prelude, prescale=prescale,
+                # Every run gets a chain of its own. The seed is the chain's: run 'b' has another one.
+                s = ChimeOfflineDedisperser(config, with_filler(config, copy_chain(chain), tau, sd),
+                                            prelude=prelude, prescale=prescale,
                                             nfreq_bins=nfreq_bins, nthreads=1)
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
                 s.run(filenames[:nb * cpb], dirs[name])

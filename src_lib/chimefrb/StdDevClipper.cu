@@ -246,7 +246,7 @@ GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long nt_unpadded_,
 { }
 
 
-void GpuStdDevClipper::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void GpuStdDevClipper::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                       Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                       cudaStream_t stream) const
 {
@@ -316,9 +316,6 @@ void GpuStdDevClipper::time_selected()
     for (ClipperAxis axis: axes) {
         const bool freq = (axis == ClipperAxis::FREQ);
         GpuStdDevClipper probe(B, F, T, /*nt_postpadding=*/0, axis, sigma, 1, 1, two_pass);
-        Array<float> scratch({probe.scratch_nelts}, af_gpu | af_zero);
-        Array<float> bonsai_varest;    // empty: uses_variance_estimates is false
-        Array<float> pstate;     // empty: pstate_nelts == 0
 
         // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
         // the FREQ transpose reads and writes them once more, and steps 3-4 touch only the
@@ -336,6 +333,9 @@ void GpuStdDevClipper::time_selected()
 
         for (long W: warp_counts) {
             GpuStdDevClipper sd(B, F, T, /*nt_postpadding=*/0, axis, sigma, 1, 1, two_pass, W);
+            PipelineContext ctx(sd);
+            ctx.allocate();
+
             for (Array<uint> &m: masks)
                 CUDA_CALL(cudaMemset(m.data, 0xff, 4 * m.size));
 
@@ -345,7 +345,7 @@ void GpuStdDevClipper::time_selected()
 
             while (kt.next()) {
                 Array<uint> &m = masks[(icall++) % long(masks.size())];
-                sd.launch(intensity, m, bonsai_varest, pstate, scratch, /*beam_id=*/-1, /*t0=*/-1, kt.stream);
+                sd.launch(intensity, m, ctx, kt.stream);
                 if (kt.warmed_up)
                     dt = kt.dt;
             }

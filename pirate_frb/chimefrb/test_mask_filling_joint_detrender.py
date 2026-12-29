@@ -28,10 +28,11 @@ import copy
 import numpy as np
 import yaml
 
-from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
+from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender, PipelineContext
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, joint_detrend
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, per_sample
-from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
+from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
+                        random_good_samples)
 from .test_bonsai_mask_filling_kernel import random_state, random_stream, state_tolerance
 from .test_joint_detrender import (DOCUMENTED_RCOND, EPS, EPS32, KERNEL_MASK_KINDS, LARGE_EVERY, WELL_SPECTRUM_MIN,
                                    DenseProjection, KernelWindow, LargeKernelWindow, _kernel_mask, _unit_diagonal, _unknowns,
@@ -557,8 +558,9 @@ def check_failures(rng):
     t = filler_from_rates(geom, vw, wc, 0.02, miu, 1, maxiter=1)
     nan = rng.uniform(size=B) < 0.5
     nan[int(rng.integers(0, B))] = True
-    bonsai_varest = cp.asarray(np.stack([np.stack([np.ones(F), np.ones(F), np.full(F, 0.7)]) for _ in range(B)]).astype(np.float32))
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    ctx = make_context(t)
+    ctx[t.pa_state][...] = cp.asarray(np.stack([np.ones(F), np.ones(F), np.full(F, 0.7)]), dtype=cp.float32)
+    ctx.beam_ids = [3 + b for b in range(B)]
     tag = f'(geom={geom}, mask_if_unconverged={miu}, nan={nan})'
 
     for block in range(2):
@@ -569,9 +571,11 @@ def check_failures(rng):
                 (c, s) = np.argwhere(good[b])[int(rng.integers(0, good[b].sum()))]
                 d[b, c*rf + int(rng.integers(0, rf)), s] = rng.choice([np.nan, np.inf, -np.inf])
         (x, m) = (cp.asarray(d), cp.asarray(pack_rfi_mask(good)))
-        (ve0, f0) = (cp.asnumpy(bonsai_varest), cp.asnumpy(t.failed_counts))
-        t.launch(x, m, bonsai_varest=bonsai_varest, pstate=pstate, scratch=None, beam_id=3, t0=128 * (7 + block))
-        (ve, failed) = (cp.asnumpy(bonsai_varest), cp.asnumpy(t.failed_counts) - f0)
+        (ve0, f0) = (cp.asnumpy(ctx[t.pa_state]), cp.asnumpy(t.failed_counts))
+        ctx.t0 = 128 * (7 + block)
+        t.launch(x, m, ctx)
+        (ve, failed) = (cp.asnumpy(ctx.get_global('bonsai_varest')), cp.asnumpy(t.failed_counts) - f0)
+        assert np.array_equal(ve, cp.asnumpy(ctx[t.pa_state])), f'mask filling: bonsai_varest is not a copy of the state {tag}'
         (x, mask) = (cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)))
         assert np.isfinite(x).all() and np.isfinite(ve).all(), f'mask filling: failures: non-finite output or bonsai_varest, block {block} {tag}'
         assert failed[:, 0].all(), f'mask filling: failures: failed_counts {failed.tolist()}, expected fit 1 of every beam to fail {tag}'
@@ -618,7 +622,7 @@ def check_invisibility(rng, measure=None):
     (C, U, T) = (F // rf, 128, 128 + h)
     kind = str(rng.choice(('well', 'gap', 'runs')))
     floor = 0.01
-    t = filler_from_rates(geom, 1.0e-9, 1.0e-9, floor, True, int(rng.integers(0, 2**63)))
+    seed = int(rng.integers(0, 2**63))
     var = np.exp(rng.uniform(0, np.log(30), size=F))               # within the floor: the recipe is then exact
     state = np.stack([var, np.ones(F), rng.uniform(0.3, 1, size=F)]).astype(np.float32)
 
@@ -636,12 +640,13 @@ def check_invisibility(rng, measure=None):
     if not all(m.any() for m in masks):
         return
     gen = cp.random.RandomState(int(rng.integers(0, 2**32)))
-    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
 
     def run(goods):
-        """The output of the second block, on its unpadded part."""
-        pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
-        bonsai_varest = cp.asarray(np.broadcast_to(state, (B, 3, F)).copy())
+        """The output of the second block, on its unpadded part; and per beam, whether a fit failed."""
+        t = filler_from_rates(geom, 1.0e-9, 1.0e-9, floor, True, seed)
+        ctx = make_context(t)
+        ctx[t.pa_state][...] = cp.asarray(state)
+        ctx.beam_ids = list(range(B))
         tail = None
         t0 = 128 * int(rng.integers(1, 2**30))
         for (k, good) in enumerate(goods):
@@ -650,15 +655,16 @@ def check_invisibility(rng, measure=None):
                 d[:, :, :T-U] = tail          # consecutive blocks share data: this block's start was the last one's postpadding
             tail = d[:, :, U:].copy()
             m = cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T))))
-            t.launch(d, m, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch, beam_id=0, t0=t0 + k*U)
-        return d[:, :, :U].astype(cp.float64)
+            ctx.t0 = t0 + k*U
+            t.launch(d, m, ctx)
+        return (d[:, :, :U].astype(cp.float64), cp.asnumpy(t.failed_counts).any(axis=1))
 
     # Consecutive blocks share samples, so their masks must agree there.
     masks[1][:, :T-U] = masks[0][:, U:]
-    x = run(masks)
-    y = run([np.ones((C, T), dtype=bool)] * 2)
+    (x, failed_x) = run(masks)
+    (y, failed_y) = run([np.ones((C, T), dtype=bool)] * 2)
     # (A failed fit is no exception to the claim: that beam is treated as fully masked.)
-    nfailed = int(cp.asnumpy(t.failed_counts).max(axis=1).astype(bool).sum())
+    nfailed = int((failed_x | failed_y).sum())
 
     fine = np.repeat(masks[1], rf, axis=0)[:, :U]
     Af = basis_matrix(F, nf)
@@ -726,18 +732,23 @@ def _check_refusals(cp):
         _expect_raise(ValueError, make(**{k: bad}), match=k)
 
     t = make()()
-    assert t.uses_variance_estimates and (t.prelude_timescale == 400.0) and (t.seed == 0)
+    assert (t.prelude_timescale == 400.0) and (t.seed == 0)
     (B, F, C, U, P) = g
     (x, m) = (cp.zeros((B, F, U + P), dtype=cp.float32), cp.zeros((B, C, (U + P)//32), dtype=cp.uint32))
-    (ve, ps) = (cp.zeros((B, 3, F), dtype=cp.float32), cp.zeros(t.pstate_nelts, dtype=cp.float32))
-    launch = lambda **kw: (lambda: t.launch(x, m, scratch=None, **{**dict(bonsai_varest=ve, pstate=ps, beam_id=0, t0=0), **kw}))
-    launch()()
-    _expect_raise(RuntimeError, launch(bonsai_varest=None), match='bonsai_varest')
-    _expect_raise(RuntimeError, launch(pstate=None), match='pstate')
-    _expect_raise(RuntimeError, launch(beam_id=None), match='known beam_id')
-    _expect_raise(RuntimeError, launch(t0=None), match='known beam_id')
-    _expect_raise(RuntimeError, launch(t0=64), match='multiple of 128')
-    _expect_raise(RuntimeError, launch(beam_id=2**32 - 1), match='2^32')
+    ctx = make_context(t)
+    assert ctx.has_global('bonsai_varest')
+
+    def launch(beam_ids, t0):
+        def f():
+            (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
+            t.launch(x, m, ctx)
+        return f
+
+    launch([0, 1], 0)()
+    _expect_raise(RuntimeError, launch([], 0), match='known beam_id')
+    _expect_raise(RuntimeError, launch([0, 1], -1), match='known beam_id')
+    _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
+    _expect_raise(RuntimeError, launch([0, 2], 0), match='consecutive')
 
 
 _CHAIN_FAULTS = ('swapped', 'no filler', 'no detrender', 'an element after them', 'extra key', 'missing key', 'root class')
@@ -817,7 +828,8 @@ def test_mask_filling_chain(iteration=0, rng=None):
     chain = chain_from_yaml_file_dict(d, *case['geom'], dt_sample=dt)
     t = chain.transforms[-1]
     assert isinstance(t, MaskFillingJointDetrender) and (t.dt_sample, t.seed) == (dt, d['seed']), t
-    assert (chain.seed, chain.prelude_timescale, chain.uses_variance_estimates) == (d['seed'], t.prelude_timescale, True)
+    assert (chain.seed, chain.prelude_timescale) == (d['seed'], t.prelude_timescale)
+    assert PipelineContext(chain).has_global('bonsai_varest')
     assert chain_yaml_file_dict(chain) == d_out
     _expect_raise(ValueError, chain_from_yaml_file_dict, d, *case['geom'], match='dt_sample=')
     _expect_raise(ValueError, chain_from_yaml_file_dict, {k: v for (k, v) in d.items() if k != 'seed'}, *case['geom'],

@@ -29,7 +29,7 @@ from . import GpuBadChannelMask, ReferenceBadChannelMask
 from .ReferenceBadChannelMask import FUDGE, badchannel_keep
 from ..utils import atomic_print
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples,
-                        random_good_samples)
+                        make_context, random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -180,19 +180,21 @@ def _check_kernel(cp, rng, verbose):
     r = F // nfreq_rfi
 
     g = GpuBadChannelMask(B, F, nfreq_rfi, T, 0, c['ranges'], c['band'], c['warps'])
-    assert (g.nbeams, g.nfreq, g.nfreq_rfi, g.nt_unpadded, g.nt_postpadding, g.nt_padded, g.scratch_nelts) \
-        == (B, F, nfreq_rfi, T, 0, T, 0)
+    assert (g.nbeams, g.nfreq, g.nfreq_rfi, g.nt_unpadded, g.nt_postpadding, g.nt_padded) \
+        == (B, F, nfreq_rfi, T, 0, T)
     assert g.nmasked == int((~c['keep']).sum())
     assert np.array_equal(cp.asnumpy(g.keep), c['keep'].astype(np.uint8)), \
         'GpuBadChannelMask.keep differs from the conversion of its ranges at nfreq_rfi channels'
 
-    # The intensity is checked and never touched, even where it is NaN; the scratch is unused.
+    # The intensity is checked and never touched, even where it is NaN.
     good = random_good_samples(rng, B, nfreq_rfi, T)
     intensity = fill_masked_samples(rng, rng.standard_normal(size=(B, F, T)).astype(np.float32),
                                     np.repeat(good, r, axis=1))
     i_gpu = cp.asarray(intensity)
     m_gpu = cp.asarray(pack_rfi_mask(good))
-    g.launch(i_gpu, m_gpu, scratch=None)
+    ctx = make_context(g)
+    assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)
+    g.launch(i_gpu, m_gpu, ctx)
 
     got = cp.asnumpy(m_gpu)
     want = pack_rfi_mask(ReferenceBadChannelMask(c['keep']).apply(good.astype(np.float32)) != 0)
@@ -417,7 +419,7 @@ def _check_production(cp):
     # The production chain: 16384 channels of intensity and 1024 of the mask, which is masked
     # in exactly those 129 channels.
     m = cp.full((1, 1024, 2), 0xffffffff, dtype=cp.uint32)
-    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, scratch=None)
+    g.launch(cp.zeros((1, 16384, 64), dtype=cp.float32), m, make_context(g))
     good = np.ones((1, 1024, 64), dtype=bool)
     good[:, expected == 0] = False
     assert np.array_equal(cp.asnumpy(m), pack_rfi_mask(good)), 'the production bad-channel mask has changed'
@@ -472,9 +474,8 @@ def _check_arguments(cp):
 
     i = cp.zeros((2, 16, 64), dtype=cp.float32)
     m = cp.zeros((2, 8, 2), dtype=cp.uint32)
-    # Everything after rfi_mask is keyword-only: a positional scratch is a TypeError.
-    _expect_raise(TypeError, g.launch, i, m, None, match='positional')
-    s = dict(scratch=None)
+    ctx = make_context(g)
+    s = dict(ctx=ctx)
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_rfi
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
@@ -484,10 +485,7 @@ def _check_arguments(cp):
     _expect_raise(TypeError, g.launch, i, cp.zeros((2, 8, 64), dtype=cp.float32), **s,      # float32 weights
                   match='expects dtype uint32')
     _expect_raise(RuntimeError, g.launch, i, i.ravel()[:m.size].view(cp.uint32).reshape(m.shape), **s)   # overlap
-    _expect_raise(RuntimeError, g.launch, i, m, **s, bonsai_varest=cp.zeros((2, 3, 16), dtype=cp.float32),
-                  match="'bonsai_varest' must be empty")                                         # not a user of bonsai_varest
-    g.launch(i, m, scratch=cp.empty(0, dtype=cp.float32))                                   # empty scratch is fine
-    g.launch(i, m, scratch=None)
+    g.launch(i, m, ctx)
 
 
 # -------------------------------------------------------------------------------------------------

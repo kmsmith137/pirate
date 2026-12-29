@@ -31,7 +31,7 @@ from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        random_good_samples, random_weight_base)
+                        make_context, random_good_samples, random_weight_base)
 from .utils import pack_rfi_mask
 
 
@@ -220,13 +220,13 @@ def random_intensity(rng, M, nfreq, nbins, T):
     return (base + rng.standard_normal(base.shape)).astype(np.float32)
 
 
-def _run_gpu(cp, det, intensity, good):
+def _run_gpu(cp, det, ctx, intensity, good):
     """Run one GpuSplineDetrender on numpy inputs, where 'good' is a bool mask with det.nfreq_rfi
     channels; returns the detrended intensity (numpy), and checks that the mask is unchanged."""
     gi = cp.asarray(intensity)          # a copy: the kernel works in place
     mask = pack_rfi_mask(good)
     gm = cp.asarray(mask)
-    det.launch(gi, gm, scratch=None)
+    det.launch(gi, gm, ctx)
     cp.cuda.get_current_stream().synchronize()
     assert np.array_equal(cp.asnumpy(gm), mask), 'GpuSplineDetrender modified the mask'
     return cp.asnumpy(gi)
@@ -260,10 +260,11 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     tag = f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
 
     det = GpuSplineDetrender(M, nfreq, nfreq_rfi, T, 0, nbins, epsilon)
+    ctx = make_context(det)
     ref = ReferenceSplineDetrender(nfreq, nbins, epsilon)
     assert list(det.bin_edges()) == list(ref.edges), f'bin edges differ {tag}'
 
-    gpu = _run_gpu(cp, det, intensity, good)
+    gpu = _run_gpu(cp, det, ctx, intensity, good)
     assert np.isfinite(gpu).all(), f'non-finite output {tag}'
 
     # ---- Against the reference. Both subtract the baseline at every channel, so the
@@ -285,28 +286,30 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     assert err_all <= TOL_ALL, f'all channels: {err_all:.3g} x eps_mach*scale/l_min {tag}'
 
     # ---- Run-to-run bit identity.
-    assert np.array_equal(_run_gpu(cp, det, intensity, good), gpu), f'not reproducible {tag}'
+    assert np.array_equal(_run_gpu(cp, det, ctx, intensity, good), gpu), f'not reproducible {tag}'
 
     # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
     # of its own.
     if r > 1:
         det1 = GpuSplineDetrender(M, nfreq, nfreq, T, 0, nbins, epsilon)
-        assert np.array_equal(_run_gpu(cp, det1, intensity, fine), gpu), \
+        ctx1 = make_context(det1)
+        assert np.array_equal(_run_gpu(cp, det1, ctx1, intensity, fine), gpu), \
             f'the output at r={r} differs from r=1 with the mask repeated {tag}'
 
     # ---- The beam axis is a spectator (the old code ran one beam per pipeline, so this
     # axis is ours and nothing else checks it).
     if M > 1:
         det_b = GpuSplineDetrender(1, nfreq, nfreq_rfi, T, 0, nbins, epsilon)
+        ctx_b = make_context(det_b)
         for m in range(M):
-            one = _run_gpu(cp, det_b, intensity[m:m+1], good[m:m+1])
+            one = _run_gpu(cp, det_b, ctx_b, intensity[m:m+1], good[m:m+1])
             assert np.array_equal(one[0], gpu[m]), f'beam {m} is not a spectator {tag}'
 
     # ---- Permuting the time columns permutes the output: no sample sees another, and
     # the freq-range partition (part of the summation order) depends on T alone. The mask is
     # permuted with the intensity, which is a test of its time axis.
     perm = rng.permutation(T)
-    pg = _run_gpu(cp, det, np.ascontiguousarray(intensity[:, :, perm]),
+    pg = _run_gpu(cp, det, ctx, np.ascontiguousarray(intensity[:, :, perm]),
                   np.ascontiguousarray(good[:, :, perm]))
     assert np.array_equal(pg, gpu[:, :, perm]), f'time columns are not independent {tag}'
 
@@ -314,7 +317,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     # channels. This is the deliberate departure from the old code, which would propagate a NaN.
     if (~fine).any():
         junk = fill_masked_samples(rng, intensity, fine)
-        pn = _run_gpu(cp, det, junk, good)
+        pn = _run_gpu(cp, det, ctx, junk, good)
         assert np.array_equal(pn[fine], gpu[fine]), f'the intensity at a masked sample leaked {tag}'
 
     # ---- A time sample that is masked in every channel is left untouched.

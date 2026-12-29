@@ -9,17 +9,16 @@ block. The oracle is the same chain run WITHOUT the driver: the chunks of each p
 its postpadding included, decoded on the CPU (with the same prescale, and the RFI mask from the
 CPU's weights, a coarse channel masked wherever any of its fine channels has weight 0),
 concatenated along time, run through a second copy of the pipeline, built once for the whole
-sequence and launched block by block with a pstate of its own (the chain sometimes holds a
+sequence and launched block by block with a context of its own (the chain sometimes holds a
 ToyStatefulTransform, which keeps state between blocks and changes the intensity and the mask on
 every sample, the postpadding included), with the beam id and the block's absolute time taken
 from the test's own draw (the chain sometimes holds a ToyClockTransform, whose output depends on
 both), with its extractor planted on an array of its own, and sliced per chunk of the unpadded
 part. Half of the chains end with a mask filler (a BonsaiMaskFiller, random parameters and
-seed), which the oracle's copy runs too, with variance estimates (bonsai_varest) of its own, one array
-for the whole sequence. What the driver adds on top of that -- the staged copies, the decode
+seed), which the oracle's copy runs too. What the driver adds on top of that -- the staged copies, the decode
 into a column window of the intensity and of the mask, the decode of the postpadding a second
 time into the next block, the block-by-block handshake, the per-chunk copy out, the chain's
-pstate and bonsai_varest, the blocks dropped at the end -- must change nothing, so every comparison is
+context, the blocks dropped at the end -- must change nothing, so every comparison is
 BITWISE: the masks, and the chain's output (filled, with a filler), the dedisperser's input x
 (which must be a view of the driver's intensity, not a copy) and bonsai_varest after every block.
 Those GPU arrays are copied right after the put_chunk() that launched the block (the one that
@@ -44,7 +43,7 @@ import numpy as np
 
 from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePreDedisperser,
                ExamplePythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
-from .testutils import ToyClockTransform, ToyStatefulTransform
+from .testutils import ToyClockTransform, ToyStatefulTransform, make_context
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_assembled_chunk import Chunk, random_chunk_data
@@ -248,17 +247,13 @@ def decode_block(chunks, prescale, reverse=False):
 
 class OracleChain:
     """The oracle's side of a run: a second copy of the chain (copy_chain()), with its own
-    pstate and bonsai_varest (the latter if the chain uses it), zero at the start, carried from block
-    to block, and its extractor planted on an array of its own, with one window per chunk of the
+    context, and its extractor planted on an array of its own, with one window per chunk of the
     unpadded part (cpb windows)."""
 
     def __init__(self, cp, pipeline, cpb):
         self.cp = cp
         self.chain = copy_chain(pipeline)
-        self.pstate = cp.zeros(self.chain.pstate_nelts, dtype=cp.float32)
-        self.bonsai_varest = None
-        if self.chain.uses_variance_estimates:
-            self.bonsai_varest = cp.zeros((1, 3, self.chain.nfreq), dtype=cp.float32)
+        self.ctx = make_context(self.chain)
         ext = self.chain.get_mask_extractor()
         self.dst = cp.full((cpb, 1, ext.nfreq_rfi, ext.nt_unpadded // cpb // 8), 0xAA, dtype=cp.uint8)
         ext.set_dst_rfi_mask(self.dst)
@@ -268,11 +263,12 @@ class OracleChain:
         launched with the given beam_id and t0 (the absolute index of the block's first sample).
         Returns (masks, intensity, rfi_mask): the per-chunk masks of the unpadded part (numpy),
         and the chain's output on the whole padded block, cupy arrays of shapes (1, nfreq,
-        nt_padded) and (1, nfreq_rfi, nt_padded//32). 'bonsai_varest' then holds the chain's variance
-        estimates after the block."""
+        nt_padded) and (1, nfreq_rfi, nt_padded//32). The chain's globals are then in 'ctx'."""
         cp = self.cp
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        self.chain.launch(gi, gm, scratch=None, pstate=self.pstate, bonsai_varest=self.bonsai_varest, beam_id=beam_id, t0=t0)
+        (self.ctx.beam_ids, self.ctx.t0) = ([beam_id], t0)
+        self.ctx.poison_for_test()
+        self.chain.launch(gi, gm, self.ctx)
         cp.cuda.get_current_stream().synchronize()
         return ([cp.asnumpy(self.dst[j, 0]) for j in range(self.dst.shape[0])], gi, gm)
 
@@ -447,7 +443,7 @@ def check_run(cp, rng, verbose):
         assert len(got) == nproc * cpb, f'{tag}: got {len(got)} masks'
         cpd.stream.synchronize()
 
-        # The oracle's copy of the chain (filler included) has its own pstate and bonsai_varest, one
+        # The oracle's copy of the chain (filler included) has its own context, one
         # each for the whole sequence, starting at zero.
         oracle = OracleChain(cp, pipeline, cpb)
         for k in range(nproc):
@@ -465,7 +461,7 @@ def check_run(cp, rng, verbose):
             if filler is not None:
                 # The dedisperser's input, the filled unpadded part, and the variance estimates.
                 _compare_gpu(cp, s_x, intensity[:, :, :U], f'{tag} block {k} x')
-                _compare_gpu(cp, s_bonsai_varest, oracle.bonsai_varest, f'{tag} block {k} bonsai_varest')
+                _compare_gpu(cp, s_bonsai_varest, oracle.ctx.get_global('bonsai_varest'), f'{tag} block {k} bonsai_varest')
 
     if verbose:
         atomic_print(f'    test_chime_pre_dedisperser: {tag}: ok')

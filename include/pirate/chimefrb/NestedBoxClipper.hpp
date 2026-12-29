@@ -68,7 +68,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     // 'bonsai_varest', 'beam_id' and 't0' are not used. With 'memory', pstate has shape
     // (nbeams, nfreq/(outer[0]/2)): the running average of the flagged fraction, per half outer box in
     // frequency. Otherwise it is empty.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
@@ -82,7 +82,7 @@ struct GpuNestedBoxClipper : public GpuTransform
 
 private:
     // The per-launch workspace, laid out in one place, for the constructor (which only needs its size)
-    // and for launch_checked(). See ScratchLayout in Transform.hpp.
+    // and for legacy_launch_checked(). See ScratchLayout in Transform.hpp.
     struct Workspace {
         ksgpu::Array<float> mean, var;     // (nbeams*nfreq,)
         ksgpu::Array<float> wrms;          // GpuWrmsKernel's own; can be empty

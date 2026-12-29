@@ -1574,9 +1574,9 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('filler: P = 0', p0, ndraw, (35, 65), 'the plain block')
     rep.rate('filler: P > 0, a multiple of 128', p128, ndraw, (5, 25),
              'a filler run on the padded window would still build (planted fault F9)')
-    rep.rate('filler: nbeams > 1', multi, ndraw, (50, 80), 'beam b gets bonsai_varest[b] and beam id beam_id + b')
-    rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'bonsai_varest passed whole by the container')
-    rep.rate('filler: bonsai_varest starts at zero', zero, ndraw, (35, 65), 'a new stream; the rest are random states')
+    rep.rate('filler: nbeams > 1', multi, ndraw, (50, 80), 'beam b has its own state and beam id')
+    rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'the block\'s beam ids and t0 passed on by the container')
+    rep.rate('filler: the state starts at zero', zero, ndraw, (35, 65), 'a new stream; the rest are random states')
     rep.rate('filler: nfreq = nfreq_rfi', r1, ndraw, (25, 50), 'the mask at the resolution of the intensity')
     rep.rate('filler: nfreq = 16 nfreq_rfi', r16, ndraw, (25, 50), "CHIME's ratio")
     rep.rate('context: a BonsaiMaskFiller in the chain', fillers, ndraw, (50, 90), 'the filler gets dt_sample and seed')
@@ -1620,26 +1620,6 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('test_transform_geometry: P > U', geom_long, ndraw, (25, 60),
              '(U, P) against (U+P, 0) with a postpadding longer than the block')
 
-    # ---- test_pipeline's nested spies: who gets bonsai_varest
-
-    rep.section('chimefrb.test_pipeline: random_spy_layout()',
-                subtitle=f'{ndraw} draws',
-                consumer='test --cfrb: test_pipeline (_check_launch_arguments: bonsai_varest, beam_id and t0'
-                         ' in nested containers)')
-
-    (no_users, deep_users) = (0, 0)
-    for _ in range(ndraw):
-        layout = ppt.random_spy_layout(rng)
-        flags = [f for (kind, x) in layout if kind == 'spy' for f in [x]]
-        nested = [f for (kind, x) in layout if kind == 'pipeline' for f in x]
-        no_users += not any(flags + nested)
-        deep_users += any(nested)
-    # (3/8)^2 = 14% by construction (one or two spies of each kind, each flagged with p = 1/2).
-    rep.rate('random_spy_layout: no spy uses bonsai_varest', no_users, ndraw, (5, 30),
-             'the chain is given bonsai_varest=None, and must not need it')
-    rep.rate('random_spy_layout: a spy in the nested Pipeline uses bonsai_varest', deep_users, ndraw, (45, 80),
-             'bonsai_varest passed whole two containers deep, after and before the outer spies')
-
     # ---- The driver tests' streams: postpadding, the end of the stream, the stateful toy
 
     from ..chimefrb import test_chime_pre_dedisperser as cpdt
@@ -1678,7 +1658,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('random_chain_layout: stateful toy in the Pipeline', outer, ndraw, (30, 70),
              'it changes the full-resolution intensity and the mask, postpadding included')
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
-             'its pstate slice nested two containers deep')
+             'its pstate array, declared two containers deep')
     rep.rate('random_chain_layout: ToyClockTransform in the Pipeline', clock, ndraw, (35, 65),
              'the driver must launch the chain with the block\'s own beam_id and t0')
 

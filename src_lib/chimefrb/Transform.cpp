@@ -63,18 +63,6 @@ long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded,
 }
 
 
-// For scratch_nelts and pstate_nelts ('what').
-static long _checked_nelts(const string &class_name, const char *what, long nelts)
-{
-    if (nelts < 0) {
-        stringstream ss;
-        ss << class_name << ": expected " << what << " >= 0, got " << nelts;
-        throw runtime_error(ss.str());
-    }
-    return nelts;
-}
-
-
 static int _current_device()
 {
     int dev = -1;
@@ -84,8 +72,7 @@ static int _current_device()
 
 
 GpuTransform::GpuTransform(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_,
-                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_,
-                           bool uses_variance_estimates_) :
+                           long nt_unpadded_, long nt_postpadding_) :
     class_name(class_name_),
     nbeams(_checked_positive(class_name_, "nbeams", nbeams_)),
     nfreq(_checked_positive(class_name_, "nfreq", nfreq_)),
@@ -93,10 +80,7 @@ GpuTransform::GpuTransform(const string &class_name_, long nbeams_, long nfreq_,
     nt_unpadded(nt_unpadded_),
     nt_postpadding(nt_postpadding_),
     nt_padded(checked_nt_padded(class_name_, nt_unpadded_, nt_postpadding_)),
-    cuda_device_id(_current_device()),
-    scratch_nelts(_checked_nelts(class_name_, "scratch_nelts", scratch_nelts_)),
-    pstate_nelts(_checked_nelts(class_name_, "pstate_nelts", pstate_nelts_)),
-    uses_variance_estimates(uses_variance_estimates_)
+    cuda_device_id(_current_device())
 { }
 
 
@@ -149,64 +133,8 @@ static void _check_data_array(const string &class_name, const char *what, const 
 }
 
 
-// The checks on 'scratch' or 'pstate' ('what'), which must have at least 'nelts' elements.
-// When nelts == 0 and the caller passed an empty array, there is nothing to check. Any other
-// array must be a 1-d contiguous GPU array with enough elements, whatever nelts is. (Overlaps
-// are checked by the caller.)
-static void _check_work_array(const string &class_name, const char *what, const Array<float> &a, long nelts)
-{
-    auto fail = [&class_name](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
-
-    if ((nelts == 0) && (a.size == 0))
-        return;
-    if ((a.ndim != 1) || !a.is_fully_contiguous())
-        fail(string("expected '") + what + "' to be a 1-d contiguous array, got shape " + _shape_str(a));
-    if (!a.on_gpu())
-        fail(string("expected '") + what + "' to be on the GPU");
-    if (a.shape[0] < nelts)
-        fail(string("'") + what + "' has " + to_string(a.shape[0]) + " elements, need at least " + to_string(nelts));
-}
-
-
-// The checks on 'bonsai_varest': the (nbeams, 3, nfreq) array of the class comment if the transform
-// uses it, and otherwise nothing at all (size 0). (Overlaps are checked by the caller.)
-static void _check_bonsai_varest(const string &class_name, const Array<float> &a, bool used, long nbeams, long nfreq)
-{
-    if (!used) {
-        if (a.size != 0)
-            throw runtime_error(class_name + ".launch(): this transform does not use variance estimates"
-                                " (uses_variance_estimates is false), so 'bonsai_varest' must be empty"
-                                " (None in python), got shape " + _shape_str(a));
-        return;
-    }
-
-    if (a.size == 0)
-        throw runtime_error(class_name + ".launch(): this transform uses variance estimates, so 'bonsai_varest'"
-                            " must be the caller's (nbeams, 3, nfreq) = (" + to_string(nbeams) + ", 3, "
-                            + to_string(nfreq) + ") array, got an empty one");
-    _check_data_array(class_name, "bonsai_varest", a, nbeams, 3, nfreq);
-}
-
-
-// The checks on beam_id and t0: -1 means "unknown", anything else must be a valid value.
-static void _check_beam_id_and_t0(const string &class_name, long beam_id, long t0)
-{
-    if ((beam_id < -1) || (beam_id >= (1L << 32))) {
-        stringstream ss;
-        ss << class_name << ".launch(): expected beam_id to be -1 (unknown) or in [0, 2^32), got " << beam_id;
-        throw runtime_error(ss.str());
-    }
-    if (t0 < -1) {
-        stringstream ss;
-        ss << class_name << ".launch(): expected t0 to be -1 (unknown) or >= 0, got " << t0;
-        throw runtime_error(ss.str());
-    }
-}
-
-
-void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                          Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                          cudaStream_t stream) const
+void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<uint> &rfi_mask,
+                                     const PipelineContext &ctx) const
 {
     auto fail = [this](const string &msg) { throw runtime_error(class_name + ".launch(): " + msg); };
 
@@ -221,55 +149,99 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Array<
            << " 'with cupy.cuda.Device(" << cuda_device_id << "):')";
         fail(ss.str());
     }
+    if (ctx.cuda_device_id != cuda_device_id)
+        fail("the PipelineContext is on CUDA device " + to_string(ctx.cuda_device_id) + ", but the transform was"
+             " constructed on device " + to_string(cuda_device_id));
+    if (!ctx.is_allocated())
+        fail("the PipelineContext has no memory yet, call PipelineContext.allocate() first");
 
     _check_data_array(class_name, "intensity", intensity, nbeams, nfreq, nt_padded);
     _check_data_array(class_name, "rfi_mask", rfi_mask, nbeams, nfreq_rfi, nt_padded/32);
-
-    _check_bonsai_varest(class_name, bonsai_varest, uses_variance_estimates, nbeams, nfreq);
-    _check_work_array(class_name, "pstate", pstate, pstate_nelts);
-    _check_work_array(class_name, "scratch", scratch, scratch_nelts);
-    _check_beam_id_and_t0(class_name, beam_id, t0);
-
-    // Every pair of the five arrays; each message names the later argument first. An empty
-    // array overlaps nothing (see _overlaps()), so this needs no special case for a transform
-    // that uses no bonsai_varest, pstate or scratch.
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
-    if (_overlaps(bonsai_varest, intensity))
-        fail("'bonsai_varest' overlaps 'intensity'");
-    if (_overlaps(bonsai_varest, rfi_mask))
-        fail("'bonsai_varest' overlaps 'rfi_mask'");
-    if (_overlaps(pstate, intensity))
-        fail("'pstate' overlaps 'intensity'");
-    if (_overlaps(pstate, rfi_mask))
-        fail("'pstate' overlaps 'rfi_mask'");
-    if (_overlaps(pstate, bonsai_varest))
-        fail("'pstate' overlaps 'bonsai_varest'");
-    if (_overlaps(scratch, intensity))
-        fail("'scratch' overlaps 'intensity'");
-    if (_overlaps(scratch, rfi_mask))
-        fail("'scratch' overlaps 'rfi_mask'");
-    if (_overlaps(scratch, bonsai_varest))
-        fail("'scratch' overlaps 'bonsai_varest'");
-    if (_overlaps(scratch, pstate))
-        fail("'scratch' overlaps 'pstate'");
 
-    // Hand the subclass exactly pstate_nelts and scratch_nelts elements, so that a subclass
-    // which carves its state or its workspace out of the arrays is checked against its own
-    // declared sizes, not against whatever the caller happened to pass. 'bonsai_varest' is passed
-    // whole: it is shared by every transform that uses it, and has a fixed shape.
-    Array<float> p = (pstate_nelts > 0) ? pstate.slice(0, 0, pstate_nelts) : Array<float>();
-    Array<float> s = (scratch_nelts > 0) ? scratch.slice(0, 0, scratch_nelts) : Array<float>();
-    launch_checked(intensity, rfi_mask, bonsai_varest, p, s, beam_id, t0, stream);
+    if (!ctx.beam_ids.empty() && (long(ctx.beam_ids.size()) != nbeams))
+        fail("expected PipelineContext.beam_ids to be empty (unknown) or to have length nbeams=" + to_string(nbeams)
+             + ", got length " + to_string(ctx.beam_ids.size()));
+    for (long id: ctx.beam_ids)
+        if ((id < 0) || (id >= (1L << 32)))
+            fail("expected PipelineContext.beam_ids to be in [0, 2^32), got " + to_string(id));
+    if (ctx.t0 < -1)
+        fail("expected PipelineContext.t0 to be -1 (unknown) or >= 0, got " + to_string(ctx.t0));
+}
+
+
+void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+{
+    check_launch_args(intensity, rfi_mask, ctx);
+    launch_checked(intensity, rfi_mask, ctx, stream);
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// TEMPORARY: the bridge (see Transform.hpp)
+
+
+GpuTransform::GpuTransform(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_,
+                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_,
+                           bool uses_variance_estimates_) :
+    class_name(class_name_),
+    nbeams(_checked_positive(class_name_, "nbeams", nbeams_)),
+    nfreq(_checked_positive(class_name_, "nfreq", nfreq_)),
+    nfreq_rfi(_checked_nfreq_rfi(class_name_, nfreq_, nfreq_rfi_)),
+    nt_unpadded(nt_unpadded_),
+    nt_postpadding(nt_postpadding_),
+    nt_padded(checked_nt_padded(class_name_, nt_unpadded_, nt_postpadding_)),
+    cuda_device_id(_current_device()),
+    scratch_nelts(scratch_nelts_),
+    pstate_nelts(pstate_nelts_),
+    uses_variance_estimates(uses_variance_estimates_)
+{ }
+
+
+void GpuTransform::declare_arrays(PipelineContext &ctx)
+{
+    if (scratch_nelts > 0)
+        pa_legacy_scratch = add_scratch<float> (ctx, "legacy_scratch", {scratch_nelts});
+    if (pstate_nelts > 0)
+        pa_legacy_pstate = add_pstate<float> (ctx, "legacy_pstate", {pstate_nelts});
+    if (uses_variance_estimates) {
+        pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
+        pa_legacy_varest = create_global<float> (ctx, "bonsai_varest", {nbeams, 3, nfreq});
+    }
+}
+
+
+void GpuTransform::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+{
+    Array<float> scratch = (scratch_nelts > 0) ? ctx[pa_legacy_scratch] : Array<float>();
+    Array<float> pstate = (pstate_nelts > 0) ? ctx[pa_legacy_pstate] : Array<float>();
+    Array<float> state = uses_variance_estimates ? ctx[pa_state] : Array<float>();
+
+    const long beam_id = ctx.beam_ids.empty() ? -1 : ctx.beam_ids[0];
+    for (size_t b = 0; b < ctx.beam_ids.size(); b++)
+        if (ctx.beam_ids[b] != beam_id + long(b))
+            throw runtime_error(class_name + ".launch(): expected consecutive beam_ids");
+
+    legacy_launch_checked(intensity, rfi_mask, state, pstate, scratch, beam_id, ctx.t0, stream);
+
+    if (uses_variance_estimates)
+        CUDA_CALL(cudaMemcpyAsync(ctx[pa_legacy_varest].data, state.data, state.nbytes(), cudaMemcpyDeviceToDevice, stream));
+}
+
+
+void GpuTransform::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+                                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
+                                         cudaStream_t stream) const
+{
+    throw runtime_error(class_name + ": this transform doesn't override launch_checked()");
 }
 
 
 // -------------------------------------------------------------------------------------------------
 //
 // Declaring arrays in a PipelineContext
-
-
-void GpuTransform::declare_arrays(PipelineContext &ctx) { }
 
 
 void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)

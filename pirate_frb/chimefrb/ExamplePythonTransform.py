@@ -1,7 +1,8 @@
 """ExamplePythonTransform: a worked example of a chimefrb transform written in cupy, on top of
 GpuPythonTransform. It exists to show the shape of a transform -- the constructor, the
 computation, the two yaml methods -- and is not meant for use: GpuIntensityClipper is the
-real thing (see the class docstring). Nothing here needs C++: GpuPythonTransform.py is
+real thing (see the class docstring). It has no declare_arrays(), since cupy allocates the few
+temporaries that it needs from its memory pool. Nothing here needs C++: GpuPythonTransform.py is
 the whole base class a python transform sees.
 """
 
@@ -25,12 +26,10 @@ class ExamplePythonTransform(GpuPythonTransform):
     in cupy, not as something to run.
 
     Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``,
-    ``nt_postpadding``, ``nt_padded``, ``scratch_nelts`` and ``pstate_nelts`` (always 0), and
-    ``sigma``.
+    ``nt_postpadding``, ``nt_padded``, and ``sigma``.
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
-        # scratch_nelts stays 0: cupy allocates the few temporaries below from its pool.
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
         if nfreq_rfi != nfreq:
@@ -40,7 +39,7 @@ class ExamplePythonTransform(GpuPythonTransform):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
         good = unpack_rfi_mask(rfi_mask)                                   # bool, like 'intensity'

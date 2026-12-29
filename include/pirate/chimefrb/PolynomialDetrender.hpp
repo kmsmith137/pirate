@@ -53,9 +53,8 @@ namespace chimefrb {
 //
 // IMPLEMENTATION: two kernels, the gate and then the fit; see the .cu file.
 //
-// Every chimefrb transform's launch() takes (intensity, rfi_mask, bonsai_varest, pstate, scratch,
-// beam_id, t0, stream); see GpuTransform in Transform.hpp. See notes/chimefrb.md for the porting
-// rules this class follows.
+// See GpuTransform in Transform.hpp for launch(), and notes/chimefrb.md for the porting rules this
+// class follows.
 
 struct GpuPolynomialDetrender : public GpuTransform
 {
@@ -86,7 +85,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     const long nt_chunk;               // samples per independent fit; positive multiple of 64
     const long warps_per_block;        // 4, 8 or 16
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity      shape (nbeams, nfreq, nt_padded), float32, fully contiguous, on GPU. One fit
@@ -106,7 +105,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     //                  on exit are garbage.
     //
     //   beam_id, t0  Unused.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;
@@ -120,7 +119,7 @@ private:
     // The per-launch workspace: shape (nbeams, nfreq_rfi, nt_padded/nt_chunk, nrec), where nrec is the
     // size of what the first kernel computes for the second (see the .cu file). This is the ONLY
     // description of the layout: the constructor runs it in sizing mode to get scratch_nelts,
-    // launch_checked() runs it in carving mode. See ScratchLayout in Transform.hpp.
+    // legacy_launch_checked() runs it in carving mode. See ScratchLayout in Transform.hpp.
     ksgpu::Array<float> _carve_records(ScratchLayout &lay) const;
 };
 

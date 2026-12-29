@@ -12,7 +12,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
    meant: a word count, a scratch array, a kernel grid, a statistic's row length.
 
 2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword with distinct
-   U and P (and the base classes with distinct scratch_nelts and pstate_nelts), and its
+   U and P, and its
    attributes read back. A pybind11 ``py::arg`` name is free text: a list whose names do not
    match the constructor's slots compiles, and a caller writing that keyword would set the wrong
    number. The python base class GpuPythonTransform is included.
@@ -26,10 +26,10 @@ import numpy as np
 
 from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuNestedBoxClipper,
                GpuPolynomialDetrender, GpuPythonTransform, GpuSplineDetrender, GpuStdDevClipper,
-               GpuTransform, Pipeline, RfiMaskPipeline)
+               GpuTransform, Pipeline, PipelineContext, RfiMaskPipeline)
 from ..utils import atomic_print
 from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples,
-                        random_good_samples)
+                        make_context, random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -86,11 +86,11 @@ def _random_leaves(rng, B, C, T):
     ]
 
 
-def _launch(cp, t, intensity, good):
+def _launch(cp, t, ctx, intensity, good):
     """Launch 't' on numpy inputs; returns (intensity, good) after the launch."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    t.launch(gi, gm, scratch=None)
+    t.launch(gi, gm, ctx)
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 
@@ -117,12 +117,13 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     for (name, make) in _random_leaves(rng, B, C, T):
         (t_pad, t_flat) = (make(U, P), make(T, 0))
         assert (t_pad.nt_padded, t_flat.nt_padded) == (T, T), f'{name} {tag}'
-        assert t_pad.scratch_nelts == t_flat.scratch_nelts, f'{name} {tag}: scratch_nelts differs'
+        (c_pad, c_flat) = (make_context(t_pad), make_context(t_flat))
+        assert c_pad.scratch_nbytes == c_flat.scratch_nbytes, f'{name} {tag}: scratch_nbytes differs'
         for attr in ('T_ds', 'wrms_L', 'wrms_R', 'channels_per_range', 'solve_threads'):
             if hasattr(t_pad, attr):
                 assert getattr(t_pad, attr) == getattr(t_flat, attr), f'{name} {tag}: {attr} differs'
-        (i1, g1) = _launch(cp, t_pad, intensity, good)
-        (i2, g2) = _launch(cp, t_flat, intensity, good)
+        (i1, g1) = _launch(cp, t_pad, c_pad, intensity, good)
+        (i2, g2) = _launch(cp, t_flat, c_flat, intensity, good)
         assert_same_bits(i1, i2, f'{name} {tag}: intensity at (U, P) vs (U+P, 0)')
         assert np.array_equal(g1, g2), f'{name} {tag}: mask at (U, P) vs (U+P, 0)'
 
@@ -138,9 +139,10 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     seed = int(rng.integers(0, 2**31))
     (intensity, good) = _random_data(rng, B, F, C, T)
     (p_pad, p_flat) = (chain(U, P), chain(T, 0))
-    assert p_pad.scratch_nelts == p_flat.scratch_nelts, f'Pipeline {tag}: scratch_nelts differs'
-    (i1, g1) = _launch(cp, p_pad, intensity, good)
-    (i2, g2) = _launch(cp, p_flat, intensity, good)
+    (c_pad, c_flat) = (make_context(p_pad), make_context(p_flat))
+    assert c_pad.scratch_nbytes == c_flat.scratch_nbytes, f'Pipeline {tag}: scratch_nbytes differs'
+    (i1, g1) = _launch(cp, p_pad, c_pad, intensity, good)
+    (i2, g2) = _launch(cp, p_flat, c_flat, intensity, good)
     assert_same_bits(i1, i2, f'Pipeline {tag}: intensity at (U, P) vs (U+P, 0)')
     assert np.array_equal(g1, g2), f'Pipeline {tag}: mask at (U, P) vs (U+P, 0)'
 
@@ -153,9 +155,10 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     (U2, P2) = (32 * int(rng.integers(1, 257)), 32 * int(rng.integers(1, 129)))
     (s_pad, s_flat) = (GpuSplineDetrender(1, nfreq, nfreq, U2, P2, 6, 3.0e-4),
                        GpuSplineDetrender(1, nfreq, nfreq, U2 + P2, 0, 6, 3.0e-4))
-    for attr in ('channels_per_range', 'nfrange', 'solve_threads', 'scratch_nelts'):
+    for attr in ('channels_per_range', 'nfrange', 'solve_threads'):
         assert getattr(s_pad, attr) == getattr(s_flat, attr), \
             f'GpuSplineDetrender at (nfreq, U, P) = ({nfreq}, {U2}, {P2}): {attr} differs from (U+P, 0)'
+    assert PipelineContext(s_pad).scratch_nbytes == PipelineContext(s_flat).scratch_nbytes
 
     if verbose:
         atomic_print(f'    test_transform_geometry: (U, P) against (U+P, 0) at {tag}: ok')
@@ -173,8 +176,8 @@ def _check_keyword_construction(rng):
 
     common = dict(nbeams=B, nfreq=C, nt_unpadded=U, nt_postpadding=P)
     made = [
-        GpuTransform('Bare', nfreq_rfi=C, scratch_nelts=7, pstate_nelts=11, **common),
-        GpuPythonTransform(nfreq_rfi=C, scratch_nelts=7, pstate_nelts=11, **common),
+        GpuTransform('Bare', nfreq_rfi=C, **common),
+        GpuPythonTransform(nfreq_rfi=C, **common),
         GpuBadChannelMask(nfreq_rfi=C, mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
@@ -185,9 +188,7 @@ def _check_keyword_construction(rng):
     ]
     for t in made:
         assert geometry(t) == want, f'{type(t).__name__} built by keyword: geometry {geometry(t)}, want {want}'
-    assert (made[0].scratch_nelts, made[1].scratch_nelts) == (7, 7)
-    assert (made[0].pstate_nelts, made[1].pstate_nelts) == (11, 11)
-    assert all(t.pstate_nelts == 0 for t in made[2:]), 'every transform here keeps no state between blocks'
+    assert all(PipelineContext(t).pstate_nbytes == 0 for t in made), 'every transform here keeps no state between blocks'
     assert made[5].nt_chunk == 64
 
 
@@ -199,7 +200,7 @@ def _check_constructor_args():
     (B, C) = (1, 64)
     ranges = [(500.0, 520.0)]
     makers = {
-        'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g, 0, 0),
+        'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g),
         'GpuPythonTransform': lambda *g: GpuPythonTransform(B, C, C, *g),
         'GpuBadChannelMask': lambda *g: GpuBadChannelMask(B, C, C, *g, ranges, (400.0, 800.0)),
         'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, 'time', 3.0, 1, 1, 2, 3.0, True),
@@ -226,14 +227,12 @@ def _check_constructor_args():
     # No default for nt_postpadding: a call in the old form, with one time number, is refused
     # rather than read with every later argument shifted by one slot.
     _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64)
-    _expect_raise(TypeError, GpuTransform, 'Bare', B, C, C, 64, 0)
+    _expect_raise(TypeError, GpuTransform, 'Bare', B, C, C, 64)
     _expect_raise(TypeError, GpuBadChannelMask, B, C, C, 64, ranges, (400.0, 800.0))
     _expect_raise(TypeError, GpuNestedBoxClipper, B, C, 64, (8, 32), (4, 8), 4.0, None, None)
     _expect_raise(TypeError, GpuPolynomialDetrender, B, C, C, 64, 2, 0.01, 64)
     _expect_raise(TypeError, GpuSplineDetrender, B, C, C, 64, 3, 3.0e-4)
     _expect_raise(TypeError, ExamplePythonTransform, B, C, C, 64)
-    _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64, 0, 16)    # scratch_nelts is keyword-only
-    _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64, 0, 16, 16)    # and pstate_nelts
 
     # The clippers take no nt_chunk: a call that passes one lands it in the axis slot, which
     # refuses an integer. (Note that a call with the block length in the nt_postpadding slot,

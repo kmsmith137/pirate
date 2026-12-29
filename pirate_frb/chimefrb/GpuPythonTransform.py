@@ -18,39 +18,46 @@ class GpuPythonTransform(GpuTransform):
     A transform processes one (nbeams, nfreq, nt_padded) block of intensity and its RFI mask, in
     place, on the GPU, and is anything a :class:`Pipeline` or :class:`RfiMaskPipeline` can run.
     The block's time axis is ``nt_unpadded`` samples followed by ``nt_postpadding`` samples of
-    the data after them, which the chain sees as context (see :class:`GpuTransform`). Nine
-    transforms are C++, on :class:`GpuTransform` directly: the five ported RFI transforms
-    (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper, GpuPolynomialDetrender,
-    GpuSplineDetrender), :class:`GpuNestedBoxClipper`, :class:`GpuJointDetrender`,
-    :class:`BonsaiMaskFiller` and :class:`MaskFillingJointDetrender`; the two pipeline classes, :class:`ExamplePythonTransform`, and anything you write in python
-    are subclasses of this class. To write one::
+    the data after them, which the chain sees as context (see :class:`GpuTransform`). To write one::
 
         class MyTransform(GpuPythonTransform):
-            def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
-                # scratch_nelts=... if you need scratch
+            def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau):
                 super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-                self.sigma = float(sigma)
+                self.tau = float(tau)
 
-            def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
-                ...   # cupy code, in place on 'intensity' and 'rfi_mask'
+            def declare_arrays(self, ctx):      # not needed for a transform without arrays
+                self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
+                self.pa_V = self.create_global(ctx, 'V', (self.nbeams, self.nfreq), 'float32')
+
+            def launch_checked(self, intensity, rfi_mask, ctx):
+                (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])
+                ...   # cupy code, in place on 'intensity', 'rfi_mask', 'avg' and 'V'
 
             def to_yaml_dict(self):
-                return {'class_name': 'MyTransform', 'sigma': self.sigma}
+                return {'class_name': 'MyTransform', 'tau': self.tau}
 
             @classmethod
             def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-                cls.check_yaml_keys(d, ['sigma'])
-                return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
+                cls.check_yaml_keys(d, ['tau'])
+                return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau=d['tau'])
 
-    :class:`ExamplePythonTransform` is this, complete, in fifty lines. This class is plain
-    python, and this file is all of it. What it inherits from GpuTransform is python too
-    (``launch()``, ``check_yaml_keys()`` and ``__repr__``, in
-    ``pirate_frb/chimefrb/cpp_transforms.py``), except the argument checking that
-    ``launch()`` does before calling your ``launch_checked()``, which is C++; what it checks is
-    listed under :meth:`launch_checked`, and a failed check raises ``RuntimeError`` with a
-    message that starts with your class's name.
+    :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
-    What ``launch_checked()`` may assume, and must respect:
+    **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
+    :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
+    transform declares them in ``declare_arrays()``, with the methods
+    :meth:`~GpuTransform.add_scratch`, :meth:`~GpuTransform.add_pstate`,
+    :meth:`~GpuTransform.create_global` and :meth:`~GpuTransform.attach_global`. Each returns a
+    :class:`PipelineArray`, and ``ctx[...]`` turns it into a cupy array at launch time.
+
+    - ``declare_arrays()`` is called once, when the context is constructed. **Don't keep its argument
+      ``ctx``:** it is a temporary object. (In ``launch_checked()``, ``ctx`` is the caller's context.)
+    - A transform that needs an earlier block's values of a global keeps a copy in a pstate array.
+    - cupy's memory pool makes temporary arrays cheap, so scratch arrays are only worth it if they are
+      large, or if there are many.
+    - A transform is only used in one context. So it can also keep state in python attributes.
+
+    **What launch_checked() may assume, and must respect:**
 
     - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``rfi_mask``
       a cupy uint32 array of shape (nbeams, nfreq_rfi, nt_padded//32), one bit per sample, a set
@@ -62,35 +69,15 @@ class GpuPythonTransform(GpuTransform):
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
       ``cp.where(good, intensity, 0)``, never multiply -- and a row with no good samples must not
       divide by zero.
-    - The arrays are VIEWS of the caller's arrays (new python objects on the same memory), so
+    - The arrays, ``ctx[...]`` included, are VIEWS (new python objects on the same memory), so
       write through them -- ``rfi_mask &= ...``, ``intensity += c`` -- and never rebind them.
-    - ``launch_checked()`` is called with ``intensity`` and ``rfi_mask`` by position and
-      everything else BY KEYWORD, so its parameters must have exactly the names ``bonsai_varest``,
-      ``pstate``, ``scratch``, ``beam_id`` and ``t0`` (in any order). A misnamed one is a
-      TypeError at the first launch.
-    - ``bonsai_varest`` is the caller's (nbeams, 3, nfreq) float32 cupy array of variance estimates
-      (see :class:`GpuTransform`) if the transform was constructed with
-      ``uses_variance_estimates=True``, and an empty array otherwise. It is the WHOLE array,
-      shared with every other transform of the chain that uses it; read or update it in place.
-    - ``pstate`` is a 1-d cupy float32 array of exactly ``pstate_nelts`` elements: the
-      transform's persistent state, which it reads and updates in place, and which is all
-      zeros at the start of a stream of blocks ("no history"). The caller passes the same array
-      to every launch of one stream, in order, so what a launch writes there is what the next
-      launch reads. A transform with state between blocks passes its ``pstate_nelts`` to this
-      constructor (by keyword); everything else leaves it at 0 and gets an empty array. Since
-      the state lives in the caller's array, not in the transform, one instance can still run
-      several streams, each with its own ``pstate``.
-    - ``scratch`` is a 1-d cupy float32 array of exactly ``scratch_nelts`` elements, garbage
-      on entry and on exit. Most transforms should leave ``scratch_nelts`` at 0 and ignore it:
-      cupy's memory pool makes ordinary temporaries cheap. The mechanism exists for a
-      transform that calls a raw kernel needing a workspace, or that must not allocate; such
-      a transform passes its ``scratch_nelts`` to this constructor (by keyword) and carves
-      what it needs out of the array it is handed.
-    - ``beam_id`` and ``t0`` are python ints: the id of the block's beam 0 and the absolute
-      index of its first time sample (see :class:`GpuTransform`), each -1 when the caller did
-      not give it. A transform that needs them must refuse -1.
+    - ``ctx.beam_ids`` is a list with one id per beam, or empty if the caller doesn't know them, and
+      ``ctx.t0`` the absolute index of the block's first time sample, or -1. A transform that needs
+      them must refuse unknown ones.
     - It runs with the pipeline's CUDA stream made current, so cupy puts its kernels on that
       stream, in order with everything else in the chain. Do not synchronize.
+    - The arguments have been checked. A failed check raises ``RuntimeError`` with a message that
+      starts with your class's name.
 
     The yaml methods are the subclass's own, so that what a file contains is visible in the
     subclass rather than assembled by machinery elsewhere. ``class_name`` is the class's
@@ -117,7 +104,7 @@ class GpuPythonTransform(GpuTransform):
 
     Three things to know about the class hierarchy. A pipeline accepts any
     :class:`GpuTransform`, C++ or python, so the ``isinstance`` checks in the package test
-    that class, not this one. Subclassing one of the five C++ transforms in python works for
+    that class, not this one. Subclassing one of the C++ transforms in python works for
     python methods (a different ``to_yaml_dict``, say), but a ``launch_checked()`` defined
     there is NOT called: those classes' computation is C++, and ``launch()`` runs the C++ one.
     And a subclass that forgets ``super().__init__()`` gets pybind11's ``TypeError:
@@ -127,18 +114,12 @@ class GpuPythonTransform(GpuTransform):
     Attributes (read-only):
 
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
-      from the constructor; ``nt_padded`` -- their sum, the arrays' time length.
-    - ``scratch_nelts`` -- float32 scratch elements ``launch()`` needs, from the constructor.
-    - ``pstate_nelts`` -- float32 elements of persistent state ``launch()`` needs, from the
-      constructor.
-    - ``uses_variance_estimates`` (bool) -- whether ``launch()`` needs ``bonsai_varest``, from the
-      constructor.
+      from the constructor; ``nt_padded`` -- the arrays' time length, ``nt_unpadded + nt_postpadding``.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, scratch_nelts=0, pstate_nelts=0,
-                 uses_variance_estimates=False):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
         """Create the base of a transform. A subclass's ``__init__`` calls this first.
 
         Parameters
@@ -150,49 +131,32 @@ class GpuPythonTransform(GpuTransform):
             ``nfreq`` is a multiple of ``nfreq_rfi``, ``nt_unpadded`` a positive multiple of 32,
             and ``nt_postpadding`` a multiple of 32 (0 allowed). There is no default for
             ``nt_postpadding``.
-        scratch_nelts : int, optional, keyword-only
-            Float32 scratch elements ``launch_checked()`` needs; 0 for most transforms.
-        pstate_nelts : int, optional, keyword-only
-            Float32 elements of persistent state ``launch_checked()`` needs (see the class
-            docstring); 0 for a transform with no state between blocks.
-        uses_variance_estimates : bool, optional, keyword-only
-            True if ``launch_checked()`` reads or writes the variance estimates ``bonsai_varest`` (see
-            :class:`GpuTransform`); every launch must then be given them.
 
         Raises
         ------
         RuntimeError
-            On a geometry that breaks those rules, or a negative ``scratch_nelts`` or
-            ``pstate_nelts``.
+            On a geometry that breaks those rules.
         """
         # The C++ base class also takes the class name, which prefixes its messages. Everything
         # after nfreq_rfi goes by keyword: four adjacent integers are easy to swap.
         super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                         nt_postpadding=nt_postpadding, scratch_nelts=scratch_nelts, pstate_nelts=pstate_nelts,
-                         uses_variance_estimates=bool(uses_variance_estimates))
+                         nt_postpadding=nt_postpadding)
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, ctx):
         """The computation, defined by the subclass. Called by :meth:`launch` after the
-        arguments have been validated, with the pipeline's stream made current, ``pstate`` cut
-        to exactly ``pstate_nelts`` elements and ``scratch`` to exactly ``scratch_nelts``, and
-        everything after ``rfi_mask`` passed by keyword. See the class docstring for the
-        contract."""
+        arguments have been validated, with the pipeline's stream made current. See the class
+        docstring for the contract."""
         raise NotImplementedError(f'{type(self).__name__} must define launch_checked(); see GpuPythonTransform')
 
-    def _dispatch_launch_checked(self, intensity, rfi_mask, *, bonsai_varest, pstate, scratch, beam_id, t0, stream_ptr):
+    def _dispatch_launch_checked(self, intensity, rfi_mask, ctx, stream_ptr):
         # Called from C++ -- GpuTransform::launch(), through the pybind11 trampoline in
-        # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked,
-        # with everything after rfi_mask by keyword (bonsai_varest, pstate and scratch are all float32
-        # arrays, so a positional swap would pass every type check). 'bonsai_varest' is None when
-        # uses_variance_estimates is false, 'pstate' when pstate_nelts is 0, and 'scratch' when
-        # scratch_nelts is 0. Making the stream current is what lets cupy code in
-        # launch_checked() run in order with the rest of the chain.
+        # src_pybind11/pirate_pybind11_chimefrb.cpp -- after the arguments have been checked.
+        # Making the stream current is what lets cupy code in launch_checked() run in order with
+        # the rest of the chain.
         import cupy as cp
 
-        empty = lambda a: cp.empty(0, dtype=cp.float32) if (a is None) else a
         with cp.cuda.ExternalStream(stream_ptr):
-            self.launch_checked(intensity, rfi_mask, bonsai_varest=empty(bonsai_varest), pstate=empty(pstate),
-                                scratch=empty(scratch), beam_id=int(beam_id), t0=int(t0))
+            self.launch_checked(intensity, rfi_mask, ctx)
 
     def to_yaml_dict(self):
         """The transform's yaml form: ``{'class_name': <python class name>, **parameters}``.

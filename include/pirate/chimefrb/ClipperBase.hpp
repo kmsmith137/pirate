@@ -54,7 +54,7 @@ namespace chimefrb {
 // nt_padded = N*nt_chunk, so those semantics are pinned down and tested.
 //
 // Not constructible on its own (the constructor is protected), and adds no virtual
-// functions of its own: the virtual launch_checked() that the clippers override is
+// functions of its own: the virtual legacy_launch_checked() that the clippers override is
 // GpuTransform's.
 
 struct GpuClipperBase : public GpuTransform
@@ -117,7 +117,7 @@ protected:
     };
 
     // Launches steps 1-2 on 'stream', without synchronizing. Called from the clippers'
-    // launch_checked(), so the arguments have already been checked by
+    // legacy_launch_checked(), so the arguments have already been checked by
     // GpuTransform::launch(), and 'scratch' holds exactly scratch_nelts elements.
     StatisticOutputs _launch_statistic(const ksgpu::Array<float> &intensity,
                                        const ksgpu::Array<uint> &rfi_mask,

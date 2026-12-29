@@ -24,28 +24,19 @@ class Pipeline(GpuContainerBase):
     One ``launch()`` processes exactly one (nbeams, nfreq, nt_padded) block. Assembling that
     block from the data source (four 1024-sample AssembledChunks for the production chain, whose
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
-    of chunks. A chain of stateless transforms (``pstate_nelts == 0``, as in the production chain
-    configs/chimefrb/rfi_21_03_07.yml) run block by block reproduces the old streaming pipeline
-    exactly, provided ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers'
+    of chunks. A chain of transforms without pstate arrays (as in the production chain
+    configs/chimefrb/rfi_21_03_07.yml, up to its mask filler) run block by block reproduces the old
+    streaming pipeline exactly, provided ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers'
     ``nt_chunk`` (a clipper's chunk is the block) and a multiple of the polynomial detrenders'.
 
-    A transform that keeps state between blocks keeps it in the caller's ``pstate`` (see
-    :class:`GpuTransform`); the pipeline's ``pstate`` holds each element's, in a slice of its own
-    (see :class:`GpuContainerBase`). The variance estimates ``bonsai_varest``, by contrast, are one
-    array: the pipeline uses them if any element does, and passes the whole array to each element
-    that does. The instance itself holds no per-launch state, so one instance may be launched on
-    several streams at once, provided each stream has its own scratch, pstate and bonsai_varest arrays.
+    The transforms use the same scratch memory (see :class:`PipelineContext`), and each sees the globals
+    that those before it have created. A Pipeline inside a Pipeline shares its parent's globals.
 
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, shared by every transform.
-    - ``scratch_nelts`` (int) -- float32 scratch elements ``launch()`` needs: the largest of
-      the transforms', since they run in sequence and share one array.
-    - ``pstate_nelts`` (int) -- float32 elements of persistent state ``launch()`` needs: the
-      SUM of the transforms', each padded to 128 bytes, since each keeps its own.
-    - ``uses_variance_estimates`` (bool) -- True if any of the transforms uses ``bonsai_varest``.
     """
 
     def __init__(self, transforms):
@@ -57,19 +48,21 @@ class Pipeline(GpuContainerBase):
             One or more transforms (:class:`GpuTransform` subclasses), all with the same
             (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding).
         """
-        (transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                         scratch_nelts=self.max_scratch_nelts(transforms),
-                         pstate_nelts=self.pstate_layout(transforms)[1],
-                         uses_variance_estimates=self.any_uses_variance_estimates(transforms))
+        (transforms, geometry) = self.check_transforms(transforms)
+        super().__init__(*geometry)
         self.transforms = transforms
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
-        # 'scratch' is the largest any of them needs, 'pstate' holds every one's state, and
-        # the pipeline's stream is current (GpuTransform.launch() made it so), which each
+    def declare_arrays(self, ctx):
+        pos = ctx.scratch_pos
+        for t in self.transforms:
+            ctx.scratch_pos = pos       # all transforms use the same scratch memory
+            t.declare_arrays(ctx)
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        # The pipeline's stream is current (GpuTransform.launch() made it so), which each
         # transform's launch() defaults to.
-        self.launch_transforms(intensity, rfi_mask, bonsai_varest=bonsai_varest, pstate=pstate, scratch=scratch,
-                               beam_id=beam_id, t0=t0)
+        for t in self.transforms:
+            t.launch(intensity, rfi_mask, ctx)
 
     def to_yaml_dict(self):
         """``{'class_name': 'Pipeline', 'transforms': [...]}``, each element its own

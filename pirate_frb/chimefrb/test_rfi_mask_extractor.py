@@ -21,7 +21,7 @@ from . import (GpuBadChannelMask, GpuPythonTransform, Pipeline, RfiMaskExtractor
                RfiMaskPipeline)
 from ..utils import atomic_print
 from .utils import LEGACY_EXTRACT_KEY, legacy_chain_from_json, pack_rfi_mask, unpack_rfi_mask
-from .testutils import default_rng as _default_rng, random_good_samples, random_nt_postpadding
+from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding
 
 
 class ToyClipper(GpuPythonTransform):
@@ -41,7 +41,7 @@ class ToyClipper(GpuPythonTransform):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
         self.cutoff = float(cutoff)
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, ctx):
         (B, C, T) = (self.nbeams, self.nfreq_rfi, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
         rfi_mask &= pack_rfi_mask(~bad)
@@ -59,7 +59,7 @@ class ToyMaskEveryOther(GpuPythonTransform):
     """Masks every other channel of the mask, starting at channel 1. The transform AFTER the
     extractor in the tests: its effect must not be in the extracted mask."""
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def launch_checked(self, intensity, rfi_mask, ctx):
         rfi_mask[:, 1::2, :] = 0
 
     def to_yaml_dict(self):
@@ -100,9 +100,10 @@ def random_intensity(rng, shape):
 
 
 def _run(cp, pipeline, intensity, good):
+    """Launch a newly constructed pipeline on numpy inputs. Returns (intensity, good) after the launch."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    pipeline.launch(gi, gm, scratch=None)
+    pipeline.launch(gi, gm, make_context(pipeline))
     cp.cuda.get_current_stream().synchronize()
     return (cp.asnumpy(gi), unpack_rfi_mask(cp.asnumpy(gm)))
 
@@ -244,8 +245,9 @@ def _check_arguments(cp, rng):
     intensity = cp.zeros((B, F, T + P), dtype=cp.float32)
     good = random_good_samples(rng, B, C, T + P)
     rfi_mask = cp.asarray(pack_rfi_mask(good))
+    ctx = make_context(ext)
 
-    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, scratch=None)      # nothing planted
+    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, ctx)      # nothing planted
     assert ext.dst_rfi_mask is None
 
     ok = lambda shape: cp.zeros(shape, dtype=cp.uint8)
@@ -263,16 +265,16 @@ def _check_arguments(cp, rng):
 
     # Plant one window, launch; replant as three windows, launch: same bytes, rearranged.
     d1 = _planted(cp, ext, 1)
-    ext.launch(intensity, rfi_mask, scratch=None)
+    ext.launch(intensity, rfi_mask, ctx)
     d3 = _planted(cp, ext, 3)
-    ext.launch(intensity, rfi_mask, scratch=None)
+    ext.launch(intensity, rfi_mask, ctx)
     cp.cuda.get_current_stream().synchronize()
     assert np.array_equal(cp.asnumpy(d1), packed_reference(good, 1, T))
     assert np.array_equal(cp.asnumpy(d3), packed_reference(good, 3, T))
 
     ext.set_dst_rfi_mask(None)
     assert ext.dst_rfi_mask is None
-    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, scratch=None)
+    _expect_raise(RuntimeError, ext.launch, intensity, rfi_mask, ctx)
 
 
 def _check_get_mask_extractor():

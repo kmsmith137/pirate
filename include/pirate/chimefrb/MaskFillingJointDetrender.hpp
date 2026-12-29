@@ -129,7 +129,7 @@ public:
     ksgpu::Array<long> failed_counts;
     ksgpu::Array<long> floored_counts;
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing. Called by
+    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing. Called by
     // GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity      shape (nbeams, nfreq, nt_padded). Overwritten with the output x.
@@ -141,7 +141,7 @@ public:
     //
     // Throws if beam_id or t0 is -1 (unknown), if t0 is not a multiple of 128, or if
     // beam_id + nbeams > 2^32.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;

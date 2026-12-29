@@ -97,7 +97,7 @@ BonsaiMaskFiller::BonsaiMaskFiller(long nbeams_, long nfreq_, long nfreq_rfi_, l
 
 // -------------------------------------------------------------------------------------------------
 //
-// launch_checked()
+// legacy_launch_checked()
 
 
 void BonsaiMaskFiller::check_beam_id_and_t0(const string &class_name, long nbeams, long beam_id, long t0)
@@ -122,7 +122,7 @@ void BonsaiMaskFiller::check_beam_id_and_t0(const string &class_name, long nbeam
 }
 
 
-void BonsaiMaskFiller::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
+void BonsaiMaskFiller::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
                                       Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
                                       cudaStream_t stream) const
 {

@@ -2182,10 +2182,11 @@ def cfrb_time_pipeline(args):
     nt_unpadded, not nt_padded: with postpadding, each launch processes nt_padded samples, but
     the stream advances by nt_unpadded per launch.
 
-    A chain with a mask filler (uses_variance_estimates) gets one bonsai_varest array, carried from
-    chunk to chunk as in a stream, and is built with dt_sample = --tsamp * 1e-3 s and the file's seed.
+    A chain with a mask filler is built with dt_sample = --tsamp * 1e-3 s and the file's seed. The
+    "scratch" column is the chain's workspace (PipelineContext.scratch_nbytes).
     """
     import cupy as cp
+    from .chimefrb import PipelineContext
     from .chimefrb.utils import chain_from_yaml_file_dict, read_yaml, yaml_root_geometry
 
     ksgpu.set_cuda_device(args.gpu)
@@ -2234,24 +2235,21 @@ def cfrb_time_pipeline(args):
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)
         intensity = cp.empty(shape, dtype=cp.float32)
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
-        scratch = cp.empty(int(chain.scratch_nelts), dtype=cp.float32)
-        # Every launch is given the same pstate (and bonsai_varest, if the chain uses it), as a stream
-        # of blocks would be. The blocks here are unrelated, so a stateful transform's history
-        # means nothing, but costs the same.
-        pstate = cp.zeros(int(chain.pstate_nelts), dtype=cp.float32)
-        bonsai_varest = cp.zeros((nbeams, 3, nfreq), dtype=cp.float32) if chain.uses_variance_estimates else None
-        # Likewise the block's beam_id and t0 (see GpuTransform): beam 0, and a t0 that advances
-        # by nt_unpadded per chunk, as in a stream of consecutive blocks.
-        clock = [0]
+        # The transforms keep their state from launch to launch, as in a stream of blocks. The blocks here
+        # are unrelated, so the history means nothing, but costs the same. Likewise t0 advances by
+        # nt_unpadded per chunk.
+        ctx = PipelineContext(chain)
+        ctx.allocate()
+        ctx.beam_ids = list(range(nbeams))
+        ctx.t0 = 0
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
                                         intensity0.nbytes, d2d, stream.ptr)
             cp.cuda.runtime.memcpyAsync(rfi_mask.data.ptr, rfi_mask0.data.ptr,
                                         rfi_mask0.nbytes, d2d, stream.ptr)
-            chain.launch(intensity, rfi_mask, scratch=scratch, pstate=pstate, bonsai_varest=bonsai_varest, beam_id=0, t0=clock[0],
-                         stream=stream)
-            clock[0] += nt_unpadded
+            chain.launch(intensity, rfi_mask, ctx, stream=stream)
+            ctx.t0 += nt_unpadded
 
         one_chunk()
         stream.synchronize()
@@ -2263,10 +2261,10 @@ def cfrb_time_pipeline(args):
         dt = time.time() - t0
 
         rt_beams = nbeams * nchunks * chunk_sec / dt
-        print(f'{nbeams:7d} {scratch.nbytes/2**20:9.1f}M {dt:8.3f}s'
+        print(f'{nbeams:7d} {ctx.scratch_nbytes/2**20:9.1f}M {dt:8.3f}s'
               f' {dt/nchunks*1e3:10.1f}ms {rt_beams:21.1f}')
 
-        del intensity0, rfi_mask0, intensity, rfi_mask, scratch, pstate, bonsai_varest, chain
+        del intensity0, rfi_mask0, intensity, rfi_mask, ctx, chain
         cp.get_default_memory_pool().free_all_blocks()
 
 
@@ -2367,8 +2365,9 @@ def parse_cfrb_run_acq(subparsers):
 
 
 def cfrb_run_acq(args):
-    """One ChimeOfflineDedisperser for all the acqdirs, run on each in turn, with a summary line
-    per beam."""
+    """Searches the acqdirs one after the other, each with a new chain and a new ChimeOfflineDedisperser
+    (a chain keeps state from block to block, so it can only be used for one beam's data), and prints
+    a summary line per beam."""
     from .chimefrb import ChimeOfflineDedisperser, ChimeRunReader, Pipeline
     from .chimefrb.acquisition import select_files
 
@@ -2378,20 +2377,6 @@ def cfrb_run_acq(args):
         config = DedispersionConfig.from_yaml(args.config)
         nfreq = int(config.get_total_nfreq())
         ntime = int(config.time_samples_per_chunk)
-        # The chain's transforms keep GPU memory from their construction, on the current
-        # device, so the chain is built on the GPU it will run on. Its mask filler gets the
-        # config's sample time, and the seed is the file's unless --seed is given.
-        with cp.cuda.Device(args.gpu):
-            chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
-                                            nt_postpadding=args.nt_postpadding,
-                                            dt_sample=config.time_sample_ms * 1e-3, seed=args.seed)
-        # The block length is the dedisperser's chunk; the chain file must have been written for it.
-        if chain.nt_unpadded != ntime:
-            raise ValueError(f'{args.rfi} has nt_unpadded={chain.nt_unpadded}, but {args.config} has'
-                             f' time_samples_per_chunk={ntime}; the RFI chain runs on the dedisperser\'s chunks')
-        s = ChimeOfflineDedisperser(config, chain, prelude=not args.no_prelude,
-                                    save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
-                                    verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb run_acq: {e}')
 
@@ -2400,6 +2385,24 @@ def cfrb_run_acq(args):
         sys.exit('pirate_frb cfrb run_acq: two acqdirs have the same name, so their runs would share a directory')
 
     for (acqdir, name) in zip(args.acqdirs, names):
+        try:
+            # The chain's transforms keep GPU memory from their construction, on the current
+            # device, so the chain is built on the GPU it will run on. Its mask filler gets the
+            # config's sample time, and the seed is the file's unless --seed is given.
+            with cp.cuda.Device(args.gpu):
+                chain = Pipeline.read_yaml_file(args.rfi, nbeams=1, nfreq=nfreq, nfreq_rfi=CHIME_NFREQ_RFI,
+                                                nt_postpadding=args.nt_postpadding,
+                                                dt_sample=config.time_sample_ms * 1e-3, seed=args.seed)
+            # The block length is the dedisperser's chunk; the chain file must have been written for it.
+            if chain.nt_unpadded != ntime:
+                raise ValueError(f'{args.rfi} has nt_unpadded={chain.nt_unpadded}, but {args.config} has'
+                                 f' time_samples_per_chunk={ntime}; the RFI chain runs on the dedisperser\'s chunks')
+            s = ChimeOfflineDedisperser(config, chain, prelude=not args.no_prelude,
+                                        save_rfimask=not args.no_rfimask, nthreads=args.nthreads, cuda_device_id=args.gpu,
+                                        verbose=args.verbose)
+        except (ValueError, RuntimeError, OSError) as e:
+            sys.exit(f'pirate_frb cfrb run_acq: {e}')
+
         try:
             # Every CHIME file is 1024 samples (ch_frb_io's nt_per_assembled_chunk); run()
             # checks the files against the block length.

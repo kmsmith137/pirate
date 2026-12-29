@@ -81,7 +81,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     // nbeams); scratch_nelts; launch(); and niter and iter_sigma, which are always 1 and 0
     // here.
 
-    // launch_checked(): asynchronously launch the kernels, and return without synchronizing
+    // legacy_launch_checked(): asynchronously launch the kernels, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
     //
     // All arrays are fully contiguous, and in GPU memory.
@@ -103,7 +103,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     //   beam_id, t0  Unused.
     //
     //   stream         CUDA stream.
-    void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+    void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
                         ksgpu::Array<float> &scratch, long beam_id, long t0,
                         cudaStream_t stream) const override;

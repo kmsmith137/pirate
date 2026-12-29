@@ -59,10 +59,11 @@ import copy
 import numpy as np
 import yaml
 
-from . import GpuJointDetrender, Pipeline, RfiMaskPipeline
+from . import GpuJointDetrender, Pipeline, PipelineContext, RfiMaskPipeline
 from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, gram_matrices, hermite,
                                       joint_detrend, joint_detrend_cg, one_pass_detrend)
-from .testutils import default_rng as _default_rng, draw_within_budget, fill_masked_samples, random_good_samples
+from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
+                        random_good_samples)
 from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, joint_chain_file_dict, pack_rfi_mask,
                     transform_from_yaml_dict, unpack_rfi_mask, yaml_string)
 
@@ -441,7 +442,8 @@ def _check_yaml_and_arguments(rng, geom):
     # Through yaml text and back: the bool stays a bool.
     d2 = yaml.safe_load(yaml_string(d))
     t2 = transform_from_yaml_dict(d2, B, F, C, U, P)
-    assert isinstance(t2, GpuJointDetrender) and (t2.to_yaml_dict() == d) and (t2.pstate_nelts == t.pstate_nelts)
+    assert isinstance(t2, GpuJointDetrender) and (t2.to_yaml_dict() == d)
+    assert PipelineContext(t2).pstate_nbytes == PipelineContext(t).pstate_nbytes
 
     # Every key is required, and nothing else is allowed (maxiter is not a yaml key).
     for k in ('nt_node', 'nfreq_intervals', 'mask_if_unconverged'):
@@ -520,11 +522,11 @@ def _check_forced_flag(cp, rng, geom):
     flag = bool(rng.uniform() < 0.5)
     maxiter = random_forced_maxiter(rng)
     t1 = GpuJointDetrender(B, F, C, U, P, h, nf, flag, maxiter=maxiter)
-    pstate = cp.zeros(t1.pstate_nelts, dtype=cp.float32)
+    ctx1 = make_context(t1)
 
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (mask_in, d_in) = (rfi_mask.copy(), cp.asnumpy(intensity).astype(np.float64))
-    t1.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
+    t1.launch(intensity, rfi_mask, ctx1)
     (flags, failed) = (cp.asnumpy(t1.flag_counts), cp.asnumpy(t1.failed_counts))
     assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags} (maxiter {maxiter})'
     assert (cp.asnumpy(t1.iteration_counts) <= maxiter).all()
@@ -545,11 +547,13 @@ def _check_forced_flag(cp, rng, geom):
 
     # The next block, at the default iteration cap: from t1's pstate, and from a zero pstate.
     # With the failed beams' lookback saved with a cleared mask, the two agree there.
-    t2 = GpuJointDetrender(B, F, C, U, P, h, nf, flag)
+    (t2, t3) = (GpuJointDetrender(B, F, C, U, P, h, nf, flag) for _ in range(2))
+    (ctx2, ctx3) = (make_context(t2), make_context(t3))
+    ctx2[t2.pa_legacy_pstate][...] = ctx1[t1.pa_legacy_pstate]
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
-    t2.launch(intensity, rfi_mask, scratch=None, pstate=pstate)
-    t2.launch(i_zero, m_zero, scratch=None, pstate=cp.zeros(t2.pstate_nelts, dtype=cp.float32))
+    t2.launch(intensity, rfi_mask, ctx2)
+    t3.launch(i_zero, m_zero, ctx3)
     if flag and failed.any():
         _close(cp, intensity[failed], i_zero[failed], 'after a cleared mask, against a zero pstate')
 
@@ -560,20 +564,20 @@ def _check_forced_flag(cp, rng, geom):
 
 
 def _check_containers(cp, rng, geom):
-    """Inside a Pipeline, block after block, it gives what it gives alone (its pstate slice
+    """Inside a Pipeline, block after block, it gives what it gives alone (its pstate
     persists); inside an RfiMaskPipeline, at the mask's resolution, a failed solve clears the
     caller's mask and leaves the full-resolution intensity alone."""
     (B, F, C, U, P, h, nf) = geom
 
     t = GpuJointDetrender(B, F, C, U, P, h, nf, False)
     chain = Pipeline([GpuJointDetrender(B, F, C, U, P, h, nf, False)])
-    assert chain.pstate_nelts >= t.pstate_nelts
-    (ps, pc) = (cp.zeros(t.pstate_nelts, dtype=cp.float32), cp.zeros(chain.pstate_nelts, dtype=cp.float32))
+    (ctx, ctx_chain) = (make_context(t), make_context(chain))
+    assert ctx_chain.pstate_nbytes == ctx.pstate_nbytes
     for k in range(2):
         (intensity, rfi_mask, _) = _random_block(cp, rng, geom, good_beam0=False)
         (i2, m2) = (intensity.copy(), rfi_mask.copy())
-        t.launch(intensity, rfi_mask, scratch=None, pstate=ps)
-        chain.launch(i2, m2, scratch=None, pstate=pc)
+        t.launch(intensity, rfi_mask, ctx)
+        chain.launch(i2, m2, ctx_chain)
         _close(cp, i2, intensity, f'in a Pipeline, block {k}')
         assert np.array_equal(cp.asnumpy(m2), cp.asnumpy(rfi_mask)), f'GpuJointDetrender in a Pipeline, block {k}: mask'
 
@@ -581,10 +585,9 @@ def _check_containers(cp, rng, geom):
     Ff = 2 * F if (F == C) else F
     inner = GpuJointDetrender(B, C, C, U, P, h, nf, True, maxiter=1)
     sub = RfiMaskPipeline([inner], Ff)
-    assert sub.pstate_nelts >= inner.pstate_nelts
     (intensity, rfi_mask, _) = _random_block(cp, rng, (B, Ff, C, U, P, h, nf))
     (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
-    sub.launch(intensity, rfi_mask, scratch=None, pstate=cp.zeros(sub.pstate_nelts, dtype=cp.float32))
+    sub.launch(intensity, rfi_mask, make_context(sub))
     assert list(cp.asnumpy(inner.flag_counts)) == [0] + [1] * (B - 1)
     m_in[cp.asnumpy(inner.failed_counts) > 0] = 0
     assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'GpuJointDetrender in an RfiMaskPipeline: mask'
@@ -838,18 +841,18 @@ def random_kernel_problem(rng, shape=None):
                 kinds=kinds, mask_if_unconverged=bool(rng.uniform() < 0.5), blocks=blocks)
 
 
-def _launch_counted(t, x, m, scratch, pstate):
+def _launch_counted(t, x, m, ctx):
     """t.launch() on cupy arrays, and the launch's flags, iterations and failures per beam (numpy),
     from the differences of the cumulative counters."""
     import cupy as cp
     counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
     c0 = counts()
-    t.launch(x, m, scratch=scratch, pstate=pstate)
+    t.launch(x, m, ctx)
     return tuple(c1 - c for (c1, c) in zip(counts(), c0))
 
 
 def run_kernel_chain(prob, mask_if_unconverged):
-    """Launch a fresh GpuJointDetrender on the problem's blocks in order, carrying one pstate.
+    """Launch a fresh GpuJointDetrender on the problem's blocks in order.
     Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations,
     failures), numpy arrays, the last three per beam."""
     import cupy as cp
@@ -857,12 +860,11 @@ def run_kernel_chain(prob, mask_if_unconverged):
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
     t = GpuJointDetrender(B, F, C, U, P, h, nf, mask_if_unconverged)
-    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    ctx = make_context(t)
     res = []
     for (intensity, good) in prob['blocks']:
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        counts = _launch_counted(t, x, m, scratch, pstate)
+        counts = _launch_counted(t, x, m, ctx)
         res.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m))) + counts)
     return res
 
@@ -1271,18 +1273,16 @@ def check_kernel_properties(rng, measure=None):
     d = np.concatenate([base, rng.normal(size=(NN, F, T))]).astype(np.float32)
     d_in = d.astype(np.float64)
 
-    t = GpuJointDetrender(B, F, C, U, P, h, nf, miu)
-    scratch = cp.zeros(t.scratch_nelts, dtype=cp.float32)
-    pstate = cp.zeros(t.pstate_nelts, dtype=cp.float32)
+    (t, t2) = (GpuJointDetrender(B, F, C, U, P, h, nf, miu) for _ in range(2))
     mbits = pack_rfi_mask(np.broadcast_to(good, (B, C, T)))
     (x, m) = (cp.asarray(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape))), cp.asarray(mbits))
-    (flags, iters, failed) = _launch_counted(t, x, m, scratch, pstate)
+    (flags, iters, failed) = _launch_counted(t, x, m, make_context(t))
     out = cp.asnumpy(x).astype(np.float64)
     mask = unpack_rfi_mask(cp.asnumpy(m))
 
-    # Idempotence: the output through the detrender again, from a zero pstate and the input mask.
-    pstate[:] = 0
-    (flags2, _, _) = _launch_counted(t, x, cp.asarray(mbits), scratch, pstate)
+    # Idempotence: the output through a second detrender, with the input mask. (Not through 't' again, whose
+    # pstate now has a lookback.)
+    (flags2, _, _) = _launch_counted(t2, x, cp.asarray(mbits), make_context(t2))
     out2 = cp.asnumpy(x).astype(np.float64)
 
     assert np.isfinite(out).all() and np.isfinite(out2).all(), f'GpuJointDetrender: non-finite output {tag}'

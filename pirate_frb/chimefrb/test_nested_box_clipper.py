@@ -23,7 +23,7 @@ from ..utils import atomic_print
 from . import GpuNestedBoxClipper
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper, box_significance
 from .testutils import (assert_same_bits, default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        random_good_samples)
+                        make_context, random_good_samples)
 from .utils import (CHIME_DT_SAMPLE, chain_from_yaml_file_dict, chain_yaml_file_dict, insert_transforms_file_dict,
                     pack_rfi_mask, unpack_rfi_mask, yaml_string)
 
@@ -189,12 +189,12 @@ def significance_tolerance(outer, inner, sigma, lags):
     return 1.0e-6 * (np.sqrt(nterms) + sigma)
 
 
-def _run_gpu(cp, clipper, intensity, good, pstate):
-    """Launch on numpy inputs, with a scratch array full of NaNs. Returns the new mask, as a bool array."""
+def _run_gpu(cp, clipper, ctx, intensity, good):
+    """Launch on numpy inputs, with scratch arrays full of NaNs. Returns the new mask, as a bool array."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
-    scratch = cp.full(clipper.scratch_nelts, np.nan, dtype=cp.float32)
-    clipper.launch(gi, gm, scratch=scratch, pstate=pstate)
+    ctx.poison_for_test()
+    clipper.launch(gi, gm, ctx)
     cp.cuda.get_current_stream().synchronize()
     assert_same_bits(cp.asnumpy(gi), intensity, 'GpuNestedBoxClipper modified the intensity')
     return unpack_rfi_mask(cp.asnumpy(gm))
@@ -205,9 +205,10 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
     and the running average in pstate."""
 
     clipper = GpuNestedBoxClipper(**args)
+    ctx = make_context(clipper)
     (B, F, T) = (args['nbeams'], args['nfreq'], clipper.nt_padded)
     half_boxes = (B, F // (args['outer'][0] // 2))
-    assert clipper.pstate_nelts == (half_boxes[0] * half_boxes[1] if args['memory'] else 0)
+    assert (ctx.pstate_nbytes > 0) == (args['memory'] is not None)
 
     tol = significance_tolerance(args['outer'], args['inner'], args['sigma'], args['lags'])
     state_tol = 1.0e-6     # float32 rounding of a number in [0,1], after a few updates
@@ -223,20 +224,19 @@ def _check_against_reference(cp, rng, args, nblocks, verbose):
     # masks more, in every block.
     (ref_lo, ref_hi) = (reference(-1), reference(1))
     (state_lo, state_hi) = (ref_lo.new_state(B, F), ref_hi.new_state(B, F))
-    pstate = cp.zeros(clipper.pstate_nelts, dtype=cp.float32) if args['memory'] else None
 
     gain = random_gain(rng, B, F)
     (ngood, nmasked, nrounding) = (0, 0, 0)
     for k in range(nblocks):
         (intensity, good) = random_block(rng, B, F, T, gain)
-        got = _run_gpu(cp, clipper, intensity, good, pstate)
+        got = _run_gpu(cp, clipper, ctx, intensity, good)
         (good_lo, state_lo) = ref_lo.apply(intensity, good, state_lo)
         (good_hi, state_hi) = ref_hi.apply(intensity, good, state_hi)
 
         nbad = int((good_lo & ~got).sum() + (got & ~good_hi).sum())
         assert nbad == 0, f'block {k}: {nbad} of {got.size} samples are masked by one of the GPU and the reference only ({args})'
         if args['memory'] is not None:
-            m = cp.asnumpy(pstate).reshape(half_boxes)
+            m = cp.asnumpy(ctx[clipper.pa_legacy_pstate]).reshape(half_boxes)
             assert np.all((m <= state_lo + state_tol) & (m >= state_hi - state_tol)), f'block {k}: wrong running average ({args})'
 
         ngood += int(good.sum())
@@ -260,7 +260,7 @@ def _check_yaml(args):
         w = getattr(c2, k)
         w = tuple(w) if isinstance(w, (tuple, list)) else w
         assert w == v, f'yaml round trip: {k} is {w!r}, expected {v!r}'
-    assert (c2.nfreq_rfi, c2.scratch_nelts, c2.pstate_nelts) == (F, c.scratch_nelts, c.pstate_nelts)
+    assert c2.nfreq_rfi == F
 
 
 def _check_refusals():
