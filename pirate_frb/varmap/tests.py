@@ -5,7 +5,8 @@ TWO HALVES OF ONE JOB, both run by 'python -m pirate_frb test --varmap':
   - IS THE VARIANCE-MAP CODE RIGHT? Everything checkable WITHOUT running a dedisperser: the
     index arithmetic, VarianceMap's row tables, access paths and factorization, the
     primitives (SparseTile, PfVarianceConvolver) and their C++ ports, and the C++
-    compute_detrender_free_{varfine,varcoarse} against VarianceMap.apply().
+    compute_detrender_free_{varfine,varcoarse} against VarianceMap.apply(). Also the variances
+    with a detrender in front of the dedisperser, against explicit matrices.
   - IS THE ANALYTIC MAP TRUE? Push a one-hot through the REAL dedisperser once per input
     channel, measure the variance that comes out, and compare. This is the brute-force
     sweep group, and it is why the flag needs a DedispersionPlan and a GPU. It is the ONLY
@@ -605,6 +606,124 @@ def test_apply_restriction():
     atomic_print(f'    test_apply_restriction(npri={int(config.num_primary_trees)}, nets={nets}):'
                  f' {npairs} (parent, child) pairs, {nontrivial} with a non-contiguous'
                  ' multiplet map')
+
+
+####################################   with a detrender   ####################################
+#
+# ExactDetrendedRows, which is built on DetrendedResponse, against explicit matrices.
+
+
+def _random_detrender(rng, config):
+    """Random keyword arguments for DetrendedResponse(config, ...), for a small config."""
+
+    ds = 1 << (int(config.num_primary_trees) - 1)           # must divide nt_node
+    nt_node = ds * int(rng.integers(max(1, 4//ds), 32//ds + 1))
+    nfreq = int(config.get_total_nfreq())
+    return dict(nt_node = nt_node,
+                nfreq_intervals = int(rng.integers(1, min(6, nfreq//4) + 1)),
+                nt_unpadded = nt_node * int(rng.integers(1, 5)),
+                nt_postpadding = nt_node * int(rng.integers(0, 4)),
+                input_freq_descending = bool(rng.integers(2)))
+
+
+def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h):
+    """One exact row of the variance map with a detrender, from explicit matrices. Shape (nfreq,).
+
+    The output is that of kernel 'h', in the tree 'gamma', for the tree-freq channels flo <= f < fhi and
+    the delay 'delta' across them. The only code in common with ExactDetrendedRows is the channel map and
+    the spline basis: the response of the output comes from the recursive definition of tree dedispersion,
+    and the detrender is one_pass_detrend(), applied to the response in one window after another.
+    """
+
+    from ..chimefrb.ReferenceJointDetrender import one_pass_detrend
+    from .SparseTile import SparseTile
+
+    (Nh, Nu, Np) = (detrender['nt_node'], detrender['nt_unpadded'], detrender['nt_postpadding'])
+    nfreq = int(config.get_total_nfreq())
+    ds, Nb = 1 << gamma, Nu >> gamma                        # Nb: tree samples per block
+
+    # Impulse response: resp[F,s] is the output at tree sample s, if the input is 1 in channel F and tree sample 0.
+    cmap = np.asarray(config.make_channel_map())
+    F = np.arange(nfreq)[:, None]
+    w = np.maximum(np.minimum(cmap[flo:fhi], F+1) - np.maximum(cmap[flo+1:fhi+1], F), 0.0)      # (nfreq, fhi-flo)
+    x = np.zeros((nfreq * (fhi-flo), 1, delta+1))
+    x[:, 0, 0] = w.reshape(-1)
+    for k in range(int(np.log2(fhi-flo))):
+        x = SparseTile._dense_dd(x, k)
+    resp = np.array([np.convolve(row, h) for row in x[:, delta, :]])
+    if detrender['input_freq_descending']:
+        resp = resp[::-1]
+
+    # The outputs at all times t0 in block 0, as linear functionals of the detrender's output: L[t0,F,t],
+    # where t runs over the blocks -B, ..., 0.
+    B = -(-(resp.shape[1] - 1) // Nb)
+    L = np.zeros((Nb, nfreq, (B+1) * Nb))
+    for t0 in range(Nb):
+        for s in range(resp.shape[1]):
+            L[t0, :, B*Nb + t0 - s] = resp[:, s]
+    L = np.repeat(L, ds, axis=2) / ds**0.5
+
+    # The detrender's output in a block is a symmetric projection of its window, so the adjoint is easy.
+    adj = np.zeros((Nb, nfreq, (B+1)*Nu + Nh + Np))
+    for b in range(B+1):
+        win = np.zeros((Nb, nfreq, Nh + Nu + Np))
+        win[:, :, Nh:Nh+Nu] = L[:, :, b*Nu:(b+1)*Nu]
+        adj[:, :, b*Nu : (b+1)*Nu + Nh + Np] += one_pass_detrend(win, np.ones(win.shape[1:]), Nh, detrender['nfreq_intervals'])
+
+    return np.sum(adj**2, axis=(0, 2)) / Nb
+
+
+def test_exact_detrended_rows(verbose=True):
+    """ExactDetrendedRows, on a drawn config and a drawn detrender. No GPU.
+
+    Without the detrender, its rows are those of VarianceMap, for every tree (an output of an
+    early-trigger tree is looked up in the tree without early trigger). With the detrender, a row
+    equals the one from explicit matrices, _explicit_detrended_row(). Errors are relative to the largest
+    element of the row without detrender, since the detrender can remove almost everything. The worst
+    errors in 600 draws were 2e-14 without the detrender, and 3e-14 with it.
+    """
+
+    from .DetrendedResponse import DetrendedResponse
+    from .ExactDetrendedRows import ExactDetrendedRows
+    from .PfVarianceConvolver import PfVarianceConvolver
+
+    rng = _rng()
+    config = _random_config(rng)
+    while config.get_total_nfreq() < 4:         # too few for the frequency splines (1% of the draws)
+        config = _random_config(rng)
+    detrender = _random_detrender(rng, config)
+    response = DetrendedResponse(config, **detrender)
+    exact = ExactDetrendedRows(response)
+    vm = VarianceMap(config, coarse=False)
+    order = slice(None, None, -1) if detrender['input_freq_descending'] else slice(None)
+    err_free = err_det = 0.0
+
+    for (itree, tree) in enumerate(vm.plan.trees):
+        fs, gamma = tree.frequency_subbands, int(tree.primary_tree_index)
+        D, M, P = 1 << (int(tree.tree_rank) - int(fs.pf_rank)), int(fs.M), int(tree.nprofiles)
+        n_map = vm.plan.n_index_mapping(_itree(config, gamma), itree)
+        dense = vm.dense(itree).reshape(D, M, P, -1)[..., order]
+
+        for _ in range(4):
+            d, m = int(rng.integers(D)), int(rng.integers(M))
+            n, delta = int(fs.m_to_n[m]), (d + (D if gamma else 0))
+            delta = (delta << int(fs.n_to_level[n])) + int(fs.m_to_d[m])
+            free = exact.free_rows(gamma, n_map[n], delta)
+            err_free = max(err_free, np.max(np.abs(free - dense[d, m]) / free.max(axis=1, keepdims=True)))
+
+        # The last output of each tree also with the detrender, for one kernel.
+        n, p = n_map[n], int(rng.integers(P))
+        h = PfVarianceConvolver.peak_finding_kernels(int(tree.primary_tree.max_width))[p]
+        want = _explicit_detrended_row(config, detrender, gamma, int(response.flo[n]), int(response.fhi[n]), delta, h)
+        got = exact.rows(gamma, n, delta)[p]
+        err_det = max(err_det, np.max(np.abs(got - want)) / free[p].max())
+
+    if verbose:
+        atomic_print(f'    test_exact_detrended_rows(nfreq={response.nfreq}, {vm.ntrees} trees, {detrender}): error'
+                     f' {err_free:.2g} without the detrender, {err_det:.2g} with it')
+    if (err_free > 1.0e-11) or (err_det > 1.0e-11):
+        atomic_print(f'test_exact_detrended_rows: FAILED. The config was:\n{config.to_yaml_string()}')
+        raise AssertionError((err_free, err_det))
 
 
 ####################################   the brute-force sweep   ###################################
@@ -1451,6 +1570,7 @@ def run_all():
     test_index_arithmetic()
     test_apply_restriction()
     test_variance_map()
+    test_exact_detrended_rows()
 
     # The C++ compute_detrender_free_{varfine,varcoarse} (src_lib/varmap.cpp), checked against
     # VarianceMap.apply(). It lives in fast_varmap with the other C++-vs-python comparisons, but

@@ -557,6 +557,8 @@ PYFILES = \
   pirate_frb/detrending/lps2d/brute_force.py \
   pirate_frb/detrending/lps2d/tests.py \
   pirate_frb/varmap/__init__.py \
+  pirate_frb/varmap/DetrendedResponse.py \
+  pirate_frb/varmap/ExactDetrendedRows.py \
   pirate_frb/varmap/PfVarianceConvolver.py \
   pirate_frb/varmap/SparseTile.py \
   pirate_frb/varmap/VarianceMap.py \
