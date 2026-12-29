@@ -41,7 +41,7 @@ transforms:
   nfreq_intervals: 6                    # as above
   n_out_timescale: 8.0                  # N_out follows the noise and the mask with this time constant, in seconds
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
-  spectral_index: 0.0                   # N_out is multiplied by frequency^(2 * spectral_index), to favor bursts with this spectrum
+  spectral_index: -1.0                  # N_out is multiplied by frequency^(2 * spectral_index), to favor bursts with this spectrum
 
 # The peak finder's weights, from N_out along each dispersion sweep. Computes its tables when the pipeline starts (3 s).
 - class_name: CautiousSnrmapWeights

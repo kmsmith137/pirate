@@ -54,7 +54,7 @@ into signal-to-noise ratios:
   method.) Use `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or `dedisperser_sb.yml` (with subbands).
   The two others of this kind are for comparisons.
 - **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
-  `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is new, and still being validated.
+  `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is newer, and was tested on less data (see below).
 
 | pipeline file | detrending and mask filling | default rfi file |
 |---|---|---|
@@ -206,8 +206,13 @@ within a second.
 
 **When to use it.** With 16 subbands and early triggers, or to compare with fake-bonsai. In the run directory, `nmsq_tree<i>.npy` says
 whether the weights are right: it is the measured variance divided by the predicted one. `pirate_frb cfrb show_run` prints its averages.
-In the first two beams that we looked at, they are within 1.5% of 1 above DM 50. Below, the prediction is up to 6% too high, which costs a
-little sensitivity.
+In 12 beams with 13 to 17 minutes of data each, and 16 subbands, the averages per DM range are within about 1% of 1 above DM 50. At DM 26 to 53, the
+prediction is 2 to 3% too high, and at DM 13 to 26 about 5%, which costs a little sensitivity.
+
+**What to know about it.** (1) In 41 pulses of the pulsar B0458+46, the SNR is 2% lower than with `pipeline_fake_bonsai.yml` (median, with 4
+subbands). This is the only comparison of bursts so far. (2) A channel with a low gain looks like a channel with little noise, and gets a large weight, although
+it contributes little signal. The limit `mask_fill_variance_floor` only helps in extreme cases. (3) RFI that the clippers don't find, and that lasts
+for less than a few seconds, is not in V. Then the weights are too large for a moment.
 
 **How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the transforms after the RFI removal. The numbers come from the
 following places.
@@ -220,7 +225,7 @@ following places.
 | | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
 | `CautiousDetrender` | `n_out_timescale: 8.0` | our choice. `N_out` then falls by at most 22% in a second, however fast the mask changes |
 | | `mask_fill_variance_floor: 0.02` | as in `pipeline_fake_bonsai.yml`. Also limits `N_out` in nearly dead channels, to 50 times the typical value |
-| | `spectral_index: 0.0` | no assumption about the spectrum of a burst |
+| | `spectral_index: -1.0` | our choice, in favor of bursts that are brighter at low frequencies. 0 is no assumption about the spectrum |
 | `CautiousSnrmapWeights` | `guard: true` | raises the predicted variance if few channels have most of the noise, since the approximation could then be too low |
 | | `dm_min: 13.0` | at lower DMs, the prediction is inaccurate, and most of what is found is RFI |
 | | `channel_correlation` | measured in one beam. A property of CHIME's channelizer: neighboring coarse channels overlap |

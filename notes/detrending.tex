@@ -205,7 +205,7 @@ If a constant fraction $g$ of the samples is good, and $\alpha = 0$, this is $g^
 would have after weighting it with $g/N$, so that noisy channels, and channels that are often masked, contribute little. Since $N_{\rm
 out}$ is an average over the past, it changes slowly even if the mask jumps. A channel that gets masked fades out: in one second,
 $N_{\rm out}$ can fall by at most 22\%. In the last factor, $\nu_f$ is the frequency of the channel, $\nu_{\rm mid}$ the
-geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = 0$.)
+geometric mean of the band's edges, and $\alpha$ a parameter, which favors bursts with this spectral index. (Currently $\alpha = -1$.)
 
 Note that $N_{\rm out}$ is a choice, not an estimate. Whatever its value is, the rescaled data have this variance, as long as
 $V$ is right.

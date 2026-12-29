@@ -2018,8 +2018,10 @@ small GPU kernels.
 \item {\em Not covered:} $W_F \ne 1$, and correlations other than those between $F$ and $F+16$.
 \end{itemize}
 
-\subsection{Validation of the weights with simulated noise}
+\subsection{Validation of the weights}
 \label{ssec:lr_validation}
+
+First with simulated noise, whose variance is known, and then with real data.
 
 {\bf What is measured.} Independent Gaussian noise goes through all stages of the {\tt cautious}
 pipeline that come after the RFI removal: variance estimation, rescaling and detrending, weights,
@@ -2066,8 +2068,27 @@ constant mask, the average in every DM range changes by less than 0.1\%, the sca
 grows by at most 0.2\%, and the number of elements of the SNR map above 6$\sigma$ changes by at most
 5\%, with a statistical error of 2--3\%.
 
-{\bf What these tests don't cover.} The simulated noise has no correlations between channels, and no
-RFI under the mask or next to it.
+{\bf Real data.} The simulated noise has no correlations between channels, and no RFI that the mask
+misses. Real data have both. So the whole pipeline, with the factor (\ref{eq:lr_corr}) for correlated
+channels, was run on 12 beams of CHIME data, 13 to 17 minutes each. The same average as above,
+but as a median over time in each beam, and then over the beams, is
+\begin{center}
+\small
+\begin{tabular}{l ccccccc ccc}
+\toprule
+ & \multicolumn{7}{c}{$\gamma = 0$, DM range} & \multicolumn{3}{c}{$\gamma$} \\
+ & 13--26 & 26--53 & 53--105 & 105--211 & 211--421 & 421--842 & 842--1684 & 1 & 2 & 3 \\
+\midrule
+measured (\%) & $-5.3$ & $-2.4$ & $-0.7$ & $+0.3$ & $+0.5$ & $+0.4$ & $0.0$ & $-0.1$ & $-0.1$ & $-0.2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+The largest value in any beam and DM range is $+1.0\%$. Single subbands deviate more: at 640--734
+MHz, it is $+2\%$ at DM 105--421. The noise is probably correlated there in a way that the factor for the
+channels $F$ and $F+16$ does not describe. In single blocks with strong RFI, the variance can be much larger
+than predicted. (In one block with 13\% good samples, it was 1.3 times as large in one subband. The
+simulated noise with the same mask was within 3\%.) This is RFI that the mask misses, and that $V$ does
+not show.
 
 \clearpage
 
