@@ -47,12 +47,12 @@ def _cost(run):
     m = run.manifest
     if run.code != 'pirate':
         return dict(wall=m.get('wall_time'), spb=m.get('seconds_per_chunk'), rss_gb=m.get('peak_rss_gb'))
-    (p, q, e) = (m.get('prelude'), m.get('data') or {}, m.get('estimator') or {})
+    (p, q) = (m.get('prelude'), m.get('data') or {})
     disk = m.get('disk_bytes')
     return dict(prelude_blocks=(p['nblocks'] if p else 0), prelude_wall=(p['wall_time'] if p else None),
                 prelude_spb=(p['seconds_per_block'] if p else None), data_wall=q.get('wall_time'),
-                data_spb=q.get('seconds_per_block'), est_spb=e.get('seconds_per_block'), est_setup=e.get('setup_time'),
-                wall=m.get('wall_time'), gpu_gb=m.get('gpu_memory_gb'), disk_gb=(None if disk is None else disk / 1e9))
+                data_spb=q.get('seconds_per_block'), wall=m.get('wall_time'), gpu_gb=m.get('gpu_memory_gb'),
+                disk_gb=(None if disk is None else disk / 1e9))
 
 
 def _frontend(run):
@@ -367,15 +367,14 @@ def _report_cost(say, res):
             say(f'    {r["beam"]}: {_fmt(x["wall"], ".1f")} s, {_fmt(x["spb"], ".3f")} s per chunk, peak RSS {_fmt(x["rss_gb"], ".2f")} GB')
         return
     say('', f'Cost (from the manifest), per beam: wall time of the prelude and of the data, and per block against the block\'s'
-        f' {cs:.3f} s (real-time factor); the running estimator\'s host time per block and its setup; the whole run; GPU memory and disk.')
+        f' {cs:.3f} s (real-time factor); the whole run; GPU memory and disk.')
     say(f'    {"beam":12s} {"prelude s":>9s} {"per block":>9s} {"data s":>7s} {"per block":>9s} {"x RT":>6s}'
-        f' {"est. ms":>7s} {"setup s":>7s} {"total s":>7s} {"GPU GB":>6s} {"disk GB":>7s}')
+        f' {"total s":>7s} {"GPU GB":>6s} {"disk GB":>7s}')
 
     def line(name, x):
         rt = (cs / x['data_spb']) if x['data_spb'] else None
         say(f'    {name:12s} {_fmt(x["prelude_wall"], "9.2f"):>9s} {_fmt(x["prelude_spb"], "9.4f"):>9s}'
             f' {_fmt(x["data_wall"], "7.2f"):>7s} {_fmt(x["data_spb"], "9.4f"):>9s} {_fmt(rt, "5.0f"):>5s}x'
-            f' {_fmt(None if x["est_spb"] is None else 1e3 * x["est_spb"], "7.2f"):>7s} {_fmt(x["est_setup"], "7.2f"):>7s}'
             f' {_fmt(x["wall"], "7.2f"):>7s} {_fmt(x["gpu_gb"], "6.2f"):>6s} {_fmt(x["disk_gb"], "7.3f"):>7s}')
 
     c = [r['cost'] for r in res]

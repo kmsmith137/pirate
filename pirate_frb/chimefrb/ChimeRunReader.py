@@ -75,7 +75,8 @@ class ChimeRunReader:
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
       ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, the texts of the three yaml
       files that describe the pipeline, ``pipeline_yaml``, ``rfi_yaml`` and ``dedispersion_yaml``, see
-      :class:`ChimePipelineConfig`; the seed, prescale, the running estimator's parameters, and the prelude), the
+      :class:`ChimePipelineConfig`; the seed, prescale, the running estimator's parameters (``estimator``), and the
+      prelude), the
       time reference, the per-tree geometry, and per block of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
       (in the prelude, both reversed), or None where a file has no saved mask or one at another
@@ -91,6 +92,19 @@ class ChimeRunReader:
       nt_out)`` float32 and uint32: the triggers of each chunk, saved before the trigger mask
       (see :meth:`coarse_snr`), and the argmax tokens that say which trial won. In pirate's
       snrmap file format (:class:`SnrMapFile`, notes/snrmap_format.md).
+    - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, where nfreq_rfi is the
+      number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
+      chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
+      Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``), or if the pipeline has no
+      :class:`RfiMaskExtractor`.
+    - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
+      the chunk's ``coarse_snr`` is to be ignored. With a :class:`BonsaiSnrmapWeights`, because the predicted variance
+      was not stable for long enough, up to and including this chunk. (It doesn't depend on the measured variance.) Not
+      in runs of a pipeline that doesn't create the globals ``trigger_mask_{i}``.
+
+    The rest is only there if the pipeline has a :class:`BonsaiSnrmapWeights` (``has_bonsai_diagnostics``). Then
+    ``mask_tree<i>.npy`` is always there too:
+
     - ``weights_tree<i>.npy`` -- ``(nchunks, ndm_wt, N, P)`` float32: the weights in force for
       each chunk (the same at every time of the weight grid). Chunk c's come from the Omega of
       chunk c-1.
@@ -102,27 +116,17 @@ class ChimeRunReader:
       highest frequency first, laid out like the old pipeline's ``filler.npy``.
     - ``record.npy`` -- ``(nchunks, nfreq_bins)`` float64: the variance record after each chunk
       (:func:`variance_record`), which the running estimator reads.
-    - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, where nfreq_rfi is the
-      number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
-      chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
-      Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``).
-
-    From the running estimator (:class:`BonsaiSnrmapWeights`), per chunk, where the estimator has
-    ``nbins`` DM bins:
-
-    - ``mask_tree<i>.npy`` -- ``(nchunks, ndm_out)`` bool: the trigger mask, True where a row of
-      the chunk's ``coarse_snr`` is to be ignored, because the predicted variance was not stable for long
-      enough, up to and including this chunk. It doesn't depend on the measured variance.
-    - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64: the bin
-      weights Omega (which give the next chunk's weights), and the measured mean square of the
-      unweighted output.
+    - ``omega_tree<i>.npy``, ``m_tree<i>.npy`` -- ``(nchunks, nbins, N, P)`` float64, where the estimator has
+      ``nbins`` DM bins: the bin weights Omega (which give the next chunk's weights), and the measured mean
+      square of the unweighted output.
     - ``vhat_tree<i>.npy`` -- ``(nchunks, nbins, N, P, 2)`` float64: the predicted variance,
       ``(vhat^-, vhat^+)``.
 
+    A method that needs a file which the run doesn't have, for lack of a BonsaiSnrmapWeights, raises ValueError.
+
     The constructor raises ValueError if the manifest's ``format_version`` is missing or is not
-    ``ChimeRunWriter.FORMAT_VERSION``, if a file that every run has (all of the above but
-    ``rfimask.npy``) is missing, if the shape or dtype of a per-tree file differs from what the
-    run's config gives (for example, in a run directory written by a version of
+    ``ChimeRunWriter.FORMAT_VERSION``, if a file is missing that the run should have, if the shape or dtype of a
+    per-tree file differs from what the run's config gives (for example, in a run directory written by a version of
     ChimeOfflineDedisperser with another layout), or if ``snrmap.asdf`` is not a snrmap file this
     pirate_frb can read (:class:`SnrMapFile`) or does not match the manifest.
 
@@ -150,6 +154,7 @@ class ChimeRunReader:
       and seed are identical: every ``.npy`` file byte for byte, and ``snrmap.asdf``'s arrays
       and metadata other than its provenance.
     - ``has_prelude`` (bool).
+    - ``has_bonsai_diagnostics`` (bool) -- whether the pipeline has a :class:`BonsaiSnrmapWeights`.
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
       with ``input_freq_descending=True``, as ChimeDedisperser's).
     - ``nchunks``, ``nt_chunk``, ``nfreq``, ``ntrees`` (int), ``dt_sample``, ``t0`` (float).
@@ -180,6 +185,7 @@ class ChimeRunReader:
                              ' regenerated.')
 
         self.has_prelude = (m.get('prelude') is not None)
+        self.has_bonsai_diagnostics = (m['estimator'] is not None)
         self.nt_postpadding = int(m.get('nt_postpadding', 0))
         self.files_without_postpadding = list(m['inputs'].get('files_without_postpadding', []))
 
@@ -204,6 +210,12 @@ class ChimeRunReader:
         if not os.path.exists(path):
             return None
         return _first_chunks(np.load(path, mmap_mode='r'), self.nchunks, self._nchunks_run, path)
+
+    def _load_bonsai(self, name):
+        """_load(), for a file that only the runs with a BonsaiSnrmapWeights have."""
+        if not self.has_bonsai_diagnostics:
+            raise ValueError(f'ChimeRunReader: {self.rundir} has no {name}, since the pipeline has no BonsaiSnrmapWeights')
+        return self._load(name)
 
     def _regenerate(self, what):
         """The ValueError for a run directory that this reader cannot read: 'what' is wrong."""
@@ -231,27 +243,30 @@ class ChimeRunReader:
         return f
 
     def _check_files(self):
-        """Raises ValueError unless every file that ChimeRunWriter and ChimeOfflineDedisperser
-        always write exists (all but rfimask.npy; snrmap.asdf is checked by _open_snrmap()), and
+        """Raises ValueError unless every file exists that ChimeRunWriter and ChimeOfflineDedisperser
+        write for this run (rfimask.npy is optional, and snrmap.asdf is checked by _open_snrmap()), and
         every per-tree npy file has the shape and dtype that ChimeRunWriter gives it for this
         run's config. Reads only the npy files' headers.
 
         Called by the constructor rather than when a file is read, so that run_helpers.open_run()
         refuses such a run cleanly, before compare_runs.identical_runs() (which compares the
         npy files' bytes, never reading them as arrays) or a worker process gets to it."""
-        for name in ('files.txt', 'filler.npy', 'record.npy'):
+        for name in ['files.txt'] + (['filler.npy', 'record.npy'] if self.has_bonsai_diagnostics else []):
             if not os.path.exists(os.path.join(self.rundir, name)):
                 raise self._regenerate(f'it has no {name}')
-        nbins = int(self.manifest['estimator']['nbins'])
+        has_mask = self.has_bonsai_diagnostics or os.path.exists(os.path.join(self.rundir, 'mask_tree0.npy'))
         for (itree, tree) in enumerate(self._trees):
-            (ndm_out, ndm_wt) = (int(tree.ndm_out), int(tree.ndm_wt))
-            (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
-            want = {'mask': ((ndm_out,), np.bool_),
-                    'weights': ((ndm_wt, N, P), np.float32),
-                    'nmsq': ((ndm_wt, N, P), np.float32),
-                    'omega': ((nbins, N, P), np.float64),
-                    'm': ((nbins, N, P), np.float64),
-                    'vhat': ((nbins, N, P, 2), np.float64)}
+            want = {}
+            if has_mask:
+                want['mask'] = ((int(tree.ndm_out),), np.bool_)
+            if self.has_bonsai_diagnostics:
+                (ndm_wt, nbins) = (int(tree.ndm_wt), int(self.manifest['estimator']['nbins']))
+                (N, P) = (int(tree.frequency_subbands.N), int(tree.nprofiles))
+                want.update({'weights': ((ndm_wt, N, P), np.float32),
+                             'nmsq': ((ndm_wt, N, P), np.float32),
+                             'omega': ((nbins, N, P), np.float64),
+                             'm': ((nbins, N, P), np.float64),
+                             'vhat': ((nbins, N, P, 2), np.float64)})
             for (key, (shape, dtype)) in want.items():
                 name = f'{key}_tree{itree}.npy'
                 a = self._load(name)
@@ -406,7 +421,7 @@ class ChimeRunReader:
     def record(self):
         """``(nchunks, nfreq_bins)`` float64, memory-mapped: the variance record after each chunk
         (``record.npy``)."""
-        return self._load('record.npy')
+        return self._load_bonsai('record.npy')
 
     def trigger_mask_percentage(self, tmin=0.0):
         """The percentage of coarse trigger cells that the trigger mask zeroes after the
@@ -437,7 +452,7 @@ class ChimeRunReader:
     def filler(self):
         """``(nchunks, 2, nfreq)`` float32, memory-mapped: the mask filler's W [:, 0] and V [:, 1]
         after each chunk, highest frequency first."""
-        return self._load('filler.npy')
+        return self._load_bonsai('filler.npy')
 
     def rfimask(self):
         """The RFI chain's mask of each data file, ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8,
@@ -462,23 +477,24 @@ class ChimeRunReader:
 
     def trigger_mask(self, itree):
         """``(nchunks, ndm_out)`` bool, memory-mapped: True where a row of ``coarse_snr`` is zeroed
-        by the trigger mask."""
-        return self._load(f'mask_tree{itree}.npy')
+        by the trigger mask. False everywhere if the run has no trigger mask."""
+        mask = self._load(f'mask_tree{itree}.npy')
+        return np.zeros((self.nchunks, int(self._trees[itree].ndm_out)), dtype=bool) if (mask is None) else mask
 
     def omega(self, itree):
         """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's bin
         weights after each chunk, which give the next chunk's weights."""
-        return self._load(f'omega_tree{itree}.npy')
+        return self._load_bonsai(f'omega_tree{itree}.npy')
 
     def m(self, itree):
         """``(nchunks, nbins, N, P)`` float64, memory-mapped: the running estimator's measured
         mean square of the unweighted output in each chunk."""
-        return self._load(f'm_tree{itree}.npy')
+        return self._load_bonsai(f'm_tree{itree}.npy')
 
     def vhat(self, itree):
         """``(nchunks, nbins, N, P, 2)`` float64, memory-mapped: the running estimator's
         predicted variance ``(vhat^-, vhat^+)`` in each chunk, zero where it had no prediction."""
-        return self._load(f'vhat_tree{itree}.npy')
+        return self._load_bonsai(f'vhat_tree{itree}.npy')
 
     def argmax_token(self, itree):
         """``(nchunks, ndm_out, nt_out)`` uint32, memory-mapped (from ``snrmap.asdf``)."""
@@ -486,11 +502,11 @@ class ChimeRunReader:
 
     def weights(self, itree):
         """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""
-        return self._load(f'weights_tree{itree}.npy')
+        return self._load_bonsai(f'weights_tree{itree}.npy')
 
     def nmsq(self, itree):
         """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped."""
-        return self._load(f'nmsq_tree{itree}.npy')
+        return self._load_bonsai(f'nmsq_tree{itree}.npy')
 
     def steady_it0(self, itree):
         """For each DM row of ``coarse_snr``, the first steady output time, counted from the start

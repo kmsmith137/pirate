@@ -1053,9 +1053,9 @@ def _check_example_transform(cp, rng):
 # -------------------------------------------------------------------------------------------------
 
 
-# GPU memory of the pipelines in configs/chimefrb/ with their default rfi files, in bytes: (scratch, pstate), without
+# GPU memory of three pipelines in configs/chimefrb/ with their default rfi files, in bytes: (scratch, pstate), without
 # the last two transforms (BonsaiSnrmapWeights and ChimeDedisperser, whose arrays are larger than all others).
-# _check_config_files() checks that a pipeline needs no more than this. If a change of a transform makes a pipeline larger
+# _check_config_files() checks that these pipelines need no more than this. If a change of a transform makes a pipeline larger
 # on purpose, then update the numbers.
 _CHAIN_NBYTES = {'pipeline_fake_bonsai_original.yml': (34111488, 196608),
                  'pipeline_fake_bonsai_joint_detrender.yml': (108267264, 35979904),
@@ -1065,13 +1065,18 @@ _CHAIN_NBYTES = {'pipeline_fake_bonsai_original.yml': (34111488, 196608),
 def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
-      - A pipeline file (class_name ChimePipeline) builds with its default rfi file and with each of the dedispersion files,
-        at CHIME's channel counts. It has a mask filler, whose prelude_timescale is its reweighting_timescale (as long as its
+      - A pipeline file (class_name ChimePipeline) builds with its default rfi file, at CHIME's channel counts: with its
+        default dedispersion file, or with each of the dedispersion files if it has no default.
+      - An rfi file (class_name RfiMaskPipeline) is read, for blocks of 4096 samples with a postpadding of 1024, and its
+        yaml form is the dict in the file.
+      - Any other file is a dedispersion config.
+
+    Some files are checked further:
+
+      - The pipelines in _CHAIN_NBYTES have a mask filler, whose prelude_timescale is its reweighting_timescale (as long as its
         weights take to settle) and that of the whole chain. The last two transforms are BonsaiSnrmapWeights and
         ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
-      - An rfi file (class_name RfiMaskPipeline) is read, and its yaml form is the dict in the file. All rfi files have the
-        same bad channels and the same clippers, apart from GpuNestedBoxClippers.
-      - Any other file is a dedispersion config.
+      - The files rfi_21_03_07_*.yml have the same bad channels and the same clippers, apart from GpuNestedBoxClippers.
 
     The directory is in the source tree, which a non-editable install does not have: then this
     says so (with ``verbose``) and checks nothing."""
@@ -1092,23 +1097,28 @@ def _check_config_files(verbose=False):
         by_class.setdefault(read_yaml(path).get('class_name'), []).append(path)
     (pipelines, rfi_files, dedispersion) = (by_class.pop(k, []) for k in ('ChimePipeline', 'RfiMaskPipeline', None))
     assert not by_class, f'configs/chimefrb/ has files of an unknown kind: {by_class}'
-    assert {os.path.basename(f) for f in pipelines} == set(_CHAIN_NBYTES), pipelines
-    assert (len(rfi_files) >= 2) and (len(dedispersion) >= 2), (rfi_files, dedispersion)
+    assert {os.path.basename(f) for f in pipelines} >= set(_CHAIN_NBYTES), pipelines
 
-    clippers = []
+    clippers = []       # of the files rfi_21_03_07_*.yml
     for path in rfi_files:
         d = read_yaml(path)
         chain = RfiMaskPipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096, nt_postpadding=1024,
                                                dt_sample=CHIME_DT_SAMPLE)
         assert chain.to_yaml_dict() == d, f'{path}: the chain built from the file has a different yaml form'
-        clippers.append([t for t in d['transforms'] if (t['class_name'] != 'GpuNestedBoxClipper') and ('Detrender' not in t['class_name'])])
-    assert all(c == clippers[0] for c in clippers), 'the rfi files in configs/chimefrb/ have different bad channels or clippers'
+        if os.path.basename(path).startswith('rfi_21_03_07_'):
+            clippers.append([t for t in d['transforms'] if (t['class_name'] != 'GpuNestedBoxClipper') and ('Detrender' not in t['class_name'])])
+    assert (len(clippers) >= 2) and all(c == clippers[0] for c in clippers), \
+        'the files configs/chimefrb/rfi_21_03_07_*.yml have different bad channels or clippers'
 
     for path in pipelines:
-        for dd in dedispersion:
+        has_default = (read_yaml(path)['default_files']['dedispersion'] is not None)
+        for dd in ([None] if has_default else dedispersion):
             config = ChimePipelineConfig.from_files(path, dedispersion=dd)
             chain = config.build_chain()
-            assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
+        if os.path.basename(path) not in _CHAIN_NBYTES:
+            continue
+
+        assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
         chain = config.build_chain(ntransforms=len(chain.transforms) - 2)
         filler = chain.transforms[-1]
         assert filler.prelude_timescale == filler.reweighting_timescale == chain.prelude_timescale, \

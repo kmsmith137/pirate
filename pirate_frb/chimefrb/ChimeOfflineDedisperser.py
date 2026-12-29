@@ -58,10 +58,10 @@ class ChimeOfflineDedisperser:
     counterpart of misc/chimefrb/02-run-oldpipe.py, which runs the old search on the same
     files, and both choose them with :func:`select_files`.
 
-    THE CHAIN is whatever the pipeline file says. It must contain a :class:`BonsaiSnrmapWeights`, bonsai's running
-    estimator, and create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion
-    config, as :class:`ChimeDedisperser` does. :meth:`run` builds a new chain for each beam's data, since a chain keeps
-    state from block to block.
+    THE CHAIN is whatever the pipeline file says. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
+    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
+    then the run directory also gets the weights and variances (see :class:`ChimeRunReader`). :meth:`run` builds a
+    new chain for each beam's data, since a chain keeps state from block to block.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
     the data after it as context (see :class:`ChimePipeline`), so the run's last block,
@@ -105,8 +105,8 @@ class ChimeOfflineDedisperser:
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    THE WEIGHTS start at zero, so each DM bin has a startup: its sweeps must
-    lie inside the data, and the prediction of BonsaiSnrmapWeights must then be stable for 5 blocks. The record and the
+    THE WEIGHTS of a :class:`BonsaiSnrmapWeights` start at zero, so each DM bin has a startup: its sweeps must
+    lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
     estimators start at the first data block, as the dedisperser does. With ``prelude=True`` (the
     default) the filler is settled by then; with ``prelude=False``, the whole search starts from
     zero at the first data block, as bonsai did, the filler's ramp lengthens the startup, and there
@@ -212,8 +212,9 @@ class ChimeOfflineDedisperser:
         ------
         ValueError, RuntimeError
             If the files break the rules above, if the chain can't be built or its arrays can't be declared (e.g.
-            if it has no mask filler: then nothing creates the global ``V``, which BonsaiSnrmapWeights reads), or if it
-            doesn't meet the requirements in the class docstring. In these cases, the run directory is not created.
+            if there is a BonsaiSnrmapWeights but no mask filler: then nothing creates the global ``V``, which it reads),
+            or if the chain doesn't create the globals listed in the class docstring. In these cases, the run directory is
+            not created.
         """
         import cupy as cp
         from . import AssembledChunk
@@ -289,10 +290,12 @@ class ChimeOfflineDedisperser:
         }
         m['wall_time'] = time.time() - t_start
         tr['t0'] = tr['fpga0'] * SECONDS_PER_FPGA_COUNT
-        load = lambda key, i: np.load(os.path.join(rundir, f'{key}_tree{i}.npy'), mmap_mode='r')
-        masks = [load('mask', i) for i in range(m['ntrees'])]
-        lives = [_live_rows(masks[i], load('weights', i), t['ndm_out']) for (i, t) in enumerate(m['trees'])]
-        m['trigger_mask_percentage'] = _trigger_mask_percentage(masks, lives)
+        m['trigger_mask_percentage'] = None
+        if m['estimator'] is not None:
+            load = lambda key, i: np.load(os.path.join(rundir, f'{key}_tree{i}.npy'), mmap_mode='r')
+            masks = [load('mask', i) for i in range(m['ntrees'])]
+            lives = [_live_rows(masks[i], load('weights', i), t['ndm_out']) for (i, t) in enumerate(m['trees'])]
+            m['trigger_mask_percentage'] = _trigger_mask_percentage(masks, lives)
 
         # The processed data files only (see POSTPADDING in the class docstring).
         with open(os.path.join(rundir, 'files.txt'), 'w') as f:
@@ -316,7 +319,7 @@ class ChimeOfflineDedisperser:
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (pipe.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, BonsaiSnrmapWeights, ChimePipeline
+        from . import AssembledChunkReader, ChimePipeline
 
         ntime = self.config.nt_unpadded
         fpc = int(first.fpga_counts_per_sample)
@@ -324,11 +327,6 @@ class ChimeOfflineDedisperser:
 
         # The RFI mask has one channel per coarse channel of the data.
         chain = self.config.build_chain(nfreq_rfi=int(first.nfreq_coarse), classes=self.classes)
-        nfreq = chain.nfreq
-        bonsai = [t for t in chain.transforms if isinstance(t, BonsaiSnrmapWeights)]
-        if len(bonsai) != 1:
-            raise ValueError(f'ChimeOfflineDedisperser: expected a pipeline with one BonsaiSnrmapWeights, found {len(bonsai)}')
-        weights = bonsai[0]
 
         # The prelude's length is computed from the selected blocks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.
@@ -347,8 +345,7 @@ class ChimeOfflineDedisperser:
 
         pipe = ChimePipeline(chain, self.prescale)
         ctx = pipe.ctx
-        (gV, gW) = (ctx.get_global('V'), ctx.get_global('W'))       # (1, nfreq, nt_padded/32)
-        s_last = ntime // 32 - 1                                    # the last segment of the unpadded part
+        ChimeRunWriter.check_globals(self.config, ctx)
 
         # Not before the chain is known to be usable: a refused chain leaves no empty directory.
         os.makedirs(rundir, exist_ok=True)
@@ -393,12 +390,9 @@ class ChimeOfflineDedisperser:
             if pipe.block_t0 != b0 // fpc + k * ntime:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={pipe.block_t0},'
                                    f' expected {b0 // fpc + k * ntime}')
-            (V, W) = cp.stack([gV[0, :, s_last], gW[0, :, s_last]]).get()
-            data_filler[k] = (W, V)
-            record[k] = weights.record
             writer.write_chunk(k, ctx)
-            if k > 0:
-                writer.write_estimator(k - 1, weights)      # the launch for block k has finished block k-1
+            if (writer.bonsai is not None) and (k > 0):
+                writer.write_estimator(k - 1)               # the launch for block k has finished block k-1
             data_mask_diff.append(take_masks(block_saved))
             if self.save_rfimask and pipe.has_rfimask:
                 if rfimask is None:
@@ -425,12 +419,10 @@ class ChimeOfflineDedisperser:
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, self.config, nproc, weights, beam_id=int(first.beam_id),
+        writer = ChimeRunWriter(rundir, self.config, nproc, chain, ctx, beam_id=int(first.beam_id),
                                 ichunk_first=b0 // (fpc * ntime), seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
-        data_filler = np.zeros((nproc, 2, nfreq), dtype=np.float32)        # W, V
-        record = np.zeros((nproc, weights.nfreq_bins))
         # On any exception (KeyboardInterrupt included), snrmap.asdf.tmp is deleted, so that no
         # unfinished snrmap file is left in the run directory.
         try:
@@ -442,9 +434,10 @@ class ChimeOfflineDedisperser:
             if (nhandled, pipe.nchunks_dropped) != (nprelude + nproc, (nblocks - nproc) * cpb):
                 raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} blocks handled and {pipe.nchunks_dropped}'
                                    f' chunks dropped, expected {nprelude + nproc} and {(nblocks - nproc) * cpb}')
-            # No launch follows the last block, to finish it.
-            weights.finish_block(ctx)
-            writer.write_estimator(nproc - 1, weights)
+            if writer.bonsai is not None:
+                # No launch follows the last block, to finish it.
+                writer.bonsai.finish_block(ctx)
+                writer.write_estimator(nproc - 1)
         except BaseException:
             writer.abort()
             raise
@@ -456,10 +449,6 @@ class ChimeOfflineDedisperser:
         t_data = time.time() - t0
         (free1, _) = cp.cuda.runtime.memGetInfo()
 
-        for (name, a) in [('filler.npy', data_filler), ('record.npy', record)]:
-            np.save(os.path.join(rundir, name), a)
-            nbytes += os.path.getsize(os.path.join(rundir, name))
-
         trees = []
         for tree in writer.trees:
             trees.append({'ndm_out': int(tree.ndm_out), 'nt_out': int(tree.nt_out),
@@ -467,13 +456,19 @@ class ChimeOfflineDedisperser:
                           'nprofiles': int(tree.nprofiles), 'nsubbands': int(tree.frequency_subbands.N),
                           'nt_ds': int(tree.nt_ds), 'dm_min': float(tree.dm_min), 'dm_max': float(tree.dm_max)})
 
+        estimator = None
+        if writer.bonsai is not None:
+            (b, e) = (writer.bonsai, writer.bonsai.estimators[0])
+            estimator = {'nfreq_bins': b.nfreq_bins, 'nbins': b.nbins, 'nclip': b.adapter.nclip,
+                         'nt_min': e.nt_min, 'nt_max': e.nt_max, 'stability_threshold': e.stability_threshold}
+
         return {
             'kind': 'ChimeOfflineDedisperser',
             'format_version': ChimeRunWriter.FORMAT_VERSION,
             'nchunks': nproc,
             'nt_chunk': ntime,
             'nt_postpadding': self.config.nt_postpadding,
-            'nfreq': nfreq,
+            'nfreq': chain.nfreq,
             'files_per_chunk': cpb,
             'dt_sample': self.config.dt_sample,
             'ntrees': len(trees),
@@ -489,9 +484,7 @@ class ChimeOfflineDedisperser:
                         if (nprelude > 0) else None),
             'data': {'mask_mismatch_samples': data_mask_diff,
                      'wall_time': t_data, 'seconds_per_block': t_data / nproc},
-            'estimator': {'nfreq_bins': weights.nfreq_bins, 'nbins': weights.nbins, 'nclip': weights.adapter.nclip,
-                          'nt_min': weights.estimators[0].nt_min, 'nt_max': weights.estimators[0].nt_max,
-                          'stability_threshold': weights.estimators[0].stability_threshold},
+            'estimator': estimator,
             'gpu_memory_gb': (free0 - free1) / 1.0e9,
             'disk_bytes': nbytes,
         }

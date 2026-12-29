@@ -190,21 +190,23 @@ differ in `frequency_subband_counts`.
 
 ## What must be changed together
 
-- **The bad channels and the 108 clippers** are in both rfi files. Change them in both, unless you make a new rfi file. (The
-  test below checks that all rfi files here agree.) If the change is about today's telescope, make new files: `21_03_07` in the name says that
-  these are CHIME's settings of that day.
+- **The bad channels and the 108 clippers** are the same in both rfi files, and the test below checks that they are the same in all
+  files `rfi_21_03_07_*.yml`. The date in the name says that these are CHIME's settings of that day. For other settings, e.g. those of today's
+  telescope, make a new file with another name.
 - **`nt_postpadding`** must be a multiple of the 1024 samples in a data file, and at most `nt_unpadded`. With a joint detrender, in the
   pipeline file OR in the rfi file, it must also be a multiple of its `nt_node`, and not 0.
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
   on, so another value changes the RFI removal.
-- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this).
+- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three pipeline files above).
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **The three pipeline files** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Nothing checks that the two agree. So
   say it in a comment in the file, next to both.
 - **The sample length** is only in the dedispersion file (`time_sample_ms`).
-- **A new pipeline file, or one that needs more GPU memory,** needs an entry in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`.
+- **The GPU memory** of the three pipelines above is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
+  after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
+  `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
   `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the two files.
 
@@ -216,8 +218,10 @@ If a transform gets a new parameter, all files with this transform need it. The 
 OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
 ```
 
-This builds every pipeline here, with its default rfi file and with every dedispersion file, and reads every rfi file. It finds wrong or
-missing parameters, and what the list above says is checked. It doesn't search any data. For that:
+This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the pipeline
+file has one). It also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New files are included without
+further changes. The test finds wrong or missing parameters, and what the list above says is checked. It doesn't search any data. For
+that:
 
 ```
 pirate_frb cfrb time_pipeline PIPELINE_YML --dedispersion DEDISPERSION_YML      # speed, on random data

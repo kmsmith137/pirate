@@ -200,14 +200,19 @@ class Hist:
 
 def open_run(rundir):
     """The reader of a run directory: BonsaiRunReader for the old pipeline's (it has
-    runner.json), ChimeRunReader otherwise. Raises RunError if it cannot be read."""
+    runner.json), ChimeRunReader otherwise. Raises RunError if it cannot be read, or if it is a run of a
+    pipeline without BonsaiSnrmapWeights: then it has no weights and variances, which the reports need."""
     rundir = os.path.abspath(str(rundir).rstrip('/'))
     try:
         if os.path.exists(os.path.join(rundir, 'runner.json')):
             return BonsaiRunReader(rundir)
-        return ChimeRunReader(rundir)
+        run = ChimeRunReader(rundir)
     except (OSError, KeyError, ValueError) as e:
         raise RunError(f'{rundir}: not a readable run directory ({type(e).__name__}: {e})')
+    if not run.has_bonsai_diagnostics:
+        raise RunError(f'{rundir}: the pipeline has no BonsaiSnrmapWeights, so the run directory has no weights and variances,'
+                       ' which are needed here. (Its SNR maps can be read with pirate_frb.chimefrb.ChimeRunReader.)')
+    return run
 
 
 def run_dirs(root):

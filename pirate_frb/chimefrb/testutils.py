@@ -281,6 +281,51 @@ class ToyGlobalSource(GpuPythonTransform):
             ctx[pa][...] = cp.asarray(self.values[name])
 
 
+class ToySnrmapWeights(GpuPythonTransform):
+    """Takes the place of BonsaiSnrmapWeights in a test: creates the globals ``snrmap_weights_{i}`` with random values,
+    and if 'trigger_mask' is True, also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the
+    block's index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
+
+    yaml_context_keys = ('dedispersion_config',)
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, toy_seed, trigger_mask):
+        from .ChimeTreeAdapter import ChimeTreeAdapter
+
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        (self.toy_seed, self.trigger_mask) = (int(toy_seed), bool(trigger_mask))
+        adapter = ChimeTreeAdapter(dedispersion_config)
+        (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToySnrmapWeights', 'toy_seed': self.toy_seed, 'trigger_mask': self.trigger_mask}
+
+    @classmethod
+    def from_yaml_dict(cls, d, *geometry, dedispersion_config=None):
+        cls.check_yaml_keys(d, ['toy_seed', 'trigger_mask'])
+        return cls(*geometry, dedispersion_config, d['toy_seed'], d['trigger_mask'])
+
+    def values(self, iblock):
+        """The arrays of one block, (weights, masks): two lists with one numpy array per tree."""
+        rng = np.random.default_rng([self.toy_seed, iblock])
+        weights = [rng.uniform(0.0, 2.0, size=shape).astype(np.float32) for shape in self.wt_shapes]
+        masks = [rng.integers(0, 2, size=(1, n), dtype=np.uint8) for n in self.ndm_out]
+        return (weights, masks)
+
+    def declare_arrays(self, ctx):
+        ntrees = len(self.wt_shapes)
+        self.pa_weights = [self.create_global(ctx, f'snrmap_weights_{i}', self.wt_shapes[i], 'float32') for i in range(ntrees)]
+        self.pa_masks = [self.create_global(ctx, f'trigger_mask_{i}', (1, self.ndm_out[i]), 'uint8')
+                         for i in range(ntrees if self.trigger_mask else 0)]
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        import cupy as cp
+        if ctx.is_prelude:
+            return
+        (weights, masks) = self.values(ctx.iblock)
+        for (pa, a) in zip(self.pa_weights + self.pa_masks, weights + masks):
+            ctx[pa][...] = cp.asarray(a)
+
+
 class ToyStatefulTransform(GpuPythonTransform):
     """A deterministic transform that keeps state between blocks (pstate), for the tests of the
     code that carries that state: the containers (test_pipeline.py) and the drivers
