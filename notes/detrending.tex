@@ -340,7 +340,48 @@ the time when the pulse was there (\vmnotes{Variance map with a detrender: a fas
 
 \subsection{The ``aspirational'' pipeline (placeholder)}
 
-\subsection{The ``fake-bonsai'' pipeline (placeholder)}
+\subsection{The ``fake-bonsai'' pipeline}
+\label{ssec:fake_bonsai}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    sbox/.style={draw, thick, rounded corners, align=center, text width=5.7cm, inner sep=5pt, font=\small},
+    arr/.style={-{Stealth}, thick},
+    lab/.style={font=\small, align=center, inner sep=3pt}
+]
+\draw[gray, thick, dotted, rounded corners] (-7.5,1.6) rectangle (-0.5,-4.5);   % the transform that does two stages
+\node[lab, below] at (-4.0,1.5) {{\tt MaskFillingJointDetrender}};
+\node (in) at (-4.0,2.6) {\small raw intensity $I_{ft}$, RFI mask $M_{\bar f t}$};
+\node[sbox] (var) at (-4.0,0) {{\bf Variance estimation}\\[2pt] Computes noise variance $V_{f\bar t}$,\\ data weights $W_{f\bar t}$};
+\node[sbox] (det) at (-4.0,-3.6) {{\bf Final detrend}\\[2pt] Computes detrended intensity $x_{ft}$};
+\node[sbox] (wt) at (4.0,-3.6) {{\bf Snrmap weights}\\[2pt] {\tt BonsaiSnrmapWeights}\\[2pt] Computes weights $w_{\beta\bar t}$};
+\node[sbox] (dd) at (0,-7.0) {{\bf Dedispersion}\\[2pt] Computes snrmap $y_{\bar d\bar t}$, argmax tokens $\Theta_{\bar d\bar t}$};
+\node (out) at (0,-8.9) {\small $y_{\bar d\bar t}$, $\Theta_{\bar d\bar t}$};
+\draw[arr] (in) -- (-4.0,1.6);
+\draw[arr] (var) -- node[right,lab]{$I_{ft}$, $M_{\bar f t}$, $V_{f\bar t}$, $W_{f\bar t}$} (det);
+\draw[arr] (var.east) -| node[pos=0.5,above left,lab]{$V_{f\bar t}$, $W_{f\bar t}$} (wt.north);
+\draw[arr] (det.south) |- node[pos=0.25,left,lab]{$x_{ft}$} (dd.west);
+\draw[arr] (wt.south) |- node[pos=0.25,right,lab]{$w_{\beta\bar t}$} (dd.east);
+\draw[arr, dashed] (dd.north) |- node[pos=0.25,right,lab,font=\footnotesize]{output variances,\\ previous chunk} (wt.west);
+\draw[arr] (dd) -- (out);
+\end{tikzpicture}
+\caption{The {\tt fake-bonsai} pipeline, between RFI removal and grouping. One transform (dotted frame) does both the variance
+estimation and the final detrend. The dashed arrow of Fig.\ \ref{fig:pipeline} is present here: the snrmap weights depend on the
+measured variance of the dedispersion output in previous chunks. In the code, $V$, $W$, $w$, $y$, $\Theta$ are the global pipeline
+arrays {\tt V}, {\tt W}, {\tt snrmap\_weights\_}$i$, {\tt coarse\_snr\_}$i$, {\tt argmax\_token\_}$i$, and the output variances are
+{\tt output\_variance\_}$i$, where $i$ is the dedispersion tree. The detrended intensity $x$ is written over $I$.}
+\label{fig:fake_bonsai}
+\end{figure}
+
+The stages of the {\tt fake-bonsai} pipeline are shown in Fig.\ \ref{fig:fake_bonsai}. This is its main version, which is
+described by {\tt pipeline\_fake\_bonsai.yml}. There are two other versions, for comparisons. They have the two stages in the dotted frame in the
+opposite order: the data are detrended, then the variance is estimated from the result, and used to fill the mask.
+\begin{itemize}
+\item {\tt pipeline\_fake\_bonsai\_joint\_detrender.yml}: {\tt GpuJointDetrender}, then {\tt BonsaiMaskFiller}.
+\item {\tt pipeline\_fake\_bonsai\_original.yml}, the closest to the 2018 code: {\tt GpuPolynomialDetrender} (in time), {\tt
+ GpuSplineDetrender} (in frequency), then {\tt BonsaiMaskFiller}.
+\end{itemize}
 
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
