@@ -65,9 +65,14 @@ class ChimePreDedisperser:
     thread blocked in either call. Use it as a context manager to have ``stop()`` called on the
     way out.
 
-    THE CONTEXT. The class constructs the chain's :class:`PipelineContext`, ``ctx``, so the chain can't
-    be used by anything else, and a second stream of chunks needs a new chain. The caller can read the
-    chain's globals with ``ctx.get_global()``.
+    THE CONTEXT. A chain belongs to one :class:`PipelineContext`, ``ctx``, so it can't be used by anything
+    else, and a second stream of chunks needs a new chain. The class constructs the context, unless the caller
+    gives one (e.g. with globals of its own: :meth:`PipelineContext.create_global`). The caller can read
+    the chain's globals with ``ctx.get_global()``.
+
+    THE PRELUDE. A stream can start with blocks that are only there to let slow transforms settle: see
+    ``is_prelude`` in :class:`PipelineContext`. Their chunks are put with ``put_chunk(chunk, prelude=True)``.
+    The class sets ``ctx.is_prelude`` and ``ctx.iblock`` before each launch.
 
     DEDISPERSION. ``x``, the unpadded part of the chain's output (a view of ``intensity``, no copy), is what
     :meth:`ChimeDedisperser.process_chunk` takes, if the chain ends in a mask filler, which leaves no
@@ -146,7 +151,7 @@ class ChimePreDedisperser:
       0 until :meth:`finish` is called.
     """
 
-    def __init__(self, pipeline, prescale, *, stream=None, check_alignment=True, cuda_device_id=None):
+    def __init__(self, pipeline, prescale, *, ctx=None, stream=None, check_alignment=True, cuda_device_id=None):
         """Create a ChimePreDedisperser.
 
         Parameters
@@ -162,6 +167,9 @@ class ChimePreDedisperser:
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
             pass 1e-4 to reproduce the real-time masks, 1 to see whether they reproduce
             without it.
+        ctx : PipelineContext or None, optional
+            The context that was constructed from ``pipeline``, allocated, and not used yet. None means
+            that the class constructs one.
         stream : cupy.cuda.Stream or None, optional
             Where all of the class's GPU work is queued (see STREAMS in the class docstring),
             on the device ``cuda_device_id``. None means the stream that is current on that
@@ -179,8 +187,8 @@ class ChimePreDedisperser:
         ------
         ValueError
             If the chain has ``nbeams != 1`` or ``nt_postpadding > nt_unpadded``, or no
-            extractor, or ``prescale`` is not a positive number, or ``cuda_device_id`` or the
-            stream is on a device other than the chain's.
+            extractor, or ``prescale`` is not a positive number, or ``cuda_device_id``, the
+            stream or ``ctx`` is on a device other than the chain's, or ``ctx`` is not allocated.
         RuntimeError
             If the chain's arrays can't be declared, e.g. because it was used before.
         """
@@ -226,11 +234,16 @@ class ChimePreDedisperser:
         self._g_scales = self._g_offsets = self._g_data = None
         self.beam_id = None
 
-        # Producer side only. The absolute time of each block's first sample, recorded at its
-        # first chunk and taken when the block is launched: with postpadding, the next block's
-        # first chunk has been put by then, so two blocks are in assembly at once. And whether
-        # the previous put_chunk() launched a block whose postpadding must be decoded again.
+        # Producer side only. The absolute time of each block's first sample, and whether it is a prelude
+        # block, recorded at its first chunk and taken when the block is launched: with postpadding, the
+        # next block's first chunk has been put by then, so two blocks are in assembly at once.
         self._t0_by_block = {}
+        self._prelude_by_block = {}
+        # Also producer side only: the prelude flag of the last chunk put, the data blocks (not prelude)
+        # launched so far, and whether the previous put_chunk() launched a block whose postpadding must be
+        # decoded again.
+        self._last_prelude = True
+        self._ndata_blocks = 0
         self._redecode = False
 
         # Published when a block is launched (under the condition, so a consumer woken by the
@@ -275,8 +288,15 @@ class ChimePreDedisperser:
             self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_padded // 32), dtype=cp.uint32)
             # Only the producer thread uses the context after this. A global stays at the same address, so one
             # view of it, made here, serves all blocks.
-            self.ctx = PipelineContext(pipeline)
-            self.ctx.allocate()
+            if ctx is None:
+                ctx = PipelineContext(pipeline)
+                ctx.allocate()
+            elif not isinstance(ctx, PipelineContext):
+                raise TypeError(f'ChimePreDedisperser: expected ctx to be a PipelineContext or None, got {type(ctx).__name__}')
+            elif (not ctx.is_allocated) or (ctx.cuda_device_id != self.cuda_device_id):
+                raise ValueError(f'ChimePreDedisperser: expected ctx to be allocated, and on device {self.cuda_device_id}'
+                                 f' as the chain, got is_allocated={ctx.is_allocated}, cuda_device_id={ctx.cuda_device_id}')
+            self.ctx = ctx
             self._g_mask = self._get_extracted_mask()
             # The consumer's copy of the current block's mask (see get_rfimask()).
             self._h_mask = self._empty_pinned(self._g_mask.shape[1:], dtype=np.uint32)
@@ -349,11 +369,11 @@ class ChimePreDedisperser:
                            fpga_counts_per_sample=chunk.fpga_counts_per_sample, nt=chunk.nt,
                            nfreq_coarse=chunk.nfreq_coarse, binning=chunk.binning)
 
-    def _validate(self, chunk, i):
+    def _validate(self, chunk, i, prelude):
         """Every chunk (the i-th of the stream): the arrays are present, the parameters match
         the first chunk's, it starts where the previous one ended, and (at a block start) it
-        starts at a whole sample and is aligned. At a block start, also records the block's
-        absolute time."""
+        starts at a whole sample and is aligned. The flag 'prelude' only changes at a block start, and
+        only from True to False. At a block start, also records the block's absolute time and its flag."""
 
         who = 'ChimePreDedisperser.put_chunk()'
         if chunk.metadata_only:
@@ -379,6 +399,13 @@ class ChimePreDedisperser:
                              f' chunks); chunks must be consecutive')
 
         (k, j) = divmod(i, self.chunks_per_block)
+        if (j != 0) and (prelude != self._last_prelude):
+            raise ValueError(f'{who}: {chunk.filename!r} has prelude={prelude}, but the chunk before it, in the same'
+                             f' block, had prelude={self._last_prelude}')
+        if prelude and not self._last_prelude:
+            raise ValueError(f'{who}: {chunk.filename!r} has prelude=True, but it follows data that are not prelude')
+        self._last_prelude = prelude
+
         if self.check_alignment and (j == 0):
             ichunk = self._ichunk(chunk)
             if ichunk % self.chunks_per_block != 0:
@@ -398,6 +425,7 @@ class ChimePreDedisperser:
                                  f' which is not a multiple of fpga_counts_per_sample={fpc}, so the'
                                  f' block has no absolute sample index t0 for the chain')
             self._t0_by_block[k] = int(chunk.fpga_begin // fpc)
+            self._prelude_by_block[k] = prelude
 
     # ---------------------------------------------------------------------------------
     #
@@ -465,7 +493,7 @@ class ChimePreDedisperser:
                          self._g_scales[slot], self._g_offsets[slot], self._g_data[slot],
                          scale=self.prescale, stream=self.stream)
 
-    def put_chunk(self, chunk):
+    def put_chunk(self, chunk, prelude=False):
         """Feed the next chunk (producer side).
 
         Copies the chunk's arrays to the GPU and decodes them into the block in assembly; the
@@ -481,6 +509,11 @@ class ChimePreDedisperser:
         chunk : AssembledChunk
             Fully read (not ``metadata_only``), with the same parameters as the first chunk,
             starting where the previous one ended.
+        prelude : bool, optional
+            Whether the block whose UNPADDED part holds the chunk is a prelude block (see THE PRELUDE in the
+            class docstring). It must be the same for all chunks of a block, and prelude blocks can only come
+            first. (With postpadding, the last prelude block is launched by the first chunks after the prelude,
+            and is still a prelude block.)
 
         Returns
         -------
@@ -492,12 +525,13 @@ class ChimePreDedisperser:
         Raises
         ------
         ValueError
-            If the chunk fails the checks in the class docstring.
+            If the chunk fails the checks in the class docstring, or ``prelude`` breaks the rules above.
         RuntimeError
             If the instance is stopped, or a previous call raised.
         """
         import cupy as cp
 
+        prelude = bool(prelude)
         with self._cond:
             self._raise_if_unusable('put_chunk')
             if self._finished:
@@ -507,7 +541,7 @@ class ChimePreDedisperser:
         try:
             with cp.cuda.Device(self.cuda_device_id):
                 # _validate() also initializes from the first chunk, which fixes the chunk counts.
-                self._validate(chunk, i)
+                self._validate(chunk, i, prelude)
                 (cpb, p) = (self.chunks_per_block, self.chunks_postpadding)
                 s = self.stream
 
@@ -545,11 +579,15 @@ class ChimePreDedisperser:
                         while self._blocks_consumed < b:
                             self._raise_if_unusable('put_chunk')
                             self._cond.wait()
-                    # Block b's own t0, taken BEFORE the launch: with postpadding, block b+1's first
+                    # Block b's own t0 and flag, taken BEFORE the launch: with postpadding, block b+1's first
                     # chunk has been put by now, and 'block_t0' still holds block b-1's.
                     t0 = self._t0_by_block.pop(b)
+                    is_prelude = self._prelude_by_block.pop(b)
                     self.ctx.beam_ids = [self.beam_id]
                     self.ctx.t0 = t0
+                    self.ctx.is_prelude = is_prelude
+                    self.ctx.iblock = -1 if is_prelude else self._ndata_blocks
+                    self._ndata_blocks += (0 if is_prelude else 1)
                     self.pipeline.launch(self.intensity, self.rfi_mask, self.ctx, stream=s)
                     self._event.record(s)       # get_rfimask() waits for the whole chain, filler included
                     self._redecode = (p > 0)

@@ -31,6 +31,10 @@ cannot be caught reliably at these sizes, so this checks the plumbing (which str
 runs on), not the ordering. The chunks come from test_assembled_chunk.py's writer, in sequences
 with contiguous fpga_begin.
 
+A random number of blocks at the start of the stream are put as prelude blocks (none, half of the time), and a
+spy at the end of the driver's chain records what ctx.is_prelude and ctx.iblock are at each launch. In half of the
+draws, the context is constructed by the test, and passed to the class.
+
 Also a wiring test of reproduce_rfimask(), the driver behind 'pirate_frb cfrb reproduce_rfimask':
 it must return, or raise, rather than hang (test_reproduce_rfimask()).
 """
@@ -41,7 +45,8 @@ import threading
 import numpy as np
 
 from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePreDedisperser,
-               ExamplePythonTransform, Pipeline, RfiMaskExtractor, RfiMaskPipeline)
+               ExamplePythonTransform, GpuPythonTransform, Pipeline, PipelineContext, RfiMaskExtractor,
+               RfiMaskPipeline)
 from .testutils import ToyClockTransform, ToyStatefulTransform, make_context
 from ..core import SlabAllocator
 from ..utils import atomic_print
@@ -49,6 +54,17 @@ from .test_assembled_chunk import Chunk, random_chunk_data
 from .test_assembled_chunk_reader import TempChunkFiles
 from .testutils import default_rng as _default_rng
 from .utils import pack_rfi_mask
+
+
+class ToyBlockSpy(GpuPythonTransform):
+    """Appends (ctx.is_prelude, ctx.iblock) to the list 'seen' in every launch, and does nothing else."""
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        self.seen = []
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        self.seen.append((ctx.is_prelude, ctx.iblock))
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -304,17 +320,17 @@ def snapshot(cp, cpd):
     return (cpd.block_t0, cpd.beam_id, a.copy(), cpd.rfi_mask.copy(), x.copy(), V, W)
 
 
-def run_single_threaded(cp, cpd, filenames, verbose, tag):
+def run_single_threaded(cp, cpd, filenames, nprelude, verbose, tag):
     """The protocol of the class docstring: put chunks until put_chunk() returns True (it
     launched a block), snapshot the block, get its masks, repeat; then finish() and the two
-    trailing Nones. Returns (masks, snapshots, launches), 'launches' the indices of the chunks
+    trailing Nones. The first 'nprelude' chunks are put as prelude. Returns (masks, snapshots, launches), 'launches' the indices of the chunks
     whose put_chunk() returned True."""
 
     got = []
     snaps = []
     launches = []
     for (i, fn) in enumerate(filenames):
-        launched = cpd.put_chunk(AssembledChunk.from_msgpack(fn))
+        launched = cpd.put_chunk(AssembledChunk.from_msgpack(fn), prelude=(i < nprelude))
         assert isinstance(launched, bool), f'{tag}: put_chunk() returned {launched!r}'
         if launched:
             launches.append(i)
@@ -326,13 +342,13 @@ def run_single_threaded(cp, cpd, filenames, verbose, tag):
     return (got, snaps, launches)
 
 
-def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, verbose, tag):
+def run_two_threads(cp, cpd, filenames, nprelude, nthreads, allocator, stream_context, verbose, tag):
     """A producer thread feeding from an AssembledChunkReader, and taking a snapshot after each
     put_chunk() that launched a block (the producer thread is where the class's stream rule
     puts that), inside 'stream_context' (cupy's current stream is per thread); the caller's
     thread consumes the masks, alternating between a caller-supplied 'out' and the pinned
-    default, until get_rfimask() returns None. Returns (masks, snapshots, launches), as
-    run_single_threaded()."""
+    default, until get_rfimask() returns None. 'nprelude' and the return value (masks, snapshots,
+    launches) are as in run_single_threaded()."""
 
     failure = []
     snaps = []
@@ -346,7 +362,7 @@ def run_two_threads(cp, cpd, filenames, nthreads, allocator, stream_context, ver
         try:
             with cp.cuda.Device(device), stream_context(), AssembledChunkReader(filenames, nthreads, allocator) as reader:
                 for (i, chunk) in enumerate(reader):
-                    if cpd.put_chunk(chunk):
+                    if cpd.put_chunk(chunk, prelude=(i < nprelude)):
                         launches.append(i)
                         snaps.append(snapshot(cp, cpd))
             cpd.finish()
@@ -391,6 +407,8 @@ def check_run(cp, rng, verbose):
     two_threads = bool(rng.uniform() < 0.5)
     pinned = bool(rng.uniform() < 0.5)
     beam_id = int(rng.integers(0, 1 << 31))
+    npre = int(rng.integers(1, nproc + 2)) if (rng.uniform() < 0.5) else 0      # prelude blocks
+    own_ctx = bool(rng.uniform() < 0.5)
 
     # How the class gets its stream (see the module docstring), and the context in which the
     # loop runs: the stream's own, or none for the default stream.
@@ -404,15 +422,24 @@ def check_run(cp, rng, verbose):
         pipeline = append_filler(pipeline, filler)
     chunks = make_chunk_sequence(rng, nchunks, nfreq_coarse, nupfreq, nt_coarse, ichunk0, beam_id)
     tag = (f'nfreq={nfreq} nt={nt} cpb={cpb} p={p} nchunks={nchunks} nproc={nproc} prescale={prescale:g}'
-           f' two_threads={two_threads} pinned={pinned} stream={stream_mode}'
+           f' two_threads={two_threads} pinned={pinned} stream={stream_mode} npre={npre} own_ctx={own_ctx}'
            f' filler={filler is not None} chain={pipeline!r}')
+
+    # The driver's chain has a spy at the end, which the oracle's copy of 'pipeline' doesn't have.
+    spy = ToyBlockSpy(1, nfreq, nfreq_coarse, U, P)
+    chain = Pipeline([pipeline, spy])
+    ctx = None
+    if own_ctx:
+        ctx = PipelineContext(chain)
+        ctx.allocate()
 
     with TempChunkFiles(chunks, rng) as filenames:
         if stream_mode == 'explicit':
-            cpd = ChimePreDedisperser(pipeline, prescale, stream=s)
+            cpd = ChimePreDedisperser(chain, prescale, ctx=ctx, stream=s)
         else:
             with stream_context():
-                cpd = ChimePreDedisperser(pipeline, prescale)
+                cpd = ChimePreDedisperser(chain, prescale, ctx=ctx)
+        assert (ctx is None) or (cpd.ctx is ctx), tag
         assert cpd.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert cpd.cuda_device_id == cp.cuda.Device().id, tag
         assert (cpd.nfreq, cpd.nfreq_rfi, cpd.nt_unpadded, cpd.nt_postpadding, cpd.nt, cpd.chunks_per_block) == \
@@ -422,11 +449,11 @@ def check_run(cp, rng, verbose):
 
         if two_threads:
             allocator = SlabAllocator('af_rhost') if pinned else None
-            (got, snaps, launches) = run_two_threads(cp, cpd, filenames, int(rng.integers(1, 4)), allocator,
+            (got, snaps, launches) = run_two_threads(cp, cpd, filenames, npre * cpb, int(rng.integers(1, 4)), allocator,
                                                      stream_context, verbose, tag)
         else:
             with stream_context():
-                (got, snaps, launches) = run_single_threaded(cp, cpd, filenames, verbose, tag)
+                (got, snaps, launches) = run_single_threaded(cp, cpd, filenames, npre * cpb, verbose, tag)
 
         # Block k is launched by its last postpadding chunk; the chunks after the last
         # processed block are dropped.
@@ -436,6 +463,9 @@ def check_run(cp, rng, verbose):
             (nchunks, nproc * cpb, nproc, nchunks - nproc * cpb), \
             f'{tag}: (put, got, launched, dropped) = {(cpd.nchunks_put, cpd.nchunks_got, cpd.nblocks_launched, cpd.nchunks_dropped)}'
         assert len(got) == nproc * cpb, f'{tag}: got {len(got)} masks'
+        # The flag is that of the block launched, also if (with postpadding) a later chunk launched it.
+        want = [(True, -1) if (k < npre) else (False, k - npre) for k in range(nproc)]
+        assert spy.seen == want, f'{tag}: (is_prelude, iblock) = {spy.seen}, expected {want}'
         cpd.stream.synchronize()
 
         # The oracle's copy of the chain (filler included) has its own context, one
@@ -492,6 +522,15 @@ def check_errors(cp, rng):
     # The arguments after prescale are keyword-only.
     _expect_raise(TypeError, ChimePreDedisperser, chain(), 1.0, None)
 
+    # A context of the caller's: not a context, not allocated, on another device.
+    c = chain()
+    _expect_raise(TypeError, ChimePreDedisperser, c, 1.0, ctx='not a context')
+    _expect_raise(ValueError, ChimePreDedisperser, c, 1.0, ctx=PipelineContext(c))
+    if ndev > 1:
+        with cp.cuda.Device(other):
+            ctx_other = make_context(chain())
+        _expect_raise(ValueError, ChimePreDedisperser, chain(), 1.0, ctx=ctx_other)
+
     chunks = make_chunk_sequence(rng, 3 * cpb, nfreq_coarse, nupfreq, nt_coarse, ichunk0=4 * cpb)
     other = make_chunk_sequence(rng, 1, nfreq_coarse, nupfreq, nt_coarse, ichunk0=4 * cpb + 1, beam_id=8)[0]
     wide = make_chunk_sequence(rng, 1, nfreq_coarse, nupfreq + 1, nt_coarse, ichunk0=4 * cpb)[0]
@@ -520,6 +559,14 @@ def check_errors(cp, rng):
         _expect_raise(RuntimeError, cpd.put_chunk, read(1))
         _expect_raise(RuntimeError, cpd.get_rfimask)
         _expect_raise(RuntimeError, cpd.finish)
+
+        # The prelude flag: it must be the same in all chunks of a block, and can't come back after data.
+        for flags in ((True, False), (False, True), (False, False, True), (True, True, False, False, True)):
+            cpd = ChimePreDedisperser(chain(), 1.0)
+            for (i, flag) in enumerate(flags[:-1]):
+                if cpd.put_chunk(read(i), prelude=flag):
+                    assert (cpd.get_rfimask() is not None) and (cpd.get_rfimask() is not None)
+            _expect_raise(ValueError, cpd.put_chunk, read(len(flags) - 1), prelude=flags[-1])
 
         # Misaligned first chunk, unless the check is off.
         _expect_raise(ValueError, ChimePreDedisperser(chain(), 1.0).put_chunk, read(1))

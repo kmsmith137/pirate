@@ -2233,11 +2233,12 @@ def cfrb_time_pipeline(args):
         rfi_mask = cp.empty(mask_shape, dtype=cp.uint32)
         # The transforms keep their state from launch to launch, as in a stream of blocks. The blocks here
         # are unrelated, so the history means nothing, but costs the same. Likewise t0 advances by
-        # nt_unpadded per chunk.
+        # nt_unpadded per chunk, and iblock by 1.
         ctx = PipelineContext(chain)
         ctx.allocate()
         ctx.beam_ids = list(range(nbeams))
         ctx.t0 = 0
+        ctx.iblock = 0
 
         def one_chunk():
             cp.cuda.runtime.memcpyAsync(intensity.data.ptr, intensity0.data.ptr,
@@ -2246,6 +2247,7 @@ def cfrb_time_pipeline(args):
                                         rfi_mask0.nbytes, d2d, stream.ptr)
             chain.launch(intensity, rfi_mask, ctx, stream=stream)
             ctx.t0 += nt_unpadded
+            ctx.iblock += 1
 
         one_chunk()
         stream.synchronize()

@@ -9,8 +9,10 @@ few blocks of random chunks (its make_chunk_sequence()) go through
 ChimeOfflineDedisperser.run(), so that the prelude is sometimes the whole of the data and
 sometimes capped at twice the timescale. Half the draws have the prelude, and half start from
 zero without it. The run directory is then compared, BIT FOR BIT, with the same pieces run by
-hand, which share nothing with the driver but the kernels and ChimeRunningWeights (tested on its
-own). The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
+hand, which share nothing with the driver but the kernels and the classes that the estimator consists of (tested
+on their own): the driver has a BonsaiSnrmapWeights in its chain, and by hand it is a ChimeRunningWeights. (The
+driver divides acc by the number of samples of a block, where the by-hand side divides the binned sums. The two
+agree exactly only for a power of 2, so a block has 1, 2 or 4 chunks.) The by-hand filler is BonsaiMaskFillingKernel launched directly (not the chain's
 BonsaiMaskFiller), built from the filler's own var_weight and w_clamp, so that the two sides
 share every number. By hand, the prelude and the data are ONE sequence of chunks, block g being
 the chunks cpb*g ... cpb*g + cpb + p - 1 of it, so that with postpadding the last prelude
@@ -28,7 +30,9 @@ postpadding, is not processed (N-1 of the N data blocks are):
     weights set for the next block: coarse_snr, argmax_token, nmsq (normalized_mean_square()), the
     weights in force, the trigger mask, Omega, m and vhat, the record and filler.npy, the mask
     counts, and the chain's mask of every file (rfimask.npy; in a fifth of the draws the run
-    does not save it, and the reader gives None). The chunks have stationary statistics, and
+    does not save it, and the reader gives None). The trigger mask is equal in every block and tree in which
+    m is positive everywhere; otherwise more rows can be masked by hand, but not fewer (see
+    test_bonsai_snrmap_weights.py). The chunks have stationary statistics, and
     there are enough blocks, that the estimator's weights become nonzero within the run;
   - ChimeRunReader.live(), against the by-hand mask and weights in force; and the accessors
     ChimeRunReader shares with BonsaiRunReader (tree_geometry(), trial_live(), weights_at(),
@@ -40,7 +44,7 @@ prelude_timescale), and data shorter than tau raise before anything is written; 
 prelude, data shorter than tau run. In an eighth of the draws the chain's prelude_timescale is 0
 (the filler's reweighting timescale stays tau), which means no prelude even with prelude=True:
 the construction is accepted, and the run has no prelude blocks. The refusals of a chain without
-a filler, and (with the prelude only) of a prelude timescale shorter than half a block. With
+a filler (which leaves no run directory), and (with the prelude only) of a prelude timescale shorter than half a block. With
 postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last block's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
@@ -48,20 +52,16 @@ ChimeRunReader reads back (and its label() names the postpadding). The metadata 
 coarse_snr and global_max() by default, and refuses it when snrmap.asdf or another file that
 every run has is missing, or once a weights file has the wrong shape.
 
-MEASURED, by mutating ChimeOfflineDedisperser by hand: the iterations out of 20 (default seed,
-this test alone) that fail. Of the 20 draws, 12 have a prelude, 11 of them of more than one
-file; 14 have nonzero weights in force within the run, and one more after its last update.
-(Approximate: the draws have shifted since these were measured, so the same mutations may now
-fail in other iterations, and the counts may differ a little.)
+MEASURED, by mutating ChimeOfflineDedisperser._run(): the iterations out of 20 (default seed,
+this test alone) that fail. Of the 20 draws, 11 have a prelude, all of more than one file, and 15
+have nonzero weights in force within the run.
 
-  - The prelude's files in forward order (each still reversed): 11, every prelude of more
-    than one file: the prelude's mask counts, and the filler's state that the data blocks
-    start from, differ.
-  - The estimator updated before the block is dedispersed (so from the previous block's acc):
-    20, every draw.
-  - The new weights set one block late: 14, every draw with nonzero weights in force.
-  - The weights recorded for a block taken from its own update rather than the previous one:
-    15, the 14 and the one whose last update has nonzero weights.
+  - The prelude's files in forward order (each still reversed), or the prelude's chunks put without
+    the prelude flag: 11, every draw with a prelude.
+  - The output variances written before the block is dedispersed (so those of the block before): 20.
+  - The weights set after the block is dedispersed, so one block late: 15, every draw with
+    nonzero weights in force.
+  - Omega, m and vhat written to the row of the next block, or the last block not finished: 20.
 """
 
 import json
@@ -94,7 +94,7 @@ def _draw_case(rng):
         nfreq = nfreq_coarse * nupfreq
         nt_coarse = 64 * int(rng.integers(1, 3))            # nt = 1024 or 2048
         nt = 16 * nt_coarse
-        cpb = int(rng.integers(1, 5))
+        cpb = int(rng.choice([1, 2, 4]))                    # not 3: see the module docstring
 
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0,
                                                 force_float32=True, no_host_mega_ringbuf=True,
@@ -110,7 +110,7 @@ def _draw_case(rng):
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
                 continue
             ChimeDedisperser(config)
-            # ChimeRunningWeights' defaults (8 DM bins, nclip0 = 32), as the driver uses them.
+            # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32), as the driver uses them.
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
         except (RuntimeError, ValueError):
@@ -415,9 +415,10 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                 _expect_raise(ValueError, s.run, filenames[:nshort * cpb], rundir)
                 assert not os.path.exists(rundir), tag
 
-            # run() refuses a chain without a mask filler, and a second run.
-            _expect_raise(ValueError, ChimeOfflineDedisperser(config, no_filler, **kwds).run, filenames, rundir,
-                          match='mask filler')
+            # run() refuses a chain without a mask filler (nothing creates the global V), and a second run.
+            _expect_raise(RuntimeError, ChimeOfflineDedisperser(config, no_filler, **kwds).run, filenames, rundir,
+                          match="'V'")
+            assert not os.path.exists(rundir), tag
             m = s.run(filenames, rundir)
             _expect_raise(RuntimeError, s.run, filenames, rundir, match='called twice')
             want = _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfreq_bins)
@@ -480,8 +481,15 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             _bitwise_equal(run.weights(itree), np.stack(want['weights'][itree]), f'{t}: weights')
             for key in ('omega', 'm', 'vhat'):
                 _bitwise_equal(getattr(run, key)(itree), np.stack(want[key][itree]), f'{t}: {key}')
-            mask = np.stack(want['mask'][itree])
-            _bitwise_equal(run.trigger_mask(itree), mask, f'{t}: trigger mask')
+            # The trigger mask (see the module docstring). Where the two differ, the run's is used from here on.
+            (mask, by_hand_mask) = (np.array(run.trigger_mask(itree)), np.stack(want['mask'][itree]))
+            assert (mask.shape, mask.dtype) == (by_hand_mask.shape, by_hand_mask.dtype), t
+            for k in range(nproc):
+                if np.all(want['m'][itree][k] > 0):
+                    assert np.array_equal(mask[k], by_hand_mask[k]), f'{t}: the trigger masks of block {k} differ'
+                else:
+                    assert not np.any(mask[k] & ~by_hand_mask[k]), f'{t}: block {k}: a row is masked only in the run'
+            want['mask'][itree] = list(mask)
             masked = np.where(mask[:, :, None], np.float32(0), np.stack(want['coarse_snr'][itree]))
             _bitwise_equal(run.coarse_snr(itree), masked, f'{t}: masked coarse_snr')
             nonzero += int(np.count_nonzero(run.weights(itree)))

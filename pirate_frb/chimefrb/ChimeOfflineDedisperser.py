@@ -49,7 +49,7 @@ class ChimeOfflineDedisperser:
     """Searches one beam of CHIME's saved data with pirate: the files go through the front end
     (:class:`ChimePreDedisperser`: decode, and the RFI chain, which ends in the mask filler) and
     the dedisperser (:class:`ChimeDedisperser`), normalized by bonsai's running estimator
-    (:class:`ChimeRunningWeights`), and the triggers go to a run directory, read by
+    (:class:`BonsaiSnrmapWeights`), and the triggers go to a run directory, read by
     :class:`ChimeRunReader`. Usage::
 
         files = select_files(acqdir)                       # (pirate_frb.chimefrb.acquisition)
@@ -112,10 +112,11 @@ class ChimeOfflineDedisperser:
     - The timestamps must stay >= 0, i.e. the data must start at least the prelude's length
       after FPGA count 0 (true of any real acquisition).
 
-    THE WEIGHTS. Bonsai's running estimator, :class:`ChimeRunningWeights`, updated after every data
-    block from the variance record (from the chain's globals ``V`` and ``W``) and the
-    dedisperser's ``acc``: its weights apply from the next block, and its trigger mask to the
-    block's own triggers. The weights start at zero, so each DM bin has a startup: its sweeps must
+    THE WEIGHTS. The run appends a :class:`BonsaiSnrmapWeights`, bonsai's running estimator, to the RFI chain.
+    For each data block, it computes the block's weights and trigger mask before the block is
+    dedispersed, from the mask filler's globals ``V`` and ``W``, and from the output variance of the
+    blocks before, which the run hands back to it after each block (the globals
+    ``output_variance_{i}``). The weights start at zero, so each DM bin has a startup: its sweeps must
     lie inside the data, and the prediction must then be stable for 5 blocks. The record and the
     estimators start at the first data block, as the dedisperser does. With ``prelude=True`` (the
     default) the filler is settled by then; with ``prelude=False``, the whole search starts from
@@ -127,8 +128,7 @@ class ChimeOfflineDedisperser:
     made by the run and freed afterwards. Everything runs on one
     non-blocking stream of the run's own. A 13-minute beam takes about 20 s, and its run
     directory 1.3 GB, almost all of it triggers, and 100 MB the RFI chain's masks (see
-    ``save_rfimask``). The run also builds a :class:`ChimeRunningWeights`, whose transfer
-    matrix takes a second or two.
+    ``save_rfimask``). The transfer matrix of the BonsaiSnrmapWeights takes a second or two.
 
     Attributes (read-only):
 
@@ -163,7 +163,7 @@ class ChimeOfflineDedisperser:
             ``time_samples_per_chunk`` (one block), ``nt_postpadding`` at most that and a
             multiple of the files' length (see POSTPADDING in the class docstring), and the data
             files' coarse channels as ``nfreq_rfi``. It must contain an :class:`RfiMaskExtractor`,
-            and end in a mask filler (which :meth:`run` checks): see the class docstring.
+            and end in a mask filler (:meth:`run` raises an exception if not): see the class docstring.
             Its ``prelude_timescale`` sets the prelude's length, and with ``prelude=True`` must be
             0 or at least half a block. The run uses the GPU the chain was built on (its
             ``cuda_device_id``): a transform keeps its GPU memory there.
@@ -200,8 +200,8 @@ class ChimeOfflineDedisperser:
         if not isinstance(rfi_chain, GpuTransform):
             raise TypeError(f'ChimeOfflineDedisperser: expected rfi_chain to be a GpuTransform, got {type(rfi_chain).__name__}')
 
-        # Rejects early triggers and several zones here, rather than in run(). The rest of
-        # ChimeRunningWeights is built by each run, since it has state.
+        # Rejects early triggers and several zones here, rather than in run(), which builds the
+        # BonsaiSnrmapWeights.
         from .ChimeTreeAdapter import ChimeTreeAdapter
         ChimeTreeAdapter(dd_config)
 
@@ -289,9 +289,10 @@ class ChimeOfflineDedisperser:
         Raises
         ------
         RuntimeError
-            If run() was called before (see the class docstring).
+            If run() was called before (see the class docstring), or if the chain has no mask filler: then
+            nothing creates the global ``V``, which BonsaiSnrmapWeights reads.
         ValueError
-            If the files break the rules above, or if the chain has no mask filler.
+            If the files break the rules above, or if the chain has no RfiMaskExtractor.
         """
         import cupy as cp
         from . import AssembledChunk
@@ -352,7 +353,6 @@ class ChimeOfflineDedisperser:
         if os.path.exists(rundir) and os.listdir(rundir):
             raise ValueError(f'ChimeOfflineDedisperser.run(): {rundir} exists and is not empty')
         self._was_run = True
-        os.makedirs(rundir, exist_ok=True)
 
         with cp.cuda.Device(self.cuda_device_id):
             # One stream for everything: ChimePreDedisperser, ChimeDedisperser and every copy
@@ -407,26 +407,37 @@ class ChimeOfflineDedisperser:
         the last prelude block is handled during the data's first chunks, and the last data
         block is never launched (cpd.finish() drops it): nproc data blocks are handled."""
         import cupy as cp
-        from . import AssembledChunkReader, ChimePreDedisperser
+        from . import AssembledChunkReader, BonsaiSnrmapWeights, ChimePreDedisperser, Pipeline, PipelineContext
         from .ChimeDedisperser import ChimeDedisperser
-        from .ChimeRunningWeights import ChimeRunningWeights
-        from .ChimeVarianceRingbuf import variance_record
 
         nfreq = self.nfreq
         n = nprelude * cpb
         fpc = int(first.fpga_counts_per_sample)
         (free0, total) = cp.cuda.runtime.memGetInfo()
 
-        cpd = ChimePreDedisperser(self.rfi_chain, self.prescale, cuda_device_id=self.cuda_device_id)
-        # The dedisperser's input and the variance record come from the chain's mask filler.
-        if not (cpd.ctx.has_global('V') and cpd.ctx.has_global('W')):
-            raise ValueError('ChimeOfflineDedisperser.run(): the chain has no mask filler: nothing would fill the'
-                             ' masked samples for the dedisperser, or make the variance record. Append a'
-                             ' BonsaiMaskFiller (pirate_frb cfrb json2yaml does)')
-        (gV, gW) = (cpd.ctx.get_global('V'), cpd.ctx.get_global('W'))       # (1, nfreq, nt_padded/32)
-        s_last = self.ntime // 32 - 1                                       # the last segment of the unpadded part
+        # The chain: the RFI chain, then the weights for the dedisperser. The weights are computed from the
+        # variance of the previous block's output, which is not known in the chain: the globals
+        # 'output_variance_{i}' are created here, and written after each block (see put() below).
+        t0 = time.time()
+        weights = BonsaiSnrmapWeights(1, nfreq, self.nfreq_rfi, self.ntime, self.nt_postpadding, self.config,
+                                      nfreq_bins=self.nfreq_bins)
+        t_weights = time.time() - t0
+        chain = Pipeline([self.rfi_chain, weights])
+        ctx = PipelineContext(chain)
+
         cd = ChimeDedisperser(self.config)
         cd.allocate()
+        nt_ds = [int(tree.nt_ds) for tree in cd.trees]
+        for (i, acc) in enumerate(cd.acc):
+            ctx.create_global(f'output_variance_{i}', acc.shape, 'float64')
+        ctx.allocate()
+
+        cpd = ChimePreDedisperser(chain, self.prescale, ctx=ctx, cuda_device_id=self.cuda_device_id)
+        (gV, gW) = (ctx.get_global('V'), ctx.get_global('W'))       # (1, nfreq, nt_padded/32)
+        s_last = self.ntime // 32 - 1                               # the last segment of the unpadded part
+
+        # Not before the chain is known to be usable: a refused chain leaves no empty directory.
+        os.makedirs(rundir, exist_ok=True)
         mask_out = None      # cpd.get_rfimask()'s 'out' arrays, made after the first chunk
 
         def take_masks(saved):
@@ -440,16 +451,15 @@ class ChimeOfflineDedisperser:
         nhandled = 0             # blocks handled so far, prelude first
         prelude_mask_diff = []
         data_mask_diff = []
-        t_est = 0.0
         rfimask = None           # rfimask.npy, made after the first data block (the masks' shape is known then)
 
-        def put(chunk, saved_mask):
+        def put(chunk, saved_mask, prelude):
             """put_chunk(), then the handling of the block it launched, if any (see above). The
-            data blocks need 'writer', 'rw' and the rest, which exist before the first data chunk."""
-            nonlocal nhandled, weights, t_est, rfimask
+            data blocks need 'writer' and the rest, which exist before the first data chunk."""
+            nonlocal nhandled, rfimask
 
             saved.append(saved_mask)
-            if not cpd.put_chunk(chunk):
+            if not cpd.put_chunk(chunk, prelude=prelude):
                 return
             (g, block_saved) = (nhandled, saved[:cpb])
             del saved[:cpb]
@@ -465,17 +475,19 @@ class ChimeOfflineDedisperser:
             if cpd.block_t0 != b0 // fpc + k * self.ntime:
                 raise RuntimeError(f'ChimeOfflineDedisperser: block {k} has block_t0={cpd.block_t0},'
                                    f' expected {b0 // fpc + k * self.ntime}')
+            for i in range(cd.ntrees):
+                cd.set_weights(i, ctx.get_global(f'snrmap_weights_{i}'))
             cd.process_chunk(cpd.x)
+            for i in range(cd.ntrees):
+                # The mean over the block's tree samples. The next launch reads it.
+                cp.divide(cd.acc[i], nt_ds[i], out=ctx.get_global(f'output_variance_{i}'))
+
             (V, W) = cp.stack([gV[0, :, s_last], gW[0, :, s_last]]).get()
             data_filler[k] = (W, V)
-            record[k] = variance_record(V, W, self.nfreq_bins)
-            t1 = time.time()
-            rw.update(record[k], cd.acc)
-            t_est += time.time() - t1
-            writer.write_chunk(k, cd, weights, rw=rw)
-            weights = rw.weights
-            for (itree, wt) in enumerate(weights):
-                cd.set_weights(itree, wt)
+            record[k] = weights.record
+            writer.write_chunk(k, cd, ctx)
+            if k > 0:
+                writer.write_estimator(k - 1, weights)      # the launch for block k has finished block k-1
             data_mask_diff.append(take_masks(block_saved))
             if self.save_rfimask:
                 if rfimask is None:
@@ -495,25 +507,14 @@ class ChimeOfflineDedisperser:
                 for (i, chunk) in enumerate(reader):
                     rc = chunk.time_reversed(b0 - (n - i) * span)
                     del chunk
-                    put(rc, rc.rfi_mask)
+                    put(rc, rc.rfi_mask, True)
         t_prelude = time.time() - t0
 
-        # The weights for the first data block: the running estimator's zeros.
-        t0 = time.time()
-        rw = ChimeRunningWeights(self.config, nfreq_bins=self.nfreq_bins)
-        weights = rw.weights
-        for (itree, wt) in enumerate(weights):
-            cd.set_weights(itree, wt)
-        t_weights = time.time() - t0
-
-        # The data, forwards: the front end, the dedisperser, the running estimator, and the
-        # writer, block by block. Block k is dedispersed with the weights from block k-1's
-        # update ('weights'), and its own update gives its trigger mask and the weights for
-        # block k+1.
+        # The data, forwards: the front end, the dedisperser, and the writer, block by block.
         t0 = t_start = time.time()
         # The run's chunk 0 is absolute chunk b0 / (fpc * ntime) (run() checks that b0 is a
         # multiple), and the dedisperser starts there: the prelude is never dedispersed.
-        writer = ChimeRunWriter(rundir, cd, nproc, rw=rw, beam_id=int(first.beam_id),
+        writer = ChimeRunWriter(rundir, cd, nproc, weights, beam_id=int(first.beam_id),
                                 ichunk_first=b0 // (fpc * self.ntime), seq_per_frb_time_sample=fpc,
                                 dt_ns_per_seq=NANOSECONDS_PER_FPGA_COUNT, unix_ns_at_seq_0=int(first.frame0_nano),
                                 input_path=os.path.dirname(paths[0]))
@@ -524,12 +525,15 @@ class ChimeOfflineDedisperser:
         try:
             with AssembledChunkReader(paths, self.nthreads) as reader:
                 for chunk in reader:
-                    put(chunk, chunk.rfi_mask)
+                    put(chunk, chunk.rfi_mask, False)
                     del chunk
             cpd.finish()
             if (nhandled, cpd.nchunks_dropped) != (nprelude + nproc, (nblocks - nproc) * cpb):
                 raise RuntimeError(f'ChimeOfflineDedisperser: {nhandled} blocks handled and {cpd.nchunks_dropped}'
                                    f' chunks dropped, expected {nprelude + nproc} and {(nblocks - nproc) * cpb}')
+            # No launch follows the last block, to finish it.
+            weights.finish_block(ctx)
+            writer.write_estimator(nproc - 1, weights)
         except BaseException:
             writer.abort()
             raise
@@ -574,10 +578,10 @@ class ChimeOfflineDedisperser:
                         if (nprelude > 0) else None),
             'data': {'mask_mismatch_samples': data_mask_diff,
                      'wall_time': t_data, 'seconds_per_block': t_data / nproc},
-            'estimator': {'nfreq_bins': rw.nfreq_bins, 'nbins': rw.nbins, 'nclip': rw.adapter.nclip,
-                          'nt_min': rw.estimators[0].nt_min, 'nt_max': rw.estimators[0].nt_max,
-                          'stability_threshold': rw.estimators[0].stability_threshold,
-                          'setup_time': t_weights, 'seconds_per_block': t_est / nproc},
+            'estimator': {'nfreq_bins': weights.nfreq_bins, 'nbins': weights.nbins, 'nclip': weights.adapter.nclip,
+                          'nt_min': weights.estimators[0].nt_min, 'nt_max': weights.estimators[0].nt_max,
+                          'stability_threshold': weights.estimators[0].stability_threshold,
+                          'setup_time': t_weights},
             'gpu_memory_gb': (free0 - free1) / 1.0e9,
             'disk_bytes': nbytes,
         }
