@@ -210,7 +210,7 @@ bit less than the smallest lag). With `memory`, a box is masked only in a part o
 boxes have been flagged repeatedly, over about a minute. The numpy reference
 `ReferenceNestedBoxClipper` defines the operation.
 
-The rfi file `configs/chimefrb/rfi_21_03_07_nested_box.yml` has four of them, at its end. Two have small outer boxes and a memory, for broadband RFI and short bursts
+The rfi file [`configs/chimefrb/rfi_21_03_07_nested_box.yml`](../configs/chimefrb/rfi_21_03_07_nested_box.yml) has four of them, at its end. Two have small outer boxes and a memory, for broadband RFI and short bursts
 that come back. The other two have outer boxes of 1 second: one without lags at a high
 threshold, which also sees an increase of the noise, and one with lags of 12 to 48 samples at a
 lower threshold, to which pulses of up to 9 samples contribute nothing. The settings were chosen
@@ -306,7 +306,7 @@ differs by up to 14% (of the larger of the two) for a few chunks in the channels
 `misc/chimefrb/README.md`.
 
 `MaskFillingJointDetrender` (`include/pirate/chimefrb/MaskFillingJointDetrender.hpp`) takes the place
-of the last detrender and `BonsaiMaskFiller` together, in `configs/chimefrb/pipeline_fake_bonsai.yml`. In the
+of the last detrender and `BonsaiMaskFiller` together, in [`configs/chimefrb/pipeline_fake_bonsai.yml`](../configs/chimefrb/pipeline_fake_bonsai.yml). In the
 other two pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
 new class combines the two steps so that the mask leaves no trace in the variance (within one block and
@@ -489,7 +489,7 @@ differs from E[m] by up to 0.4% (3% for a half-band), since the record averages 
 frequency bins in which half the channels are masked; a converged Omega does not see that, as
 it tends to E[m]^(-1/2) whatever the (constant) record.
 
-**The cautious pipeline.** The pipeline `configs/chimefrb/pipeline_cautious.yml` has none of the pieces of the last few
+**The cautious pipeline.** The pipeline [`configs/chimefrb/pipeline_cautious.yml`](../configs/chimefrb/pipeline_cautious.yml) has none of the pieces of the last few
 paragraphs, except `ChimeDedisperser`. In place of a mask filler and `BonsaiSnrmapWeights`, it has three transforms that are not
 ports. The theory is in `notes/detrending.tex`, section "Introduction", and in `notes/variance_map.tex`, section "Variance map
 with a detrender: a fast low-rank algorithm".

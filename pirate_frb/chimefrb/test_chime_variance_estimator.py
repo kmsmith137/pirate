@@ -369,9 +369,11 @@ def _check_constant(rng):
 
 
 def _check_predict_finish(rng):
-    """predict() and finish() against update(), on a random record and random m, both with zeros: the results are
-    equal. predict() returns where the weight will be nonzero, except where m is 0. Calls in the wrong order,
-    bad arguments, and a record that is too short raise, and change nothing."""
+    """predict() and finish() against update(), on a random record and random m.
+
+    The record and m both have zeros. The results are equal. predict() returns where the weight will be
+    nonzero, except where m is 0. Calls in the wrong order, bad arguments, and a record that is too
+    short raise, and change nothing."""
 
     est = _random_estimator(rng)
     twin = _clone(est)

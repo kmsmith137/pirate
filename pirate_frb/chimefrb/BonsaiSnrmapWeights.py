@@ -1,5 +1,7 @@
-"""BonsaiSnrmapWeights: bonsai's running variance estimator as a chimefrb transform. It computes the
-peak-finding weights of each block, and the trigger mask, before the block is dedispersed.
+"""BonsaiSnrmapWeights: bonsai's running variance estimator as a chimefrb transform.
+
+It computes the peak-finding weights of each block, and the trigger mask, before the block is
+dedispersed.
 
 The test is test_bonsai_snrmap_weights.py.
 """
@@ -14,8 +16,11 @@ from .GpuPythonTransform import GpuPythonTransform
 
 
 class BonsaiSnrmapWeights(GpuPythonTransform):
-    """Bonsai's running normalization of the dedisperser's output (notes/chimefrb.tex, sections 8 and 9), as a
-    transform: after a mask filler, and before the dedisperser.
+    """Bonsai's running normalization of the dedisperser's output, as a transform.
+
+    (See notes/chimefrb.tex, sections 8 and 9.) In a chain, it comes after a mask filler, and before the
+    dedisperser. It is usually an element of a pipeline file, and constructed by
+    :class:`ChimePipelineConfig`.
 
     For each tree, it predicts the variance of the peak finder's unweighted output from the variance of the
     dedisperser's input, and compares the predictions with the variances that were measured in the last blocks.
@@ -66,6 +71,7 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
     - ``m`` -- per tree, shape (nbins, N, P), float64: the measured variance of the last FINISHED block, averaged
       over DM bins (:meth:`ChimeTransferMatrix.binned_mean_square`). Zero before that. Its prediction and
       the resulting bin weights are ``estimators[i].vhat`` and ``estimators[i].omega``.
+
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, *, nfreq_bins=16,
@@ -170,8 +176,9 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
         self._unfinished = True
 
     def finish_block(self, ctx):
-        """Compares the measured output variance of the last launched block with its prediction. This gives the block's
-        ``m``, ``omega`` and ``vhat``, and the weights for the next block.
+        """Compares the measured output variance of the last launched block with its prediction.
+
+        This gives the block's ``m``, ``omega`` and ``vhat``, and the weights for the next block.
 
         Every launch calls this for the block before. After the last launch of a stream, a driver that stores
         these numbers calls it once itself, after the block's ``output_variance_{i}`` was written. It must be called

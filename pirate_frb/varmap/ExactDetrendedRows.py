@@ -90,7 +90,9 @@ class ExactDetrendedRows:
 
     @staticmethod
     def _convolve(acf, x):
-        """Yields, for each row acf_p of 'acf' (an even function, at lags 0, 1, ...), its convolution with the
+        """Yields the convolution of each row of 'acf' with the columns of x.
+
+        For each row acf_p of 'acf' (an even function, at lags 0, 1, ...), this is its convolution with the
         columns of x, at the times 0 <= t < len(x)."""
 
         nt = len(x)

@@ -86,9 +86,11 @@ from .testutils import ToyCautiousWeights, ToySnrmapWeights, default_rng as _def
 
 
 def random_search_config(rng):
-    """A small random DedispersionConfig for data in chunks, and the geometry of the chunks: (config, nfreq_coarse, nupfreq,
-    nt_coarse, cpb), with cpb chunks per block. Configs that ChimeDedisperser or BonsaiSnrmapWeights reject (early
-    triggers, or a tree too small for its default DM bins) are redrawn."""
+    """A small random DedispersionConfig for data in chunks, and the geometry of the chunks.
+
+    Returns (config, nfreq_coarse, nupfreq, nt_coarse, cpb), with cpb chunks per block. Configs that
+    ChimeDedisperser or BonsaiSnrmapWeights reject (early triggers, or a tree too small for its
+    default DM bins) are redrawn."""
 
     from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
     from .ChimeDedisperser import ChimeDedisperser
@@ -185,11 +187,13 @@ def with_filler(config, chain, tau, seed, prelude_timescale=None):
 
 
 def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
-    """The ChimePipelineConfig of a search: the transforms of 'chain' (which ends in its filler, :func:`with_filler`), then
-    BonsaiSnrmapWeights and ChimeDedisperser. With 'toy', a testutils.ToySnrmapWeights, that one is used instead of
-    BonsaiSnrmapWeights, and there is no output variance. With a ToyCautiousWeights, there is normalized_mean_square_{i}. With
-    dedisperse=False, there is no ChimeDedisperser. A ChimeOfflineDedisperser needs classes=TOY_CLASSES to run it, and the class
-    of 'toy'."""
+    """The ChimePipelineConfig of a search.
+
+    Its transforms are those of 'chain' (which ends in its filler, :func:`with_filler`), then
+    BonsaiSnrmapWeights and ChimeDedisperser. With 'toy', a testutils.ToySnrmapWeights, that one is
+    used instead of BonsaiSnrmapWeights, and there is no output variance. With a ToyCautiousWeights,
+    there is normalized_mean_square_{i}. With dedisperse=False, there is no ChimeDedisperser. A
+    ChimeOfflineDedisperser needs classes=TOY_CLASSES to run it, and the class of 'toy'."""
     from .test_chime_pipeline_config import make_pipeline_config
     transforms = chain.to_yaml_dict()['transforms']
     transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': nfreq_bins, 'nbins': 8} if (toy is None) else toy.to_yaml_dict())
@@ -237,8 +241,10 @@ def _bitwise_equal(a, b, what):
 
 
 def _run_and_check_freed(s, files, rundir):
-    """s.run(files, rundir), and a check that the chain is freed at the end, without the help of python's garbage
-    collector: the next beam needs its GPU memory."""
+    """s.run(files, rundir), and a check that the chain is freed at the end.
+
+    It must be freed without the help of python's garbage collector: the next beam needs its GPU
+    memory."""
     refs = []
     build_chain = s.config.build_chain
 
@@ -443,9 +449,11 @@ def _check_common_accessors(rng, run, want, tag, toy=None):
 
 
 def _check_diagnostics(rng, run, m, want, tag):
-    """The files that only a run with BonsaiSnrmapWeights has, and what ChimeRunReader computes from them, against the
-    by-hand arrays ('want', from _by_hand(), whose masks are replaced by the run's, see below). 'm' is the manifest.
-    Returns the number of nonzero weights."""
+    """Checks the files that only a run with BonsaiSnrmapWeights has.
+
+    These files, and what ChimeRunReader computes from them, are checked against the by-hand arrays
+    ('want', from _by_hand(), whose masks are replaced by the run's, see below). 'm' is the
+    manifest. Returns the number of nonzero weights."""
 
     nproc = run.nchunks
     _bitwise_equal(run.filler(), np.stack(want['filler']), f'{tag}: filler')
@@ -512,8 +520,10 @@ def _check_diagnostics(rng, run, m, want, tag):
 
 
 def _check_with_toy(rng, run, m, want, toy, tag):
-    """The same for a run with 'toy', a ToySnrmapWeights: there are no files of BonsaiSnrmapWeights, and what needs
-    them says so. With a ToyCautiousWeights, there are other files."""
+    """The same as _check_diagnostics(), for a run with 'toy', a ToySnrmapWeights.
+
+    Here, there are no files of BonsaiSnrmapWeights, and what needs them says so. With a
+    ToyCautiousWeights, there are other files."""
     from .run_helpers import open_run
 
     cautious = isinstance(toy, ToyCautiousWeights)
@@ -556,8 +566,9 @@ class _ToyFit:
 
 
 def _test_fit_counters(rng):
-    """_FitCounters on a chain of toy objects with counters, some of them inside others: the result against lists of what was
-    counted in each block."""
+    """Tests _FitCounters on a chain of toy objects with counters, some of them inside others.
+
+    The result against lists of what was counted in each block."""
     import cupy as cp
     from types import SimpleNamespace
     from .ChimeOfflineDedisperser import _FitCounters

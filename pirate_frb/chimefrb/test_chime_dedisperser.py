@@ -616,9 +616,11 @@ def test_normalized_mean_square(iteration=0, rng=None):
 
 
 def _random_block_weights(rng, tree, npieces):
-    """Random weights for one block of 'npieces' pieces of 512 input samples, some of them 0: shape (ndm_wt, nt_wt, N, P), float32.
-    In a third of the calls, they are constant in the block. In half of the others, if there is more than one time cell per piece,
-    some elements change within a piece."""
+    """Random weights for one block, some of them 0.
+
+    The block has 'npieces' pieces of 512 input samples. The weights have shape (ndm_wt, nt_wt, N, P),
+    float32. In a third of the calls, they are constant in the block. In half of the others, if
+    there is more than one time cell per piece, some elements change within a piece."""
 
     (ndm_wt, nt_wt, N, P) = (int(tree.ndm_wt), int(tree.nt_wt), int(tree.frequency_subbands.N), int(tree.nprofiles))
     if rng.uniform() < 0.33:
@@ -668,8 +670,9 @@ def _max_rel(a, b):
 
 
 def test_normalized_mean_square_global(iteration=0, rng=None):
-    """One random case of the test of the globals normalized_mean_square_{i} (module docstring). On iteration 0, also a config
-    that is refused with this option."""
+    """One random case of the test of the globals normalized_mean_square_{i} (module docstring).
+
+    On iteration 0, also a config that is refused with this option."""
 
     import cupy as cp
     import yaml

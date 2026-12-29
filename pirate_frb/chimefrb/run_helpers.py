@@ -477,8 +477,9 @@ class RunView:
         return self._tl[i]
 
     def weights(self, i):
-        """(nchunks, ng, S, P) float64: the reader's weights_at() of tree i at its grid rows' DMs. None if the run has no
-        weights."""
+        """(nchunks, ng, S, P) float64: the reader's weights_at() of tree i at its grid rows' DMs.
+
+        None if the run has no weights."""
         if i not in self._wt:
             t = self.trees[i]
             self._wt[i] = self.run.weights_at(i, self.grid.row_dm(t['r0'] + np.arange(t['ng'])))

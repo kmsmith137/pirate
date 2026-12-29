@@ -211,9 +211,10 @@ class ChimeVarianceEstimator:
         return self.finish(m)
 
     def predict(self):
-        """The first part of an iteration: predicts the variance of its outputs, from the variance record
-        only. See :meth:`update` for what the record must cover. If this raises, then the estimator is left
-        unchanged.
+        """The first part of an iteration: predicts the variance of its outputs.
+
+        The prediction uses the variance record only. See :meth:`update` for what the record must cover. If
+        this raises, then the estimator is left unchanged.
 
         Returns
         -------
@@ -221,6 +222,7 @@ class ChimeVarianceEstimator:
             Shape ``(nbins, nspec, nprof)``, bool: True where the predictions have been stable for at least
             ``nt_min`` iterations, this one included. Where ``m`` is positive, this is where
             :meth:`finish` will give a nonzero weight. (Where ``m`` is 0, the weight will be 0.)
+
         """
         if self._predicted:
             raise RuntimeError('ChimeVarianceEstimator.predict(): called twice, without finish() in between')
@@ -229,9 +231,11 @@ class ChimeVarianceEstimator:
         return self._stable_run() >= self.nt_min
 
     def finish(self, m):
-        """The second part of an iteration: compares the measurement ``m`` (see :meth:`update`) with the
-        prediction from :meth:`predict`, and moves on to the next iteration. Returns the new weights, which
-        are also stored as ``omega``."""
+        """The second part of an iteration: compares the measurement with the prediction.
+
+        Compares the measurement ``m`` (see :meth:`update`) with the prediction from :meth:`predict`, and
+        moves on to the next iteration. Returns the new weights, which are also stored as
+        ``omega``."""
         m = self._checked_m(m)
         if not self._predicted:
             raise RuntimeError('ChimeVarianceEstimator.finish(): predict() must be called first')
@@ -413,7 +417,9 @@ class ChimeVarianceEstimator:
         return (self.niter - np.arange(nt)) % self.nt_max
 
     def _stable_run(self):
-        """The length of the longest run of iterations, ending at the current one, in which the prediction was
+        """The length of the current run of iterations with a stable prediction.
+
+        That is, of the longest run of iterations, ending at the current one, in which the prediction was
         stable: shape (nbins, nspec, nprof), int. It is rounded down to an odd number."""
 
         v = self._vbuf[self._recent_rows()]           # (nt, nbins, nspec, nprof, 2)

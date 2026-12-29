@@ -19,8 +19,9 @@ PIECE_NT = 512
 
 
 def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
-    """An array in the GPU layout that a peak-finding kernel reads its weights from, as a view of
-    a block of memory.
+    """An array in the GPU layout that a peak-finding kernel reads its weights from.
+
+    It is a view of a block of memory.
 
     Parameters
     ----------
@@ -37,6 +38,7 @@ def strided_pf_weights(layout, mem, nbeams, ndm_wt, nt_wt):
     cupy.ndarray
         Shape ``layout.get_shape(nbeams, ndm_wt, nt_wt)``. The strides are ``layout.get_strides()``,
         which are padded, so the array is not contiguous.
+
     """
 
     import cupy as cp
@@ -95,9 +97,11 @@ def expand_pf_weights(layout, wt, out):
 
 
 def _average_rows(tree, x):
-    """The average of 'x', a cupy array of shape (..., nrows, P), over the rows of the dedispersed array that share a
-    peak-finding weight. The rows are those of ChimeDedisperser's 'sb_out', and 'tree' is a DedispersionTree. Returns
-    shape (..., ndm_wt, N, P)."""
+    """The average of 'x' over the rows that share a peak-finding weight.
+
+    'x' is a cupy array of shape (..., nrows, P), whose rows are rows of the dedispersed array. The rows
+    are those of ChimeDedisperser's 'sb_out', and 'tree' is a DedispersionTree. Returns shape (...,
+    ndm_wt, N, P)."""
 
     import cupy as cp
 
@@ -125,8 +129,9 @@ def _average_rows(tree, x):
 
 
 def normalized_mean_square(tree, output_variance, weights):
-    """The variance of the signal-to-noise ratio in one block, per weight element: the mean
-    square of the peak finder's WEIGHTED output, before the maximum is taken.
+    """The variance of the signal-to-noise ratio in one block, per weight element.
+
+    This is the mean square of the peak finder's WEIGHTED output, before the maximum is taken.
 
     For pure noise and weights that normalize it exactly, every element is 1. Element
     ``[d, n, p]`` is ``w^2``, where ``w`` is the element's weight, times the mean of
@@ -152,6 +157,7 @@ def normalized_mean_square(tree, output_variance, weights):
     cupy.ndarray
         Shape ``(ndm_wt, N, P)`` (the weights' layout without the beam and time axes),
         float64.
+
     """
 
     import cupy as cp
@@ -272,8 +278,9 @@ class ChimeDedisperser(GpuPythonTransform):
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True,
                  normalized_mean_square=False):
-        """Build the plan and every kernel, and check that the config is usable. Takes one or two
-        seconds at CHIME's size.
+        """Build the plan and every kernel, and check that the config is usable.
+
+        Takes one or two seconds at CHIME's size.
 
         Parameters
         ----------
@@ -294,6 +301,7 @@ class ChimeDedisperser(GpuPythonTransform):
         RuntimeError
             If the config is not usable (the message lists every problem), or if a kernel is not compiled (the
             kernel registry's message).
+
         """
 
         from ..pirate_pybind11 import DedispersionPlan
@@ -462,8 +470,10 @@ class ChimeDedisperser(GpuPythonTransform):
         self._allocate_kernels()
 
     def _allocate_kernels(self):
-        """Allocates the memory that is not in the PipelineContext: the kernels' own state, and the buffer
-        between the gridding kernel and the stage-1 dedispersion kernels. All of it is zeroed."""
+        """Allocates the memory that is not in the PipelineContext.
+
+        This is the kernels' own state, and the buffer between the gridding kernel and the stage-1
+        dedispersion kernels. All of it is zeroed."""
 
         import cupy as cp
         from ..core import BumpAllocator

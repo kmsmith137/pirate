@@ -138,11 +138,13 @@ class ChimeRunWriter:
 
     @staticmethod
     def check_globals(config, chain, ctx):
-        """Raises ValueError unless a run directory can be written from the globals of 'chain', which has the
-        ChimePipelineConfig 'config' and the PipelineContext 'ctx'. They must include ``coarse_snr_{i}`` and
-        ``argmax_token_{i}`` for every tree of the dedispersion config, as :class:`ChimeDedisperser` creates
-        them. For every tree or for none: ``trigger_mask_{i}``, as :class:`BonsaiSnrmapWeights` creates it, and
-        ``normalized_mean_square_{i}`` (ChimeDedisperser). And ``V`` and ``N_out``, if a transform has a method
+        """Raises ValueError unless a run directory can be written from the globals of 'chain'.
+
+        'config' is the chain's ChimePipelineConfig, and 'ctx' its PipelineContext. The globals must include
+        ``coarse_snr_{i}`` and ``argmax_token_{i}`` for every tree of the dedispersion config, as
+        :class:`ChimeDedisperser` creates them. For every tree or for none: ``trigger_mask_{i}``, as
+        :class:`BonsaiSnrmapWeights` creates it, and ``normalized_mean_square_{i}``
+        (ChimeDedisperser). And ``V`` and ``N_out``, if a transform has a method
         ``group_sums()``."""
         from ..pirate_pybind11 import DedispersionPlan
 
@@ -231,9 +233,10 @@ class ChimeRunWriter:
                 a[f'weights_tree{itree}'][ichunk] = weights[itree][0, :, 0].get()
 
     def write_estimator(self, ichunk):
-        """Copy the results of the BonsaiSnrmapWeights for chunk 'ichunk' to the files: Omega, m and vhat. Its last
-        finished block must be this chunk. That is the case after the launch for the next chunk, or after
-        :meth:`BonsaiSnrmapWeights.finish_block`."""
+        """Copy the results of the BonsaiSnrmapWeights for chunk 'ichunk' to the files.
+
+        They are Omega, m and vhat. The transform's last finished block must be this chunk. That is the case
+        after the launch for the next chunk, or after :meth:`BonsaiSnrmapWeights.finish_block`."""
         for (itree, est) in enumerate(self.bonsai.estimators):
             self._arrays[f'omega_tree{itree}'][ichunk] = est.omega
             self._arrays[f'm_tree{itree}'][ichunk] = self.bonsai.m[itree]

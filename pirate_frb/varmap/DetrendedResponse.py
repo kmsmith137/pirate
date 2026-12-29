@@ -77,13 +77,15 @@ class DetrendedResponse:
     """
 
     def __init__(self, config, *, nt_node, nfreq_intervals, nt_unpadded, nt_postpadding, input_freq_descending=False):
-        """The detrender's geometry is that of GpuJointDetrender: it fits a window of ``nt_node``
-        samples before the block, the block (``nt_unpadded``), and ``nt_postpadding`` samples after
-        it. The time splines have a node every ``nt_node`` samples, the frequency splines have
-        ``nfreq_intervals`` equal intervals.
+        """Set the detrender's geometry, which is that of GpuJointDetrender.
+
+        The detrender fits a window of ``nt_node`` samples before the block, the block (``nt_unpadded``),
+        and ``nt_postpadding`` samples after it. The time splines have a node every ``nt_node``
+        samples, the frequency splines have ``nfreq_intervals`` equal intervals.
 
         If ``input_freq_descending`` is True, then channel F=0 is the highest frequency, otherwise
         the lowest. (As in DedispersionPlan. The tree-freq channel f=0 is always the highest.)
+
         """
 
         from ..pirate_pybind11 import DedispersionPlan    # lazy, as elsewhere in this package
@@ -158,8 +160,9 @@ class DetrendedResponse:
 
 
     def theta(self, gamma):
-        """Theta_gamma: the autocorrelation of white noise with variance 1 after the time fit, averaged over the
-        block, in samples of the tree. It is 0 beyond the lags that are returned.
+        """Theta_gamma: the autocorrelation of white noise with variance 1 after the time fit.
+
+        It is averaged over the block, in samples of the tree. It is 0 beyond the lags that are returned.
 
         The computation: let psi_b be the orthonormal time splines on the window of block b, and u_b
         the same functions, but only on the block itself. The time fit is D = 1 - sum_b u_b psi_b^T.
@@ -168,6 +171,7 @@ class DetrendedResponse:
             nt_unpadded * (1 at lag 0)  -  (cross-correlation of u_0 with psi_0 + D psi_0),
 
         symmetrized in the lag.
+
         """
 
         (Nh, Nu, Nw, ds) = (self.nt_node, self.nt_unpadded, self.nt_window, 1 << gamma)

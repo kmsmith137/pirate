@@ -578,11 +578,13 @@ class DetrendedVarianceMap:
 
 
     def flag(self, itree, state, V_outside=None):
-        """Where the variances cannot be trusted: a boolean array of shape (ndm_wt, nsubbands, K). The arguments are those
-        of :meth:`variances`.
+        """Where the variances cannot be trusted: a boolean array of shape (ndm_wt, nsubbands, K).
+
+        The arguments are those of :meth:`variances`.
 
         An output is flagged if its subband has no noise, or less than 200 effective channels, or if its mean variance per
         channel is below 1% of the mean over the band, or if any of the noise in its 'state' or 'V_outside' is not finite.
+
         """
 
         xp = self._xp
@@ -613,8 +615,10 @@ class DetrendedVarianceMap:
 
 
     def _check_states(self, itree, state, V_outside):
-        """Error-check the arguments of variances() and flag(), and give them the shapes (nq, C, >=ngroups_tree, K) and
-        (C, nsubbands, 256, K), where C is ncells, or 1 if the noise is constant."""
+        """Error-check the arguments of variances() and flag(), and give them their full shapes.
+
+        The shapes are (nq, C, >=ngroups_tree, K) and (C, nsubbands, 256, K), where C is ncells, or 1 if the
+        noise is constant."""
 
         (gamma, e, n_map) = self._get_tree(itree)
         nq = 2 if (self._rho is None) else 3

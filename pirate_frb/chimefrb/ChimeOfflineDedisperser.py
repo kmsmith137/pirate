@@ -69,8 +69,9 @@ class _FitCounters:
             yield from cls._find(x)
 
     def _read(self):
-        """One tuple of ints per transform: (failed, flagged, floored). A transform with two fits has two counts of each kind,
-        which are added."""
+        """One tuple of ints per transform: (failed, flagged, floored).
+
+        A transform with two fits has two counts of each kind, which are added."""
         return [tuple(int(getattr(t, name).sum()) if hasattr(t, name) else 0 for name in ('failed_counts', 'flag_counts', 'floored_counts'))
                 for t in self._transforms]
 
@@ -220,9 +221,11 @@ class ChimeOfflineDedisperser:
         self.verbose = bool(verbose)
 
     def _prelude_blocks(self, nblocks, tau):
-        """The number of prelude blocks for data of 'nblocks' blocks: ``min(T, 2 tau)`` in whole
-        blocks, tau the chain's ``prelude_timescale`` in seconds. 0 if tau is 0, or without a prelude. Raises ValueError if
-        the data are shorter than tau, or if 2 tau is shorter than a block."""
+        """The number of prelude blocks for data of 'nblocks' blocks.
+
+        This is ``min(T, 2 tau)`` in whole blocks, tau the chain's ``prelude_timescale`` in seconds. 0 if
+        tau is 0, or without a prelude. Raises ValueError if the data are shorter than tau, or if 2
+        tau is shorter than a block."""
         if (tau == 0) or not self.prelude:
             return 0
         t_block = self.config.nt_unpadded * self.config.dt_sample
@@ -404,8 +407,10 @@ class ChimeOfflineDedisperser:
         mask_out = None      # pipe.get_rfimask()'s 'out' arrays, made after the first chunk
 
         def take_masks(saved):
-            """Takes the block's extracted masks (into mask_out), and returns the number of samples where they differ
-            from the files' masks 'saved'. None if the chain has no extractor."""
+            """Takes the block's extracted masks (into mask_out), and compares them with the saved ones.
+
+            Returns the number of samples where they differ from the files' masks 'saved'. None if the chain has
+            no extractor."""
             nonlocal mask_out
             if not pipe.has_rfimask:
                 return None

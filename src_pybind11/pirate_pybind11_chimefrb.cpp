@@ -1252,7 +1252,8 @@ void register_chimefrb_bindings(pybind11::module &m)
     py::class_<CautiousVarianceEstimator, GpuTransform>(m, "CautiousVarianceEstimator",
         "Estimates the noise variance V of every channel, every 32 samples, for a later transform that\n"
         "detrends the data. ``launch()`` creates the global ``V``. It doesn't change the intensity or the\n"
-        "RFI mask.\n"
+        "RFI mask. It is usually an element of a pipeline file, and constructed by\n"
+        ":class:`ChimePipelineConfig`.\n"
         "\n"
         "Per beam:\n"
         "\n"
@@ -1366,6 +1367,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "with simulated noise, and scales every channel to a noise variance ``N_out`` that changes slowly in\n"
         "time. ``launch()`` replaces the intensity, reads the global ``V`` (the noise variance of every\n"
         "channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
+        "It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
         "\n"
         "The last step is a detrender with equal weights in all channels, and without the mask. So it is the\n"
         "same linear operation in every block, and the variance of the dedispersed data can be predicted\n"

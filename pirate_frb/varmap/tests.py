@@ -767,8 +767,10 @@ def _random_map_config(rng):
 
 
 def _random_noise(rng, nfreq, K):
-    """K random noise spectra v[F,k], similar to those of CHIME: a ripple and a slope, small random differences between
-    neighbors, and up to half of the band masked, in pieces of at least 16 channels."""
+    """K random noise spectra v[F,k], similar to those of CHIME.
+
+    Each has a ripple and a slope, small random differences between neighbors, and up to half of the
+    band masked, in pieces of at least 16 channels."""
 
     x = np.arange(nfreq) / nfreq
     v = np.zeros((nfreq, K))
@@ -941,10 +943,13 @@ def _check_evaluation(m, rng):
 
 
 def test_detrended_variance_map(verbose=True):
-    """DetrendedVarianceMap at a small size, on a drawn config and a drawn detrender: everything but its accuracy, which is
-    poor at this size and is tested in test_detrended_variance_map_accuracy().
+    """DetrendedVarianceMap at a small size, on a drawn config and a drawn detrender.
+
+    Tests everything but its accuracy, which is poor at this size and is tested in
+    test_detrended_variance_map_accuracy().
 
     The parts are in the functions _check_xxx(). In addition, both channel orders must give the same arrays.
+
     """
 
     from .DetrendedVarianceMap import DetrendedVarianceMap
@@ -990,8 +995,11 @@ def test_detrended_variance_map(verbose=True):
 
 
 def _correlation_factor(response, n, delta, p, rho, v):
-    """The variance of an output if the channels F and F+16 have correlation rho[F % 16], divided by the variance for independent
-    channels. Both without the detrender. 'v' has shape (nfreq, K), and the result has shape (K,)."""
+    """The factor by which correlations between channels change the variance of an output.
+
+    This is the variance if the channels F and F+16 have correlation rho[F % 16], divided by the
+    variance for independent channels. Both without the detrender. 'v' has shape (nfreq, K), and the
+    result has shape (K,)."""
 
     import scipy.sparse
     from .DetrendedResponse import lag_function

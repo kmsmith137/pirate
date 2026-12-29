@@ -35,9 +35,11 @@ TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform]
 
 
 def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, defaults=(None, None)):
-    """Returns (pipeline_yaml, rfi_yaml), for a pipeline with the given transforms (a list of yaml dicts) and seed (or None).
-    If there is an RfiMaskPipeline among the transforms, it goes to an rfi file half of the time. Otherwise, rfi_yaml is
-    None. 'defaults' are the default filenames of the rfi and dedispersion files, or None."""
+    """Returns (pipeline_yaml, rfi_yaml), for a pipeline with the given transforms and seed.
+
+    The transforms are a list of yaml dicts, and the seed can be None. If there is an RfiMaskPipeline
+    among the transforms, it goes to an rfi file half of the time. Otherwise, rfi_yaml is None.
+    'defaults' are the default filenames of the rfi and dedispersion files, or None."""
 
     (transforms, rfi_yaml) = (list(transforms), None)
     places = [i for (i, t) in enumerate(transforms) if t['class_name'] == 'RfiMaskPipeline']

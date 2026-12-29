@@ -24,8 +24,9 @@ def make_delim(i0, i1, nbins):
 
 
 def variance_record(V, W, nfreq_bins):
-    """One entry of the variance record, computed from the mask filler's variance V and weight W of one
-    beam's channels.
+    """One entry of the variance record, from the mask filler's state.
+
+    It is computed from the filler's variance V and weight W of one beam's channels.
 
     The entry is the predicted variance of the mask filler's output, averaged over frequency
     bins: the mean of ``W^2 V`` over the channels of each bin (notes/chimefrb.tex, section
@@ -46,6 +47,7 @@ def variance_record(V, W, nfreq_bins):
     -------
     numpy.ndarray
         Shape ``(nfreq_bins,)``, float64: the argument of :meth:`ChimeVarianceRingbuf.push`.
+
     """
     xp = np
     if type(V).__module__.split('.')[0] == 'cupy':

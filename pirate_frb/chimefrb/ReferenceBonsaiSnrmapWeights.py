@@ -14,7 +14,9 @@ from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
 
 
 class ReferenceBonsaiSnrmapWeights:
-    """The reference for :class:`BonsaiSnrmapWeights`, for tests. Bonsai's running normalization for one beam of
+    """The reference for :class:`BonsaiSnrmapWeights`, for tests.
+
+    Bonsai's running normalization for one beam of
     :class:`ChimeDedisperser` (notes/chimefrb.tex, sections 8 and 9): once per chunk, from the variance record and the
     measured variance of the dedisperser's output, the peak-finding weights for the NEXT chunk, and the rows of THIS
     chunk's ``coarse_snr`` to zero (the trigger mask). Usage::
@@ -62,6 +64,7 @@ class ReferenceBonsaiSnrmapWeights:
 
     One difference from BonsaiSnrmapWeights: a row is also masked where the measured variance is exactly 0. (The transform
     computes the trigger mask before the chunk is dedispersed, when this is not known yet.)
+
     """
 
     def __init__(self, config, *, nfreq_bins=16, nbins=8, nclip0=32):
@@ -100,8 +103,10 @@ class ReferenceBonsaiSnrmapWeights:
         self._set_outputs([np.zeros(est.omega.shape) for est in self.estimators])
 
     def update(self, vbar, output_variance):
-        """Update with one chunk: push the record entry, compute each tree's ``m`` from its
-        ``output_variance``, update the estimators, and replace ``weights``, ``mask_rows`` and ``m``.
+        """Update with one chunk.
+
+        Push the record entry, compute each tree's ``m`` from its ``output_variance``, update the
+        estimators, and replace ``weights``, ``mask_rows`` and ``m``.
 
         The arguments are checked before anything changes. With cupy arrays, the reduction
         runs on the current stream, and the small result is copied to the host (which
@@ -115,6 +120,7 @@ class ReferenceBonsaiSnrmapWeights:
         output_variance : list of numpy.ndarray or cupy.ndarray
             One per tree: the mean square over the chunk of the unweighted peak-finder output, shape
             ``(1, Dpf*M, P)`` (the global ``output_variance_{i}`` of :class:`ChimeDedisperser`).
+
         """
         vbar = np.asarray(vbar, dtype=np.float64)
         if vbar.shape != (self.nfreq_bins,):

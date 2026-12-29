@@ -84,8 +84,10 @@ def _frontend(run):
 
 
 def _noise(run):
-    """From v_nout.npy: the percentage of channels without a variance estimate (V = 0) in each chunk, and N_out, averaged over
-    channels, in each chunk, relative to its median over the chunks."""
+    """The noise variances of a run over time, from v_nout.npy.
+
+    Returns the percentage of channels without a variance estimate (V = 0) in each chunk, and N_out,
+    averaged over channels, in each chunk, relative to its median over the chunks."""
     (V, N_out) = np.moveaxis(np.asarray(run.v_nout(), dtype=np.float64), 1, 0)          # (nchunks, nfreq) each
     x = N_out.mean(axis=1)
     return dict(no_estimate=100.0 * np.mean(V == 0, axis=1), n_out=x / max(float(np.median(x)), 1e-300))
@@ -176,17 +178,22 @@ def _norm_start(run, itree):
 
 
 def _norm_ranges(run, itree, ndm_wt):
-    """The DM ranges of the summary of nmsq, as edges in weight cells: factors of 2 for a tree that starts at DM 0, down to
-    1/64 of its largest DM (26 for CHIME), and the whole range for the others."""
+    """The DM ranges of the summary of nmsq, as edges in weight cells.
+
+    The ranges are factors of 2 for a tree that starts at DM 0, down to 1/64 of its largest DM (26 for
+    CHIME), and the whole range for the others."""
     if run.tree_geometry(itree).dm_min > 0:
         return [0, ndm_wt]
     return [0] + sorted({ndm_wt >> j for j in range(7)} - {0})
 
 
 def _norm_summary(run, itree, nm, sel):
-    """Sums of the counted values of nmsq ('nm', with the zeros left out, and only where 'sel', (nchunks, ndm_wt) bool, is
-    True): a dict with the DMs of the ranges' edges, and the sums and counts, shape (ranges, N, P). The mean over subbands is weighted
-    with 'nrows', the number of outputs that a weight belongs to, relative to the narrowest subbands."""
+    """Sums of the counted values of nmsq, per DM range, subband and profile.
+
+    The values are 'nm', with the zeros left out, and only where 'sel', (nchunks, ndm_wt) bool, is True.
+    Returns a dict with the DMs of the ranges' edges, and the sums and counts, shape (ranges, N, P).
+    The mean over subbands is weighted with 'nrows', the number of outputs that a weight belongs to,
+    relative to the narrowest subbands."""
     g = run.tree_geometry(itree)
     ndm_wt = nm.shape[1]
     edges = _norm_ranges(run, itree, ndm_wt)

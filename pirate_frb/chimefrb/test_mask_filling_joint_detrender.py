@@ -780,8 +780,9 @@ def _check_refusals(cp):
 
 
 def _check_yaml(rng):
-    """The yaml form: a round trip through text, with dt_sample and the seed from the reader. The reader refuses the dict
-    without one of the two, or with a missing key."""
+    """The yaml form: a round trip through text, with dt_sample and the seed from the reader.
+
+    The reader refuses the dict without one of the two, or with a missing key."""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 32)
     (dt, seed) = (float(rng.uniform(0.5e-3, 1.5e-3)), int(rng.integers(0, 1 << 62)))
     timescales = {k: float(rng.uniform(100.0, 500.0)) for k in ('variance_timescale', 'reweighting_timescale', 'prelude_timescale')}

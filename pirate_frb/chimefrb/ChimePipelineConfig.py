@@ -233,8 +233,9 @@ class ChimePipelineConfig:
         return ChimePipelineConfig(text, texts.get('rfi'), texts['dedispersion'], filenames)
 
     def build_chain(self, nbeams=1, nfreq_rfi=1024, classes=(), ntransforms=None):
-        """Builds a new chain, on the current CUDA device. (A chain can only be used for one stream of data, so
-        every stream needs its own.)
+        """Builds a new chain, on the current CUDA device.
+
+        (A chain can only be used for one stream of data, so every stream needs its own.)
 
         Parameters
         ----------
@@ -251,6 +252,7 @@ class ChimePipelineConfig:
         Returns
         -------
         Pipeline
+
         """
         transforms = self._transforms
         if ntransforms is not None:
@@ -275,8 +277,9 @@ class ChimePipelineConfig:
 
 
 def _replace_seed(text, seed, where):
-    """The text of a pipeline file, with another number in the line 'seed: N'. Everything else in the text is kept,
-    including a comment behind the number."""
+    """The text of a pipeline file, with another number in the line 'seed: N'.
+
+    Everything else in the text is kept, including a comment behind the number."""
     (new, n) = re.subn(r'^(seed:[ \t]+)[^\s#]+', rf'\g<1>{seed}', text, flags=re.MULTILINE)
     if n != 1:
         raise ValueError(f"{where}: can't replace the seed, since the file has no line 'seed: N' at the root (a pipeline without random"

@@ -212,8 +212,9 @@ class PipelineContextInjections:
     _cpp_poison_for_test = PipelineContext.poison_for_test
 
     def poison_for_test(self, stream=None):
-        """For tests: fills scratch and globals with bytes 0xff, i.e. NaN for floating-point arrays, to
-        detect a transform that reads what it hasn't written. The pstate arrays are not touched.
+        """For tests: fills scratch and globals with bytes 0xff, i.e. NaN for floating-point arrays.
+
+        This is to detect a transform that reads what it hasn't written. The pstate arrays are not touched.
         Asynchronous on ``stream`` (default: the current cupy stream)."""
         import cupy as cp
 
@@ -736,8 +737,10 @@ def _is_int(x):
 
 
 def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged, maxiter):
-    """The checks on the arguments that GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator and
-    CautiousDetrender (``name``) share."""
+    """The checks on arguments that the transforms with a joint spline fit share.
+
+    They are GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator and
+    CautiousDetrender. ``name`` is the one that calls."""
     if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
         raise ValueError(f'{name}: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
     if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
@@ -1068,8 +1071,9 @@ class CautiousVarianceEstimatorInjections:
                        nt_node, nfreq_intervals, variance_timescale, variance_correction, prelude_timescale, **kwargs)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters, without ``dt_sample``, which
-        is a property of the data, and ``maxiter`` (for tests)."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
+
+        It is without ``dt_sample``, which is a property of the data, and ``maxiter`` (for tests)."""
         return {'class_name': 'CautiousVarianceEstimator', 'nt_node': int(self.nt_node),
                 'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
                 'variance_correction': float(self.variance_correction),
@@ -1077,8 +1081,10 @@ class CautiousVarianceEstimatorInjections:
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry, with the chain reader's ``dt_sample``. Every
-        key is required, and so is ``dt_sample``: None raises ValueError."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        It needs the chain reader's ``dt_sample``. Every key is required, and so is ``dt_sample``: None
+        raises ValueError."""
         cls.check_yaml_keys(d, CAUTIOUS_VARIANCE_ESTIMATOR_YAML_KEYS)
         if dt_sample is None:
             raise ValueError('CautiousVarianceEstimator.from_yaml_dict: this chain contains a CautiousVarianceEstimator,'
@@ -1088,8 +1094,10 @@ class CautiousVarianceEstimatorInjections:
                    *(d[k] for k in CAUTIOUS_VARIANCE_ESTIMATOR_YAML_KEYS))
 
     def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch` (whose arguments these are), which also returns the sums of squares of the
-        residual over the good samples, before the correction: a new cupy array of shape (nbeams, nfreq, nt_unpadded/32).
+        """FOR TESTS: :meth:`launch`, which also returns sums of squares of the residual.
+
+        The arguments are those of :meth:`launch`. The sums are over the good samples, before the
+        correction: a new cupy array of shape (nbeams, nfreq, nt_unpadded/32).
 
         ``force_fail``, an array of shape (nbeams,), treats the fit of a beam as failed where it is nonzero (the
         counters do not count it)."""
@@ -1171,8 +1179,10 @@ class CautiousDetrenderInjections:
                        tuple(freq_range), seed, **kwargs)
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters, without what the reader
-        supplies (``dt_sample``, ``freq_range`` and the seed), and ``maxiter`` (for tests)."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
+
+        It is without what the reader supplies (``dt_sample``, ``freq_range`` and the seed), and ``maxiter``
+        (for tests)."""
         return {'class_name': 'CautiousDetrender', 'nt_node': int(self.nt_node),
                 'nfreq_intervals': int(self.nfreq_intervals), 'n_out_timescale': float(self.n_out_timescale),
                 'mask_fill_variance_floor': float(self.mask_fill_variance_floor),
@@ -1181,9 +1191,11 @@ class CautiousDetrenderInjections:
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None,
                        dedispersion_config=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Every key is required, and so are the chain
-        reader's ``dt_sample``, ``seed`` and ``dedispersion_config``: None raises ValueError. The band is the config's. It must
-        have a single frequency zone, so that all channels have the same width."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Every key is required, and so are the chain reader's ``dt_sample``, ``seed`` and
+        ``dedispersion_config``: None raises ValueError. The band is the config's. It must have a
+        single frequency zone, so that all channels have the same width."""
         cls.check_yaml_keys(d, CAUTIOUS_DETRENDER_YAML_KEYS)
         _check_filler_context('CautiousDetrender', dt_sample, seed)
         if dedispersion_config is None:
@@ -1197,10 +1209,13 @@ class CautiousDetrenderInjections:
                    *(d[k] for k in CAUTIOUS_DETRENDER_YAML_KEYS), edges, seed)
 
     def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch` (whose arguments these are), which also returns intermediate results, as a dict
-        of new cupy arrays: ``vbar``, shape (nbeams,), the median variance, 0 if there is none; ``w2`` and
-        ``scale``, shape (nbeams, nfreq, nt_window/32), the first fit's weights before the mask, and the factor
-        sqrt(``N_out``/Nhat); ``scaled``, shape (nbeams, nfreq, nt_window), the data before the final detrend.
+        """FOR TESTS: :meth:`launch`, which also returns intermediate results.
+
+        The arguments are those of :meth:`launch`. Returns a dict of new cupy arrays: ``vbar``, shape
+        (nbeams,), the median variance, 0 if there is none; ``w2`` and ``scale``, shape (nbeams,
+        nfreq, nt_window/32), the first fit's weights before the mask, and the factor
+        sqrt(``N_out``/Nhat); ``scaled``, shape (nbeams, nfreq, nt_window), the data before the
+        final detrend.
 
         ``force_fail``, an array of shape (nbeams,), treats the fit of a beam as failed where it is nonzero (the
         counters do not count it)."""

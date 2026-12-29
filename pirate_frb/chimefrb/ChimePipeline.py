@@ -317,10 +317,12 @@ class ChimePipeline:
                            nfreq_coarse=chunk.nfreq_coarse, binning=chunk.binning)
 
     def _validate(self, chunk, i, prelude):
-        """Every chunk (the i-th of the stream): the arrays are present, the parameters match
-        the first chunk's, it starts where the previous one ended, and (at a block start) it
-        starts at a whole sample and is aligned. The flag 'prelude' only changes at a block start, and
-        only from True to False. At a block start, also records the block's absolute time and its flag."""
+        """Checks a chunk (the i-th of the stream) against the ones before it.
+
+        The checks: the arrays are present, the parameters match the first chunk's, it starts where the
+        previous one ended, and (at a block start) it starts at a whole sample and is aligned. The
+        flag 'prelude' only changes at a block start, and only from True to False. At a block start,
+        also records the block's absolute time and its flag."""
 
         who = 'ChimePipeline.put_chunk()'
         if chunk.metadata_only:

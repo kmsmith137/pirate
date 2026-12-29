@@ -1,5 +1,6 @@
-"""CautiousSnrmapWeights: the peak-finding weights, computed from the known noise level of every channel, as a
-chimefrb transform.
+"""CautiousSnrmapWeights: the peak-finding weights from known noise levels, as a transform.
+
+The weights are computed from the known noise level of every channel.
 
 The test is test_cautious_snrmap_weights.py.
 """
@@ -36,8 +37,11 @@ def _get_map(config, **kwargs):
 
 
 class CautiousSnrmapWeights(GpuPythonTransform):
-    """The weights that bring the peak finder's output to units of its standard deviation, if the noise level of the
-    dedisperser's input is known.
+    """Peak-finding weights, computed from the noise level of the dedisperser's input.
+
+    The weights bring the peak finder's output to units of its standard deviation, if the noise level of
+    the dedisperser's input is known. The transform is usually an element of a pipeline file, and
+    constructed by :class:`ChimePipelineConfig`.
 
     It comes after a detrender that scales every channel to a noise variance of its own choice, ``N_out``, and then
     subtracts smooth splines with equal weights in all channels. The dedisperser comes next. In such a chain, the
@@ -99,12 +103,15 @@ class CautiousSnrmapWeights(GpuPythonTransform):
     - ``first_step`` (list) -- shape (ndm_wt,): the first step whose weights can be nonzero, counted from the start of
       block 0.
     - ``ring_length`` (int) -- how many steps are kept.
+
     """
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, *, nt_node,
                  nfreq_intervals, guard, dm_min, channel_correlation):
-        """Computing the map takes about 3 seconds at CHIME's size, except if the last CautiousSnrmapWeights had the
-        same parameters.
+        """Compute the variance map.
+
+        This takes about 3 seconds at CHIME's size, except if the last CautiousSnrmapWeights had the same
+        parameters.
 
         Parameters
         ----------
@@ -126,6 +133,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         channel_correlation : list of float, or None
             Correlation coefficients of the noise in the channels F and F+16, for F mod 16 = 0, ..., 15, where F=0 is
             the highest frequency. CHIME's channelizer causes such correlations. None means independent channels.
+
         """
 
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -259,8 +267,10 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
 
     def group_sums(self, ctx):
-        """The noise states of the last launched block, for diagnostics: a view of shape (nq, 256, nsteps). See
-        :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""
+        """The noise states of the last launched block, for diagnostics.
+
+        Returns a view of shape (nq, 256, nsteps). See :meth:`DetrendedVarianceMap.noise_state()
+        <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`."""
         if self.nblocks == 0:
             raise RuntimeError('CautiousSnrmapWeights.group_sums(): no block has been launched yet')
         return ctx[self.pa_group_sums][0][:, :, self._ring_slice(self.nblocks - 1)]
@@ -273,8 +283,10 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
     @staticmethod
     def _split_delay(delay):
-        """Prepares a delay for _look_up(). A step at time m, minus the delay, is between the steps m-n and m-n+1.
-        Returns n, and the weight of the later step."""
+        """Prepares a delay for _look_up().
+
+        A step at time m, minus the delay, is between the steps m-n and m-n+1. Returns n, and the weight of
+        the later step."""
         import cupy as cp
 
         # The later step is not in the future, also for the last step of a block: a pulse crosses every channel before

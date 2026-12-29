@@ -55,8 +55,10 @@ OVERFLOW_CORRECTION = 1.0e37
 
 
 def random_estimator_problem(rng, shape=None):
-    """A random chain of blocks: a random_kernel_problem() of test_joint_detrender.py, which has NaN, infinity and 1e30
-    under the mask, with these additions:
+    """A random chain of blocks for check_estimator_chain().
+
+    It is a random_kernel_problem() of test_joint_detrender.py, which has NaN, infinity and 1e30 under
+    the mask, with these additions:
 
     - ``var_weight``; ``variance_correction``, in [0.5, 2], or OVERFLOW_CORRECTION in a tenth of the draws; ``maxiter``, 1 in
       some draws;
@@ -85,8 +87,10 @@ def random_estimator_problem(rng, shape=None):
 
 
 def estimator_from_rate(geom, var_weight, variance_correction, maxiter=None):
-    """A CautiousVarianceEstimator with the given rate per segment, from the timescale that gives it;
-    geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
+    """A CautiousVarianceEstimator with the given rate per segment.
+
+    It is constructed from the timescale that gives this rate; geom = (nbeams, nfreq, nfreq_rfi,
+    nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     dt = 1.0e-3
     t = CautiousVarianceEstimator(*geom[:5], dt, *geom[5:], dt * (32.0 / var_weight)**1.5, variance_correction, 0.0, maxiter=maxiter)
     assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
@@ -94,9 +98,11 @@ def estimator_from_rate(geom, var_weight, variance_correction, maxiter=None):
 
 
 def check_estimator_chain(prob, window=KernelWindow, measure=None):
-    """Run one random_estimator_problem() through CautiousVarianceEstimator, and check it against the reference (see the
-    section comment). ``window``: KernelWindow, or LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure``
-    (a list), append a record per (block, beam) instead of asserting the tolerances."""
+    """Run one random_estimator_problem() through CautiousVarianceEstimator, and check it.
+
+    It is checked against the reference (see the section comment). ``window``: KernelWindow, or
+    LargeKernelWindow for a problem of one of LARGE_SHAPES. With ``measure`` (a list), append a
+    record per (block, beam) instead of asserting the tolerances."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = geom = tuple(prob[k] for k in ('nbeams', 'nfreq', 'nfreq_rfi', 'nt_unpadded', 'nt_postpadding',
@@ -176,8 +182,9 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
 
 
 def test_cautious_variance_estimator(iteration=0, rng=None):
-    """One random chain of blocks through the kernels, against the reference. On one iteration in LARGE_EVERY, also one of
-    LARGE_SHAPES."""
+    """One random chain of blocks through the kernels, against the reference.
+
+    On one iteration in LARGE_EVERY, also one of LARGE_SHAPES."""
     rng = _default_rng(rng)
     check_estimator_chain(random_estimator_problem(rng))
     if (iteration % LARGE_EVERY) == 0:
@@ -190,8 +197,10 @@ def test_cautious_variance_estimator(iteration=0, rng=None):
 
 
 def _check_yaml(rng):
-    """A round trip through yaml text, with dt_sample from the reader, which refuses the dict without it, or with a missing
-    key. In a pipeline: the prelude's length, and the refusal of a second transform that creates 'V'."""
+    """The yaml form: a round trip through text, and what the reader refuses.
+
+    The reader supplies dt_sample, and refuses the dict without it, or with a missing key. In a
+    pipeline: the prelude's length, and the refusal of a second transform that creates 'V'."""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 32 * int(rng.integers(1, 5)), 32)
     dt = float(rng.uniform(0.5e-3, 1.5e-3))
     d = {'class_name': 'CautiousVarianceEstimator', 'nt_node': 32, 'nfreq_intervals': int(rng.integers(1, 4)),

@@ -1925,9 +1925,11 @@ def parse_cfrb_json2yaml(subparsers):
 
 
 def cfrb_json2yaml(args):
-    """A legacy rf_pipelines json chain -> an rfi file, written to stdout: the chain's RfiMaskPipeline (the old
-    wi_sub_pipeline), of which there must be exactly one at the top level. The other elements of the chain, such as
-    the detrenders after it, are printed to stderr: they belong in a pipeline file.
+    """Convert a legacy rf_pipelines json chain to an rfi file, written to stdout.
+
+    The rfi file has the chain's RfiMaskPipeline (the old wi_sub_pipeline), of which there must be
+    exactly one at the top level. The other elements of the chain, such as the detrenders after it,
+    are printed to stderr: they belong in a pipeline file.
 
     The geometry flags are needed to BUILD the chain -- every transform is constructed for a
     block shape. The yaml does not record the geometry. The block length defaults to the legacy
@@ -1937,6 +1939,7 @@ def cfrb_json2yaml(args):
     (elements skipped because they have no pirate counterpart, the CHIME band assumed for
     badchannel_mask, a clipper after the extraction point) go to stderr, so that stdout is
     clean yaml.
+
     """
     from .chimefrb import Pipeline, RfiMaskPipeline
     from .chimefrb.utils import legacy_chain_from_json, pipeline_yaml_header, read_json, yaml_string

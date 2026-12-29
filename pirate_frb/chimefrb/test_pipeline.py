@@ -220,8 +220,11 @@ class _ToySpy(GpuPythonTransform):
 
 
 class _ToyGlobal(GpuPythonTransform):
-    """If 'value' is not None: creates the global 'x' and sets it to this value. Otherwise: reads the global
-    'x', and keeps its value in the attribute 'seen'. 'kwargs': for create_global() or attach_global()."""
+    """A transform that writes or reads the global 'x'.
+
+    If 'value' is not None: creates the global 'x' and sets it to this value. Otherwise: reads the
+    global 'x', and keeps its value in the attribute 'seen'. 'kwargs': for create_global() or
+    attach_global()."""
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, value=None, **kwargs):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
@@ -539,8 +542,11 @@ def _check_json2yaml():
 
 
 def _check_yaml_files():
-    """write_yaml_file() and read_yaml_file(): the file has the container's dict and nothing else, and can be read at any
-    geometry. The reader refuses another root class, and a nested container with a key that belongs in a pipeline file."""
+    """Checks write_yaml_file() and read_yaml_file().
+
+    The file has the container's dict and nothing else, and can be read at any geometry. The reader
+    refuses another root class, and a nested container with a key that belongs in a pipeline
+    file."""
 
     (B, F, C) = (1, 64, 32)
     with tempfile.TemporaryDirectory() as tmp:
@@ -574,8 +580,10 @@ def _check_yaml_files():
 
 
 def _check_legacy_block_length():
-    """The legacy json's block length: the clippers' common nonzero nt_chunk (LEGACY_JSON has 0
-    and 1024), which a given nt_unpadded must equal; nt_postpadding defaults to 0."""
+    """Checks the block length of a legacy json chain.
+
+    It is the clippers' common nonzero nt_chunk (LEGACY_JSON has 0 and 1024), which a given nt_unpadded
+    must equal; nt_postpadding defaults to 0."""
 
     geom = (1, 512, 128)
     p = legacy_chain_from_json(LEGACY_JSON, *geom, 1024, 0)
@@ -807,9 +815,11 @@ def _check_launch_arguments(cp, rng):
 
 
 def _check_globals(cp):
-    """Which transforms share globals: those of a Pipeline, including a Pipeline inside it. The transforms of
-    an RfiMaskPipeline have their own, so the same name is another array there, unless it is exported. And a
-    global that is read before it is created, in the previous launch's version."""
+    """Which transforms share globals: those of a Pipeline, including a Pipeline inside it.
+
+    The transforms of an RfiMaskPipeline have their own, so the same name is another array there, unless
+    it is exported. And a global that is read before it is created, in the previous launch's
+    version."""
 
     (B, F, C, T) = (1, 64, 32, 32)
     G = (B, F, C, T, 0)

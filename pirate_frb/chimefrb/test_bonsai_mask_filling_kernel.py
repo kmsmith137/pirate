@@ -294,9 +294,11 @@ def _launch(cp, k, state, intensity, good, beam_id, t0):
 
 
 def _launch_history(cp, rng, k, state, intensity, good, beam_id, t0):
-    """Like _launch(), with the optional outputs V and W, which are longer than the launch in half of the calls.
-    Returns numpy arrays (out, new_state, V, W), with V and W cut to the launch's blocks, after checking
-    that the final values are repeated in the rest, and that nothing is written outside of the arrays."""
+    """Like _launch(), with the optional outputs V and W.
+
+    These are longer than the launch in half of the calls. Returns numpy arrays (out, new_state, V, W),
+    with V and W cut to the launch's blocks, after checking that the final values are repeated in
+    the rest, and that nothing is written outside of the arrays."""
     nblocks = k.nt // 32
     nout = nblocks + (int(rng.integers(1, 70)) if (rng.uniform() < 0.5) else 0)
     (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
@@ -421,8 +423,9 @@ def _check_reference(got, k, state0, intensity, weights, w_cutoff, beam_id, t0, 
 
 
 def _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, tag):
-    """Compares V and W after every block with the reference (arguments as in _check_reference()). The tolerances
-    are those of the module docstring, with N = the number of blocks so far."""
+    """Compares V and W after every block with the reference (arguments as in _check_reference()).
+
+    The tolerances are those of the module docstring, with N = the number of blocks so far."""
     ref1 = ReferenceBonsaiMaskFillingKernel(k.nfreq, 32, k.var_weight, k.w_clamp, w_cutoff, k.seed)
     (_, hist) = reference_history(ref1, state0, intensity, weights, beam_id, t0)
     (Vr, _, Wr) = hist

@@ -28,8 +28,9 @@ from ..utils import atomic_print
 
 
 def _config_yaml(subband_counts, num_early_triggers, wt_time_downsampling):
-    """A dedispersion config of configs/chimefrb/, as yaml text. The last two arguments are lists with one
-    element per primary tree."""
+    """A dedispersion config of configs/chimefrb/, as yaml text.
+
+    The last two arguments are lists with one element per primary tree."""
 
     trees = [f'  - {{num_early_triggers: {e}, max_width: {w}, wt_dm_downsampling: 64, wt_time_downsampling: {t}}}'
              for (e, w, t) in zip(num_early_triggers, [32, 16, 8, 4], wt_time_downsampling)]

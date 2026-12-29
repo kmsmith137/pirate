@@ -43,10 +43,12 @@ from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_f
 
 
 def _reference_shapes():
-    """Every (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals) of the reference's tests: small, since they
-    work with dense matrices over the samples of the window, but with one or two segments of 32 samples in the lookback,
-    and 0 to 2 node intervals of postpadding. There are more channels than frequency splines, 2*(nfreq_intervals+1):
-    otherwise the final detrend would leave nothing."""
+    """Every geometry of the reference's tests.
+
+    A geometry is (nfreq, nt_node, nt_unpadded, nt_postpadding, nfreq_intervals). They are small, since
+    they work with dense matrices over the samples of the window, but with one or two segments of 32
+    samples in the lookback, and 0 to 2 node intervals of postpadding. There are more channels than
+    frequency splines, 2*(nfreq_intervals+1): otherwise the final detrend would leave nothing."""
     return [(F, h, ku*h, kp*h, nf) for F in (6, 8, 12, 16) for h in (32, 64) for ku in (1, 2, 3) for kp in (0, 1, 2)
             for nf in (1, 2) if F >= 6*nf]
 
@@ -59,8 +61,10 @@ CHAIN_MAX_SAMPLES = 1920
 
 
 def random_reference(rng, max_samples):
-    """A ReferenceCautiousDetrender with random parameters, and at most ``max_samples`` samples in its window. Its running
-    averages move by 2 to 50% per segment, so that N_out changes a lot within a block. (In production it is 0.4%.)"""
+    """A ReferenceCautiousDetrender with random parameters.
+
+    It has at most ``max_samples`` samples in its window. Its running averages move by 2 to 50% per
+    segment, so that N_out changes a lot within a block. (In production it is 0.4%.)"""
     (F, h, U, P, nf) = draw_within_budget(rng, REFERENCE_SHAPES, lambda s: s[0] * (s[1] + s[2] + s[3]), max_samples)
     kappa = np.exp(rng.uniform(np.log(0.02), np.log(0.5)))
     dt = rng.uniform(0.5e-3, 2.0e-3)
@@ -70,24 +74,31 @@ def random_reference(rng, max_samples):
 
 
 def random_variances(rng, nfreq, nseg):
-    """Random V (nfreq, nseg), one value per channel and segment: a level per channel, over a factor of 10 to 1e4 (so that
-    some channels are below the floor in most draws), times a variation in time of up to a factor of 2."""
+    """Random V (nfreq, nseg), one value per channel and segment.
+
+    It is a level per channel, over a factor of 10 to 1e4 (so that some channels are below the floor in
+    most draws), times a variation in time of up to a factor of 2."""
     level = np.exp(rng.uniform(0, rng.uniform(np.log(10), np.log(1.0e4)), size=(nfreq, 1)))
     return level * np.exp(rng.uniform(0, np.log(2), size=(nfreq, nseg)))
 
 
 def _tolerance(lam, tol=1.0e-9):
-    """The tolerance for a comparison of two float64 fits, from the spectrum ``lam`` of joint_detrend(): the pseudo-inverses
-    amplify rounding by the inverse of the smallest eigenvalue that they keep. None if there is an eigenvalue so close to
-    the cutoff that it is arbitrary whether a fit keeps it. MEASURED (1000 draws): the errors are at most 0.3 of this."""
+    """The tolerance for a comparison of two float64 fits.
+
+    It is computed from the spectrum ``lam`` of joint_detrend(): the pseudo-inverses amplify rounding by
+    the inverse of the smallest eigenvalue that they keep. None if there is an eigenvalue so close
+    to the cutoff that it is arbitrary whether a fit keeps it. MEASURED (1000 draws): the errors are
+    at most 0.3 of this."""
     if ((lam > 1.0e-14) & (lam < 1.0e-9)).any():
         return None
     return max(tol, 10 * EPS / min(lam[lam > RCOND], default=1.0))
 
 
 def fixed_detrender(y, nt_node, nfreq_intervals):
-    """The final detrend on a window y (..., nfreq, nt), computed independently of the reference: subtracts the orthogonal
-    projection onto the time splines, in ALL channels, then the one onto the frequency splines, at all samples."""
+    """The final detrend on a window y (..., nfreq, nt), independently of the reference.
+
+    Subtracts the orthogonal projection onto the time splines, in ALL channels, then the one onto the
+    frequency splines, at all samples."""
     (F, T) = y.shape[-2:]
     (Qt, Qf) = (np.linalg.svd(basis_matrix(T, T // nt_node), full_matrices=False)[0],
                 np.linalg.svd(basis_matrix(F, nfreq_intervals), full_matrices=False)[0])
@@ -96,8 +107,10 @@ def fixed_detrender(y, nt_node, nfreq_intervals):
 
 
 def check_covariance(rng, measure=None):
-    """The point of the class: the exact covariance matrix of the scaled data, for data = noise of variance V, a random mask
-    and a random state. It is computed by applying the reference's steps to every unit vector.
+    """Checks the point of the class: the exact covariance matrix of the scaled data.
+
+    The data are noise of variance V, with a random mask and a random state. The matrix is computed by
+    applying the reference's steps to every unit vector.
 
       - Among samples of the block whose V is above the floor, it is diag(N_out), whatever the mask is.
       - In general it is A (N + M Delta P^T + P Delta M) A, with N = diag(V), A = diag(a) the factors, M the mask, Delta =
@@ -164,8 +177,10 @@ def check_covariance(rng, measure=None):
 
 
 def random_reference_chain(rng, ref, nblocks):
-    """A random stream for check_chain(), a list with a dict per block: ``intensity``, ``good`` (per mask channel), ``V``
-    and ``failed``. The blocks are independent draws, so that a wrong lookback shows.
+    """A random stream for check_chain(), as a list of blocks.
+
+    Each block is a dict: ``intensity``, ``good`` (per mask channel), ``V`` and ``failed``. The blocks
+    are independent draws, so that a wrong lookback shows.
 
     Special channels: dead ones, always masked, in half of the draws; and one with V = 0, until some segment of the stream (in
     40% of the draws) or from then on (20%). In a quarter of the draws, no channel has an estimate in the first block. A block
@@ -197,8 +212,10 @@ def random_reference_chain(rng, ref, nblocks):
 
 
 def check_chain(rng, measure=None):
-    """A random chain of blocks through ReferenceCautiousDetrender.apply(), against a second computation. The test keeps V,
-    the factor a and the mask of the whole stream, indexed by absolute time, and builds every window from them. Checked in each block:
+    """Checks ReferenceCautiousDetrender.apply() on a random chain of blocks.
+
+    It is checked against a second computation. The test keeps V, the factor a and the mask of the whole
+    stream, indexed by absolute time, and builds every window from them. Checked in each block:
 
       - N_out is a product of two weighted sums over the history of the stream, with weights kappa (1-kappa)^age;
       - the scaled data are 0 where V = 0, and a = sqrt(N_out/Nhat) times the noise at masked samples. At unmasked samples,
@@ -286,9 +303,11 @@ def check_chain(rng, measure=None):
 
 
 def check_linearity(rng):
-    """For a given mask and V, the scaled data and the output are linear in (intensity, random numbers), over a chain of
-    two blocks, and N_out does not depend on them. If the intensity is given in another unit, N_out has the unit
-    1/intensity^2."""
+    """Checks that the scaled data and the output are linear in the input.
+
+    For a given mask and V, the scaled data and the output are linear in (intensity, random numbers),
+    over a chain of two blocks, and N_out does not depend on them. If the intensity is given in
+    another unit, N_out has the unit 1/intensity^2."""
     ref = random_reference(rng, CHAIN_MAX_SAMPLES)
     blocks = random_reference_chain(rng, ref, 2)
     shape = (2, ref.nfreq, ref.nt_padded)
@@ -387,8 +406,11 @@ def test_reference_cautious_detrender(iteration=0, rng=None):
 
 
 def cautious_from_kappa(geom, kappa, floor, spectral_index, freq_range, seed, maxiter=None):
-    """A CautiousDetrender whose running averages have the given rate per segment, and the ReferenceCautiousDetrender with the
-    same parameters. geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
+    """A CautiousDetrender with a given averaging rate, and its reference.
+
+    The running averages of the CautiousDetrender have the given rate per segment, and the
+    ReferenceCautiousDetrender has the same parameters. geom = (nbeams, nfreq, nfreq_rfi,
+    nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     (B, F, C, U, P, h, nf) = geom
     (dt, tau) = (1.0e-3, -0.032 / np.log1p(-kappa))
     t = CautiousDetrender(B, F, C, U, P, dt, h, nf, tau, floor, spectral_index, freq_range, seed, maxiter=maxiter)
@@ -397,8 +419,10 @@ def cautious_from_kappa(geom, kappa, floor, spectral_index, freq_range, seed, ma
 
 
 def random_cautious_problem(rng, shape=None):
-    """A random chain of blocks for check_cautious_chain(): a random_filling_problem() of test_mask_filling_joint_detrender.py,
-    which has NaN, infinity and 1e30 under the mask, with these additions:
+    """A random chain of blocks for check_cautious_chain().
+
+    It is a random_filling_problem() of test_mask_filling_joint_detrender.py, which has NaN, infinity
+    and 1e30 under the mask, with these additions:
 
     - ``V``, one array (nbeams, nfreq, nt_padded/32) per block: the true variances, times a random factor up to 2 per segment. In
       40% of the beams, one channel has V = 0 until some segment of the stream, and in 20% from then on. In a quarter of the
@@ -448,9 +472,11 @@ N_OUT_ROUNDINGS = 4.0
 
 
 def check_cautious_chain(prob, window=KernelWindow, measure=None):
-    """Run one random_cautious_problem() through CautiousDetrender, and check every stage of every beam and block against the
-    reference (see the section comment). ``window``: KernelWindow, or LargeKernelWindow for a problem of one of LARGE_SHAPES.
-    With ``measure`` (a list), append a record per (block, beam) instead of asserting the tolerances."""
+    """Run one random_cautious_problem() through CautiousDetrender, and check every stage.
+
+    Every stage of every beam and block is checked against the reference (see the section comment).
+    ``window``: KernelWindow, or LargeKernelWindow for a problem of one of LARGE_SHAPES. With
+    ``measure`` (a list), append a record per (block, beam) instead of asserting the tolerances."""
     import cupy as cp
 
     (B, F, C, U, P, h, nf) = geom = prob['geom']
@@ -550,8 +576,9 @@ def check_cautious_chain(prob, window=KernelWindow, measure=None):
 
 
 def test_cautious_detrender_kernels(iteration=0, rng=None):
-    """One random chain of blocks through the kernels, against the reference. On one iteration in LARGE_EVERY, also one of
-    LARGE_SHAPES."""
+    """One random chain of blocks through the kernels, against the reference.
+
+    On one iteration in LARGE_EVERY, also one of LARGE_SHAPES."""
     rng = _default_rng(rng)
     check_cautious_chain(random_cautious_problem(rng))
     if (iteration % LARGE_EVERY) == 0:
@@ -569,8 +596,11 @@ MASK_FILLING_TOL = 1.0e-3
 
 
 def check_against_mask_filling(rng, measure=None):
-    """CautiousVarianceEstimator and CautiousDetrender against MaskFillingJointDetrender, on the same chain of blocks: V is
-    the same, and the scaled data are the factor a = sqrt(N_out/Nhat) times MaskFillingJointDetrender's filled data z.
+    """Checks the two cautious transforms against MaskFillingJointDetrender.
+
+    The two are CautiousVarianceEstimator and CautiousDetrender, on the same chain of blocks: V is the
+    same, and the scaled data are the factor a = sqrt(N_out/Nhat) times MaskFillingJointDetrender's
+    filled data z.
 
     Both make the same fit, but MaskFillingJointDetrender starts from the residual of an earlier fit. That makes no difference if
     the fits are exact, and all fit the same splines (notes/detrending.tex, "Mask filling", "Detrending twice"). So the
@@ -638,9 +668,11 @@ def _config(nfreq, edges=(400.0, 800.0)):
 
 
 def _check_spectral_index(rng):
-    """At CHIME's band, from yaml: N_out with a spectral index, divided by N_out without one, is (nu/nu_mid)^(2 spectral_index),
-    with nu = 799.99 MHz in channel 0 and 400.01 MHz in channel 16383. In CHIME's data, the first channel has the HIGHEST
-    frequency."""
+    """Checks the spectral index of N_out at CHIME's band, from yaml.
+
+    N_out with a spectral index, divided by N_out without one, is (nu/nu_mid)^(2 spectral_index), with
+    nu = 799.99 MHz in channel 0 and 400.01 MHz in channel 16383. In CHIME's data, the first channel
+    has the HIGHEST frequency."""
     import cupy as cp
 
     g = (1, 16384, 1024, 128, 32)
@@ -665,9 +697,11 @@ def _check_spectral_index(rng):
 
 
 def _check_yaml(rng):
-    """The yaml form: a round trip through text, with dt_sample, the seed and the band from the reader. The reader refuses the
-    dict without one of the three, with a missing key, and with a config that has several frequency zones or another number of
-    channels. A chain without a transform that creates V is refused."""
+    """The yaml form: a round trip through text, and what the reader refuses.
+
+    The reader supplies dt_sample, the seed and the band. The reader refuses the dict without one of the
+    three, with a missing key, and with a config that has several frequency zones or another number
+    of channels. A chain without a transform that creates V is refused."""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 32)
     (lo, seed) = (float(rng.uniform(300, 600)), int(rng.integers(0, 1 << 62)))
     d = {'class_name': 'CautiousDetrender', 'nt_node': 32, 'nfreq_intervals': int(rng.integers(1, 4)),
@@ -733,8 +767,10 @@ def _check_refusals():
 
 
 def test_cautious_detrender_properties(iteration=0, rng=None):
-    """The two transforms of the cautious pipeline against MaskFillingJointDetrender, the spectral index at CHIME's band, and the
-    yaml form. On iteration 0 also the refusals."""
+    """Properties of the two transforms of the cautious pipeline.
+
+    The tests: the two transforms against MaskFillingJointDetrender, the spectral index at CHIME's band,
+    and the yaml form. On iteration 0 also the refusals."""
     rng = _default_rng(rng)
     check_against_mask_filling(rng)
     _check_spectral_index(rng)
@@ -744,7 +780,9 @@ def test_cautious_detrender_properties(iteration=0, rng=None):
 
 
 def time_selected():
-    """The time of CautiousVarianceEstimator and CautiousDetrender per stage, for CHIME's geometry: called via 'python -m pirate_frb time
+    """The time of CautiousVarianceEstimator and CautiousDetrender per stage, for CHIME's geometry.
+
+    Called via 'python -m pirate_frb time
     --cfrb'. The input is like that of MaskFillingJointDetrender.time_selected(), which the sum is to be compared with: noise,
     10% of the mask channels dead, and 90% of the rest valid."""
     import cupy as cp

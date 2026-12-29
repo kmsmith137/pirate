@@ -656,8 +656,9 @@ def check_errors(cp, rng):
 
 
 def test_chime_pipeline(iteration=0, rng=None, verbose=False):
-    """One random stream against the oracle in the module docstring; on iteration 0, also
-    every error path."""
+    """One random stream against the oracle in the module docstring.
+
+    On iteration 0, also every error path."""
 
     try:
         import cupy as cp

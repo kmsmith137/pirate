@@ -261,8 +261,9 @@ def assert_same_bits(got, want, what):
 
 
 def make_context(t):
-    """An allocated PipelineContext for the transform t, with scratch and globals full of NaNs. Once per
-    transform: a fresh start needs a new transform."""
+    """An allocated PipelineContext for the transform t, with scratch and globals full of NaNs.
+
+    Once per transform: a fresh start needs a new transform."""
     ctx = PipelineContext(t)
     ctx.allocate()
     ctx.poison_for_test()
@@ -270,8 +271,10 @@ def make_context(t):
 
 
 class ToyGlobalSource(GpuPythonTransform):
-    """Takes the place of an earlier transform in a test: creates globals with given names, and fills them at each launch
-    with values that the test has set.
+    """Takes the place of an earlier transform in a test.
+
+    It creates globals with given names, and fills them at each launch with values that the test has
+    set.
 
     'arrays' is a dict ``{name: (shape, dtype)}``. Before the first launch, the test sets ``values[name]`` for every name: a
     numpy or cupy array that can be broadcast to the shape. It can change the values before any launch."""
@@ -291,9 +294,11 @@ class ToyGlobalSource(GpuPythonTransform):
 
 
 class ToySnrmapWeights(GpuPythonTransform):
-    """Takes the place of BonsaiSnrmapWeights in a test: creates the globals ``snrmap_weights_{i}`` with random values,
-    and if 'trigger_mask' is True, also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the
-    block's index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
+    """Takes the place of BonsaiSnrmapWeights in a test.
+
+    It creates the globals ``snrmap_weights_{i}`` with random values, and if 'trigger_mask' is True,
+    also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the block's
+    index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
 
     yaml_context_keys = ('dedispersion_config',)
 
@@ -336,11 +341,13 @@ class ToySnrmapWeights(GpuPythonTransform):
 
 
 class ToyCautiousWeights(ToySnrmapWeights):
-    """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test. It creates what these two give to the
-    run directory: the global ``N_out``, and :meth:`group_sums`. The values are random (:meth:`noise`), and have nothing to do with
-    the weights. The weights are constant in pieces of 512 samples, as a ChimeDedisperser with ``normalized_mean_square: true``
-    needs them, and many are 0, for a part of the block or for all of it. In the block ``nan_block`` (an attribute for tests,
-    None by default), one weight is NaN."""
+    """Takes the place of a CautiousDetrender and a CautiousSnrmapWeights in a test.
+
+    It creates what these two give to the run directory: the global ``N_out``, and :meth:`group_sums`.
+    The values are random (:meth:`noise`), and have nothing to do with the weights. The weights are
+    constant in pieces of 512 samples, as a ChimeDedisperser with ``normalized_mean_square: true``
+    needs them, and many are 0, for a part of the block or for all of it. In the block ``nan_block``
+    (an attribute for tests, None by default), one weight is NaN."""
 
     nan_block = None
 

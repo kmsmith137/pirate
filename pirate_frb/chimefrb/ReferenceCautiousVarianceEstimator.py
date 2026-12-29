@@ -1,5 +1,8 @@
-"""Numpy reference for CautiousVarianceEstimator: a joint spline fit, and bonsai's running variance of what it
-leaves, in float64, written for clarity rather than speed. It is the oracle that the CUDA implementation is tested against."""
+"""Numpy reference for CautiousVarianceEstimator, in float64.
+
+The estimator is a joint spline fit, and bonsai's running variance of what it leaves. The reference
+is written for clarity rather than speed. It is the oracle that the CUDA implementation is tested
+against."""
 
 import numpy as np
 
@@ -27,9 +30,11 @@ class ReferenceCautiousVarianceEstimator:
 
     def __init__(self, nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, var_weight, variance_correction,
                  joint_fit=joint_detrend):
-        """The geometry is :class:`ReferenceJointDetrender`'s, with every length a multiple of 32. ``var_weight`` is the
-        running mean's rate per segment (BonsaiMaskFiller has the formula). ``joint_fit`` computes the fit:
-        :func:`joint_detrend`, or :func:`joint_detrend_cg` for windows too large for it."""
+        """The geometry is :class:`ReferenceJointDetrender`'s, with every length a multiple of 32.
+
+        ``var_weight`` is the running mean's rate per segment (BonsaiMaskFiller has the formula).
+        ``joint_fit`` computes the fit: :func:`joint_detrend`, or :func:`joint_detrend_cg` for
+        windows too large for it."""
         self.jd = ReferenceJointDetrender(nfreq, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
         if any(n % BLOCK for n in (nt_unpadded, nt_postpadding, nt_node)):
             raise ValueError(f'ReferenceCautiousVarianceEstimator: expected multiples of {BLOCK}, got nt_unpadded={nt_unpadded},'
@@ -45,15 +50,21 @@ class ReferenceCautiousVarianceEstimator:
         return dict(look=self.jd.initial_pstate(), state=np.zeros((2, self.nfreq)))
 
     def squares(self, r, x):
-        """Step 2. Returns (sums, ngood), both of shape (nfreq, nt_unpadded/32), from the residual r (0 at masked
-        samples) and the mask x (1 at good samples, 0 at masked ones) on the fit's window, shape (nfreq, nt_window)."""
+        """Step 2: the sum of squares of the residual, and the number of good samples, per segment.
+
+        Returns (sums, ngood), both of shape (nfreq, nt_unpadded/32), from the residual r (0 at masked
+        samples) and the mask x (1 at good samples, 0 at masked ones) on the fit's window, shape
+        (nfreq, nt_window)."""
         block = slice(self.jd.nt_node, self.jd.nt_node + self.jd.nt_unpadded)
         per_segment = lambda y: y[:, block].reshape(self.nfreq, self.nseg, BLOCK).sum(axis=2)
         return (per_segment(r**2), per_segment(x))
 
     def running_variance(self, sums, ngood, state, failed=False):
-        """Step 3. Returns (V, new_state): V has shape (nfreq, nt_padded/32), with the last value of the unpadded part
-        repeated in the postpadding. A segment whose corrected sum overflows float32 counts as masked."""
+        """Step 3: bonsai's running variance, per segment.
+
+        Returns (V, new_state): V has shape (nfreq, nt_padded/32), with the last value of the unpadded part
+        repeated in the postpadding. A segment whose corrected sum overflows float32 counts as
+        masked."""
         with np.errstate(over='ignore'):
             s = self.variance_correction * np.asarray(sums, dtype=np.float64)
             ok = np.isfinite(s.astype(np.float32)) & (not failed)
@@ -94,8 +105,10 @@ class ReferenceCautiousVarianceEstimator:
         return (V, dict(look=self.next_look(d, x, failed), state=state))
 
     def next_look(self, d, x, failed=False):
-        """The lookback of the next block, from the window's data and mask: samples nt_unpadded - nt_node to
-        nt_unpadded - 1 of the block. All zeros (no history) after a failure."""
+        """The lookback of the next block, from the window's data and mask.
+
+        It has samples nt_unpadded - nt_node to nt_unpadded - 1 of the block. All zeros (no history) after a
+        failure."""
         t = slice(self.jd.nt_unpadded, self.jd.nt_unpadded + self.jd.nt_node)      # the same, as samples of the window
         look = np.stack([d[:, t], x[:, t]])
         return np.zeros_like(look) if failed else look

@@ -346,8 +346,10 @@ class ChimeRunReader:
         return ', '.join(parts)
 
     def _config_names(self):
-        """The names of the pipeline file and the dedispersion file, without directories, for :meth:`label`. A run directory
-        without ``inputs.pipeline_filenames`` was made by a command line with the flag ``--config DEDISPERSION_YML``."""
+        """The names of the pipeline file and the dedispersion file, for :meth:`label`.
+
+        They are without directories. A run directory without ``inputs.pipeline_filenames`` was made by a
+        command line with the flag ``--config DEDISPERSION_YML``."""
         inputs = self.manifest['inputs']
         if 'pipeline_filenames' in inputs:
             f = inputs['pipeline_filenames']
@@ -574,24 +576,31 @@ class ChimeRunReader:
         return self._load_bonsai(f'weights_tree{itree}.npy')
 
     def nmsq(self, itree):
-        """``(nchunks, ndm_wt, N, P)`` float32, memory-mapped: the variance of the SNR, 1 if the weights are right. Leave out
-        the zeros in averages: there, the weight is 0."""
+        """The variance of the SNR in each chunk, per weight element.
+
+        ``(nchunks, ndm_wt, N, P)`` float32, memory-mapped. It is 1 if the weights are right. Leave out the
+        zeros in averages: there, the weight is 0."""
         return self._load_or_raise(f'nmsq_tree{itree}.npy', self.has_nmsq,
                                    'BonsaiSnrmapWeights, and no ChimeDedisperser with normalized_mean_square: true')
 
     def v_nout(self):
-        """``(nchunks, 2, nfreq)`` float32, memory-mapped: the noise variances V [:, 0] and N_out [:, 1] at the end of each
-        chunk, highest frequency first. V = 0 means that there is no estimate yet."""
+        """The noise variances V [:, 0] and N_out [:, 1] at the end of each chunk.
+
+        ``(nchunks, 2, nfreq)`` float32, memory-mapped, highest frequency first. V = 0 means that there is
+        no estimate yet."""
         return self._load_or_raise('v_nout.npy', self.has_group_sums, 'CautiousSnrmapWeights')
 
     def group_sums(self):
-        """``(nchunks, nq, 256, nsteps)`` float32, memory-mapped: the sums over groups of channels from which a
-        CautiousSnrmapWeights computes the weights (see the class docstring)."""
+        """The sums over groups of channels that a CautiousSnrmapWeights computes the weights from.
+
+        ``(nchunks, nq, 256, nsteps)`` float32, memory-mapped (see the class docstring)."""
         return self._load_or_raise('group_sums.npy', self.has_group_sums, 'CautiousSnrmapWeights')
 
     def fits(self):
-        """The spline fits of the run's chain (``manifest['fits']``): a list with one dict per transform that has such a fit,
-        in the order of the chain. None if the run was made before they were recorded. The keys:
+        """The spline fits of the run's chain (``manifest['fits']``).
+
+        A list with one dict per transform that has such a fit, in the order of the chain. None if the run
+        was made before they were recorded. The keys:
 
         - ``class_name``;
         - ``failed_blocks`` -- the chunks in which a fit has failed, so that the transform has treated the chunk as masked;

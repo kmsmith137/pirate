@@ -100,8 +100,10 @@ def random_intensity(rng, shape):
 
 
 def _run(cp, pipeline, intensity, good):
-    """Launch a newly constructed pipeline on numpy inputs. Returns (intensity, good, ctx) after the launch.
-    make_context() fills the globals with junk, so a word that the extractor doesn't write is visible."""
+    """Launch a newly constructed pipeline on numpy inputs.
+
+    Returns (intensity, good, ctx) after the launch. make_context() fills the globals with junk, so a
+    word that the extractor doesn't write is visible."""
     gi = cp.asarray(intensity)
     gm = cp.asarray(pack_rfi_mask(good))
     ctx = make_context(pipeline)
@@ -220,8 +222,9 @@ def _check_names():
 
 
 def _check_yaml():
-    """The yaml form, with and without an array name: a bare class_name for the default name. Both survive a round
-    trip inside a sub-pipeline."""
+    """The yaml form, with and without an array name: a bare class_name for the default name.
+
+    Both survive a round trip inside a sub-pipeline."""
 
     (B, F, C, T, P) = (1, 64, 32, 2048, 512)
     g = (B, C, C, T, P)

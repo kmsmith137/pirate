@@ -37,15 +37,19 @@ _ALIGNMENT = 128
 
 
 def _global_value(name, iblock):
-    """The value that the creator of a global 'g<n>' writes in launch 'iblock' (>= 0), and what a reader
-    of the previous launch's values sees in the first launch (iblock = -1). Every dtype can represent it, and it
-    differs between consecutive launches."""
+    """The test value of a global in one launch.
+
+    This is the value that the creator of a global 'g<n>' writes in launch 'iblock' (>= 0), and what a
+    reader of the previous launch's values sees in the first launch (iblock = -1). Every dtype can
+    represent it, and it differs between consecutive launches."""
     return 0 if (iblock < 0) else 1 + (int(name[1:]) + 7*iblock) % 100
 
 
 class _Toy(GpuPythonTransform):
-    """Declares the arrays in 'decls', a list of (method, name, shape, dtype, kwargs), where 'method' is the name
-    of one of GpuTransform's four declaring methods. Keeps the PipelineArrays in 'pas', in the same order.
+    """A transform that declares the arrays in 'decls'.
+
+    'decls' is a list of (method, name, shape, dtype, kwargs), where 'method' is the name of one of
+    GpuTransform's four declaring methods. Keeps the PipelineArrays in 'pas', in the same order.
 
     A launch writes _global_value() to the globals that the toy has created, and checks the values of those that
     it has attached."""
@@ -71,8 +75,10 @@ class _Toy(GpuPythonTransform):
 
 
 class _ToyContainer(_Toy):
-    """A toy with elements. They share their parent's globals if 'own_globals' is false (as in a Pipeline),
-    and otherwise they have globals of their own (as in an RfiMaskPipeline)."""
+    """A toy with elements.
+
+    They share their parent's globals if 'own_globals' is false (as in a Pipeline), and otherwise they
+    have globals of their own (as in an RfiMaskPipeline)."""
 
     def __init__(self, decls, elements, own_globals):
         super().__init__(decls)
@@ -102,8 +108,10 @@ class _ToyContainer(_Toy):
 
 
 class _Model:
-    """What a PipelineContext should do, in python. The method declare() has the arguments of the
-    declaring methods, and returns the expected attributes of the PipelineArray."""
+    """What a PipelineContext should do, in python.
+
+    The method declare() has the arguments of the declaring methods, and returns the expected attributes
+    of the PipelineArray."""
 
     def __init__(self):
         self.scratch_pos = 0
@@ -206,8 +214,10 @@ def _toy_from_pairs(pairs):
 
 
 def random_toys(rng, model, counter, depth):
-    """A random tree of toys: returns its root. Each toy gets an attribute 'expected', with the expected
-    attributes of its PipelineArrays (from 'model')."""
+    """A random tree of toys: returns its root.
+
+    Each toy gets an attribute 'expected', with the expected attributes of its PipelineArrays (from
+    'model')."""
 
     pairs = _random_decls(rng, model, counter)
     decls = [d for (d, _) in pairs]
@@ -253,9 +263,10 @@ def _check_values(ctx, arrays, what):
 
 
 def _check_scratch(ctx, t, parents, next_value):
-    """Fills the scratch arrays of 't', and then those of its elements, one after the other. After each, the
-    scratch arrays of 't' and of the containers around it ('parents', a list as in _check_values()) should have
-    kept their values."""
+    """Fills the scratch arrays of 't', and then those of its elements, one after the other.
+
+    After each, the scratch arrays of 't' and of the containers around it ('parents', a list as in
+    _check_values()) should have kept their values."""
     mine = []
     for pa in t.pas:
         if pa.kind == 'scratch':
@@ -268,8 +279,10 @@ def _check_scratch(ctx, t, parents, next_value):
 
 
 def _check_launches(cp, rng, ctx, root, drivers):
-    """Launches the tree a few times. The toys check the values of the globals that they read (_Toy). 'drivers' is
-    the list of PipelineArrays that the driver has created, and writes after each launch."""
+    """Launches the tree a few times.
+
+    The toys check the values of the globals that they read (_Toy). 'drivers' is the list of
+    PipelineArrays that the driver has created, and writes after each launch."""
     (nbeams, nfreq, nfreq_rfi, nt, _) = _GEOMETRY
     intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
     rfi_mask = cp.zeros((nbeams, nfreq_rfi, nt // 32), dtype=cp.uint32)

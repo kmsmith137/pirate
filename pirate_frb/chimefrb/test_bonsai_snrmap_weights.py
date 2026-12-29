@@ -72,8 +72,10 @@ from .testutils import ToyGlobalSource, default_rng as _default_rng, make_contex
 
 
 def _merge_zones(config):
-    """make_random() draws up to five frequency zones; ChimeTreeAdapter needs one. Merging them
-    into one with the same channel count and band edges changes no tree."""
+    """Merge the config's frequency zones into one, as ChimeTreeAdapter needs.
+
+    make_random() draws up to five. Merging them into one with the same channel count and band edges
+    changes no tree."""
     config.zone_nfreq = [int(sum(config.zone_nfreq))]
     config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
     config.validate()
@@ -81,8 +83,9 @@ def _merge_zones(config):
 
 
 def _random_rw_kwargs(rng, config):
-    """Random arguments of BonsaiSnrmapWeights for 'config': nfreq_bins up to 16, nbins up to 8,
-    nclip0 up to 32 (bonsai's values are the maxima)."""
+    """Random arguments of BonsaiSnrmapWeights for 'config'.
+
+    They are nfreq_bins up to 16, nbins up to 8, nclip0 up to 32 (bonsai's values are the maxima)."""
     nfreq = int(config.get_total_nfreq())
     ndm0 = 1 << int(config.toplevel_tree_rank)
     return dict(nfreq_bins=int(rng.integers(1, min(16, nfreq) + 1)), nbins=int(rng.integers(1, 9)),
@@ -90,9 +93,11 @@ def _random_rw_kwargs(rng, config):
 
 
 def _first_good(ad, nbins):
-    """Per tree, per DM bin: the first chunk whose sweeps lie entirely after the end of chunk 0,
-    where the record ramps up from zero (the record is constant after that, for a constant
-    record). As in test_chime_variance_estimator._first_good(), with the DM offset."""
+    """The first chunk whose prediction is not affected by the startup, per tree and DM bin.
+
+    It is the first chunk whose sweeps lie entirely after the end of chunk 0, where the record ramps up
+    from zero (the record is constant after that, for a constant record). As in
+    test_chime_variance_estimator._first_good(), with the DM offset."""
     ret = []
     for itree in range(ad.ntrees):
         kw = ad.estimator_kwargs(itree)
@@ -112,8 +117,10 @@ def toy_variance_source(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
 
 
 def random_config_and_kwargs(rng):
-    """A random config whose blocks are a multiple of 32 samples (a rule of GpuTransform), and arguments that
-    BonsaiSnrmapWeights accepts."""
+    """A random config, and arguments that BonsaiSnrmapWeights accepts.
+
+    Returns a config whose blocks are a multiple of 32 samples (a rule of GpuTransform), and arguments
+    that BonsaiSnrmapWeights accepts."""
     from .test_chime_tree_adapter import _random_config
 
     for _ in range(500):
@@ -131,9 +138,10 @@ def random_config_and_kwargs(rng):
 
 
 def random_measured_variances(rng, base):
-    """One block's output variances, one array per tree. 'base' is the list of the trees' typical values, shape (nrows,
-    P). In a few percent of the trees and blocks, all of it is zero, or one profile (then m = 0 only in some
-    elements)."""
+    """One block's output variances, one array per tree.
+
+    'base' is the list of the trees' typical values, shape (nrows, P). In a few percent of the trees and
+    blocks, all of it is zero, or one profile (then m = 0 only in some elements)."""
     ret = []
     for b in base:
         a = b * rng.uniform(0.8, 1.25, size=b.shape)
@@ -363,10 +371,12 @@ MIN_NT_PER_WMAX = 16
 
 
 def _draw_noise_case(rng):
-    """A random small config that ChimeDedisperser and BonsaiSnrmapWeights both accept, the arguments of
-    BonsaiSnrmapWeights, the two transforms, and the convergence chunk c_conv: the first update after which
-    every Omega is a median over nt_max chunks whose sweeps see only the constant record.
-    Redrawn if the run is over budget."""
+    """A random case for _test_noise(): a small config, and the transforms built from it.
+
+    Returns a config that ChimeDedisperser and BonsaiSnrmapWeights both accept, the arguments of
+    BonsaiSnrmapWeights, the two transforms, and the convergence chunk c_conv: the first update
+    after which every Omega is a median over nt_max chunks whose sweeps see only the constant
+    record. Redrawn if the run is over budget."""
 
     for _ in range(200):
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, force_float32=True,
@@ -403,9 +413,10 @@ def _draw_noise_case(rng):
 
 
 def _draw_record(rng, nfreq_bins):
-    """The constant record entry, one variance per frequency bin, highest frequency first: a
-    slope of a factor 100 across the band, in either direction, times a factor in [0.5, 1.5]
-    per bin; in 30% of draws, a run of bins (not all of them) is zero, as masked channels are."""
+    """The constant record entry, one variance per frequency bin, highest frequency first.
+
+    It is a slope of a factor 100 across the band, in either direction, times a factor in [0.5, 1.5] per
+    bin; in 30% of draws, a run of bins (not all of them) is zero, as masked channels are."""
     slope = np.linspace(0.0, 2.0, nfreq_bins) * rng.choice([-1, 1])
     vbar = 10.0 ** slope * rng.uniform(0.5, 1.5, size=nfreq_bins)
     if (nfreq_bins > 1) and (rng.uniform() < 0.3):
@@ -416,8 +427,10 @@ def _draw_record(rng, nfreq_bins):
 
 
 def _expected(config, bsw, sigma2):
-    """The exact expectations on noise with variance sigma2[f] in channel f (highest frequency
-    first, as ChimeDedisperser's input). 'bsw' is the BonsaiSnrmapWeights. Per tree: (m_exp, w_exact, nmsq_exp), where
+    """The exact expectations on noise with a given variance per channel.
+
+    The variance is sigma2[f] in channel f (highest frequency first, as ChimeDedisperser's input). 'bsw'
+    is the BonsaiSnrmapWeights. Per tree: (m_exp, w_exact, nmsq_exp), where
 
     - m_exp, (nbins, N, P): E[m], the variance of each row from compute_detrender_free_varfine(),
       binned as ChimeTransferMatrix.binned_mean_square() bins them. If sigma2 is constant over
@@ -429,6 +442,7 @@ def _expected(config, bsw, sigma2):
       m), so it tends to E[m]^(-1/2).);
     - nmsq_exp, (ndm_wt, N, P): E[nmsq] with the weights w_exact: the mean over the cell's rows of
       var_row * w_exact^2.
+
     """
     from ..fast_varmap import compute_detrender_free_varfine
     from .test_chime_dedisperser import _row_cells
@@ -465,6 +479,7 @@ def _expected(config, bsw, sigma2):
 
 def _test_noise(rng):
     """Test 2 (module docstring): Gaussian noise through BonsaiSnrmapWeights and ChimeDedisperser.
+
     Returns a summary string."""
     import cupy as cp
 

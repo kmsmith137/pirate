@@ -1,5 +1,6 @@
-"""Numpy reference for CautiousDetrender, in float64, written for clarity rather than speed. It is the
-oracle that the CUDA implementation is tested against.
+"""Numpy reference for CautiousDetrender, in float64, written for clarity rather than speed.
+
+It is the oracle that the CUDA implementation is tested against.
 """
 
 import numpy as np
@@ -92,7 +93,9 @@ class ReferenceCautiousDetrender:
                     fbar=np.zeros(F), hbar=np.zeros(F))
 
     def uniform(self, seed, beam_id, t0):
-        """The field of random numbers u on the window of the block whose first sample is ``t0``
+        """The field of random numbers u on a block's window.
+
+        The block is the one whose first sample is ``t0``
         (:meth:`ReferenceMaskFillingJointDetrender.uniform`)."""
         return self.filler.uniform(seed, beam_id, t0)
 
@@ -107,8 +110,10 @@ class ReferenceCautiousDetrender:
         return (d, m, np.concatenate([pstate['V'], V], axis=1))
 
     def noise_model(self, V):
-        """Returns ``(vbar, w, var2)``: Vbar, the weights ``Vbar/Nhat`` of the fit (before the mask), and the variance
-        ``2 Nhat - V`` of the noise that is added to its input. All are 0 if no channel has an estimate."""
+        """The noise model of the fit, ``(vbar, w, var2)``.
+
+        Returns Vbar, the weights ``Vbar/Nhat`` of the fit (before the mask), and the variance ``2 Nhat -
+        V`` of the noise that is added to its input. All are 0 if no channel has an estimate."""
         end = (self.nt_node + self.nt_unpadded) // BLOCK - 1
         return self.filler.noise_model(V, V[None, :, end])
 
@@ -117,8 +122,10 @@ class ReferenceCautiousDetrender:
         return self.filler.fill(np.zeros_like(d) if failed else d, m, w, var2, V, u, failed)
 
     def output_variance(self, m, V, vbar, w, pstate, failed=False):
-        """Returns ``(N_out, a, fbar, hbar)``: ``N_out`` on the padded block; the factor a on the window; and the running averages
-        at the end of the unpadded block. In the postpadding, ``N_out`` keeps its last value."""
+        """The output variance and the scale factor, ``(N_out, a, fbar, hbar)``.
+
+        Returns ``N_out`` on the padded block; the factor a on the window; and the running averages at the
+        end of the unpadded block. In the postpadding, ``N_out`` keeps its last value."""
         (h, U) = (self.nt_node // BLOCK, self.nt_unpadded // BLOCK)
         g = m.reshape(self.nfreq, -1, BLOCK).mean(axis=2) * (V > 0) * (not failed)
         inv_nhat = w / vbar if (vbar > 0) else np.zeros(V.shape)

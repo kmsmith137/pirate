@@ -43,9 +43,9 @@ from .utils import transform_from_yaml_dict
 
 
 def _random_config(rng):
-    """A small config that CautiousSnrmapWeights accepts. The time cells of the weights array are shorter or longer
-    than
-    512 samples."""
+    """A small config that CautiousSnrmapWeights accepts.
+
+    The time cells of the weights array are shorter or longer than 512 samples."""
 
     config = _random_map_config(rng)
     nt = 512 * int(rng.choice([2, 4, 8]))
@@ -112,9 +112,10 @@ def _cell_dms(tree):
 
 
 def _weight_by_loops(t, itree, dc, n, p, step, history):
-    """One weight, for one step of 512 samples counted from the start of block 0. 'history' has the noise states of
-    all steps, shape (nq, 256, number of steps). Returns (weight, variance, scale), where rounding errors of the
-    variance are relative to 'scale'."""
+    """One weight, for one step of 512 samples counted from the start of block 0.
+
+    'history' has the noise states of all steps, shape (nq, 256, number of steps). Returns (weight,
+    variance, scale), where rounding errors of the variance are relative to 'scale'."""
 
     tree = t.map.response.plan.trees[itree]
     (gamma, e, ntree) = (int(tree.primary_tree_index), int(tree.early_trigger_level), t.map.response.ntree)
@@ -220,13 +221,15 @@ def _test_against_loops(rng):
 
 
 def _exact_response(t, itree, dc, n, p, t_out, nseg):
-    """The response of one output to its input noise, squared, and summed over segments of 32 samples: a cupy array
-    R[F, s] with 0 <= s < nseg.
+    """The squared response of one output to its input noise, per channel and segment.
+
+    The squared response is summed over segments of 32 samples: a cupy array R[F, s] with 0 <= s < nseg.
 
     If the input is independent noise with variance v[F,s], then the variance of the output is sum(R * v). The output
     is that of kernel p in the middle of DM cell dc, at the time 't_out', in samples from the start of block 0 (a
     multiple of the tree's downsampling factor). The input goes through the detrender, which fits splines in time and
     in frequency to one window after another, and through the dedisperser. No early triggers.
+
     """
 
     import cupy as cp
@@ -493,8 +496,10 @@ def _test_refusals():
 
 
 def test_cautious_snrmap_weights(iteration=0, rng=None):
-    """All tests of the module docstring. The first two run in every iteration. Test 3 is slow (up to 10 seconds), so it only
-    runs in the first two iterations. The yaml test computes three maps, which takes a few seconds."""
+    """All tests of the module docstring.
+
+    The first two run in every iteration. Test 3 is slow (up to 10 seconds), so it only runs in the
+    first two iterations. The yaml test computes three maps, which takes a few seconds."""
 
     rng = _default_rng(rng)
     messages = [_test_against_loops(rng), _test_exact(rng)]
