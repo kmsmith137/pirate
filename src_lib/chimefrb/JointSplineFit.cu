@@ -1,6 +1,8 @@
 #include "../../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../../include/pirate/chimefrb/JointDetrenderKernels.hpp"
 #include "../../include/pirate/chimefrb/Transform.hpp"
+#include "../../include/pirate/constants.hpp"
+#include "../../include/pirate/inlines.hpp"
 
 #include <cmath>
 #include <sstream>

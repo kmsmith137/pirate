@@ -6,75 +6,16 @@
 #include <string>
 #include <vector>
 #include <optional>
-#include <initializer_list>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
 #include "PipelineContext.hpp"
-#include "../constants.hpp"   // bytes_per_gpu_cache_line
-#include "../inlines.hpp"     // align_up()
 
 namespace pirate {
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-
-// A transform that needs per-launch workspace carves it out of the caller's 'scratch'
-// array, one sub-array after another (see ScratchLayout below). Each sub-array starts on a
-// 128-byte boundary -- constants::bytes_per_gpu_cache_line, the alignment the GPU wants for
-// a coalesced load, and the one BumpAllocator and SlabAllocator hand out -- so a sub-array
-// of 'nelts' float32 elements OCCUPIES this many. ScratchLayout::carve() is the only caller
-// in C++; the twin of this function on the python side, for containers written in python,
-// is padded_scratch_nelts() in pirate_frb/chimefrb/utils.py.
-inline long padded_scratch_nelts(long nelts)
-{
-    return align_up(nelts, constants::bytes_per_gpu_cache_line / long(sizeof(float)));
-}
-
-
-// ScratchLayout: the cursor a transform uses to lay out its per-launch workspace inside the
-// caller's 'scratch' array. It runs in two modes, so that a transform can describe its
-// layout ONCE and have both the size and the sub-arrays come out of that one description:
-//
-//   ScratchLayout lay;                  // SIZING: carve() returns an empty Array and only
-//   my_layout(lay);                     //   advances nelts(). Use it in the constructor,
-//   scratch_nelts = lay.nelts();        //   where there is no array yet.
-//
-//   ScratchLayout lay(scratch);         // CARVING: carve() returns views into 'scratch'.
-//   Scratch s = my_layout(lay);         //   Use it in launch_checked().
-//
-// Writing the layout once is the point: a size added up separately from the carving could
-// drift away from it, and a CONDITIONAL layout (GpuClipperBase, whose pieces depend on axis and
-// on (Df,Dt)) would need the same conditionals written twice, in two different forms.
-//
-// The layout function must be a function of the transform's const members only, or the two
-// passes can disagree; launch_checked() should assert nelts() == scratch_nelts to pin that.
-
-class ScratchLayout
-{
-public:
-    ScratchLayout() = default;                                  // sizing mode
-    explicit ScratchLayout(ksgpu::Array<float> &scratch);        // carving mode
-
-    // The next sub-array of the given shape, starting on a 128-byte boundary. In sizing mode
-    // the result is an EMPTY Array -- assign it, do not dereference it.
-    ksgpu::Array<float> carve(std::initializer_list<long> shape);
-
-    // The same, for a sub-array of uint32 words, such as a bit-packed RFI mask (rfi_mask.hpp).
-    // A word takes the space of one float32 element.
-    ksgpu::Array<uint> carve_words(std::initializer_list<long> shape);
-
-    // Float32 elements consumed so far, padding included. After the layout function has run
-    // in sizing mode, this is the transform's scratch_nelts.
-    long nelts() const { return _pos; }
-
-private:
-    ksgpu::Array<float> _scratch;    // empty in sizing mode
-    bool _carving = false;
-    long _pos = 0;
-};
 
 
 // GpuTransform: the base class of every chimefrb transform -- anything that a
@@ -193,7 +134,7 @@ struct GpuTransform
     // launch_checked(): the computation. Called by launch() after the checks above. Must launch
     // asynchronously on 'stream'.
     virtual void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                PipelineContext &ctx, cudaStream_t stream) const;
+                                PipelineContext &ctx, cudaStream_t stream) const = 0;
 
     // declare_arrays(): declares the arrays that the transform needs in 'ctx', by calling the methods
     // below, and keeps the PipelineArrays that they return. Called once, by the PipelineContext
@@ -245,38 +186,6 @@ struct GpuTransform
     template<typename T>
     PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::optional<std::vector<long>> &shape)
     { return _attach(ctx, name, dtype, shape); }
-
-    // ---------------------------------------------------------------------------------------------
-    //
-    // TEMPORARY: the bridge, for the C++ transforms that don't override declare_arrays() and
-    // launch_checked() yet. Such a transform says how much scratch and pstate it needs, in units of float32
-    // elements, and overrides legacy_launch_checked(). The default declare_arrays() declares these arrays,
-    // and the default launch_checked() passes them on.
-    //
-    // If uses_variance_estimates is true (the two mask fillers), then there is also a pstate array of shape
-    // (nbeams, 3, nfreq), the 'bonsai_varest' argument of legacy_launch_checked(), which is copied to a
-    // global of the same name after each launch.
-
-    GpuTransform(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi,
-                 long nt_unpadded, long nt_postpadding, long scratch_nelts, long pstate_nelts,
-                 bool uses_variance_estimates = false);
-
-    long scratch_nelts = 0;
-    long pstate_nelts = 0;
-    const bool uses_variance_estimates = false;
-
-    PipelineArray<float> pa_legacy_scratch;    // shape (scratch_nelts,)
-    PipelineArray<float> pa_legacy_pstate;     // shape (pstate_nelts,)
-    PipelineArray<float> pa_state;             // shape (nbeams, 3, nfreq)
-    PipelineArray<float> pa_legacy_varest;     // the global, same shape
-
-    virtual void legacy_launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                       ksgpu::Array<float> &bonsai_varest, ksgpu::Array<float> &pstate,
-                                       ksgpu::Array<float> &scratch, long beam_id, long t0,
-                                       cudaStream_t stream) const;
-
-    // End of the bridge.
-    // ---------------------------------------------------------------------------------------------
 
 protected:
     // The checks that launch() makes, for a subclass with another entry point.

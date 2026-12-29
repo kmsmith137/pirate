@@ -699,9 +699,8 @@ where the data are unmasked, and two runs of bonsai on the same data differ, sin
 its generator from the operating system. Pirate's random numbers are a function of the seed, the
 beam, the channel and the absolute sample index only, so its runs are reproducible, and do not
 depend on where a run starts.
-\item {\bf The variance record} is not computed inside the filler. The filler's state $(V_f, D_f,
-W_f)$ is the chain's {\em variance estimates}, an array of shape $(3, 16384)$ per beam that the
-caller owns and passes to every launch, and the caller computes the record from it on the host
+\item {\bf The variance record} is not computed inside the filler. After every block, the filler publishes
+its state $(V_f, D_f, W_f)$, an array of shape $(3, 16384)$ per beam, and the driver computes the record from it on the host
 ({\tt variance\_record\_from\_state()}), with its history in {\tt ChimeVarianceRingbuf}
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than

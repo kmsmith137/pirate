@@ -44,7 +44,7 @@ Data files &rarr; (intensity, RFI mask) &rarr; RFI chain, ending in the mask fil
 
 ## RFI chain (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). A transform may keep state from one block to the next in its persistent state (`pstate`), an array that the caller owns and passes to every launch. One that sets `uses_variance_estimates` (the mask filler) also gets the per-beam variance estimates `bonsai_varest`, of shape `(nbeams, 3, nfreq)`, also the caller's, passed whole to every element that uses it; and every launch gets the block's `beam_id` and `t0`, the absolute index of its first time sample. The chain's last element is normally a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, whose output is what is dedispersed. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. The chain's last element is normally a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, whose output is what is dedispersed, and which creates the global `bonsai_varest`, its running estimates of variance and weight per channel. `Pipeline` and `RfiMaskPipeline` read the old rf_pipelines json configs (`Pipeline.read_json_file`), and `pirate_frb cfrb json2yaml` converts one to yaml and appends the mask filler; the yaml's root records `nt_unpadded`, `nt_postpadding` and, for a chain with a mask filler, the random `seed`. Reading a chain with a mask filler takes the length of a time sample, `dt_sample` (in seconds), as an argument. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 ```{list-table}
 :widths: 36 64
@@ -54,7 +54,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - [`PipelineContext`](PipelineContext.md)
   - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from block to block, and named arrays that one transform passes to later ones.
 * - [`GpuTransform`](GpuTransform.md)
-  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the scratch and persistent-state sizes, a checked `launch()`, and reading/writing its yaml form.
+  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -64,7 +64,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
   - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection, CUDA kernels), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)
-  - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Its state is the chain's variance estimates `bonsai_varest`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
+  - *Subclass.* The mask filler, normally the chain's last element: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the global `bonsai_varest`, a copy of its state. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
@@ -161,39 +161,52 @@ Bonsai's running variance estimator, ported to python on the host: it chooses th
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
 `(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
-`launch(intensity, rfi_mask, *, scratch, bonsai_varest=None, pstate=None, beam_id=None, t0=None, stream=None)`
-(keyword-only after `rfi_mask`), which the base class supplies and which
+`launch(intensity, rfi_mask, ctx, stream=None)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
-transform normally treats them all alike. A transform that keeps state from one block to the
-next passes its size, `pstate_nelts`, to the base class, and keeps the state in `pstate`, which
-the caller owns (zeroed at the start of a stream of blocks); one that reads or writes the
-variance estimates `bonsai_varest` passes `uses_variance_estimates=True`; the `GpuPythonTransform`
-docstring says how. The ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`,
+transform normally treats them all alike. The ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`,
 `BonsaiMaskFiller` and `MaskFillingJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
-`launch_checked(intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0)` that does the work in
-cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair. Everything after `rfi_mask`
-reaches `launch_checked()` by keyword, so its parameters must have exactly those names (in any
-order); a transform that does not use them ignores them:
+`declare_arrays(ctx)` if it needs arrays of its own, a
+`launch_checked(intensity, rfi_mask, ctx)` that does the work in
+cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
 
 ```python
 class MyTransform(GpuPythonTransform):
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau):
         super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-        self.sigma = float(sigma)
+        self.tau = float(tau)
 
-    def launch_checked(self, intensity, rfi_mask, bonsai_varest, pstate, scratch, beam_id, t0):
+    def declare_arrays(self, ctx):
+        self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
+        self.pa_V = self.create_global(ctx, 'V', (self.nbeams, self.nfreq), 'float32')
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        (avg, V) = (ctx[self.pa_avg], ctx[self.pa_V])
         ...   # cupy code, in place; the pipeline's stream is current
 
     def to_yaml_dict(self):
-        return {'class_name': 'MyTransform', 'sigma': self.sigma}
+        return {'class_name': 'MyTransform', 'tau': self.tau}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
+        cls.check_yaml_keys(d, ['tau'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau=d['tau'])
+```
+
+The three kinds of arrays are described in the `PipelineContext` docstring. A transform declares scratch arrays
+with `add_scratch()`; arrays that keep their contents from block to block with `add_pstate()`; an array for
+later transforms with `create_global()`; and an array that an earlier transform has created with
+`attach_global()`. To run a chain, construct its context, and allocate it:
+
+```python
+ctx = PipelineContext(chain)
+ctx.allocate()
+for (intensity, rfi_mask, t0) in blocks:       # in time order
+    (ctx.beam_ids, ctx.t0) = ([beam_id], t0)
+    chain.launch(intensity, rfi_mask, ctx)
+    V = ctx.get_global('V')                    # valid until the next launch
 ```
 
 The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, nt_padded//32)`, one bit per sample,
@@ -206,9 +219,8 @@ the samples where `keep` is False, with `keep` at the mask's resolution,
 `ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`
 docstring states the contract (`launch_checked()` gets checked cupy arrays, views of the
 caller's, with the pipeline's stream current). `GpuPythonTransform` is plain python, in
-`pirate_frb/chimefrb/GpuPythonTransform.py`; what it inherits from the C++ base is python
-too (`launch()`, in `cpp_transforms.py`) except the argument checking, and a failed check
-raises `RuntimeError` with a message starting with your class's name
+`pirate_frb/chimefrb/GpuPythonTransform.py`. Its base class is C++, and checks the arguments of
+`launch()`: a failed check raises `RuntimeError` with a message starting with your class's name
 (`MyTransform.launch(): expected 'rfi_mask' of shape (1, 64, 2), got (1, 64, 1)`).
 Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. A class defined outside

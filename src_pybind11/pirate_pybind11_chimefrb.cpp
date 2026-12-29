@@ -783,9 +783,7 @@ void register_chimefrb_bindings(pybind11::module &m)
     // GpuPythonTransform.__init__() passes most of them by keyword, so a stale name on a reordered slot
     // would bind a value to the wrong argument.
     py::class_<GpuTransform, PyGpuTransform>(m, "GpuTransform")
-        // TEMPORARY: py::init_alias instead of py::init, since GpuTransform is not abstract while it has the
-        // bridge (see Transform.hpp). With py::init, a bare GpuTransform would not be a PyGpuTransform.
-        .def(py::init_alias<const std::string &, long, long, long, long, long>(),
+        .def(py::init<const std::string &, long, long, long, long, long>(),
             py::arg("class_name"), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"),
             py::arg("nt_unpadded"), py::arg("nt_postpadding"),
             "The C++ constructor, called by GpuPythonTransform.__init__() with the python class's\n"
@@ -798,12 +796,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
-
-        // TEMPORARY: the bridge (see Transform.hpp).
-        .def_readonly("scratch_nelts", &GpuTransform::scratch_nelts)
-        .def_readonly("pstate_nelts", &GpuTransform::pstate_nelts)
-        .def_property_readonly("pa_state", [](const GpuTransform &self) { return PipelineArray<void> (self.pa_state); })
-        .def_property_readonly("pa_legacy_pstate", [](const GpuTransform &self) { return PipelineArray<void> (self.pa_legacy_pstate); })
 
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,

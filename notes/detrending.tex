@@ -682,9 +682,10 @@ first node is frozen at the previous chunk's value and slope, and 0.987--1.000 w
 postpadding plays the same role at the end: {\tt nt\_postpadding} $\ge h$ is required so that the last unpadded
 interval is fitted with data after it.
 
-{\bf The persistent state.} {\tt pstate} holds the raw lookback of the next block: per beam, this launch's {\em input} at
-the last $h$ unpadded samples, the intensity $(N_f, h)$ as float32 and the mask words $(N_r, h/32)$, padded to a
-multiple of 32 floats. At $(N_f, N_r, h) = (16384, 1024, 512)$ this is 33.6 MB per beam. Each launch first copies the
+{\bf The persistent state} (pstate: arrays in the chain's {\tt PipelineContext} that keep their contents from launch to
+launch, and are zero before the first one) is the raw lookback of the next block: per beam, this launch's {\em input} at
+the last $h$ unpadded samples, the intensity $(N_f, h)$ as float32 and the mask words $(N_r, h/32)$.
+At $(N_f, N_r, h) = (16384, 1024, 512)$ this is 33.6 MB per beam. Each launch first copies the
 old lookback to scratch and saves the new one, before anything overwrites the intensity.
 
 {\em Why not something smaller?} The data enter the fit only through the projections
@@ -698,10 +699,10 @@ lookback's part of $u$ and $v$, about 100 times less. But these sums contain the
 lookback's weights could not change between two launches, and the lookback's residual, which the inner fit of
 \S\ref{sec:mf} needs, could not be computed.
 
-{\bf No history.} An all-zero {\tt pstate} is a fully masked lookback: $\psi_0$ and $\psi_1$ (node 0) then have no
+{\bf No history.} An all-zero pstate is a fully masked lookback: $\psi_0$ and $\psi_1$ (node 0) then have no
 valid sample and are dropped (\S\ref{sec:jd_numerics}), and the fit is that of the block alone. This is the right
-start of a stream. Since the lookback is the previous launch's input, the launches that share a {\tt
-pstate} must be consecutive blocks of one stream; a transform cannot check this, and unrelated blocks give a
+start of a stream. Since the lookback is the previous launch's input, the launches must be consecutive
+blocks of one stream; a transform cannot check this, and unrelated blocks give a
 meaningless but harmless lookback.
 
 \subsection{The normal equations}
@@ -901,7 +902,7 @@ the output rms. With 07c no fit failed on real data (\S\ref{sec:mf_validation});
 fail in strong RFI (see ``The guard'').
 
 {\bf {\tt mask\_if\_unconverged} and the counters.} With this option, a failed beam's RFI mask is cleared over the whole
-padded block (the only way {\tt GpuJointDetrender} changes the mask), and so are the mask words in its {\tt pstate}: the
+padded block (the only way {\tt GpuJointDetrender} changes the mask), and so are the mask words in its pstate: the
 next block then has no history. In 07b the option is off, and a failure is only counted. Four counters, int64 per beam
 and cumulative over the object's life, record what happens: {\tt flag\_counts}, {\tt slow\_counts}, {\tt
 iteration\_counts}, and {\tt failed\_counts} (which counts failures whatever the option is).
@@ -982,7 +983,7 @@ frequency, 6 intervals & $N_b = 14$ (16 slots) & $3\times10^{-6}$ & $2\times10^{
 \end{center}
 
 {\bf Where modes are dropped.} A mode is absent if it has no valid sample (a dead channel's time modes, a fully masked
-sample's frequency modes, the modes of an empty interval, node 0 under a zero {\tt pstate}), and dropped by the rule
+sample's frequency modes, the modes of an empty interval, node 0 under a zero pstate), and dropped by the rule
 if only a few valid samples constrain it: for example a channel with 3--16 valid samples in an interval, next to a
 gap. On the RFI-episode blocks of \S\ref{sec:bd_dropping} the rule drops up to 192 modes per window. At such samples the
 dropped mode would mostly have fitted the {\em noise} of those few samples; without it, the noise stays in the
@@ -1086,9 +1087,9 @@ puts each channel in the same interval. With the rules above, no channel sits ex
 stages 2--6 are one fit, {\tt JointSplineFit::solve()} and {\tt write\_output()}, and can be repeated with other weights:
 \begin{enumerate}
 \item {\bf Lookback swap.} {\tt jd\_window\_mask} (a warp per mask channel) builds the window's mask words -- the
-  lookback's from {\tt pstate}, then the block's {\tt rfi\_mask} --, marks each mask channel ``alive'' if it has a valid
-  sample, and saves the next lookback's words in {\tt pstate}. {\tt jd\_swap\_lookback} does the same for the intensity:
-  the old lookback goes from {\tt pstate} to a scratch array, the new one from the block to {\tt pstate}.
+  lookback's from pstate, then the block's {\tt rfi\_mask} --, marks each mask channel ``alive'' if it has a valid
+  sample, and saves the next lookback's words in pstate. {\tt jd\_swap\_lookback} does the same for the intensity:
+  the old lookback goes from pstate to a scratch array, the new one from the block to pstate.
 \item {\bf Setup.} {\tt jd\_row\_scan} (one block per beam, a warp per frequency interval) builds the compacted,
   padded row list and copies each row's cubic coefficients of $\phi$. First, the targets of atomic sums ($u$, $v$,
   $G_b$, the adjoint output, the dot-product counters) are zeroed. {\tt jd\_pack} writes the weights in row
@@ -1135,12 +1136,12 @@ stages 2--6 are one fit, {\tt JointSplineFit::solve()} and {\tt write\_output()}
   this is $d - A_t a - A_f b$ at valid samples and 0 at masked ones, on the whole padded block. Two other output forms, and
   output on the lookback, are for \S\ref{sec:mf_kernels}.
 \item {\bf Epilogue.} {\tt jd\_failure\_test} applies (\ref{eq:jd_failed}) and updates the counters. With {\tt
-  mask\_if\_unconverged}, {\tt jd\_clear\_failed} clears a failed beam's mask, in {\tt rfi\_mask} and in {\tt pstate}.
+  mask\_if\_unconverged}, {\tt jd\_clear\_failed} clears a failed beam's mask, in {\tt rfi\_mask} and in pstate.
 \end{enumerate}
 
-{\bf Workspace and concurrency.} All per-launch arrays are carved from the caller's {\tt scratch}; the tables are
-read-only. So one instance can be launched on several streams at once, with one scratch and one {\tt pstate} per
-stream.
+{\bf Workspace.} The per-launch arrays share one block of scratch memory, which the transform declares in the chain's {\tt
+PipelineContext}, and which other transforms of the chain use too ({\tt JointSplineFit::set\_scratch()} has the layout).
+A transform belongs to one context, i.e.\ to one stream of blocks.
 
 \subsection{Cost}
 \label{sec:jd_cost}
@@ -1180,7 +1181,7 @@ pseudo-inverse; it is checked against an independent dense projection ({\tt test
 
 {\bf The kernels against the reference} ({\tt test\_joint\_detrender\_kernels}, in {\tt python -m pirate\_frb
 test --cfrb}). Random chains of 3 blocks within the compiled sizes (up to 128 channels, small windows, $h$ =
-32, 64 or 128), with the kernels' {\tt pstate} against the reference on the explicit window. On {\em
+32, 64 or 128), with the kernels' pstate against the reference on the explicit window. On {\em
 well-constrained} windows (no mode below $10^{-5}$ of its scale, so the kernels drop none) the 2-norm of the
 difference must be within
 \begin{equation}
@@ -1254,11 +1255,11 @@ file & contents \\
 \item the intensity $d$ on the padded block ({\tt nt\_unpadded} + {\tt nt\_postpadding} samples), which is replaced
   in place;
 \item the RFI mask $M$, bit-packed at the mask resolution, as made by the {\tt RfiMaskPipeline};
-\item {\tt bonsai\_varest}, the running variance-estimate state $(V_f, D_f, W_f)$ of each channel, read and updated (the
-  transform sets {\tt uses\_variance\_estimates}). $V_f$ is the variance, $W_f$ follows the unmasked
-  fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler});
-\item {\tt pstate}: the raw lookback (\S\ref{sec:jd_window}), and $V$ and $W$ on the lookback's 32-sample segments;
-\item {\tt beam\_id}, {\tt t0} and the chain file's {\tt seed}, which key the counter-based random numbers, and
+\item from the previous launch, in the transform's own persistent arrays (pstate): the running variance-estimate state
+  $(V_f, D_f, W_f)$ of each channel, where $V_f$ is the variance, $W_f$ follows the unmasked
+  fraction at a limited rate, and $D_f$ is the estimator's denominator (\cfnotes{The mask filler}); the raw lookback
+  (\S\ref{sec:jd_window}); and $V$ and $W$ on the lookback's 32-sample segments;
+\item the beam ids and {\tt t0} (from the {\tt PipelineContext}) and the chain file's {\tt seed}, which key the counter-based random numbers, and
   {\tt dt\_sample}, from the chain reader;
 \item yaml parameters:
   \begin{itemize}
@@ -1275,10 +1276,10 @@ file & contents \\
 \item the intensity, replaced by $x = {\cal O} z$ on the padded block (the unpadded part goes on to dedispersion): data
   whose only weights are the slowly varying $W_{ft}$, and whose statistics do not depend on the mask (Theorem E,
   Proposition R);
-\item {\tt bonsai\_varest} after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
+\item the global array {\tt bonsai\_varest}, a copy of $(V_f, D_f, W_f)$ after the block, from which the driver keeps the variance record $W^2 V$ that the trigger
   normalization uses (bonsai's normalization, unchanged);
 \item the RFI mask, unchanged except after a failed fit;
-\item the next block's {\tt pstate}.
+\item the pstate for the next block.
 \end{itemize}
 
 {\bf The central design goal: $W$ varies slowly.} The purpose of the mask filler is to turn irregularly masked data
@@ -1309,7 +1310,7 @@ several decisions:
 
 The fit window is the lookback followed by the padded block, as in \S\ref{sec:jd_window}. For one beam:
 \begin{enumerate}
-\item {\em Lookback swap.} The raw lookback of this block comes from {\tt pstate}, and the next block's goes there, before
+\item {\em Lookback swap.} The raw lookback of this block comes from pstate, and the next block's goes there, before
   anything overwrites the intensity.
 \item {\em Fit 1}, weights $M$, on $d$. It replaces the data by the residual $r = M D_M d$, on the whole window, lookback
   included. Its only purpose is the next step.
@@ -1325,7 +1326,7 @@ The fit window is the lookback followed by the padded block, as in \S\ref{sec:jd
   The variances are those of Proposition~R(b), with $V$ in the role of $N$. Fitting $r$ instead of $d$ makes no
   difference, except in one rare case (Eq.\ (\ref{eq:proj_twice}), \S\ref{sec:bd_mismatch}).
 \item {\em Fit 3}, the outer detrender, weights $W = W_{ft}$, no mask, one pass: $x = W D_W^{(f)} D_W^{(t)} z$.
-\item {\em Epilogue}: $V$ and $W$ of the next lookback go to {\tt pstate}.
+\item {\em Epilogue}: $V$ and $W$ of the next lookback go to pstate.
 \end{enumerate}
 After fits 1 and 2, the failure rule (\ref{eq:jd_failed}) is applied. Everything runs on the GPU, without a round trip to
 the host.
@@ -1371,7 +1372,7 @@ the outer detrender's suppression of the variance (\S\ref{sec:pipeline}).
 \item {\em The median} $\bar V$ is exact: a radix select on the bits of the floats, in four passes. (With an even number of
   channels, it is the lower of the two middle values.)
 \item {\em Failures} are per-beam flags in GPU memory, which the later kernels test themselves.
-\item {\em Memory}, per beam at 16384 channels: {\tt pstate} 35.7 MB, almost all of it the raw lookback; scratch 154 MB, of
+\item {\em Memory}, per beam at 16384 channels: pstate 35.9 MB, almost all of it the raw lookback; scratch 154 MB, of
   which the fit's workspace is about 108 MB.
 \item {\em Counters}: {\tt flag\_counts}, {\tt iteration\_counts} and {\tt failed\_counts}, with a column each for fits 1
   and 2, and {\tt floored\_counts}, the number of channels at the variance floor at the block end.

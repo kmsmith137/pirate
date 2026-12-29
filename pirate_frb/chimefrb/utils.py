@@ -21,18 +21,14 @@ transform has::
                              construction
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq
-    scratch_nelts            int: float32 scratch elements launch() needs; may be 0
-    pstate_nelts             int: float32 elements of persistent state launch() needs;
-                             0 for a transform with no state between blocks
-    uses_variance_estimates  bool: whether launch() needs the variance estimates bonsai_varest
     yaml_context_keys        tuple of str (class attribute): the reader context its
                              from_yaml_dict() takes; () for most (see SERIALIZATION)
     seed                     int or None: the seed of its random numbers; None for most
     prelude_timescale        float: seconds a driver runs a cold chain before using its
                              output; 0.0 for most
 
-    launch(intensity, rfi_mask, *, scratch, bonsai_varest=None, pstate=None, beam_id=None, t0=None,
-           stream=None)                                    inherited from GpuTransform
+    declare_arrays(ctx)                                    declares the arrays that it needs
+    launch(intensity, rfi_mask, ctx, stream=None)          inherited from GpuTransform
     to_yaml_dict()                                         -> dict
     from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                                                            classmethod -> instance
@@ -51,11 +47,16 @@ treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpa
 A clipper's mask has the resolution of the intensity, so its constructor takes no
 ``nfreq_rfi``, and its factories raise unless ``nfreq == nfreq_rfi``.
 
+ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
+:class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
+transform declares its arrays in ``declare_arrays()``, which the context's constructor calls, with
+the methods ``add_scratch()``, ``add_pstate()``, ``create_global()`` and ``attach_global()`` of
+:class:`GpuTransform`. So a transform belongs to one context, and a context to one stream of blocks. A new
+stream (another beam, or data after a gap) needs a new chain and a new context.
+
 THE launch() CONTRACT. ``launch()`` is GpuTransform's; it checks everything below and
 raises RuntimeError, naming the transform, on a violation, before running the transform's
-``launch_checked()``. Everything after ``rfi_mask`` is KEYWORD-ONLY (a positional call raises
-TypeError): three of the arguments are float32 arrays and two are integers, so a positional
-call could swap them unnoticed.
+``launch_checked()``.
 
 - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
   can be anything, including NaN, at a masked sample.
@@ -63,33 +64,11 @@ call could swap them unnoticed.
   the format of :func:`pack_rfi_mask`: one bit per (beam, mask channel, time sample), and a set
   bit means good data. Each mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
-  business, stated in its docstring.
-- ``scratch`` is a REQUIRED keyword argument: a 1-d C-contiguous cupy float32 array with
-  at least ``scratch_nelts`` elements (any array, even an empty one, when scratch_nelts is
-  0), or the literal ``None``, which allocates one. There is deliberately no default, so
-  that a caller who wants the allocation says ``scratch=None`` and can see it in the call.
-  Contents on entry are ignored and on exit are garbage; a transform uses a prefix of it.
-  One call processes exactly one block. The caller is responsible for passing a
-  128-byte-aligned array, which is not checked (a cupy allocation always is): the sub-arrays a
-  transform carves out are aligned relative to the base, so a misaligned base misaligns all of
-  them.
-- ``pstate`` is the transform's PERSISTENT STATE, what it keeps from one block to the next: a
-  1-d C-contiguous cupy float32 array with at least ``pstate_nelts`` elements, read and updated
-  in place, with the alignment rule of ``scratch``. The caller owns it: one array per stream of
-  blocks (one beam's consecutive blocks, say), zeroed at the start of the stream (all zeros
-  means "no history"), and passed to every launch of that stream, in order. None is allowed
-  only when ``pstate_nelts`` is 0, and is never a fresh array: a stateful transform given None
-  raises. A container holds its elements' state in slices of its own ``pstate``
-  (:class:`GpuContainerBase`).
-- ``bonsai_varest`` holds the per-beam VARIANCE ESTIMATES (:class:`GpuTransform` has their contract):
-  a C-contiguous cupy float32 array of shape (nbeams, 3, nfreq), read and/or updated in place,
-  which the caller owns like ``pstate``. It is required, and never None, if the transform's
-  ``uses_variance_estimates`` is set, and must be None (or empty) otherwise. A container passes
-  it WHOLE to each element that uses it, rather than slicing it.
-- ``beam_id`` is the id of the block's beam 0, in [0, 2**32), and ``t0`` the absolute index of
-  the time sample ``intensity[..., 0]``, >= 0; None (the default) means unknown, which
-  ``launch_checked()`` sees as -1, and which a transform that needs them refuses.
-- No two of the five arrays may overlap.
+  business, stated in its docstring. The two arrays must not overlap.
+- ``ctx`` is the context that was constructed from the chain, and allocated. The caller sets
+  ``ctx.beam_ids``, one id per beam in [0, 2**32), and ``ctx.t0``, the absolute index of
+  the time sample ``intensity[..., 0]``, before each launch. The defaults, an empty list and -1, mean
+  "unknown", which a transform that needs them refuses.
 - ``stream`` is a cupy stream, or None for the current cupy stream. The launch is asynchronous
   on that stream; nothing synchronizes.
 
@@ -158,28 +137,12 @@ from ..utils import atomic_print
 CHIME_FREQ_RANGE = (400.0, 800.0)
 
 
-# float32 elements per 128-byte GPU cache line (constants::bytes_per_gpu_cache_line in C++).
-SCRATCH_ALIGN = 32
-
-
 def source_configs_dir():
     """``configs/chimefrb/`` in pirate's source tree: the committed RFI chains and CHIME
     dedispersion configs. ``configs/`` is not packaged, so the directory exists only in an
     editable install (as in a development workspace); a caller that may run elsewhere checks."""
     return os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
                         'configs', 'chimefrb')
-
-
-def padded_scratch_nelts(nelts):
-    """How many float32 elements a scratch sub-array of ``nelts`` OCCUPIES, once padded to a
-    128-byte boundary.
-
-    A transform that carves several sub-arrays out of one scratch array concatenates them
-    back-to-back, and each one should start on a cache line, which is what a coalesced GPU
-    load wants. Pad every piece with this, both when laying the array out and when adding up
-    ``scratch_nelts``, so the two cannot drift apart. The C++ twin is
-    ``padded_scratch_nelts()`` in include/pirate/chimefrb/Transform.hpp."""
-    return ((nelts + SCRATCH_ALIGN - 1) // SCRATCH_ALIGN) * SCRATCH_ALIGN
 
 
 # -------------------------------------------------------------------------------------------------

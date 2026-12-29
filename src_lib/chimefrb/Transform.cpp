@@ -180,68 +180,10 @@ void GpuTransform::launch(Array<float> &intensity, Array<uint> &rfi_mask, Pipeli
 
 // -------------------------------------------------------------------------------------------------
 //
-// TEMPORARY: the bridge (see Transform.hpp)
-
-
-GpuTransform::GpuTransform(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_,
-                           long nt_unpadded_, long nt_postpadding_, long scratch_nelts_, long pstate_nelts_,
-                           bool uses_variance_estimates_) :
-    class_name(class_name_),
-    nbeams(_checked_positive(class_name_, "nbeams", nbeams_)),
-    nfreq(_checked_positive(class_name_, "nfreq", nfreq_)),
-    nfreq_rfi(_checked_nfreq_rfi(class_name_, nfreq_, nfreq_rfi_)),
-    nt_unpadded(nt_unpadded_),
-    nt_postpadding(nt_postpadding_),
-    nt_padded(checked_nt_padded(class_name_, nt_unpadded_, nt_postpadding_)),
-    cuda_device_id(_current_device()),
-    scratch_nelts(scratch_nelts_),
-    pstate_nelts(pstate_nelts_),
-    uses_variance_estimates(uses_variance_estimates_)
-{ }
-
-
-void GpuTransform::declare_arrays(PipelineContext &ctx)
-{
-    if (scratch_nelts > 0)
-        pa_legacy_scratch = add_scratch<float> (ctx, "legacy_scratch", {scratch_nelts});
-    if (pstate_nelts > 0)
-        pa_legacy_pstate = add_pstate<float> (ctx, "legacy_pstate", {pstate_nelts});
-    if (uses_variance_estimates) {
-        pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
-        pa_legacy_varest = create_global<float> (ctx, "bonsai_varest", {nbeams, 3, nfreq});
-    }
-}
-
-
-void GpuTransform::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    Array<float> scratch = (scratch_nelts > 0) ? ctx[pa_legacy_scratch] : Array<float>();
-    Array<float> pstate = (pstate_nelts > 0) ? ctx[pa_legacy_pstate] : Array<float>();
-    Array<float> state = uses_variance_estimates ? ctx[pa_state] : Array<float>();
-
-    const long beam_id = ctx.beam_ids.empty() ? -1 : ctx.beam_ids[0];
-    for (size_t b = 0; b < ctx.beam_ids.size(); b++)
-        if (ctx.beam_ids[b] != beam_id + long(b))
-            throw runtime_error(class_name + ".launch(): expected consecutive beam_ids");
-
-    legacy_launch_checked(intensity, rfi_mask, state, pstate, scratch, beam_id, ctx.t0, stream);
-
-    if (uses_variance_estimates)
-        CUDA_CALL(cudaMemcpyAsync(ctx[pa_legacy_varest].data, state.data, state.nbytes(), cudaMemcpyDeviceToDevice, stream));
-}
-
-
-void GpuTransform::legacy_launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, Array<float> &bonsai_varest,
-                                         Array<float> &pstate, Array<float> &scratch, long beam_id, long t0,
-                                         cudaStream_t stream) const
-{
-    throw runtime_error(class_name + ": this transform doesn't override launch_checked()");
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
 // Declaring arrays in a PipelineContext
+
+
+void GpuTransform::declare_arrays(PipelineContext &ctx) { }
 
 
 void GpuTransform::_record_name(PipelineArrayKind kind, const string &name)
@@ -281,61 +223,6 @@ PipelineArray<void> GpuTransform::_attach(PipelineContext &ctx, const string &na
         throw runtime_error(ss.str());
     }
     return a;
-}
-
-
-// -------------------------------------------------------------------------------------------------
-//
-// ScratchLayout
-
-
-ScratchLayout::ScratchLayout(Array<float> &scratch) :
-    _scratch(scratch), _carving(true)
-{ }
-
-
-Array<float> ScratchLayout::carve(initializer_list<long> shape)
-{
-    long n = 1;
-    for (long s: shape)
-        n *= s;
-
-    Array<float> ret;
-    if (_carving) {
-        xassert_le(_pos + n, _scratch.shape[0]);
-        ret = _scratch.slice(0, _pos, _pos+n).reshape(shape);
-    }
-
-    // Advance by the PADDED size, in both modes, so that the next sub-array starts
-    // 128-byte-aligned and so that sizing and carving consume the same total.
-    _pos += padded_scratch_nelts(n);
-    return ret;
-}
-
-
-Array<uint> ScratchLayout::carve_words(initializer_list<long> shape)
-{
-    static_assert(sizeof(uint) == sizeof(float));
-
-    const Array<float> a = carve(shape);
-    if (!_carving)
-        return Array<uint>();
-
-    // A view of the same memory with a different dtype. (Array::cast() does not allow this.)
-    Array<uint> ret;
-    ret.data = reinterpret_cast<uint *>(a.data);
-    ret.ndim = a.ndim;
-    ret.size = a.size;
-    ret.aflags = a.aflags;
-    ret.base = a.base;
-
-    for (int i = 0; i < a.ndim; i++) {
-        ret.shape[i] = a.shape[i];
-        ret.strides[i] = a.strides[i];
-    }
-
-    ret.check_invariants("ScratchLayout::carve_words()");
-    return ret;
 }
 
 
