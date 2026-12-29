@@ -28,6 +28,7 @@
 //     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
 //     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
 //   - MaskFillingJointDetrender: as BonsaiMaskFiller, and launch_for_test() gets a python form.
+//   - CautiousVarianceEstimator: the same, but only with yaml_context_keys = ('dt_sample',).
 //   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
 //
 // Three classes are the exception, none of them part of the transform interface -- they are
@@ -63,6 +64,7 @@
 #include "../include/pirate/chimefrb/BadChannelMask.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
 #include "../include/pirate/chimefrb/BonsaiMaskFillingKernel.hpp"
+#include "../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../include/pirate/chimefrb/ChimeDequantizationKernel.hpp"
 #include "../include/pirate/chimefrb/ClipperAxis.hpp"
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
@@ -1229,6 +1231,118 @@ void register_chimefrb_bindings(pybind11::module &m)
             py::call_guard<py::gil_scoped_release>(),
             "Run a timing benchmark at CHIME's geometry, per stage (called via 'python -m pirate_frb\n"
             "time --cfrb')")
+        ;
+
+    // CautiousVarianceEstimator: Python injections in cpp_transforms.py (the constructor's argument
+    // checks, the yaml methods, yaml_context_keys and launch_for_test(); see the top of this file).
+    py::class_<CautiousVarianceEstimator, GpuTransform>(m, "CautiousVarianceEstimator",
+        "Estimates the noise variance V of every channel, every 32 samples, for a later transform that\n"
+        "detrends the data. ``launch()`` creates the global ``V``. It doesn't change the intensity or the\n"
+        "RFI mask.\n"
+        "\n"
+        "Per beam:\n"
+        "\n"
+        "1. The joint spline fit of :class:`GpuJointDetrender`, on the same window (the last block's\n"
+        "   last ``nt_node`` samples, then the padded block). It removes the baseline.\n"
+        "2. The mean square of the residual over the good samples, for every channel and 32 samples of\n"
+        "   the unpadded block, times ``variance_correction``.\n"
+        "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A\n"
+        "   channel keeps its V while it is masked. V = 0 means that there is no estimate yet.\n"
+        "\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator` states the operation exactly.\n"
+        "(:class:`ChimeVarianceEstimator` is something else: it is about the variance of the\n"
+        "dedisperser's output.)\n"
+        "\n"
+        "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value\n"
+        "after samples 32*s to 32*s+31 of the block, and the last value of the unpadded part is repeated\n"
+        "in the postpadding. :class:`BonsaiMaskFiller` and :class:`MaskFillingJointDetrender` create a\n"
+        "global with the same name, so a chain can have only one of the three.\n"
+        "\n"
+        "**variance_correction.** The fit removes a little noise together with the baseline, so the mean\n"
+        "square of the residual is smaller than the variance of the noise. This factor makes up for it. It\n"
+        "depends on the fit: for ``nt_node`` 512 and 6 frequency intervals, 1.0044 is right on average for\n"
+        "CHIME data. It also depends a little on the mask, and on how much the noise differs between\n"
+        "channels: in single beams it was between 1.0038 and 1.0058.\n"
+        "\n"
+        "**Failed fits.** If the fit fails as GpuJointDetrender's can (no convergence, or NaN or infinity\n"
+        "in the good data), then the whole block counts as masked: V keeps its last value, and the next\n"
+        "block gets no lookback. The RFI mask is not changed, so a later transform must have its own way to\n"
+        "detect bad data.\n"
+        "\n"
+        "**Geometry:** the rules of GpuJointDetrender. **Not reproducible bit for bit**, like\n"
+        "GpuJointDetrender.\n"
+        "\n"
+        "The times (``dt_sample``, ``variance_timescale``, ``prelude_timescale``, in seconds) are those of\n"
+        ":class:`BonsaiMaskFiller`. In particular, V averages over a time that is much shorter than\n"
+        "``variance_timescale``: 3.4 seconds for 200.\n"
+        "\n"
+        "In a yaml file, ``dt_sample`` comes from the reader. Every key is required::\n"
+        "\n"
+        "    class_name: CautiousVarianceEstimator\n"
+        "    nt_node: 512\n"
+        "    nfreq_intervals: 6\n"
+        "    variance_timescale: 200.0\n"
+        "    variance_correction: 1.0044\n"
+        "    prelude_timescale: 60.0\n"
+        "\n"
+        "Attributes (read-only):\n"
+        "\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "  :class:`GpuTransform`.\n"
+        "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``variance_timescale``,\n"
+        "  ``variance_correction``, ``prelude_timescale``, ``maxiter`` -- the constructor arguments.\n"
+        "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula);\n"
+        "  ``nt_window`` (``nt_node + nt_padded``).\n"
+        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
+        "  mean's state: V at the end of the block, and its denominator D.\n"
+        "- ``flag_counts``, ``iteration_counts``, ``failed_counts`` -- cupy int64 arrays (nbeams,): the\n"
+        "  launches whose fit was flagged, the solver's iterations, the launches whose fit failed (see\n"
+        "  GpuJointDetrender), cumulative over the object's life.\n")
+
+        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, long>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
+            py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("nt_node"), py::arg("nfreq_intervals"),
+            py::arg("variance_timescale"), py::arg("variance_correction"), py::arg("prelude_timescale"),
+            py::kw_only(), py::arg("maxiter") = JointSplineFit::max_iterations,
+            "Create a CautiousVarianceEstimator (the C++ constructor; the python one in\n"
+            "cpp_transforms.py checks the arguments first, and maps maxiter=None to the default).\n"
+            "\n"
+            "Raises:\n"
+            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+
+        .def_readonly("dt_sample", &CautiousVarianceEstimator::dt_sample)
+        .def_readonly("nt_node", &CautiousVarianceEstimator::nt_node)
+        .def_readonly("nfreq_intervals", &CautiousVarianceEstimator::nfreq_intervals)
+        .def_readonly("variance_timescale", &CautiousVarianceEstimator::variance_timescale)
+        .def_readonly("variance_correction", &CautiousVarianceEstimator::variance_correction)
+        .def_readonly("prelude_timescale", &CautiousVarianceEstimator::prelude_timescale)
+        .def_readonly("maxiter", &CautiousVarianceEstimator::maxiter)
+        .def_readonly("var_weight", &CautiousVarianceEstimator::var_weight)
+        .def_readonly("nt_window", &CautiousVarianceEstimator::nt_window)
+        .def_readonly("flag_counts", &CautiousVarianceEstimator::flag_counts)
+        .def_readonly("iteration_counts", &CautiousVarianceEstimator::iteration_counts)
+        .def_readonly("failed_counts", &CautiousVarianceEstimator::failed_counts)
+        .def_property_readonly("pa_state", [](const CautiousVarianceEstimator &self) { return PipelineArray<void> (self.pa_state); })
+
+        .def("launch_for_test",
+            [](const CautiousVarianceEstimator &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr, const Array<int> &force_fail) {
+                return self.launch_for_test(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr), force_fail);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"),
+            py::call_guard<py::gil_scoped_release>())
+
+        .def("launch_timed",
+            [](const CautiousVarianceEstimator &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+               uintptr_t stream_ptr) {
+                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
+            py::call_guard<py::gil_scoped_release>(),
+            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
+            "the stages' durations in milliseconds (names: stage_names()).")
+
+        .def_static("stage_names", &CautiousVarianceEstimator::stage_names)
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument

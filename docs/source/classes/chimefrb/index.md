@@ -72,6 +72,8 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
   - *Subclass.* The other mask filler, in place of a `GpuJointDetrender` and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Not part of the old code; its numpy reference is `ReferenceMaskFillingJointDetrender`.
+* - &emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)
+  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask. Not part of the old code; its numpy reference is `ReferenceCautiousVarianceEstimator`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two ported clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -171,7 +173,7 @@ checks its arguments before running the transform's `launch_checked()`, and it r
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. The ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`,
-`BonsaiMaskFiller` and `MaskFillingJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+`BonsaiMaskFiller`, `MaskFillingJointDetrender` and `CautiousVarianceEstimator` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `declare_arrays(ctx)` if it needs arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in
@@ -325,6 +327,7 @@ BonsaiMaskFiller
 BonsaiMaskFillingKernel
 BonsaiRunReader
 BonsaiSnrmapWeights
+CautiousVarianceEstimator
 ChimeDedisperser
 ChimeDequantizationKernel
 ChimeOfflineDedisperser

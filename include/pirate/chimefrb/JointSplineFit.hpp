@@ -39,8 +39,9 @@ private:
 
 
 // JointSplineFit: the joint time + frequency spline fit, for the transforms that are built on it:
-// GpuJointDetrender (JointDetrender.hpp, one fit per launch) and MaskFillingJointDetrender
-// (MaskFillingJointDetrender.hpp, three). Not a transform itself. It owns what the fits of one
+// GpuJointDetrender (JointDetrender.hpp, one fit per launch), MaskFillingJointDetrender
+// (MaskFillingJointDetrender.hpp, three) and CautiousVarianceEstimator (CautiousVarianceEstimator.hpp,
+// one). Not a transform itself. It owns what the fits of one
 // geometry share: the geometry checks, the tables, the layout of the workspace and the launch
 // sequence of the kernels (JointDetrenderKernels.cu). See JointDetrender.hpp for what is fitted,
 // and notes/detrending.tex for the theory.

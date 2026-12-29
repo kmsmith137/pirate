@@ -1840,6 +1840,22 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('invisibility: boxcars compared', round(100 * sum(r['safe'] for r in recs)), 100 * len(recs), (60, 100),
              'the others touch a sample whose frequency fit may drop a mode')
 
+    # ---- The variance estimator with a spline fit (test_cautious_variance_estimator)
+
+    from ..chimefrb import test_cautious_variance_estimator as cvt
+
+    rep.section('chimefrb.test_cautious_variance_estimator: random_estimator_problem(), check_estimator_chain()',
+                subtitle=f'the windows of {nwin} chains through the kernels', consumer='test --cfrb: test_cautious_variance_estimator')
+    recs = []
+    for _ in range(nwin):
+        cvt.check_estimator_chain(cvt.random_estimator_problem(rng), measure=recs)
+    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (45, 90), 'the sums of squares are compared with the reference')
+    rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (2, 20), 'the fit fails, V is held')
+    rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (1, 20), 'the same')
+    rep.rate('a well-constrained window whose lookback was dropped', sum(r['well'] and r['look_dropped'] for r in recs), len(recs), (3, 30),
+             'the block after a failure')
+    rep.rate('a sum of squares that overflows', sum(r['overflow'] for r in recs), len(recs), (3, 20), 'the segment counts as masked')
+
     # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
 
     nlarge = max(1, nwin // 4)

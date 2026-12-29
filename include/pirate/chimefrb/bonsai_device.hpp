@@ -2,8 +2,8 @@
 #define _PIRATE_CHIMEFRB_BONSAI_DEVICE_HPP
 
 // Device functions shared by the kernels that run bonsai's variance estimator: mask_filling_kernel()
-// (BonsaiMaskFillingKernel.cu) and MaskFillingJointDetrender.cu. Internal: for inclusion in .cu
-// files only. The algorithm is described in BonsaiMaskFillingKernel.hpp.
+// (BonsaiMaskFillingKernel.cu), MaskFillingJointDetrender.cu and CautiousVarianceEstimator.cu. Internal: for
+// inclusion in .cu files only. The algorithm is described in BonsaiMaskFillingKernel.hpp.
 
 #include <cstdint>
 #include <cuda_runtime.h>

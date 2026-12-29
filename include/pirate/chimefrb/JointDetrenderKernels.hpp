@@ -3,7 +3,7 @@
 
 // Internal interface to the CUDA kernels of the joint spline fit (JointDetrenderKernels.cu), for
 // JointSplineFit.cu, which runs them, and for the transforms built on it (JointDetrender.cu,
-// MaskFillingJointDetrender.cu). Nothing else should include this.
+// MaskFillingJointDetrender.cu, CautiousVarianceEstimator.cu). Nothing else should include this.
 
 #include <cuda_runtime.h>
 

@@ -48,7 +48,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender,
-                             BonsaiMaskFiller, MaskFillingJointDetrender,
+                             BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator,
                              PipelineArray, PipelineContext)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
@@ -86,6 +86,9 @@ from .ReferenceJointDetrender import ReferenceJointDetrender
 # The numpy reference of the detrender that also fills the mask: the joint detrender's fits, bonsai's
 # variance estimator and simulated noise, combined so that the output does not depend on the mask.
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
+
+# The numpy reference of the running variance per channel: the joint detrender's fit, and bonsai's variance estimator.
+from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform).

@@ -72,15 +72,15 @@ Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevCli
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
 `GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and
-`MaskFillingJointDetrender` (below), and the container classes
+`MaskFillingJointDetrender` (below), `CautiousVarianceEstimator` (not a port), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
-C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender` and the two mask fillers,
-and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
+C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`, `CautiousVarianceEstimator`
+and the two mask fillers, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:

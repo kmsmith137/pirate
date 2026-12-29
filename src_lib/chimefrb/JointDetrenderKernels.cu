@@ -1,5 +1,5 @@
-// CUDA kernels of the joint spline fit (JointSplineFit.hpp), which GpuJointDetrender and
-// MaskFillingJointDetrender are built on. They are a port of the GPU proof of
+// CUDA kernels of the joint spline fit (JointSplineFit.hpp), which GpuJointDetrender,
+// MaskFillingJointDetrender and CautiousVarianceEstimator are built on. They are a port of the GPU proof of
 // concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
 // tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback kept in
 // pstate, and the output written on the whole block.
