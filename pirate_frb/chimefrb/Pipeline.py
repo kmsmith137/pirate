@@ -25,7 +25,7 @@ class Pipeline(GpuContainerBase):
     block from the data source (four 1024-sample AssembledChunks for the production chain, whose
     clippers need 4096 samples) is the caller's job; the pipeline knows nothing about streams
     of chunks. A chain of transforms without pstate arrays (as in the production chain
-    configs/chimefrb/rfi_21_03_07.yml, up to its mask filler) run block by block reproduces the old
+    configs/chimefrb/pipeline_fake_bonsai_original.yml, up to its mask filler) run block by block reproduces the old
     streaming pipeline exactly, provided ``nt_postpadding`` is 0 and ``nt_unpadded`` is the old clippers'
     ``nt_chunk`` (a clipper's chunk is the block) and a multiple of the polynomial detrenders'.
 

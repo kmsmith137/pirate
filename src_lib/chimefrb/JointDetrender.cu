@@ -132,7 +132,7 @@ void GpuJointDetrender::launch_weighted_for_test(Array<float> &intensity, Array<
 
 void GpuJointDetrender::time_selected()
 {
-    // The two positions of the joint detrender in rfi_21_03_07b.yml: the top level (16384 channels,
+    // Two positions of the joint detrender in CHIME's pipelines: the top level (16384 channels,
     // 1024 mask channels) and inside the RfiMaskPipeline (1024 channels, one per mask channel). One
     // beam, CHIME's block (4096 samples + 1024 of postpadding, nt_node 512, 6 frequency intervals).
     // Two masks: all valid, and a synthetic one (90% valid at random per 16-sample run, 10% of

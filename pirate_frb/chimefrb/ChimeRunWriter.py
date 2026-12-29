@@ -46,8 +46,8 @@ class ChimeRunWriter:
         ----------
         rundir : str
             An existing directory.
-        config : DedispersionConfig
-            The dedisperser's. It fixes the shapes, and goes into ``snrmap.asdf``.
+        config : ChimePipelineConfig
+            Its dedispersion config fixes the shapes. The three texts go into ``snrmap.asdf``.
         nchunks : int
             Chunks to be written.
         weights : BonsaiSnrmapWeights
@@ -62,7 +62,8 @@ class ChimeRunWriter:
 
         self.rundir = rundir
         self.nchunks = int(nchunks)
-        self.trees = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees      # the minimal plan (no GPU)
+        dd_config = config.dedispersion_config
+        self.trees = DedispersionPlan(dd_config, mega_ringbuf=False, gpu_kernels=False).trees      # the minimal plan (no GPU)
         self._arrays = {key: [] for key in ('weights', 'nmsq', 'mask', 'omega', 'm', 'vhat')}
 
         def mm(key, itree, dtype, shape):
@@ -86,11 +87,11 @@ class ChimeRunWriter:
         # Created last, so that nothing above can fail with the file open. (If the constructor
         # fails, the npy files are left behind, but a run directory without manifest.json is
         # not a run.)
-        self._snrmap = SnrMapWriter(os.path.join(rundir, 'snrmap.asdf'), config, self.nchunks,
+        self._snrmap = SnrMapWriter(os.path.join(rundir, 'snrmap.asdf'), dd_config, self.nchunks,
                                     beam_id=beam_id, ichunk_first=ichunk_first, ichunk_producer_start=ichunk_first,
                                     seq_per_frb_time_sample=seq_per_frb_time_sample, dt_ns_per_seq=dt_ns_per_seq,
                                     unix_ns_at_seq_0=unix_ns_at_seq_0, xengine_metadata_yaml=None,
-                                    input_path=input_path)
+                                    input_path=input_path, pipeline_yaml=config.pipeline_yaml, rfi_yaml=config.rfi_yaml)
 
     def write_chunk(self, ichunk, ctx):
         """Copy chunk 'ichunk' to the files: its ``coarse_snr`` and ``argmax_token``, the weights

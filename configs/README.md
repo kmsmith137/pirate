@@ -17,56 +17,10 @@ documentation snapshots (do not edit them by hand; regenerate by running
   to the grouper at gRPC-handshake time. Use `-c` to also show the config and
   `-t` for plan-construction timing; the default output is reproducible.
 
-- **`chimefrb/`** -- RFI transform chains for the chimefrb port (`pirate_frb.chimefrb`),
-  in the yaml format that `Pipeline.read_yaml_file()` reads. A file records the chain's time
-  geometry as two keys at its root: `nt_unpadded`, the block length (4096 for CHIME), and
-  `nt_postpadding`, the samples after each block that the chain also sees as context (0 if
-  absent; see `GpuTransform`). The reader takes the rest of the geometry, `nbeams`, `nfreq` and
-  `nfreq_rfi` (the channels of the RFI mask), which for CHIME data are 1, 16384 and 1024; its
-  `nt_unpadded` / `nt_postpadding` arguments, and the commands' `--nt-unpadded` /
-  `--nt-postpadding` flags, override the file's keys. A chain that ends in a mask filler, as the
-  chains here do, also needs the reader's `dt_sample` argument (the length of a time sample in
-  seconds; the commands take it from the data or the config), and has its random seed as a third
-  root key, `seed`, which the reader's `seed` argument (and `run_acq --seed`) overrides.
-
-  `rfi_21_03_07.yml` is the RFI chain that the old CHIME FRB
-  search ran on 2021-03-07, converted from its rf_pipelines json, followed by the mask filler
-  that bonsai ran after it (`BonsaiMaskFiller`, with bonsai's production timescales); the first
-  line of the file records the exact command that produced it. To time it on the GPU (`--nfreq` and
-  `--nfreq-rfi` default to CHIME's, and the time geometry comes from the file):
-
-  ```
-  pirate_frb cfrb time_pipeline configs/chimefrb/rfi_21_03_07.yml --nbeams 1 8
-  ```
-
-  `rfi_21_03_07b.yml` is the same chain with each of its two detrender pairs (`GpuPolynomialDetrender` in time, then
-  `GpuSplineDetrender` in frequency) replaced by one `GpuJointDetrender`, and a postpadding of
-  1024 samples, which the joint detrender needs. Its parameters are chosen to match the pair:
-  time nodes every 512 samples (the polynomial detrender's half-power frequency) and 6
-  frequency intervals (the spline detrender's bins), and no masking of unconverged beams.
-
-  `rfi_21_03_07c.yml` is `rfi_21_03_07b.yml` with its last two elements changed: the
-  `GpuJointDetrender` at 16384 channels and the `BonsaiMaskFiller`, are replaced by one
-  `MaskFillingJointDetrender`, with the same splines and timescales, whose output does not depend
-  statistically on the RFI mask. Its two other parameters are the variance
-  floor (0.02 of the median over channels), and `mask_if_unconverged: true`.
-
-  `rfi_21_03_07d.yml` is `rfi_21_03_07c.yml` with four
-  `GpuNestedBoxClipper`s before the `RfiMaskExtractor`, which mask weak RFI such as digital TV.
-  `notes/chimefrb.md` says what each is for, and what was
-  found in tests.
-
-  `python -m pirate_frb test --cfrb` builds every chain here at CHIME's channel counts and checks
-  that it writes back the file's own contents. So after a change of the format, or of a transform's
-  parameters, the files must be edited.
-
-  `dedisperser_nosb.yml` and `dedisperser_sb.yml` are dedispersion configs (the format of
-  `dedispersion/` below) for `ChimeDedisperser`, which dedisperses one beam of CHIME data
-  with pirate's kernels. Their trees are those of `dedispersion/chime.yml`, in float32, at
-  CHIME's 0.98304 ms sample, 4096-sample chunks and one beam, with the ring buffer entirely
-  on the GPU; each field that differs from `chime.yml` has a comment saying why.
-  `dedisperser_nosb.yml` has no frequency subbands, and `dedisperser_sb.yml` has three
-  overlapping half-bands plus the full band.
+- **`chimefrb/`** -- the pipelines that search saved CHIME data (`pirate_frb.chimefrb`). Each is described by three
+  files: a pipeline file, an rfi file and a dedispersion config. Used by `pirate_frb cfrb run_acq`, `time_pipeline` and
+  `reproduce_rfimask`. [`chimefrb/README.md`](chimefrb/README.md) says what each file is, how it was made, and what must be
+  changed together.
 
 - **`dedispersion/`** -- GPU dedispersion pipeline configs (frequency zones, tree rank,
   downsampling levels, peak-finding parameters, batching, etc., and an optional `grouper:`

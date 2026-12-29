@@ -1,16 +1,14 @@
-"""The 'pirate_frb cfrb reproduce_rfimask' subcommand: rerun an acquisition's RFI chain on
-the GPU, with ChimePipeline, and compare the mask with the one the CHIME L1 server
+"""The 'pirate_frb cfrb reproduce_rfimask' subcommand: rerun an acquisition's RFI removal, given as an rfi
+file, on the GPU, with ChimePipeline, and compare the mask with the one the CHIME L1 server
 saved in real time.
 
 The GPU counterpart of misc/chimefrb/01-reproduce-rfimask.py, which does the same with the
 old code, and whose file rules and report format this follows so that the two read side by
 side: the files must be consecutive, they are trimmed at either end to whole blocks aligned
 the way the L1 server aligned them, and the result is the fraction of mask samples in each
-of the four (saved, new) x (masked, unmasked) combinations. With a chain whose nt_postpadding is
-not 0, the last block has no postpadding and is not processed (see ChimePipeline): its
-files are listed, and not compared. A chain that ends in a mask filler (as those in
-configs/chimefrb/ do) runs it too, at the files' sample length; it does not change the masks, which
-are taken before it.
+of the four (saved, new) x (masked, unmasked) combinations. With postpadding, the last block
+is not processed, since it has none (see ChimePipeline): its
+files are listed, and not compared.
 """
 
 import os
@@ -86,14 +84,13 @@ def _unpack(packed):
     return np.unpackbits(packed, axis=1, bitorder='little').astype(bool)
 
 
-def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_postpadding=None, nfiles=0,
+def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postpadding=0, nfiles=0,
                       nthreads=4, gpu=0, pinned=False, verbose=False):
-    """Run the comparison; returns the exit status (0 identical, 2 different). The chain's time
-    geometry is the file's (its root keys), with 'nt_unpadded' and 'nt_postpadding' overriding it
-    if not None, and its sample length (for a mask filler) that of the first file. The files of
-    the last block are not compared if the chain has postpadding."""
+    """Run the comparison; returns the exit status (0 identical, 2 different). 'rfi_file' has an
+    RfiMaskPipeline, in yaml. The default block length is the L1 server's. The files of
+    the last block are not compared if there is postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, Pipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from ..core import SlabAllocator
 
@@ -108,10 +105,9 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     # so the chain is built on the GPU it will run on.
     import cupy as cp
     with cp.cuda.Device(gpu):
-        chain = Pipeline.read_yaml_file(yaml_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse,
-                                        nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                        dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT)
-    (nt_unpadded, nt_postpadding) = (chain.nt_unpadded, chain.nt_postpadding)
+        chain = RfiMaskPipeline.read_yaml_file(rfi_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse,
+                                               nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                                               dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = nt_unpadded // md.nt
@@ -121,7 +117,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
     paths = [os.path.join(acqdir, name) for name in names]
     atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
-    atomic_print(f'Chain: {yaml_file} at (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1,'
+    atomic_print(f'Chain: {rfi_file} at (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1,'
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {chunks_per_block}'
                  f' chunks of {md.nt} samples per block')
     if nt_postpadding > 0:
@@ -135,7 +131,7 @@ def reproduce_rfimask(acqdir, yaml_file, prescale=1.0, nt_unpadded=None, nt_post
         stream = cp.cuda.Stream(non_blocking=True)
     pipe = ChimePipeline(chain, prescale, stream=stream, cuda_device_id=gpu)
     if not pipe.has_rfimask:
-        raise ValueError(f'{yaml_file}: the chain has no RfiMaskExtractor, so there is no RFI mask to compare. Add one at'
+        raise ValueError(f'{rfi_file}: the chain has no RfiMaskExtractor, so there is no RFI mask to compare. Add one at'
                          f' the point of the chain where the mask is to be taken')
 
     # The producer: files -> chunks -> the driver, passing each file's saved mask to the

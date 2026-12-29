@@ -108,6 +108,9 @@ class _Case:
             'xengine_metadata_yaml': None,
             'input_path': None,
         }
+        if rng.integers(2):       # else not given
+            self.kw['pipeline_yaml'] = "# a comment: 1\nclass_name: ChimePipeline\n\n  - {include: rfi}   # another\t'comment' \u00e9\n"
+            self.kw['rfi_yaml'] = None if rng.integers(2) else 'class_name: RfiMaskPipeline\ntransforms: []'
         if rng.integers(2):
             self.kw['unix_ns_at_seq_0'] = max(self.kw['unix_ns_at_seq_0'], 1)
             self.kw['xengine_metadata_yaml'] = make_xmd(self.config, [beam_id], timing | {'unix_ns_at_seq_0': self.kw['unix_ns_at_seq_0']}).to_yaml_string()
@@ -174,6 +177,7 @@ def _check_read_back(path, case, rng):
         (kw['beam_id'], kw['ichunk_first'], case.nchunks, kw['ichunk_producer_start'])
     assert r.timing == {k: kw[k] for k in ('seq_per_frb_time_sample', 'dt_ns_per_seq', 'unix_ns_at_seq_0')}
     assert r.xengine_metadata_yaml == kw['xengine_metadata_yaml']
+    assert (r.pipeline_yaml, r.rfi_yaml) == (kw.get('pipeline_yaml'), kw.get('rfi_yaml'))
 
     # xengine_metadata(): the stored one, or one made up from the beam id and timing.
     xmd = r.xengine_metadata()

@@ -1,0 +1,54 @@
+# The version of pipeline_fake_bonsai.yml that is closest to the old CHIME search: its two detrenders and bonsai's mask
+# filler, after the RFI removal of 2021-03-07. For comparisons with the old search. Two runs give identical results, bit
+# for bit, unlike the pipelines with a joint detrender.
+#
+#   pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai_original.yml ACQDIR --outdir OUTDIR \
+#       --dedispersion configs/chimefrb/dedisperser_nosb.yml
+#
+# README.md in this directory explains the format, and says what must be changed together.
+
+class_name: ChimePipeline
+
+default_files:                          # relative to the directory of this file
+  rfi: rfi_21_03_07_original.yml        # --rfi FILE overrides it
+  dedispersion: null                    # no default: --dedispersion FILE is required
+
+# Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. No samples after the block, since
+# the old search had none. (So an rfi file with a GpuJointDetrender can't be used without changing this.)
+nt_unpadded: 4096
+nt_postpadding: 0
+
+seed: 0                                 # of the noise that replaces masked samples (--seed N overrides it)
+
+transforms:
+
+# Finds the bad samples, and masks them.
+- {include: rfi}
+
+# Subtracts a polynomial in time from each channel, then a spline in frequency from each time sample. The parameters are those
+# of the old search.
+- class_name: GpuPolynomialDetrender
+  polydeg: 4                            # degree of the polynomial
+  epsilon: 0.01                         # where the good samples barely constrain the fit, all 1024 samples are masked
+  nt_chunk: 1024                        # samples that are fitted together
+  axis: time
+- class_name: GpuSplineDetrender
+  nbins: 6                              # intervals of the spline
+  epsilon: 0.0003                       # strength of the regularization
+  axis: freq
+
+# Replaces masked samples by noise, and multiplies each channel by a slowly varying weight. Creates V and W (variance and
+# weight).
+- class_name: BonsaiMaskFiller
+  variance_timescale: 200.0             # bonsai's three timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
+  reweighting_timescale: 400.0
+  prelude_timescale: 400.0              # equal to the reweighting timescale
+
+# The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
+- class_name: BonsaiSnrmapWeights
+  nfreq_bins: 16                        # frequency bins in which the variance is recorded
+  nbins: 8                              # DM bins per tree
+
+# Dedispersion and peak finding, as described by the dedispersion file.
+- class_name: ChimeDedisperser
+  output_variance: true                 # measure the variance of the output, which BonsaiSnrmapWeights needs

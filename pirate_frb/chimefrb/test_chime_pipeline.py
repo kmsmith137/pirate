@@ -687,7 +687,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
-    chain = Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)])
+    chain = RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
     try:
@@ -699,16 +699,13 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
                 with open(os.path.join(d, f'chunk_{ichunk0 + k:08d}.msg'), 'wb') as f:
                     f.write(c.to_msgpack(rng=rng))
 
-            # The file's root keys carry the chain's time geometry; half of the time the
-            # arguments repeat it.
-            path = os.path.join(d, 'chain.yml')
+            path = os.path.join(d, 'rfi.yml')
             chain.write_yaml_file(path)
-            geometry = dict(nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding) if (rng.uniform() < 0.5) else {}
             out = []
 
             def target():
                 try:
-                    out.append(reproduce_rfimask(d, path, nthreads=nthreads, gpu=gpu, **geometry))
+                    out.append(reproduce_rfimask(d, path, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, nthreads=nthreads, gpu=gpu))
                 except BaseException as e:
                     out.append(e)
 
@@ -733,8 +730,8 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
         err = run(nfreq, chain)
         assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
-        err = run(nfreq_coarse, Pipeline([RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0)], nfreq)]))
-        assert isinstance(err, ValueError) and ('chain.yml: the chain has no RfiMaskExtractor' in str(err)), \
+        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0)], nfreq))
+        assert isinstance(err, ValueError) and ('rfi.yml: the chain has no RfiMaskExtractor' in str(err)), \
             f'test_reproduce_rfimask: expected a ValueError about the missing extractor, got {err!r}'
     finally:
         shutil.rmtree(d, ignore_errors=True)

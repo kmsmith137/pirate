@@ -34,7 +34,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     :meth:`ChimePipeline.get_rfimask`. A chain can have several extractors with different array names, e.g. to
     compare the masks at different points of the chain.
 
-    In a chain file, ``array_name`` can be omitted if it is the default.
+    In a yaml file, ``array_name`` can be omitted if it is the default.
 
     Attributes (read-only):
 

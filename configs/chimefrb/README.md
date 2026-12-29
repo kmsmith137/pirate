@@ -1,0 +1,240 @@
+# configs/chimefrb/
+
+The CHIME pipelines: searches of saved CHIME data with pirate's code (`pirate_frb.chimefrb`). All files here are written and
+edited by hand. Nothing generates them. This page says what each file is, how it was made, and what to do when something
+changes.
+
+Contents: how the files fit together; the files, one by one; what must be changed together; what to run after a change;
+older names.
+
+## How the files fit together
+
+A pipeline is a list of steps ("transforms") that process the data on the GPU, one block of 4 seconds after another. Three
+yaml files describe it:
+
+| kind | what it has | files |
+|---|---|---|
+| **pipeline file** | the list of transforms, the length of a block, the random seed | `pipeline_*.yml` |
+| **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
+| **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
+
+The pipeline file refers to the other two. The rfi file takes the place of the line `{include: rfi}` in its list of transforms.
+The dedispersion file is used by the transforms that need it.
+
+```
+pipeline file                          rfi file
+  {include: rfi}         <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
+  detrender and mask filler
+  BonsaiSnrmapWeights    <-----------  dedispersion file
+  ChimeDedisperser       <-----------
+```
+
+To search a directory of data files:
+
+```
+pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdir OUTDIR \
+    --dedispersion configs/chimefrb/dedisperser_nosb.yml
+```
+
+- The pipeline file has a default for the rfi file (`default_files`), and `--rfi FILE` overrides it. There is no default for the
+  dedispersion file.
+- `--seed N` overrides the seed.
+- The texts of the three files are stored in the results (`manifest.json` and `snrmap.asdf`), so a run always says what it was
+  made with.
+
+Each transform is a python or C++ class, and `class_name` is its name. The other keys of an entry are the parameters. All of
+them are required, and unknown ones are refused. What they mean is in the docstring of the class, e.g.
+`python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
+docstring of `ChimePipelineConfig`.
+
+**Which one should I use?** `pipeline_fake_bonsai.yml`, with `dedisperser_nosb.yml` (no frequency subbands) or
+`dedisperser_sb.yml` (with subbands). The other two pipelines are for comparisons:
+
+| pipeline file | detrending and mask filling | default rfi file |
+|---|---|---|
+| `pipeline_fake_bonsai.yml` | one transform, `MaskFillingJointDetrender` | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_fake_bonsai_joint_detrender.yml` | `GpuJointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
+
+("Bonsai" is the CHIME search code of 2018. These pipelines use its method for the variance estimates and the weights, hence
+"fake-bonsai".)
+
+## The files, one by one
+
+### `rfi_21_03_07_original.yml`
+
+**What it is.** The RFI removal that the CHIME search ran on 2021-03-07: a list of bad channels, 6 rounds of 9 clippers, two
+detrenders, 6 more rounds of 9 clippers, and the point where the RFI mask is taken (`RfiMaskExtractor`).
+
+**When to use it.** To reproduce the RFI masks that CHIME saved in its data files (`pirate_frb cfrb reproduce_rfimask ACQDIR
+configs/chimefrb/rfi_21_03_07_original.yml`), or for a search as close as possible to the old one.
+
+**How to create it.** It is a conversion of the json file that the old search used. This needs a GPU:
+
+```
+pirate_frb cfrb json2yaml -w 130 \
+    misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json > new_file.yml
+```
+
+Then write a comment at the top that says what the file is, and keep the first line, which has the command. Don't edit
+anything else: if this file changes, it is no longer the original.
+
+The command prints messages to the terminal, which are expected. It skips some parts of the json file, which don't change the
+data (`mask_counter`, `chime_slow_pulsar_writer`). It assumes the band 400 to 800 MHz, which the json file doesn't have. And it leaves out
+the two detrenders after the RFI removal, since they belong in a pipeline file: they are in
+`pipeline_fake_bonsai_original.yml`.
+
+### `rfi_21_03_07_nested_box.yml`
+
+**What it is.** The same bad channels and the same 108 clippers, with another detrender between them, and four more clippers at
+the end. These find RFI that is too weak for single samples, such as digital TV. `notes/chimefrb.md` (search for `GpuNestedBoxClipper`)
+says how they were tested, and what they cost: some bright pulses, and most of the signal of the pulsar B0329+54.
+
+**When to use it.** By default. It needs a pipeline with a postpadding of at least 512 samples, which in practice means
+`nt_postpadding: 1024` (see "What must be changed together").
+
+**How to create it.** Start from a copy of `rfi_21_03_07_original.yml`.
+
+1. In the middle of the list, between the clippers with `two_pass: true` and those with `two_pass: false`, there are two
+   detrenders: a `GpuPolynomialDetrender`, followed by a `GpuSplineDetrender`. Replace the two lines by this one:
+
+   ```
+   - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6, mask_if_unconverged: false}
+   ```
+
+   It fits smooth splines in time and in frequency together, where the two old detrenders work one after the other. The
+   parameters are chosen to remove nearly the same signals as the old ones:
+
+   - `nt_node: 512`, the distance between the nodes of the splines in time, in samples. A slow variation in time is then
+     suppressed by half (in power) at the same frequency as by the old polynomials (degree 4, on 1024 samples), within 1%.
+   - `nfreq_intervals: 6`: the splines in frequency are those of the old spline detrender (`nbins: 6`).
+   - `mask_if_unconverged: false`: if the fit fails, its result is used anyway. (`true` would mask the whole block.)
+
+2. At the end of the list, insert four lines before the `RfiMaskExtractor`, in this order:
+
+   ```
+   - {class_name: GpuNestedBoxClipper, outer: [16, 16], inner: [16, 1], sigma: 4.5, lags: null, memory: [60.0, 0.003]}
+   - {class_name: GpuNestedBoxClipper, outer: [64, 64], inner: [64, 4], sigma: 4.5, lags: null, memory: [60.0, 0.003]}
+   - {class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 64], sigma: 7.0, lags: null, memory: null}
+   - {class_name: GpuNestedBoxClipper, outer: [16, 1024], inner: [4, 4], sigma: 4.5, lags: [3, 12], memory: null}
+   ```
+
+   Each one masks boxes of `outer` channels and samples, if the sums over the `inner` boxes don't look like independent noise. Here,
+   a channel is one of the 1024 channels of the RFI mask.
+
+   - The first two have small boxes, for broadband RFI, and for short bursts that come back. With `memory`, a box is only masked if RFI
+     was found repeatedly in this part of the band, over about 60 seconds. This spares single bright pulses.
+   - The other two have boxes of 1 second. The third has a high threshold, and also sees an increase of the noise. The fourth has a
+     lower threshold, and `lags`, so that a pulse of up to 9 samples contributes nothing.
+   - The settings were chosen on 6.8 hours of data (one beam), and tested on 8.4 others. The boxes with `memory` go first, since that is how
+     they were tested.
+
+3. Write a new comment at the top.
+
+### `pipeline_fake_bonsai.yml`
+
+**What it is.** The newest pipeline.
+
+**How to create it.** The format is easiest to see in the file. The numbers come from the following places.
+
+| entry | parameter | where the value comes from |
+|---|---|---|
+| root | `nt_unpadded: 4096` | the block of the old search: its clippers work on 4096 samples |
+| | `nt_postpadding: 1024` | see "What must be changed together" |
+| | `seed: 0` | arbitrary. It selects the noise that replaces masked samples |
+| `MaskFillingJointDetrender` | `nt_node`, `nfreq_intervals` | the same numbers, for the same reasons, as for the `GpuJointDetrender` in the rfi file |
+| | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
+| | `prelude_timescale: 400.0` | equal to `reweighting_timescale`: the weights take this long to settle at the start of a run |
+| | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
+| | `mask_if_unconverged: true` | a block whose fit fails is treated as fully masked |
+| `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
+| `ChimeDedisperser` | `output_variance: true` | required by `BonsaiSnrmapWeights` |
+
+A trap: `variance_timescale` is not an averaging time of 200 seconds. Bonsai converts it, with the sample length dt, to
+200^(2/3) * dt^(1/3) = 3.4 seconds, and so does pirate.
+
+### `pipeline_fake_bonsai_joint_detrender.yml`
+
+**What it is.** The same, with detrending and mask filling in two separate steps. The noise that replaces masked samples is then not
+detrended, so the variance of the output depends a little on how much is masked.
+
+**When to use it.** To see what `MaskFillingJointDetrender` changes.
+
+**How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the `MaskFillingJointDetrender` by two transforms: a
+`GpuJointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The two other
+parameters of `MaskFillingJointDetrender` have no counterpart.
+
+### `pipeline_fake_bonsai_original.yml`
+
+**What it is.** The pipeline that is closest to the old search. It is also the only one that gives exactly the same results
+when it is run twice: the joint detrenders add up numbers in an order that varies.
+
+**When to use it.** To compare pirate with the old search, or to check that a change of the code doesn't change the results.
+
+**How to create it.** Start from `pipeline_fake_bonsai_joint_detrender.yml`.
+
+1. The default rfi file is `rfi_21_03_07_original.yml`.
+2. `nt_postpadding: 0`, since the old search had none.
+3. Replace the `GpuJointDetrender` by the two detrenders that `json2yaml` prints as "left out" (see above): a `GpuPolynomialDetrender`,
+   then a `GpuSplineDetrender`.
+
+The old json file has no mask filler and no weights, since these were steps of bonsai.
+
+### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
+
+**What they are.** Dedispersion configs, in the format of `configs/dedispersion/`, with the trees of
+`configs/dedispersion/chime.yml`. `nosb` has no frequency subbands. `sb` has three overlapping half-bands plus the full band.
+
+**How to create them.** From `configs/dedispersion/chime.yml`. Every field that differs has a comment that says why. The two files only
+differ in `frequency_subband_counts`.
+
+## What must be changed together
+
+- **The bad channels and the 108 clippers** are in both rfi files. Change them in both, unless you make a new rfi file. (The
+  test below checks that all rfi files here agree.) If the change is about today's telescope, make new files: `21_03_07` in the name says that
+  these are CHIME's settings of that day.
+- **`nt_postpadding`** must be a multiple of the 1024 samples in a data file, and at most `nt_unpadded`. With a joint detrender, in the
+  pipeline file OR in the rfi file, it must also be a multiple of its `nt_node`, and not 0.
+- **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
+  on, so another value changes the RFI removal.
+- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this).
+- **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
+- **The three pipeline files** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
+  three.
+- **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Nothing checks that the two agree. So
+  say it in a comment in the file, next to both.
+- **The sample length** is only in the dedispersion file (`time_sample_ms`).
+- **A new pipeline file, or one that needs more GPU memory,** needs an entry in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`.
+- **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
+  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the two files.
+
+If a transform gets a new parameter, all files with this transform need it. The test below names them.
+
+## What to run after a change
+
+```
+OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
+```
+
+This builds every pipeline here, with its default rfi file and with every dedispersion file, and reads every rfi file. It finds wrong or
+missing parameters, and what the list above says is checked. It doesn't search any data. For that:
+
+```
+pirate_frb cfrb time_pipeline PIPELINE_YML --dedispersion DEDISPERSION_YML      # speed, on random data
+pirate_frb cfrb run_acq ...                                                     # see above
+pirate_frb cfrb show_run OUTDIR                                                 # looks at the results
+pirate_frb cfrb compare_runs OUTDIR_1 OUTDIR_2                                  # e.g. before and after the change
+```
+
+## Older names
+
+Notes and run directories from 2026 use the names 07, 07b, 07c and 07d. In terms of the files here:
+
+| name | pipeline file | rfi file |
+|---|---|---|
+| 07 | `pipeline_fake_bonsai_original.yml` | `rfi_21_03_07_original.yml` |
+| 07b | `pipeline_fake_bonsai_joint_detrender.yml` | `rfi_21_03_07_nested_box.yml` without the four `GpuNestedBoxClipper`s |
+| 07c | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` without the four `GpuNestedBoxClipper`s |
+| 07d | `pipeline_fake_bonsai.yml` | `rfi_21_03_07_nested_box.yml` |
+
+To get 07b or 07c, copy `rfi_21_03_07_nested_box.yml` to a file of your own, delete the four lines, and use it with `--rfi`.

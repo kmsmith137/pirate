@@ -116,7 +116,7 @@ class RfiMaskPipeline(GpuContainerBase):
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
         """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry; the
         transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding).
-        ``classes`` and the reader context (``dt_sample``, ``seed``) are passed to the reader of
+        ``classes`` and the reader context (``dt_sample`` etc.) are passed to the reader of
         each element (see :meth:`read_yaml_file`).
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an

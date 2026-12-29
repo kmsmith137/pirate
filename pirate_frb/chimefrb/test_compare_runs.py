@@ -663,8 +663,9 @@ def test_end_to_end(iteration=0, rng=None):
     from .run_helpers import Grid, RunView, open_run
     from ..SnrMapFile import SnrMapFile
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, with_filler
-    from .test_chime_pipeline import copy_chain
+    from . import ChimePipelineConfig
+    from .test_chime_offline_dedisperser import _bitwise_equal, _draw_case, search_config, with_filler
+    from .test_chime_pipeline_config import TOY_CLASSES
 
     rng = _default_rng(rng)
     (config, chain, chunks, nblocks, prescale, seed) = _draw_case(rng)
@@ -681,17 +682,18 @@ def test_end_to_end(iteration=0, rng=None):
     try:
         dirs = {}
         with TempChunkFiles(chunks, rng) as filenames:
-            for (name, sd, nb) in (('a', seed, nblocks), ('a2', seed, nblocks), ('b', seed + 1, nblocks), ('c', seed, k)):
-                # Every run gets a chain of its own. The seed is the chain's: run 'b' has another one.
-                s = ChimeOfflineDedisperser(config, with_filler(config, copy_chain(chain), tau, sd),
-                                            prelude=prelude, prescale=prescale,
-                                            nfreq_bins=nfreq_bins, nthreads=1)
+            # One ChimeOfflineDedisperser for all runs, except for run 'b', which has another seed.
+            pc = search_config(rng, config, with_filler(config, chain, tau, seed), nfreq_bins)
+            pc_b = ChimePipelineConfig(pc.pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {seed + 1} '), pc.rfi_yaml, pc.dedispersion_yaml)
+            assert (pc.seed, pc_b.seed) == (seed, seed + 1)
+            (s, s_b) = (ChimeOfflineDedisperser(x, classes=TOY_CLASSES, prelude=prelude, prescale=prescale, nthreads=1) for x in (pc, pc_b))
+            for (name, nb) in (('a', nblocks), ('a2', nblocks), ('b', nblocks), ('c', k)):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                s.run(filenames[:nb * cpb], dirs[name])
+                (s_b if (name == 'b') else s).run(filenames[:nb * cpb], dirs[name])
         # Run 'c' is the first chunks of run 'a', bit for bit, if both start from the same state: the
         # same prelude (the first blocks of the data, played backwards), or none. Everything after
         # it is causal.
-        c_is_prefix = (not prelude) or (s.prelude_blocks(k) == s.prelude_blocks(nblocks))
+        c_is_prefix = (not prelude) or (s._prelude_blocks(k, tau) == s._prelude_blocks(nblocks, tau))
         tag = f'prelude={prelude} nblocks={nblocks} k={k} p={p} ntrees={config.num_primary_trees}'
 
         # A run against itself, and against a rerun with the same seed: identical.

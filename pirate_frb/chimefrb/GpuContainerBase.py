@@ -6,8 +6,8 @@ the class docstring for what a subclass supplies and what it inherits.
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform
-from .utils import (chain_from_yaml_file_dict, chain_yaml_file_dict, legacy_chain_from_json, pipeline_yaml_header,
-                    read_json, read_yaml, transform_from_json_dict, transform_from_yaml_dict, write_yaml)
+from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
+                    transform_from_yaml_dict, write_yaml)
 
 
 class GpuContainerBase(GpuPythonTransform):
@@ -75,7 +75,7 @@ class GpuContainerBase(GpuPythonTransform):
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
     - ``seed`` -- the common ``seed`` of the elements that have one (at any depth), or None if
-      none has; ``ValueError`` if they disagree, since a chain file stores one seed.
+      none has; ``ValueError`` if they disagree, since a pipeline has one seed.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
     """
 
@@ -140,12 +140,11 @@ class GpuContainerBase(GpuPythonTransform):
     @property
     def seed(self):
         """The common ``seed`` of the elements that have one, at any depth, or None if none has
-        (see :class:`GpuTransform`). Raises ``ValueError`` if they disagree: a chain file stores
-        one seed, at its root."""
+        (see :class:`GpuTransform`). Raises ``ValueError`` if they disagree: a pipeline has one seed."""
         seeds = {t.seed for t in self.transforms if t.seed is not None}
         if len(seeds) > 1:
             raise ValueError(f'{type(self).__name__}.seed: its transforms have different seeds {sorted(seeds)},'
-                             f' and a chain has one seed (the root key of its file)')
+                             f' and a pipeline has one seed')
         return seeds.pop() if seeds else None
 
     @property
@@ -199,46 +198,40 @@ class GpuContainerBase(GpuPythonTransform):
     # Files
 
     @classmethod
-    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None,
-                       dt_sample=None, seed=None, classes=None):
-        """Read a yaml file written by :meth:`write_yaml_file`, building the container for
-        the given data geometry.
+    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample=None, seed=None,
+                       dedispersion_config=None, classes=None):
+        """Read a yaml file that has the container's :meth:`to_yaml_dict` (e.g. an rfi file, with
+        :class:`RfiMaskPipeline`), building the container for the given data geometry. (For a pipeline file,
+        see :class:`ChimePipelineConfig`.)
 
         Parameters
         ----------
         filename : str
-        nbeams, nfreq, nfreq_rfi : int
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
             The geometry the container will be launched on (see :class:`GpuTransform`), which
             for a container that downsamples is the FULL-RESOLUTION one. The file does not
-            record these: the same file serves any channel count its transforms accept.
-        nt_unpadded, nt_postpadding : int or None, optional
-            The time geometry. The file records it, as the root keys ``nt_unpadded`` and
-            ``nt_postpadding`` (the latter 0 if absent); an argument that is not None overrides
-            the file's value. ``nt_unpadded`` must come from one of the two.
+            record it.
         dt_sample : float or None, optional
-            The length of a time sample, in seconds: required if the chain contains a
-            transform that needs it (a mask filler), and unused otherwise.
+            The length of a time sample, in seconds. This and the next two are only required if the chain contains a
+            transform that needs them (the "reader context", see ``pirate_frb.chimefrb.utils``).
         seed : int or None, optional
-            The chain's random seed, overriding the file's root key ``seed``. A chain with a
-            transform that draws random numbers needs one, from the file or this argument;
-            a chain without one refuses both.
+            The seed of the chain's random numbers.
+        dedispersion_config : DedispersionConfig or None, optional
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
-            anything in ``pirate_frb.chimefrb`` is found without this. See
-            ``pirate_frb.chimefrb.utils``.
+            anything in ``pirate_frb.chimefrb`` is found without this.
 
         Raises
         ------
         ValueError
-            If the file has no ``nt_unpadded`` and none is given, a root key is not an
-            integer, or a nested container carries one; on a seed for a chain that draws no
-            random numbers, or none for one that does; on ``dt_sample=None`` for a chain that
-            needs it; and whatever else the transforms' factories raise. See
-            ``chimefrb.utils.chain_from_yaml_file_dict``, which this calls.
+            If the file's root is not this class, and whatever the transforms' factories raise.
         """
-        return chain_from_yaml_file_dict(read_yaml(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                                         nt_postpadding=nt_postpadding, dt_sample=dt_sample, seed=seed,
-                                         classes=classes, root_class=cls, where=str(filename))
+        d = read_yaml(filename)
+        name = d.get('class_name') if isinstance(d, dict) else None
+        if name != cls.__name__:
+            raise ValueError(f'{filename}: expected a yaml file whose root is a {cls.__name__}, got class_name {name!r}')
+        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes,
+                                  dt_sample=dt_sample, seed=seed, dedispersion_config=dedispersion_config)
 
     @classmethod
     def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
@@ -256,9 +249,6 @@ class GpuContainerBase(GpuPythonTransform):
         return chain
 
     def write_yaml_file(self, filename):
-        """Write :meth:`to_yaml_dict` to a yaml file, with this container's ``nt_unpadded`` and
-        ``nt_postpadding`` as root keys, and its ``seed`` if it has one
-        (``chimefrb.utils.chain_yaml_file_dict``), after a comment saying how to read it
+        """Write :meth:`to_yaml_dict` to a yaml file, after a comment saying what it is
         (``chimefrb.utils.pipeline_yaml_header``)."""
-        header = pipeline_yaml_header(type(self).__name__)
-        write_yaml(filename, chain_yaml_file_dict(self), header=header)
+        write_yaml(filename, self.to_yaml_dict(), header=pipeline_yaml_header(type(self).__name__))

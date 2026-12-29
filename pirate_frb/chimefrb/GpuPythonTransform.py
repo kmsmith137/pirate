@@ -86,14 +86,12 @@ class GpuPythonTransform(GpuTransform):
     python name. When a file is read, a class that is not part of ``pirate_frb.chimefrb`` must
     be handed to the reader::
 
-        Pipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, dt_sample=0.00098304,
-                                classes=[MyTransform])
+        ChimePipelineConfig.from_files('my_pipeline.yml').build_chain(classes=[MyTransform])
 
-    (The time geometry, ``nt_unpadded`` and ``nt_postpadding``, is read from the root of the
-    file, and the arguments of those names override it; ``dt_sample``, the length of a time
-    sample in seconds, is needed if the chain has a mask filler.) A transform
+    or, if it is in a file of its own, on the command line: ``pirate_frb cfrb run_acq my_pipeline.yml
+    --module my_transform.py ...``. A transform
     whose factory needs a value that its yaml dict does not hold -- the length of a time sample
-    ``dt_sample``, the chain's random ``seed``, which a file stores at its root, or the
+    ``dt_sample``, the pipeline's random ``seed``, or the
     ``dedispersion_config`` (a DedispersionConfig) -- names it in the
     class attribute ``yaml_context_keys`` and takes it as a keyword argument of
     ``from_yaml_dict()``, which must refuse None (the reader passes None when it was not given

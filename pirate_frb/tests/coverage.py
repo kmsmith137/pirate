@@ -1608,7 +1608,7 @@ def _sec_chimefrb(rep, ndraw):
         (_, _, _, U, P) = tgt.random_geometry(rng)
         geom_long += (P > U)
 
-    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as rfi_21_03_07.yml runs')
+    rep.rate('test_pipeline: P = 0', pipe_p0, ndraw, (35, 65), 'the plain block, as in pipeline_fake_bonsai_original.yml')
     rep.rate('test_pipeline: P > 0', ndraw - pipe_p0, ndraw, (35, 65),
              "the containers' plumbing of the postpadding (RfiMaskPipeline's downsampled scratch)")
     # 1/12 by construction (U = 32 and P = 64), so 17 of 200 on average: a band starting at 1%
@@ -1655,7 +1655,7 @@ def _sec_chimefrb(rep, ndraw):
         outer += (toy == 'outer')
         inner += (toy == 'inner')
         clock += c
-    rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as the production chain rfi_21_03_07.yml')
+    rep.rate('random_chain_layout: no stateful toy', none_, ndraw, (20, 50), 'a stateless chain, as the RFI removal in rfi_21_03_07_original.yml')
     rep.rate('random_chain_layout: stateful toy in the Pipeline', outer, ndraw, (30, 70),
              'it changes the full-resolution intensity and the mask, postpadding included')
     rep.rate('random_chain_layout: stateful toy in the RfiMaskPipeline', inner, ndraw, (5, 30),
@@ -1745,7 +1745,7 @@ def _sec_chimefrb(rep, ndraw):
         miu += prob['mask_if_unconverged']
         kinds[prob['kinds'][0]] += 1
 
-    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', rf1, ndraw, (20, 60), 'the 1024-channel position of rfi_21_03_07b.yml')
+    rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', rf1, ndraw, (20, 60), 'the position in rfi_21_03_07_nested_box.yml, 1024 channels')
     rep.rate('nt_node = 64', h64, ndraw, (20, 50), 'a second node spacing below 128 (runtime nt_node)')
     rep.rate('nt_node = 128', h128, ndraw, (4, 20), 'the kernels\' path for production\'s spacings (128 k)')
     rep.rate('2 or more beams', multi, ndraw, (12, 40), 'beams with different masks in one launch')

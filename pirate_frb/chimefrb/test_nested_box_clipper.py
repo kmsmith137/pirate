@@ -109,7 +109,7 @@ def test_reference_nested_box_clipper(iteration=0, rng=None, verbose=False):
 # The GPU against the reference.
 
 
-# The boxes of configs/chimefrb/rfi_21_03_07d.yml: outer, inner, lags.
+# The boxes of configs/chimefrb/rfi_21_03_07_nested_box.yml: outer, inner, lags.
 PRODUCTION_BOXES = (((16, 16), (16, 1), None),
                     ((64, 64), (64, 4), None),
                     ((16, 1024), (4, 64), None),

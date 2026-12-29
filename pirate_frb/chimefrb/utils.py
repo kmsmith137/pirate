@@ -85,17 +85,13 @@ SERIALIZATION.
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
-- A chain FILE (``write_yaml_file()``, ``pirate_frb cfrb json2yaml``) is the root transform's
-  dict with more keys after ``class_name``: ``nt_unpadded`` and ``nt_postpadding``, the time
-  geometry the chain is meant to run at, and ``seed``, the chain's random seed, present if and
-  only if a transform of the chain draws random numbers (:func:`chain_yaml_file_dict`). Only
-  the root of a file carries them, and only the file readers (``read_yaml_file()`` and
-  ``pirate_frb cfrb time_pipeline``, through :func:`chain_from_yaml_file_dict`) take them off; arguments of the same names override them.
-  A ``from_yaml_dict()`` never sees them, so a nested container that carries them, or a root
-  dict handed to ``from_yaml_dict()`` directly, is refused.
+- FILES. ``write_yaml_file()`` and ``read_yaml_file()`` of a container write and read its dict,
+  and nothing else. A whole pipeline, with its block length and its random seed, is described by
+  three yaml files (:class:`ChimePipelineConfig`). One of them, the rfi file, is the dict of an
+  :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a legacy json file.
 - THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
-  the geometry) that the reader is given; the seed, which the file stores once, at its
+  the geometry); the seed, which a pipeline file stores once, at its
   root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's factory takes the ones named in its class's ``yaml_context_keys`` as keyword
   arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
@@ -324,9 +320,9 @@ def _checked_transform_class(cls, class_name):
     return cls
 
 
-# The READER CONTEXT: values that the reader of a chain file is given (or that the file stores
-# at its root, like the seed), and that some transforms' yaml factories need. A transform names
-# the ones it takes in its class attribute yaml_context_keys (see GpuTransform).
+# The READER CONTEXT: values that are not in a transform's own yaml dict, and that some
+# transforms' yaml factories need. A transform names the ones it takes in its class attribute
+# yaml_context_keys (see GpuTransform).
 YAML_CONTEXT_KEYS = ('dt_sample', 'seed', 'dedispersion_config')
 
 
@@ -532,33 +528,8 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     return transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
 
 
-# CHIME's sample length in seconds, 384 FPGA counts of 2.56 us (bonsai's dt_sample). The default
-# --dt-sample of 'pirate_frb cfrb json2yaml', which builds a chain only to validate it.
+# CHIME's sample length in seconds: 384 FPGA counts of 2.56 us (bonsai's dt_sample).
 CHIME_DT_SAMPLE = 0.00098304
-
-# The mask filler of CHIME's production bonsai config (bonsai_production_fixed_coarse_graining_
-# hybrid_0.8_0.015.txt; see notes/chimefrb.tex, "The mask filler"), as BonsaiMaskFiller's yaml
-# keys, in seconds. A legacy json chain does not describe the filler: in the old code it was a
-# step of bonsai's, after the chain. The prelude is as long as the reweighting timescale, which
-# is how long the filler's weights take to settle.
-BONSAI_MASK_FILLER_TIMESCALES = {'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
-                                 'prelude_timescale': 400.0}
-
-
-def append_bonsai_mask_filler(chain, dt_sample, seed=0):
-    """A new :class:`Pipeline`: ``chain``'s transforms (or ``chain`` itself, if it is not a
-    Pipeline) followed by a :class:`BonsaiMaskFiller` at the chain's geometry, with CHIME's
-    production timescales (``BONSAI_MASK_FILLER_TIMESCALES``), ``dt_sample`` (seconds) and
-    ``seed``. This is what ``pirate_frb cfrb json2yaml`` writes, since a legacy json chain has
-    no mask filler. The new Pipeline shares the chain's transforms (it does not copy them)."""
-    from . import BonsaiMaskFiller, Pipeline
-
-    geometry = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
-    t = BONSAI_MASK_FILLER_TIMESCALES
-    filler = BonsaiMaskFiller(*geometry, dt_sample, t['variance_timescale'], t['reweighting_timescale'],
-                              t['prelude_timescale'], seed)
-    elements = list(chain.transforms) if isinstance(chain, Pipeline) else [chain]
-    return Pipeline(elements + [filler])
 
 
 def check_json_keys(d, class_name, required):
@@ -591,60 +562,37 @@ def axis_from_json(s):
 
 # -------------------------------------------------------------------------------------------------
 #
-# yaml / json files. Plain functions on plain dicts; Pipeline.write_yaml_file() and friends
-# are thin wrappers around these.
+# yaml / json files. Plain functions on plain dicts.
 
 
 def pipeline_yaml_header(class_name, from_json=False):
     """The comment that Pipeline/RfiMaskPipeline.write_yaml_file() and 'pirate_frb cfrb
-    json2yaml' put at the top of a file: what the format is, and the line of python that
-    reads the file back.
+    json2yaml' put at the top of a file: what the file is, and how to use it.
 
     ``class_name`` must be the file's top-level ``class_name`` ('Pipeline' or
     'RfiMaskPipeline'), since that is the class whose ``read_yaml_file()`` accepts the
-    file -- ``GpuTransform.check_yaml_keys()`` rejects a file whose top-level class is a
-    different one, so a header naming the wrong class would send the reader into that
-    error. ``from_json`` adds a line saying the chain was converted from the legacy
+    file. ``from_json`` adds a line saying the chain was converted from the legacy
     rf_pipelines json format.
 
     The result is ``#`` comment lines ending in a blank line, ready to be the ``header`` of
     :func:`yaml_string` or :func:`write_yaml`."""
 
-    lines = ['This is the "pirate" yaml format for a CHIMEFRB transform chain.']
-
+    if class_name == 'RfiMaskPipeline':
+        lines = ["An rfi file: the RFI removal of a CHIME pipeline. For 'pirate_frb cfrb run_acq --rfi', and for",
+                 '{include: rfi} in a pipeline file (see configs/chimefrb/README.md).']
+    else:
+        lines = ['A list of chimefrb transforms. To read it:',
+                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=...,',
+                 '                                                      nt_unpadded=..., nt_postpadding=...)']
     if from_json:
         lines += ['It was converted from the "rf_pipelines" json format,'
                   " using 'pirate_frb cfrb json2yaml'."]
 
-    lines += ['To read it:',
-              f'  pipeline = pirate_frb.chimefrb.{class_name}.read_yaml_file'
-              '(filename, nbeams=..., nfreq=..., nfreq_rfi=..., dt_sample=...)',
-              '(dt_sample, the length of a time sample in seconds, is needed if the chain has a mask filler)']
-
     return ''.join(f'# {line}\n' for line in lines) + '\n'
 
 
-# The keys that the root of a chain FILE carries besides the root transform's own (the module
-# docstring, SERIALIZATION), in this order: the time geometry the chain is meant to run at, and
-# the chain's random seed (only in a chain with a transform that draws random numbers).
-YAML_ROOT_KEYS = ('nt_unpadded', 'nt_postpadding', 'seed')
-
-
-def chain_yaml_file_dict(chain):
-    """What a chain FILE holds: ``chain.to_yaml_dict()`` with the root keys inserted after
-    ``class_name``: ``nt_unpadded`` and ``nt_postpadding`` (the chain's own), and ``seed``, the
-    chain's ``seed``, if it is not None (see :class:`GpuTransform`)."""
-    d = chain.to_yaml_dict()
-    root = {'class_name': d['class_name'], 'nt_unpadded': int(chain.nt_unpadded),
-            'nt_postpadding': int(chain.nt_postpadding)}
-    if chain.seed is not None:
-        root['seed'] = int(chain.seed)
-    root.update((k, v) for (k, v) in d.items() if k != 'class_name')
-    return root
-
-
 def _checked_seed(seed, what):
-    """The seed, from a file's root key or a reader's argument ('what' says which, for the
+    """The seed, from a pipeline file or an argument ('what' says which, for the
     message): an integer in [0, 2**64), as BonsaiMaskFillingKernel takes it."""
     try:
         s = operator.index(seed)    # a python or numpy integer, not a float
@@ -653,86 +601,6 @@ def _checked_seed(seed, what):
     if isinstance(seed, bool) or (s is None) or not (0 <= s < 2**64):
         raise ValueError(f'{what} must be an integer in [0, 2**64), got {seed!r}')
     return int(s)
-
-
-def yaml_root_geometry(d, nt_unpadded=None, nt_postpadding=None, seed=None, where='yaml file'):
-    """The inverse of :func:`chain_yaml_file_dict`, for the readers of a chain file: returns
-    ``(d2, nt_unpadded, nt_postpadding, seed)``, where ``d2`` is a copy of the root dict ``d``
-    without the root keys, ready for the root transform's ``from_yaml_dict()``. Most readers
-    call :func:`chain_from_yaml_file_dict`, which calls this.
-
-    An argument that is not None overrides the file's value. ``nt_unpadded`` is required, from
-    the file or the argument; ``nt_postpadding`` defaults to 0, and ``seed`` to None (no seed).
-    ``where`` (the file name, say) starts the messages. Raises ValueError if ``d`` is not a dict,
-    a root key or the ``seed`` argument is not an integer (the seed in [0, 2**64)), or
-    ``nt_unpadded`` is in neither place. The other values are checked when the transforms are
-    built (:class:`GpuTransform`)."""
-
-    if not isinstance(d, dict):
-        raise ValueError(f'{where}: expected a yaml mapping at the root, got {type(d).__name__}')
-
-    d = dict(d)
-    found = {}
-    for k in YAML_ROOT_KEYS:
-        if k in d:
-            v = d.pop(k)
-            if isinstance(v, bool) or not isinstance(v, int):
-                raise ValueError(f'{where}: the root key {k!r} must be an integer, got {v!r}')
-            found[k] = v
-
-    if nt_unpadded is None:
-        nt_unpadded = found.get('nt_unpadded')
-        if nt_unpadded is None:
-            raise ValueError(f"{where}: no 'nt_unpadded' at the root of the file, and none given (the"
-                             f" nt_unpadded= argument, or --nt-unpadded): the block length the chain runs"
-                             f" at must come from one of the two")
-    if nt_postpadding is None:
-        nt_postpadding = found.get('nt_postpadding', 0)
-    if seed is not None:
-        seed = _checked_seed(seed, f'{where}: the seed= argument')
-    elif 'seed' in found:
-        seed = _checked_seed(found['seed'], f"{where}: the root key 'seed'")
-
-    return (d, int(nt_unpadded), int(nt_postpadding), seed)
-
-
-def chain_from_yaml_file_dict(d, nbeams, nfreq, nfreq_rfi, *, nt_unpadded=None, nt_postpadding=None,
-                              dt_sample=None, seed=None, classes=None, root_class=None, where='yaml file'):
-    """Build the chain that a chain FILE describes, from the file's dict (``read_yaml()`` of
-    the file, root keys included). Every reader of a chain file calls this (``read_yaml_file()``
-    and ``pirate_frb cfrb time_pipeline``), so that the file's root keys and the
-    reader's arguments meet in one place:
-
-    - The root keys are taken off by :func:`yaml_root_geometry`: an argument that is not None
-      (``nt_unpadded``, ``nt_postpadding``, ``seed``) overrides the file's value.
-    - The chain is built at the geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-      with ``classes`` and the reader context (``dt_sample``, and the seed): by
-      ``root_class.from_yaml_dict()`` if ``root_class`` (a :class:`GpuContainerBase` subclass)
-      is given, which refuses a file whose root is another class, else by
-      :func:`transform_from_yaml_dict`.
-    - The seed is refused if no transform of the chain draws random numbers (``chain.seed`` is
-      None), whether it came from the file or the argument: it would be lost when the chain is
-      written back. A chain with such a transform and no seed is refused by that transform's
-      factory, as is a chain that needs ``dt_sample`` and is not given it.
-
-    ``where`` (the file name, say) starts the messages. Raises ValueError on these refusals,
-    and on whatever :func:`yaml_root_geometry` and the transforms' factories raise.
-    """
-
-    seed_from = "the seed= argument" if (seed is not None) else "the file's root key 'seed'"
-    (d2, nt_unpadded, nt_postpadding, seed) = yaml_root_geometry(d, nt_unpadded, nt_postpadding, seed, where=where)
-    geometry = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-
-    if root_class is not None:
-        chain = root_class.from_yaml_dict(d2, *geometry, classes=classes, dt_sample=dt_sample, seed=seed)
-    else:
-        chain = transform_from_yaml_dict(d2, *geometry, classes, dt_sample=dt_sample, seed=seed)
-
-    if (seed is not None) and (chain.seed is None):
-        raise ValueError(f'{where}: got seed {seed} from {seed_from}, but no transform of the chain draws'
-                         f' random numbers (the chain\'s seed is None), so the seed would be lost when the chain'
-                         f' is written back. Remove it')
-    return chain
 
 
 # Line width that _YamlDumper wraps a transform's parameters at. A soft target: pyyaml

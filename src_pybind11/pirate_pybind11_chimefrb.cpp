@@ -1073,7 +1073,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_static("time_selected", &GpuJointDetrender::time_selected,
             py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks at the two positions of the joint detrender in rfi_21_03_07b.yml\n"
+            "Run timing benchmarks at two positions of the joint detrender in CHIME's pipelines\n"
             "(called via 'python -m pirate_frb time --cfrb')")
         ;
 
@@ -1134,8 +1134,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "the fit. Below about 0.003, some fits of heavily masked blocks need more than the solver's 16\n"
         "iterations, and are flagged.\n"
         "\n"
-        "In a chain file, as for BonsaiMaskFiller, ``dt_sample`` comes from the reader and the seed from\n"
-        "the root of the file. Every key is required::\n"
+        "In a yaml file, as for BonsaiMaskFiller, ``dt_sample`` and the seed come from the reader. Every key is\n"
+        "required::\n"
         "\n"
         "    class_name: MaskFillingJointDetrender\n"
         "    nt_node: 512\n"
@@ -1267,9 +1267,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
         ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
         "\n"
-        "In a chain file, ``dt_sample`` and the seed are not keys of the element: ``dt_sample`` is a\n"
-        "property of the data, which the reader is given (``read_yaml_file(..., dt_sample=...)``),\n"
-        "and the seed is the root key ``seed`` of the file (which ``seed=`` overrides)::\n"
+        "In a yaml file, ``dt_sample`` and the seed are not keys of the element. The reader supplies them:\n"
+        "``dt_sample`` is a property of the data, and the seed is the root key ``seed`` of a pipeline file\n"
+        "(:class:`ChimePipelineConfig`)::\n"
         "\n"
         "    class_name: BonsaiMaskFiller\n"
         "    variance_timescale: 200.0\n"
@@ -1598,7 +1598,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.\n"
         "\n"
-        "In a chain file, all keys are required, and ``lags`` and ``memory`` can be null. If ``memory`` is\n"
+        "In a yaml file, all keys are required, and ``lags`` and ``memory`` can be null. If ``memory`` is\n"
         "not null, then the reader needs ``dt_sample``, the length of a time sample::\n"
         "\n"
         "    class_name: GpuNestedBoxClipper\n"
@@ -1648,7 +1648,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def_static("time_selected", &GpuNestedBoxClipper::time_selected,
             py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks, for the four settings of configs/chimefrb/rfi_21_03_07d.yml\n"
+            "Run timing benchmarks, for the four settings in configs/chimefrb/rfi_21_03_07_nested_box.yml\n"
             "(called via 'python -m pirate_frb time --cfrb')")
 
         ;

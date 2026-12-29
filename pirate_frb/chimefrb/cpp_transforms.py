@@ -108,7 +108,7 @@ class GpuTransformInjections:
       :class:`BonsaiSnrmapWeights` and :class:`ChimeDedisperser` ``dedispersion_config``.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
-      elements'. A chain file stores it once, as the root key ``seed``.
+      elements'. A pipeline file stores it once, as the root key ``seed``.
     - ``prelude_timescale`` (float, seconds) -- how long a driver that starts the chain from a
       cold state (all pstate arrays zero) should run it before using its output.
       0.0 by default; a container's is the largest of its elements'. Only an offline driver
@@ -181,11 +181,10 @@ class GpuTransformInjections:
                 parts.append(f"missing key(s) {sorted(want - got)}")
             if got - want:
                 parts.append(f"unexpected key(s) {sorted(got - want)}")
-            # The root keys of a chain file, met where they do not belong: say where they do.
+            # The root keys of a pipeline file, met where they do not belong: say where they do.
             if (got - want) & {'nt_unpadded', 'nt_postpadding', 'seed'}:
-                parts.append("('nt_unpadded', 'nt_postpadding' and 'seed' belong at the root of a chain"
-                             " file only, where read_yaml_file() takes them; a nested transform, or a"
-                             " dict handed to from_yaml_dict(), must not carry them)")
+                parts.append("('nt_unpadded', 'nt_postpadding' and 'seed' belong at the root of a pipeline"
+                             " file, see ChimePipelineConfig)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
@@ -791,8 +790,7 @@ class GpuJointDetrenderInjections:
 #
 # BonsaiMaskFiller and MaskFillingJointDetrender: the transforms that fill the mask with noise. Their
 # yaml factories take values from the chain reader (yaml_context_keys): dt_sample, a property of the
-# data that a chain file does not record, and the seed, which a chain file stores once, as its root
-# key 'seed'.
+# data, and the seed, which a pipeline file stores once, as its root key 'seed'.
 
 
 def _check_filler_context(name, dt_sample, seed):
@@ -804,7 +802,7 @@ def _check_filler_context(name, dt_sample, seed):
                          ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
     if seed is None:
         raise ValueError(f"{name}.from_yaml_dict: this chain contains a mask filler ({name}),"
-                         " which needs a random seed: put the root key 'seed' in the chain file, or pass"
+                         " which needs a random seed: put the root key 'seed' in the pipeline file, or pass"
                          " seed= to the reader")
 
 
@@ -858,8 +856,8 @@ class BonsaiMaskFillerInjections:
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the three timescales. Not
-        ``dt_sample``, a property of the data, nor the seed, which a chain file stores at its
-        root (``chimefrb.utils.chain_yaml_file_dict``)."""
+        ``dt_sample``, a property of the data, nor the seed, which a pipeline file stores at its
+        root."""
         return {'class_name': 'BonsaiMaskFiller', 'variance_timescale': float(self.variance_timescale),
                 'reweighting_timescale': float(self.reweighting_timescale),
                 'prelude_timescale': float(self.prelude_timescale)}

@@ -46,7 +46,7 @@ namespace chimefrb {
 // length when nt_postpadding = 0 -- the production RFI chain, whose clippers all have nt_chunk
 // = 4096, runs at nt_unpadded = 4096 -- and with a postpadding, its statistics also see the
 // nt_postpadding samples after the block. There is no 'nt_chunk' parameter: the block length is
-// the caller's (in a chain file, the root key nt_unpadded). Processing several chunks in one
+// the caller's (nt_unpadded in a pipeline file). Processing several chunks in one
 // launch is not implemented: for ClipperAxis::TIME the rows would just regroup, but for
 // ClipperAxis::FREQ GpuStdDevClipper pools its variances per (beam, chunk), and
 // ClipperAxis::NONE has sub-planes strided in frequency that GpuWrmsKernel cannot view as

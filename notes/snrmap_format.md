@@ -132,6 +132,8 @@ postfilled; the two embedded yamls and the command line abbreviated here with `[
             dtype: float32
             nfreq: 640
             [...]
+        pipeline_config: null
+        rfi_config: null
         xengine_metadata: |-
             version: 2
             zone_nfreq: [640]
@@ -181,6 +183,7 @@ The root mapping has exactly two keys, `asdf_library` and `pirate_snrmap`.
 | `timing.unix_ns_at_seq_0` | int | unix time of seq 0, in ns (CHIME: `frame0_nano`). |
 | `dedispersion_config` | str | `DedispersionConfig.to_yaml_string()` of the config that ran (postfilled). The only source of geometry and decoding rules. |
 | `dedispersion_plan` | str | `to_yaml_string()` of the minimal plan built from that config. Never adopted; readers cross-check it (`DedispersionPlan.from_yaml_string()`). |
+| `pipeline_config`, `rfi_config` | str or null | CHIME runs: the texts of the pipeline file and the rfi file that describe the search (`pirate_frb.chimefrb.ChimePipelineConfig`); null if there are none. Informational. Files written before these keys existed don't have them. |
 | `xengine_metadata` | str or null | `XEngineMetadata.to_yaml_string()`, frequency-scrubbed and projected to this beam (as an external grouper receives it at handshake, for one beam); null when there is none (CHIME). Its `beam_ids` is `[beam_id]`, and its timing is the file's `timing` (the writer checks both). |
 | `provenance` | mapping | `pirate_version` (str or null), `pirate_git_commit` (str or null), `pirate_git_dirty` (bool or null), `host` (str), `created_utc` (str, `YYYY-MM-DDTHH:MM:SSZ`), `command` (list of str: the writer's `sys.argv`), `input_path` (str or null). Informational; ignored when comparing files. |
 | `trees` | list of `ntrees` mappings | each exactly `{coarse_snr: ndarray, argmax_token: ndarray}`. |

@@ -73,8 +73,9 @@ class ChimeRunReader:
     The run directory, for a run of ``nchunks`` data blocks (chunks) of ``nt_chunk`` samples:
 
     - ``manifest.json`` -- ``format_version`` (the version of this layout,
-      ``ChimeRunWriter.FORMAT_VERSION``), what was run (files, configs, the RFI chain with its
-      mask filler, the seed, prescale, the running estimator's parameters, and the prelude), the
+      ``ChimeRunWriter.FORMAT_VERSION``), what was run (the files; under ``inputs``, the texts of the three yaml
+      files that describe the pipeline, ``pipeline_yaml``, ``rfi_yaml`` and ``dedispersion_yaml``, see
+      :class:`ChimePipelineConfig`; the seed, prescale, the running estimator's parameters, and the prelude), the
       time reference, the per-tree geometry, and per block of the prelude and the data, the
       number of mask samples where the RFI chain's mask differs from the one saved in the files
       (in the prelude, both reversed), or None where a file has no saved mask or one at another
@@ -283,23 +284,25 @@ class ChimeRunReader:
     # The common interface (see the class docstring).
 
     def label(self):
-        """One line saying what the run is: the code, the config file (if the command line
-        named one), prelude or not, subbands or not, the RFI chain's postpadding (if any), and
-        the seed."""
+        """One line saying what the run is: the code, the pipeline file and the dedispersion file (if they are
+        known), prelude or not, subbands or not, the postpadding (if any), and the seed."""
         m = self.manifest
-        cmd = [str(x) for x in (m['inputs'].get('command') or [])]
-        cfg = None
-        for (i, x) in enumerate(cmd):
-            if (x == '--config') and (i + 1 < len(cmd)):
-                cfg = os.path.basename(cmd[i + 1])
-            elif x.startswith('--config='):
-                cfg = os.path.basename(x[len('--config='):])
         nsub = max(g.nspectral for g in self._geometry)
-        parts = ['pirate'] + ([cfg] if cfg else [])
+        parts = ['pirate'] + self._config_names()
         parts += ['prelude' if self.has_prelude else 'no prelude', 'subbands' if (nsub > 1) else 'no subbands']
         parts += [f'postpadding {self.nt_postpadding}'] if self.nt_postpadding else []
         parts += [f'seed {m["inputs"].get("seed", "?")}']
         return ', '.join(parts)
+
+    def _config_names(self):
+        """The names of the pipeline file and the dedispersion file, without directories, for :meth:`label`. A run directory
+        without ``inputs.pipeline_filenames`` was made by a command line with the flag ``--config DEDISPERSION_YML``."""
+        inputs = self.manifest['inputs']
+        if 'pipeline_filenames' in inputs:
+            f = inputs['pipeline_filenames']
+            return [os.path.basename(f[role]) for role in ('pipeline', 'dedispersion') if f[role] is not None]
+        cmd = [str(x) for x in (inputs.get('command') or [])]
+        return [os.path.basename(cmd[i + 1]) for i in range(len(cmd) - 1) if (cmd[i] == '--config')]
 
     def files(self):
         """The data files, in order (``files.txt``), as a list of str."""

@@ -206,7 +206,8 @@ def test_show_run_pirate(iteration=0, rng=None):
     from .ChimeOfflineDedisperser import ChimeOfflineDedisperser
     from .ChimeRunReader import ChimeRunReader
     from .test_assembled_chunk_reader import TempChunkFiles
-    from .test_chime_offline_dedisperser import _draw_case, with_filler
+    from .test_chime_offline_dedisperser import _draw_case, search_config, with_filler
+    from .test_chime_pipeline_config import TOY_CLASSES
     from .test_compare_runs import _scratch_dir
 
     rng = _default_rng(rng)
@@ -219,8 +220,8 @@ def test_show_run_pirate(iteration=0, rng=None):
     try:
         rundir = os.path.join(tmp, 'set', 'beam_0007')
         with TempChunkFiles(chunks, rng) as filenames:
-            s = ChimeOfflineDedisperser(config, chain, prelude=prelude, prescale=prescale,
-                                        nfreq_bins=int(rng.integers(1, min(16, chain.nfreq) + 1)),
+            s = ChimeOfflineDedisperser(search_config(rng, config, chain, int(rng.integers(1, min(16, chain.nfreq) + 1))),
+                                        classes=TOY_CLASSES, prelude=prelude, prescale=prescale,
                                         save_rfimask=bool(rng.uniform() < 0.8), nthreads=1)
             s.run(filenames, rundir)
         run = ChimeRunReader(rundir)
