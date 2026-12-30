@@ -40,6 +40,7 @@ from .chimefrb import test_spline_detrender as chimefrb_spd_tests
 from .chimefrb import test_polynomial_detrender as chimefrb_pd_tests
 from .chimefrb import test_joint_detrender as chimefrb_jd_tests
 from .chimefrb import test_joint_spline_fit as chimefrb_jsf_tests
+from .chimefrb import test_fit_cases as chimefrb_fc_tests
 from .chimefrb import test_mask_filling_joint_detrender as chimefrb_mfjd_tests
 from .chimefrb import test_cautious_variance_estimator as chimefrb_cauve_tests
 from .chimefrb import test_cautious_detrender as chimefrb_caud_tests
@@ -191,7 +192,7 @@ def parse_test(subparsers):
     parser.add_argument('--varmap', action='store_true', help="pirate_frb.varmap. Two halves, both run by this flag: everything checkable WITHOUT a dedisperser (VarianceMap's index arithmetic, row tables and factorization, the SparseTile and PfVarianceConvolver primitives, the C++ ports against the python, and the variances with a detrender in front of the dedisperser), and the brute-force sweep, which pushes a one-hot through the REAL dedisperser once per input channel and checks the analytic map against what comes out. Needs a DedispersionPlan and a GPU for the second half.")
     parser.add_argument('--chime', action='store_true', help='Runs test_chime_frb_{beamform,upchan}()')
     parser.add_argument('--cfrb', action='store_true',
-                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the nested-box clipper GpuNestedBoxClipper against its numpy reference, and the statistical properties of that reference, the mask filler as a transform (BonsaiMaskFiller) against its kernel, and the values that the yaml reader hands to a transform at any depth (dt_sample, the seed), the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, GpuJointDetrender\'s CUDA kernels against the reference (chains of blocks, within a tolerance derived from their stopping rule) and their properties on hard masks (leak, variance, idempotence), the function joint_spline_fit() against exact fits (with and without weights, jointly and sequentially), the settings of its solver, what it says about a fit, and its refusals, the exact covariance of the mask-filling joint detrender\'s numpy reference against the theory, MaskFillingJointDetrender\'s CUDA kernels against that reference stage by stage, its failed fits, a Monte Carlo test that the mask is invisible in its output, its yaml and refusals, CautiousVarianceEstimator against its numpy reference, with failed fits, its yaml and refusals, the numpy reference of the cautious pipeline\'s detrender against the theory (exact covariance, chains of blocks), CautiousDetrender\'s CUDA kernels against that reference stage by stage, with failed fits, both cautious transforms against MaskFillingJointDetrender, the spectral index, the yaml and refusals, AspirationalVarianceEstimator on a stream of blocks against its numpy reference on one long array, its yaml and refusals, WeightedJointDetrender on a stream of blocks against its numpy reference on one long array, with failed fits, that its output is orthogonal to the frequency splines, its noise with weights 1/variance (Monte Carlo), its yaml and refusals, PipelineContext, which owns the arrays that transforms declare, the Pipeline/RfiMaskPipeline containers, cfrb json2yaml, the yaml files in configs/chimefrb/ (that every pipeline builds, and that files which belong together agree), ChimePipeline, which runs a chain on a stream of chunks, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its two versions of normalized_mean_square against loops over rows, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, the transform BonsaiSnrmapWeights against its pieces run by hand, and on noise, the transform CautiousSnrmapWeights against plain loops, exact variances, and the times at which a burst of noise comes out of ChimeDedisperser, the transform AspirationalSnrmapWeights against its numpy reference, exact variances without a detrender (also for a burst of noise), and at CHIME\'s size with its data files, the three yaml files of a pipeline (ChimePipelineConfig), ChimeOfflineDedisperser against its pieces run by hand, with BonsaiSnrmapWeights or with other weights, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
+                        help='Runs the chimefrb port tests (reading old CHIME FRB msgpack files, the GPU ports of its RFI transforms and mask filler against their numpy references, the nested-box clipper GpuNestedBoxClipper against its numpy reference, and the statistical properties of that reference, the mask filler as a transform (BonsaiMaskFiller) against its kernel, and the values that the yaml reader hands to a transform at any depth (dt_sample, the seed), the joint detrender\'s numpy reference ReferenceJointDetrender against an independent dense solve, GpuJointDetrender\'s yaml, arguments, convergence flag and containers, GpuJointDetrender\'s CUDA kernels against the reference (chains of blocks, within a tolerance derived from their stopping rule) and their properties on hard masks (leak, variance, idempotence), the function joint_spline_fit() against exact fits (with and without weights, jointly and sequentially), the settings of its solver, what it says about a fit, and its refusals, the masks for which this fit has numerical problems (that the errors are not larger than usual), the exact covariance of the mask-filling joint detrender\'s numpy reference against the theory, MaskFillingJointDetrender\'s CUDA kernels against that reference stage by stage, its failed fits, a Monte Carlo test that the mask is invisible in its output, its yaml and refusals, CautiousVarianceEstimator against its numpy reference, with failed fits, its yaml and refusals, the numpy reference of the cautious pipeline\'s detrender against the theory (exact covariance, chains of blocks), CautiousDetrender\'s CUDA kernels against that reference stage by stage, with failed fits, both cautious transforms against MaskFillingJointDetrender, the spectral index, the yaml and refusals, AspirationalVarianceEstimator on a stream of blocks against its numpy reference on one long array, its yaml and refusals, WeightedJointDetrender on a stream of blocks against its numpy reference on one long array, with failed fits, that its output is orthogonal to the frequency splines, its noise with weights 1/variance (Monte Carlo), its yaml and refusals, PipelineContext, which owns the arrays that transforms declare, the Pipeline/RfiMaskPipeline containers, cfrb json2yaml, the yaml files in configs/chimefrb/ (that every pipeline builds, and that files which belong together agree), ChimePipeline, which runs a chain on a stream of chunks, the time geometry every transform shares (nt_unpadded, nt_postpadding), a check that every GPU kernel of its dedispersion chain is compiled, bonsai\'s running variance estimator, ChimeVarianceRingbuf and ChimeVarianceEstimator, a noise test of the transfer matrix ChimeTransferMatrix, ChimeDedisperser against GpuDedisperser and ReferenceDedisperser, and its two versions of normalized_mean_square against loops over rows, ChimeTreeAdapter, which connects the estimator to pirate\'s trees, the transform BonsaiSnrmapWeights against its pieces run by hand, and on noise, the transform CautiousSnrmapWeights against plain loops, exact variances, and the times at which a burst of noise comes out of ChimeDedisperser, the transform AspirationalSnrmapWeights against its numpy reference, exact variances without a detrender (also for a burst of noise), and at CHIME\'s size with its data files, the three yaml files of a pipeline (ChimePipelineConfig), ChimeOfflineDedisperser against its pieces run by hand, with BonsaiSnrmapWeights or with other weights, the run readers ChimeRunReader and BonsaiRunReader, compare_runs, and show_run)')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
     parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage and ASDF files) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
@@ -382,6 +383,7 @@ def test(args):
             chimefrb_jd_tests.test_joint_fit_output_forms(i)
             chimefrb_jd_tests.test_joint_detrender_large(i)
             chimefrb_jsf_tests.test_joint_spline_fit(i)
+            chimefrb_fc_tests.test_fit_cases(i)
             chimefrb_mfjd_tests.test_mask_filling_yaml(i)
             chimefrb_mfjd_tests.test_mask_filling_recipe(i)
             chimefrb_mfjd_tests.test_mask_filling_kernels(i)
@@ -1834,6 +1836,7 @@ def parse_cfrb(subparsers):
     parse_cfrb_run_acq(sub)
     parse_cfrb_compare_runs(sub)
     parse_cfrb_show_run(sub)
+    parse_cfrb_fit_cases(sub)
 
 
 ######################################   cfrb check_acq command  ####################################
@@ -2425,6 +2428,53 @@ def cfrb_show_run(args):
     except RunError as e:
         sys.exit(f'pirate_frb cfrb show_run: {e}')
     sys.exit(status)
+
+
+####################################   cfrb fit_cases command  ######################################
+
+
+def parse_cfrb_fit_cases(subparsers):
+    help_text = "Show how large the errors of the joint spline fit are, for RFI masks that cause numerical problems"
+    description = """Runs the joint spline fit of the detrenders on simulated data, for RFI masks that cause numerical
+problems, at the size of CHIME's pipelines (one beam, 16384 channels). Prints a table with a line per case:
+how the solver stopped, and how large the errors are. Without --exact, it takes a few seconds.
+
+The cases:
+  easy                 an ordinary block, for comparison
+  staircase, coarse_staircase, diagonal_band
+                       splines in time and in frequency are hard to tell apart: the solver converges slowly
+  linked_blocks, interval_edges
+                       the solver converges, but a small part of the baseline is left
+  sparse_channels      channels with 8 good samples. In one of them, a spline that they hardly constrain is
+                       left out of the fit, and a large part of its baseline is left
+  few_good_samples_1 to _6
+                       the final RFI masks of six real blocks with strong RFI: the solver would diverge in
+                       float32 before it has converged
+  large_offsets        the channels have offsets of 100 times the noise rms: the solver stops too early,
+                       at the level of float32 rounding, but the result is good"""
+    parser = subparsers.add_parser("fit_cases", help=help_text, description=description,
+                                   formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.set_defaults(func=cfrb_fit_cases)
+    parser.add_argument('--case', default=None, metavar='NAME', help='only this case')
+    parser.add_argument('--exact', action='store_true',
+                        help='also compare with a fit in float64 (3 seconds per case, on the GPU)')
+    parser.add_argument('--window', default=None, metavar='FILE.npz',
+                        help='a case of your own, instead of the cases above: arrays rfi_mask (1024 or 16384 channels, nt/32), uint32,'
+                             ' 1 bit per sample; variance (16384,), of the noise in every channel, 0 = not used; optional weights'
+                             ' (16384, nt/32), default 1/variance; optional d (16384, nt), real data to be used in place of simulated'
+                             ' noise. nt is a multiple of 512, from 1536 to 7680')
+    parser.add_argument('-g', '--gpu', type=int, default=0, help='GPU to use (default 0)')
+
+
+def cfrb_fit_cases(args):
+    """A thin layer over pirate_frb.chimefrb.fit_cases.fit_cases()."""
+    from .chimefrb.fit_cases import fit_cases
+
+    ksgpu.set_cuda_device(args.gpu)
+    try:
+        fit_cases(names=([args.case] if args.case else None), window=args.window, exact=args.exact, out=atomic_print)
+    except (OSError, ValueError) as e:
+        sys.exit(f'pirate_frb cfrb fit_cases: {e}')
 
 
 #########################################   rpc subcommands  ########################################

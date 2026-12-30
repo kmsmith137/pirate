@@ -451,6 +451,7 @@ PYFILES = \
   pirate_frb/chimefrb/BonsaiMaskFillingKernel.py \
   pirate_frb/chimefrb/ChimeDequantizationKernel.py \
   pirate_frb/chimefrb/JointSplineFit.py \
+  pirate_frb/chimefrb/fit_cases.py \
   pirate_frb/chimefrb/ReferenceAspirationalSnrmapWeights.py \
   pirate_frb/chimefrb/ReferenceAspirationalVarianceEstimator.py \
   pirate_frb/chimefrb/ReferenceBadChannelMask.py \
@@ -517,6 +518,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_chime_tree_adapter.py \
   pirate_frb/chimefrb/test_chime_variance_estimator.py \
   pirate_frb/chimefrb/test_compare_runs.py \
+  pirate_frb/chimefrb/test_fit_cases.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_joint_detrender.py \
   pirate_frb/chimefrb/test_joint_spline_fit.py \
@@ -622,7 +624,8 @@ PYFILES_EXCLUDED = pirate_frb/python_grouper/% pirate_frb/tests/python_grouper/%
 # Data files that python code reads from its own package. (Each has an array 'description', which says what it is.)
 DATAFILES = \
   pirate_frb/chimefrb/data/chime_sb2_et_loss_correction.npz \
-  pirate_frb/chimefrb/data/chime_typical_noise.npz
+  pirate_frb/chimefrb/data/chime_typical_noise.npz \
+  pirate_frb/chimefrb/data/fit_cases_masks.npz
 
 # Must list all header files here.
 # (Otherwise they won't show up in 'pip install' or pypi.)

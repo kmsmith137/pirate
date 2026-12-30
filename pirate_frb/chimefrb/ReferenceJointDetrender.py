@@ -11,6 +11,8 @@ functions.
 
 import numpy as np
 
+from .utils import _array_module
+
 
 # The relative cutoff of the pseudo-inverse: eigenvalues of the Gram matrix (scaled to unit
 # diagonal) below RCOND times the largest are dropped. The Gram matrix is always singular (see
@@ -170,13 +172,14 @@ def gram_pinv(G):
     """The pseudo-inverse of each symmetric matrix of ``G`` (n, p, p).
 
     By :func:`joint_detrend`'s rule: eigenvalues of the matrix scaled to unit diagonal, dropped
-    below :data:`RCOND` times the largest."""
-    g = np.einsum('rii->ri', G)
-    s = np.where(g > 0, 1.0 / np.sqrt(np.where(g > 0, g, 1.0)), 0.0)
-    (lam, V) = np.linalg.eigh(s[:, :, None] * G * s[:, None, :])
-    keep = lam > RCOND * np.maximum(lam[:, -1:], 1.0e-300)
-    inv = np.where(keep, 1.0 / np.where(keep, lam, 1.0), 0.0)
-    return s[:, :, None] * ((V * inv[:, None, :]) @ np.swapaxes(V, 1, 2)) * s[:, None, :]
+    below :data:`RCOND` times the largest. ``G`` can be a numpy or a cupy array."""
+    xp = _array_module(G, 'G')
+    g = xp.einsum('rii->ri', G)
+    s = xp.where(g > 0, 1.0 / xp.sqrt(xp.where(g > 0, g, 1.0)), 0.0)
+    (lam, V) = xp.linalg.eigh(s[:, :, None] * G * s[:, None, :])
+    keep = lam > RCOND * xp.maximum(lam[:, -1:], 1.0e-300)
+    inv = xp.where(keep, 1.0 / xp.where(keep, lam, 1.0), 0.0)
+    return s[:, :, None] * ((V * inv[:, None, :]) @ xp.swapaxes(V, 1, 2)) * s[:, None, :]
 
 
 def row_fits(y, x, A):
@@ -222,8 +225,8 @@ def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
     samples is the projection's. (Rounding puts a little there, on which the iterations diverge in the end:
     the best iterate is kept.)
 
-    The arguments are :func:`joint_detrend`'s, for one fit (``d`` of shape (nfreq, nt)). Returns
-    ``(out, info)``: ``out`` as there, and a dict with
+    The arguments are :func:`joint_detrend`'s, for one fit (``d`` of shape (nfreq, nt)). ``d`` and ``x`` can also be
+    cupy arrays, and then ``out`` is one, too. Returns ``(out, info)``: ``out`` as there, and a dict with
 
     - ``relres``: the relative residual of the result, 0 if there was nothing to solve. It can be above
       ``tol`` on a poorly constrained window: the caller must check;
@@ -232,38 +235,39 @@ def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
     - ``mu``: the smallest eigenvalue of ``G_b^+ S`` that the iterations saw (a Ritz value: an upper bound
       for the smallest nonzero one, and close to it if the data excite it); 1 without iterations.
     """
+    xp = _array_module(x, 'x')
     valid = (x > 0)
-    At = basis_matrix(x.shape[1], x.shape[1] // nt_node)
-    Af = basis_matrix(x.shape[0], nfreq_intervals)
+    At = xp.asarray(basis_matrix(x.shape[1], x.shape[1] // nt_node))
+    Af = xp.asarray(basis_matrix(x.shape[0], nfreq_intervals))
     Gb = gram_matrices(x.T, Af)
     (Gai, Gbi) = (gram_pinv(gram_matrices(x, At)), gram_pinv(Gb))
-    d = np.where(valid, d, 0.0)
+    d = xp.where(valid, d, 0.0)
 
     def time_fit(y):             # of data that the weights have been applied to: y = x * data
-        return np.einsum('fij,fj->fi', Gai, y @ At) @ At.T
+        return xp.einsum('fij,fj->fi', Gai, y @ At) @ At.T
     def precondition(r):
-        return np.einsum('tij,tj->ti', Gbi, r)
+        return xp.einsum('tij,tj->ti', Gbi, r)
 
     v = (x * d).T @ Af
-    vv = float(np.sum(v * precondition(v)))
+    vv = float(xp.sum(v * precondition(v)))
     r = v - (x * time_fit(x * d)).T @ Af
     z = precondition(r)
-    (b, p, rz0) = (np.zeros_like(r), z, float(np.sum(r * z)))
+    (b, p, rz0) = (xp.zeros_like(r), z, float(xp.sum(r * z)))
     (rz, best) = (rz0, (rz0, b, 0))                    # best: its residual, coefficients and iteration count
     (alphas, betas) = ([], [])
     # If the time fit explains the data, the right-hand side is rounding (a relative 1e-13 at most, here
     # squared): nothing to solve.
     floor = 1.0e-26 * vv
     while (rz > tol**2 * rz0 + floor) and (len(alphas) < maxiter) and (rz < 1.0e4 * best[0]):
-        q = np.einsum('tij,tj->ti', Gb, p) - (x * time_fit(x * (Af @ p.T))).T @ Af
-        pq = float(np.sum(p * q))
+        q = xp.einsum('tij,tj->ti', Gb, p) - (x * time_fit(x * (Af @ p.T))).T @ Af
+        pq = float(xp.sum(p * q))
         if pq <= 0:
             break
         alphas.append(rz / pq)
         b = b + alphas[-1] * p
         r = r - alphas[-1] * q
         z = precondition(r)
-        rz_new = float(np.sum(r * z))
+        rz_new = float(xp.sum(r * z))
         betas.append(rz_new / rz)
         p = z + betas[-1] * p
         rz = rz_new
@@ -272,7 +276,7 @@ def joint_detrend_cg(d, x, nt_node, nfreq_intervals, tol=1.0e-11, maxiter=200):
 
     (rz, b, n) = best
     freq = Af @ b.T
-    out = np.where(valid, d - freq - time_fit(x * (d - freq)), 0.0)
+    out = xp.where(valid, d - freq - time_fit(x * (d - freq)), 0.0)
 
     # The tridiagonal (Lanczos) matrix of the first n iterations, whose eigenvalues are the Ritz values.
     (al, be) = (np.array(alphas), np.maximum(betas, 0.0))
