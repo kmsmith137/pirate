@@ -2305,7 +2305,7 @@ The report:
       band            the winning trial's band (a subband) is one the other run does not search;
       unexplained;
   - the weights: the ratio of the two runs' weights for the same trial, over its running median
-    (not with a CautiousSnrmapWeights, whose weights are not saved);
+    (not with a CautiousSnrmapWeights or an AspirationalSnrmapWeights, whose weights are not saved);
   - the trigger mask: each run's own measure, and a common one on the grid (each trial counted
     from its own first live chunk);
   - with --pulsar, its pulses, matched between the runs.

@@ -72,7 +72,8 @@ Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevCli
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
 `GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and
-`MaskFillingJointDetrender` (below), `CautiousVarianceEstimator` and `CautiousDetrender` (not ports), and the container classes
+`MaskFillingJointDetrender` (below), `CautiousVarianceEstimator`, `CautiousDetrender`,
+`AspirationalVarianceEstimator` and `WeightedJointDetrender` (not ports), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
@@ -80,7 +81,7 @@ members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_pad
 paragraphs), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`, `CautiousVarianceEstimator`,
-`CautiousDetrender` and the two mask fillers, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
+`CautiousDetrender`, `AspirationalVarianceEstimator`, `WeightedJointDetrender` and the two mask fillers, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
@@ -154,7 +155,8 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
     launch, and kept from block to block. The ported transforms have none; `GpuJointDetrender` keeps a
     lookback (its input at the last `nt_node` samples of the unpadded part), `GpuNestedBoxClipper` a running
     average of what it flags, if its `memory` is on, and the mask fillers and the transforms of the cautious pipeline
-    (below) their running estimates.
+    (below) their running estimates. The transforms of the aspirational pipeline (below) have no running estimates. They keep
+    data of the last 1.3 s, and sums over channels for the length of a dispersion sweep.
   - A *global* (`create_global()`, `attach_global()`) has a name. One transform creates it, and later
     transforms, and the driver (`ctx.get_global()`), can read it until the next launch. The
     elements of an `RfiMaskPipeline` work at another frequency resolution, so they have globals of their
@@ -180,7 +182,9 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
-| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights` or `CautiousSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` |
+| `V` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `AspirationalSnrmapWeights` |
+| `W` (aspirational) | (1, nfreq, (nt_lookback + nt_padded)/32) | `AspirationalVarianceEstimator` | `WeightedJointDetrender`, `AspirationalSnrmapWeights` |
+| `snrmap_weights_{i}` | (1, ndm_wt, nt_wt, N, P) | `BonsaiSnrmapWeights`, `CautiousSnrmapWeights` or `AspirationalSnrmapWeights` | `ChimeDedisperser`, `ChimeRunWriter` (only those of `BonsaiSnrmapWeights`) |
 | `trigger_mask_{i}` | (1, ndm_out) | `BonsaiSnrmapWeights` | `ChimeRunWriter` |
 | `coarse_snr_{i}`, `argmax_token_{i}` | (1, ndm_out, nt_out) | `ChimeDedisperser` | `ChimeRunWriter` |
 | `output_variance_{i}` | (1, nrows, P) | `ChimeDedisperser` | `BonsaiSnrmapWeights`, in the next launch; `ChimeRunWriter` |
@@ -257,8 +261,9 @@ output, the per-frequency and total counts of unmasked samples: their consumers 
 infrastructure (the mask_measurements ring buffer, the web viewer) that pirate has no
 counterpart for.
 
-The dedisperser needs data without masked samples, so a mask filler comes before it: `BonsaiMaskFiller`, which
-is bonsai's, or `MaskFillingJointDetrender`, which is not a port. This paragraph and the next describe
+The dedisperser doesn't look at the mask, so an earlier transform must replace the masked samples. In the fake-bonsai
+pipelines, this is a mask filler: `BonsaiMaskFiller`, which is bonsai's, or `MaskFillingJointDetrender`, which is not a
+port. (The two other kinds of pipelines are described further below.) This paragraph and the next describe
 `BonsaiMaskFiller`, and the one after them the other. What the rest of this note says of "the mask
 filler" (its state, seed and timescales, and what a driver does with them) holds for both.
 
@@ -307,7 +312,7 @@ differs by up to 14% (of the larger of the two) for a few chunks in the channels
 
 `MaskFillingJointDetrender` (`include/pirate/chimefrb/MaskFillingJointDetrender.hpp`) takes the place
 of the last detrender and `BonsaiMaskFiller` together, in [`configs/chimefrb/pipeline_fake_bonsai.yml`](../configs/chimefrb/pipeline_fake_bonsai.yml). In the
-other two pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
+other two fake-bonsai pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
 new class combines the two steps so that the mask leaves no trace in the variance (within one block and
 its lookback; see `notes/detrending.tex` for the theory, and the limit below). A launch makes three
@@ -512,6 +517,30 @@ the start of a run, below DM 13, in a subband with little noise), it is 0, and s
 allowed. The two fits can fail independently: then the estimator keeps its V, or the detrender treats the block as
 fully masked, and clears the RFI mask.
 
+**The aspirational pipeline.** The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
+weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
+variance, which may jump from one moment to the next, and masked samples are 0. Again, there are three transforms that are not
+ports. The theory is in `notes/detrending.tex`, section "Introduction".
+
+  - `AspirationalVarianceEstimator` (C++) estimates the noise variance V of every channel, every 32 samples, from the raw data
+    within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not
+    reliable or the channel is dead. It leaves the intensity and the mask alone.
+  - `WeightedJointDetrender` (C++) subtracts a joint spline fit, in which every good sample counts with weight W, and
+    multiplies the result by W. It works for any global `W`, and knows nothing about variances. The fit can need more iterations than
+    in the other transforms if few channels are good, so the limit is 64 instead of 16.
+  - `AspirationalSnrmapWeights` (python, one beam) predicts the variance of every dedispersed output from the RFI mask, `V` and
+    `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in
+    steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
+    that survives the detrender (`pirate_frb.varmap.DetrenderLossTable`), which depends on W. In the first tree, this share is
+    computed in every block. It reads two data files in `pirate_frb/chimefrb/data/`: the noise of an ordinary beam, and small
+    corrections, which are only valid for one set of trees and one detrender.
+
+For a driver, it is like the cautious pipeline: nothing has to be finished after the last block, there is no trigger mask, early
+triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = 512
+samples BEFORE the block, since the detrender's fit does. (A detrender that expects another start refuses them.) If the fit
+fails, then the data of the block are 0, and the RFI mask is not changed. And no transform draws random numbers, so the
+pipeline file has no seed. But like all pipelines with a joint fit, it is not reproducible bit for bit.
+
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
 it sees (the block's unpadded part only) to the global `extracted_rfi_mask`. The global is exported, since the
@@ -573,7 +602,7 @@ The mask filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
 grows and the estimator's stability test fails. So before the data, the chain is fed a
 PRELUDE: the data's first min(T, 2 tau), in whole blocks, where tau is the chain's
-`prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; in the cautious pipeline 60 s, which is the memory of
+`prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; in the cautious and the aspirational pipeline 60 s, which is the memory of
 two of the clippers; data shorter than tau are refused), played backwards (the files in reverse
 order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
@@ -582,7 +611,7 @@ and so does the production RFI removal, `rfi_21_03_07_original.yml` (no state be
 postpadding, aligned windows). So the data start with the filler in its steady state. (A chain
 with postpadding or pstate sees its context on the other side of a block in the prelude, so its
 decisions there are not those it makes on the same data played forwards; the prelude is only
-there to settle the filler.) `BonsaiSnrmapWeights` and `ChimeDedisperser` do nothing in the prelude, so the record, the
+there to settle the filler.) The transforms that compute the peak finder's weights, and `ChimeDedisperser`, do nothing in the prelude, so the record, the
 estimators and the dedisperser start at the first data block. The prelude's length comes from all N selected blocks, so runs of the
 same files with and without postpadding play the same files backwards.
 `prelude=False` (`--no-prelude`) starts the whole search from zero at the first data block, as
@@ -597,7 +626,7 @@ chain has a `BonsaiSnrmapWeights`, there are also its diagnostics: the weights, 
 element (`normalized_mean_square()` in `ChimeDedisperser.py`), Omega, m and vhat, the filler's V and W, and the variance record. If it has a
 `CautiousSnrmapWeights`, whose weights change within a block, there are other files: `nmsq` from the globals `normalized_mean_square_{i}`, V and
 `N_out` at the end of each block, and the sums over groups of channels from which the weights are computed. The weights themselves are not
-stored. The manifest lists the blocks in which a spline fit failed or did not converge. `show_run` and `compare_runs` work on every run, and
+stored. With an `AspirationalSnrmapWeights`, there is only `nmsq`. The manifest lists the blocks in which a spline fit failed or did not converge. `show_run` and `compare_runs` work on every run, and
 say what they can't report for lack of data.
 
 On the 12 beams of B0458+46, the running weights normalize the output (the
@@ -779,7 +808,7 @@ as `ChimeOfflineDedisperser` chooses them, so the two run on exactly the same ch
 
 `pirate_frb cfrb show_run RUNSET` (`pirate_frb/chimefrb/show_run.py`) reports on one run of
 either code (or one per beam): cost, the front end's masks, startup per DM bin and the running
-estimator's, the variance of the SNR (pirate; for both kinds of weights), the trigger mask, events per hour of live data on
+estimator's, the variance of the SNR (pirate; for all three kinds of weights), the trigger mask, events per hour of live data on
 the run's grid, and optionally a pulsar's pulses. It shares its building blocks
 (`pirate_frb/chimefrb/run_helpers.py`: the grid, liveness, startup, events, pulses) with
 `compare_runs`, so the two report the same quantities the same way.

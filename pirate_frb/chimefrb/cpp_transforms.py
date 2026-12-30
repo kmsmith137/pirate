@@ -108,8 +108,10 @@ class GpuTransformInjections:
       dict and the geometry: a subset of ``('dt_sample', 'seed', 'dedispersion_config')`` (the "reader
       context", ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
       :class:`MaskFillingJointDetrender` take the first two, :class:`GpuNestedBoxClipper` and
-      :class:`CautiousVarianceEstimator` ``dt_sample``, :class:`BonsaiSnrmapWeights` and
-      :class:`ChimeDedisperser` ``dedispersion_config``, and :class:`CautiousDetrender` all three.
+      :class:`CautiousVarianceEstimator` ``dt_sample``, :class:`AspirationalVarianceEstimator` ``dt_sample``
+      and ``dedispersion_config``, and :class:`CautiousDetrender` all three. :class:`ChimeDedisperser` and the
+      transforms that compute its weights (:class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights`,
+      :class:`AspirationalSnrmapWeights`) take ``dedispersion_config``.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
       elements'. A pipeline file stores it once, as the root key ``seed``.

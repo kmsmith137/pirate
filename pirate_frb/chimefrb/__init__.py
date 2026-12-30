@@ -8,7 +8,10 @@ A pipeline is a chain of transforms, launched on one block of data after another
   (``GpuNestedBoxClipper``, ``GpuJointDetrender``), inside an ``RfiMaskPipeline``.
 - *Mask filling*: bonsai's mask filler (``BonsaiMaskFiller``, which runs the kernel
   ``BonsaiMaskFillingKernel``), or a detrender that also fills the mask (``MaskFillingJointDetrender``, not part of the
-  old code).
+  old code). They also estimate the noise variance of every channel.
+- *Variance estimation* and *detrending*: the cautious and the aspirational pipeline have these two transforms in place of a mask
+  filler. They are ``CautiousVarianceEstimator`` and ``CautiousDetrender``, or ``AspirationalVarianceEstimator`` and
+  ``WeightedJointDetrender``.
 - *The peak finder's weights*: bonsai's running variance estimator (``BonsaiSnrmapWeights``), which normalizes the
   dedisperser's output. Its parts are ``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``, ``ChimeTransferMatrix`` and
   ``ChimeTreeAdapter``. Or ``CautiousSnrmapWeights`` and ``AspirationalSnrmapWeights``, which compute the weights from the known noise level of

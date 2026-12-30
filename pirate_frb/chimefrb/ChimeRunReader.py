@@ -125,6 +125,8 @@ class ChimeRunReader:
       sums over each of 256 groups of channels, for every step of 512 samples:
       :meth:`DetrendedVarianceMap.noise_state() <pirate_frb.varmap.DetrendedVarianceMap.noise_state>`.
 
+    With an :class:`AspirationalSnrmapWeights`, there are no other files. Its weights are not saved.
+
     With a :class:`BonsaiSnrmapWeights` (``has_bonsai_diagnostics``). Then ``mask_tree<i>.npy`` and ``nmsq_tree<i>.npy`` are
     always there too:
 

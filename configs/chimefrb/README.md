@@ -24,7 +24,7 @@ The dedispersion file is used by the transforms that need it.
 ```
 pipeline file                          rfi file
   {include: rfi}         <-----------    RfiMaskPipeline: bad channels, clippers, ..., RfiMaskExtractor
-  detrender and mask filler
+  variance estimation, detrender
   weights                <-----------  dedispersion file
   ChimeDedisperser       <-----------
 ```
@@ -245,11 +245,14 @@ from the same variances. After the RFI removal:
 2. `WeightedJointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W. Masked samples become 0.
 3. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
 
-No transform has a memory of more than a dispersion sweep, except for two clippers in the rfi file. There are no random numbers.
+Before the dedisperser, only two things are remembered for more than about a second: the noise along the dispersion sweep (up to 4.4
+minutes), and what two clippers in the rfi file have flagged (about a minute). There are no random numbers.
 
 **When to use it.** With its default files. As in the cautious pipeline, `nmsq_tree<i>.npy` in the run directory says whether the weights are
 right (1 = yes). In 3 beams with 12 to 17 minutes of data each, the averages per DM range are 0 to 2.5% below 1 above DM 52, and 1 to 3% at
 DM 26 to 52. At DM 0 to 26, they are 6 to 8% below 1: the predicted noise is too high there, which costs a little sensitivity.
+In tests with artificial masks, which removed half of the data in gaps of up to a few seconds and in many channels at once, the measured rms was
+9 to 39% below the predicted one.
 
 **How to create it.** Start from `pipeline_cautious.yml`, and replace the three transforms between the RFI removal and the dedisperser. The
 numbers come from the following places.

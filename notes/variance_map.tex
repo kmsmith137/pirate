@@ -153,6 +153,8 @@ opposite order (as in CHIME), and must be $\ge 0$. Both are built on the class \
 and fills the weights array with $(Av)^{-1/2}$, the same for all beams and times.
 \item The {\tt fake-bonsai} pipeline for CHIME (\dtnotes{Introduction}). It has a detrender, but uses $A$ only to compare variances: its
 transform {\tt BonsaiSnrmapWeights} rescales the prediction $Av$ to the measured variance of the dedispersion output.
+\item The {\tt aspirational} pipeline for CHIME (\dtnotes{Introduction}). It uses an approximation to $Av$, multiplied by the share of the variance
+that survives its detrender.
 \end{itemize}
 The {\tt cautious} pipeline uses the map of \S\ref{sec:lr_varmap} instead.
 
@@ -782,8 +784,10 @@ CHIME ({\tt chime\_sb2\_et.yml}, 10 trees, $N_{\rm freq} = 16384$), unless state
 real CHIME data, they are 0.983 ms, and all DMs are 2\% lower.)
 
 {\bf What is not covered.} In other detrenders, such as {\tt MaskFillingJointDetrender}, the weights follow the noise. Then $A$ changes
-with the noise, and nothing in the code computes it. Appendix \ref{sec:detrended_weights} proposes an algorithm for that case, but may
-be out of date. The present section doesn't depend on it.
+with the noise. For the detrender of the {\tt aspirational} pipeline (\dtnotes{Introduction}), the class {\tt
+DetrenderLossTable} computes the share of the output variance that survives. For {\tt MaskFillingJointDetrender}, there is no code
+that computes $A$. Appendix \ref{sec:detrended_weights} proposes an algorithm, but may be out of date. The present section
+doesn't depend on it.
 
 \subsection{The detrender}
 \label{ssec:lr_detrender}
@@ -2016,8 +2020,10 @@ to it lists where the tested v1 code differs from this section.
 }}
 
 \medskip
-{\bf Status.} This section describes a proposed algorithm. None of it is implemented in pirate.
-The accuracy and cost figures come from a python prototype, tested on CHIME data.
+{\bf Status.} This section describes a proposed algorithm. It is not implemented in pirate in this form. But the {\tt aspirational} pipeline
+(\dtnotes{Introduction}) has a later version, for another detrender: the class {\tt AspirationalSnrmapWeights}, with the
+tables of {\tt DetrenderLossTable}. This version also has the 144 functions, the ratio $q$, the three sums and the correction $s$ (called
+$c_\beta$ there), but the power of $x$ is predicted, not measured. The accuracy and cost figures come from a python prototype, tested on CHIME data.
 
 \subsection{What is computed, and why}
 \label{ssec:dw_intro}

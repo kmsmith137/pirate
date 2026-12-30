@@ -109,9 +109,9 @@ class ChimeOfflineDedisperser:
     files, and both choose them with :func:`select_files`.
 
     THE CHAIN is whatever the pipeline file says. It must create the globals ``coarse_snr_{i}`` and ``argmax_token_{i}``
-    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`
-    or a :class:`CautiousSnrmapWeights`, then the run directory also gets data that show whether the weights are right (see
-    :class:`ChimeRunReader`). :meth:`run` builds a new chain for each beam's data, since a chain keeps state from block to block.
+    for every tree of the dedispersion config, as :class:`ChimeDedisperser` does. If it has a :class:`BonsaiSnrmapWeights`,
+    or a ChimeDedisperser with ``normalized_mean_square: true``, then the run directory also gets data that show whether the
+    weights are right (see :class:`ChimeRunReader`). :meth:`run` builds a new chain for each beam's data, since a chain keeps state from block to block.
 
     POSTPADDING. With a pipeline whose ``nt_postpadding`` is not 0, every block is processed with
     the data after it as context (see :class:`ChimePipeline`), so the run's last block,

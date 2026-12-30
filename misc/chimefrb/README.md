@@ -330,8 +330,9 @@ of the pulsar 2 periods apart).  That is the floor for any comparison with the o
 
 `pirate_frb cfrb run_acq` searches one or more beams with pirate
 (`ChimeOfflineDedisperser`), into one run directory per beam that `ChimeRunReader` reads.  What it does is described
-by a pipeline file.  The three pipelines in `configs/chimefrb/` (see the README there) all consist of the RFI removal, a mask filler,
-bonsai's running estimator (`BonsaiSnrmapWeights`, with its trigger mask), and `ChimeDedisperser`:
+by a pipeline file.  The three pipelines `configs/chimefrb/pipeline_fake_bonsai*.yml` (see the README there) consist of the RFI removal, a mask filler,
+bonsai's running estimator (`BonsaiSnrmapWeights`, with its trigger mask), and `ChimeDedisperser`.  (The cautious and the
+aspirational pipeline, in the same directory, compute the weights in other ways, and are not discussed here.)
 
     python -m pirate_frb cfrb run_acq <pipeline_yml> <acqdir> ... --outdir DIR --dedispersion YML
             [--rfi YML] [--seed N] [--no-prelude] [--max-blocks N] [--no-rfimask] [-g GPU] [-v]
