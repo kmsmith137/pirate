@@ -23,7 +23,8 @@
 //
 // ROWS. A "group" is 16 consecutive channels. A "row" is a group together with one frequency
 // interval: a group that straddles a frequency node gives two rows, whose channels of the other
-// interval are "ghosts" (weight 0). Groups with no good sample in the window's mask are left out, so
+// interval are "ghosts" (weight 0). Groups with no valid sample in the window (one that the mask
+// keeps, and whose weight in this fit is not 0) are left out, so
 // most per-channel work scales with the live fraction. The row list is compacted per beam (rowF:
 // group or -1 for padding, rowI: interval), padded so that each interval starts at a multiple of 4
 // rows, or of 32 if the interval before it has fewer than 32 rows: then no group of 32 rows holds
@@ -84,7 +85,7 @@ __device__ __forceinline__ void load_c(const float4 *p, float (&C)[4][4])
     }
 }
 
-// A group of 16 channels takes part in the fit if at least one of its mask channels does (see jd_find_alive()).
+// A group of 16 channels has a valid sample in the window ('alive' is per mask channel).
 template<int RF> __device__ __forceinline__ bool group_alive(const unsigned char *alive, int G)
 {
     if constexpr (RF == 16)
@@ -392,11 +393,12 @@ __global__ void __launch_bounds__(128) jd_swap_lookback(const JdArgs a)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Setup: the mask channels that take part, the row list, the weights in row layout, the Gram matrices.
+// Setup: the mask channels with valid samples, the row list, the weights in row layout, the Gram matrices.
 
 
-// Warp = one mask channel of one beam: does it take part in the fit? It does if the window's mask keeps a sample
-// of it. With WEIGHTS, this sample must also have a positive weight, in at least one of the mask channel's channels.
+// Warp = one mask channel of one beam: does it have a valid sample in the window? That is a sample that the
+// window's mask keeps, and with WEIGHTS (weights that are not all 1), whose weight is positive in at least one
+// of the mask channel's channels. The fit leaves out the others, so W = 0 is the same as masked.
 template<bool WEIGHTS>
 __global__ void __launch_bounds__(128) jd_find_alive(const JdArgs a)
 {
@@ -1953,13 +1955,11 @@ void jd_launch_prologue(const JdArgs &a, cudaStream_t stream)
 
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream)
 {
-    // The weights only decide if the mask doesn't. (A channel with weights 0 makes no difference to the exact fit.)
-    const bool by_weights = a.all_samples && a.W_beam_stride;
     const dim3 alive_grid(cdiv(a.nfreq_rfi, 4), a.nbeams);
-    if (by_weights)
+    if (a.W_beam_stride)
         jd_find_alive<true> <<< alive_grid, 128, 0, stream >>> (a);
     else
-        jd_find_alive<false> <<< alive_grid, 128, 0, stream >>> (a);
+        jd_find_alive<false> <<< alive_grid, 128, 0, stream >>> (a);       // the weights are all 1
     CUDA_PEEK("jd_find_alive");
 
     const dim3 pack_grid(a.nrs / 32, cdiv(a.ntws, 32), a.nbeams);

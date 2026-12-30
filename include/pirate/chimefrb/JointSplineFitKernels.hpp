@@ -88,7 +88,6 @@ struct JdArgs
     // The weights, constant over 32 samples: finite, >= 0. A sample with weight 0 counts as masked.
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
-    int all_samples;          // the window's mask is 1 everywhere, by FitWindow::use_all_samples()
 
     // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), whose beam id is
     // beam_id + ib, at absolute time s0 + t for window sample t.
@@ -106,7 +105,7 @@ struct JdArgs
     // Scratch.
     float *look;              // (B, F, HT): the lookback's intensity, copied from 'saved_look' by jd_swap_lookback()
     uint *mw;                 // (B, FR, NWW): the window's mask (from 'saved_mask', then from 'rfi_mask'; all 0 after a failure)
-    unsigned char *alive;     // (B, FR): mask channel takes part in the present fit, see jd_find_alive()
+    unsigned char *alive;     // (B, FR): mask channel has a valid sample in the present fit, see jd_find_alive()
     int *rowF, *rowI, *nrow;  // (B, NROW): group of 16 channels (-1: padding row), frequency interval; (B,) rows used
     float4 *Cr;               // (B, NROW, 4): the row's phi as cubics in rho
     float *Wr;                // (B, NTWS, NROW, 16): weights in row layout, 0 at ghost channels

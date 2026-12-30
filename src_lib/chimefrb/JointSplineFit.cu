@@ -659,7 +659,6 @@ void FitWindow::use_all_samples()
     const FitGeometry &g = geometry;
     _check(!_have_fit, "use_all_samples() between a fit and its output");
     CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_rfi * g.nseg_window * sizeof(uint), stream));
-    _a->all_samples = 1;
 }
 
 
@@ -841,6 +840,17 @@ static Array<float> _random_segments(const FitGeometry &g, double pzero)
     return ret.to_gpu();
 }
 
+// The same, with weights 0 in all channels of a random 10% of the mask channels.
+static Array<float> _random_weights(const FitGeometry &g, double pzero)
+{
+    Array<float> ret = _random_segments(g, pzero).to_host();
+    const long n = (long)(g.nfreq / g.nfreq_rfi) * g.nseg_window;      // elements per mask channel
+    for (long i = 0; i < (long)g.nbeams * g.nfreq_rfi; i++)
+        if (rand_bool(0.1))
+            memset(ret.data + i*n, 0, n * sizeof(float));
+    return ret.to_gpu();
+}
+
 // Noise, with a random offset for every channel, on the GPU.
 static Array<float> _random_data(long nbeams, long nfreq, long nt)
 {
@@ -942,13 +952,28 @@ void FitWindow::test()
     vector<bool> failed(B, false);                   // the beams in which a fit has failed so far
     Array<float> V, scale, W;
     for (long ifit = 0; ifit < nfits; ifit++) {
-        W = rand_bool(0.8) ? _random_segments(w.geometry, rand_bool() ? 0.1 : 0.0) : Array<float>();
+        W = rand_bool(0.8) ? _random_weights(w.geometry, rand_bool() ? 0.1 : 0.0) : Array<float>();
         V = _random_segments(w.geometry, 0.1);
         scale = _random_segments(w.geometry, 0.1);
         w.fit(W, rand_bool() ? _random_segments(w.geometry, 0.0) : Array<float>());
 
-        // The failure rule: the window's mask of a failed beam is 0, and that of the others is unchanged.
+        // The kernels leave out the mask channels without a good sample, which are those that are masked, or have weight 0, at every time.
         CUDA_CALL(cudaDeviceSynchronize());
+        const Array<float> hW = (W.size > 0) ? W.to_host() : W;
+        const Array<unsigned char> alive = _to_host(a.alive, {B, FR});
+        for (long b = 0; b < B; b++) {
+            for (long f = 0; f < FR; f++) {
+                bool any = false;
+                for (long s = 0; s < nw; s++) {
+                    const uint m = failed[b] ? 0u : ((s < nl) ? look_mask0.at({b,f,s}) : mask0.at({b,f,s-nl}));
+                    for (long i = 0; i < rf; i++)
+                        any = any || (m && ((W.size == 0) || (hW.at({b,f*rf+i,s}) > 0.0f)));
+                }
+                xassert_eq(int(alive.at({b,f})), int(any));
+            }
+        }
+
+        // The failure rule: the window's mask of a failed beam is 0, and that of the others is unchanged.
         const Array<long> nfailed = args.failed_counts.to_host(), nflagged = args.flag_counts.to_host(), niter = args.iteration_counts.to_host();
         const Array<uint> mw = _to_host(w.mask(), {B, FR, nw});
         for (long b = 0; b < B; b++) {
@@ -985,7 +1010,7 @@ void FitWindow::test()
         CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
         w.sum_squares(squares);
         xassert(_same_bits(get_data(), x0));         // sum_squares() doesn't change the data
-        const Array<float> hsq = squares.to_host(), hs = scale.to_host(), hV = V.to_host(), hW = (W.size > 0) ? W.to_host() : W;
+        const Array<float> hsq = squares.to_host(), hs = scale.to_host(), hV = V.to_host();
 
         for (long b = 0; b < B; b++) {
             for (long f = 0; f < F; f++) {
@@ -1052,7 +1077,7 @@ void FitWindow::test()
 
         // The same with joint_spline_fit(), which doesn't use this class. MEASURED (1000 draws): identical. (They could differ by
         // rounding, since the kernels use float atomics.)
-        const Array<float> x = get_data(), hW = _random_segments(w.geometry, 0.1);
+        const Array<float> x = get_data(), hW = _random_weights(w.geometry, 0.1);
         const Array<uint> ones({B, FR, nw}, af_gpu);
         CUDA_CALL(cudaMemset(ones.data, 0xff, ones.size * sizeof(uint)));
         Array<float> expected({B, F, HT + T}, af_gpu);
