@@ -247,6 +247,11 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // far, in the calls that the event thread has converted.
     long get_num_events_dropped() const;
 
+    // For tests: checks the depths of the history ring, which BowtieGpuLayout gets by enumerating
+    // reads, against a closed form. Throws if they differ. Returns false if the closed form doesn't
+    // apply (some tree has too few rows).
+    bool check_ring_depths() const;
+
     // Static member function: runs one randomized test iteration.
     static void test_random();
 

@@ -411,30 +411,24 @@ def _dm_seams(config):
 
 
 def _sec_bowtie_config(rep, ndraw):
-    """The config draw of GpuBowtieGrouper::test_random() (test --gbg).
+    """The config draw of test_bowtie_grouper() (test --gbg).
 
-    MIRRORS THE C++, which draws make_random(max_toplevel_rank=9, min_primary_trees=2) 80% of
-    the time and min_primary_trees=1 otherwise (BowtieTestInstance::make_random() in
-    GpuBowtieGrouper.cu), then the grouper params (which don't change the trees). It then
-    redraws when the test would be too slow, which this section does not mirror. The grouper's trickiest code is at DM seams: the ghost cells and the
-    fine-side scan of rule A, the deeper ring band, and the seam rows' longer lag. A factor-1
-    seam (an odd toplevel_tree_rank) and a seam between early-trigger trees each exercise a
-    different case of that code.
+    The test then draws the grouper params (which don't change the trees), and redraws when it
+    would be too slow, which this section does not mirror. The grouper's trickiest code is at
+    DM seams: the ghost cells and the fine-side scan of rule A, the deeper ring band, and the seam
+    rows' longer lag. A factor-1 seam (an odd toplevel_tree_rank) and a seam between early-trigger
+    trees each exercise a different case of that code.
     """
 
-    import random
-
-    from ..pirate_pybind11 import DedispersionConfig
+    from .test_bowtie_grouper import random_bowtie_test_config
 
     tag = 'test --gbg'
     rep.section('DedispersionConfig::make_random(max_toplevel_rank=9, min_primary_trees=2 or 1)',
-                subtitle=f'{ndraw} draws', consumer='test --gbg (GpuBowtieGrouper::test_random)')
+                subtitle=f'{ndraw} draws', consumer='test --gbg (random_bowtie_test_config)')
 
     seams = []
     for _ in range(ndraw):
-        mpt = 2 if (random.random() < 0.8) else 1
-        c = DedispersionConfig.make_random(max_toplevel_rank=9, min_primary_trees=mpt)
-        seams.append(_dm_seams(c))
+        seams.append(_dm_seams(random_bowtie_test_config()))
 
     rep.rate('at least one DM seam', sum(1 for s in seams if s), ndraw, (60, 100), tag)
     rep.rate('a factor-1 DM seam', sum(1 for s in seams if any(f == 1 for (e, f) in s)), ndraw, (8, 60), tag)

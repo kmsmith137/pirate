@@ -18,7 +18,6 @@ from ..pirate_pybind11 import (
     PeakFindingKernelParams,
     PfOutputMicrokernel,
     PfWeightReaderMicrokernel,
-    ReferenceBowtieGrouper,
     ReferenceDequantizationKernel,
     ReferenceLagbuf,
     ReferencePfSquare,
@@ -33,4 +32,7 @@ from ..pirate_pybind11 import (
 from .GpuDequantizationKernel import GpuDequantizationKernel
 from .GpuGrouperBase import GpuGrouperBase
 from .PythonGrouper import PythonGrouper
+
+# Numpy reference (a python class).
+from .ReferenceBowtieGrouper import ReferenceBowtieGrouper
 

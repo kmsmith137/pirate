@@ -572,6 +572,7 @@ PYFILES = \
   pirate_frb/kernels/__init__.py \
   pirate_frb/kernels/GpuGrouperBase.py \
   pirate_frb/kernels/PythonGrouper.py \
+  pirate_frb/kernels/ReferenceBowtieGrouper.py \
   pirate_frb/kernels/GpuDequantizationKernel.py \
   pirate_frb/loose_ends/__init__.py \
   pirate_frb/tests/__init__.py \
@@ -579,6 +580,7 @@ PYFILES = \
   pirate_frb/tests/test_assembled_frame_allocator.py \
   pirate_frb/tests/test_assembled_frame_asdf.py \
   pirate_frb/tests/test_atomic_out.py \
+  pirate_frb/tests/test_bowtie_grouper.py \
   pirate_frb/tests/test_chord_incoherent_file.py \
   pirate_frb/tests/test_decode_argmax.py \
   pirate_frb/tests/test_dedispersion_config.py \

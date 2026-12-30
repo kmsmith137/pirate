@@ -2717,6 +2717,12 @@ static void compare_coarse_snr_max(const Array<float> &gpu_cg, const Array<float
 }  // anonymous namespace
 
 
+bool GpuBowtieGrouper::check_ring_depths() const
+{
+    return pirate::check_ring_depths(*geometry, *layout);
+}
+
+
 void GpuBowtieGrouper::test_random()
 {
     BowtieTestInstance ti = BowtieTestInstance::make_random();
@@ -2730,7 +2736,7 @@ void GpuBowtieGrouper::test_random()
 
     BowtieGrouperGeometry g(plan, ti.bp.dm_reach, ti.bp.waist_bins);
     BowtieGpuLayout layout(g);
-    bool ring_checked = check_ring_depths(g, layout);
+    bool ring_checked = pirate::check_ring_depths(g, layout);
 
     // Stream the data through the reference, chunk by chunk, then flush_nchunks chunks of zeros.
     ReferenceBowtieGrouper ref(ti.plan);

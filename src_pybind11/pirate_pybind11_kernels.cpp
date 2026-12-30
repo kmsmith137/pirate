@@ -1061,8 +1061,8 @@ void register_kernel_bindings(pybind11::module &m)
     // this way). Registered before GpuDedisperser, whose grouper=None default needs this type.
     // Holder: see GpuGrouperBase above.
     //
-    // Skipped: process_batch_raw(), unpack_events() and to_event_list() (low-level, for the C++
-    // tests), and the members other than those of GpuGrouperBase.
+    // Skipped: unpack_events() and to_event_list() (low-level, for the C++ tests), and the
+    // members other than those of GpuGrouperBase.
     py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
         "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
         "that reduces the dedisperser's S/N maps to a short list of events per beam. Its params\n"
@@ -1141,6 +1141,24 @@ void register_kernel_bindings(pybind11::module &m)
                "``low_threshold``, ``snr_threshold`` is drawn from a low range, which a dedisperser's\n"
                "output crosses often on noise input; otherwise from a realistic range (mostly 7.5 to\n"
                "10).")
+          .def("_process_batch_raw",
+               [](GpuBowtieGrouper &self, const FrbSnrMap &batch, const Array<ulong> &zeroed_scratch, bool host_outputs, uintptr_t stream_ptr) {
+                   long B = self.beams_per_batch;
+                   int aflags = (host_outputs ? af_rhost : af_gpu) | af_zero;
+                   Array<uint> events({B, self.max_events_per_beam, 4}, aflags);
+                   Array<uint> nevents({B}, aflags);
+                   Array<float> coarse_snr_max({B}, aflags);
+                   self.process_batch_raw(batch, zeroed_scratch, events, nevents, coarse_snr_max, reinterpret_cast<cudaStream_t>(stream_ptr));
+                   return std::make_tuple(events, nevents, coarse_snr_max);
+               },
+               py::arg("batch"), py::arg("zeroed_scratch"), py::arg("host_outputs"), py::arg("stream_ptr"),
+               py::call_guard<py::gil_scoped_release>(),
+               "For tests: GpuBowtieGrouper::process_batch_raw(). Returns its packed outputs (out_events,\n"
+               "out_nevents, out_coarse_snr_max), in newly allocated arrays, on the GPU or in pinned host\n"
+               "memory (``host_outputs``). They are valid once the stream has finished, and the caller must\n"
+               "keep them until then.")
+          .def("_check_ring_depths", &GpuBowtieGrouper::check_ring_depths,
+               "For tests: GpuBowtieGrouper::check_ring_depths().")
           .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
                "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),

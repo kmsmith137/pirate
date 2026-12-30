@@ -12,10 +12,9 @@ grouper or (one time in three) the toy grouper (ToyGrouper), and checks:
     bookkeeping;
   - every grouper call's FrbEventList, against an oracle, with the test's own plan, X-engine
     metadata and initial chunk, and its events converted with
-    FrbEventList.from_dedisperser_output(). For the bowtie, the oracle is the bound
-    ReferenceBowtieGrouper, driven on the same arrays (widened to float32) plus flush_nchunks
-    chunks of zeros. (The reference returns every event of a call; the GPU keeps the first K of
-    each beam, and there is one beam per call.) For the toy, it is a short numpy version of the
+    FrbEventList.from_dedisperser_output(). For the bowtie, the oracle is
+    ReferenceBowtieGrouper. (It returns every event of a call; the GPU keeps the first K of each
+    beam, and there is one beam per call.) For the toy, it is a short numpy version of the
     toy's rule (_toy_oracle()).
   - per segment, independently of the oracle: the largest coarse_snr_max over the calls equals
     the largest finite positive S/N in the segment's arrays (every cell is decided exactly once).
@@ -249,7 +248,7 @@ class _Case:
     def __init__(self, rng, tmpdir):
         self.tmpdir = tmpdir
 
-        # The config draw of GpuBowtieGrouper::test_random(), with a bound on the data size. One
+        # The config draw of test_bowtie_grouper(), with a bound on the data size. One
         # YAML round trip, so that the test's config equals what the snrmap reader returns.
         while True:
             config = _random_bowtie_config(max_toplevel_rank=9, min_primary_trees=(2 if (rng.uniform() < 0.8) else 1))
@@ -476,8 +475,7 @@ def _random_snr(plan, rng, nchunks, tau, mode):
 def _oracle(case, sp):
     """The expected lists of one segment, from ReferenceBowtieGrouper.
 
-    It runs on the segment's arrays, then flush_nchunks chunks of zeros, keeping each call's first K
-    events. Returns (lists, the number of events beyond the first K)."""
+    Keeps each call's first K events. Returns (lists, the number of events beyond the first K)."""
 
     plan = case.plan
     K = plan.config.grouper.params['max_events_per_beam']
@@ -485,24 +483,19 @@ def _oracle(case, sp):
 
     xmd = _oracle_xmd(case, sp)
 
-    zeros = [np.zeros((1, t.ndm_out, t.nt_out), dtype=np.float32) for t in plan.trees]
-    zero_tokens = [np.zeros((1, t.ndm_out, t.nt_out), dtype=np.uint32) for t in plan.trees]
+    # (chunk, row, column) -> (beam, row, global column), with one beam
+    stream = lambda a: a.transpose(1, 0, 2).reshape(1, a.shape[1], -1)
+    (events, coarse_snr_max) = ref.process_stream([stream(a) for a in sp.snr], [stream(a) for a in sp.tok])
 
     lists = []
     ndropped = 0
     for k in range(sp.nchunks + ref.flush_nchunks):
-        if k < sp.nchunks:
-            snr = [a[k:k+1].astype(np.float32) for a in sp.snr]
-            tok = [a[k:k+1] for a in sp.tok]
-        else:
-            (snr, tok) = (zeros, zero_tokens)
-
-        cg = np.zeros(1, dtype=np.float32)
-        (ibeam, s, token, itree, idm, it) = ref.process_batch(snr, tok, k, 0, cg)
-        ndropped += max(len(s) - K, 0)
-        ev = FrbEventList.from_dedisperser_output(plan, xmd, sp.ichunk_first, itree[:K], ibeam[:K], idm[:K], it[:K],
-                                                  token[:K], s[:K].astype(np.float64))
-        ev.set_coverage(sp.ichunk_first + k, 0, 1, cg.astype(np.float64))
+        e = events[events['ichunk'] == k]
+        ndropped += max(len(e) - K, 0)
+        e = e[:K]
+        ev = FrbEventList.from_dedisperser_output(plan, xmd, sp.ichunk_first, e['itree'].copy(), e['ibeam'].copy(), e['idm'].copy(),
+                                                  e['it'].copy(), e['argmax_token'].copy(), e['snr'].astype(np.float64))
+        ev.set_coverage(sp.ichunk_first + k, 0, 1, coarse_snr_max[k].astype(np.float64))
         lists.append(ev)
 
     return (lists, ndropped)
