@@ -243,7 +243,7 @@ GRPC_PYFILES += pirate_frb/rpc/grpc/__init__.py
 # These .cpp files include generated gRPC headers, so the headers must exist
 # before these objects are compiled (matters under 'make -j' on a fresh build).
 src_lib/FrbServer.o: $(GRPC_HFILES)
-src_lib/FrbGrouper.o: $(GRPC_HFILES)
+src_lib/FrbGrouperServer.o: $(GRPC_HFILES)
 src_lib/FrbGrouperClient.o: $(GRPC_HFILES)
 src_lib/FrbSifterClient.o: $(GRPC_HFILES)
 src_lib/GpuExternalGrouper.o: $(GRPC_HFILES)
@@ -328,7 +328,7 @@ LIB_SRCFILES = \
   src_lib/FrbServer.cpp \
   src_lib/FrbSifterClient.cpp \
   src_lib/FrbSnrMap.cpp \
-  src_lib/FrbGrouper.cpp \
+  src_lib/FrbGrouperServer.cpp \
   src_lib/FrbGrouperClient.cpp \
   src_lib/FrequencySubbands.cpp \
   src_lib/GpuBowtieGrouper.cu \
@@ -599,7 +599,7 @@ PYFILES = \
   pirate_frb/tests/utils.py \
   pirate_frb/utils.py \
   pirate_frb/rpc/__init__.py \
-  pirate_frb/rpc/FrbGrouper.py \
+  pirate_frb/rpc/FrbGrouperServer.py \
   pirate_frb/rpc/FileSubscriber.py \
   pirate_frb/rpc/FrbSearchClient.py \
   pirate_frb/rpc/FrbSifterClient.py
@@ -657,7 +657,7 @@ HFILES = \
   include/pirate/FrbServer.hpp \
   include/pirate/FrbSifterClient.hpp \
   include/pirate/FrbSnrMap.hpp \
-  include/pirate/FrbGrouper.hpp \
+  include/pirate/FrbGrouperServer.hpp \
   include/pirate/FrbGrouperClient.hpp \
   include/pirate/FrequencySubbands.hpp \
   include/pirate/GpuBowtieGrouper.hpp \

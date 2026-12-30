@@ -71,7 +71,7 @@ and documented (with `autoclass`) in the sphinx docs.
 
 - If it's technically challenging (or awkward) to python-bind a C++ class member/method, or if the member/method seems unlikely to be useful from python, then skip it. Please list in the chat all "skipped" members/methods.
 
-- Put each pybind11 class's method injections in a file named after the class, in the package that owns (re-exports) that class -- e.g. `pirate_frb/core/BumpAllocator.py`, `pirate_frb/casm/CasmBeamformer.py`, `pirate_frb/kernels/GpuDequantizationKernel.py`, `pirate_frb/rpc/FrbGrouper.py`, or a top-level file like `pirate_frb/GpuDedisperser.py`. The file imports the class from `pirate_pybind11`, applies the `@ksgpu.inject_methods` injector, and (by keeping the class name bound at module scope) re-exports it. The owning package's `__init__.py` then does `from .ClassName import ClassName` instead of `from ..pirate_pybind11 import ClassName` -- a single line that both applies the injections (as an import side effect, since `inject_methods` mutates the class in place) and re-exports the class. See `pirate_frb/rpc/FrbGrouper.py` for the reference example.
+- Put each pybind11 class's method injections in a file named after the class, in the package that owns (re-exports) that class -- e.g. `pirate_frb/core/BumpAllocator.py`, `pirate_frb/casm/CasmBeamformer.py`, `pirate_frb/kernels/GpuDequantizationKernel.py`, `pirate_frb/rpc/FrbGrouperServer.py`, or a top-level file like `pirate_frb/GpuDedisperser.py`. The file imports the class from `pirate_pybind11`, applies the `@ksgpu.inject_methods` injector, and (by keeping the class name bound at module scope) re-exports it. The owning package's `__init__.py` then does `from .ClassName import ClassName` instead of `from ..pirate_pybind11 import ClassName` -- a single line that both applies the injections (as an import side effect, since `inject_methods` mutates the class in place) and re-exports the class. See `pirate_frb/rpc/FrbGrouperServer.py` for the reference example.
 
 - If a class has method injections, then add a C++ comment to the pybind11 code with a concise description of the injections.
 
@@ -157,7 +157,7 @@ The rules:
   - Published via a flag convention rather than a lock (writer thread
     fills the members, then sets a mutexed "done" flag): `def_readonly` is
     acceptable, but add a comment at the binding saying when reads are safe
-    (see the FrbGrouper metadata block).
+    (see the FrbGrouperServer metadata block).
 
 - Stoppable / thread-backed classes (see [notes/stoppable_class.md](stoppable_class.md)) use a
   shared_ptr holder: `py::class_<X, std::shared_ptr<X>>`. This matches the

@@ -26,9 +26,9 @@
 #include "../include/pirate/FakeXEngine.hpp"
 #include "../include/pirate/Receiver.hpp"
 #include "../include/pirate/FrbServer.hpp"
-#include "../include/pirate/FrbGrouper.hpp"
+#include "../include/pirate/FrbGrouperServer.hpp"
 #include "../include/pirate/FrbGrouperClient.hpp"
-#include "../include/pirate/GpuGrouperBase.hpp"   // FrbGrouper::run() argument
+#include "../include/pirate/GpuGrouperBase.hpp"   // FrbGrouperServer::run() argument
 #include "../include/pirate/FrbEventList.hpp"
 #include "../include/pirate/FrbSnrMap.hpp"
 #include "../include/pirate/FrbSifterClient.hpp"
@@ -676,7 +676,7 @@ void register_core_bindings(pybind11::module &m)
                "----------\n"
                "plan : DedispersionPlan\n"
                "    The dedisperser's plan. A minimal plan suffices, e.g.\n"
-               "    ``FrbGrouper.dedispersion_plan``, or a grouper's ``plan``.\n"
+               "    ``FrbGrouperServer.dedispersion_plan``, or a grouper's ``plan``.\n"
                "xmd : XEngineMetadata\n"
                "    Its beam count must equal ``plan.beams_per_gpu``, and its sample time must\n"
                "    agree with ``plan.config.time_sample_ms``.\n"
@@ -1814,7 +1814,7 @@ void register_core_bindings(pybind11::module &m)
     // Registered BEFORE FrbServer so FrbServer's grouper_client=None default arg
     // can resolve this type's holder.
     py::class_<FrbGrouperClient, std::shared_ptr<FrbGrouperClient>>(m, "FrbGrouperClient",
-        "Producer-side client for an FrbGrouper (frb_grouper.proto).\n\n"
+        "Producer-side client for an FrbGrouperServer (frb_grouper.proto).\n\n"
         "This is a low-level class, constructed by a python caller only as part of a\n"
         "\"constructor chain\" leading to an FrbServer. Apart from the early ping(),\n"
         "its methods are not called from python -- the connection is owned C++-side.\n\n"
@@ -2047,7 +2047,7 @@ void register_core_bindings(pybind11::module &m)
                "        delay (in seconds) injected by the processing thread,\n"
                "        for simulating slow GPU work in pacing tests.\n"
                "    grouper_client (default None): an FrbGrouperClient (already\n"
-               "        pinged) for an external FrbGrouper process to feed (the\n"
+               "        pinged) for an external FrbGrouperServer process to feed (the\n"
                "        FrbServer is the gRPC client). If set, the server feeds the\n"
                "        grouper from its GpuDedisperser. Its address must be\n"
                "        loopback (CUDA IPC requires the same node/GPU).\n"
@@ -2203,22 +2203,22 @@ void register_core_bindings(pybind11::module &m)
             "    Its dtype, beam count and tree shapes are taken from the arrays. Raises unless\n"
             "    they are consistent.");
 
-    // FrbGrouper: gRPC *server* side of the FrbGrouper service. Downstream
+    // FrbGrouperServer: gRPC *server* side of the FrbGrouper service. Downstream
     // consumer of an FrbServer's GpuDedisperser::snrmap_ringbuf over CUDA IPC.
     // py::dynamic_attr() lets the Python injection attach derived attributes (the
     // parsed-yaml dicts, etc.).
-    // Injections (pirate_frb/rpc/FrbGrouper.py) override __init__ -- python
-    // callers write FrbGrouper(ip_addr, restore_cuda_device), not the one-arg
+    // Injections (pirate_frb/rpc/FrbGrouperServer.py) override __init__ -- python
+    // callers write FrbGrouperServer(ip_addr, restore_cuda_device), not the one-arg
     // init bound below -- and add __enter__/__exit__.
     // The class docstring (including the read-only-attribute bullet list) lives in
-    // the Python injector pirate_frb/rpc/FrbGrouper.py, NOT here: FrbGrouper's
+    // the Python injector pirate_frb/rpc/FrbGrouperServer.py, NOT here: FrbGrouperServer's
     // primary interface is the context-manager usage defined there,
     // and ksgpu.inject_methods copies the injector's docstring onto this class
     // (overriding any docstring set here). Per-class policy: notes/docstrings.md.
     //
     // Skipped: acquire_output() and release_output() (run() is the python interface).
-    py::class_<FrbGrouper, std::shared_ptr<FrbGrouper>>(m, "FrbGrouper", py::dynamic_attr())
-          .def(py::init([](const std::string &ip_addr){ return FrbGrouper::create(ip_addr); }),
+    py::class_<FrbGrouperServer, std::shared_ptr<FrbGrouperServer>>(m, "FrbGrouperServer", py::dynamic_attr())
+          .def(py::init([](const std::string &ip_addr){ return FrbGrouperServer::create(ip_addr); }),
                py::arg("ip_addr"))
           // open() must stay interruptible by Ctrl-C while it blocks waiting for
           // a client. We can't just release the GIL for the whole call (Python
@@ -2227,7 +2227,7 @@ void register_core_bindings(pybind11::module &m)
           // wait and reacquiring it between steps to poll for pending Python signals
           // (PyErr_CheckSignals() != 0 => the SIGINT handler raised KeyboardInterrupt,
           // propagated via error_already_set).
-          .def("_open", [](FrbGrouper &self) {
+          .def("_open", [](FrbGrouperServer &self) {
                self.start_listening();                 // GIL held; quick (bind + spawn)
                for (;;) {
                    bool ready;
@@ -2239,10 +2239,10 @@ void register_core_bindings(pybind11::module &m)
                }
           }, "Start listening + block until a client connects and its handshake\n"
              "is processed. Interruptible by Ctrl-C.")
-          .def("_close", &FrbGrouper::close, py::call_guard<py::gil_scoped_release>(),
+          .def("_close", &FrbGrouperServer::close, py::call_guard<py::gil_scoped_release>(),
                "Stop the session + join the send thread + shut down the gRPC server.")
-          .def("_stop", [](FrbGrouper &self){ self.stop(); },
-               "Put the FrbGrouper into the stopped state (idempotent).")
+          .def("_stop", [](FrbGrouperServer &self){ self.stop(); },
+               "Put the FrbGrouperServer into the stopped state (idempotent).")
           // run() releases the GIL while it waits for the producer and drives the grouper (a
           // PythonGrouper's hook takes the GIL back). It must stay interruptible by Ctrl-C, so
           // its 'poll' callback takes the GIL between waits (every
@@ -2250,7 +2250,7 @@ void register_core_bindings(pybind11::module &m)
           // (PyErr_CheckSignals() != 0 means the SIGINT handler raised KeyboardInterrupt).
           // Same pattern as _open. The grouper argument (a shared_ptr) is released after the
           // GIL is reacquired.
-          .def("run", [](FrbGrouper &self, const std::shared_ptr<GpuGrouperBase> &grouper) {
+          .def("run", [](FrbGrouperServer &self, const std::shared_ptr<GpuGrouperBase> &grouper) {
                auto poll = []() {
                    py::gil_scoped_acquire gil;
                    if (PyErr_CheckSignals() != 0)       // e.g. Ctrl-C
@@ -2276,7 +2276,7 @@ void register_core_bindings(pybind11::module &m)
                "Ctrl-C while a python grouper's hook runs raises inside the hook.")
           // Member docstrings are intentionally omitted here: each member is documented
           // in the bullet list in the class docstring, which lives in the Python injector
-          // (pirate_frb/rpc/FrbGrouper.py). Kept as a plain list, not a napoleon
+          // (pirate_frb/rpc/FrbGrouperServer.py). Kept as a plain list, not a napoleon
           // "Attributes" section, so the rendering is compact and the members are not
           // re-registered as separate sphinx objects / sidebar entries.
           //
@@ -2287,27 +2287,27 @@ void register_core_bindings(pybind11::module &m)
           // reading thread (the documented flow); reading them from a second
           // Python thread while another is still blocked in open() would race
           // with the handler's writes.
-          .def_property_readonly("is_stopped", &FrbGrouper::is_stopped_pub)
-          .def_readonly("cuda_device_id", &FrbGrouper::cuda_device_id)
-          .def_readonly("dtype", &FrbGrouper::dtype)
-          .def_readonly("nt_in", &FrbGrouper::nt_in)
-          .def_readonly("total_beams", &FrbGrouper::total_beams)
-          .def_readonly("beams_per_batch", &FrbGrouper::beams_per_batch)
-          .def_readonly("nbatches", &FrbGrouper::nbatches)
-          .def_readonly("num_batch_slots", &FrbGrouper::num_batch_slots)
-          .def_readonly("initial_chunk", &FrbGrouper::initial_chunk)
-          .def_readonly("ntrees", &FrbGrouper::ntrees)
-          .def_readonly("ndm_out", &FrbGrouper::ndm_out)
-          .def_readonly("nt_out", &FrbGrouper::nt_out)
-          .def_readonly("dedispersion_config", &FrbGrouper::dedispersion_config)
-          .def_readonly("dedispersion_plan", &FrbGrouper::dedispersion_plan)
-          .def_readonly("xengine_metadata", &FrbGrouper::xengine_metadata)
-          .def_readonly("xengine_metadata_yaml_string", &FrbGrouper::xengine_metadata_yaml_string)
-          .def_readonly("dedispersion_config_yaml_string", &FrbGrouper::dedispersion_config_yaml_string)
-          .def_readonly("dedispersion_plan_yaml_string", &FrbGrouper::dedispersion_plan_yaml_string)
-          .def_readonly("grouper_ip_addr", &FrbGrouper::grouper_ip_addr)
-          .def_readonly("search_ip_addr", &FrbGrouper::search_ip_addr)
-          // NOTE: FrbGrouper::dedispersion_plan_yaml (YAML::Node) is intentionally
+          .def_property_readonly("is_stopped", &FrbGrouperServer::is_stopped_pub)
+          .def_readonly("cuda_device_id", &FrbGrouperServer::cuda_device_id)
+          .def_readonly("dtype", &FrbGrouperServer::dtype)
+          .def_readonly("nt_in", &FrbGrouperServer::nt_in)
+          .def_readonly("total_beams", &FrbGrouperServer::total_beams)
+          .def_readonly("beams_per_batch", &FrbGrouperServer::beams_per_batch)
+          .def_readonly("nbatches", &FrbGrouperServer::nbatches)
+          .def_readonly("num_batch_slots", &FrbGrouperServer::num_batch_slots)
+          .def_readonly("initial_chunk", &FrbGrouperServer::initial_chunk)
+          .def_readonly("ntrees", &FrbGrouperServer::ntrees)
+          .def_readonly("ndm_out", &FrbGrouperServer::ndm_out)
+          .def_readonly("nt_out", &FrbGrouperServer::nt_out)
+          .def_readonly("dedispersion_config", &FrbGrouperServer::dedispersion_config)
+          .def_readonly("dedispersion_plan", &FrbGrouperServer::dedispersion_plan)
+          .def_readonly("xengine_metadata", &FrbGrouperServer::xengine_metadata)
+          .def_readonly("xengine_metadata_yaml_string", &FrbGrouperServer::xengine_metadata_yaml_string)
+          .def_readonly("dedispersion_config_yaml_string", &FrbGrouperServer::dedispersion_config_yaml_string)
+          .def_readonly("dedispersion_plan_yaml_string", &FrbGrouperServer::dedispersion_plan_yaml_string)
+          .def_readonly("grouper_ip_addr", &FrbGrouperServer::grouper_ip_addr)
+          .def_readonly("search_ip_addr", &FrbGrouperServer::search_ip_addr)
+          // NOTE: FrbGrouperServer::dedispersion_plan_yaml (YAML::Node) is intentionally
           // NOT wrapped; the injection adds a Python dedispersion_plan_yaml attribute
           // parsed from dedispersion_plan_yaml_string. snrmap_ringbuf is private
           // (reached only via run()).

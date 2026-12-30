@@ -63,7 +63,7 @@ struct DedispersionPlan
 
         // mega_ringbuf and gpu_kernels both false: config-derived scalars, stage1 ranks and
         // 'trees' only. Needs no CUDA device -- this is the plan that GPU-less consumers
-        // (pirate_frb.varmap, FrbGrouper) build in order to get at the trees.
+        // (pirate_frb.varmap, FrbGrouperServer) build in order to get at the trees.
         static Params minimal();
     };
 

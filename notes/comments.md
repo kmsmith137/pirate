@@ -33,7 +33,7 @@ changes the caller's decision, and omit what doesn't.
 - Every rule has exceptions: a situation may arise where explaining implementation
   details is the most expedient way to explain something.
 
-Example, from FrbGrouper -- documenting a constructor arg with a known footgun.
+Example, from FrbGrouperServer -- documenting a constructor arg with a known footgun.
 Too much (the caller doesn't need the mechanism):
 
 ```

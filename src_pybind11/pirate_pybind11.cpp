@@ -173,7 +173,7 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
             "SIGTERM->SIGKILL grace) before escalating. See constants.hpp.")
         .def_readonly_static("grpc_reconnect_backoff_ms", &constants::grpc_reconnect_backoff_ms,
             "Cap (ms) on a gRPC channel's reconnect backoff (initial == max). Used by "
-            "FrbGrouper channel args and FrbSifterClient. See constants.hpp.")
+            "FrbGrouperServer channel args and FrbSifterClient. See constants.hpp.")
         .def_readonly_static("grpc_forced_shutdown_deadline_ms", &constants::grpc_forced_shutdown_deadline_ms,
             "Deadline (ms) for grpc::Server::Shutdown() during teardown, to avoid the "
             "deadline-less Shutdown()'s ~seconds internal block. See constants.hpp.")

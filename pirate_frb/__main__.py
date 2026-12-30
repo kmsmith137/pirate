@@ -194,7 +194,7 @@ def parse_test(subparsers):
     parser.add_argument('--cfrb', action='store_true',
                         help='Runs the tests of pirate_frb.chimefrb, the pipelines for CHIME data: the readers of the data files; the GPU transforms and kernels, most of them against a numpy reference; the spline fits of the detrenders, also against the theory, and for RFI masks that cause numerical problems; the pipeline classes, and the yaml files in configs/chimefrb/; the dedisperser, and the transforms that compute its weights; a search of simulated data; and the tools that read and compare runs')
     parser.add_argument('--net', action='store_true', help='Runs network/allocator tests (AssembledFrameAllocator, etc.)')
-    parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouper.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
+    parser.add_argument('--serv', action='store_true', help='Runs end-to-end FakeXEngine -> FrbServer -> GpuDedisperser -> grouper test (randomly, an external grouper process -- a PythonGrouper run by FrbGrouperServer.run() -- with SNR maps checked against a reference, or the in-process bowtie grouper with events sent to a sifter), and the grouper process\'s refusal of a bad handshake (a random defect, from a fake producer)')
     parser.add_argument('--sifter', action='store_true', help='Runs FrbEventList tests (including coverage and ASDF files) and FrbSifterClient tests (the client against an in-process python sifter: merging of beam ranges, merge errors, configuration, and every 5th iteration ping, failed or rejected messages, and shutdown)')
     parser.add_argument('--sim', action='store_true', help='Runs avx2_simulate_4bit_noise() distribution test + AssembledFrame pulse-injection and pulse-invariants tests')
     parser.add_argument('--amax', action='store_true', help='Runs DedispersionPlan.decode_argmax() tests (black-box probe arrays)')
@@ -3101,7 +3101,7 @@ def parse_run_grouper(subparsers):
     parser = subparsers.add_parser("grouper", help=help_text, description=help_text)
     parser.set_defaults(func=run_grouper_command)
     parser.add_argument('grouper_addrs', nargs='+', metavar='grouper_addr',
-                        help="FrbGrouper listen address(es) 'ip:port' (e.g. 127.0.0.1:7000). "
+                        help="FrbGrouperServer listen address(es) 'ip:port' (e.g. 127.0.0.1:7000). "
                              "With more than one, each grouper runs in its own child "
                              "subprocess; if any child exits, the parent and all siblings exit.")
     parser.add_argument('-c', '--grouper', metavar='YAML',

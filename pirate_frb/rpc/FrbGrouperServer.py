@@ -1,22 +1,22 @@
-"""FrbGrouper method injections, plus re-export of the pybind11 class."""
+"""FrbGrouperServer method injections, plus re-export of the pybind11 class."""
 
 from contextlib import ExitStack
 
 import ksgpu
-from ..pirate_pybind11 import FrbGrouper
+from ..pirate_pybind11 import FrbGrouperServer
 from ..utils import atomic_print
 
 
-@ksgpu.inject_methods(FrbGrouper)
-class FrbGrouperInjections:
-    """The FrbGrouper manages pirate-grouper communication (from the grouper side).
+@ksgpu.inject_methods(FrbGrouperServer)
+class FrbGrouperServerInjections:
+    """The FrbGrouperServer manages pirate-grouper communication (from the grouper side).
 
     It receives an FrbServer's S/N maps over CUDA IPC, and feeds them to a grouper. A grouper
     process (``pirate_frb run grouper``) is a few lines around it.
 
     Constructor::
 
-        g = pirate_frb.rpc.FrbGrouper(ip_addr, restore_cuda_device)
+        g = pirate_frb.rpc.FrbGrouperServer(ip_addr, restore_cuda_device)
 
     where:
 
@@ -33,7 +33,7 @@ class FrbGrouperInjections:
 
     Usage::
 
-        with pirate_frb.rpc.FrbGrouper('127.0.0.1:7000', restore_cuda_device=False) as g:
+        with pirate_frb.rpc.FrbGrouperServer('127.0.0.1:7000', restore_cuda_device=False) as g:
             grouper = make_grouper(GrouperConfig('toy', 9.0), g.dedispersion_plan, g.cuda_device_id,
                                    g.initial_chunk, g.xengine_metadata, sifter_client)
             n = g.run(grouper)     # returns when the producer disconnects
@@ -76,15 +76,15 @@ class FrbGrouperInjections:
     - ``dedispersion_config_yaml`` (dict) -- parsed dedispersion config.
     - ``dedispersion_plan_yaml`` (dict) -- parsed dedispersion plan.
     """
-    # This class docstring (above) is the FrbGrouper docstring: the pybind11 binding
+    # This class docstring (above) is the FrbGrouperServer docstring: the pybind11 binding
     # deliberately sets none, and ksgpu.inject_methods copies this one onto the class
     # (option 2 in notes/docstrings.md). It's kept here, next to the context-manager
-    # code that is FrbGrouper's primary Python interface.
+    # code that is FrbGrouperServer's primary Python interface.
 
     # Save the pybind11 C++ constructor so the Python __init__ below can call it
     # (the ksgpu.inject_methods constructor-override pattern). Storing the extra
     # attribute in __init__ relies on py::dynamic_attr() on the C++ class.
-    _cpp_init = FrbGrouper.__init__
+    _cpp_init = FrbGrouperServer.__init__
 
     def __init__(self, ip_addr, restore_cuda_device):
         # restore_cuda_device is documented in the class docstring; read in __enter__.
@@ -102,7 +102,7 @@ class FrbGrouperInjections:
         # handshake error), the grouper may already be listening with its send
         # thread running, and without the _close() it would linger until garbage
         # collection whenever the object outlives the with-statement (e.g.
-        # 'g = FrbGrouper(addr, restore_cuda_device=False)' followed by 'with g:').
+        # 'g = FrbGrouperServer(addr, restore_cuda_device=False)' followed by 'with g:').
         try:
             # Blocks until the client connects and the handshake is processed.
             self._open()
@@ -122,7 +122,7 @@ class FrbGrouperInjections:
             # cupy work runs on the right device with good CPU locality. The affinity
             # is always entered via the ExitStack and undone in __exit__.
             vcpu_list = Hardware().vcpu_list_from_gpu(self.cuda_device_id)
-            atomic_print(f"FrbGrouper: pinning thread to vcpu_list={vcpu_list} and selecting "
+            atomic_print(f"FrbGrouperServer: pinning thread to vcpu_list={vcpu_list} and selecting "
                          f"cuda_device_id={self.cuda_device_id}")
             self._exit_stack = ExitStack()
             self._exit_stack.enter_context(ThreadAffinity(vcpu_list))

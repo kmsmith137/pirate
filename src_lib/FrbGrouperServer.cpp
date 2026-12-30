@@ -1,4 +1,4 @@
-#include "../include/pirate/FrbGrouper.hpp"
+#include "../include/pirate/FrbGrouperServer.hpp"
 #include "../include/pirate/DedispersionPlan.hpp"  // DedispersionPlan::from_yaml_string()
 #include "../include/pirate/FrbSifterClient.hpp"   // FrbSifterClient::check()
 #include "../include/pirate/GpuGrouperBase.hpp"    // run()
@@ -63,16 +63,16 @@ static void _check_descriptor(const fg::ArrayDescriptor &ad, long base_nbytes, l
     bool is_token = (ad.name() == "argmax_token");
 
     if (!is_token && (ad.name() != "coarse_snr"))
-        throw runtime_error("FrbGrouper: the handshake describes an unknown array '" + ad.name() + "'");
+        throw runtime_error("FrbGrouperServer: the handshake describes an unknown array '" + ad.name() + "'");
     if ((t < 0) || (t >= ntrees)) {
         stringstream ss;
-        ss << "FrbGrouper: the handshake describes a " << ad.name() << " array of tree " << t
+        ss << "FrbGrouperServer: the handshake describes a " << ad.name() << " array of tree " << t
            << ", but the plan has " << ntrees << " trees";
         throw runtime_error(ss.str());
     }
 
     stringstream who;
-    who << "FrbGrouper: the handshake's " << ad.name() << " array of tree " << t;
+    who << "FrbGrouperServer: the handshake's " << ad.name() << " array of tree " << t;
 
     long islot = 2*t + (is_token ? 1 : 0);
     if (seen[islot])
@@ -152,25 +152,25 @@ static Array<void> _array_from_descriptor(const fg::ArrayDescriptor &ad,
 // gRPC service + pImpl
 
 
-// gRPC service: forwards Session() into the FrbGrouper.
+// gRPC service: forwards Session() into the FrbGrouperServer.
 //
 // 'state' is a BARE pointer, per the thread-backed pattern's worker rule (the
 // Session handler is morally a worker thread -- see
 // notes/thread_backed_class.md). It is safe for the same reason `X *this` is
-// safe in a worker: ~FrbGrouper always runs close() before member
+// safe in a worker: ~FrbGrouperServer always runs close() before member
 // destruction, and close() cancels the session then Shutdown()+Wait()s the
 // handler out of existence -- and gRPC dispatches no new handler once
 // Shutdown() has begun. (Holding an owning reference here instead -- the
 // previous design -- meant a consumer that dropped its last reference
-// mid-session deferred ~FrbGrouper onto this gRPC pool thread, where
+// mid-session deferred ~FrbGrouperServer onto this gRPC pool thread, where
 // close()'s server->Wait() would wait for the very handler running the
 // destructor: self-deadlock.) Load-bearing companion invariant:
-// FrbGrouper::stop() never calls Shutdown() -- see the comment in stop() --
+// FrbGrouperServer::stop() never calls Shutdown() -- see the comment in stop() --
 // so a handler-initiated stop cannot self-deadlock either.
 class FrbGrouperService final : public fg::FrbGrouper::Service {
 public:
-    FrbGrouper *state = nullptr;
-    explicit FrbGrouperService(FrbGrouper *s) : state(s) {}
+    FrbGrouperServer *state = nullptr;
+    explicit FrbGrouperService(FrbGrouperServer *s) : state(s) {}
 
     grpc::Status Session(grpc::ServerContext* context,
                          grpc::ServerReaderWriter<fg::ConsumerMessage,
@@ -180,18 +180,18 @@ public:
         // class comment). A Session arriving during teardown observes
         // is_stopped inside _run_session and returns 'stopped'.
 
-        // _run_session takes void* (grpc types kept out of FrbGrouper.hpp); it
+        // _run_session takes void* (grpc types kept out of FrbGrouperServer.hpp); it
         // casts them back. Map its result to a grpc::Status.
         switch (state->_run_session(context, stream)) {
-            case FrbGrouper::SessionResult::stopped:
-                return grpc::Status(grpc::StatusCode::UNAVAILABLE, "FrbGrouper stopped");
-            case FrbGrouper::SessionResult::busy:
+            case FrbGrouperServer::SessionResult::stopped:
+                return grpc::Status(grpc::StatusCode::UNAVAILABLE, "FrbGrouperServer stopped");
+            case FrbGrouperServer::SessionResult::busy:
                 return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
-                                    "FrbGrouper: a client is already connected");
-            case FrbGrouper::SessionResult::rejected:
+                                    "FrbGrouperServer: a client is already connected");
+            case FrbGrouperServer::SessionResult::rejected:
                 return grpc::Status(grpc::StatusCode::FAILED_PRECONDITION,
-                                    "FrbGrouper: handshake rejected (the HandshakeReply says why)");
-            case FrbGrouper::SessionResult::ok:
+                                    "FrbGrouperServer: handshake rejected (the HandshakeReply says why)");
+            case FrbGrouperServer::SessionResult::ok:
             default:
                 return grpc::Status::OK;
         }
@@ -199,10 +199,10 @@ public:
 };
 
 
-struct FrbGrouper::GrpcState {
+struct FrbGrouperServer::GrpcState {
     std::unique_ptr<FrbGrouperService> service;
     std::unique_ptr<grpc::Server> server;
-    // Published by the active Session handler (under FrbGrouper::mutex):
+    // Published by the active Session handler (under FrbGrouperServer::mutex):
     grpc::ServerContext* context = nullptr;
     grpc::ServerReaderWriter<fg::ConsumerMessage, fg::ProducerMessage>* stream = nullptr;
 };
@@ -213,9 +213,9 @@ struct FrbGrouper::GrpcState {
 // create() / constructor
 
 
-std::shared_ptr<FrbGrouper> FrbGrouper::create(const std::string &addr)
+std::shared_ptr<FrbGrouperServer> FrbGrouperServer::create(const std::string &addr)
 {
-    auto p = std::shared_ptr<FrbGrouper>(new FrbGrouper(addr));
+    auto p = std::shared_ptr<FrbGrouperServer>(new FrbGrouperServer(addr));
     p->grpc_state = std::make_unique<GrpcState>();
     // Construct the RPC service (bare back-pointer -- see the
     // FrbGrouperService class comment), but do not listen yet.
@@ -224,11 +224,11 @@ std::shared_ptr<FrbGrouper> FrbGrouper::create(const std::string &addr)
 }
 
 
-FrbGrouper::FrbGrouper(const std::string &ip_addr) : grouper_ip_addr(ip_addr)
+FrbGrouperServer::FrbGrouperServer(const std::string &ip_addr) : grouper_ip_addr(ip_addr)
 {
     xassert(ip_addr.size() > 0);
 
-    // CUDA IPC requires producer (FrbServer) + consumer (FrbGrouper) to be on the
+    // CUDA IPC requires producer (FrbServer) + consumer (FrbGrouperServer) to be on the
     // same physical GPU, so the grouper must listen on a loopback address. Enforce
     // this at construction. (parse_ip_address() also throws on a malformed
     // "ip:port" string, which is likewise a configuration error.)
@@ -236,7 +236,7 @@ FrbGrouper::FrbGrouper(const std::string &ip_addr) : grouper_ip_addr(ip_addr)
     parse_ip_address(grouper_ip_addr, ip, port);   // network_utils.hpp
     if (!is_loopback_address(ip)) {
         stringstream ss;
-        ss << "FrbGrouper: grouper_ip_addr=" << grouper_ip_addr
+        ss << "FrbGrouperServer: grouper_ip_addr=" << grouper_ip_addr
            << " is not a loopback address (CUDA IPC requires the grouper to be on "
            << "the same node / GPU as the FrbServer producer)";
         throw runtime_error(ss.str());
@@ -253,7 +253,7 @@ FrbGrouper::FrbGrouper(const std::string &ip_addr) : grouper_ip_addr(ip_addr)
 // The plain C++ open() is a convenience that loops over them with no signal check.
 
 
-void FrbGrouper::start_listening()
+void FrbGrouperServer::start_listening()
 {
     // Per the strict stoppable-class policy (notes/stoppable_class.md), ANY
     // exception thrown from an entry point stops the object -- including the
@@ -269,9 +269,9 @@ void FrbGrouper::start_listening()
         // nothing here waits on the send thread or the Session handler,
         // which both block briefly on the mutex until we release.
         unique_lock<std::mutex> lock(mutex);
-        _throw_if_stopped("FrbGrouper::open");
+        _throw_if_stopped("FrbGrouperServer::open");
         if (opened)   // single session only
-            throw runtime_error("FrbGrouper::open() called twice (single session only)");
+            throw runtime_error("FrbGrouperServer::open() called twice (single session only)");
         opened = true;
 
         try {
@@ -293,10 +293,10 @@ void FrbGrouper::start_listening()
             builder.RegisterService(grpc_state->service.get());
             grpc_state->server = builder.BuildAndStart();
             if (!grpc_state->server || (selected_port == 0))
-                throw runtime_error("FrbGrouper: failed to bind " + grouper_ip_addr
+                throw runtime_error("FrbGrouperServer: failed to bind " + grouper_ip_addr
                                     + " (already in use, or malformed 'ip:port'?)");
 
-            send_thread = std::thread(&FrbGrouper::send_thread_main, this);
+            send_thread = std::thread(&FrbGrouperServer::send_thread_main, this);
         } catch (...) {
             // If the failure occurred after BuildAndStart() (e.g. send-thread
             // creation failed), the server is briefly listening, and a client's
@@ -319,10 +319,10 @@ void FrbGrouper::start_listening()
 }
 
 
-bool FrbGrouper::wait_for_handshake(int timeout_ms)
+bool FrbGrouperServer::wait_for_handshake(int timeout_ms)
 {
     unique_lock<std::mutex> lock(mutex);
-    _throw_if_stopped("FrbGrouper::open");
+    _throw_if_stopped("FrbGrouperServer::open");
     if (handshake_done)
         return true;
 
@@ -335,17 +335,17 @@ bool FrbGrouper::wait_for_handshake(int timeout_ms)
     // so the message would be misleading.
     if (!session_active && !waiting_print_done) {
         waiting_print_done = true;
-        AtomicPrint() << "FrbGrouper: waiting for FrbServer to connect at "
+        AtomicPrint() << "FrbGrouperServer: waiting for FrbServer to connect at "
                     << grouper_ip_addr << " ...";
     }
 
     handshake_cv.wait_for(lock, std::chrono::milliseconds(timeout_ms));
-    _throw_if_stopped("FrbGrouper::open");
+    _throw_if_stopped("FrbGrouperServer::open");
     return handshake_done;
 }
 
 
-void FrbGrouper::open()
+void FrbGrouperServer::open()
 {
     start_listening();
     while (!wait_for_handshake(constants::default_poll_cadence_ms))
@@ -358,7 +358,7 @@ void FrbGrouper::open()
 // _run_session() (gRPC handler / "receive" thread)
 
 
-FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
+FrbGrouperServer::SessionResult FrbGrouperServer::_run_session(void *ctx_, void *stream_)
 {
     auto *ctx = static_cast<grpc::ServerContext*>(ctx_);
     auto *stream = static_cast<grpc::ServerReaderWriter<fg::ConsumerMessage,
@@ -379,7 +379,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
     // The TCP connection is now open (gRPC invoked our Session handler).
     // Announce it immediately -- do NOT wait for the handshake (the producer may
     // take a while to build its dedisperser before sending the Handshake).
-    AtomicPrint() << "FrbGrouper: client connected at " << grouper_ip_addr;
+    AtomicPrint() << "FrbGrouperServer: client connected at " << grouper_ip_addr;
 
     bool rejected = false;   // set if the handshake failed, and the producer was told why
 
@@ -387,7 +387,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
         // 1. Read the Handshake (must be the first message).
         fg::ProducerMessage first;
         if (!stream->Read(&first) || first.body_case() != fg::ProducerMessage::kHandshake)
-            throw runtime_error("FrbGrouper: first message was not a Handshake");
+            throw runtime_error("FrbGrouperServer: first message was not a Handshake");
 
         // 2. Open IPC + build snrmap_ringbuf + parse metadata (sets members).
         _process_handshake(first.handshake());
@@ -405,7 +405,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
 
         // Announce handshake completion (snrmap_ringbuf is now valid). The
         // connection itself was already announced at TCP-open (above).
-        AtomicPrint() << "FrbGrouper: handshake processed (cuda_device_id=" << cuda_device_id
+        AtomicPrint() << "FrbGrouperServer: handshake processed (cuda_device_id=" << cuda_device_id
                     << ", ntrees=" << ntrees
                     << ", total_beams=" << total_beams
                     << ", nbatches=" << nbatches << ")";
@@ -441,7 +441,7 @@ FrbGrouper::SessionResult FrbGrouper::_run_session(void *ctx_, void *stream_)
 // Writing here is safe: the send thread writes nothing until handshake_done. After the write,
 // the context is unpublished, so that stop() doesn't TryCancel() the RPC, which could overtake
 // the reply; the handler ends the RPC with an error status instead (SessionResult::rejected).
-bool FrbGrouper::_reject_handshake(void *stream_, std::exception_ptr e)
+bool FrbGrouperServer::_reject_handshake(void *stream_, std::exception_ptr e)
 {
     auto *stream = static_cast<grpc::ServerReaderWriter<fg::ConsumerMessage,
                                                         fg::ProducerMessage>*>(stream_);
@@ -469,7 +469,7 @@ bool FrbGrouper::_reject_handshake(void *stream_, std::exception_ptr e)
 }
 
 
-void FrbGrouper::_process_handshake(const fg::Handshake &hs)
+void FrbGrouperServer::_process_handshake(const fg::Handshake &hs)
 {
     // Reject a mismatched wire-protocol version. fg::PROTOCOL_VERSION_CURRENT is
     // the shared constant from the proto (ProtocolVersion enum) -- the producer
@@ -477,7 +477,7 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // field so a newer producer's out-of-range value still reports cleanly.)
     if (long(hs.protocol_version()) != long(fg::PROTOCOL_VERSION_CURRENT)) {
         stringstream ss;
-        ss << "FrbGrouper: protocol version mismatch: producer sent "
+        ss << "FrbGrouperServer: protocol version mismatch: producer sent "
            << hs.protocol_version() << ", this consumer expects "
            << int(fg::PROTOCOL_VERSION_CURRENT);
         throw runtime_error(ss.str());
@@ -487,7 +487,7 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // comment in frb_grouper.proto): its tokens would be decoded wrongly, without any error.
     if (long(hs.argmax_token_encoding()) != DedispersionPlan::argmax_token_encoding) {
         stringstream ss;
-        ss << "FrbGrouper: argmax token encoding mismatch: producer sent "
+        ss << "FrbGrouperServer: argmax token encoding mismatch: producer sent "
            << hs.argmax_token_encoding() << ", this consumer decodes "
            << DedispersionPlan::argmax_token_encoding;
         throw runtime_error(ss.str());
@@ -555,13 +555,13 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
     // With 2*ntrees descriptors and no duplicates, each (name, tree) is described exactly once.
     if (hs.arrays_size() != 2 * ntrees) {
         stringstream ss;
-        ss << "FrbGrouper: the handshake describes " << hs.arrays_size() << " arrays, expected "
+        ss << "FrbGrouperServer: the handshake describes " << hs.arrays_size() << " arrays, expected "
            << (2 * ntrees) << " (coarse_snr and argmax_token for each of " << ntrees << " trees)";
         throw runtime_error(ss.str());
     }
     long base_nbytes = hs.base_nbytes();
     if (base_nbytes <= 0)
-        throw runtime_error("FrbGrouper: the handshake's base_nbytes is " + to_string(base_nbytes) + ", expected > 0");
+        throw runtime_error("FrbGrouperServer: the handshake's base_nbytes is " + to_string(base_nbytes) + ", expected > 0");
     vector<bool> seen(2 * ntrees, false);
     for (const fg::ArrayDescriptor &ad : hs.arrays())
         _check_descriptor(ad, base_nbytes, ring_nbeams, ndm_out, nt_out, dtype, seen);
@@ -609,12 +609,12 @@ void FrbGrouper::_process_handshake(const fg::Handshake &hs)
         if (ad.name() == "coarse_snr")
             snrmap_ringbuf.coarse_snr.at(t) = arr;
         else
-            snrmap_ringbuf.argmax_token.at(t) = arr.cast<uint>("FrbGrouper");
+            snrmap_ringbuf.argmax_token.at(t) = arr.cast<uint>("FrbGrouperServer");
     }
 }
 
 
-void FrbGrouper::_receive_loop()
+void FrbGrouperServer::_receive_loop()
 {
     auto *stream = grpc_state->stream;   // valid: handler owns it for this call
     for (;;) {
@@ -630,10 +630,10 @@ void FrbGrouper::_receive_loop()
                     return;
                 producer_closed = true;   // see run()
             }
-            throw runtime_error("FrbGrouper: producer closed the Session stream");
+            throw runtime_error("FrbGrouperServer: producer closed the Session stream");
         }
         if (pm.body_case() != fg::ProducerMessage::kProducedSeqId)
-            throw runtime_error("FrbGrouper: expected produced_seq_id");
+            throw runtime_error("FrbGrouperServer: expected produced_seq_id");
         long n = pm.produced_seq_id();
         {
             lock_guard<std::mutex> lock(mutex);
@@ -664,7 +664,7 @@ void FrbGrouper::_receive_loop()
 // Send thread: writes HandshakeReply + consumed_seq_id
 
 
-void FrbGrouper::_send_loop()
+void FrbGrouperServer::_send_loop()
 {
     // Wait for the handshake to be processed (stream published, ready to write).
     {
@@ -679,7 +679,7 @@ void FrbGrouper::_send_loop()
         fg::ConsumerMessage reply;
         reply.mutable_handshake_reply()->set_ready(true);
         if (!stream->Write(reply))
-            throw runtime_error("FrbGrouper: Write(HandshakeReply) failed");
+            throw runtime_error("FrbGrouperServer: Write(HandshakeReply) failed");
     }
 
     // Drain consumed_seq_ids requested by release_output().
@@ -700,12 +700,12 @@ void FrbGrouper::_send_loop()
         fg::ConsumerMessage cm;
         cm.set_consumed_seq_id(seq);
         if (!stream->Write(cm))
-            throw runtime_error("FrbGrouper: Write(consumed_seq_id) failed");
+            throw runtime_error("FrbGrouperServer: Write(consumed_seq_id) failed");
     }
 }
 
 
-void FrbGrouper::send_thread_main()
+void FrbGrouperServer::send_thread_main()
 {
     // No cudaSetDevice() here: the send thread does no CUDA work (it only writes
     // to the stream). All IPC/CUDA work runs on the handler thread, which sets
@@ -734,7 +734,7 @@ void FrbGrouper::send_thread_main()
 // acquire_output() / release_output()
 
 
-FrbSnrMap FrbGrouper::acquire_output(long seq_id)
+FrbSnrMap FrbGrouperServer::acquire_output(long seq_id)
 {
     FrbSnrMap ret;
     bool done = _try_acquire_output(seq_id, -1, ret);   // a negative timeout waits forever
@@ -743,7 +743,7 @@ FrbSnrMap FrbGrouper::acquire_output(long seq_id)
 }
 
 
-bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &out)
+bool FrbGrouperServer::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &out)
 {
     // Per the strict stoppable-class policy, ANY throw (including the
     // defensive cursor xasserts) stops the grouper.
@@ -779,7 +779,7 @@ bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &ou
         // the cv wait itself does not throw). No notify needed: no waiter
         // tests acquire_pending -- a second caller throws rather than waits.
         acquire_pending = false;
-        _throw_if_stopped("FrbGrouper::acquire_output");
+        _throw_if_stopped("FrbGrouperServer::acquire_output");
 
         if (!done)
             return false;
@@ -806,11 +806,11 @@ bool FrbGrouper::_try_acquire_output(long seq_id, long timeout_ms, FrbSnrMap &ou
 }
 
 
-void FrbGrouper::release_output(long seq_id)
+void FrbGrouperServer::release_output(long seq_id)
 {
     try {
         unique_lock<std::mutex> lock(mutex);
-        _throw_if_stopped("FrbGrouper::release_output");
+        _throw_if_stopped("FrbGrouperServer::release_output");
 
         // Defensive cursor checks:
         //   - release_output() called consecutively (seq_id = 0,1,2,...);
@@ -833,7 +833,7 @@ void FrbGrouper::release_output(long seq_id)
 // run()
 
 
-// A std::runtime_error with the text of exception 'e'. FrbGrouper keeps this copy, rather
+// A std::runtime_error with the text of exception 'e'. FrbGrouperServer keeps this copy, rather
 // than 'e' itself, of an exception that ends run(), since 'e' may be a python exception
 // (pybind11's error_already_set), which pybind11 can raise in python only once. (Its what()
 // takes the GIL, so this is called with no mutex held.)
@@ -844,12 +844,12 @@ static std::exception_ptr _copy_as_runtime_error(std::exception_ptr e)
     } catch (const std::exception &x) {
         return std::make_exception_ptr(runtime_error(x.what()));
     } catch (...) {
-        return std::make_exception_ptr(runtime_error("FrbGrouper::run(): unknown exception"));
+        return std::make_exception_ptr(runtime_error("FrbGrouperServer::run(): unknown exception"));
     }
 }
 
 
-long FrbGrouper::run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll)
+long FrbGrouperServer::run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll)
 {
     long nprocessed = 0;
 
@@ -870,21 +870,21 @@ long FrbGrouper::run(const shared_ptr<GpuGrouperBase> &grouper, const std::funct
     }
 
     // _run() only ends by throwing.
-    throw runtime_error("FrbGrouper::run(): internal error");
+    throw runtime_error("FrbGrouperServer::run(): internal error");
 }
 
 
-void FrbGrouper::_run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll, long &nprocessed)
+void FrbGrouperServer::_run(const shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll, long &nprocessed)
 {
     xassert(grouper);
 
     {
         lock_guard<std::mutex> lock(mutex);
-        _throw_if_stopped("FrbGrouper::run");
+        _throw_if_stopped("FrbGrouperServer::run");
         if (!handshake_done)
-            throw runtime_error("FrbGrouper::run(): called before open()");
+            throw runtime_error("FrbGrouperServer::run(): called before open()");
         if (run_called)
-            throw runtime_error("FrbGrouper::run(): called twice");
+            throw runtime_error("FrbGrouperServer::run(): called twice");
         run_called = true;
     }
 
@@ -937,7 +937,7 @@ void FrbGrouper::_run(const shared_ptr<GpuGrouperBase> &grouper, const std::func
 // stop() / close() / destructor / misc
 
 
-void FrbGrouper::stop(std::exception_ptr e) const
+void FrbGrouperServer::stop(std::exception_ptr e) const
 {
     std::unique_lock<std::mutex> lock(mutex);
     if (is_stopped) return;
@@ -965,12 +965,12 @@ void FrbGrouper::stop(std::exception_ptr e) const
     // stop() can be invoked FROM the handler (pool) thread (on exception), and
     // Server::Shutdown() blocks until in-flight RPCs finish -- calling it from
     // the handler would self-deadlock. Server teardown lives in close() /
-    // ~FrbGrouper() (always on the consumer thread). The TryCancel() above is
+    // ~FrbGrouperServer() (always on the consumer thread). The TryCancel() above is
     // what unblocks the handler so it can return and free its pool thread.
 }
 
 
-void FrbGrouper::close()
+void FrbGrouperServer::close()
 {
     // Serialize concurrent close() calls: a second caller must BLOCK here
     // until the first finishes tearing down. (With only the 'closed' flag,
@@ -1005,20 +1005,20 @@ void FrbGrouper::close()
 }
 
 
-FrbGrouper::~FrbGrouper()
+FrbGrouperServer::~FrbGrouperServer()
 {
     close();   // close() is idempotent
 }
 
 
-bool FrbGrouper::is_stopped_pub()
+bool FrbGrouperServer::is_stopped_pub()
 {
     std::lock_guard<std::mutex> lock(mutex);
     return is_stopped;
 }
 
 
-void FrbGrouper::_throw_if_stopped(const char *method_name)
+void FrbGrouperServer::_throw_if_stopped(const char *method_name)
 {
     // Caller must hold mutex.
     if (error)

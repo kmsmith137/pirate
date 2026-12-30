@@ -30,6 +30,7 @@ aliases:
   FrbSearch: grpc/frb_search.proto        # service (frb_search.proto)
   StreamInfo: grpc/frb_search.proto       # message (frb_search.proto)
   StreamStatus: grpc/frb_search.proto     # enum (frb_search.proto)
+  FrbGrouper: grpc/frb_grouper.proto      # service (frb_grouper.proto)
   FrbSifter: grpc/frb_sifter.proto        # service (frb_sifter.proto)
   CheckConfiguration: grpc/frb_sifter.proto  # rpc (frb_sifter.proto)
   FrbEvents: grpc/frb_sifter.proto        # rpc (frb_sifter.proto)

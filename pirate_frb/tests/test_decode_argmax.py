@@ -46,7 +46,7 @@ from .grouper_utils import draw_dcores, encode_token, make_xmd
 
 ####################################################################################################
 #
-# Yaml tests. DedispersionPlan::from_yaml() is how FrbGrouper recovers the producer's geometry
+# Yaml tests. DedispersionPlan::from_yaml() is how FrbGrouperServer recovers the producer's geometry
 # at handshake, and how a variance-map file recovers the geometry it was written with. Unlike
 # a naive parser it does not transcribe: it rebuilds the plan from the config and CHECKS the
 # yaml against it, adopting nothing.
@@ -133,7 +133,7 @@ def _test_plan_yaml(config):
 
 
 def _test_grouper_plan_rebuild(config, plan, tuples):
-    """Rebuild the producer's plan from its yaml, as FrbGrouper does at handshake.
+    """Rebuild the producer's plan from its yaml, as FrbGrouperServer does at handshake.
 
     Distinct from _test_plan_yaml() above in one way: the plan is a COMPLETE one, so its yaml
     carries a mega_ringbuf section (which from_yaml() ignores). Decoding through the rebuilt
@@ -759,5 +759,5 @@ def test_decode_argmax():
     check_batch_decode(plan, tuples)
     _check_frb_event_list_random(config, tuples)
 
-    # Rebuild the plan from its yaml, as FrbGrouper does (reuses the sampled tuples).
+    # Rebuild the plan from its yaml, as FrbGrouperServer does (reuses the sampled tuples).
     _test_grouper_plan_rebuild(config, plan, tuples)

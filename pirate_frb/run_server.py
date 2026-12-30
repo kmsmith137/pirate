@@ -190,7 +190,7 @@ def _parse_config(filename):
 
     # grouper_ip_addrs (used only by 'run server -x'): same shape as rpc_ip_addrs (one
     # loopback 'ip:port' per server). The FrbServer is the gRPC *client* of the
-    # FrbGrouper; the grouper (downstream consumer) is the server.
+    # FrbGrouperServer; the grouper (downstream consumer) is the server.
     if 'grouper_ip_addrs' in config:
         gia = config['grouper_ip_addrs']
         if not isinstance(gia, list) or len(gia) != n:
@@ -655,8 +655,8 @@ class RunServerHelper:
             ]
             # FrbServer: ties together receivers, file writer, and RPC.
             # (Imported here to avoid circular import with __init__.py.)
-            from . import FrbServer, FrbGrouperClient
-            from .rpc import FrbSifterClient
+            from . import FrbServer
+            from .rpc import FrbGrouperClient, FrbSifterClient
             # The grouper's client, which selects the FrbServer's grouper:
             #
             #   - external mode: an FrbGrouperClient. It owns the grouper connection

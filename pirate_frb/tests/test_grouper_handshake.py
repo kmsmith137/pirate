@@ -1,7 +1,7 @@
 """Tests that a grouper process refuses a bad handshake from its producer.
 
 In 'run server -x' mode, the server (GpuExternalGrouper, the producer) opens a gRPC session to the
-grouper process (FrbGrouper, the consumer), and sends a Handshake: the protocol version and token
+grouper process (FrbGrouperServer, the consumer), and sends a Handshake: the protocol version and token
 encoding, a CUDA IPC handle for its GPU memory, and a descriptor (byte offset, shape, strides,
 dtype) for each array of its S/N-map ring. The consumer must check all of it before it maps
 anything: a view that reached outside the shared memory would kill its CUDA context, and a wrong
@@ -9,8 +9,8 @@ dtype, shape or token encoding would misread the data.
 
 Each call builds the Handshake that a producer could send for a random config, breaks one thing in
 it (chosen at random), and sends it from a fake producer (the generated python gRPC stubs) to an
-FrbGrouper in this process. The consumer must refuse it, with a message that names the problem,
-in both places: the error that FrbGrouper's context manager raises, and the HandshakeReply
+FrbGrouperServer in this process. The consumer must refuse it, with a message that names the problem,
+in both places: the error that FrbGrouperServer's context manager raises, and the HandshakeReply
 (ready=false) that the producer receives. No CUDA IPC happens, since every refusal comes before
 the IPC handle is opened. (A good Handshake, with real CUDA IPC, is covered by 'test --serv' in
 external mode.)
@@ -183,7 +183,7 @@ def _send_handshake(addr, hs, out):
 def test_grouper_handshake():
     """One random bad Handshake, which the consumer must refuse (see the module docstring)."""
 
-    from ..rpc import FrbGrouper
+    from ..rpc import FrbGrouperServer
     from ..rpc.grpc import frb_grouper_pb2 as pb
 
     hs = _make_handshake(pb)
@@ -196,7 +196,7 @@ def test_grouper_handshake():
     producer = threading.Thread(target=_send_handshake, args=(addr, hs, out))
 
     consumer_error = None
-    g = FrbGrouper(addr, restore_cuda_device=False)
+    g = FrbGrouperServer(addr, restore_cuda_device=False)
     producer.start()
     try:
         with g:

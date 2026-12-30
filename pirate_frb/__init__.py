@@ -28,12 +28,12 @@ from . import kernels
 from . import loose_ends
 from . import core
 from . import varmap
-from . import rpc  # noqa: F401  (RPC client/server classes; also applies FrbGrouper injections)
+from . import rpc  # noqa: F401  (RPC client/server classes; also applies FrbGrouperServer injections)
 from . import chimefrb
 
 # Method injections for pybind11 classes live in per-class modules (e.g.
 # core/BumpAllocator.py, casm/CasmBeamformer.py, kernels/GpuDequantizationKernel.py,
-# rpc/FrbGrouper.py, and GpuDedisperser below); importing each such module applies
+# rpc/FrbGrouperServer.py, and GpuDedisperser below); importing each such module applies
 # its injections. The subpackage imports above cover most of them; see
 # notes/pybind11.md.
 
@@ -58,11 +58,10 @@ from .make_grouper import make_grouper, register_grouper_class
 from .GpuDedisperser import GpuDedisperser
 from .GrouperConfig import GrouperConfig
 from .core import FrbSnrMap
-from .rpc import FrbEventList, FrbSifterClient
+from .rpc import FrbEventList, FrbGrouperClient, FrbSifterClient
 from .pirate_pybind11 import (
     DedispersionConfig,
     DedispersionPlan,
     FrbServer,
-    FrbGrouperClient,
     constants,
 )

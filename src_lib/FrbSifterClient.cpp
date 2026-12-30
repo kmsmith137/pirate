@@ -13,7 +13,7 @@
 
 // See "NDEBUG and libabseil" in notes/build.md for the push_macro trick, and its companion
 // comment on -Wdeprecated-declarations. Uniform grpc wrap idiom shared with FrbServer.cpp,
-// FrbGrouper.cpp, GpuExternalGrouper.cpp and FakeXEngine.cpp.
+// FrbGrouperServer.cpp, GpuExternalGrouper.cpp and FakeXEngine.cpp.
 #pragma push_macro("NDEBUG")
 #ifndef NDEBUG
 #  define NDEBUG

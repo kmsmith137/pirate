@@ -140,7 +140,7 @@ struct DedispersionConfig
 
     // Construct from a YAML string, i.e. the inverse of to_yaml_string(). Needed wherever a
     // config travels as a string rather than a file (e.g. the grouper handshake in
-    // FrbGrouper.cpp).
+    // FrbGrouperServer.cpp).
     static DedispersionConfig from_yaml_string(const std::string &yaml_string);
 
     // Note: rather than calling this function directly, you probably want the

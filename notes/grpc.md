@@ -1,9 +1,25 @@
 # GRPC guidelines
 
+## Naming
+
+A class for one end of the gRPC service `X` is called `XClient` or `XServer`. (Write only
+the ends that we need: the server of `FrbSifter` is in another repo.) The server end is
+often two classes: `XServer` holds the state and the threads, and a small class `XService`,
+private to `XServer.cpp`, derives from the generated `X::Service` and forwards the RPCs.
+
+| service      | client             | server             |
+|--------------|--------------------|--------------------|
+| `FrbSearch`  | `FrbSearchClient`  | `FrbServer`        |
+| `FrbGrouper` | `FrbGrouperClient` | `FrbGrouperServer` |
+| `FrbSifter`  | `FrbSifterClient`  | (chord-frb-sifter) |
+
+`FrbServer` is an exception on purpose: it is the whole search, and serving RPCs is a small
+part of what it does.
+
 ## Creating a grpc server
 
 Checklist for ANY new grpc server, C++ or python (all three existing servers --
-FrbServer's RPC service, FrbGrouper, `pirate_frb run toy_sifter` -- follow it):
+FrbServer's RPC service, FrbGrouperServer, `pirate_frb run toy_sifter` -- follow it):
 
 1. **Disable SO_REUSEPORT.** grpc's default on Linux is ON, which lets two grpc
    servers bind the SAME port: both binds "succeed", and the kernel silently

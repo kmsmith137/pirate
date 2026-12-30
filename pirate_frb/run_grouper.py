@@ -1,7 +1,7 @@
 """
 A grouper process ('pirate_frb run grouper'), fed by an FrbServer.
 
-Receives the FrbServer's S/N maps over CUDA IPC (FrbGrouper), runs a grouper on them (any grouper
+Receives the FrbServer's S/N maps over CUDA IPC (FrbGrouperServer), runs a grouper on them (any grouper
 type, by default the FrbServer's), and sends its events to a sifter.
 """
 
@@ -43,7 +43,7 @@ def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold
 
     Blocks until the producer (an FrbServer started with 'run server -x') connects, then builds
     the grouper from the handshake (the producer's plan, GPU, initial chunk and X-engine
-    metadata) with make_grouper(), and feeds it the producer's batches (FrbGrouper.run()).
+    metadata) with make_grouper(), and feeds it the producer's batches (FrbGrouperServer.run()).
 
     The grouper is the producer's: the 'grouper:' block of the dedispersion config that
     'run server -x' was started with (an error if there is none). Any grouper type runs.
@@ -69,7 +69,7 @@ def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold
     # Imported here (not at module top) so 'import pirate_frb' stays light.
     from .core import BumpAllocator
     from .make_grouper import grouper_description, make_grouper, select_grouper
-    from .rpc import FrbGrouper, FrbSifterClient
+    from .rpc import FrbGrouperServer, FrbSifterClient
 
     # Checked before connecting to anything, so that a bad stem or config fails fast.
     if (histogram_stem is not None) and ('.' in histogram_stem):
@@ -81,19 +81,19 @@ def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold
     override = None if (grouper_file is None) else select_file_grouper(grouper_file, snr_threshold, delay, histogram_stem)
 
     # The sifter client (if any) is used as a context manager, so that it is closed on every exit
-    # path, after FrbGrouper. With no sifter, nullcontext() yields None.
+    # path, after FrbGrouperServer. With no sifter, nullcontext() yields None.
     sifter_cm = FrbSifterClient(sifter_addr) if (sifter_addr is not None) else contextlib.nullcontext()
 
     try:
-        # FrbGrouper.__enter__ blocks until the producer connects, then pins this thread to the
+        # FrbGrouperServer.__enter__ blocks until the producer connects, then pins this thread to the
         # GPU's vcpus and selects the CUDA device (printing a message); __exit__ unpins the
-        # thread and closes the FrbGrouper.
+        # thread and closes the FrbGrouperServer.
         #
         # restore_cuda_device=False: this process is a dedicated grouper (it owns its GPU), so
         # there is nothing meaningful to restore the CUDA device to on exit. Restoring would
         # re-select the previously-current GPU, which allocates a CUDA context on it and OOMs
-        # when a co-located FrbServer owns that GPU (see the FrbGrouper docstring).
-        with sifter_cm as sifter, FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
+        # when a co-located FrbServer owns that GPU (see the FrbGrouperServer docstring).
+        with sifter_cm as sifter, FrbGrouperServer(grouper_addr, restore_cuda_device=False) as fg:
             gc = select_grouper(fg.dedispersion_config.grouper, "the producer's dedispersion config", override,
                                 snr_threshold, who=grouper_addr)
             check_toy_only_options(gc, delay, histogram_stem)
@@ -135,5 +135,5 @@ def run_grouper(grouper_addr, grouper_file=None, sifter_addr=None, snr_threshold
                 grouper = None
 
     except KeyboardInterrupt:
-        # Ctrl-C before the producer connected (in FrbGrouper.__enter__).
+        # Ctrl-C before the producer connected (in FrbGrouperServer.__enter__).
         atomic_print(f'{grouper_addr}: interrupted; shutting down')

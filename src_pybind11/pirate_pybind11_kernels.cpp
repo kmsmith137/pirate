@@ -925,7 +925,7 @@ void register_kernel_bindings(pybind11::module &m)
     //
     // Skipped: stop() (dropping the last reference is enough: the subclass destructors stop the
     // object), try_get_events() (the get_events() binding below is its interruptible python form),
-    // init_ring() and wait_until_released() (used only by GpuDedisperser and FrbGrouper.run()),
+    // init_ring() and wait_until_released() (used only by GpuDedisperser and FrbGrouperServer.run()),
     // and the members sifter_client and resource_tracker.
     py::class_<GpuGrouperBase, py::smart_holder>(m, "GpuGrouperBase",
         "The GPU grouper interface (include/pirate/GpuGrouperBase.hpp). A grouper consumes the\n"
@@ -1034,7 +1034,7 @@ void register_kernel_bindings(pybind11::module &m)
           // signal handler from running, so wait in steps of constants::default_poll_cadence_ms
           // with the GIL released, and check for pending Python signals between steps
           // (PyErr_CheckSignals() != 0 means the SIGINT handler raised KeyboardInterrupt). Same
-          // pattern as FrbGrouper._open.
+          // pattern as FrbGrouperServer._open.
           .def("get_events", [](GpuGrouperBase &self) {
                std::optional<FrbEventList> ret;
                for (;;) {

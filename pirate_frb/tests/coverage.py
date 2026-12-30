@@ -381,7 +381,7 @@ def _sec_make_random(rep, ndraw):
 
         if note_key == 'loopback':
             # test --serv: FrbServer gives the dedisperser 2*num_active_batches output slots,
-            # so FrbGrouper's output ring spans time chunks when that exceeds the beam-batches
+            # so FrbGrouperServer's output ring spans time chunks when that exceeds the beam-batches
             # per chunk. The one-beam server is the extreme case.
             n_span = sum(1 for c in configs
                          if 2 * c.num_active_batches > c.beams_per_gpu // c.beams_per_batch)

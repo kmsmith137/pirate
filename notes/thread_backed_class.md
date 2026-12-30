@@ -49,7 +49,7 @@ hazards.) One rule is specific to this pattern:
   protects workers: the destructor shuts down and drains the handler
   dispatcher (e.g. grpc Server::Shutdown + Wait) before members are
   destroyed, and no handler is dispatched once Shutdown has begun. See
-  FrbGrouperService / FrbRpcService for the model. Corollary: a teardown
+  FrbGrouperService / FrbSearchService for the model. Corollary: a teardown
   path that blocks on handler drain (Shutdown/Wait) must never itself be
   reachable from a handler thread -- document that invariant where it
   applies (e.g. "no RPC handler may call stop()" when stop() Shutdowns).

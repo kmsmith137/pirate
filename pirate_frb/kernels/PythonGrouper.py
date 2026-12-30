@@ -130,7 +130,7 @@ class PythonGrouperInjections:
         # with coverage. The C++ side then synchronizes the stream and hands the list off.
         import cupy as cp
 
-        # The caller selects the device (FrbGrouper's context manager, or the offline driver),
+        # The caller selects the device (FrbGrouperServer's context manager, or the offline driver),
         # so this checks rather than switches: switching here would change the caller's device.
         dev = cp.cuda.runtime.getDevice()
         if dev != self.cuda_device_id:

@@ -212,7 +212,7 @@ shutdown/error-propagation semantics.)
   under-lock notifies exist and deserve no "fix": a lock deliberately held
   into the next loop iteration (FileWriter's ssd->nfs handoff,
   AssembledFrameAllocator's worker loop), a failure path where the lock
-  must stay held (the throw in FrbGrouper::start_listening).
+  must stay held (the throw in FrbGrouperServer::start_listening).
 
 - Never read a lock-protected member after dropping the lock -- snapshot it
   into a local under the lock and use the local.
@@ -273,7 +273,7 @@ shutdown/error-propagation semantics.)
 
 - A `close()`-style teardown method needs more than an idempotency flag: a
   second concurrent caller must BLOCK until the first finishes (e.g. a
-  leaf-level `close_mutex` held for the whole body -- see FrbGrouper). With
+  leaf-level `close_mutex` held for the whole body -- see FrbGrouperServer). With
   a flag alone, the second caller -- often the destructor -- returns
   immediately and destroys members out from under the first caller's
   still-running teardown.

@@ -45,7 +45,7 @@ FrbSnrMap FrbSnrMap::slice(long start_beam_index, long end_beam_index) const
     // A beam-axis slice leaves the chunk indices unchanged and shifts the
     // first-beam index by start_beam_index. (Callers that slice by ring slot
     // rather than by true beam index -- GpuDedisperser::_output_batch() and
-    // FrbGrouper::acquire_output() -- overwrite these fields afterwards.)
+    // FrbGrouperServer::acquire_output() -- overwrite these fields afterwards.)
     ret.ichunk_zero_based = ichunk_zero_based;
     ret.ichunk_fpga_based = ichunk_fpga_based;
     ret.ibeam = ibeam + start_beam_index;

@@ -1,5 +1,5 @@
-#ifndef _PIRATE_FRB_GROUPER_HPP
-#define _PIRATE_FRB_GROUPER_HPP
+#ifndef _PIRATE_FRB_GROUPER_SERVER_HPP
+#define _PIRATE_FRB_GROUPER_SERVER_HPP
 
 #include "FrbSnrMap.hpp"            // FrbSnrMap (+ ksgpu Array/Dtype)
 #include "XEngineMetadata.hpp"
@@ -29,14 +29,14 @@ struct DedispersionPlan;   // defined in DedispersionPlan.hpp
 struct GpuGrouperBase;     // defined in GpuGrouperBase.hpp
 
 
-// FrbGrouper: gRPC *server* side of the FrbGrouper service (frb_grouper.proto).
+// FrbGrouperServer: gRPC *server* side of the FrbGrouper service (frb_grouper.proto).
 //
-// A grouper process uses FrbGrouper to receive an FrbServer's
+// A grouper process uses FrbGrouperServer to receive an FrbServer's
 // GpuDedisperser::snrmap_ringbuf over CUDA IPC. The producer (FrbServer, the
 // gRPC *client*) connects, sends a Handshake (CUDA IPC mem handle + array
 // descriptors + run-context YAML), then streams produced_seq_id as each output
 // batch is written; the consumer streams back consumed_seq_id as it finishes
-// each batch. FrbGrouper opens the IPC handle, reconstructs the ring-buffer
+// each batch. FrbGrouperServer opens the IPC handle, reconstructs the ring-buffer
 // arrays as views into the shared GPU memory, and hands out per-batch slices
 // (acquire_output() / release_output()). run() feeds them to a grouper (any
 // GpuGrouperBase, e.g. a python one), and is how a grouper process uses this class.
@@ -46,19 +46,19 @@ struct GpuGrouperBase;     // defined in GpuGrouperBase.hpp
 // spawned "send thread" (writes HandshakeReply + consumed_seq_id), plus the
 // consumer thread (run(), or acquire_output() / release_output()). stop()
 // unblocks the handler's blocking Read via ServerContext::TryCancel(); see
-// FrbGrouper.cpp for the full threading / teardown rationale.
+// FrbGrouperServer.cpp for the full threading / teardown rationale.
 //
 // Single session only: open() may be called once, and a second concurrent
 // Session RPC is rejected. There is no reconnect support (the intended
 // deployment is one producer per consumer-process lifetime).
 
-struct FrbGrouper
+struct FrbGrouperServer
 {
     // Factory method (constructor is private). Constructs the RPC service but
     // does NOT listen; call open() to start listening + wait for a client.
-    static std::shared_ptr<FrbGrouper> create(const std::string &ip_addr);
+    static std::shared_ptr<FrbGrouperServer> create(const std::string &ip_addr);
 
-    ~FrbGrouper();   // close(): stop(); join send thread; server shutdown
+    ~FrbGrouperServer();   // close(): stop(); join send thread; server shutdown
 
     // ----- Metadata sent by the RPC client (populated at handshake) -----
     std::shared_ptr<XEngineMetadata> xengine_metadata;
@@ -118,7 +118,7 @@ struct FrbGrouper
     //
     // Teardown is RAII-safe: the Session handler holds a bare back-pointer,
     // never an owning reference (see the FrbGrouperService comment in
-    // FrbGrouper.cpp), so dropping the last reference runs ~FrbGrouper on
+    // FrbGrouperServer.cpp), so dropping the last reference runs ~FrbGrouperServer on
     // the dropping thread. Its close() cancels any active session and shuts
     // the gRPC server down -- waiting for the handler -- before members are
     // destroyed. An explicit close() (e.g. from the Python context manager)
@@ -153,7 +153,7 @@ struct FrbGrouper
     // rethrows its error if it has failed.
     //
     // 'poll', if set, is called every constants::default_poll_cadence_ms while waiting for the
-    // producer, and may throw to end run() (the python binding checks for Ctrl-C). FrbGrouper
+    // producer, and may throw to end run() (the python binding checks for Ctrl-C). FrbGrouperServer
     // keeps a C++ copy of the text of any exception that ends run() (it may be a python
     // exception, which pybind11 can raise only once).
     long run(const std::shared_ptr<GpuGrouperBase> &grouper, const std::function<void()> &poll = {});
@@ -170,18 +170,18 @@ struct FrbGrouper
     bool is_stopped_pub();   // lock-protected read, for Python polling
 
     // Noncopyable / nonmovable.
-    FrbGrouper(const FrbGrouper&) = delete;
-    FrbGrouper& operator=(const FrbGrouper&) = delete;
+    FrbGrouperServer(const FrbGrouperServer&) = delete;
+    FrbGrouperServer& operator=(const FrbGrouperServer&) = delete;
 
 private:
-    // The gRPC service (defined in FrbGrouper.cpp) forwards Session() into the
+    // The gRPC service (defined in FrbGrouperServer.cpp) forwards Session() into the
     // private _run_session(); it needs access to that private entry point.
     friend class FrbGrouperService;
 
-    explicit FrbGrouper(const std::string &ip_addr);
+    explicit FrbGrouperServer(const std::string &ip_addr);
 
     // pImpl: gRPC service + server + the active session's context/stream.
-    // Defined in FrbGrouper.cpp so this header stays free of grpc++/protobuf.
+    // Defined in FrbGrouperServer.cpp so this header stays free of grpc++/protobuf.
     struct GrpcState;
     std::unique_ptr<GrpcState> grpc_state;
 
@@ -241,7 +241,7 @@ private:
     bool producer_closed = false;
 
     // Serializes concurrent close() calls: the second caller blocks until
-    // the first has fully torn down (see FrbGrouper::close()). Leaf-level:
+    // the first has fully torn down (see FrbGrouperServer::close()). Leaf-level:
     // never acquired while 'mutex' is held.
     std::mutex close_mutex;
 
@@ -314,4 +314,4 @@ private:
 
 }  // namespace pirate
 
-#endif // _PIRATE_FRB_GROUPER_HPP
+#endif // _PIRATE_FRB_GROUPER_SERVER_HPP

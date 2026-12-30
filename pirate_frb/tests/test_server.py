@@ -5,7 +5,7 @@ Random AssembledFrames are sent over the loopback network to an FrbServer, which
 dequantizes + dedisperses them on the GPU, and feeds its grouper. Each run draws one
 of the FrbServer's two grouper modes, with equal odds:
 
-  - 'external': the FrbServer hands its SNR maps to an FrbGrouper over CUDA IPC (a
+  - 'external': the FrbServer hands its SNR maps to an FrbGrouperServer over CUDA IPC (a
     GpuExternalGrouper). Like 'test --dd', this compares GPU SNR maps against a CPU
     reference, but end-to-end: the same frames are fed through a
     ReferenceDequantizationKernel + ReferenceDedisperser in the test process. The
@@ -28,10 +28,10 @@ Process layout (external mode): CUDA IPC does not allow opening a memory handle 
 that exported it (cudaIpcOpenMemHandle fails on a same-process handle), so the
 grouper consumer runs in a CHILD process (multiprocessing 'spawn' -- fork is
 unsafe once the parent has touched CUDA). The child runs a small PythonGrouper
-(_ServGrouper) through FrbGrouper.run(), as 'pirate_frb run grouper' does; the
+(_ServGrouper) through FrbGrouperServer.run(), as 'pirate_frb run grouper' does; the
 grouper host-copies the SNR maps, and ships them to the parent over a
 multiprocessing.Queue. The parent does everything else, single-threaded. At the
-end, the parent stops the server, and checks that the child's FrbGrouper.run()
+end, the parent stops the server, and checks that the child's FrbGrouperServer.run()
 returned normally, after every batch.
 
 Sequencing subtleties (see also the Receiver's 2-chunk assembly window,
@@ -75,7 +75,6 @@ from ..pirate_pybind11 import (
     DedispersionConfig,
     DedispersionPlan,
     FrbServer,
-    FrbGrouperClient,
     GpuDedisperser,
     ReferenceDedisperser,
     ReferenceDequantizationKernel,
@@ -85,7 +84,7 @@ from ..pirate_pybind11 import (
 from ..Hardware import Hardware
 from ..kernels import PythonGrouper
 from ..make_grouper import make_grouper
-from ..rpc import FrbEventList, FrbSifterClient
+from ..rpc import FrbEventList, FrbGrouperClient, FrbSifterClient
 from ..utils import ThreadAffinity
 from .test_decode_argmax import check_batch_decode, check_frb_event_list
 from .grouper_utils import encode_token
@@ -192,8 +191,8 @@ class _ServGrouper(PythonGrouper):
 def _grouper_child_main(grouper_addr, nchunks, out_queue):
     """Child-process main: a grouper process.
 
-    Blocks in FrbGrouper.__enter__ until the producer (FrbServer) completes the
-    handshake, then runs a _ServGrouper through FrbGrouper.run(), until the
+    Blocks in FrbGrouperServer.__enter__ until the producer (FrbServer) completes the
+    handshake, then runs a _ServGrouper through FrbGrouperServer.run(), until the
     parent stops the server. Runs in a separate process because CUDA IPC cannot
     map a same-process handle (see module docstring). All messages are tuples
     whose first element is a tag: ('handshake', ...), ('out', ...),
@@ -201,17 +200,17 @@ def _grouper_child_main(grouper_addr, nchunks, out_queue):
     """
     # Ignore SIGINT: on Ctrl-C the whole process group gets it, but the parent
     # must orchestrate this child's shutdown (stop the server first, which ends
-    # our FrbGrouper.run()). Tearing ourselves down on SIGINT would close the
+    # our FrbGrouperServer.run()). Tearing ourselves down on SIGINT would close the
     # grouper stream while the server is still running, which the server would
     # report as an unexpected disconnect.
     import signal
     signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
-        from pirate_frb.rpc import FrbGrouper
+        from pirate_frb.rpc import FrbGrouperServer
 
         # restore_cuda_device=False: this child process is a dedicated grouper
-        # (same situation as 'run grouper'; see FrbGrouper docstring).
-        with FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
+        # (same situation as 'run grouper'; see FrbGrouperServer docstring).
+        with FrbGrouperServer(grouper_addr, restore_cuda_device=False) as fg:
             # The plan the grouper rebuilt from the handshake yamls, which create_events()
             # (the production event path) decodes with. Checked through its batch decoders,
             # and through FrbEventList.from_dedisperser_output() with the handshake metadata.
@@ -375,7 +374,7 @@ class ServerTester:
                 # into the server's GpuExternalGrouper, which marks itself stopped
                 # before cancelling the grouper Session, so its receive thread exits
                 # quietly instead of reporting the child's disconnect as unexpected.
-                # The cancelled Session is what ends the child's FrbGrouper.run().
+                # The cancelled Session is what ends the child's FrbGrouperServer.run().
                 self.server.stop()
             if self.sifter_client is not None:
                 # After server.stop(), whose clean stop doesn't reach the client:
@@ -924,7 +923,7 @@ class ServerTester:
                     f"worker {w}, minichunk {imc}: status {status} != ASSEMBLED"
 
         if self.mode == 'external':
-            # Stopping the server ends the child's FrbGrouper.run() normally (a producer
+            # Stopping the server ends the child's FrbGrouperServer.run() normally (a producer
             # disconnect), after every real batch. (__exit__ stops both again, harmlessly.)
             self.fxe.stop()
             self.server.stop()

@@ -76,7 +76,7 @@ DedispersionPlan::DedispersionPlan(const DedispersionConfig &config_, const Para
     //
     // THIS IS THE ONLY IMPLEMENTATION OF THE TREE GEOMETRY. Nothing else derives a
     // DedispersionTree from a DedispersionConfig -- which is why every GPU-less consumer of
-    // the geometry (pirate_frb.varmap, FrbGrouper) builds a Params::minimal() plan rather
+    // the geometry (pirate_frb.varmap, FrbGrouperServer) builds a Params::minimal() plan rather
     // than a tree.
     //
     // Note the asserts below assume config.validate() has been called (just above). In

@@ -37,7 +37,7 @@ Choosing between them -- put the docstring where the class is most naturally des
 - Use **option 2** when the class's primary Python interface *is* the injection -- a
   context-manager usage pattern, or accessors that return Python wrapper objects -- so
   the narrative (and the read-only-attribute bullet list, per the next section) belongs
-  next to that Python code. Examples: `FrbGrouper` (the `with ... as g:` /
+  next to that Python code. Examples: `FrbGrouperServer` (the `with ... as g:` /
   `g.run(grouper)` API), `GpuDedisperser` (`get_input`/`get_output` context
   managers), `PythonGrouper` (the python hook that subclasses implement),
   `CudaStreamPool` (accessors returning `ksgpu.CudaStreamWrapper`).

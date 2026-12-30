@@ -59,7 +59,7 @@ namespace fs = frb::search::v1;
 
 // GRPC service implementation. See bottom of file for implementations of individual RPCs.
 
-class FrbRpcService final : public fs::FrbSearch::Service {
+class FrbSearchService final : public fs::FrbSearch::Service {
 public:
     // BARE back-pointer, per the thread-backed pattern's worker rule (an RPC
     // handler is morally a worker thread -- see notes/thread_backed_class.md).
@@ -79,7 +79,7 @@ public:
     // without stopping the server; keep it that way.)
     FrbServer *state = nullptr;
 
-    FrbRpcService(FrbServer *s) : state(s) {}
+    FrbSearchService(FrbServer *s) : state(s) {}
 
     // These functions implement the individual RPCs.
     void _GetStatus(const fs::GetStatusRequest *request, fs::GetStatusResponse *response);
@@ -346,9 +346,9 @@ void FrbServer::start()
         // threads or on RPC handlers, which block briefly on the mutex
         // until we return.
 
-        // Create the RPC service (bare back-pointer -- see the FrbRpcService
+        // Create the RPC service (bare back-pointer -- see the FrbSearchService
         // class comment).
-        this->rpc_service = make_unique<FrbRpcService> (this);
+        this->rpc_service = make_unique<FrbSearchService> (this);
 
         // Start the RPC server. The 2-arg AddListeningPort does NOT report a bind
         // failure: if the port is already in use, BuildAndStart() still returns a
@@ -1649,7 +1649,7 @@ void FrbServer::_deactivate_stream(const shared_ptr<FileStream> &st, bool cancel
 
 // ------------------------------------------------------------------------------------------
 //
-// FrbRpcService implementation
+// FrbSearchService implementation
 
 // The handlers below read the bare back-pointer 'state' directly ("FrbServer
 // *s = state") -- no liveness check is needed, since 'state' outlives every
@@ -1677,7 +1677,7 @@ static void _check_protocol_version(uint32_t client_version, const char *rpc_nam
 
 // ---- GetStatus ----
 
-void FrbRpcService::_GetStatus(const fs::GetStatusRequest *request, fs::GetStatusResponse *response)
+void FrbSearchService::_GetStatus(const fs::GetStatusRequest *request, fs::GetStatusResponse *response)
 {
     FrbServer *s = state;
 
@@ -1705,7 +1705,7 @@ void FrbRpcService::_GetStatus(const fs::GetStatusRequest *request, fs::GetStatu
     }
 }
 
-grpc::Status FrbRpcService::GetStatus(
+grpc::Status FrbSearchService::GetStatus(
     grpc::ServerContext* context,
     const fs::GetStatusRequest* request,
     fs::GetStatusResponse* response) 
@@ -1723,7 +1723,7 @@ grpc::Status FrbRpcService::GetStatus(
 
 // ---- GetXEngineMetadata ----
 
-void FrbRpcService::_GetXEngineMetadata(const fs::GetXEngineMetadataRequest *request, fs::GetXEngineMetadataResponse *response)
+void FrbSearchService::_GetXEngineMetadata(const fs::GetXEngineMetadataRequest *request, fs::GetXEngineMetadataResponse *response)
 {
     FrbServer *s = state;
 
@@ -1737,7 +1737,7 @@ void FrbRpcService::_GetXEngineMetadata(const fs::GetXEngineMetadataRequest *req
         response->set_yaml_string("");
 }
 
-grpc::Status FrbRpcService::GetXEngineMetadata(
+grpc::Status FrbSearchService::GetXEngineMetadata(
     grpc::ServerContext* context,
     const fs::GetXEngineMetadataRequest* request,
     fs::GetXEngineMetadataResponse* response)
@@ -1755,7 +1755,7 @@ grpc::Status FrbRpcService::GetXEngineMetadata(
 
 // ---- WriteFiles ----
 
-void FrbRpcService::_WriteFiles(const fs::WriteFilesRequest *request, fs::WriteFilesResponse *response)
+void FrbSearchService::_WriteFiles(const fs::WriteFilesRequest *request, fs::WriteFilesResponse *response)
 {
     FrbServer *s = state;
 
@@ -1955,7 +1955,7 @@ void FrbRpcService::_WriteFiles(const fs::WriteFilesRequest *request, fs::WriteF
         response->add_filename_list(std::get<2>(e));
 }
 
-grpc::Status FrbRpcService::WriteFiles(
+grpc::Status FrbSearchService::WriteFiles(
     grpc::ServerContext* context,
     const fs::WriteFilesRequest* request,
     fs::WriteFilesResponse* response) 
@@ -1973,7 +1973,7 @@ grpc::Status FrbRpcService::WriteFiles(
 
 // ---- StartStream ----
 
-void FrbRpcService::_StartStream(const fs::StartStreamRequest *request, fs::StartStreamResponse *response)
+void FrbSearchService::_StartStream(const fs::StartStreamRequest *request, fs::StartStreamResponse *response)
 {
     FrbServer *s = state;
 
@@ -2066,7 +2066,7 @@ void FrbRpcService::_StartStream(const fs::StartStreamRequest *request, fs::Star
     s->active_streams.push_back(st);
 }
 
-grpc::Status FrbRpcService::StartStream(
+grpc::Status FrbSearchService::StartStream(
     grpc::ServerContext* context,
     const fs::StartStreamRequest* request,
     fs::StartStreamResponse* response)
@@ -2084,7 +2084,7 @@ grpc::Status FrbRpcService::StartStream(
 
 // ---- ShowStreams ----
 
-void FrbRpcService::_ShowStreams(const fs::ShowStreamsRequest *request, fs::ShowStreamsResponse *response)
+void FrbSearchService::_ShowStreams(const fs::ShowStreamsRequest *request, fs::ShowStreamsResponse *response)
 {
     FrbServer *s = state;
 
@@ -2164,7 +2164,7 @@ void FrbRpcService::_ShowStreams(const fs::ShowStreamsRequest *request, fs::Show
         fill_stream_info(response->add_streams(), s->inactive_streams[i % cap], /*active=*/ false);
 }
 
-grpc::Status FrbRpcService::ShowStreams(
+grpc::Status FrbSearchService::ShowStreams(
     grpc::ServerContext* context,
     const fs::ShowStreamsRequest* request,
     fs::ShowStreamsResponse* response)
@@ -2182,7 +2182,7 @@ grpc::Status FrbRpcService::ShowStreams(
 
 // ---- CancelStream ----
 
-void FrbRpcService::_CancelStream(const fs::CancelStreamRequest *request, fs::CancelStreamResponse *response)
+void FrbSearchService::_CancelStream(const fs::CancelStreamRequest *request, fs::CancelStreamResponse *response)
 {
     FrbServer *s = state;
 
@@ -2242,7 +2242,7 @@ void FrbRpcService::_CancelStream(const fs::CancelStreamRequest *request, fs::Ca
     throw runtime_error(ss.str());
 }
 
-grpc::Status FrbRpcService::CancelStream(
+grpc::Status FrbSearchService::CancelStream(
     grpc::ServerContext* context,
     const fs::CancelStreamRequest* request,
     fs::CancelStreamResponse* response)
@@ -2277,7 +2277,7 @@ grpc::Status FrbRpcService::CancelStream(
 // reads) is stopped by the FileWriter: its queued notifications are dropped
 // and the error rethrow below ends the stream with a "fell behind" message
 // the next time this handler makes progress.
-void FrbRpcService::_SubscribeFiles(grpc::ServerContext* context, const fs::SubscribeFilesRequest *request, grpc::ServerWriter<fs::SubscribeFilesResponse>* writer)
+void FrbSearchService::_SubscribeFiles(grpc::ServerContext* context, const fs::SubscribeFilesRequest *request, grpc::ServerWriter<fs::SubscribeFilesResponse>* writer)
 {
     FrbServer *s = state;
     shared_ptr<FileWriter> file_writer = s->params.file_writer;
@@ -2365,7 +2365,7 @@ void FrbRpcService::_SubscribeFiles(grpc::ServerContext* context, const fs::Subs
     }
 }
 
-grpc::Status FrbRpcService::SubscribeFiles(
+grpc::Status FrbSearchService::SubscribeFiles(
     grpc::ServerContext* context,
     const fs::SubscribeFilesRequest* request,
     grpc::ServerWriter<fs::SubscribeFilesResponse>* writer)
@@ -2383,7 +2383,7 @@ grpc::Status FrbRpcService::SubscribeFiles(
 
 // ---- GetConfig ----
 
-void FrbRpcService::_GetConfig(const fs::GetConfigRequest *request, fs::GetConfigResponse *response)
+void FrbSearchService::_GetConfig(const fs::GetConfigRequest *request, fs::GetConfigResponse *response)
 {
     FrbServer *s = state;
 
@@ -2426,7 +2426,7 @@ void FrbRpcService::_GetConfig(const fs::GetConfigRequest *request, fs::GetConfi
     response->set_max_width_of_base_tree(c.max_width_of_base_tree());
 }
 
-grpc::Status FrbRpcService::GetConfig(
+grpc::Status FrbSearchService::GetConfig(
     grpc::ServerContext* context,
     const fs::GetConfigRequest* request,
     fs::GetConfigResponse* response)
@@ -2460,7 +2460,7 @@ grpc::Status FrbRpcService::GetConfig(
 // "silent disconnect during an idle server" -- if a client disconnects with no
 // Cancel() call AND rb_processed is not advancing, we'd otherwise block forever
 // on the wait. The timeout lets us periodically re-poll context->IsCancelled().
-void FrbRpcService::_MonitorRingbuf(
+void FrbSearchService::_MonitorRingbuf(
     grpc::ServerContext* context,
     grpc::ServerWriter<fs::MonitorRingbufResponse>* writer)
 {
@@ -2503,7 +2503,7 @@ void FrbRpcService::_MonitorRingbuf(
     }
 }
 
-grpc::Status FrbRpcService::MonitorRingbuf(
+grpc::Status FrbSearchService::MonitorRingbuf(
     grpc::ServerContext* context,
     const fs::MonitorRingbufRequest* request,
     grpc::ServerWriter<fs::MonitorRingbufResponse>* writer)

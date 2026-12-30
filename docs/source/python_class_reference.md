@@ -39,8 +39,8 @@ classes/FakeXEngine
 classes/FileSubscriber
 classes/FileWriter
 classes/FrbEventList
-classes/FrbGrouper
 classes/FrbGrouperClient
+classes/FrbGrouperServer
 classes/FrbSearchClient
 classes/FrbServer
 classes/FrbSifterClient

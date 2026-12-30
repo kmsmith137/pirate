@@ -34,7 +34,7 @@ struct DedispersionPlan;  // DedispersionPlan.hpp
 struct GpuDedisperser;    // Dedisperser.hpp
 struct CudaStreamPool;    // CudaStreamPool.hpp
 struct CudaEventRingbuf;  // CudaEventRingbuf.hpp
-struct FrbRpcService;     // defined in FrbServer.cpp
+struct FrbSearchService;  // defined in FrbServer.cpp
 struct FrbGrouperClient;  // FrbGrouperClient.hpp (producer-side grouper connection)
 struct FrbSifterClient;   // FrbSifterClient.hpp
 
@@ -132,7 +132,7 @@ struct FrbServer
         // rb_assembled during the "work".
         double processing_delay_sec = 0.0;
 
-        // The FrbGrouper this server feeds, already constructed (and typically
+        // The FrbGrouperServer this server feeds, already constructed (and typically
         // pinged) by the caller and handed in -- the way receivers / file_writer
         // are. If set, the processing thread builds a GpuExternalGrouper around
         // it (see the top-of-file comment), which connects to the grouper once
@@ -222,7 +222,7 @@ struct FrbServer
     Params params;
     std::shared_ptr<AssembledFrameAllocator> frame_allocator;
 
-    std::unique_ptr<FrbRpcService> rpc_service;
+    std::unique_ptr<FrbSearchService> rpc_service;
     std::unique_ptr<grpc::Server> rpc_server;
 
     // Thread-backed class state (protected by mutex). The stop-pattern

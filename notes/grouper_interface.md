@@ -54,7 +54,7 @@ if possible, and process them with `cupy`.
    `make_grouper()`, which builds any grouper from its block.
  - `GpuGrouperBase`: the interface that every grouper implements (`process_batch()`,
    `flush()`, `get_events()`).
- - `FrbGrouper`: for managing communication with pirate, in a grouper process.
+ - `FrbGrouperServer`: for managing communication with pirate, in a grouper process.
  - `FrbSifterClient`: for managing communication with the sifter.
  - `FrbEventList`: a list of events in physical units, sent to the sifter.
  - `FrbSnrMap`: one time chunk's SNR map, for one batch of beams.
@@ -246,17 +246,17 @@ The `PythonGrouper` docstring has the full contract. In short:
 
  - If the sifter goes away, the worker's rpc fails after a deadline (5 seconds by default),
    and the next `send_events()` raises. If no data arrives, there is no next call, so
-   `FrbServer.poll_from_python()` and `FrbGrouper.run()` also call `check()`, which raises
+   `FrbServer.poll_from_python()` and `FrbGrouperServer.run()` also call `check()`, which raises
    the same error. (With `drop_on_failure=True`, the message is
    dropped and counted instead.)
 
 ## Running a grouper process
 
-A grouper process is a few lines around `FrbGrouper` (see `run_grouper()` in
+A grouper process is a few lines around `FrbGrouperServer` (see `run_grouper()` in
 `pirate_frb/run_grouper.py`):
 ```py
 with FrbSifterClient(sifter_addr) as sifter, \
-     FrbGrouper(grouper_addr, restore_cuda_device=False) as fg:
+     FrbGrouperServer(grouper_addr, restore_cuda_device=False) as fg:
 
     # The grouper is built from the metadata that pirate sent. Its config is pirate's
     # (the 'grouper:' block of its dedispersion config), or e.g.
@@ -279,7 +279,7 @@ with FrbSifterClient(sifter_addr) as sifter, \
     n = fg.run(grouper)
 ```
 
-When the `FrbGrouper` context manager is entered, a lot happens under the hood:
+When the `FrbGrouperServer` context manager is entered, a lot happens under the hood:
 
  - The grouper starts a grpc service, and blocks until `pirate` connects.
    Note that the grouper is the grpc server, and `pirate` is the client.
@@ -289,7 +289,7 @@ When the `FrbGrouper` context manager is entered, a lot happens under the hood:
    of the python caller to the GPU's CPUs. So the grouper code must not touch the GPU
    before entering the context manager. (Whether the device change is undone on exit is
    controlled by the required `restore_cuda_device` constructor arg; False is recommended in
-   a grouper process. See the `FrbGrouper` docstring.)
+   a grouper process. See the `FrbGrouperServer` docstring.)
 
  - Based on received metadata (yaml files + a `cudaIpcMemHandle_t`), the grouper
    configures a GPU memory ring buffer which will be shared with `pirate`.
@@ -299,7 +299,7 @@ When the `FrbGrouper` context manager is entered, a lot happens under the hood:
    data, it sends a message to the grouper, and vice versa when the grouper is finished
    consuming data.) For GIL reasons, these are C++ threads, not python threads.
 
-`FrbGrouper.run(grouper)` then feeds the producer's batches to the grouper, one at a time,
+`FrbGrouperServer.run(grouper)` then feeds the producer's batches to the grouper, one at a time,
 and returns when `pirate` disconnects. Ctrl-C interrupts it.
 
 **The first run on a node.** A python grouper that compiles CUDA kernels on first use (the
@@ -407,7 +407,7 @@ Here are some details that are not obvious from the example code:
    are valid -- see the example code above) and pass it to `create_events()` via the
    `argmax_token` argument.
 
-   In a grouper process, the grouper's plan is the `DedispersionPlan` that `FrbGrouper`
+   In a grouper process, the grouper's plan is the `DedispersionPlan` that `FrbGrouperServer`
    rebuilds at handshake time from the two yamls, via
    `DedispersionPlan::from_yaml_string()`. That function builds the plan from
    `dedispersion_config_yaml` and then cross-checks every field of
@@ -423,7 +423,7 @@ Here are some details that are not obvious from the example code:
    plan -- the `Dcore` of the peak-finding kernel that wrote a token, which sets the
    time granularity of its fine arrival time -- is recorded in each token.
 
-The `FrbGrouper` and `PythonGrouper` classes aren't well-optimized at all.
+The `FrbGrouperServer` and `PythonGrouper` classes aren't well-optimized at all.
 On the toy config, a grouper process running the toy grouper keeps up with the search at
 about 10 times real time (a few milliseconds per batch).
 If this becomes a problem in the future, then here are some optimization ideas (just want to
@@ -431,7 +431,7 @@ write these down somewhere so I don't forget):
 
  - The biggest open risk is that cupy will not be fast enough for efficient peak-finding.
    If this turns out to be an issue, then a custom cuda kernel or two might help.
-   It may also help to use a larger batch size, or to pipeline `FrbGrouper.run()`, which
+   It may also help to use a larger batch size, or to pipeline `FrbGrouperServer.run()`, which
    processes one batch at a time (see above).
 
  - Currently, the pirate-grouper intercommunication synchronizes cuda streams
