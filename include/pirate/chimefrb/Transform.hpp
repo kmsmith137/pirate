@@ -144,12 +144,14 @@ struct GpuTransform
     virtual void declare_arrays(PipelineContext &ctx);
 
     // To be called from declare_arrays(). Shapes include the beam axis, and dimensions can be zero.
-    // Within one transform and one kind of array, names must be unique. If T=void, then call the version
-    // with a runtime 'dtype'.
+    // Within one transform and one kind of array, names must be unique. The versions with a 'dtype'
+    // argument are for a dtype that is only known at runtime.
     //
     // create_global(): with do_export=true, a transform inside an RfiMaskPipeline creates the global in the
     // outermost pipeline. So the code that launches the chain can read it, and so can later transforms of the
     // outermost pipeline, but not those inside the RfiMaskPipeline. (In python, the argument is 'export'.)
+    // FIXME: 'do_export' is a hack for RfiMaskExtractor, which is inside an RfiMaskPipeline, and whose mask is
+    // read by the code that launches the chain. It has no other user, except tests. To be revisited.
     //
     // attach_global() is for a transform that reads a global. An earlier transform of the same pipeline must
     // have created it, with the same shape and dtype. If the shape is omitted, then any shape is accepted (see
@@ -163,25 +165,22 @@ struct GpuTransform
     PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
     { return _declare(ctx, PipelineArrayKind::scratch, name, ksgpu::Dtype::native<T>(), shape); }
 
-    template<typename T>
-    PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    PipelineArray<void> add_scratch(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
     { return _declare(ctx, PipelineArrayKind::scratch, name, dtype, shape); }
 
     template<typename T>
     PipelineArray<T> add_pstate(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
     { return _declare(ctx, PipelineArrayKind::pstate, name, ksgpu::Dtype::native<T>(), shape); }
 
-    template<typename T>
-    PipelineArray<T> add_pstate(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    PipelineArray<void> add_pstate(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
     { return _declare(ctx, PipelineArrayKind::pstate, name, dtype, shape); }
 
     template<typename T>
     PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, bool do_export = false)
     { return _declare(ctx, PipelineArrayKind::global, name, ksgpu::Dtype::native<T>(), shape, do_export); }
 
-    template<typename T>
-    PipelineArray<T> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape,
-                                   bool do_export = false)
+    PipelineArray<void> create_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape,
+                                      bool do_export = false)
     { return _declare(ctx, PipelineArrayKind::global, name, dtype, shape, do_export); }
 
     template<typename T>
@@ -194,9 +193,8 @@ struct GpuTransform
             return _attach(ctx, name, ksgpu::Dtype::native<T>(), shape, previous_launch);
     }
 
-    template<typename T>
-    PipelineArray<T> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype, const std::optional<std::vector<long>> &shape,
-                                   bool previous_launch = false)
+    PipelineArray<void> attach_global(PipelineContext &ctx, const std::string &name, ksgpu::Dtype dtype,
+                                      const std::optional<std::vector<long>> &shape, bool previous_launch = false)
     { return _attach(ctx, name, dtype, shape, previous_launch); }
 
 protected:

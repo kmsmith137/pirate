@@ -773,7 +773,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("create_global",
             [](PipelineContext &self, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.create_global<void> (name, dtype, shape);
+                return self.create_global(name, dtype, shape);
             },
             py::arg("name"), py::arg("shape"), py::arg("dtype"),
             "For the code that launches the chain, between the constructor and :meth:`allocate`: creates a global\n"
@@ -860,7 +860,7 @@ void register_chimefrb_bindings(pybind11::module &m)
 
         .def("add_scratch",
             [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.add_scratch<void> (ctx, name, dtype, shape);
+                return self.add_scratch(ctx, name, dtype, shape);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
             "Declares a scratch array (see :class:`PipelineContext`), and returns a :class:`PipelineArray`. To be\n"
@@ -870,14 +870,14 @@ void register_chimefrb_bindings(pybind11::module &m)
             "array, names must be unique.")
         .def("add_pstate",
             [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.add_pstate<void> (ctx, name, dtype, shape);
+                return self.add_pstate(ctx, name, dtype, shape);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"),
             "Declares a pstate array. See :meth:`add_scratch`.")
         .def("create_global",
             [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const std::vector<long> &shape, Dtype dtype,
                bool do_export) {
-                return self.create_global<void> (ctx, name, dtype, shape, do_export);
+                return self.create_global(ctx, name, dtype, shape, do_export);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape"), py::arg("dtype"), py::kw_only(), py::arg("export") = false,
             "Declares a global that this transform writes. See :meth:`add_scratch`.\n"
@@ -888,7 +888,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def("attach_global",
             [](GpuTransform &self, PipelineContext &ctx, const std::string &name, const optional<std::vector<long>> &shape, Dtype dtype,
                bool previous_launch) {
-                return self.attach_global<void> (ctx, name, dtype, shape, previous_launch);
+                return self.attach_global(ctx, name, dtype, shape, previous_launch);
             },
             py::arg("ctx"), py::arg("name"), py::arg("shape") = py::none(), py::arg("dtype") = py::none(), py::kw_only(),
             py::arg("previous_launch") = false,

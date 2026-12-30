@@ -107,13 +107,12 @@ struct PipelineContext
 
     // For the code that launches the chain, between the constructor and allocate(): creates a global that
     // this code writes itself, after each launch. This only makes sense if a transform reads the global with
-    // previous_launch=true. If T=void, then call the version with a runtime 'dtype'.
+    // previous_launch=true. The version with a 'dtype' argument is for a dtype that is only known at runtime.
     template<typename T>
     PipelineArray<T> create_global(const std::string &name, const std::vector<long> &shape)
     { return _create_drivers_global(name, ksgpu::Dtype::native<T>(), shape); }
 
-    template<typename T>
-    PipelineArray<T> create_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
+    PipelineArray<void> create_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
     { return _create_drivers_global(name, dtype, shape); }
 
     // Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with 'cuda_device_id'
