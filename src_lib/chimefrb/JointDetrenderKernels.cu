@@ -1,6 +1,6 @@
 // CUDA kernels of the joint spline fit (JointSplineFit.hpp), which GpuJointDetrender,
-// MaskFillingJointDetrender, CautiousVarianceEstimator and CautiousDetrender are built on. They are a port of the GPU proof of
-// concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
+// MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender and WeightedJointDetrender are built on. They are a port of
+// the GPU proof of concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
 // tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback kept in
 // pstate, and the output written on the whole block.
 //
@@ -19,7 +19,7 @@
 //      singular, and in float32 further iterations diverge). C = A_t^T X A_f is the "coupling".
 //   5. Pass 2: out = M (d - A_t a - A_f b) on the block (or another output form, see jd_pass2()).
 //   6. The failure test: which beams' solves failed; the counters. It runs before pass 2 if the output
-//      form is jd_out_fill or jd_out_fill_scaled, which depend on it.
+//      form is jd_out_fill, jd_out_fill_scaled or jd_out_masked_weighted, which depend on it.
 //   7. If asked for: a failed beam's mask is cleared, in rfi_mask and in pstate, or only in pstate.
 //
 // ROWS. A "group" is 16 consecutive channels. A "row" is a group together with one frequency
@@ -1737,6 +1737,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 {
     constexpr bool FILL = (MODE == jd_out_fill) || (MODE == jd_out_fill_scaled);
     constexpr bool SQUARES = (MODE == jd_out_squares);
+    constexpr bool TIMES_W = (MODE == jd_out_weighted) || (MODE == jd_out_masked_weighted);
 
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -1758,7 +1759,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
-    const bool failed = FILL && (a.failed[ib] != 0);
+    const bool failed = (FILL || (MODE == jd_out_masked_weighted)) && (a.failed[ib] != 0);     // the other forms ignore it
 
     float4 H[4];
     #pragma unroll
@@ -1791,7 +1792,7 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
         for (int i = 0; i < 4; i++) {
             const float base = (a0.x*H[i].x + a0.y*H[i].y + a1.x*H[i].z + a1.y*H[i].w)
                              + (ph.x*B[i][0].x + ph.y*B[i][0].y + ph.z*B[i][1].x + ph.w*B[i][1].y);
-            const float res = (MODE == jd_out_weighted) ? (w * (dd[i] - base)) : (dd[i] - base);
+            const float res = TIMES_W ? (w * (dd[i] - base)) : (dd[i] - base);
             y[i] = (nib & (1u << i)) ? res : 0.0f;
         }
         if constexpr (FILL) {
@@ -2007,6 +2008,8 @@ static void _launch_pass2(const JdArgs &a, cudaStream_t stream)
         jd_pass2<RF,jd_out_squares> <<< grid, 128, 0, stream >>> (a);
     else if (a.out_mode == jd_out_weighted)
         jd_pass2<RF,jd_out_weighted> <<< grid, 128, 0, stream >>> (a);
+    else if (a.out_mode == jd_out_masked_weighted)
+        jd_pass2<RF,jd_out_masked_weighted> <<< grid, 128, 0, stream >>> (a);
     else
         jd_pass2<RF,jd_out_residual> <<< grid, 128, 0, stream >>> (a);
 }

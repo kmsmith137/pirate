@@ -136,7 +136,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 
 // All the geometry rules in JointDetrender.hpp, and maxiter's. Returns nt_node.
 static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                             long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter)
+                             long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter, long maxiter_limit)
 {
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
     stringstream ss;
@@ -159,8 +159,8 @@ static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, 
         ss << "the window (nt_node + nt_padded = " << (nt_node + nt_padded) << " samples) has "
            << ((nt_node + nt_padded) / nt_node) << " time intervals of nt_node=" << nt_node << ", at most "
            << jd_nit_max << " are compiled";
-    else if ((maxiter < 1) || (maxiter > JointSplineFit::max_iterations))
-        ss << "expected 1 <= maxiter <= " << JointSplineFit::max_iterations << ", got maxiter=" << maxiter;
+    else if ((maxiter < 1) || (maxiter > maxiter_limit))
+        ss << "expected 1 <= maxiter <= " << maxiter_limit << ", got maxiter=" << maxiter;
     else
         return nt_node;
 
@@ -177,14 +177,14 @@ static long _nrow_stride(long nfreq, long nif)
 }
 
 JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                               long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter_) :
+                               long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter_, long maxiter_limit) :
     nbeams(nbeams_),
     nfreq(nfreq_),
     nfreq_rfi(nfreq_rfi_),
     nt_unpadded(nt_unpadded_),
     nt_padded(nt_unpadded_ + nt_postpadding_),
     nt_node(_checked_nt_node(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-                             nfreq_intervals_, maxiter_)),
+                             nfreq_intervals_, maxiter_, maxiter_limit)),
     nfreq_intervals(nfreq_intervals_),
     maxiter(maxiter_),
     nt_window(nt_node_ + nt_padded),
@@ -483,13 +483,14 @@ void JointSplineFit::test_output_forms()
     }
     const Array<uint> hm = _random_mask(B, FR, T/32), hlm = _random_mask(B, FR, HT/32);
     const Array<float> hs = _random_segments(B, F, NWW, 0.1);
+    const Array<float> hW = _random_segments(B, F, NWW, rand_bool() ? 0.1 : 0.0);
     Array<int> hforce({B}, af_uhost);
     for (long b = 0; b < B; b++)
         hforce.data[b] = rand_bool(0.3) ? 1 : 0;
 
     const Array<float> d = hd.to_gpu(), saved_look = hl.to_gpu();
     const Array<uint> m = hm.to_gpu(), saved_mask = hlm.to_gpu();
-    const Array<float> W = _random_segments(B, F, NWW, rand_bool() ? 0.1 : 0.0).to_gpu();
+    const Array<float> W = hW.to_gpu();
     const Array<float> V = _random_segments(B, F, NWW, 0.1).to_gpu(), scale = hs.to_gpu();
     const Array<int> force = hforce.to_gpu();
     Array<long> counts({3, B}, af_gpu | af_zero);
@@ -516,14 +517,14 @@ void JointSplineFit::test_output_forms()
     fit.solve(a, nullptr);
     jd_launch_failure_test(a, 0, nullptr);
 
-    // The same solution in four forms, each with its own copy of the window. The first three write over it, and the
-    // last must leave it as it is.
+    // The same solution in five forms, each with its own copy of the window. All write over it, except for
+    // jd_out_squares, which must leave it as it is.
     const Array<float> look0 = Array<float>({B, F, HT}, af_gpu);
     CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
     Array<float> squares({B, F, U/32}, af_gpu);
     CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
     vector<Array<float>> look, block;
-    for (int form: {jd_out_fill, jd_out_fill_scaled, jd_out_residual, jd_out_squares}) {
+    for (int form: {jd_out_fill, jd_out_fill_scaled, jd_out_residual, jd_out_squares, jd_out_masked_weighted}) {
         const Array<float> x = d.clone(), l = look0.clone();
         JdArgs a2 = a;
         a2.intensity = x.data;
@@ -536,6 +537,8 @@ void JointSplineFit::test_output_forms()
         look.push_back(l.to_host());
     }
     const Array<float> hsq = squares.to_host();
+    int hfailed[4];
+    CUDA_CALL(cudaMemcpy(hfailed, a.failed, B * sizeof(int), cudaMemcpyDeviceToHost));
 
     // The fit is computed again for each form, with the same formula. A compiler may round it differently, so the
     // outputs can differ by some float32 roundings of the data (which are below 'dmax'). The tolerance is
@@ -557,6 +560,12 @@ void JointSplineFit::test_output_forms()
                 const double x = window(1), y = window(0) * hs.data[(b*F + f) * NWW + t/32];
                 if (!(fabs(x - y) <= nround * eps * (fabs(y) + dmax)))
                     fail("jd_out_fill_scaled", b, f, t, x, y);
+
+                // jd_out_residual is the residual of the fit even if the fit has failed.
+                const double w = hfailed[b] ? 0.0 : hW.data[(b*F + f) * NWW + t/32];
+                const double xw = window(4), yw = w * window(2);
+                if (!(fabs(xw - yw) <= nround * eps * (fabs(yw) + w * dmax)))
+                    fail("jd_out_masked_weighted", b, f, t, xw, yw);
             }
             for (long s = 0; s < U/32; s++) {
                 double y = 0.0, tol = 0.0;
@@ -575,8 +584,6 @@ void JointSplineFit::test_output_forms()
     xassert(memcmp(look[3].data, look0.to_host().data, look0.size * sizeof(float)) == 0);
 
     // The failed beams' masks: first only the lookback's (which is now the end of this block), then both.
-    int hfailed[4];
-    CUDA_CALL(cudaMemcpy(hfailed, a.failed, B * sizeof(int), cudaMemcpyDeviceToHost));
     for (int both = 0; both < 2; both++) {
         if (both)
             jd_launch_clear_failed(a, nullptr);

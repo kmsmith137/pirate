@@ -5,13 +5,13 @@ yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`
 RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Twelve are C++, on that class directly:
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Thirteen are C++, on that class directly:
 the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender), GpuNestedBoxClipper, GpuJointDetrender,
-BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender and
-AspirationalVarianceEstimator. A transform written in python subclasses :class:`GpuPythonTransform`, which
-is plain python on top of it -- ``ExamplePythonTransform`` (the worked example) and anything a
-user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
+BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,
+AspirationalVarianceEstimator and WeightedJointDetrender. A transform written in python subclasses
+:class:`GpuPythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
+worked example) and anything a user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
 classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument and the
 reader context that the dispatcher below forwards to a container (see SERIALIZATION). Every

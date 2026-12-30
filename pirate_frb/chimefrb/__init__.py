@@ -51,7 +51,7 @@ from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClippe
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender,
                              BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,
-                             AspirationalVarianceEstimator,
+                             AspirationalVarianceEstimator, WeightedJointDetrender,
                              PipelineArray, PipelineContext)
 
 # Three more classes with injections in files of their own, none of them a transform. The reader
@@ -99,6 +99,9 @@ from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 
 # The numpy reference of the other variance estimator, which follows fast changes of the noise, and computes weights.
 from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianceEstimator
+
+# The numpy reference of the detrender that uses these weights, both in the fit and in its output.
+from .ReferenceWeightedJointDetrender import ReferenceWeightedJointDetrender
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on
 # GpuPythonTransform).

@@ -385,6 +385,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/StdDevClipper.cu \
   src_lib/chimefrb/SweepWeightKernels.cu \
   src_lib/chimefrb/Transform.cpp \
+  src_lib/chimefrb/WeightedJointDetrender.cu \
   src_lib/chimefrb/WiDownsamplingKernel.cu \
   src_lib/chimefrb/WrmsKernel.cu \
   src_lib/loose_ends/cpu_downsample.cpp \
@@ -465,6 +466,7 @@ PYFILES = \
   pirate_frb/chimefrb/ReferencePolynomialDetrender.py \
   pirate_frb/chimefrb/ReferenceSplineDetrender.py \
   pirate_frb/chimefrb/ReferenceStdDevClipper.py \
+  pirate_frb/chimefrb/ReferenceWeightedJointDetrender.py \
   pirate_frb/chimefrb/ReferenceWiDownsamplingKernel.py \
   pirate_frb/chimefrb/ReferenceWrmsKernel.py \
   pirate_frb/chimefrb/GpuContainerBase.py \
@@ -532,6 +534,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_spline_detrender.py \
   pirate_frb/chimefrb/test_std_dev_clipper.py \
   pirate_frb/chimefrb/test_transform_geometry.py \
+  pirate_frb/chimefrb/test_weighted_joint_detrender.py \
   pirate_frb/chimefrb/test_wi_downsampling_kernel.py \
   pirate_frb/chimefrb/test_wrms_kernel.py \
   pirate_frb/chimefrb/testutils.py \
@@ -737,6 +740,7 @@ HFILES = \
   include/pirate/chimefrb/StdDevClipper.hpp \
   include/pirate/chimefrb/SweepWeightKernels.hpp \
   include/pirate/chimefrb/Transform.hpp \
+  include/pirate/chimefrb/WeightedJointDetrender.hpp \
   include/pirate/chimefrb/WiDownsamplingKernel.hpp \
   include/pirate/chimefrb/WrmsKernel.hpp \
   include/pirate/chimefrb/bonsai_device.hpp \

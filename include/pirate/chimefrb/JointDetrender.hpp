@@ -59,7 +59,7 @@ namespace chimefrb {
 //     window has at most 15 time intervals.
 //
 // The fit itself (geometry rules, tables, workspace, launch sequence) is in JointSplineFit.hpp,
-// which MaskFillingJointDetrender shares.
+// which the other transforms with a joint fit share. (WeightedJointDetrender has the same fit with weights.)
 //
 // See GpuTransform in Transform.hpp for launch(). The kernels are a port of the GPU proof of concept of
 // the joint detrender (2026-12-19); see JointDetrenderKernels.cu.
@@ -92,7 +92,7 @@ public:
     const long nint_t;        // nt_window / nt_node: the time intervals of the window
     const long nrow_stride;   // array stride of the kernels' row layout (see JointDetrenderKernels.cu)
 
-    // The kernels' iteration cap, and the default of maxiter.
+    // The largest value of maxiter, and its default.
     static constexpr long max_iterations = JointSplineFit::max_iterations;
 
     // Diagnostic counters, shape (nbeams,), int64 on the GPU, cumulative over the object's life

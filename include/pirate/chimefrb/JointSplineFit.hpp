@@ -41,8 +41,8 @@ private:
 // JointSplineFit: the joint time + frequency spline fit, for the transforms that are built on it:
 // GpuJointDetrender (JointDetrender.hpp, one fit per launch), MaskFillingJointDetrender
 // (MaskFillingJointDetrender.hpp, three), CautiousVarianceEstimator (CautiousVarianceEstimator.hpp,
-// one) and CautiousDetrender (CautiousDetrender.hpp, two). Not a transform itself. It owns what the fits of one
-// geometry share: the geometry checks, the tables, the layout of the workspace and the launch
+// one), CautiousDetrender (CautiousDetrender.hpp, two) and WeightedJointDetrender (WeightedJointDetrender.hpp, one). Not a
+// transform itself. It owns what the fits of one geometry share: the geometry checks, the tables, the layout of the workspace and the launch
 // sequence of the kernels (JointDetrenderKernels.cu). See JointDetrender.hpp for what is fitted,
 // and notes/detrending.tex for the theory.
 //
@@ -59,19 +59,23 @@ private:
 //
 // solve() and write_output() may be called again with other weights, on the same window mask. After
 // solve(), a caller that cares whether it converged runs jd_launch_failure_test(): before the next
-// solve(), and before write_output() if the output form is jd_out_fill or jd_out_fill_scaled, which
-// depend on it.
+// solve(), and before write_output() if the output form is jd_out_fill, jd_out_fill_scaled or
+// jd_out_masked_weighted, which depend on it.
 
 class JointSplineFit
 {
 public:
-    // The kernels' iteration cap.
+    // The largest 'maxiter' that a transform can have, unless it asks for another limit. It is also the default
+    // of 'maxiter' in the transforms that use this limit, so a change would change their results.
     static constexpr long max_iterations = 16;
 
     // The geometry of the transform 'class_name' (which prefixes the error messages), with the rules in
     // JointDetrender.hpp. Allocates the tables on the current CUDA device.
+    //
+    // maxiter: the most iterations per beam and fit, from 1 to maxiter_limit.
     JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                   long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter);
+                   long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter,
+                   long maxiter_limit = max_iterations);
 
     const long nbeams;
     const long nfreq;
@@ -112,8 +116,8 @@ public:
     // except for jd_out_squares, which leaves the data as they are.
     void write_output(const JdArgs &a, cudaStream_t stream) const;
 
-    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output forms jd_out_fill_scaled
-    // and jd_out_squares against jd_out_fill and jd_out_residual, after the same solve(); and which masks
+    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output forms jd_out_fill_scaled,
+    // jd_out_squares and jd_out_masked_weighted against jd_out_fill and jd_out_residual, after the same solve(); and which masks
     // jd_launch_clear_failed() and jd_launch_clear_failed_lookback() clear.
     static void test_output_forms();
 

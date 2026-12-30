@@ -7,9 +7,9 @@ one section each: the python side shared by EVERY transform (GpuTransform), a st
 default for PipelineContext.poison_for_test(), the same for the two compute kernels' launch()
 and launch_masked(), the yaml / legacy-json
 methods of the five ported RFI transforms, the yaml methods of GpuNestedBoxClipper, the
-constructor checks and yaml methods of GpuJointDetrender (these two are not ports, and have no
-legacy json form), and the constructor and yaml methods of the two mask fillers, BonsaiMaskFiller
-and MaskFillingJointDetrender, and of CautiousVarianceEstimator, CautiousDetrender and
+constructor checks and yaml methods of GpuJointDetrender and WeightedJointDetrender (these three are
+not ports, and have no legacy json form), and the constructor and yaml methods of the two mask fillers,
+BonsaiMaskFiller and MaskFillingJointDetrender, and of CautiousVarianceEstimator, CautiousDetrender and
 AspirationalVarianceEstimator. Some yaml factories take values from the chain reader: dt_sample (these
 five and GpuNestedBoxClipper), the seed (the mask fillers and CautiousDetrender) and the dedispersion
 config (CautiousDetrender and AspirationalVarianceEstimator).
@@ -36,7 +36,7 @@ import ksgpu
 from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask, GpuIntensityClipper,
                                GpuJointDetrender, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                                GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender,
-                               PipelineArray, PipelineContext)
+                               PipelineArray, PipelineContext, WeightedJointDetrender)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -88,8 +88,8 @@ class GpuTransformInjections:
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
     GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuNestedBoxClipper`,
     :class:`GpuJointDetrender`, :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender`,
-    :class:`CautiousVarianceEstimator`, :class:`CautiousDetrender`, and :class:`GpuPythonTransform`. To write a
-    transform in python, subclass GpuPythonTransform, not this class; its docstring is the how-to.
+    :class:`CautiousVarianceEstimator`, :class:`CautiousDetrender`, :class:`AspirationalVarianceEstimator`,
+    :class:`WeightedJointDetrender`, and :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -740,8 +740,8 @@ def _is_int(x):
 def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged, maxiter):
     """The checks on arguments that the transforms with a joint spline fit share.
 
-    They are GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator and
-    CautiousDetrender. ``name`` is the one that calls."""
+    They are GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator,
+    CautiousDetrender and WeightedJointDetrender. ``name`` is the one that calls."""
     if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
         raise ValueError(f'{name}: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
     if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
@@ -781,8 +781,8 @@ class GpuJointDetrenderInjections:
             If True, a beam whose solve fails (see the class docstring) has its mask cleared for
             the block.
         maxiter : int or None, optional, keyword-only
-            FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16, the
-            kernels' cap); ``maxiter=1`` forces a flag on a mask that needs iterations. Not in
+            FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16);
+            ``maxiter=1`` forces a flag on a mask that needs iterations. Not in
             the yaml.
 
         Raises
@@ -799,7 +799,7 @@ class GpuJointDetrenderInjections:
         args = (int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
                 nfreq_intervals, mask_if_unconverged)
         if maxiter is None:
-            self._cpp_init(*args)     # the C++ default: the kernels' cap
+            self._cpp_init(*args)     # the C++ default: 16
         else:
             self._cpp_init(*args, maxiter=maxiter)
 
@@ -967,7 +967,7 @@ class MaskFillingJointDetrenderInjections:
         _check_joint_fit_args('MaskFillingJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
                               mask_if_unconverged, maxiter)
         seed = _checked_seed(seed, 'MaskFillingJointDetrender: the seed')
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: the kernels' cap
+        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
                        nt_node, nfreq_intervals, variance_timescale, reweighting_timescale, prelude_timescale,
                        mask_fill_variance_floor, mask_if_unconverged, seed, **kwargs)
@@ -1067,7 +1067,7 @@ class CautiousVarianceEstimatorInjections:
         """
         _check_joint_fit_args('CautiousVarianceEstimator', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
                               True, maxiter)      # (it has no parameter mask_if_unconverged)
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: the kernels' cap
+        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
                        nt_node, nfreq_intervals, variance_timescale, variance_correction, prelude_timescale, **kwargs)
 
@@ -1189,7 +1189,7 @@ class CautiousDetrenderInjections:
         seed = _checked_seed(seed, 'CautiousDetrender: the seed')
         if len(freq_range) != 2:
             raise ValueError(f'CautiousDetrender: expected freq_range to be a pair (lowest, highest), got {freq_range!r}')
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: the kernels' cap
+        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
                        nt_node, nfreq_intervals, n_out_timescale, mask_fill_variance_floor, spectral_index,
                        tuple(freq_range), seed, **kwargs)
@@ -1322,3 +1322,67 @@ class AspirationalVarianceEstimatorInjections:
         freq_range = _freq_range_from_config('AspirationalVarianceEstimator', dedispersion_config, nfreq)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
                    *(d[k] for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS), freq_range)
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# WeightedJointDetrender: the joint detrender with the weights of the search, which an earlier transform has chosen.
+
+
+WEIGHTED_JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals')
+
+
+@ksgpu.inject_methods(WeightedJointDetrender)
+class WeightedJointDetrenderInjections:
+    # No class docstring here: WeightedJointDetrender's docstring lives in the pybind11 binding (option 1 in
+    # notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks the constructor's
+    # arguments, adds the yaml methods (utils.py), and gives launch_for_test() its python form.
+
+    # Save references to C++ methods
+    _cpp_init = WeightedJointDetrender.__init__
+    _cpp_launch_for_test = WeightedJointDetrender.launch_for_test
+
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, *, maxiter=None):
+        """Create a WeightedJointDetrender.
+
+        Parameters
+        ----------
+        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
+            The geometry (see :class:`GpuTransform`), with the rules of :class:`GpuJointDetrender`.
+        nt_node, nfreq_intervals : int
+            The splines, as in :class:`GpuJointDetrender`.
+        maxiter : int or None, optional, keyword-only
+            FOR TESTS: the most solver iterations per beam and launch, 1 to 64 (None: 64). Not in the yaml.
+
+        Raises
+        ------
+        ValueError
+            On the checks that GpuJointDetrender's constructor makes.
+        RuntimeError
+            On the other geometry rules (checked by the C++ constructor), and if ``maxiter`` is above 64.
+        """
+        _check_joint_fit_args('WeightedJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
+                              True, maxiter)      # (it has no parameter mask_if_unconverged)
+        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 64
+        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
+                       nfreq_intervals, **kwargs)
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name, ``nt_node`` and ``nfreq_intervals``."""
+        return {'class_name': 'WeightedJointDetrender', 'nt_node': int(self.nt_node),
+                'nfreq_intervals': int(self.nfreq_intervals)}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Both keys are required."""
+        cls.check_yaml_keys(d, WEIGHTED_JOINT_DETRENDER_YAML_KEYS)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'])
+
+    def launch_for_test(self, intensity, rfi_mask, ctx, force_fail, stream=None):
+        """FOR TESTS: :meth:`launch`, but treats the fit of a beam as failed where ``force_fail`` is nonzero.
+
+        ``force_fail`` has shape (nbeams,). The counters do not count these failures."""
+        import cupy as cp
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=cp.asarray(force_fail, dtype=cp.int32))

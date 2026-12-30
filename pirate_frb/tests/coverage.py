@@ -1890,6 +1890,27 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('more than 1% of the times skipped', sum(r['skipped'] > 0.01 for r in recs), len(recs), (0, 20),
              'sigma is at the threshold, so nothing is compared')
 
+    # ---- The detrender with weights (test_weighted_joint_detrender, test_weighted_joint_detrender_noise)
+
+    from ..chimefrb import test_weighted_joint_detrender as wjt
+
+    rep.section('chimefrb.test_weighted_joint_detrender: random_weighted_problem(), check_weighted_stream()',
+                subtitle=f'the windows of {nwin} streams through the kernels; {nwin} noise tests', consumer='test --cfrb: test_weighted_joint_detrender')
+    recs = []
+    for _ in range(nwin):
+        wjt.check_weighted_stream(wjt.random_weighted_problem(rng), measure=recs)
+    used = [r for r in recs if not (r['failed'] or r['forced'])]
+    rep.rate('compared with the reference', sum(r['well'] for r in used), len(recs), (40, 80), 'the window is well constrained, and the fit has not failed')
+    rep.rate('the same, with a lookback (block 2 or 3)', sum(r['well'] and r['k'] > 0 for r in used), len(recs), (25, 60), 'the state, and the weights before the block')
+    rep.rate('not well constrained, but converged', sum((not r['well']) and (not r['flag']) for r in used), len(recs), (4, 35),
+             'only orthogonality to the frequency splines is checked')
+    rep.rate('a fit that the test makes fail', sum(r['forced'] for r in recs), len(recs), (2, 20), 'output 0, and the next block is not affected')
+    rep.rate('more than 16 iterations', sum(r['iterations'] > 16 for r in recs), len(recs), (0.5, 12), 'above the limit of the other transforms')
+    noise = []
+    for i in range(nwin):
+        wjt.test_weighted_joint_detrender_noise(i, rng, measure=noise)
+    rep.rate('noise test: variance checked', len(noise), nwin, (75, 100), 'the window is well constrained, and enough beams have converged')
+
     # ---- Large windows (test_joint_detrender_large, test_mask_filling_large)
 
     nlarge = max(1, nwin // 4)

@@ -3,7 +3,8 @@
 
 // Internal interface to the CUDA kernels of the joint spline fit (JointDetrenderKernels.cu), for
 // JointSplineFit.cu, which runs them, and for the transforms built on it (JointDetrender.cu,
-// MaskFillingJointDetrender.cu, CautiousVarianceEstimator.cu, CautiousDetrender.cu). Nothing else should include this.
+// MaskFillingJointDetrender.cu, CautiousVarianceEstimator.cu, CautiousDetrender.cu, WeightedJointDetrender.cu). Nothing
+// else should include this.
 
 #include <cuda_runtime.h>
 
@@ -43,8 +44,8 @@ static constexpr int jd_flag_nan = 4;     // r.z negative, infinite or NaN
 static constexpr float jd_failed_relres2 = 1.0e-4f;    // the square of 1e-2
 
 // The output of pass 2 (JdArgs::out_mode), with 'fit' the sum of both families' fits, and valid samples
-// those that the mask keeps and whose weight is not 0. The first four forms are written over the data. The
-// last one leaves the data as they are.
+// those that the mask keeps and whose weight is not 0. All forms are written over the data, except for
+// jd_out_squares, which leaves the data as they are.
 static constexpr int jd_out_residual = 0;   // data - fit at valid samples, 0 at the others
 static constexpr int jd_out_fill = 1;       // data - fit at valid samples, noise of variance V at the others,
                                             //   and at every sample of a beam that has 'failed'
@@ -52,6 +53,8 @@ static constexpr int jd_out_weighted = 2;   // W (data - fit); no mask (every sa
 static constexpr int jd_out_fill_scaled = 3;   // jd_out_fill, times the factor JdArgs::fill_scale
 static constexpr int jd_out_squares = 4;    // into JdArgs::squares: the sum of (data - fit)^2 over the valid samples of
                                             //   every 32 samples of the unpadded block (0 if there are none)
+static constexpr int jd_out_masked_weighted = 5;   // W (data - fit) at valid samples, 0 at the others, and at every
+                                            //   sample of a beam that has 'failed'
 
 
 // Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
