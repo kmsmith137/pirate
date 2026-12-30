@@ -96,7 +96,7 @@ struct PipelineArray
 struct PipelineContext
 {
     // Calls chain.declare_arrays(). Does not allocate GPU memory. The context doesn't keep a reference to
-    // the chain.
+    // the chain. Throws an exception if a transform reads a global with previous_launch=true, and nobody creates it.
     explicit PipelineContext(GpuTransform &chain);
 
     // Noncopyable: transforms declare their arrays in one particular context.
@@ -105,19 +105,8 @@ struct PipelineContext
 
     const int cuda_device_id;      // same as GpuTransform::cuda_device_id of the chain
 
-    // For the code that launches the chain, between the constructor and allocate(): creates a global that
-    // this code writes itself, after each launch. This only makes sense if a transform reads the global with
-    // previous_launch=true. The version with a 'dtype' argument is for a dtype that is only known at runtime.
-    template<typename T>
-    PipelineArray<T> create_global(const std::string &name, const std::vector<long> &shape)
-    { return _create_drivers_global(name, ksgpu::Dtype::native<T>(), shape); }
-
-    PipelineArray<void> create_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape)
-    { return _create_drivers_global(name, dtype, shape); }
-
     // Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with 'cuda_device_id'
-    // as the current device. Synchronizes, so the first launch can be on any stream. Throws an exception if
-    // a transform reads a global with previous_launch=true, and nobody has created it.
+    // as the current device. Synchronizes, so the first launch can be on any stream.
     void allocate();
     bool is_allocated() const { return _allocated; }
 
@@ -203,8 +192,6 @@ private:
     // to the outermost pipeline. 'class_name' is for messages.
     PipelineArray<void> _create_global(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,
                                        const std::vector<long> &shape, bool do_export);
-
-    PipelineArray<void> _create_drivers_global(const std::string &name, ksgpu::Dtype dtype, const std::vector<long> &shape);
 
     // attach_global() with previous_launch=true.
     PipelineArray<void> _attach_previous(const std::string &class_name, const std::string &name, ksgpu::Dtype dtype,

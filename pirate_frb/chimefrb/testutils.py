@@ -271,7 +271,7 @@ def make_context(t):
 
 
 class ToyGlobalSource(GpuPythonTransform):
-    """Takes the place of an earlier transform in a test.
+    """Takes the place of another transform in a test.
 
     It creates globals with given names, and fills them at each launch with values that the test has
     set.

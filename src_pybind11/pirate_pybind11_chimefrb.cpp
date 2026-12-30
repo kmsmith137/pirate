@@ -771,20 +771,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def(py::init<GpuTransform &>(), py::arg("chain"),
             "Calls ``declare_arrays()`` of the chain (a :class:`GpuTransform`). Does not allocate GPU memory.")
 
-        .def("create_global",
-            [](PipelineContext &self, const std::string &name, const std::vector<long> &shape, Dtype dtype) {
-                return self.create_global(name, dtype, shape);
-            },
-            py::arg("name"), py::arg("shape"), py::arg("dtype"),
-            "For the code that launches the chain, between the constructor and :meth:`allocate`: creates a global\n"
-            "that this code writes itself, after each launch, and returns a :class:`PipelineArray`. This only makes\n"
-            "sense if a transform reads the global with ``previous_launch=True``. (A transform creates its globals\n"
-            "with :meth:`GpuTransform.create_global`.)")
-
         .def("allocate", &PipelineContext::allocate, py::call_guard<py::gil_scoped_release>(),
             "Allocates the GPU memory, and zeroes the pstate arrays. To be called once, with ``cuda_device_id`` as\n"
-            "the current device. Synchronizes, so the first launch can be on any stream. Raises an exception if a\n"
-            "transform reads a global with ``previous_launch=True``, and nobody has created it.")
+            "the current device. Synchronizes, so the first launch can be on any stream.")
 
         .def("__getitem__", [](const PipelineContext &self, const PipelineArray<void> &a) { return self[a]; }, py::arg("a"))
         .def("get_global", &PipelineContext::get_global<void>, py::arg("name"),
@@ -898,8 +887,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "\n"
             "With ``previous_launch=True``, the transform gets the values that the global had after the previous\n"
             "launch, and zeros in the first launch. Then the creator must be a *later* transform of the same\n"
-            "pipeline (or, in the outermost one, the code that launches the chain: see\n"
-            ":meth:`PipelineContext.create_global`), and shape and dtype can't be omitted.")
+            "pipeline, and shape and dtype can't be omitted.")
         ;
 
     // GpuSplineDetrender: Python injections in cpp_transforms.py (the yaml and

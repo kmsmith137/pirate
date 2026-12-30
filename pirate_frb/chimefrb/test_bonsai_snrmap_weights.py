@@ -4,8 +4,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``. Needs a GPU. Two tests:
 
   1. Against its pieces, run by hand in bonsai's order (_test_against_pieces). A random config and random arguments
      (nfreq_bins, nbins, nclip0). The chain is a toy transform that creates the globals V and W, with random values,
-     and then BonsaiSnrmapWeights. There is no dedisperser. The test creates the globals output_variance_{i} in its
-     place, launches a few prelude blocks and then the data blocks, and writes random variances after every launch.
+     and then BonsaiSnrmapWeights. There is no dedisperser. In its place, another toy transform creates the globals
+     output_variance_{i}, with random values. The test launches a few prelude blocks, and then the data blocks.
 
      By hand, the four pieces (ChimeTreeAdapter, ChimeTransferMatrix, ChimeVarianceRingbuf, and one
      ChimeVarianceEstimator per tree) run in bonsai's order: the whole update of block k, the prediction included,
@@ -116,6 +116,15 @@ def toy_variance_source(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     return ToyGlobalSource(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, {'V': (shape, 'float32'), 'W': (shape, 'float32')})
 
 
+def toy_measured_variances(t):
+    """In the place of a ChimeDedisperser: a ToyGlobalSource for the globals output_variance_{i} that 't' reads.
+
+    't' is a BonsaiSnrmapWeights."""
+    shapes = [(1, t.transfer_matrix.nrows[i], t.adapter.wt_shapes[i][4]) for i in range(t.ntrees)]
+    return ToyGlobalSource(t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding,
+                           {f'output_variance_{i}': (shape, 'float64') for (i, shape) in enumerate(shapes)})
+
+
 def random_config_and_kwargs(rng):
     """A random config, and arguments that BonsaiSnrmapWeights accepts.
 
@@ -169,14 +178,14 @@ def _test_against_pieces(rng):
     vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, nfb, nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
     est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
 
-    # The chain, and what a driver does.
+    # The chain. The values of 'measured' are NaN in the prelude, where nobody should read them.
     source = toy_variance_source(*G)
     t = BonsaiSnrmapWeights(*G, config, **kw)
-    chain = Pipeline([source, t])
+    measured = toy_measured_variances(t)
+    measured.values = {name: np.nan for name in measured.arrays}
+    var_shapes = [shape for (shape, _) in measured.arrays.values()]
+    chain = Pipeline([source, t, measured])
     ctx = PipelineContext(chain)
-    var_shapes = [(1, ctm.nrows[i], ad.wt_shapes[i][4]) for i in range(ad.ntrees)]
-    for (i, shape) in enumerate(var_shapes):
-        ctx.create_global(f'output_variance_{i}', shape, 'float64')
     ctx.allocate()
     (intensity, rfi_mask) = (cp.zeros((1, nfreq, G[3] + G[4]), dtype=cp.float32), cp.zeros((1, 1, (G[3] + G[4])//32), dtype=cp.uint32))
     assert (t.ntrees, t.nfreq_bins, t.nbins, t.nblocks, t.record) == (ad.ntrees, nfb, kw['nbins'], 0, None)
@@ -237,6 +246,8 @@ def _test_against_pieces(rng):
         (V, W) = random_VW()
         (V[:, s], W[:, s]) = (V0 * walk[k], W0)
         (source.values['V'], source.values['W']) = (V, W)
+        var = [cp.asarray(x[None]) for x in random_measured_variances(rng, base)]
+        measured.values = {f'output_variance_{i}': x for (i, x) in enumerate(var)}
 
         if rng.uniform() < 0.05:
             # A wrong block index is refused, before anything changes.
@@ -261,10 +272,7 @@ def _test_against_pieces(rng):
         masks = [x.astype(bool) for x in masks]
         assert (k > 0) or all(np.all(x) for x in masks), 'test_bonsai_snrmap_weights: block 0 is not masked'
 
-        # "Dedispersion", then the update by hand.
-        var = [cp.asarray(x[None]) for x in random_measured_variances(rng, base)]
-        for (i, x) in enumerate(var):
-            ctx.get_global(f'output_variance_{i}')[...] = x
+        # The update by hand.
         vrb.push(vbar)
         m = [ctm.binned_mean_square(i, x, 1) for (i, x) in enumerate(var)]
         for (e, x) in zip(est, m):
@@ -292,7 +300,7 @@ def _check_errors(rng):
 
     # No mask filler; and nobody creates the measured variances.
     _expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), match="'V'")
-    _expect_raise(RuntimeError, PipelineContext(Pipeline([toy_variance_source(*G), new()])).allocate, match="'output_variance_0'")
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([toy_variance_source(*G), new()]), match="'output_variance_0'")
 
     (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))
 
@@ -300,10 +308,10 @@ def _check_errors(rng):
         """Returns (BonsaiSnrmapWeights, its chain, the chain's context)."""
         (source, t) = (toy_variance_source(*G), new())
         source.values = {'V': np.ones(1), 'W': np.ones(1)}
-        chain = Pipeline([source, t])
+        measured = toy_measured_variances(t)
+        measured.values = {name: 1.0 for name in measured.arrays}
+        chain = Pipeline([source, t, measured])
         ctx = PipelineContext(chain)
-        for i in range(t.ntrees):
-            ctx.create_global(f'output_variance_{i}', (1, t.transfer_matrix.nrows[i], t.adapter.wt_shapes[i][4]), 'float64')
         ctx.allocate()
         return (t, chain, ctx)
 

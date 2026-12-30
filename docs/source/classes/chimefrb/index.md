@@ -288,8 +288,7 @@ later transforms with `create_global()`; and an array that an earlier transform 
   pipeline. The caller and later transforms outside can then read it. (Otherwise the elements of an
   `RfiMaskPipeline` have globals of their own.)
 - `attach_global(..., previous_launch=True)`: the transform reads a global that a *later* transform creates, and gets the
-  values of the previous launch, or zeros in the first launch. The creator can also be the caller, with
-  `ctx.create_global()`.
+  values of the previous launch, or zeros in the first launch.
 
 To run a chain by hand, construct its context, and allocate it. (`ChimePipeline` does this for a stream of chunks, and
 `ChimePipelineConfig.build_chain()` makes a chain from yaml files.)

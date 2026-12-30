@@ -162,7 +162,7 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
     elements of an `RfiMaskPipeline` work at another frequency resolution, so they have globals of their
     own. With `export=True`, such an element creates a global of the outermost pipeline instead. A
     transform that comes before the creator can read the values of the previous launch, with
-    `previous_launch=True`; the creator can then also be the driver (`ctx.create_global()`).
+    `previous_launch=True`.
 
 The context is constructed from the chain: its constructor calls `declare_arrays()` of every transform, in
 the order of the chain, and `ctx.allocate()` then allocates the memory. So a transform belongs to one

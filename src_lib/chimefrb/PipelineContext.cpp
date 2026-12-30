@@ -52,6 +52,7 @@ PipelineContext::PipelineContext(GpuTransform &chain) :
 
     if (_globals.size() != 1)
         throw runtime_error("PipelineContext: a transform in this chain calls push_globals() without pop_globals()");
+    _check_none_waiting("PipelineContext");
 }
 
 
@@ -170,17 +171,6 @@ PipelineArray<void> PipelineContext::_create_global(const string &class_name, co
 }
 
 
-PipelineArray<void> PipelineContext::_create_drivers_global(const string &name, Dtype dtype, const vector<long> &shape)
-{
-    if (_declaring)
-        throw runtime_error("PipelineContext.create_global(): this method is for the code that launches the chain. In"
-                            " declare_arrays(), a transform calls its own method GpuTransform.create_global()");
-    if (_allocated)
-        throw runtime_error("PipelineContext.create_global(): can't create global '" + name + "' after allocate()");
-    return _create_global("the driver", name, dtype, shape, /*do_export=*/false);
-}
-
-
 PipelineArray<void> PipelineContext::_attach_previous(const string &class_name, const string &name, Dtype dtype,
                                                       const vector<long> &shape)
 {
@@ -214,7 +204,7 @@ void PipelineContext::_check_none_waiting(const string &caller) const
     for (const auto &p: _globals.back().waiting)
         throw runtime_error(caller + ": nobody has created global '" + p.first + "', which " + p.second.class_name
                             + " has attached with previous_launch=True (the creator must be a later transform of the same"
-                            " pipeline, or, for the outermost pipeline, the code that launches the chain)");
+                            " pipeline)");
 }
 
 
@@ -254,7 +244,6 @@ void PipelineContext::allocate()
 {
     if (_allocated)
         throw runtime_error("PipelineContext.allocate(): called twice");
-    _check_none_waiting("PipelineContext.allocate()");
 
     int dev = -1;
     CUDA_CALL(cudaGetDevice(&dev));

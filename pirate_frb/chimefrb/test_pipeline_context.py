@@ -4,8 +4,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The random test builds a tree of toy transforms, which declare random arrays, and predicts where each
 array is with a python model of the context (_Model). Some globals are exported from a sub-pipeline, and some
-are read before they are created, with previous_launch=True. Some of the latter are created by the test
-itself, in the role of the driver.
+are read before they are created, with previous_launch=True.
 
 The tree is launched a few times. In every launch, each global gets another value from its creator, and each
 reader checks that it sees the right one: this launch's, or the previous one's (zero in the first launch).
@@ -213,6 +212,14 @@ def _toy_from_pairs(pairs):
     return t
 
 
+def _creators_of_waiting_globals(model):
+    """A list with one toy, for the end of a pipeline: it creates the globals that still wait for their creator.
+
+    If there are none, then the list is empty."""
+    decls = [('create_global', name, e['shape'], e['dtype'], {}) for (name, e) in model.waiting[-1].items()]
+    return [_toy_from_pairs([(d, model.declare(*d)) for d in decls])] if decls else []
+
+
 def random_toys(rng, model, counter, depth):
     """A random tree of toys: returns its root.
 
@@ -235,11 +242,8 @@ def random_toys(rng, model, counter, depth):
             model.scratch_pos = pos
             elements.append(random_toys(rng, model, counter, depth - 1))
         if own_globals:
-            # A last element creates the globals that are still waiting for their creator. (For the outermost
-            # pipeline, _check_random_tree() does this in the role of the driver.)
-            decls_w = [('create_global', name, e['shape'], e['dtype'], {}) for (name, e) in model.waiting[-1].items()]
-            if decls_w:
-                elements.append(_toy_from_pairs([(d, model.declare(*d)) for d in decls_w]))
+            # For the outermost pipeline, _check_random_tree() does this.
+            elements += _creators_of_waiting_globals(model)
             assert not model.waiting.pop()
             model.globals.pop()
         t = _ToyContainer(decls, elements, own_globals)
@@ -278,11 +282,8 @@ def _check_scratch(ctx, t, parents, next_value):
     _check_values(ctx, mine, 'scratch, after the elements')
 
 
-def _check_launches(cp, rng, ctx, root, drivers):
-    """Launches the tree a few times.
-
-    The toys check the values of the globals that they read (_Toy). 'drivers' is the list of
-    PipelineArrays that the driver has created, and writes after each launch."""
+def _check_launches(cp, rng, ctx, root):
+    """Launches the tree a few times. The toys check the values of the globals that they read (_Toy)."""
     (nbeams, nfreq, nfreq_rfi, nt, _) = _GEOMETRY
     intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
     rfi_mask = cp.zeros((nbeams, nfreq_rfi, nt // 32), dtype=cp.uint32)
@@ -291,32 +292,27 @@ def _check_launches(cp, rng, ctx, root, drivers):
         ctx.poison_for_test()        # must not touch the values of the previous launch
         ctx.iblock = i
         root.launch(intensity, rfi_mask, ctx)
-        for pa in drivers:
-            ctx[pa][...] = _global_value(pa.array_name, i)
 
 
 def _check_random_tree(cp, rng):
     model = _Model()
     root = random_toys(rng, model, [0], depth=3)
+    creators = _creators_of_waiting_globals(model)
+    if creators:
+        root = _ToyContainer([], [root] + creators, own_globals=False)
+        root.expected = []
+    assert not model.waiting[0]
     ctx = PipelineContext(root)
 
-    # The driver creates the outermost pipeline's globals that no toy has created.
-    decls = [('create_global', name, e['shape'], e['dtype'], {}) for (name, e) in model.waiting[0].items()]
-    if decls:
-        _expect(ctx.allocate, 'nobody has created', 'previous_launch')
-    driver_expected = [model.declare(*d) for d in decls]
-    drivers = [ctx.create_global(name, shape, dtype) for (_, name, shape, dtype, _) in decls]
-    assert not model.waiting[0]
-
     toys = list(_walk(root))
-    pas = [pa for t in toys for pa in t.pas] + drivers
-    expected = [e for t in toys for e in t.expected] + driver_expected
-    decls = [d for t in toys for d in t.decls] + decls
+    pas = [pa for t in toys for pa in t.pas]
+    expected = [e for t in toys for e in t.expected]
+    decls = [d for t in toys for d in t.decls]
     assert len(pas) == len(expected) == len(decls)
     for (pa, e) in zip(pas, expected):
         got = {k: getattr(pa, k) for k in e}
         assert got == e, f'test_pipeline_context: got {got}, expected {e}'
-        assert pa.class_name in ('_Toy', '_ToyContainer') + (('the driver',) if drivers else ())
+        assert pa.class_name in ('_Toy', '_ToyContainer')
 
     sizes = {'scratch': ctx.scratch_nbytes, 'pstate': ctx.pstate_nbytes, 'global': ctx.global_nbytes}
     assert sizes == model.nbytes, f'test_pipeline_context: sizes {sizes}, expected {model.nbytes}'
@@ -335,7 +331,7 @@ def _check_random_tree(cp, rng):
         assert (a.size == 0) or (a.data.ptr % _ALIGNMENT == 0)
     _check_values(ctx, [(pa, 0) for pa in pas if pa.kind == 'pstate'], 'after allocate()')
 
-    _check_launches(cp, rng, ctx, root, drivers)
+    _check_launches(cp, rng, ctx, root)
 
     # Values that every dtype can represent.
     count = [0]
@@ -448,30 +444,15 @@ def _check_errors(cp):
     for kwargs in (dict(shape=(1, 5)), dict(dtype='float64')):
         _expect(context(chain(_A([previous()]), _B([previous(**kwargs)]))), '_A', '_B', "'V'", '{1,4}', 'float32')
         _expect(context(chain(_A([previous()]), _B([create(**kwargs)]))), '_A', '_B', "'V'", '{1,4}', 'float32')
-        ctx = PipelineContext(_A([previous()]))
-        _expect(lambda: ctx.create_global('V', kwargs.get('shape', S), kwargs.get('dtype', 'float32')), '_A', 'the driver', "'V'")
 
-    # Nobody creates it: noticed at the end of a sub-pipeline, and in allocate() for the outermost pipeline. A
+    # Nobody creates it: noticed at the end of the pipeline that the reader is in. A
     # reader inside a sub-pipeline and a creator outside don't match, exported or not. But a reader in the
     # outermost pipeline matches an exported global.
-    _expect(PipelineContext(_A([previous()])).allocate, '_A', "'V'", 'nobody has created')
+    _expect(context(_A([previous()])), '_A', "'V'", 'nobody has created')
     _expect(context(chain(sub(_A([previous()])), _B([create()]))), '_A', "'V'", 'nobody has created')
     _expect(context(sub(_A([previous()]), _B([create(export=True)]))), '_A', "'V'", 'nobody has created')
-    _expect(PipelineContext(chain(_A([previous()]), sub(_B([create()])))).allocate, '_A', "'V'", 'nobody has created')
-    PipelineContext(chain(_A([previous()]), sub(_B([create(export=True)])))).allocate()
-
-    # Globals of the driver: not in declare_arrays(), not after allocate(), and not a name that is taken.
-    class _Early(_Toy):
-        def declare_arrays(self, ctx):
-            ctx.create_global('V', S, 'float32')
-
-    _expect(context(_Early()), 'PipelineContext.create_global()', 'declare_arrays()')
-    ctx = PipelineContext(_A([create()]))
-    _expect(lambda: ctx.create_global('V', S, 'float32'), '_A', 'the driver', "'V'", 'already created')
-    assert ctx.create_global('W', S, 'float32').class_name == 'the driver'
-    ctx.allocate()
-    _expect(lambda: ctx.create_global('X', S, 'float32'), "'X'", 'after allocate()')
-    assert ctx.has_global('W') and not ctx.has_global('X')
+    _expect(context(chain(_A([previous()]), sub(_B([create()])))), '_A', "'V'", 'nobody has created')
+    PipelineContext(chain(_A([previous()]), sub(_B([create(export=True)]))))
 
     # Bad shapes and dtypes.
     _expect(context(_A([create(shape=())])), '_A', "'V'", 'dimensions')

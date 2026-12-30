@@ -159,7 +159,7 @@ struct GpuTransform
     //
     // attach_global() with previous_launch=true: the transform gets the values that the global had after the
     // previous launch, and zeros in the first launch. Then the creator must be a LATER transform of the same
-    // pipeline (or, in the outermost one, the code that launches the chain), and shape and dtype can't be omitted.
+    // pipeline, and shape and dtype can't be omitted.
 
     template<typename T>
     PipelineArray<T> add_scratch(PipelineContext &ctx, const std::string &name, const std::vector<long> &shape)
