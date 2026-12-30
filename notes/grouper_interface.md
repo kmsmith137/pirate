@@ -171,7 +171,9 @@ To run it:
    it runs the grouper that the files' config names.
 
    Both offline commands print the grouper's chunk lines, one per beam and chunk, and with
-   `-e FILE.npz` save every event list in an event file (`pirate_frb.event_file`).
+   `-e FILE.asdf` save the events in a file, which `pirate_frb show events` prints and
+   `FrbEventList.from_asdf()` reads. (The file is a flat list: it doesn't say which chunk
+   reported each event.)
 
  - From python, on your own arrays: construct the grouper, call `process_batch()` once per
    batch (an `FrbSnrMap`, e.g. from `FrbSnrMap.from_arrays()`), and read each call's event

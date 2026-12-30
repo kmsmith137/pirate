@@ -11,7 +11,8 @@ configs/grouper/toy.yml): any grouper type, built with make_grouper().
 The output: a header, then per beam (per segment, see Segment) a line, followed by the grouper's
 chunk lines (GpuGrouperBase's print_chunks; with -v, each followed by its events), then a totals
 line. 'run offline_dedisperser' prints the same chunk lines, and on the same data and grouper,
-the same lines. With -e, every list goes to an event file (pirate_frb.event_file).
+the same lines. With -e, the events of all beams go to one event file (FrbEventList.write_asdf()),
+which 'show events' prints.
 
 What a "chunk" means in the output, and why events appear late:
 
@@ -31,7 +32,7 @@ What a "chunk" means in the output, and why events appear late:
   - coarse_snr_max is a beam's largest S/N, as the grouper reports it to the sifter (the bowtie:
     over the cells that one call decided). The sifter's proto calls it coarsegrain_snr.
 
-Run via: python -m pirate_frb run offline_grouper PATH [PATH ...] [-c YAML] [-t X] [-e NPZ]
+Run via: python -m pirate_frb run offline_grouper PATH [PATH ...] [-c YAML] [-t X] [-e ASDF]
          [-v] [-g GPU]
 """
 
@@ -39,7 +40,7 @@ import collections
 import fnmatch
 import os
 
-from .offline_grouping import OfflineGrouperDriver, check_event_file_path, totals_line, write_offline_event_file
+from .offline_grouping import OfflineGrouperDriver, check_event_file_path, totals_line, write_event_file
 from .utils import atomic_print
 
 
@@ -52,21 +53,16 @@ class Segment:
     - ``beam_id`` (int) -- the beam's X-engine beam id.
     - ``ichunk_first`` (int) -- the absolute index of the first chunk.
     - ``nchunks`` (int) -- the number of chunks of data.
-    - ``xmd`` (XEngineMetadata) -- the metadata that the grouper converts events with.
-    - ``xmd_stored`` (bool) -- True if ``xmd`` is the first file's stored X-engine metadata (CHORD
-      files), False if it was made up from the file's beam id and timing (CHIME runs, see
-      SnrMapFile.xengine_metadata()).
-    - ``ichunk_producer_start`` (int) -- the first file's: where its dedisperser started.
+    - ``xmd`` (XEngineMetadata) -- the metadata that the grouper converts events with: the first
+      file's (see SnrMapFile.xengine_metadata()).
     """
 
-    def __init__(self, files, xmd, xmd_stored):
+    def __init__(self, files, xmd):
         self.files = files
         self.beam_id = files[0].beam_id
         self.ichunk_first = files[0].ichunk_first
         self.nchunks = sum(f.nchunks for f in files)
         self.xmd = xmd
-        self.xmd_stored = bool(xmd_stored)
-        self.ichunk_producer_start = files[0].ichunk_producer_start
 
 
 def find_snrmap_files(paths):
@@ -121,9 +117,8 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
     'grouper_config' is given) and the same timing, and two files of one beam must not overlap
     in chunks. Each error raises ValueError, naming the files; so does a missing grouper.
 
-    Returns (segments, plan, config): the segments (see Segment), sorted by beam id and then
-    chunk; the plan for the groupers (see make_plan()), whose config's grouper is the one to
-    run; and the files' config, with that grouper.
+    Returns (segments, plan): the segments (see Segment), sorted by beam id and then chunk, and
+    the plan for the groupers (see make_plan()), whose config's grouper is the one to run.
     """
 
     from .GrouperConfig import GrouperConfig
@@ -182,9 +177,9 @@ def open_inputs(paths, grouper_config=None, snr_threshold=None):
         for run in runs:
             # Every file's stored metadata is checked; the segment converts events with the first's.
             xmds = [f.xengine_metadata() for f in run]
-            segments.append(Segment(run, xmds[0], xmd_stored=(run[0].xengine_metadata_yaml is not None)))
+            segments.append(Segment(run, xmds[0]))
 
-    return segments, plan, config
+    return segments, plan
 
 
 def run_segment(segment, plan, print_chunks=False, verbose=False):
@@ -208,8 +203,7 @@ def run_segment(segment, plan, print_chunks=False, verbose=False):
     # get_events() has already waited for it).
     try:
         with stream:
-            driver = OfflineGrouperDriver(plan.config.grouper, plan, first, segment.xmd, xmd_stored=segment.xmd_stored,
-                                          ichunk_producer_start=segment.ichunk_producer_start,
+            driver = OfflineGrouperDriver(plan.config.grouper, plan, first, segment.xmd,
                                           print_chunks=print_chunks, verbose=verbose)
             k = 0
             for f in segment.files:
@@ -247,8 +241,9 @@ def run_offline_grouper(paths, grouper_file=None, snr_threshold=None, verbose=Fa
     verbose : bool
         If True, print one line per event after each chunk line.
     event_file : str or None
-        If given, write every list to this event file (see write_offline_event_file()), after
-        the last segment. Checked before any work: it must not exist.
+        If given, write the events of all segments to this ASDF file (see
+        offline_grouping.write_event_file()), after the last segment. Checked before any work: it
+        must not exist.
     """
 
     from .GrouperConfig import GrouperConfig
@@ -258,7 +253,7 @@ def run_offline_grouper(paths, grouper_file=None, snr_threshold=None, verbose=Fa
         check_event_file_path(event_file)
 
     gc = None if (grouper_file is None) else GrouperConfig.from_yaml_file(grouper_file)
-    segments, plan, config = open_inputs(paths, gc, snr_threshold)
+    segments, plan = open_inputs(paths, gc, snr_threshold)
     source = 'the files' if (grouper_file is None) else grouper_file
     grouper_desc = grouper_description(plan.config.grouper, source, snr_threshold is not None)
 
@@ -281,5 +276,5 @@ def run_offline_grouper(paths, grouper_file=None, snr_threshold=None, verbose=Fa
     atomic_print(totals_line(drivers))
 
     if event_file is not None:
-        n = write_offline_event_file(event_file, drivers, config.to_yaml_string())
-        atomic_print(f'wrote {event_file} ({n} lists)')
+        n = write_event_file(event_file, drivers)
+        atomic_print(f"wrote {event_file} ({_plural(n, 'event')})")

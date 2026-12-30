@@ -10,8 +10,7 @@ the files record, which must be the one that ran), and checks that:
 
   - the two commands print the same chunk lines (the grouper's, one per beam and call chunk), the
     same event lines (with -v), and the same totals line;
-  - they write the same event file: the same lists, standard entries (config, combined X-engine
-    metadata, coverage_beam_ids, timing, ichunk_producer_start) and segments table.
+  - they write the same events to their event files.
 
 The replay itself is checked against oracles by test_offline_grouper, so together the two tests
 check the dedisperser's grouper. The header line is checked too.
@@ -30,10 +29,9 @@ import tempfile
 import numpy as np
 
 from ..utils import atomic_print
-from .. import DedispersionConfig, DedispersionPlan, GrouperConfig
+from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
 from ..core import AssembledFrame
 from ..kernels import GpuBowtieGrouper
-from ..event_file import read_event_lists
 from ..SnrMapFile import SnrMapFile
 from ..run_offline_dedisperser import run_offline_dedisperser
 from ..make_grouper import grouper_description
@@ -58,7 +56,7 @@ def _test_offline_dedisperser(iteration, tmpdir):
     # The dedisperser, with the grouper, --snrmap-dir and -e.
     verbose = bool(rng.uniform() < 0.3)
     snrmap_dir = os.path.join(tmpdir, 'snrmaps')
-    (ev_d, ev_g) = (os.path.join(tmpdir, 'events_d.npz'), os.path.join(tmpdir, 'events_g.npz'))
+    (ev_d, ev_g) = (os.path.join(tmpdir, 'events_d.asdf'), os.path.join(tmpdir, 'events_g.asdf'))
     with CaptureFd(1) as cap:
         run_offline_dedisperser(case.acqdir, case.config_path, snrmap_dir=snrmap_dir, grouper_file=case.config_file,
                                 snr_threshold=case.threshold_flag, event_file=ev_d, verbose=verbose)
@@ -97,20 +95,13 @@ def _test_offline_dedisperser(iteration, tmpdir):
     nchunk_lines = sum(1 for x in kd if x.startswith('beam '))
     assert nchunk_lines == sum(case.nchunks.values()) + _nflush(kd), (nchunk_lines, case.nchunks)
 
-    # The same event files.
-    (lists_d, md_d) = read_event_lists(ev_d)
-    (lists_g, md_g) = read_event_lists(ev_g)
-    assert len(lists_d) == len(lists_g) == nchunk_lines, (len(lists_d), len(lists_g), nchunk_lines)
-    for (k, (a, b)) in enumerate(zip(lists_d, lists_g)):
-        assert a == b, f'event files, list {k}:\n  offline_dedisperser:\n{a}\n  offline_grouper:\n{b}'
-    (md_d.pop('provenance'), md_g.pop('provenance'))
-    assert md_d == md_g, (md_d, md_g)
-    assert md_d['coverage_beam_ids'] == case.beam_ids, (md_d['coverage_beam_ids'], case.beam_ids)
-    assert md_d['timing'] == case.timing, (md_d['timing'], case.timing)
-    assert md_d['xengine_metadata_yaml'] is not None
-    assert [s['beam_id'] for s in md_d['segments']] == case.beam_ids
-    assert DedispersionConfig.from_yaml_string(md_d['config_yaml']).grouper.to_yaml_string() == case.effective.to_yaml_string()
-    nevents = sum(ev.size for ev in lists_d)
+    # The same events in the event files.
+    (a, b) = (FrbEventList.from_asdf(ev_d), FrbEventList.from_asdf(ev_g))
+    assert a == b, f'event files:\n  offline_dedisperser:\n{a}\n  offline_grouper:\n{b}'
+    assert set(a.beam_ids) <= set(case.beam_ids), (a.beam_ids, case.beam_ids)
+    want = f"{a.size} event{'' if (a.size == 1) else 's'}"
+    assert lines_d[-1] == f'wrote {ev_d} ({want})', lines_d[-1]
+    assert any(x.startswith('total: ') and (f' {a.size} events' in x) for x in kd), (a.size, kd[-1])
 
     # -G: each chunk's largest coarse_snr, from the snrmap files.
     no_grouper = 'not run'
@@ -130,8 +121,8 @@ def _test_offline_dedisperser(iteration, tmpdir):
 
     atomic_print(f'test_offline_dedisperser({iteration}): grouper={case.effective.type} (from {case.source_mode}),'
                  f' dtype={np.dtype(case.config.dtype).name}, nfreq={case.nfreq}, nt_in={case.nt_in},'
-                 f' beams={len(case.beam_ids)}, chunks={sum(case.nchunks.values())}, lists={len(lists_d)},'
-                 f' events={nevents}, verbose={verbose}, -G={no_grouper}, refusals={"+".join(refusals) or "none"}')
+                 f' beams={len(case.beam_ids)}, chunks={sum(case.nchunks.values())}, chunk lines={nchunk_lines},'
+                 f' events={a.size}, verbose={verbose}, -G={no_grouper}, refusals={"+".join(refusals) or "none"}')
 
 
 def _nflush(chunk_lines):
@@ -236,19 +227,19 @@ def _check_refusals(case, rng):
             raise AssertionError(f'run_offline_dedisperser({kwargs}) should have raised {exc_type.__name__}')
 
     if rng.uniform() < 0.2:
-        path = os.path.join(os.path.dirname(case.acqdir), 'exists.npz')
+        path = os.path.join(os.path.dirname(case.acqdir), 'exists.asdf')
         with open(path, 'w') as f:
             f.write('x\n')
-        expect(FileExistsError, ['exists.npz'], event_file=path)
+        expect(FileExistsError, ['exists.asdf'], event_file=path)
         os.remove(path)
         done.append('event file exists')
 
     if rng.uniform() < 0.2:
-        expect(ValueError, ['must not be in'], event_file=os.path.join(case.acqdir, 'events.npz'))
+        expect(ValueError, ['must not be in'], event_file=os.path.join(case.acqdir, 'events.asdf'))
         done.append('event file in acqdir')
 
     if (rng.uniform() < 0.2) and (case.config_file is None):
-        kwargs = dict(snr_threshold=9.0) if (rng.uniform() < 0.5) else dict(event_file=os.path.join(os.path.dirname(case.acqdir), 'e.npz'))
+        kwargs = dict(snr_threshold=9.0) if (rng.uniform() < 0.5) else dict(event_file=os.path.join(os.path.dirname(case.acqdir), 'e.asdf'))
         expect(ValueError, ['no_grouper'], no_grouper=True, **kwargs)
         done.append('-G with ' + ('-t' if ('snr_threshold' in kwargs) else '-e'))
 

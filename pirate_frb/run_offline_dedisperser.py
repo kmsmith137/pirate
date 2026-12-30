@@ -17,7 +17,8 @@ The grouper is the config's (its 'grouper:' block), or the one in a yaml file gi
 none (-G). The output is that of 'run offline_grouper': a header, then per beam a line, followed
 by the grouper's chunk lines (GpuGrouperBase's print_chunks; with -v, each followed by its
 events), then a totals line. On the same data and grouper, the two commands print the same chunk
-lines. With -e, every list goes to an event file (pirate_frb.event_file).
+lines. With -e, the events of all beams go to one event file (FrbEventList.write_asdf()), which
+'show events' prints.
 
 With -G (no grouper), each chunk's line is the largest coarse_snr over the chunk's own cells
 (every tree, DM and time): 'beam B  chunk C  snr_max X'.
@@ -27,7 +28,7 @@ argmax_token arrays of every chunk) to one snrmap file, DIR/snrmap_beam<BEAM>_ch
 (pirate_frb.SnrMapWriter; the format is in notes/snrmap_format.md), and prints the file's name
 after the beam's last chunk.
 
-Run via: python -m pirate_frb run offline_dedisperser ACQDIR CONFIG [-c YAML | -G] [-t X] [-e NPZ]
+Run via: python -m pirate_frb run offline_dedisperser ACQDIR CONFIG [-c YAML | -G] [-t X] [-e ASDF]
          [-v] [--max-chunks N] [--snrmap-dir DIR] [-g GPU]
 """
 import contextlib
@@ -52,13 +53,23 @@ def _snrmap_filename(snrmap_dir, beam_id, ichunk_first):
     return os.path.join(snrmap_dir, f"snrmap_beam{beam_id}_chunk{ichunk_first}.asdf")
 
 
+def _check_new_snrmap_file(filename):
+    """Raises FileExistsError if 'filename', or its unfinished 'filename.tmp', exists.
+
+    (SnrMapWriter writes the latter and then renames it, and never overwrites either.)"""
+
+    for f in (filename, filename + '.tmp'):
+        if os.path.lexists(f):
+            raise FileExistsError(f'run_offline_dedisperser: {f!r} exists')
+
+
 def _prepare_snrmap_dir(snrmap_dir, acqdir, acq, max_chunks):
     """Checks the --snrmap-dir and creates it if needed, before any GPU work.
 
     Raises ValueError if 'snrmap_dir' is 'acqdir' or inside it, and FileExistsError if a beam's
     snrmap file, or its unfinished '.tmp', already exists (SnrMapWriter never overwrites one).
     """
-    from .offline_grouping import check_new_file, check_outside
+    from .offline_grouping import check_outside
 
     # Acquisition() raises on any entry of an acqdir that is not a frame file, so a snrmap file
     # (or a subdirectory) there would break the next read of the acquisition.
@@ -69,17 +80,14 @@ def _prepare_snrmap_dir(snrmap_dir, acqdir, acq, max_chunks):
     for beam_id in acq.beam_ids:
         if not _beam_files(acq, beam_id, max_chunks):
             continue
-        filename = _snrmap_filename(snrmap_dir, beam_id, acq.per_beam_chunk_indices[beam_id][0])
-        check_new_file(filename, 'run_offline_dedisperser')
+        _check_new_snrmap_file(_snrmap_filename(snrmap_dir, beam_id, acq.per_beam_chunk_indices[beam_id][0]))
 
 
 def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None, verbose=False):
     """Dedisperse all of one beam's chunks, and run the grouper 'gc' on them.
 
-    If 'gc' is None, prints each chunk's largest S/N instead. Returns (driver, config_yaml): the
-    beam's OfflineGrouperDriver (None if 'gc' is None), and its dedisperser's config (CONFIG with
-    the frames' frequency zones and timing, and one beam) as a yaml string (None if there are no
-    files).
+    If 'gc' is None, prints each chunk's largest S/N instead. Returns the beam's
+    OfflineGrouperDriver (None if 'gc' is None).
 
     Builds a fresh OfflineDedisperser for this beam (which lazily initializes its
     GpuDedisperser + analytic weights from the first frame's metadata), then processes the frames
@@ -138,7 +146,6 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
                                 input_path=(None if acqdir is None else os.path.abspath(acqdir))))
                         if gc is not None:
                             driver = OfflineGrouperDriver(gc, od.plan, frame.time_chunk_index, frame.metadata,
-                                                          ichunk_producer_start=frame.time_chunk_index,
                                                           print_chunks=True, verbose=verbose)
 
                     if writer is not None:
@@ -162,7 +169,7 @@ def _process_beam(beam_id, files, config, gc=None, snrmap_dir=None, acqdir=None,
         atomic_print(f"beam {beam_id}: wrote {writer.filename} ({writer.nchunks} chunks, "
                      f"{os.path.getsize(writer.filename) / 1e6:.1f} MB)")
 
-    return (driver, (None if (od.config is None) else od.config.to_yaml_string()))
+    return driver
 
 
 def resolve_grouper(config, grouper_file=None, snr_threshold=None, no_grouper=False):
@@ -219,9 +226,9 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
         If True, run no grouper: print each chunk's largest S/N instead. Can't be combined with
         'grouper_file', 'snr_threshold' or 'event_file'.
     event_file : str or None
-        If given, write every grouper list to this event file, after the last beam (see
-        offline_grouping.write_offline_event_file()). Checked before any GPU work: it must not
-        exist, nor be inside 'acqdir'.
+        If given, write the events of all beams to this ASDF file, after the last beam (see
+        offline_grouping.write_event_file()). Checked before any GPU work: it must not exist, nor
+        be inside 'acqdir'.
     verbose : bool
         If True, print one line per event after each chunk line.
 
@@ -230,7 +237,7 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     """
     from . import Acquisition, DedispersionConfig
     from .make_grouper import grouper_description
-    from .offline_grouping import check_event_file_path, totals_line, write_offline_event_file
+    from .offline_grouping import check_event_file_path, totals_line, write_event_file
 
     acq = Acquisition(acqdir)
     config = DedispersionConfig.from_yaml(config_filename)
@@ -239,9 +246,8 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
         raise ValueError("run_offline_dedisperser: event_file needs a grouper (it can't be combined with no_grouper)")
     (gc, source) = resolve_grouper(config, grouper_file, snr_threshold, no_grouper)
     if gc is not None:
-        # Every output records the grouper that runs: the dedisperser's config (and so each
-        # snrmap file, which a bare 'run offline_grouper' replays with its own grouper), and the
-        # event file.
+        # The dedisperser's config names the grouper that runs, and so does each snrmap file, which
+        # a bare 'run offline_grouper' replays with its own grouper.
         config.grouper = gc
     if event_file is not None:
         check_event_file_path(event_file, forbidden_dir=acqdir)
@@ -256,23 +262,16 @@ def run_offline_dedisperser(acqdir=DEFAULT_ACQDIR, config_filename=DEFAULT_CONFI
     atomic_print(f"offline_dedisperser: {len(beams)} beam(s) ({' '.join(map(str, beams))}) in {acqdir}{chunks}; {grouper}")
 
     drivers = []
-    event_config = None
     for beam_id in beams:
         files = _beam_files(acq, beam_id, max_chunks)
-        (d, config_yaml) = _process_beam(beam_id, files, config, gc=gc, snrmap_dir=snrmap_dir, acqdir=acqdir,
-                                         verbose=verbose)
+        d = _process_beam(beam_id, files, config, gc=gc, snrmap_dir=snrmap_dir, acqdir=acqdir, verbose=verbose)
         if d is not None:
             drivers.append(d)
-        # Every beam's dedisperser config (CONFIG with the frames' frequency zones and timing) is
-        # the same in practice; the event file records the first.
-        if (event_config is None) and (config_yaml is not None):
-            event_config = DedispersionConfig.from_yaml_string(config_yaml)
 
     if gc is None:
         return
 
     atomic_print(totals_line(drivers))
     if event_file is not None:
-        c = event_config if (event_config is not None) else config
-        n = write_offline_event_file(event_file, drivers, c.to_yaml_string())
-        atomic_print(f"wrote {event_file} ({n} lists)")
+        n = write_event_file(event_file, drivers)
+        atomic_print(f"wrote {event_file} ({n} event{'' if (n == 1) else 's'})")

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
 """Check an offline grouper's events, against three independent references.
 
-    check-events.py --event-file D.npz --xengine-log X.log --beam 10
-                    [--replay-event-file R.npz] [--sifter-log S.log]
+    check-events.py --event-file D.asdf --snrmap-dir DIR --xengine-log X.log --beam 10
+                    [--replay-event-file R.asdf] [--sifter-log S.log]
 
-D.npz is the event file of 'pirate_frb run offline_dedisperser -e D.npz' (with a
-grouper, i.e. without -G), on an acqdir of simulated FRBs. The checks:
+D.asdf and DIR are the outputs of one 'pirate_frb run offline_dedisperser -e D.asdf
+--snrmap-dir DIR' (with a grouper, i.e. without -G), on an acqdir of simulated FRBs.
+The events are in D.asdf. Everything else that the checks need (band, chunk length,
+clock, and which chunks were searched) is in the beam's snrmap file. The checks:
 
-  replay  (--replay-event-file) R.npz is the event file of 'pirate_frb run
-          offline_grouper -e R.npz', on the snrmap files that the same
-          offline_dedisperser run wrote (--snrmap-dir). Same S/N maps, same
-          grouper: every event list must be exactly equal.
+  replay  (--replay-event-file) R.asdf is the event file of 'pirate_frb run
+          offline_grouper -e R.asdf DIR'. Same S/N maps, same grouper: the
+          events (of every beam) must be exactly equal, and in the same order.
 
   truth   Every FRB that the fake X-engine injected into the beam, inside the
           acquired chunk range, must have an event with nearly its DM and arrival
@@ -37,7 +38,7 @@ Edges. A pulse whose dispersion sweep starts before the acquired data (plus
 parameters: such an injection, if unmatched, is counted as 'warm', not as a miss,
 and the live check ignores such events. The live check also ignores the last
 --tail chunks, which the offline grouper decides without the data that follows
-them. Everything else (band, chunk length, clock) comes from the event file.
+them.
 
 Exit status 0 if every check passed, 1 if one failed, and 2 if the inputs could
 not be used. A check with nothing to compare is an error, never a pass.
@@ -67,33 +68,36 @@ def die(msg):
 class Events:
     """The contents of one event file, plus the constants that the checks need."""
 
-    def __init__(self, path, beam):
+    def __init__(self, path, snrmap_dir, beam):
         # Imported here so that --help works without the venv.
-        from pirate_frb import DedispersionConfig
-        from pirate_frb.event_file import read_event_lists
+        from pirate_frb import FrbEventList, SnrMapFile
+        from pirate_frb.run_offline_grouper import find_snrmap_files
 
-        self.lists, md = read_event_lists(path)
-        if md.get('coverage_beam_ids') is None or beam not in list(md['coverage_beam_ids']):
-            die(f"{path} does not cover beam {beam}")
+        # The beam's snrmap file. Only one per beam is supported, which is what
+        # 'run offline_dedisperser' writes.
+        try:
+            files = [f for f in map(SnrMapFile, find_snrmap_files([snrmap_dir])) if f.beam_id == beam]
+        except (OSError, ValueError) as e:
+            die(str(e))
+        if len(files) != 1:
+            die(f"{snrmap_dir}: expected one snrmap file of beam {beam}, got {len(files)}")
 
-        config = DedispersionConfig.from_yaml_string(md['config_yaml'])
-        timing = md['timing']
+        config = files[0].config
+        timing = files[0].timing
         self.freq_lo, self.freq_hi = config.zone_freq_edges[0], config.zone_freq_edges[-1]
         self.ms_per_seq = timing['dt_ns_per_seq'] * 1e-6
         self.seqs_per_chunk = config.time_samples_per_chunk * timing['seq_per_frb_time_sample']
 
-        # The beam's data chunks (excluding the grouper's flush chunks). Only one contiguous
-        # segment per beam is supported, which is what a stream produces.
-        segs = [s for s in md['segments'] if s['beam_id'] == beam]
-        if len(segs) != 1:
-            die(f"{path}: expected one segment for beam {beam}, got {len(segs)}")
-        self.lo = segs[0]['ichunk_first']
-        self.hi = self.lo + segs[0]['nchunks'] - 1
+        # The beam's chunks.
+        self.lo = files[0].ichunk_first
+        self.hi = self.lo + files[0].nchunks - 1
+
+        # Every beam's events (an FrbEventList).
+        self.event_list = x = FrbEventList.from_asdf(path)
 
         # (fpga, dm, snr, tree_index) per event of the beam
         self.events = sorted(
             (int(t), float(d), float(s), int(i))
-            for x in self.lists
             for b, t, d, s, i in zip(x.beam_ids, x.fpga_timestamps, x.dms, x.snrs, x.tree_indices)
             if int(b) == beam)
 
@@ -110,20 +114,19 @@ class Events:
         return self.chunk(fpga) - self.sweep_chunks(dm) < self.lo + warmup
 
 
-def check_replay(ev, path, beam):
+def check_replay(ev, path):
+    from pirate_frb import FrbEventList
     print("\n=== replay (offline_grouper vs offline_dedisperser) ===")
-    other = Events(path, beam)
-    n, m = len(ev.lists), len(other.lists)
-    if n == 0:
-        die("the event files hold no lists")
-    if n != m:
-        print(f"  FAIL  {n} lists from the dedisperser, {m} from the replay")
+    a, b = ev.event_list, FrbEventList.from_asdf(path)
+    if a.size == 0 and b.size == 0:
+        die("the event files hold no events")
+    if a.size != b.size:
+        print(f"  FAIL  {a.size} events from the dedisperser, {b.size} from the replay")
         return False
-    bad = [i for i in range(n) if ev.lists[i] != other.lists[i]]
-    if bad:
-        print(f"  FAIL  {len(bad)}/{n} lists differ, first at chunk {ev.lists[bad[0]].ichunk}")
+    if a != b:
+        print(f"  FAIL  both files have {a.size} events, but they are not equal (see 'pirate_frb show events')")
         return False
-    print(f"  ok    all {n} lists exactly equal ({len(ev.events)} events)")
+    print(f"  ok    all {a.size} events exactly equal")
     return True
 
 
@@ -226,11 +229,13 @@ def check_live(ev, path, args):
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--event-file', required=True, metavar='NPZ',
+    ap.add_argument('--event-file', required=True, metavar='ASDF',
                     help="from 'run offline_dedisperser -e'")
+    ap.add_argument('--snrmap-dir', required=True, metavar='DIR',
+                    help="from 'run offline_dedisperser --snrmap-dir', in the same run")
     ap.add_argument('--xengine-log', required=True)
     ap.add_argument('--beam', type=int, required=True, help='the streamed beam id')
-    ap.add_argument('--replay-event-file', metavar='NPZ',
+    ap.add_argument('--replay-event-file', metavar='ASDF',
                     help="from 'run offline_grouper -e', on the same run's snrmap files")
     ap.add_argument('--sifter-log', help='also run the live check (see above for when it applies)')
     ap.add_argument('--dm-tol', type=float, default=5.0, help='default 5 pc/cm^3')
@@ -239,13 +244,13 @@ def main():
     ap.add_argument('--tail', type=int, default=8, metavar='N', help='chunks (default 8)')
     args = ap.parse_args()
 
-    ev = Events(args.event_file, args.beam)
+    ev = Events(args.event_file, args.snrmap_dir, args.beam)
     print(f"beam {args.beam}: chunks {ev.lo}..{ev.hi}, {len(ev.events)} events, "
           f"band {ev.freq_lo:g}-{ev.freq_hi:g} MHz")
 
     ok = True
     if args.replay_event_file:
-        ok &= check_replay(ev, args.replay_event_file, args.beam)
+        ok &= check_replay(ev, args.replay_event_file)
     ok &= check_truth(ev, args.xengine_log, args)
     if args.sifter_log:
         ok &= check_live(ev, args.sifter_log, args)

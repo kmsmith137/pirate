@@ -3174,9 +3174,9 @@ def parse_run_offline_dedisperser(subparsers):
                                help="run no grouper: print each chunk's largest coarse_snr ('snr_max') instead")
     parser.add_argument("-t", "--snr-threshold", type=float, default=None, metavar="X",
                         help="override the grouper's S/N threshold (any grouper)")
-    parser.add_argument("-e", "--event-file", default=None, metavar="NPZ",
-                        help="write every grouper event list to this event file (pirate_frb.event_file), at"
-                             " the end. It must not exist, nor be inside ACQDIR")
+    parser.add_argument("-e", "--event-file", default=None, metavar="ASDF",
+                        help="write the events of all beams to this file, at the end ('show events' prints it)."
+                             " It must not exist, nor be inside ACQDIR")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="also print one line per event, after each chunk line")
     parser.add_argument("--max-chunks", type=int, default=None,
@@ -3216,9 +3216,9 @@ def parse_run_offline_grouper(subparsers):
                              " own grouper; an error if they have none, as CHIME runs don't)")
     parser.add_argument("-t", "--snr-threshold", type=float, default=None, metavar="X",
                         help="override the grouper's S/N threshold (any grouper)")
-    parser.add_argument("-e", "--event-file", default=None, metavar="NPZ",
-                        help="write every grouper event list to this event file (pirate_frb.event_file), at"
-                             " the end. It must not exist")
+    parser.add_argument("-e", "--event-file", default=None, metavar="ASDF",
+                        help="write the events of all beams to this file, at the end ('show events' prints it)."
+                             " It must not exist")
 
 
 def run_offline_grouper_command(args):

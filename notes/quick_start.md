@@ -147,8 +147,8 @@ pirate_frb run offline_dedisperser \
 ```
 The offline dedisperser runs the config's grouper (the bowtie, in these configs) on each
 beam, and prints the grouper's chunk lines, one per beam and time-chunk (see "Chunk lines" in
-[`notes/grouper_interface.md`](grouper_interface.md)). Add `-v` for one line per event, `-e events.npz` to save the
-events in an event file (`pirate_frb.event_file`), and `-c` [`configs/grouper/toy.yml`](../configs/grouper/toy.yml) to run
+[`notes/grouper_interface.md`](grouper_interface.md)). Add `-v` for one line per event, `-e events.asdf` to save the
+events in a file (which `pirate_frb show events` prints), and `-c` [`configs/grouper/toy.yml`](../configs/grouper/toy.yml) to run
 another grouper. With `-G` (no grouper), it just prints the max snr in each time-chunk of
 data, and each injected pulse shows up in multiple time-chunks.
 Additionally, there may be boundary effects near the beginning of the acquisition.

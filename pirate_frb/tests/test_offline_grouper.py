@@ -25,7 +25,7 @@ grouper or (one time in three) the toy grouper (ToyGrouper), and checks:
 Sometimes it also runs the CLI function (run_offline_grouper(), with and without verbose, with and
 without an event file), and checks every line it prints against the oracle: the grouper's chunk
 lines (GpuGrouperBase print_chunks, rebuilt in python by expected_chunk_line()), the event lines
-and the totals line; and the event file's lists (with their beam indices remapped) and metadata.
+and the totals line; and the event file, which must hold the events of all the oracle's lists.
 It also checks refusals (no grouper anywhere, an unknown grouper type, and overlapping files).
 
 The two-stage grouper is not covered here (this test has no oracle for it): test --tsg runs it
@@ -47,7 +47,6 @@ import numpy as np
 
 from ..utils import atomic_print
 from .. import DedispersionConfig, DedispersionPlan, FrbEventList, GrouperConfig
-from ..core import XEngineMetadata
 from ..kernels import GpuBowtieGrouper, ReferenceBowtieGrouper
 from ..SnrMapFile import SnrMapFile, SnrMapWriter
 from ..run_offline_grouper import open_inputs, run_segment, run_offline_grouper
@@ -87,7 +86,7 @@ def _test_offline_grouper(iteration, tmpdir):
         refusals.append('overlap')
 
     gc = None if (case.config_file is None) else GrouperConfig.from_yaml_file(case.config_file)
-    (segments, plan, config) = open_inputs(case.paths, gc, case.threshold_flag)
+    (segments, plan) = open_inputs(case.paths, gc, case.threshold_flag)
 
     # Segments and grouper params, against the test's own bookkeeping.
     got = [(s.beam_id, s.ichunk_first, s.nchunks) for s in segments]
@@ -140,7 +139,7 @@ def _test_offline_grouper(iteration, tmpdir):
     cli = 'no'
     if rng.uniform() < 0.3:
         verbose = bool(rng.integers(2))
-        event_file = os.path.join(tmpdir, 'events.npz') if (rng.uniform() < 0.5) else None
+        event_file = os.path.join(tmpdir, 'events.asdf') if (rng.uniform() < 0.5) else None
         _check_cli(case, oracle, dropped, verbose, event_file)
         cli = ('verbose' if verbose else 'yes') + (' + event file' if event_file else '')
 
@@ -215,16 +214,14 @@ def _check_get_events_interruptible(tmpdir):
 class _SegmentSpec:
     """The test's own record of one expected segment.
 
-    Attributes: beam_id, ichunk_first, nchunks, nfiles, xmd_stored (whether its first file stores
-    X-engine metadata), and its arrays (per tree, shape (nchunks, ndm_out, nt_out): snr in the
-    config's dtype, tok uint32)."""
+    Attributes: beam_id, ichunk_first, nchunks, nfiles, and its arrays (per tree, shape (nchunks,
+    ndm_out, nt_out): snr in the config's dtype, tok uint32)."""
 
-    def __init__(self, beam_id, ichunk_first, snr, tok, xmd_stored):
+    def __init__(self, beam_id, ichunk_first, snr, tok):
         self.beam_id = beam_id
         self.ichunk_first = ichunk_first
         self.nchunks = snr[0].shape[0]
         self.nfiles = 1
-        self.xmd_stored = xmd_stored
         self.snr = snr
         self.tok = tok
 
@@ -331,13 +328,13 @@ class _Case:
                 nchunks = int(rng.integers(1, 7))
                 snr = _random_snr(self.plan, rng, nchunks, tau, self.mode)
                 tok = random_token_arrays(rng, self.plan, nchunks)
-                (fn, stored) = self._write(rng, naming, file_config, beam_id, c, snr, tok)
+                fn = self._write(rng, naming, file_config, beam_id, c, snr, tok)
                 self.files[beam_id].append((fn, c, nchunks))
                 all_files.append(fn)
                 if (ifile > 0) and (gap == 0):
                     self.segments[-1].extend(snr, tok)     # abutting: the same segment
                 else:
-                    self.segments.append(_SegmentSpec(beam_id, c, snr, tok, stored))
+                    self.segments.append(_SegmentSpec(beam_id, c, snr, tok))
                 c += nchunks
 
         # Files that the driver must ignore (names that don't match 'snrmap*.asdf').
@@ -362,9 +359,8 @@ class _Case:
             os.makedirs(d)
             fn = os.path.join(d, 'snrmap.asdf')
 
-        stored = (self.xmd_mode == 'stored') or ((self.xmd_mode == 'mixed') and (rng.uniform() < 0.5))
         xmd_yaml = None
-        if stored:
+        if (self.xmd_mode == 'stored') or ((self.xmd_mode == 'mixed') and (rng.uniform() < 0.5)):
             xmd_yaml = make_xmd(file_config, [beam_id], self.timing).to_yaml_string()
 
         nchunks = snr[0].shape[0]
@@ -372,7 +368,7 @@ class _Case:
                           ichunk_producer_start=ichunk_first, xengine_metadata_yaml=xmd_yaml, **self.timing) as w:
             for k in range(nchunks):
                 w.write_chunk([a[k] for a in snr], [a[k] for a in tok], ichunk=ichunk_first + k)
-        return (fn, stored)
+        return fn
 
 
 def _random_bowtie_config(**kwargs):
@@ -608,8 +604,8 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
     Every line it prints is checked against the oracle's lists: the header (including where the
     grouper params come from), per segment a line and the grouper's chunk lines (with -v, each
     followed by its event lines), and the totals line. With 'event_file', checks the line that names
-    it, and the file: the oracle's lists with their beam indices remapped, and the metadata.
-    'dropped' is the oracle's count of the bowtie's dropped events, per segment."""
+    it, and the file: the events of all the oracle's lists, in order. 'dropped' is the oracle's count
+    of the bowtie's dropped events, per segment."""
 
     with CaptureFd(1) as cap:
         run_offline_grouper(case.paths, grouper_file=case.config_file, snr_threshold=case.threshold_flag,
@@ -656,54 +652,10 @@ def _check_cli(case, oracle, dropped, verbose, event_file):
     pos += 1
 
     if event_file is not None:
-        assert lines[pos] == f'wrote {event_file} ({len(all_lists)} lists)', lines[pos]
+        assert lines[pos] == f'wrote {event_file} ({nevents} event' + ('' if (nevents == 1) else 's') + ')', lines[pos]
         pos += 1
-        _check_event_file(case, oracle, dropped, event_file)
+        got = FrbEventList.from_asdf(event_file)
+        want = FrbEventList.concatenate([ev for (sp, ev) in all_lists], drop_coverage=True)
+        assert got == want, f'event file:\n  got:\n{got}\n  expected:\n{want}'
 
     assert pos == len(lines), f'{len(lines) - pos} unexpected lines after the totals line'
-
-
-def _check_event_file(case, oracle, dropped, event_file):
-    """Checks the event file of run_offline_grouper().
-
-    It must hold the oracle's lists, with beam index k for the k-th beam (case.beam_ids, sorted),
-    and the standard entries and 'segments' table ('dropped': the oracle's dropped events, per
-    segment)."""
-
-    from ..event_file import read_event_lists
-
-    (got, md) = read_event_lists(event_file)
-    os.remove(event_file)
-
-    index = {b: k for (k, b) in enumerate(case.beam_ids)}
-    want = []
-    for (sp, lists) in zip(case.segments, oracle):
-        for ev in lists:
-            ev2 = ev.without_coverage()
-            ev2.set_coverage(ev.ichunk, index[sp.beam_id], index[sp.beam_id] + 1,
-                             ev.coarse_snr_max if (ev.coarse_snr_max.size > 0) else None)
-            want.append(ev2)
-    assert len(got) == len(want), (len(got), len(want))
-    for (k, (a, b)) in enumerate(zip(got, want)):
-        assert a == b, f'event file, list {k}:\n  got:\n{a}\n  expected:\n{b}'
-
-    assert md['coverage_beam_ids'] == case.beam_ids, (md['coverage_beam_ids'], case.beam_ids)
-    assert md['timing'] == case.timing, (md['timing'], case.timing)
-    assert (md['xengine_metadata_yaml'] is not None) == all(sp.xmd_stored for sp in case.segments), md['xengine_metadata_yaml']
-    if md['xengine_metadata_yaml'] is not None:
-        xmd = XEngineMetadata.from_yaml_string(md['xengine_metadata_yaml'])
-        assert list(xmd.beam_ids) == case.beam_ids, (list(xmd.beam_ids), case.beam_ids)
-    assert DedispersionConfig.from_yaml_string(md['config_yaml']).grouper.to_yaml_string() == case.effective.to_yaml_string()
-
-    # The snrmap files were written with ichunk_producer_start = their first chunk.
-    starts = set(sp.ichunk_first for sp in case.segments)
-    assert md['ichunk_producer_start'] == (starts.pop() if (len(starts) == 1) else None), md['ichunk_producer_start']
-
-    want_segments = []
-    for (sp, lists, nd) in zip(case.segments, oracle, dropped):
-        seg = dict(beam_id=sp.beam_id, ichunk_first=sp.ichunk_first, nchunks=sp.nchunks,
-                   flush_nchunks=len(lists) - sp.nchunks, ichunk_producer_start=sp.ichunk_first)
-        if not case.toy:
-            seg['events_dropped'] = nd
-        want_segments.append(seg)
-    assert md['segments'] == want_segments, (md['segments'], want_segments)

@@ -645,7 +645,7 @@ def _check_driver(rng, stream):
                                   [x[0, :, cols(t)] for (x, t) in zip(one.tok, plan.trees)],
                                   ichunk=one.initial_chunk + k)
 
-        (segments, seg_plan, _) = open_inputs([tmpdir])
+        (segments, seg_plan) = open_inputs([tmpdir])
         assert len(segments) == 1
         got = run_segment(segments[0], seg_plan).lists
     finally:

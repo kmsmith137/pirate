@@ -79,9 +79,10 @@ misc/ch_test/check-truth.py --xengine-log $S/logs/xengine.log --dedisp-log $S/de
                             --beam 10 --freq-lo 400 --freq-hi 800
 
 # With a grouper, saving its events and the S/N maps; then replay the S/N maps.
-pirate_frb run offline_dedisperser -e $S/dedisp.npz --snrmap-dir $S/snrmaps ~/pirate_toy/toy_stream_... configs/dedispersion/toy.yml
-pirate_frb run offline_grouper -e $S/replay.npz $S/snrmaps
-misc/ch_test/check-events.py --beam 10 --event-file $S/dedisp.npz --replay-event-file $S/replay.npz \
+pirate_frb run offline_dedisperser -e $S/dedisp.asdf --snrmap-dir $S/snrmaps ~/pirate_toy/toy_stream_... configs/dedispersion/toy.yml
+pirate_frb run offline_grouper -e $S/replay.asdf $S/snrmaps
+misc/ch_test/check-events.py --beam 10 --event-file $S/dedisp.asdf --snrmap-dir $S/snrmaps \
+                             --replay-event-file $S/replay.asdf \
                              --xengine-log $S/logs/xengine.log --sifter-log $S/logs/sifter.log
 ```
 
@@ -103,7 +104,7 @@ misc/ch_test/preflight-prod.py $S/cf05_loopback.yml   # STOP if this fails
 #     resolves them to) ...
 # Offline: with a grouper, then the replay, as for the toy. No --sifter-log: the
 # offline config (chord_sb2) is not the live one (chord_sb2_et).
-misc/ch_test/check-events.py --beam 100 --event-file ... --replay-event-file ... --xengine-log ...
+misc/ch_test/check-events.py --beam 100 --event-file ... --snrmap-dir ... --replay-event-file ... --xengine-log ...
 ```
 
 At the end:
@@ -114,7 +115,7 @@ misc/ch_test/inventory.sh --since $S/sweep-start ~/pirate_toy $PROD
 
 The `--freq-lo` / `--freq-hi` arguments of `check-truth.py` are the first and last
 entries of `zone_freq_edges` in the dedispersion config used for the OFFLINE pass
-(`check-events.py` reads them from the event file).
+(`check-events.py` reads them from the snrmap files).
 
 ## Staleness: the contract these scripts must keep
 
@@ -161,5 +162,6 @@ together. The formats currently parsed:
 | `run_rpc_status.py` | `[addr] connections=N, rb=[...]` and `[addr] FILE received` |
 | `run_server.py` | `grouper = TYPE (in-process)` in the startup lines |
 | `__main__.py` (`pirate_frb test`) | the `test_flags = [...]` list in `test()`, and `Iteration N/M` lines |
-| `event_file.py` | event files (`.npz`), read with `read_event_lists()` |
+| `FrbEventList.cpp` | event files (`.asdf`), read with `FrbEventList.from_asdf()` |
+| `SnrMapFile.py` | snrmap files (`.asdf`), read with `SnrMapFile` |
 | `run_offline_dedisperser.py` (with `-G`) | `beam B  chunk T  snr_max S` and the `nt_in=..., time_sample_ms=...` header |
