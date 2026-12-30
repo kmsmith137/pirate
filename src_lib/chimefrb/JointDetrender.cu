@@ -1,5 +1,4 @@
 #include "../../include/pirate/chimefrb/JointDetrender.hpp"
-#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 
 #include <random>
 #include <sstream>
@@ -17,18 +16,16 @@ namespace chimefrb {
 #endif
 
 
-// The fit itself -- the geometry rules, the tables, the workspace and the launch sequence of the
-// kernels -- is in JointSplineFit.{hpp,cu}. What is left here is what makes it a transform.
+// The fit itself is in JointSplineFit.{hpp,cu}. What is left here is what makes it a transform.
 
 
 GpuJointDetrender::GpuJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
-                                       long nt_node_, long nfreq_intervals_, bool mask_if_unconverged_, long maxiter_) :
+                                       long nt_node_, long nfreq_intervals_, long maxiter_) :
     GpuTransform("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     _fit("GpuJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
          nfreq_intervals_, maxiter_),
     nt_node(nt_node_),
     nfreq_intervals(nfreq_intervals_),
-    mask_if_unconverged(mask_if_unconverged_),
     maxiter(maxiter_),
     nt_window(_fit.nt_window),
     nint_t(_fit.nint_t),
@@ -46,66 +43,64 @@ GpuJointDetrender::~GpuJointDetrender() { }
 
 void GpuJointDetrender::declare_arrays(PipelineContext &ctx)
 {
-    JdArgs unused;
     pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
     pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
+    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
 }
 
 
-void GpuJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx) const
+void GpuJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
 {
-    _fit.init_args(a, intensity.data, rfi_mask.data, ctx[pa_saved_look].data, ctx[pa_saved_mask].data);
-    _fit.set_scratch(a, ctx[pa_fit_scratch].data);
-    a.mask_if_unconverged = mask_if_unconverged ? 1 : 0;
-
-    static_assert(sizeof(long) == sizeof(unsigned long long));
-    a.flag_counts = reinterpret_cast<unsigned long long *>(flag_counts.data);
-    a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
-    a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
-    a.slow_counts = reinterpret_cast<unsigned long long *>(slow_counts.data);
+    w.fit();
+    w.write();
 }
 
 
-void GpuJointDetrender::_launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const
+FitWindowArgs GpuJointDetrender::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    _fit.swap_lookback(a, stream);
-    _fit.solve(a, stream, timer);
-    _fit.write_output(a, stream);
-    if (timer)
-        timer->mark("pass2");
-    jd_launch_failure_test(a, 0, stream);
-    if (mask_if_unconverged)
-        jd_launch_clear_failed(a, stream);
-    if (timer)
-        timer->mark("epilogue");
-}
-
-
-vector<string> GpuJointDetrender::stage_names()
-{
-    return { "prologue", "setup", "factor", "pass1", "solve", "pass2", "epilogue" };
+    FitWindowArgs ret;
+    ret.intensity = intensity;
+    ret.rfi_mask = rfi_mask;
+    ret.stream = stream;
+    ret.saved_look = ctx[pa_saved_look];
+    ret.saved_mask = ctx[pa_saved_mask];
+    ret.scratch = ctx[pa_fit_scratch];
+    ret.flag_counts = flag_counts;
+    ret.iteration_counts = iteration_counts;
+    ret.failed_counts = failed_counts;
+    ret.slow_counts = slow_counts;
+    return ret;
 }
 
 
 void GpuJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    _launch(a, stream, nullptr);
+    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
+    launch_fits(w, ctx);
+    w.finish();
 }
 
 
 vector<double> GpuJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-
     StageTimer timer(stream);
-    _launch(a, stream, &timer);
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.timer = &timer;
+
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
     xassert(timer.names == stage_names());
     return timer.finish();
+}
+
+
+vector<string> GpuJointDetrender::stage_names()
+{
+    vector<string> ret = FitWindow::stage_names(1);
+    ret.push_back("finish");
+    return ret;
 }
 
 
@@ -129,7 +124,7 @@ void GpuJointDetrender::time_selected()
 
     for (const TimingConfig &c: configs) {
         for (int imask = 0; imask < 2; imask++) {
-            GpuJointDetrender det(B, c.nfreq, c.nfreq_rfi, U, P, HT, NIF, false);
+            GpuJointDetrender det(B, c.nfreq, c.nfreq_rfi, U, P, HT, NIF);
             const long T = U + P;
             PipelineContext ctx(det);
             ctx.allocate();

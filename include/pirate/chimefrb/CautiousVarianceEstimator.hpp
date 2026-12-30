@@ -1,6 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_CAUTIOUS_VARIANCE_ESTIMATOR_HPP
 #define _PIRATE_CHIMEFRB_CAUTIOUS_VARIANCE_ESTIMATOR_HPP
 
+#include <map>
 #include <string>
 #include <vector>
 #include <cuda_runtime.h>
@@ -92,7 +93,7 @@ public:
     PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
     PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
     PipelineArray<float> pa_V;              // global, (nbeams, nfreq, nt_padded/32)
-    PipelineArray<char> pa_fit_scratch;     // scratch, 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<char> pa_fit_scratch;     // scratch, 1-d: FitWindowArgs::scratch
     PipelineArray<float> pa_squares;        // scratch, (nbeams, nfreq, nt_unpadded/32): the sums of squares
 
     void declare_arrays(PipelineContext &ctx) override;
@@ -102,13 +103,13 @@ public:
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // FOR TESTS: launch(), which also returns a copy of the sums of squares, before the correction: a new GPU array of
-    // shape (nbeams, nfreq, nt_unpadded/32), filled on 'stream'.
+    // FOR TESTS: launch(), which also returns a copy of the sums of squares, before the correction: 'squares', a new GPU
+    // array of shape (nbeams, nfreq, nt_unpadded/32), filled on 'stream'.
     //
     //   force_fail  empty, or shape (nbeams,), nonzero to treat the fit of a beam as failed (the counters do not count it).
-    ksgpu::Array<float> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                        PipelineContext &ctx, cudaStream_t stream,
-                                        const ksgpu::Array<int> &force_fail) const;
+    std::map<std::string, ksgpu::Array<float>> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                                               PipelineContext &ctx, cudaStream_t stream,
+                                                               const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
@@ -117,11 +118,11 @@ public:
     static std::vector<std::string> stage_names();
 
 private:
-    // Fills a JdArgs (what the fit's kernels need) for one launch.
-    void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx) const;
+    // The fits of a launch, and what is made of them.
+    void launch_fits(FitWindow &w, PipelineContext &ctx) const;
 
-    // The launch sequence; 'timer' may be null.
-    void _launch(JdArgs &a, PipelineContext &ctx, cudaStream_t stream, StageTimer *timer) const;
+    FitWindowArgs _window_args(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
+                               cudaStream_t stream) const;
 };
 
 

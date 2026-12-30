@@ -1,8 +1,8 @@
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
-#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
+#include "../../include/pirate/chimefrb/JointSplineFit.hpp"
 
 #include <algorithm>
-#include <ksgpu/cuda_utils.hpp>   // CUDA_PEEK
+#include <ksgpu/cuda_utils.hpp>   // CUDA_CALL, CUDA_PEEK
 
 namespace pirate {
 namespace chimefrb {
@@ -66,11 +66,11 @@ __global__ void __launch_bounds__(256) mf_median(const float *V, const long beam
 
 // Elementwise over (beam, channel, segment); 'n' is the number of (channel, segment) pairs. A channel without an
 // estimate (V = 0) gets Nhat = vbar, not the floor, which would give it the largest weight in the fit.
-__global__ void __launch_bounds__(128) mf_noise_model(const long n, const float *V, const float *vbar_, const int *failed,
-                                                      const float variance_floor, float *w2, float *amp)
+__global__ void __launch_bounds__(128) mf_noise_model(const long n, const float *V, const float *vbar_, const float variance_floor,
+                                                      float *w2, float *amp)
 {
     const int ib = blockIdx.y;
-    const float vbar = failed[ib] ? 0.0f : vbar_[ib];
+    const float vbar = vbar_[ib];
 
     // Per-block offset. Now shape (n,), contiguous.
     V += ib * n;
@@ -104,13 +104,22 @@ void mf_launch_median(const float *V, long beam_stride, long channel_stride, lon
 }
 
 
-void mf_launch_noise_model(const JdArgs &a, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
+void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
                            cudaStream_t stream)
 {
-    const long n = (long)a.nfreq * a.nww;
+    const long n = (long)g.nfreq * g.nseg_window;
     const int nblocks = int(std::min((n + 127) / 128, 65536L));
-    mf_noise_model<<< dim3(nblocks, a.nbeams), 128, 0, stream >>> (n, V, vbar, a.failed, variance_floor, w2, amp);
+    mf_noise_model<<< dim3(nblocks, g.nbeams), 128, 0, stream >>> (n, V, vbar, variance_floor, w2, amp);
     CUDA_PEEK("mf_noise_model");
+}
+
+
+void mf_launch_copy_rows(const FitGeometry &g, float *dst, long dst_stride, const float *src, long src_stride, long n,
+                         cudaStream_t stream)
+{
+    const long sf = sizeof(float);
+    CUDA_CALL(cudaMemcpy2DAsync(dst, dst_stride * sf, src, src_stride * sf, n * sf, (long)g.nbeams * g.nfreq,
+                                cudaMemcpyDeviceToDevice, stream));
 }
 
 

@@ -732,14 +732,14 @@ class GpuNestedBoxClipperInjections:
 
 # The yaml keys of GpuJointDetrender, which are also its constructor's argument names after the
 # geometry.
-JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'mask_if_unconverged')
+JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals')
 
 
 def _is_int(x):
     return isinstance(x, int) and not isinstance(x, bool)
 
 
-def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, mask_if_unconverged, maxiter):
+def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter):
     """The checks on arguments that the transforms with a joint spline fit share.
 
     They are GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator,
@@ -752,10 +752,17 @@ def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_inte
                          f' nt_postpadding={nt_postpadding}')
     if not (_is_int(nfreq_intervals) and (nfreq_intervals >= 1)):
         raise ValueError(f'{name}: expected nfreq_intervals to be an integer >= 1, got {nfreq_intervals!r}')
-    if not isinstance(mask_if_unconverged, bool):
-        raise ValueError(f'{name}: expected mask_if_unconverged to be a bool, got {mask_if_unconverged!r}')
     if not ((maxiter is None) or (_is_int(maxiter) and (maxiter >= 1))):
         raise ValueError(f'{name}: expected maxiter to be None or an integer >= 1, got {maxiter!r}')
+
+
+def _refuse_mask_if_unconverged(name, d):
+    """Refuse a yaml dict with the key 'mask_if_unconverged', and say what to do.
+
+    Older pipeline files have this key in the two classes GpuJointDetrender and MaskFillingJointDetrender."""
+    if 'mask_if_unconverged' in d:
+        raise ValueError(f"{name}: the parameter 'mask_if_unconverged' no longer exists: please delete this line from the yaml"
+                         " file. A block whose fit fails is now always treated as fully masked, as with 'true'.")
 
 
 @ksgpu.inject_methods(GpuJointDetrender)
@@ -767,8 +774,7 @@ class GpuJointDetrenderInjections:
     # Save reference to C++ method
     _cpp_init = GpuJointDetrender.__init__
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                 mask_if_unconverged, *, maxiter=None):
+    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, *, maxiter=None):
         """Create a GpuJointDetrender.
 
         Parameters
@@ -779,9 +785,6 @@ class GpuJointDetrenderInjections:
             The time node spacing: 32, 64 or a multiple of 128.
         nfreq_intervals : int
             The number of equal frequency intervals, 1 to 7.
-        mask_if_unconverged : bool
-            If True, a beam whose solve fails (see the class docstring) has its mask cleared for
-            the block.
         maxiter : int or None, optional, keyword-only
             FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16);
             ``maxiter=1`` forces a flag on a mask that needs iterations. Not in
@@ -791,15 +794,14 @@ class GpuJointDetrenderInjections:
         ------
         ValueError
             If nt_node is not a positive multiple of 32, nt_unpadded or nt_postpadding not a
-            multiple of it, nt_postpadding < nt_node, nfreq_intervals not an integer >= 1,
-            mask_if_unconverged not a bool, or maxiter not None or an integer >= 1.
+            multiple of it, nt_postpadding < nt_node, nfreq_intervals not an integer >= 1, or maxiter
+            not None or an integer >= 1.
         RuntimeError
             On the other geometry rules of the class docstring (checked by the C++ constructor).
         """
-        _check_joint_fit_args('GpuJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                              mask_if_unconverged, maxiter)
+        _check_joint_fit_args('GpuJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
         args = (int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
-                nfreq_intervals, mask_if_unconverged)
+                nfreq_intervals)
         if maxiter is None:
             self._cpp_init(*args)     # the C++ default: 16
         else:
@@ -808,17 +810,17 @@ class GpuJointDetrenderInjections:
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``).
 
-        It has the class name, ``nt_node``, ``nfreq_intervals`` and ``mask_if_unconverged``.
+        It has the class name, ``nt_node`` and ``nfreq_intervals``.
         (``maxiter`` is for tests and not in the yaml.)"""
         return {'class_name': 'GpuJointDetrender', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals), 'mask_if_unconverged': bool(self.mask_if_unconverged)}
+                'nfreq_intervals': int(self.nfreq_intervals)}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. All three keys are required."""
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Both keys are required."""
+        _refuse_mask_if_unconverged('GpuJointDetrender', d)
         cls.check_yaml_keys(d, JOINT_DETRENDER_YAML_KEYS)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'],
-                   d['mask_if_unconverged'])
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'])
 
 
 # -------------------------------------------------------------------------------------------------
@@ -915,7 +917,7 @@ class BonsaiMaskFillerInjections:
 # The yaml keys of MaskFillingJointDetrender: its constructor's argument names after the geometry and
 # dt_sample, except the seed.
 MASK_FILLING_JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'reweighting_timescale',
-                                          'prelude_timescale', 'mask_fill_variance_floor', 'mask_if_unconverged')
+                                          'prelude_timescale', 'mask_fill_variance_floor')
 
 
 @ksgpu.inject_methods(MaskFillingJointDetrender)
@@ -933,8 +935,8 @@ class MaskFillingJointDetrenderInjections:
     yaml_context_keys = ('dt_sample', 'seed')
 
     def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_node, nfreq_intervals,
-                 variance_timescale, reweighting_timescale, prelude_timescale, mask_fill_variance_floor,
-                 mask_if_unconverged, seed, *, maxiter=None):
+                 variance_timescale, reweighting_timescale, prelude_timescale, mask_fill_variance_floor, seed, *,
+                 maxiter=None):
         """Create a MaskFillingJointDetrender.
 
         Parameters
@@ -949,8 +951,6 @@ class MaskFillingJointDetrenderInjections:
             In seconds, as in :class:`BonsaiMaskFiller`.
         mask_fill_variance_floor : float
             In (0, 1] (see the class docstring).
-        mask_if_unconverged : bool
-            Whether a beam with a failed fit is treated as fully masked for the block.
         seed : int
             Selects the noise: an integer in [0, 2**64).
         maxiter : int or None, optional, keyword-only
@@ -966,13 +966,12 @@ class MaskFillingJointDetrenderInjections:
         RuntimeError
             On the other rules of the class docstring (checked by the C++ constructor).
         """
-        _check_joint_fit_args('MaskFillingJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                              mask_if_unconverged, maxiter)
+        _check_joint_fit_args('MaskFillingJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
         seed = _checked_seed(seed, 'MaskFillingJointDetrender: the seed')
         kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
                        nt_node, nfreq_intervals, variance_timescale, reweighting_timescale, prelude_timescale,
-                       mask_fill_variance_floor, mask_if_unconverged, seed, **kwargs)
+                       mask_fill_variance_floor, seed, **kwargs)
 
     def to_yaml_dict(self):
         """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
@@ -983,8 +982,7 @@ class MaskFillingJointDetrenderInjections:
                 'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
                 'reweighting_timescale': float(self.reweighting_timescale),
                 'prelude_timescale': float(self.prelude_timescale),
-                'mask_fill_variance_floor': float(self.mask_fill_variance_floor),
-                'mask_if_unconverged': bool(self.mask_if_unconverged)}
+                'mask_fill_variance_floor': float(self.mask_fill_variance_floor)}
 
     @classmethod
     def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
@@ -992,6 +990,7 @@ class MaskFillingJointDetrenderInjections:
 
         ``dt_sample`` and ``seed`` are the chain reader's. Every key is required, and so are the
         two values, as for :class:`BonsaiMaskFiller`."""
+        _refuse_mask_if_unconverged('MaskFillingJointDetrender', d)
         cls.check_yaml_keys(d, MASK_FILLING_JOINT_DETRENDER_YAML_KEYS)
         _check_filler_context('MaskFillingJointDetrender', dt_sample, seed)
         return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
@@ -1067,8 +1066,7 @@ class CautiousVarianceEstimatorInjections:
         RuntimeError
             On the other rules of the class docstring (checked by the C++ constructor).
         """
-        _check_joint_fit_args('CautiousVarianceEstimator', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                              True, maxiter)      # (it has no parameter mask_if_unconverged)
+        _check_joint_fit_args('CautiousVarianceEstimator', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
         kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
                        nt_node, nfreq_intervals, variance_timescale, variance_correction, prelude_timescale, **kwargs)
@@ -1108,7 +1106,7 @@ class CautiousVarianceEstimatorInjections:
         if stream is None:
             stream = cp.cuda.get_current_stream()
         force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)
+        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)['squares']
 
 
 # -------------------------------------------------------------------------------------------------
@@ -1186,8 +1184,7 @@ class CautiousDetrenderInjections:
         RuntimeError
             On the other rules of the class docstring (checked by the C++ constructor).
         """
-        _check_joint_fit_args('CautiousDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                              True, maxiter)      # (it has no parameter mask_if_unconverged)
+        _check_joint_fit_args('CautiousDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
         seed = _checked_seed(seed, 'CautiousDetrender: the seed')
         if len(freq_range) != 2:
             raise ValueError(f'CautiousDetrender: expected freq_range to be a pair (lowest, highest), got {freq_range!r}')
@@ -1363,8 +1360,7 @@ class WeightedJointDetrenderInjections:
         RuntimeError
             On the other geometry rules (checked by the C++ constructor), and if ``maxiter`` is above 64.
         """
-        _check_joint_fit_args('WeightedJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals,
-                              True, maxiter)      # (it has no parameter mask_if_unconverged)
+        _check_joint_fit_args('WeightedJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
         kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 64
         self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
                        nfreq_intervals, **kwargs)

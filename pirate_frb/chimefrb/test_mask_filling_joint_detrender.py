@@ -276,14 +276,14 @@ def random_rates(rng):
     return (float(np.exp(rng.uniform(np.log(5.0e-3), np.log(0.05)))), float(np.exp(rng.uniform(np.log(5.0e-5), np.log(0.01)))))
 
 
-def filler_from_rates(geom, var_weight, w_clamp, floor, mask_if_unconverged, seed, maxiter=None):
+def filler_from_rates(geom, var_weight, w_clamp, floor, seed, maxiter=None):
     """A MaskFillingJointDetrender with the given rates per segment.
 
     It is built from the timescales that give these rates.
     geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     dt = 1.0e-3
     t = MaskFillingJointDetrender(*geom[:5], dt, geom[5], geom[6], dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp,
-                                  0.0, floor, mask_if_unconverged, seed, maxiter=maxiter)
+                                  0.0, floor, seed, maxiter=maxiter)
     assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
     return t
 
@@ -298,8 +298,8 @@ def random_filling_problem(rng, shape=None):
     """A random chain of FILLING_NBLOCKS consecutive blocks for MaskFillingJointDetrender, as a dict.
 
     The chain has the given shape (as in FILLING_SHAPES), or that of a random_filling_shape(). The dict
-    has ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]), ``miu``
-    (mask_if_unconverged), ``seed``, ``beam_id``, ``t0``, ``state`` (the estimator's initial state:
+    has ``geom`` (see filler_from_rates()), ``rates``, ``floor`` (log-uniform in [0.01, 1]),
+    ``seed``, ``beam_id``, ``t0``, ``state`` (the estimator's initial state:
     zero, or random), ``kinds`` (BEAM_KINDS per beam), ``sigma`` (nbeams, nfreq: the rms of the
     noise), ``fail`` (nblocks, nbeams, 2: which fits to treat as failed, each with probability 0.12,
     in half of the draws) and ``blocks``, a list of (intensity, good) as in random_kernel_problem().
@@ -349,7 +349,7 @@ def random_filling_problem(rng, shape=None):
 
     fail = (rng.uniform(size=(FILLING_NBLOCKS, B, 2)) < 0.12) & (rng.uniform() < 0.5)
     return dict(geom=(B, F, C, U, P, h, nf), rates=random_rates(rng), floor=float(np.exp(rng.uniform(np.log(0.01), 0))),
-                miu=bool(rng.uniform() < 0.5), seed=seed, beam_id=min(beam_id, 2**32 - B), t0=t0, state=state,
+                seed=seed, beam_id=min(beam_id, 2**32 - B), t0=t0, state=state,
                 kinds=kinds, masks=masks, sigma=sigma, fail=fail, blocks=blocks)
 
 
@@ -386,10 +386,10 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
     (rf, T, H) = (F // C, U + P, h // 32)
     (vw, wc) = prob['rates']
     (beam_id, t0) = (prob['beam_id'], prob['t0'])
-    t = filler_from_rates(prob['geom'], vw, wc, prob['floor'], prob['miu'], prob['seed'])
+    t = filler_from_rates(prob['geom'], vw, wc, prob['floor'], prob['seed'])
     ref = ReferenceMaskFillingJointDetrender(F, U, P, h, nf, t.var_weight, t.w_clamp, prob['floor'], window.joint_fit)
     Af = basis_matrix(F, nf)
-    tag = (f"(geom={prob['geom']}, rates=({vw:.3g}, {wc:.3g}), floor={prob['floor']:.3g}, miu={prob['miu']}, kinds={prob['kinds']},"
+    tag = (f"(geom={prob['geom']}, rates=({vw:.3g}, {wc:.3g}), floor={prob['floor']:.3g}, kinds={prob['kinds']},"
            f" masks={prob['masks']}, t0={t0})")
 
     ctx = make_context(t)
@@ -424,8 +424,8 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
                 if measure is None:
                     assert err <= tol, f'mask filling: {name}: error {err:.3g} > tolerance {tol:.3g}, {where}'
 
-            # Which failures take effect: made up ones, and real ones if mask_if_unconverged.
-            (fail1, fail2) = [bool(fail[b, i] or (prob['miu'] and failed[b, i])) for i in range(2)]
+            # A failure is a real one, or made up.
+            (fail1, fail2) = [bool(fail[b, i] or failed[b, i]) for i in range(2)]
             assert (failed[b] <= flags[b]).all(), f'mask filling: an unflagged fit failed, {where}'
             # Nothing to solve (no valid sample, or no data) must not be flagged. A beam of zeros can still have
             # n'' to fit, if the estimator's state did not start from zero.
@@ -436,8 +436,10 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
             (d, m) = ref.window(np.where(np.repeat(good[b], rf, axis=0), intensity[b], 0.0), good[b], look[b])
             assert (r[~m] == 0).all() and np.isfinite(r).all(), f'mask filling: fit 1 at masked samples, {where}'
             win = window(d, m.astype(np.float64), h, nf)
-            rec['well1'] = win.well
-            if win.well:
+            rec['well1'] = win.well and not fail1
+            if fail1:
+                assert (r == 0).all(), f'mask filling: the residual of fit 1 after a failure, {where}'
+            elif win.well:
                 compare('fit 1', float(np.sqrt(((r - win.out)**2).sum())), kernel_tolerance(win, bool(flags[b, 0]), int(iters[b, 0])))
 
             # The estimator.
@@ -452,7 +454,7 @@ def check_filling_chain(prob, measure=None, window=KernelWindow):
                 f'mask filling: V and W over the postpadding are not the block-end values, {where}'
 
             # The noise model, from the kernels' V.
-            (vbar, w2r, var2) = ref.noise_model(V, ve[b], fail1)
+            (vbar, w2r, var2) = ref.noise_model(V, ve[b])
             assert out['vbar'][b] == vbar, f"mask filling: Vbar {out['vbar'][b]!r}, not the median {vbar!r}, {where}"
             assert np.allclose(w2, w2r, rtol=F32_ROUNDINGS*EPS32, atol=0), f'mask filling: the weights of fit 2, {where}'
             nfloor = int(((ve[b, 0] > 0) & (ve[b, 0] < np.float32(prob['floor']) * np.float32(vbar))).sum())
@@ -530,13 +532,13 @@ def check_estimator_against_bonsai(rng):
 
     The input is the residual of fit 1. V, D and W at the block end must agree to a relative 1e-6 (the
     arithmetic is shared, but the compiler may fuse multiplications and additions differently in the
-    two kernels). Returns whether the two are bitwise equal, which is a diagnostic only. (With no
-    failure, and mask_if_unconverged false.)"""
+    two kernels). Returns whether the two are bitwise equal, which is a diagnostic only. After a failure of
+    fit 1, the kernel gets a mask without good samples."""
     import cupy as cp
 
     prob = random_filling_problem(rng)
     (B, F, C, U, P, h, nf) = prob['geom']
-    t = filler_from_rates(prob['geom'], *prob['rates'], prob['floor'], False, prob['seed'])
+    t = filler_from_rates(prob['geom'], *prob['rates'], prob['floor'], prob['seed'])
     k = BonsaiMaskFillingKernel(F, C, U, t.var_weight, t.w_clamp, prob['seed'])
     ctx = make_context(t)
     ctx[t.pa_state][...] = cp.asarray(prob['state'])
@@ -546,49 +548,59 @@ def check_estimator_against_bonsai(rng):
         want = ctx[t.pa_state].copy()
         t0 = prob['t0'] + i*U
         ctx.t0 = t0
+        before = cp.asnumpy(t.failed_counts)
         out = t.launch_for_test(cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)), ctx)
+        failed = cp.asnumpy(t.failed_counts) > before
         for b in range(B):
             r = cp.ascontiguousarray(out['r'][b, :, h:h+U])
-            k.launch(cp.empty((F, U), dtype=cp.float32), want[b], r, cp.asarray(pack_rfi_mask(good[b, :, :U])), prob['beam_id'] + b, t0)
+            m = good[b, :, :U] & (not failed[b, 0])
+            k.launch(cp.empty((F, U), dtype=cp.float32), want[b], r, cp.asarray(pack_rfi_mask(m)), prob['beam_id'] + b, t0)
         (got, want) = (cp.asnumpy(ctx[t.pa_state]), cp.asnumpy(want))
         same = same and np.array_equal(got, want)
         assert np.allclose(got, want, rtol=1.0e-6, atol=0), f"mask filling: the state against BonsaiMaskFillingKernel, block {i} {prob['geom']}"
     return same
 
 
-def check_failures(rng):
-    """The failure rule, with real failures.
+# check_failures(): what a beam's data are. In all of them, the noise has rms 1 (except for 'jump').
+#   good   a good sample everywhere
+#   nan    many masked samples, and in the first block one NaN or infinity at a good sample: fit 1 fails, whatever the limit
+#   slow   many masked samples at random: fit 1 needs more than one iteration
+#   jump   a good sample everywhere, but in each channel the noise becomes 30 times larger at some time. So the weights of fit 2 are not a
+#          product of a function of time and one of the channel, and fit 2 needs more than one iteration. Fit 1, whose weights are 1, doesn't.
+FAILURE_KINDS = ('good', 'nan', 'slow', 'jump')
 
-    Runs a chain of two blocks in which, in the first block, some beams have a NaN at a valid sample, and
-    the others a mask that one iteration cannot fit, with maxiter = 1. (check_filling_chain() makes
-    failures up, and checks everything that follows from one.)
 
-    A NaN always takes effect: the beam's output is finite, its mask cleared, V unchanged and W smaller
-    by at most the clamp. A slow fit takes effect only with mask_if_unconverged; without it the fit is
-    used as it is. Either way it is counted. A beam's failure does not touch the other beams, and the
-    second block, without NaNs, is finite and keeps its mask unless its own fits fail."""
+def check_failures(rng, measure=None):
+    """What follows from real failures, in a launch in which the fits of some beams fail and those of others don't.
+
+    (check_filling_chain() makes failures up, and checks everything that follows from one.) A chain of two blocks, with a beam of each of
+    the FAILURE_KINDS, and with the default limit on the iterations, or with only one. With one iteration, fit 1 fails in the beam
+    'slow', and fit 2 alone often fails in the beam 'jump' (MEASURED: in the first block, 76% of the draws).
+
+    After a failure of fit 1 or 2, the output is finite and the mask is cleared. If fit 1 has failed, then V is unchanged, and W smaller by
+    at most the clamp. Otherwise V is updated. A beam's failure does not touch the other beams."""
     import cupy as cp
 
-    B = int(rng.integers(2, 4))
-    (rf, h) = (int(rng.choice([1, 16])), 32)
-    C = 32
+    (B, rf, C, h) = (len(FAILURE_KINDS), int(rng.choice([1, 16])), 32, 32)
     geom = (B, C * rf, C, 128, int(rng.choice([32, 64])), h, int(rng.integers(1, 3)))
     (F, U, T) = (geom[1], 128, 128 + geom[4])
-    miu = bool(rng.uniform() < 0.5)
-    (vw, wc) = random_rates(rng)
-    t = filler_from_rates(geom, vw, wc, 0.02, miu, 1, maxiter=1)
-    nan = rng.uniform(size=B) < 0.5
-    nan[int(rng.integers(0, B))] = True
+    maxiter = 1 if (rng.uniform() < 0.5) else None
+    (vw, wc) = (float(rng.uniform(0.1, 0.19)), random_rates(rng)[1])
+    t = filler_from_rates(geom, vw, wc, 0.02, 1, maxiter=maxiter)
     ctx = make_context(t)
     ctx[t.pa_state][...] = cp.asarray(np.stack([np.ones(F), np.ones(F), np.full(F, 0.7)]), dtype=cp.float32)
     ctx.beam_ids = [3 + b for b in range(B)]
-    tag = f'(geom={geom}, mask_if_unconverged={miu}, nan={nan})'
+    kinds = [str(k) for k in rng.permutation(FAILURE_KINDS)]
 
     for block in range(2):
         d = rng.normal(size=(B, F, T)).astype(np.float32)
         good = rng.uniform(size=(B, C, T)) > rng.uniform(0.2, 0.5, size=(B, 1, 1))
-        if block == 0:
-            for b in np.nonzero(nan)[0]:
+        for (b, kind) in enumerate(kinds):
+            if kind in ('good', 'jump'):
+                good[b] = True
+            if kind == 'jump':
+                d[b] *= np.where(np.arange(T) < rng.integers(0, U, size=(F, 1)), 1.0, 30.0)
+            if (kind == 'nan') and (block == 0):
                 (c, s) = np.argwhere(good[b])[int(rng.integers(0, good[b].sum()))]
                 d[b, c*rf + int(rng.integers(0, rf)), s] = rng.choice([np.nan, np.inf, -np.inf])
         (x, m) = (cp.asarray(d), cp.asarray(pack_rfi_mask(good)))
@@ -596,23 +608,59 @@ def check_failures(rng):
         ctx.t0 = 128 * (7 + block)
         t.launch(x, m, ctx)
         (ve, failed) = (cp.asnumpy(ctx[t.pa_state]), cp.asnumpy(t.failed_counts) - f0)
+        (x, mask) = (cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)))
+        if measure is not None:
+            measure.append(dict(block=block, maxiter=maxiter, **{k: failed[b].tolist() for (b, k) in enumerate(kinds)}))
+        tag = f'block {block} (geom={geom}, maxiter={maxiter}, kinds={kinds}, failed={failed.tolist()})'
         for (name, i) in (('V', 0), ('W', 2)):
             last = cp.asnumpy(ctx.get_global(name))[:, :, U//32 - 1]
-            assert np.array_equal(last, ve[:, i]), f'mask filling: {name} at the block end is not the state {tag}'
-        (x, mask) = (cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)))
-        assert np.isfinite(x).all() and np.isfinite(ve).all(), f'mask filling: failures: non-finite output or state, block {block} {tag}'
-        assert failed[:, 0].all(), f'mask filling: failures: failed_counts {failed.tolist()}, expected fit 1 of every beam to fail {tag}'
-        for b in range(B):
-            takes_effect = miu or (nan[b] and (block == 0))
-            assert np.array_equal(mask[b], good[b] & (not takes_effect)), f'mask filling: failures: the mask of beam {b}, block {block} {tag}'
-            if takes_effect:
+            assert np.array_equal(last, ve[:, i]), f'mask filling: {name} at the block end is not the state, {tag}'
+        assert np.isfinite(x).all() and np.isfinite(ve).all(), f'mask filling: failures: non-finite output or state, {tag}'
+
+        for (b, kind) in enumerate(kinds):
+            (fail1, fail2) = [bool(q) for q in failed[b]]
+            if (kind == 'nan') and (block == 0):
+                assert fail1 and not fail2, f'mask filling: failures: a NaN at a good sample, {tag}'
+            elif maxiter is None:
+                assert not (fail1 or fail2), f'mask filling: failures: beam {b} should not fail, {tag}'
+            else:
+                assert (fail1 == (kind in ('slow', 'nan'))) and not (fail2 and (kind != 'jump')), f'mask filling: failures: one iteration, beam {b}, {tag}'
+            assert np.array_equal(mask[b], good[b] & (not (fail1 or fail2))), f'mask filling: failures: the mask of beam {b}, {tag}'
+            if fail1:
                 dw = ve0[b, 2] - ve[b, 2]
                 assert np.array_equal(ve[b, 0], ve0[b, 0]) and (dw >= 0).all() and (dw <= 1.001 * (U // 32) * t.w_clamp).all(), \
-                    f'mask filling: failures: V or W of beam {b} after a failure of fit 1, block {block} {tag}'
+                    f'mask filling: failures: V or W of beam {b} after a failure of fit 1, {tag}'
             else:
                 # An updated V can have its old float32 value by chance, in a channel or two.
                 nsame = int((ve[b, 0] == ve0[b, 0]).sum())
-                assert nsame <= 2, f'mask filling: failures: V of beam {b} was not updated in {nsame} of {F} channels, block {block} {tag}'
+                assert nsame <= 2, f'mask filling: failures: V of beam {b} was not updated in {nsame} of {F} channels, {tag}'
+
+
+def check_refused_launches(rng, name, make_chain):
+    """A launch that is refused, since the context doesn't say which block it is, changes neither its arguments nor the state.
+
+    ``make_chain(geometry)`` returns the chain to launch, with a transform of the class ``name`` that makes simulated noise, for
+    geometry = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). It must accept nt_node = 32."""
+    import cupy as cp
+
+    g = (2, 64, int(rng.choice([4, 64])), 128, 32)
+    (chain1, chain2) = (make_chain(g), make_chain(g))
+    (ctx1, ctx2) = (make_context(chain1), make_context(chain2))
+    refused = ((dict(beam_ids=[], t0=0), 'expected known'), (dict(beam_ids=[0, 1], t0=-1), 'expected known'),
+               (dict(beam_ids=[0, 1], t0=64), 'multiple of 128'), (dict(beam_ids=[0, 2], t0=0), 'consecutive'))
+    for k in range(2):
+        x = cp.asarray(rng.normal(size=(g[0], g[1], g[3] + g[4])) + rng.uniform(-10, 10, size=(g[0], g[1], 1)), dtype=cp.float32)
+        m = cp.asarray(pack_rfi_mask(rng.uniform(size=(g[0], g[2], g[3] + g[4])) < 0.9))
+        (x1, m1, x2, m2) = (x.copy(), m.copy(), x.copy(), m.copy())
+        for (bad, match) in refused:
+            (ctx1.beam_ids, ctx1.t0) = (bad['beam_ids'], bad['t0'])
+            _expect_raise(RuntimeError, chain1.launch, x1, m1, ctx1, match=match)
+            assert (x1 == x).all() and (m1 == m).all(), f'{name}: a refused launch has changed its arguments, {bad}, {g}'
+        for (chain, ctx, *args) in ((chain1, ctx1, x1, m1), (chain2, ctx2, x2, m2)):
+            (ctx.beam_ids, ctx.t0) = ([0, 1], 128 * k)
+            chain.launch(*args, ctx)
+        err = float(cp.abs(x1 - x2).max() / cp.abs(x2).max())
+        assert (m1 == m2).all() and (err < 1.0e-4), f'{name}: refused launches have changed the state: block {k} is off by {err:.3g}, {g}'
 
 
 # check_invisibility(): beams (realizations of the noise), and the largest deviation, in standard
@@ -669,7 +717,7 @@ def check_invisibility(rng, measure=None):
 
     def run(goods):
         """The output of the second block, on its unpadded part; and per beam, whether a fit failed."""
-        t = filler_from_rates(geom, 1.0e-9, 1.0e-9, floor, True, seed)
+        t = filler_from_rates(geom, 1.0e-9, 1.0e-9, floor, seed)
         ctx = make_context(t)
         ctx[t.pa_state][...] = cp.asarray(state)
         ctx.beam_ids = list(range(B))
@@ -742,11 +790,11 @@ def test_mask_filling_properties(iteration=0, rng=None):
 # The yaml form and the refusals.
 
 
-def _check_refusals(cp):
-    """The constructor's and launch()'s refusals, on fixed small cases."""
+def _check_refusals():
+    """The constructor's refusals, on fixed small cases."""
     g = (2, 64, 64, 128, 32)
     ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, variance_timescale=200.0, reweighting_timescale=400.0,
-              prelude_timescale=400.0, mask_fill_variance_floor=0.02, mask_if_unconverged=True, seed=0)
+              prelude_timescale=400.0, mask_fill_variance_floor=0.02, seed=0)
     make = lambda g=g, **kw: (lambda: MaskFillingJointDetrender(*g, **{**ok, **kw}))
     make(mask_fill_variance_floor=1.0)()
     for bad in (0.0, -0.1, 1.01, float('nan')):
@@ -756,27 +804,13 @@ def _check_refusals(cp):
     _expect_raise(RuntimeError, make(variance_timescale=0.1), match='var_weight')
     for (k, bad) in (('dt_sample', 0.0), ('variance_timescale', -1.0), ('reweighting_timescale', float('inf')), ('prelude_timescale', -1.0)):
         _expect_raise(RuntimeError, make(**{k: bad}), match=k)
-    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('mask_if_unconverged', 1), ('seed', -1), ('maxiter', 0)):
+    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('seed', -1), ('maxiter', 0)):
         _expect_raise(ValueError, make(**{k: bad}), match=k)
 
     t = make()()
     assert (t.prelude_timescale == 400.0) and (t.seed == 0)
-    (B, F, C, U, P) = g
-    (x, m) = (cp.zeros((B, F, U + P), dtype=cp.float32), cp.zeros((B, C, (U + P)//32), dtype=cp.uint32))
     ctx = make_context(t)
     assert ctx.has_global('V') and ctx.has_global('W')
-
-    def launch(beam_ids, t0):
-        def f():
-            (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-            t.launch(x, m, ctx)
-        return f
-
-    launch([0, 1], 0)()
-    _expect_raise(RuntimeError, launch([], 0), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
-    _expect_raise(RuntimeError, launch([0, 2], 0), match='consecutive')
 
 
 def _check_yaml(rng):
@@ -787,7 +821,7 @@ def _check_yaml(rng):
     (dt, seed) = (float(rng.uniform(0.5e-3, 1.5e-3)), int(rng.integers(0, 1 << 62)))
     timescales = {k: float(rng.uniform(100.0, 500.0)) for k in ('variance_timescale', 'reweighting_timescale', 'prelude_timescale')}
     d = {'class_name': 'MaskFillingJointDetrender', 'nt_node': 32, 'nfreq_intervals': int(rng.integers(1, 4)), **timescales,
-         'mask_fill_variance_floor': float(rng.uniform(0.001, 1.0)), 'mask_if_unconverged': bool(rng.uniform() < 0.5)}
+         'mask_fill_variance_floor': float(rng.uniform(0.001, 1.0))}
     assert yaml.safe_load(yaml_string(d)) == d
 
     t = transform_from_yaml_dict(d, *g, dt_sample=dt, seed=seed)
@@ -799,11 +833,14 @@ def _check_yaml(rng):
     k = str(rng.choice([k for k in d if k != 'class_name']))
     _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, *g, dt_sample=dt, seed=seed, match=k)
 
+    # A key of older files is refused with a message that says what to do.
+    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, mask_if_unconverged=True), *g, dt_sample=dt, seed=seed, match='please delete this line')
+
 
 def test_mask_filling_yaml(iteration=0, rng=None):
-    """The yaml form, with random parameters. On iteration 0 also the refusals."""
-    import cupy as cp
-
-    _check_yaml(_default_rng(rng))
+    """The yaml form, with random parameters, and the refusals of launch(). On iteration 0 also those of the constructor."""
+    rng = _default_rng(rng)
+    _check_yaml(rng)
+    check_refused_launches(rng, 'MaskFillingJointDetrender', lambda g: filler_from_rates(g + (32, 1), 0.1, 0.1, 0.02, 0))
     if iteration == 0:
-        _check_refusals(cp)
+        _check_refusals()

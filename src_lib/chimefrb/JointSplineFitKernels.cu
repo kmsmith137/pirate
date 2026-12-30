@@ -1,30 +1,29 @@
-// CUDA kernels of the joint spline fit (JointSplineFit.hpp), which GpuJointDetrender,
-// MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender and WeightedJointDetrender are built on. They are a port of
-// the GPU proof of concept of the joint spline detrender (2026-12-19), generalized to runtime sizes, with a second
-// tile for masks at the full frequency resolution (RF = nfreq/nfreq_rfi = 1), the lookback kept in
-// pstate, and the output written on the whole block.
+// CUDA kernels of the joint spline fit (JointSplineFit.hpp, whose class FitWindow launches them).
 //
 // THE ALGORITHM, per beam (X = M W, the mask times the weights; A_t the time splines of each
 // channel, A_f the frequency splines of each time sample):
 //
 //   0. The window's mask is put together from pstate and rfi_mask, and the raw lookback is
 //      swapped: the old one from pstate to scratch ('look'), the next one from the block to pstate.
-//   1. Setup: the list of "rows", the weights in row layout, and the two families of Gram
-//      matrices: G_a = A_t^T X A_t per channel (in double-float) and G_b = A_f^T X A_f per sample.
+//   1. Setup: which mask channels have a good sample, the list of "rows", the weights in row layout, and
+//      the two families of Gram matrices: G_a = A_t^T X A_t per channel (in double-float) and
+//      G_b = A_f^T X A_f per sample.
 //   2. Factor both, by a banded Cholesky that drops weakly constrained modes (G_a in float64).
 //   3. Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, over the window.
 //   4. Solve: eliminate the time coefficients a exactly (a = G_a^- (u - C b)), and run
 //      preconditioned conjugate gradients on the frequency coefficients b, at most maxiter
 //      iterations; a beam freezes when converged (and must not iterate further: the system is
 //      singular, and in float32 further iterations diverge). C = A_t^T X A_f is the "coupling".
-//   5. Pass 2: out = M (d - A_t a - A_f b) on the block (or another output form, see jd_pass2()).
-//   6. The failure test: which beams' solves failed; the counters. It runs before pass 2 if the output
-//      form is jd_out_fill, jd_out_fill_scaled or jd_out_masked_weighted, which depend on it.
-//   7. If asked for: a failed beam's mask is cleared, in rfi_mask and in pstate, or only in pstate.
+//   5. The failure test: which beams' solves failed; the counters. The window's mask of a failed beam is
+//      cleared, so that all of its samples are masked in what follows.
+//   6. The output, from the residual d - A_t a - A_f b (see jd_output()).
+//   7. At the end of a launch: a failed beam's mask is cleared in pstate, and in rfi_mask.
+//
+// Steps 1 to 6 can be repeated in one launch, with other weights.
 //
 // ROWS. A "group" is 16 consecutive channels. A "row" is a group together with one frequency
 // interval: a group that straddles a frequency node gives two rows, whose channels of the other
-// interval are "ghosts" (weight 0). Groups with no valid sample in the window are left out, so
+// interval are "ghosts" (weight 0). Groups with no good sample in the window's mask are left out, so
 // most per-channel work scales with the live fraction. The row list is compacted per beam (rowF:
 // group or -1 for padding, rowI: interval), padded so that each interval starts at a multiple of 4
 // rows, or of 32 if the interval before it has fewer than 32 rows: then no group of 32 rows holds
@@ -56,7 +55,7 @@ static constexpr int FWD_NW = 4;                 // warps per block in the RF = 
 static constexpr int FWD_NTAU = 32 / FWD_NW;     // weight samples per warp and 32-sample chunk
 static constexpr int ADJ_NW = 2;                 // warps per block in the RF = 16 adjoint coupling
 static constexpr int ADJ_TCH = 8;                // weight samples per block there
-static constexpr int F1B = 256;                  // channels per block in pass 1 and pass 2
+static constexpr int F1B = 256;                  // channels per block in jd_pass1() and jd_output()
 static constexpr int RCH1 = 64;                  // rows per block in the RF = 1 per-sample kernels
 static constexpr int MAX_SWEEPS = 3;             // of the mode-dropping factorization
 
@@ -85,7 +84,7 @@ __device__ __forceinline__ void load_c(const float4 *p, float (&C)[4][4])
     }
 }
 
-// A group of 16 channels has a valid sample in the window ('alive' is per mask channel).
+// A group of 16 channels takes part in the fit if at least one of its mask channels does (see jd_find_alive()).
 template<int RF> __device__ __forceinline__ bool group_alive(const unsigned char *alive, int G)
 {
     if constexpr (RF == 16)
@@ -344,17 +343,19 @@ __device__ __forceinline__ void jd_solve_a(const float4 *L, long cs, int P, floa
 //
 // The pstate arrays 'saved_look' and 'saved_mask' hold the block's intensity and mask words at its samples
 // nt_unpadded - ht .. nt_unpadded - 1, the ones just before the next block. They are raw INPUT, so they must be saved
-// before pass 2 overwrites the intensity. Both kernels below read an element of the old lookback
+// before jd_output() overwrites the intensity. Both kernels below read an element of the old lookback
 // and then overwrite it with the new one, so each may run only once per launch.
 
 
 // Warp = one mask channel of one beam: the window's mask words (from 'saved_mask', then from the
-// block's rfi_mask), and whether the mask channel has any valid sample in the window. Then the
-// next lookback's words into 'saved_mask'.
+// block's rfi_mask). Then the next lookback's words into 'saved_mask'. Also resets 'failed': no fit of
+// this launch has failed yet.
 __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
 {
     const int ib = blockIdx.y, lane = threadIdx.x & 31;
     const int F = 4*blockIdx.x + (threadIdx.x >> 5);
+    if ((blockIdx.x == 0) && (threadIdx.x == 0))
+        a.failed[ib] = 0;
     if (F >= a.nfreq_rfi)
         return;
 
@@ -363,15 +364,8 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
     const uint *bm = a.rfi_mask + ((long)ib * a.nfreq_rfi + F) * nbw;
     uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
 
-    uint acc = 0;
-    for (int w = lane; w < a.nww; w += 32) {
-        const uint x = (w < nlw) ? ps[w] : bm[w - nlw];
-        mw[w] = x;
-        acc |= x;
-    }
-    const bool any = __any_sync(~0u, acc != 0u);
-    if (lane == 0)
-        a.alive[(long)ib * a.nfreq_rfi + F] = any ? 1 : 0;
+    for (int w = lane; w < a.nww; w += 32)
+        mw[w] = (w < nlw) ? ps[w] : bm[w - nlw];
 
     for (int w = lane; w < nlw; w += 32)
         ps[w] = bm[a.nt_unpadded/32 - nlw + w];
@@ -398,7 +392,38 @@ __global__ void __launch_bounds__(128) jd_swap_lookback(const JdArgs a)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Setup: the row list, the weights in row layout, the Gram matrices.
+// Setup: the mask channels that take part, the row list, the weights in row layout, the Gram matrices.
+
+
+// Warp = one mask channel of one beam: does it take part in the fit? It does if the window's mask keeps a sample
+// of it. With WEIGHTS, this sample must also have a positive weight, in at least one of the mask channel's channels.
+template<bool WEIGHTS>
+__global__ void __launch_bounds__(128) jd_find_alive(const JdArgs a)
+{
+    const int ib = blockIdx.y, F = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
+    if (F >= a.nfreq_rfi)
+        return;
+
+    // Per-warp offsets: one row of the mask, and 'rf' consecutive rows of the weights.
+    const int rf = a.nfreq / a.nfreq_rfi;
+    const uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
+    const float *W = a.W + ib * a.W_beam_stride + ((long)F * rf) * a.nww;
+
+    bool any = false;
+    for (int w = lane; w < a.nww; w += 32) {
+        if (mw[w] == 0u)
+            continue;
+        if constexpr (WEIGHTS) {
+            for (int i = 0; i < rf; i++)
+                any = any || (W[(long)i * a.nww + w] > 0.0f);
+        }
+        else
+            any = true;
+    }
+    any = __any_sync(~0u, any);
+    if (lane == 0)
+        a.alive[(long)ib * a.nfreq_rfi + F] = any ? 1 : 0;
+}
 
 
 // One block per beam; warp iv handles frequency interval iv (its groups Ga .. Gb; a group that
@@ -1531,8 +1556,8 @@ __global__ void __launch_bounds__(128) jd_cg_chan(const JdArgs a, const int k)
 
 
 // After iteration k: the pending update of a, and the conversion to the per-channel layout ac.
-// Channels without a row keep their old (garbage) values: they have no valid sample, and pass 2
-// writes 0 there whatever ac is. Also the beam's flag.
+// Channels without a row keep their old (garbage) values: they have no valid sample, and jd_output()
+// doesn't use the fit there. Also the beam's flag.
 __global__ void __launch_bounds__(128) jd_cg_final(const JdArgs a, const int k)
 {
     const int ib = blockIdx.y, row = 8*blockIdx.x + (threadIdx.x >> 4), r = threadIdx.x & 15;
@@ -1725,41 +1750,61 @@ __global__ void __launch_bounds__(128) jd_cg_samp_r(const JdArgs a, const int k)
 
 // -------------------------------------------------------------------------------------------------
 //
-// Pass 2: the data minus A_t a + A_f b, in one of the forms jd_out_* (JointSplineFitKernels.hpp). Written
-// in place over the data: on the block, and with out_look on the lookback too. Same block
+// The output: with fit = A_t a + A_f b, and valid samples those that the window's mask keeps and whose weight
+// in the last fit is positive,
+//
+//     s * (data - fit)              at valid samples
+//     s * (noise of variance V)     at the others (0 without V)
+//
+// Written in place over the data: on the block, and with 'lookback' on the lookback too. Same block
 // structure as pass 1; each thread reads, then writes, its own 4 samples per channel.
 //
-// MODE = jd_out_squares is different: only the unpadded block, and the data are not written. The output has
-// one value per 32 samples, so 8 neighboring lanes add up their samples, and the first of them writes. (So a
+//   scale           (B, F, NWW): the factor s. Null: 1.
+//   fill_variance   (B, F, NWW): the variance V. Only read if MODE = jd_out_fill.
+//
+// MODE = jd_out_squares is different: only the unpadded block, and the data are not written. Instead
+//
+//   squares         (B, F, nt_unpadded/32): the sum of (data - fit)^2 over the valid samples of every 32
+//                   samples (0 if there are none).
+//
+// The 8 neighboring lanes that share an element of 'squares' add up their samples, and the first of them writes. (So a
 // warp writes only 4 floats per channel, a small part of a cache line. The time is spent on reading the data.)
+static constexpr int jd_out_residual = 0;
+static constexpr int jd_out_fill = 1;
+static constexpr int jd_out_squares = 2;
+
 template<int RF, int MODE>
-__global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
+__global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *scale, const float *fill_variance,
+                                                 const bool lookback, float *squares)
 {
-    constexpr bool FILL = (MODE == jd_out_fill) || (MODE == jd_out_fill_scaled);
+    constexpr bool FILL = (MODE == jd_out_fill);
     constexpr bool SQUARES = (MODE == jd_out_squares);
-    constexpr bool TIMES_W = (MODE == jd_out_weighted) || (MODE == jd_out_masked_weighted);
 
     const int f0 = blockIdx.x * F1B, ib = blockIdx.z;
     const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const int t = 512*blockIdx.y + 128*warp + 4*lane;
     const bool in_look = (t < a.ht);
-    if ((in_look && (SQUARES || !a.out_look)) || (t >= (SQUARES ? (a.ht + a.nt_unpadded) : a.ntw)))
+    if ((in_look && (SQUARES || !lookback)) || (t >= (SQUARES ? (a.ht + a.nt_unpadded) : a.ntw)))
         return;           // (in jd_out_squares, the 8 lanes that work together all return, or none does)
     const int I = t / a.ht, tau = t - I * a.ht;
     const int nf = min(F1B, a.nfreq - f0);
 
+    // Per-block and per-thread offsets. The rows of the arrays below are then indexed by channel (or mask channel).
     const long dstride = in_look ? a.ht : a.nt_padded;
     float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
                        : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));
     const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
-    const float *V = a.V + (long)ib * a.nfreq * a.nww + (t >> 5);              // FILL only
-    const float *scale = a.fill_scale + (long)ib * a.nfreq * a.nww + (t >> 5);      // MODE = jd_out_fill_scaled only
-    const int nsq = a.nt_unpadded / 32;
-    float *squares = a.squares + (long)ib * a.nfreq * nsq + ((t - a.ht) >> 5);      // SQUARES only
     const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
-    const bool failed = (FILL || (MODE == jd_out_masked_weighted)) && (a.failed[ib] != 0);     // the other forms ignore it
+    const bool has_scale = !SQUARES && (scale != nullptr);
+    const int nsq = a.nt_unpadded / 32;
+    if (has_scale)
+        scale += (long)ib * a.nfreq * a.nww + (t >> 5);
+    if (FILL)
+        fill_variance += (long)ib * a.nfreq * a.nww + (t >> 5);
+    if (SQUARES)
+        squares += (long)ib * a.nfreq * nsq + ((t - a.ht) >> 5);
 
     float4 H[4];
     #pragma unroll
@@ -1779,9 +1824,8 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
             #pragma unroll
             for (int i = 0; i < 4; i++) { B[i][0] = B[i][1]; B[i][1] = reinterpret_cast<const float2 *>(b + 16*i)[iv+1]; }
         }
-        const float w = W[(long)f * a.nww];
-        uint nib = (MODE == jd_out_weighted) ? 15u : ((mb[(long)(f / RF) * a.nww] >> (t & 31)) & 15u);    // the valid samples
-        if (!(w > 0.0f) || failed)
+        uint nib = (mb[(long)(f / RF) * a.nww] >> (t & 31)) & 15u;    // the valid samples
+        if (!(W[(long)f * a.nww] > 0.0f))
             nib = 0u;
         const float4 x = *reinterpret_cast<const float4 *>(d + f * dstride);
         const float4 ph = a.Ph[f];
@@ -1792,21 +1836,15 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
         for (int i = 0; i < 4; i++) {
             const float base = (a0.x*H[i].x + a0.y*H[i].y + a1.x*H[i].z + a1.y*H[i].w)
                              + (ph.x*B[i][0].x + ph.y*B[i][0].y + ph.z*B[i][1].x + ph.w*B[i][1].y);
-            const float res = TIMES_W ? (w * (dd[i] - base)) : (dd[i] - base);
-            y[i] = (nib & (1u << i)) ? res : 0.0f;
+            y[i] = (nib & (1u << i)) ? (dd[i] - base) : 0.0f;
         }
         if constexpr (FILL) {
             if (nib != 15u) {
-                const float amp = sqrtf(3.0f * V[(long)f * a.nww]);
+                const float amp = sqrtf(3.0f * fill_variance[(long)f * a.nww]);
                 #pragma unroll
                 for (int i = 0; i < 4; i++)
                     if (!(nib & (1u << i))) y[i] = amp * fill_uniform(a.key, a.beam_id + ib, f, a.s0 + t + i);
             }
-        }
-        if constexpr (MODE == jd_out_fill_scaled) {
-            const float s = scale[(long)f * a.nww];
-            #pragma unroll
-            for (int i = 0; i < 4; i++) y[i] *= s;
         }
         if constexpr (SQUARES) {
             const uint lanes = 0xffu << (lane & 24);       // the 8 lanes of this thread's 32 samples
@@ -1816,8 +1854,10 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
             if ((lane & 7) == 0)
                 squares[(long)f * nsq] = s;
         }
-        else
-            *reinterpret_cast<float4 *>(d + f * dstride) = make_float4(y[0], y[1], y[2], y[3]);
+        else {
+            const float s = has_scale ? scale[(long)f * a.nww] : 1.0f;
+            *reinterpret_cast<float4 *>(d + f * dstride) = make_float4(s*y[0], s*y[1], s*y[2], s*y[3]);
+        }
     }
 }
 
@@ -1827,32 +1867,42 @@ __global__ void __launch_bounds__(128) jd_pass2(const JdArgs a)
 // Failures
 
 
-// Thread = beam. Whether the solve failed (jd_fit_has_failed()), into the counters; and
-// 'failed', whether this fit or an earlier one of the launch (fit = 0, 1, ...) has a failure that takes
-// effect (see JdArgs).
+// Block = one beam, and a part of the words of its window mask. After the solver: has this fit failed
+// (jd_fit_has_failed(), or 'force_fail')? If it has, or an earlier fit of the launch, then the window's mask of the
+// beam is cleared. The first block also writes the counters (of column 'fit') and 'failed'.
+//
+// (So the first block can write failed[ib] before another one reads it. That makes no difference: the other block
+// then finds what it would have computed.)
 __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int fit)
 {
-    for (int ib = threadIdx.x; ib < a.nbeams; ib += 128) {
-        const JdCgState s = a.st[ib];
-        const int fl = a.flag[ib];
-        const long i = (long)ib * a.ncount + fit;
-        const bool nan = (fl & jd_flag_nan) != 0;
-        const bool failed = jd_fit_has_failed(s, fl, a.failed_relres2);
-        const bool act = (failed && a.mask_if_unconverged) || (nan && a.nan_takes_effect) || (a.force_fail && a.force_fail[i]);
-        a.failed[ib] = (act || ((fit > 0) && a.failed[ib])) ? 1 : 0;
-        atomicAdd(a.flag_counts + i, (unsigned long long) (fl != 0));
-        atomicAdd(a.iteration_counts + i, (unsigned long long) s.it);
-        atomicAdd(a.failed_counts + i, (unsigned long long) failed);
+    const int ib = blockIdx.y;
+    const JdCgState s = a.st[ib];
+    const int fl = a.flag[ib];
+    const long i = (long)ib * a.ncount + fit;
+    const bool failed = jd_fit_has_failed(s, fl, a.failed_relres2);
+    const bool no_good_samples = failed || (a.force_fail && a.force_fail[i]) || a.failed[ib];
+
+    if ((blockIdx.x == 0) && (threadIdx.x == 0)) {
+        a.failed[ib] = no_good_samples ? 1 : 0;
+        a.flag_counts[i] += (fl != 0);
+        a.iteration_counts[i] += s.it;
+        a.failed_counts[i] += failed;
         if (a.slow_counts)
-            atomicAdd(a.slow_counts + i, (unsigned long long) ((fl & jd_flag_tol) != 0));
+            a.slow_counts[i] += ((fl & jd_flag_tol) != 0);
     }
+    if (!no_good_samples)
+        return;
+
+    const long n = (long)a.nfreq_rfi * a.nww;
+    uint *mw = a.mw + ib * n;          // per-block offset. Now shape (n,), contiguous.
+    for (long w = blockIdx.x * 128L + threadIdx.x; w < n; w += gridDim.x * 128L)
+        mw[w] = 0u;
 }
 
 
-// Clears a failed beam's mask words in 'saved_mask', the lookback just saved: the next block then sees "no
-// history" (the intensity there does not matter, once it is all masked). With BLOCK, also in rfi_mask.
-template<bool BLOCK>
-__global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
+// At the end of a launch. Clears a failed beam's mask words in 'saved_mask', the lookback just saved: the next block
+// then sees "no history" (the intensity there does not matter, once it is all masked). With 'block', also in rfi_mask.
+__global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a, const bool block)
 {
     const int ib = blockIdx.y;
     if (!a.failed[ib])
@@ -1860,8 +1910,8 @@ __global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
     const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32), nl = (long)a.nfreq_rfi * (a.ht / 32);
     uint *bm = a.rfi_mask + ib * nb;
     uint *ps = a.saved_mask + ib * nl;
-    for (long i = blockIdx.x * 128L + threadIdx.x; i < (BLOCK ? nb : nl); i += gridDim.x * 128L) {
-        if constexpr (BLOCK)
+    for (long i = blockIdx.x * 128L + threadIdx.x; i < (block ? nb : nl); i += gridDim.x * 128L) {
+        if (block)
             bm[i] = 0u;
         if (i < nl)                                        // nl <= nb, since ht <= nt_padded
             ps[i] = 0u;
@@ -1875,6 +1925,9 @@ __global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a)
 
 
 static inline int cdiv(long n, long d) { return int((n + d - 1) / d); }
+
+// Blocks per beam for a kernel that goes through n mask words, with 128 threads per block.
+static inline int mask_blocks(long n) { return std::min(cdiv(n, 128), 1024); }
 
 
 void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream)
@@ -1900,6 +1953,15 @@ void jd_launch_prologue(const JdArgs &a, cudaStream_t stream)
 
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream)
 {
+    // The weights only decide if the mask doesn't. (A channel with weights 0 makes no difference to the exact fit.)
+    const bool by_weights = a.all_samples && a.W_beam_stride;
+    const dim3 alive_grid(cdiv(a.nfreq_rfi, 4), a.nbeams);
+    if (by_weights)
+        jd_find_alive<true> <<< alive_grid, 128, 0, stream >>> (a);
+    else
+        jd_find_alive<false> <<< alive_grid, 128, 0, stream >>> (a);
+    CUDA_PEEK("jd_find_alive");
+
     const dim3 pack_grid(a.nrs / 32, cdiv(a.ntws, 32), a.nbeams);
     if (rf == 16) {
         jd_row_scan<16> <<< a.nbeams, 32*jd_nif_max, 0, stream >>> (a);
@@ -1996,55 +2058,46 @@ void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream)
 }
 
 
-template<int RF>
-static void _launch_pass2(const JdArgs &a, cudaStream_t stream)
+template<int MODE>
+static void _launch_output(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback,
+                           float *squares, cudaStream_t stream)
 {
     const dim3 grid(cdiv(a.nfreq, F1B), cdiv(a.ntw, 512), a.nbeams);
-    if (a.out_mode == jd_out_fill)
-        jd_pass2<RF,jd_out_fill> <<< grid, 128, 0, stream >>> (a);
-    else if (a.out_mode == jd_out_fill_scaled)
-        jd_pass2<RF,jd_out_fill_scaled> <<< grid, 128, 0, stream >>> (a);
-    else if (a.out_mode == jd_out_squares)
-        jd_pass2<RF,jd_out_squares> <<< grid, 128, 0, stream >>> (a);
-    else if (a.out_mode == jd_out_weighted)
-        jd_pass2<RF,jd_out_weighted> <<< grid, 128, 0, stream >>> (a);
-    else if (a.out_mode == jd_out_masked_weighted)
-        jd_pass2<RF,jd_out_masked_weighted> <<< grid, 128, 0, stream >>> (a);
+    if (rf == 16)
+        jd_output<16,MODE> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback, squares);
     else
-        jd_pass2<RF,jd_out_residual> <<< grid, 128, 0, stream >>> (a);
+        jd_output<1,MODE> <<< grid, 128, 0, stream >>> (a, scale, fill_variance, lookback, squares);
+    CUDA_PEEK("jd_output");
 }
 
 
-void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream)
+void jd_launch_write(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback, cudaStream_t stream)
 {
-    if (rf == 16)
-        _launch_pass2<16>(a, stream);
+    if (fill_variance)
+        _launch_output<jd_out_fill> (a, rf, scale, fill_variance, lookback, nullptr, stream);
     else
-        _launch_pass2<1>(a, stream);
-    CUDA_PEEK("jd_pass2");
+        _launch_output<jd_out_residual> (a, rf, scale, nullptr, lookback, nullptr, stream);
+}
+
+
+void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t stream)
+{
+    _launch_output<jd_out_squares> (a, rf, nullptr, nullptr, false, squares, stream);
 }
 
 
 void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream)
 {
-    jd_failure_test<<< 1, 128, 0, stream >>> (a, fit);
+    jd_failure_test<<< dim3(mask_blocks((long)a.nfreq_rfi * a.nww), a.nbeams), 128, 0, stream >>> (a, fit);
     CUDA_PEEK("jd_failure_test");
 }
 
 
-void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream)
+void jd_launch_clear_failed(const JdArgs &a, bool block, cudaStream_t stream)
 {
-    const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32);
-    jd_clear_failed<true> <<< dim3(std::min(cdiv(nb, 128), 1024), a.nbeams), 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_clear_failed<true>");
-}
-
-
-void jd_launch_clear_failed_lookback(const JdArgs &a, cudaStream_t stream)
-{
-    const long nl = (long)a.nfreq_rfi * (a.ht / 32);
-    jd_clear_failed<false> <<< dim3(std::min(cdiv(nl, 128), 1024), a.nbeams), 128, 0, stream >>> (a);
-    CUDA_PEEK("jd_clear_failed<false>");
+    const long n = (long)a.nfreq_rfi * ((block ? a.nt_padded : a.ht) / 32);
+    jd_clear_failed<<< dim3(mask_blocks(n), a.nbeams), 128, 0, stream >>> (a, block);
+    CUDA_PEEK("jd_clear_failed");
 }
 
 

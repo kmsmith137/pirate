@@ -31,7 +31,7 @@ from .testutils import (ToyGlobalSource, default_rng as _default_rng, draw_withi
 from .test_cautious_variance_estimator import estimator_from_rate
 from .test_joint_detrender import (EPS, EPS32, LARGE_EVERY, WELL_SPECTRUM_MIN, DenseProjection, KernelWindow, LargeKernelWindow, float32_tolerance,
                                    kernel_tolerance, random_large_shape)
-from .test_mask_filling_joint_detrender import (F32_ROUNDINGS, FILLING_NBLOCKS, filler_from_rates, random_filling_problem,
+from .test_mask_filling_joint_detrender import (F32_ROUNDINGS, FILLING_NBLOCKS, check_refused_launches, filler_from_rates, random_filling_problem,
                                                 random_filling_shape, random_rates, _sample_spectrum_min)
 from .test_pipeline import _expect_raise
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
@@ -613,7 +613,7 @@ def check_against_mask_filling(rng, measure=None):
     geom = (B, F, C, U, P, h, nf)
     (var_weight, w_clamp) = random_rates(rng)
     (floor, seed) = (float(np.exp(rng.uniform(np.log(0.01), 0))), int(rng.integers(0, 2**63)))
-    filler = filler_from_rates(geom, var_weight, w_clamp, floor, True, seed)
+    filler = filler_from_rates(geom, var_weight, w_clamp, floor, seed)
     estimator = estimator_from_rate(geom, var_weight, 1.0)
     (detrender, _) = cautious_from_kappa(geom, 0.1, floor, 0.0, CHIME_FREQ_RANGE, seed)
     (ctx1, ctx2) = (make_context(filler), make_context(Pipeline([estimator, detrender])))
@@ -728,9 +728,7 @@ def _check_yaml(rng):
 
 
 def _check_refusals():
-    """The constructor's and launch()'s refusals, on fixed small cases."""
-    import cupy as cp
-
+    """The constructor's refusals, on fixed small cases."""
     g = (2, 64, 64, 128, 32)
     ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, n_out_timescale=8.0, mask_fill_variance_floor=0.02,
               spectral_index=0.0, freq_range=CHIME_FREQ_RANGE, seed=0)
@@ -746,35 +744,25 @@ def _check_refusals():
     for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('freq_range', (400.0,)), ('seed', -1), ('maxiter', 0)):
         _expect_raise(ValueError, make(**{k: bad}), match=k)
 
-    t = make()()
-    source = ToyGlobalSource(*g, {'V': ((2, 64, 5), 'float32')})
+
+def _make_noisy_chain(geometry):
+    """For check_refused_launches(): a CautiousDetrender after a transform that creates a constant V."""
+    (B, F, _, U, P) = geometry
+    source = ToyGlobalSource(*geometry, {'V': ((B, F, (U + P) // 32), 'float32')})
     source.values['V'] = np.float32(1.0)
-    chain = Pipeline([source, t])
-    ctx = make_context(chain)
-    (x, m) = (cp.zeros((2, 64, 160), dtype=cp.float32), cp.zeros((2, 64, 5), dtype=cp.uint32))
-
-    def launch(beam_ids, t0):
-        def f():
-            (ctx.beam_ids, ctx.t0) = (beam_ids, t0)
-            chain.launch(x, m, ctx)
-        return f
-
-    launch([0, 1], 0)()
-    _expect_raise(RuntimeError, launch([], 0), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], -1), match='expected known')
-    _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
-    _expect_raise(RuntimeError, launch([0, 2], 0), match='consecutive')
+    return Pipeline([source, CautiousDetrender(*geometry, CHIME_DT_SAMPLE, 32, 1, 0.1, 0.02, 0.0, CHIME_FREQ_RANGE, 0)])
 
 
 def test_cautious_detrender_properties(iteration=0, rng=None):
     """Properties of the two transforms of the cautious pipeline.
 
     The tests: the two transforms against MaskFillingJointDetrender, the spectral index at CHIME's band,
-    and the yaml form. On iteration 0 also the refusals."""
+    the yaml form, and the refusals of launch(). On iteration 0 also those of the constructor."""
     rng = _default_rng(rng)
     check_against_mask_filling(rng)
     _check_spectral_index(rng)
     _check_yaml(rng)
+    check_refused_launches(rng, 'CautiousDetrender', _make_noisy_chain)
     if iteration == 0:
         _check_refusals()
 

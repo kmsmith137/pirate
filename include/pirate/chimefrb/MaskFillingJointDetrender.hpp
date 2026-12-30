@@ -1,6 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_MASK_FILLING_JOINT_DETRENDER_HPP
 #define _PIRATE_CHIMEFRB_MASK_FILLING_JOINT_DETRENDER_HPP
 
+#include <map>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -15,8 +16,6 @@ namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 
 
 // MaskFillingJointDetrender: detrends a block and fills its RFI mask, so that the statistics of the
@@ -52,13 +51,11 @@ struct MfArgs;   // defined in MaskFillingJointDetrender.cu
 // off. This takes a sample with very few valid channels in some part of the band: it was seen with one valid
 // mask channel out of four, and at none of 2.56 million samples of real CHIME masks.
 //
-// FAILED FITS. Fits 1 and 2 are iterative and can fail (GpuJointDetrender says when). With
-// mask_if_unconverged = true, a beam with a failed fit is treated as if the whole block were masked:
-// z = n' everywhere, the RFI mask of the padded block is cleared, and the next block gets no
-// lookback; if fit 1 failed, the estimator sees a masked block too. The output is then still
-// statistically right, and W still varies slowly. With false, a failure is only counted, unless it is
-// a numerical breakdown (jd_flag_nan: the squared residual norm is NaN, infinite or negative, from
-// non-finite or huge data), which is always treated this way. Fit 3 does not iterate, and cannot fail.
+// FAILED FITS. Fits 1 and 2 are iterative and can fail (GpuJointDetrender says when). A beam with a
+// failed fit is treated as if the whole block were masked: z = n' everywhere, the RFI mask of the padded
+// block is cleared, and the next block gets no lookback; if fit 1 failed, the estimator sees a masked
+// block too. The output is then still statistically right, and W still varies slowly. Fit 3 does not
+// iterate, and cannot fail.
 //
 // The RFI mask is otherwise unchanged. The intensity is replaced by x on all nt_padded samples; as
 // for every transform, the postpadding's output is not meant to be used (V and W are held there).
@@ -96,7 +93,7 @@ public:
     MaskFillingJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
                               double dt_sample, long nt_node, long nfreq_intervals, double variance_timescale,
                               double reweighting_timescale, double prelude_timescale,
-                              double mask_fill_variance_floor, bool mask_if_unconverged, uint64_t seed,
+                              double mask_fill_variance_floor, uint64_t seed,
                               long maxiter = JointSplineFit::max_iterations);
 
     ~MaskFillingJointDetrender();
@@ -108,7 +105,6 @@ public:
     const double reweighting_timescale;
     const double prelude_timescale;        // not used by the transform: see BonsaiMaskFiller
     const double mask_fill_variance_floor;
-    const bool mask_if_unconverged;
     const uint64_t seed;
     const long maxiter;
 
@@ -121,7 +117,7 @@ public:
     // shape (nbeams, 2), a column each for fits 1 and 2:
     //   flag_counts       launches whose solve was flagged;
     //   iteration_counts  solver iterations, summed over launches;
-    //   failed_counts     launches whose solve failed, whatever mask_if_unconverged is;
+    //   failed_counts     launches whose solve failed;
     //   floored_counts    shape (nbeams,): channels with 0 < V < floor * Vbar at the block end, summed
     //                     over launches.
     ksgpu::Array<long> flag_counts;
@@ -140,7 +136,7 @@ public:
     PipelineArray<float> pa_block_V, pa_block_W;   // (nbeams, nfreq, nt_padded/32)
 
     // Scratch. The window arrays have one value per segment of the fit window, lookback included.
-    PipelineArray<char> pa_fit_scratch;      // 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<char> pa_fit_scratch;      // 1-d: FitWindowArgs::scratch
     PipelineArray<float> pa_V, pa_W;         // (nbeams, nfreq, nt_window/32)
     PipelineArray<float> pa_w2, pa_amp;      // same: fit 2's weights before the mask, and the amplitude of n''
     PipelineArray<float> pa_vbar;            // (nbeams,)
@@ -161,18 +157,17 @@ public:
     // FOR TESTS: launch(), which also returns copies of what the stages hand to each other, each a new
     // GPU array filled on 'stream'. The window arrays cover nt_window samples, lookback included.
     //
-    //   force_fail  empty, or shape (nbeams, 2), nonzero to treat fit 1 or fit 2 of a beam as failed
-    //               (whatever mask_if_unconverged is; the counters do not count it).
-    struct Intermediates {
-        ksgpu::Array<float> r;     // (nbeams, nfreq, nt_window): fit 1's residual
-        ksgpu::Array<float> V, W;  // (nbeams, nfreq, nt_window/32): the estimates per segment
-        ksgpu::Array<float> w2;    // (nbeams, nfreq, nt_window/32): fit 2's weights before the mask, Vbar/Nhat
-        ksgpu::Array<float> vbar;  // (nbeams,): 0 if no channel has an estimate
-        ksgpu::Array<float> z;     // (nbeams, nfreq, nt_window): the filled data
-    };
-    Intermediates launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  PipelineContext &ctx, cudaStream_t stream,
-                                  const ksgpu::Array<int> &force_fail) const;
+    //   r      (nbeams, nfreq, nt_window): fit 1's residual
+    //   V, W   (nbeams, nfreq, nt_window/32): the estimates per segment
+    //   w2     (nbeams, nfreq, nt_window/32): fit 2's weights before the mask, Vbar/Nhat
+    //   vbar   (nbeams,): 0 if no channel has an estimate
+    //   z      (nbeams, nfreq, nt_window): the filled data
+    //
+    //   force_fail  empty, or shape (nbeams, 2), nonzero to treat fit 1 or fit 2 of a beam as failed (the
+    //               counters do not count it).
+    std::map<std::string, ksgpu::Array<float>> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                                               PipelineContext &ctx, cudaStream_t stream,
+                                                               const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
@@ -184,13 +179,11 @@ public:
     static void time_selected();
 
 private:
-    // Checks the context's beam_ids and t0 (see launch_checked()), and fills an MfArgs (what the kernels
-    // need) for one launch.
-    void _fill_args(MfArgs &m, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    PipelineContext &ctx) const;
+    // The fits of a launch, and what is made of them.
+    void launch_fits(FitWindow &w, PipelineContext &ctx) const;
 
-    // The launch sequence; 'timer' and 'out' may be null.
-    void _launch(MfArgs &m, cudaStream_t stream, StageTimer *timer, Intermediates *out) const;
+    FitWindowArgs _window_args(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
+                               cudaStream_t stream) const;
 };
 
 

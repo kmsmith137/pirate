@@ -1652,7 +1652,7 @@ def _sec_chimefrb(rep, ndraw):
                 subtitle=f'{ndraw} draws; the windows of {nwin} chains through the kernels; {nwin} property windows',
                 consumer='test --cfrb: test_joint_detrender_kernels')
 
-    (rf1, h64, h128, multi, nf2, nf5, miu) = (0, 0, 0, 0, 0, 0, 0)
+    (rf1, h64, h128, multi, nf2, nf5) = (0, 0, 0, 0, 0, 0)
     kinds = {k: 0 for k in jdt.KERNEL_MASK_KINDS}
     for _ in range(ndraw):
         prob = jdt.random_kernel_problem(rng)
@@ -1662,7 +1662,6 @@ def _sec_chimefrb(rep, ndraw):
         multi += (prob['nbeams'] >= 2)
         nf2 += (prob['nfreq_intervals'] >= 2)
         nf5 += (prob['nfreq_intervals'] >= 5)
-        miu += prob['mask_if_unconverged']
         kinds[prob['kinds'][0]] += 1
 
     rep.rate('nfreq_rfi = nfreq (the RF = 1 tile)', rf1, ndraw, (20, 60), 'the position in rfi_21_03_07_nested_box.yml, 1024 channels')
@@ -1671,7 +1670,6 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('2 or more beams', multi, ndraw, (12, 40), 'beams with different masks in one launch')
     rep.rate('nfreq_intervals >= 2', nf2, ndraw, (50, 85), 'interior frequency nodes (rows straddling a node)')
     rep.rate('nfreq_intervals >= 5', nf5, ndraw, (4, 20), 'up to the kernels\' 7 (production: 6)')
-    rep.rate('mask_if_unconverged', miu, ndraw, (35, 65), 'a failed beam\'s mask and lookback cleared')
     for (k, band) in zip(jdt.KERNEL_MASK_KINDS, ((35, 65), (10, 30), (3, 15), (3, 15), (3, 15), (3, 15))):
         rep.rate(f'beam 0 mask: {k}', kinds[k], ndraw, band, 'a mask family of the comparison')
 
@@ -1679,8 +1677,8 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(nwin):
         jdt.check_kernels_against_reference(jdt.random_kernel_problem(rng), measure=recs)
     well = [r for r in recs if r['well']]
-    rep.rate('windows well constrained (compared with the reference)', len(well), len(recs), (45, 90),
-             'held to the stopping rule\'s bound')
+    rep.rate('windows compared with the reference', sum(not r['failed'] for r in well), len(recs), (45, 90),
+             'well constrained, and the fit has not failed: held to the stopping rule\'s bound')
     rep.rate('well constrained, with a lookback (block 2 or 3)', sum(r['k'] > 0 for r in well), len(recs), (25, 70),
              'the kernels\' lookback in pstate against the explicit one')
     rep.rate('well constrained and flagged', sum(r['flag'] > 0 for r in well), len(recs), (1, 15),
@@ -1754,14 +1752,23 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('a fit made to fail', sum(p['fail'].any() for p in probs), ndraw, (20, 60), 'what follows a failure')
     rep.rate('a beam with nothing to solve', sum(any(k != 'noise' for k in p['kinds']) for p in probs), ndraw, (10, 40), 'must not be flagged')
     rep.rate('t0 = 0', sum(p['t0'] == 0 for p in probs), ndraw, (7, 25), 'a lookback before the time origin')
-    recs = []
+    (recs, nmixed) = ([], 0)
     for p in probs[:nwin]:
-        mft2.check_filling_chain(p, measure=recs)
+        r = []
+        mft2.check_filling_chain(p, measure=r)
+        nmixed += any(len({x['fail1'] or x['fail2'] for x in r if x['k'] == k}) == 2 for k in range(mft2.FILLING_NBLOCKS))
+        recs += r
     for (i, band) in ((1, (45, 90)), (2, (30, 80)), (3, (65, 100))):
         rep.rate(f'windows where fit {i} is well constrained', sum(r[f'well{i}'] for r in recs), len(recs), band, 'compared with the reference')
     rep.rate('windows with a channel at the variance floor', sum(r['floored'] > 0 for r in recs), len(recs), (20, 65),
              'Nhat and V differ')
+    rep.rate('chains with a launch in which only some beams fail', nmixed, nwin, (2, 40), 'a failure must not touch the other beams')
     rep.rate('windows without a median variance', sum(r['vbar'] == 0 for r in recs), len(recs), (4, 35), 'no channel has an estimate: output 0')
+    recs = []
+    for _ in range(nwin):
+        mft2.check_failures(rng, measure=recs)
+    rep.rate('check_failures(): fit 2 alone fails', sum(r['jump'] == [0, 1] for r in recs if r['block'] == 0), nwin, (15, 65),
+             'a real failure of fit 2 after a good fit 1')
     recs = []
     for _ in range(nwin):
         mft2.check_invisibility(rng, measure=recs)
@@ -1777,7 +1784,7 @@ def _sec_chimefrb(rep, ndraw):
     recs = []
     for _ in range(nwin):
         cvt.check_estimator_chain(cvt.random_estimator_problem(rng), measure=recs)
-    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (45, 90), 'the sums of squares are compared with the reference')
+    rep.rate('windows well constrained', sum(r['well'] for r in recs), len(recs), (45, 90), 'and the fit has not failed: the sums of squares are compared with the reference')
     rep.rate('NaN or infinity at a good sample', sum(r['bad'] for r in recs), len(recs), (2, 20), 'the fit fails, V is held')
     rep.rate('the solver failed, on finite data', sum((r['failed'] > 0) and not r['bad'] for r in recs), len(recs), (1, 20), 'the same')
     rep.rate('a well-constrained window whose lookback was dropped', sum(r['well'] and r['look_dropped'] for r in recs), len(recs), (3, 30),
@@ -1832,7 +1839,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('the same, with a lookback (block 2 or 3)', sum(r['well'] and r['k'] > 0 for r in used), len(recs), (25, 60), 'the state, and the weights before the block')
     rep.rate('not well constrained, but converged', sum((not r['well']) and (not r['flag']) for r in used), len(recs), (4, 35),
              'only orthogonality to the frequency splines is checked')
-    rep.rate('a fit that the test makes fail', sum(r['forced'] for r in recs), len(recs), (2, 20), 'output 0, and the next block is not affected')
+    rep.rate('a fit that the test makes fail', sum(r['forced'] for r in recs), len(recs), (2, 20), 'output 0, RFI mask cleared, and no lookback for the next block')
     rep.rate('more than 16 iterations', sum(r['iterations'] > 16 for r in recs), len(recs), (0.5, 12), 'above the limit of the other transforms')
     noise = []
     for i in range(nwin):

@@ -27,8 +27,9 @@ direction nearly unconstrained, as dense linear algebra must.
 
 ``test_gpu_joint_detrender()`` checks what GpuJointDetrender promises whatever computes it: the
 yaml round trip and the keys it refuses, the constructor's checks, a forced convergence flag
-(a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and
-``mask_if_unconverged``, and running inside a Pipeline and an RfiMaskPipeline. GpuJointDetrender is
+(a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and what follows
+from a failure, a NaN at a good sample (check_nan_in_good_data()), and running inside a Pipeline and an
+RfiMaskPipeline. GpuJointDetrender is
 never put in the random chains of the container and driver tests (test_pipeline,
 test_chime_pipeline), whose comparisons are bitwise.
 
@@ -37,15 +38,15 @@ reference: random chains of blocks with the kernels' pstate carried, compared bl
 with the projection on the explicit window, within a tolerance derived from the kernels'
 stopping rule and float32 rounding (kernel_tolerance()); and, on hard masks where the kernels drop
 modes and the reference is no oracle, the properties that still hold (an in-model baseline
-removed, output variance not above 1, idempotence, mask_if_unconverged). The section comment
+removed, output variance not above 1, idempotence). The section comment
 above check_kernels_against_reference() has the details.
 
 ``test_joint_detrender_large()`` repeats the comparison with the reference on windows of thousands of
 samples and up to about 1000 channels (LARGE_SHAPES). The kernels split their work into blocks of 512
 samples or 256 channels, and have loops over 32 mask words or segments, which the small windows never leave.
 
-``test_joint_fit_output_forms()`` checks the forms in which the kernels can write their result against each
-other. It is written in C++ (JointSplineFit::test_output_forms() in JointSplineFit.cu).
+``test_fit_window()`` tests the C++ class FitWindow, which all transforms with a joint fit use: the forms in which it can
+write its result, and what follows from a failed fit. It is written in C++ (FitWindow::test() in JointSplineFit.cu).
 
 The same fit with weights, and the sequential fit, are tested in test_joint_spline_fit.py.
 """
@@ -57,6 +58,7 @@ import yaml
 from . import GpuJointDetrender, JointSplineFitSettings, Pipeline, PipelineContext, RfiMaskPipeline
 from .ReferenceJointDetrender import (RCOND, ReferenceJointDetrender, basis, basis_matrix, gram_matrices, hermite,
                                       joint_detrend, joint_detrend_cg)
+from .test_pipeline import _expect_raise
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
                         random_good_samples)
 from .utils import pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
@@ -448,36 +450,34 @@ def _expect_value_error(f, *args, **kwargs):
 def _check_yaml_and_arguments(rng, geom):
     """The yaml round trip, the yaml keys refused, and the constructor's argument checks."""
     (B, F, C, U, P, h, nf) = geom
-    flag = bool(rng.uniform() < 0.5)
-    t = GpuJointDetrender(B, F, C, U, P, h, nf, flag)
+    t = GpuJointDetrender(B, F, C, U, P, h, nf)
     d = t.to_yaml_dict()
-    assert d == {'class_name': 'GpuJointDetrender', 'nt_node': h, 'nfreq_intervals': nf, 'mask_if_unconverged': flag}, d
+    assert d == {'class_name': 'GpuJointDetrender', 'nt_node': h, 'nfreq_intervals': nf}, d
 
-    # Through yaml text and back: the bool stays a bool.
+    # Through yaml text and back.
     d2 = yaml.safe_load(yaml_string(d))
     t2 = transform_from_yaml_dict(d2, B, F, C, U, P)
     assert isinstance(t2, GpuJointDetrender) and (t2.to_yaml_dict() == d)
     assert PipelineContext(t2).pstate_nbytes == PipelineContext(t).pstate_nbytes
 
     # Every key is required, and nothing else is allowed (maxiter is not a yaml key).
-    for k in ('nt_node', 'nfreq_intervals', 'mask_if_unconverged'):
+    for k in ('nt_node', 'nfreq_intervals'):
         _expect_value_error(GpuJointDetrender.from_yaml_dict, {x: v for (x, v) in d.items() if x != k}, B, F, C, U, P)
     _expect_value_error(GpuJointDetrender.from_yaml_dict, dict(d, maxiter=1), B, F, C, U, P)
-    for bad in ('false', 0, 1, None):
-        _expect_value_error(GpuJointDetrender.from_yaml_dict, dict(d, mask_if_unconverged=bad), B, F, C, U, P)
+
+    # A key of older files is refused with a message that says what to do.
+    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, mask_if_unconverged=False), B, F, C, U, P, match='please delete this line')
 
     # The constructor's rules: nt_node a positive multiple of 32; nt_unpadded and nt_postpadding
-    # multiples of nt_node, nt_postpadding >= nt_node; nfreq_intervals >= 1; a bool flag; maxiter >= 1.
+    # multiples of nt_node, nt_postpadding >= nt_node; nfreq_intervals >= 1; maxiter >= 1.
     for bad in (0, 16, 48, -32, 32.0, True):
-        _expect_value_error(GpuJointDetrender, B, F, C, U, P, bad, nf, flag)
-    _expect_value_error(GpuJointDetrender, B, F, C, 64 * 3 + 32, 64, 64, nf, flag)       # nt_unpadded
+        _expect_value_error(GpuJointDetrender, B, F, C, U, P, bad, nf)
+    _expect_value_error(GpuJointDetrender, B, F, C, 64 * 3 + 32, 64, 64, nf)       # nt_unpadded
     for bad_p in (0, 32, 96):
-        _expect_value_error(GpuJointDetrender, B, F, C, 64, bad_p, 64, nf, flag)         # nt_postpadding
+        _expect_value_error(GpuJointDetrender, B, F, C, 64, bad_p, 64, nf)         # nt_postpadding
     for bad in (0, -1, 2.0, True):
-        _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, bad, flag)
-    for bad in (0, 1, 'true', None):
-        _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, nf, bad)
-    _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, nf, flag, maxiter=0)
+        _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, bad)
+    _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, nf, maxiter=0)
 
 
 def _random_block(cp, rng, geom, good_beam0=True):
@@ -533,13 +533,12 @@ def _check_forced_flag(cp, rng, geom):
 
     (One iteration solves a mask that is a product of a channel and a time pattern.) The flagged beams
     that have FAILED are the ones whose residual is still above the threshold, as the same solver in
-    float64 says. With mask_if_unconverged the failed beams' masks are cleared, and so is the
-    lookback they save: the next block then sees no history. The other beams keep their mask, and
+    float64 says. The output of a failed beam is 0, its mask is cleared, and so is the
+    lookback that it saves: the next block then sees no history. The other beams keep their mask, and
     beam 0's lookback does change the next block's output."""
     (B, F, C, U, P, h, nf) = geom
-    flag = bool(rng.uniform() < 0.5)
     maxiter = random_forced_maxiter(rng)
-    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, flag, maxiter=maxiter)
+    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, maxiter=maxiter)
     ctx1 = make_context(t1)
 
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
@@ -558,14 +557,13 @@ def _check_forced_flag(cp, rng, geom):
     failed = failed.astype(bool)
 
     want = cp.asnumpy(mask_in)
-    if flag:
-        want[failed] = 0
-    assert np.array_equal(cp.asnumpy(rfi_mask), want), \
-        f'GpuJointDetrender forced flag: mask (mask_if_unconverged={flag}, failed {failed})'
+    want[failed] = 0
+    assert np.array_equal(cp.asnumpy(rfi_mask), want), f'GpuJointDetrender forced flag: mask (failed {failed})'
+    assert list(cp.asnumpy((intensity != 0).any(axis=(1, 2)))) == list(~failed), f'GpuJointDetrender forced flag: output (failed {failed})'
 
     # The next block, at the default iteration cap: from t1's pstate, and from a zero pstate.
     # With the failed beams' lookback saved with a cleared mask, the two agree there.
-    (t2, t3) = (GpuJointDetrender(B, F, C, U, P, h, nf, flag) for _ in range(2))
+    (t2, t3) = (GpuJointDetrender(B, F, C, U, P, h, nf) for _ in range(2))
     (ctx2, ctx3) = (make_context(t2), make_context(t3))
     ctx2[t2.pa_saved_look][...] = ctx1[t1.pa_saved_look]
     ctx2[t2.pa_saved_mask][...] = ctx1[t1.pa_saved_mask]
@@ -573,7 +571,7 @@ def _check_forced_flag(cp, rng, geom):
     (i_zero, m_zero) = (intensity.copy(), rfi_mask.copy())
     t2.launch(intensity, rfi_mask, ctx2)
     t3.launch(i_zero, m_zero, ctx3)
-    if flag and failed.any():
+    if failed.any():
         _close(cp, intensity[failed], i_zero[failed], 'after a cleared mask, against a zero pstate')
 
     # Beam 0 was not flagged, so its lookback (all good data) is in the fit: the state persists.
@@ -590,8 +588,8 @@ def _check_containers(cp, rng, geom):
     the full-resolution intensity alone."""
     (B, F, C, U, P, h, nf) = geom
 
-    t = GpuJointDetrender(B, F, C, U, P, h, nf, False)
-    chain = Pipeline([GpuJointDetrender(B, F, C, U, P, h, nf, False)])
+    t = GpuJointDetrender(B, F, C, U, P, h, nf)
+    chain = Pipeline([GpuJointDetrender(B, F, C, U, P, h, nf)])
     (ctx, ctx_chain) = (make_context(t), make_context(chain))
     assert ctx_chain.pstate_nbytes == ctx.pstate_nbytes
     for k in range(2):
@@ -604,7 +602,7 @@ def _check_containers(cp, rng, geom):
 
     # An RfiMaskPipeline downsamples by at least 2.
     Ff = 2 * F if (F == C) else F
-    inner = GpuJointDetrender(B, C, C, U, P, h, nf, True, maxiter=1)
+    inner = GpuJointDetrender(B, C, C, U, P, h, nf, maxiter=1)
     sub = RfiMaskPipeline([inner], Ff)
     (intensity, rfi_mask, _) = _random_block(cp, rng, (B, Ff, C, U, P, h, nf))
     (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
@@ -614,6 +612,62 @@ def _check_containers(cp, rng, geom):
     assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'GpuJointDetrender in an RfiMaskPipeline: mask'
     assert np.array_equal(cp.asnumpy(intensity), cp.asnumpy(i_in), equal_nan=True), \
         'RfiMaskPipeline changed the full-resolution intensity'
+
+
+def check_nan_in_good_data(rng, name, make_chain):
+    """A NaN or infinity at one good sample, in a stream of three blocks.
+
+    ``make_chain(geometry)`` returns (chain, detrender), for geometry = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    nt_node, nfreq_intervals): the chain to launch, and the transform in it with the joint fit, whose class is ``name``. Every
+    sample must have a positive weight.
+
+    The bad sample is in the unpadded part of the second block, in one beam. If it is among the first nt_postpadding samples,
+    then it is also in the first block, as postpadding. In each block that contains it, the fit of this beam fails: the output is 0,
+    and the RFI mask is cleared. The block after such a block is fitted without a lookback, as at the start of a stream, even if the
+    NaN is in what would be its lookback. The other beam, and the blocks before, are as if nothing had happened."""
+    import cupy as cp
+
+    (B, F, C, U, P, h, nf) = g = (2, 64, int(rng.choice([4, 64])), 128, 64, 32, 2)
+    (d, good) = (rng.normal(size=(B, F, 3*U + P)).astype(np.float32), rng.uniform(size=(B, C, 3*U + P)) < 0.9)
+    (bad, f, s) = (int(rng.integers(0, B)), int(rng.integers(0, F)), int(rng.integers(U, 2*U)))
+    if rng.uniform() < 0.5:
+        s = int(rng.choice([rng.integers(U, U + P), rng.integers(2*U - h, 2*U)]))      # the postpadding of block 0, or the lookback of block 2
+    good[bad, f // (F//C), s] = True
+    d_bad = d.copy()
+    d_bad[bad, f, s] = rng.choice([np.nan, np.inf, -np.inf])
+    where = f'{name}: NaN or infinity at a good sample, (beam, channel, sample) = {(bad, f, s)}, geometry={g}'
+
+    def run(data, blocks):
+        """The outputs, masks and failures (per beam) of the given blocks, from a zero state."""
+        (chain, t) = make_chain(g)
+        (ctx, ret) = (make_context(chain), [])
+        for k in blocks:
+            (x, m) = (cp.asarray(data[:, :, k*U:(k+1)*U + P]), cp.asarray(pack_rfi_mask(good[:, :, k*U:(k+1)*U + P])))
+            before = cp.asnumpy(t.failed_counts)
+            chain.launch(x, m, ctx)
+            ret.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)), cp.asnumpy(t.failed_counts) - before))
+        return ret
+
+    def same(a, b):
+        return np.abs(a - b).max() < 1.0e-3                   # (the noise has rms 1)
+
+    (ref, out) = (run(d, range(3)), run(d_bad, range(3)))
+    contains = [k*U <= s < (k+1)*U + P for k in range(3)]
+    for k in range(3):
+        ((x, m, failed), (x_ref, m_ref, failed_ref)) = (out[k], ref[k])
+        assert not failed_ref.any() and list(failed) == [int(contains[k] and (b == bad)) for b in range(B)], f'{where}: block {k}: failed_counts {failed}'
+        assert np.array_equal(m[1-bad], m_ref[1-bad]) and same(x[1-bad], x_ref[1-bad]), f'{where}: the other beam has changed, block {k}'
+        if contains[k]:
+            assert (x[bad] == 0).all() and not m[bad].any(), f'{where}: output or RFI mask after the failure, block {k}'
+        else:
+            expected = run(d, [2])[0][0] if (k == 2) else x_ref
+            assert np.array_equal(m[bad], m_ref[bad]), f'{where}: the RFI mask of block {k} has changed'
+            assert same(x[bad], expected[bad]), f'{where}: block {k} is off by {np.abs(x[bad] - expected[bad]).max():.3g}'
+
+
+def _make_joint_detrender_chain(geometry):
+    t = GpuJointDetrender(*geometry)
+    return (Pipeline([t]), t)
 
 
 def test_gpu_joint_detrender(iteration=0, rng=None):
@@ -627,6 +681,7 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
     _check_yaml_and_arguments(rng, geom)
     _check_forced_flag(cp, rng, geom)
     _check_containers(cp, rng, geom)
+    check_nan_in_good_data(rng, 'GpuJointDetrender', _make_joint_detrender_chain)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -638,11 +693,10 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # through the kernels, carrying their pstate (the lookback), and checks every block and beam:
 #
 #   - always: the output is finite and exactly 0 at masked samples; only a flagged solve can have
-#     failed; the mask is unchanged, except that with mask_if_unconverged a failed beam's mask is
-#     cleared (and only its own);
+#     failed; the output of a failed beam is 0, and its mask is cleared; the mask of the others is unchanged;
 #   - on a WELL-CONSTRAINED window (KernelWindow), against joint_detrend() on the explicit window
 #     that the test builds (the previous block's input at its last unpadded node interval, then
-#     the block; no lookback at the start of the chain, or after a cleared mask): the 2-norm of
+#     the block; no lookback at the start of the chain, or after a failure): the 2-norm of
 #     the difference within kernel_tolerance(), a bound derived from the kernels' stopping rule
 #     plus a float32 rounding term. A beam the kernels did NOT flag must meet the stopping
 #     tolerance's bound, so a slow window (the 'stair' masks) that is not flagged fails here:
@@ -658,7 +712,7 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 # removed (the leak bound below); the output's 2-norm is not above the input's (this for every beam
 # that has not failed); the output variance per sample, over beams of white noise, is not above 1 (Monte Carlo, with a bound for
 # the number of beams); the detrender applied twice changes little (idempotence). For every
-# beam: finite output, 0 at masked samples, mask_if_unconverged as above.
+# beam: finite output, 0 at masked samples, and what follows from a failure, as above.
 
 
 # The solver's settings that the tolerances below derive from. (test_joint_spline_fit.py checks their values.)
@@ -835,8 +889,8 @@ def random_kernel_problem(rng, shape=None):
 
     The chain has the given shape (as in KERNEL_SHAPES) or a random_kernel_shape(). The dict has the
     geometry (``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_node``, ``nt_unpadded``, ``nt_postpadding``,
-    ``nfreq_intervals``), ``kinds`` (each beam's mask family, from KERNEL_MASK_KINDS),
-    ``mask_if_unconverged``, and ``blocks``, a list of (intensity, good) per block: float32
+    ``nfreq_intervals``), ``kinds`` (each beam's mask family, from KERNEL_MASK_KINDS), and
+    ``blocks``, a list of (intensity, good) per block: float32
     (nbeams, nfreq, nt_padded) with junk (NaN, infinities, 1e30) at masked samples, and bool
     (nbeams, nfreq_rfi, nt_padded). The blocks are independent draws, so that a block's lookback
     must come from the previous block.
@@ -865,7 +919,7 @@ def random_kernel_problem(rng, shape=None):
         blocks.append((intensity, good))
 
     return dict(nbeams=B, nfreq=F, nfreq_rfi=C, nt_node=h, nt_unpadded=U, nt_postpadding=P, nfreq_intervals=nf,
-                kinds=kinds, mask_if_unconverged=bool(rng.uniform() < 0.5), blocks=blocks)
+                kinds=kinds, blocks=blocks)
 
 
 def _launch_counted(t, x, m, ctx):
@@ -879,7 +933,7 @@ def _launch_counted(t, x, m, ctx):
     return tuple(c1 - c for (c1, c) in zip(counts(), c0))
 
 
-def run_kernel_chain(prob, mask_if_unconverged):
+def run_kernel_chain(prob):
     """Launch a fresh GpuJointDetrender on the problem's blocks in order.
 
     Returns a list per block of (intensity out, mask out (unpacked, bool), flags, iterations, failures),
@@ -888,7 +942,7 @@ def run_kernel_chain(prob, mask_if_unconverged):
 
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
-    t = GpuJointDetrender(B, F, C, U, P, h, nf, mask_if_unconverged)
+    t = GpuJointDetrender(B, F, C, U, P, h, nf)
     ctx = make_context(t)
     res = []
     for (intensity, good) in prob['blocks']:
@@ -1079,15 +1133,14 @@ def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
     (B, F, C, U, P, h, nf) = (prob['nbeams'], prob['nfreq'], prob['nfreq_rfi'], prob['nt_unpadded'],
                               prob['nt_postpadding'], prob['nt_node'], prob['nfreq_intervals'])
     rf = F // C
-    miu = prob['mask_if_unconverged']
     tag = (f"(nbeams={B}, nfreq={F}, nfreq_rfi={C}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P},"
-           f" nfreq_intervals={nf}, kinds={prob['kinds']}, mask_if_unconverged={miu})")
+           f" nfreq_intervals={nf}, kinds={prob['kinds']})")
 
-    runs = [run_kernel_chain(prob, miu), run_kernel_chain(prob, miu)]
+    runs = [run_kernel_chain(prob), run_kernel_chain(prob)]
 
     # Each beam's lookback for the next block, as (d, x): the input at the last unpadded node
-    # interval; none (x = 0) at the start, and after a failure that cleared the mask (the kernels
-    # then keep the lookback with the cleared mask).
+    # interval; none (x = 0) at the start, and after a failure (the kernels then keep the lookback with a
+    # cleared mask).
     look = [(np.zeros((F, h)), np.zeros((F, h))) for _ in range(B)]
     same_flags = np.ones(B, dtype=bool)     # the two runs flagged (and failed) the same blocks so far
 
@@ -1101,14 +1154,13 @@ def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
             assert np.isfinite(out[b]).all(), f'GpuJointDetrender: non-finite output, {where}'
             assert (out[b][~fine[b]] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample, {where}'
             assert failed[b] <= flags[b], f'GpuJointDetrender: an unflagged solve failed, {where}'
-            cleared = bool(miu and failed[b])
-            want = np.zeros_like(good[b]) if cleared else good[b]
-            assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask (failed {failed[b]}), {where}'
+            assert np.array_equal(mask[b], good[b] & (not failed[b])), f'GpuJointDetrender: mask (failed {failed[b]}), {where}'
+            assert not (failed[b] and out[b].any()), f'GpuJointDetrender: nonzero output after a failed fit, {where}'
 
             # The explicit window: the lookback, then the block.
             dw = np.concatenate([look[b][0], np.where(fine[b], intensity[b], 0.0)], axis=1)
             xw = np.concatenate([look[b][1], fine[b].astype(np.float64)], axis=1)
-            look[b] = (dw[:, U:U+h].copy(), (0.0 if cleared else 1.0) * xw[:, U:U+h])
+            look[b] = (dw[:, U:U+h].copy(), (0.0 if failed[b] else 1.0) * xw[:, U:U+h])
 
             w = window(dw, xw, h, nf)
             same_flags[b] &= (flags[b] == flags2[b]) and (failed[b] == failed2[b])
@@ -1127,7 +1179,7 @@ def check_kernels_against_reference(prob, measure=None, window=KernelWindow):
                 if measure is None:
                     assert not (must and flags[b]), (f'GpuJointDetrender: flagged a window that converges in a few'
                                                      f' iterations ({iters[b]} done), {where}')
-                    assert e <= tol, (f'GpuJointDetrender: output differs from the reference by {e:.3g} (2-norm;'
+                    assert failed[b] or (e <= tol), (f'GpuJointDetrender: output differs from the reference by {e:.3g} (2-norm;'
                                       f' max {rec["err_max"]:.3g}) > tolerance {tol:.3g} (flag {flags[b]},'
                                       f' {iters[b]} iterations), {where}')
                     assert (e2 <= 2 * tol) or not same_flags[b], \
@@ -1153,9 +1205,9 @@ def random_fit_weights(rng, nbeams, nfreq, nseg):
     return w.astype(np.float32)
 
 
-def test_joint_fit_output_forms(iteration=0):
+def test_fit_window(iteration=0):
     """Three random draws of the C++ test (see the module docstring)."""
-    from ..pirate_pybind11 import test_joint_fit_output_forms as cpp_test
+    from ..pirate_pybind11 import test_fit_window as cpp_test
 
     for _ in range(3):
         cpp_test()
@@ -1188,8 +1240,8 @@ NONEXPANSIVE_TOL = 1.0
 # Idempotence: the change of a noise beam's output when it goes through the detrender again,
 # relative to the input's 2-norm, for beams the first launch did not flag. That is what the two
 # solves left of their stopping tolerance (the second one works near the float32 floor: its
-# right-hand side is the first one's residual, and it may flag). A detrender that is not a
-# projection changes it by order 1. MEASURED (4000 windows): at most 2.4e-3.
+# right-hand side is the first one's residual, and it may flag). Beams whose second fit fails are left
+# out, since their output is 0. A detrender that is not a projection changes it by order 1. MEASURED (4000 windows): at most 2.4e-3.
 IDEMPOTENCE_TOL = 2.0e-2
 
 
@@ -1239,11 +1291,10 @@ def check_kernel_properties(rng, measure=None):
     (NB, NN) = (EDGE_NBASE, EDGE_NNOISE)
     B = NB + NN
     kind = str(rng.choice(EDGE_MASK_KINDS))
-    miu = bool(rng.uniform() < 0.5)
     good = _edge_mask(rng, kind, C, T)
     fine = np.repeat(good, rf, axis=0)
     tag = (f'(nfreq={F}, nfreq_rfi={C}, nt_node={h}, nt_unpadded={U}, nt_postpadding={P}, nfreq_intervals={nf},'
-           f' mask {kind}, mask_if_unconverged={miu})')
+           f' mask {kind})')
 
     # The window is the block (the lookback is empty): the baseline is drawn on the block's nodes.
     At = basis_matrix(T, T // h)
@@ -1255,7 +1306,7 @@ def check_kernel_properties(rng, measure=None):
     d = np.concatenate([base, rng.normal(size=(NN, F, T))]).astype(np.float32)
     d_in = d.astype(np.float64)
 
-    (t, t2) = (GpuJointDetrender(B, F, C, U, P, h, nf, miu) for _ in range(2))
+    (t, t2) = (GpuJointDetrender(B, F, C, U, P, h, nf) for _ in range(2))
     mbits = pack_rfi_mask(np.broadcast_to(good, (B, C, T)))
     (x, m) = (cp.asarray(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape))), cp.asarray(mbits))
     (flags, iters, failed) = _launch_counted(t, x, m, make_context(t))
@@ -1264,15 +1315,15 @@ def check_kernel_properties(rng, measure=None):
 
     # Idempotence: the output through a second detrender, with the input mask. (Not through 't' again, whose
     # pstate now has a lookback.)
-    (flags2, _, _) = _launch_counted(t2, x, cp.asarray(mbits), make_context(t2))
+    (flags2, _, failed2) = _launch_counted(t2, x, cp.asarray(mbits), make_context(t2))
     out2 = cp.asnumpy(x).astype(np.float64)
 
     assert np.isfinite(out).all() and np.isfinite(out2).all(), f'GpuJointDetrender: non-finite output {tag}'
     assert (out[:, ~fine] == 0).all(), f'GpuJointDetrender: nonzero output at a masked sample {tag}'
     assert (failed <= flags).all(), f'GpuJointDetrender: an unflagged solve failed {tag}'
     for b in range(B):
-        want = np.zeros_like(good) if (miu and failed[b]) else good
-        assert np.array_equal(mask[b], want), f'GpuJointDetrender: mask of beam {b} (failed {failed[b]}) {tag}'
+        assert np.array_equal(mask[b], good & (not failed[b])), f'GpuJointDetrender: mask of beam {b} (failed {failed[b]}) {tag}'
+        assert not (failed[b] and out[b].any()), f'GpuJointDetrender: nonzero output of beam {b} after a failed fit {tag}'
 
     def norm(a):
         return np.sqrt((a[..., fine]**2).sum(axis=-1)) if fine.any() else np.zeros(a.shape[:-2])
@@ -1288,8 +1339,8 @@ def check_kernel_properties(rng, measure=None):
 
     if measure is not None:
         measure.append(dict(kind=kind, rf=rf, nfreq=F, nt_node=h, nt_unpadded=U, nt_postpadding=P,
-                            nfreq_intervals=nf, miu=miu, valid=float(good.mean()), flags=flags.tolist(),
-                            failed=failed.tolist(), flags2=flags2.tolist(), iterations=iters.tolist(), leak=leak.tolist(),
+                            nfreq_intervals=nf, valid=float(good.mean()), flags=flags.tolist(),
+                            failed=failed.tolist(), flags2=flags2.tolist(), failed2=failed2.tolist(), iterations=iters.tolist(), leak=leak.tolist(),
                             expand=expand.tolist(), idem=idem.tolist(), nconv=int(conv.sum()),
                             var_max=(float(var.max()) if var.size else 0.0), var_bound=var_bound))
         return
@@ -1302,8 +1353,9 @@ def check_kernel_properties(rng, measure=None):
     i = int(np.argmax(np.where(failed == 0, expand, 0.0)))
     assert (failed[i] > 0) or (expand[i] <= NONEXPANSIVE_TOL), \
         f'GpuJointDetrender: beam {i} (not failed)\'s output has {expand[i]:.3g} times its input\'s 2-norm {tag}'
-    if conv.any():
-        i = int(np.argmax(np.where(conv, idem, 0.0)))
+    twice = conv & (failed2[NB:] == 0)
+    if twice.any():
+        i = int(np.argmax(np.where(twice, idem, 0.0)))
         assert idem[i] <= IDEMPOTENCE_TOL, \
             f'GpuJointDetrender: applied twice, a noise beam changes by {idem[i]:.3g} of its norm {tag}'
     if var.size:

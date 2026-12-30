@@ -28,8 +28,8 @@ namespace chimefrb {
 // nt_node samples of the window; in frequency, per time sample, with nfreq_intervals equal
 // intervals over the band. The fit is a weighted least-squares projection with weights X = M W (M
 // the RFI mask, W the weights, all ones here). The intensity is replaced, on all nt_padded samples
-// of the block, by the data minus the fit at valid samples and 0 at masked ones. Splines that the
-// valid samples do not constrain well (dead channels, long gaps) are dropped from the fit.
+// of the block, by the data minus the fit at good samples and 0 at masked ones. Splines that the
+// good samples do not constrain well (dead channels, long gaps) are dropped from the fit.
 //
 // The projection is solved iteratively (conjugate gradients on the frequency coefficients, with the
 // time coefficients eliminated exactly), in float32 except for the per-channel time Gram matrices
@@ -38,8 +38,11 @@ namespace chimefrb {
 // often harmless (the residual can stall just above 3e-5, at the float32 floor), so a solve has
 // FAILED only if the beam is flagged and its final relative residual is above 1e-2, or if the solve
 // broke down numerically (its squared residual norm is NaN, infinite or negative, from non-finite or huge
-// data). With mask_if_unconverged = true, a failed beam has its RFI mask cleared over the whole
-// padded block (the only way this class changes the mask), and its lookback reset to "no history".
+// data).
+//
+// FAILED FITS. If the fit of a beam fails, then the whole block counts as masked: the output is 0, the RFI mask is
+// cleared over the whole padded block (the only way in which this class changes the mask), and the next block gets no
+// lookback. This is the rule of all transforms with a joint fit (class FitWindow in JointSplineFit.hpp).
 //
 // PERSISTENT STATE. The pstate arrays hold this launch's INPUT, intensity and mask words, at the
 // last nt_node samples of the block's UNPADDED part (the samples just before the next block). So
@@ -61,8 +64,7 @@ namespace chimefrb {
 // The fit itself (geometry rules, tables, workspace, launch sequence) is in JointSplineFit.hpp,
 // which the other transforms with a joint fit share. (WeightedJointDetrender has the same fit with weights.)
 //
-// See GpuTransform in Transform.hpp for launch(). The kernels are a port of the GPU proof of concept of
-// the joint detrender (2026-12-19); see JointSplineFitKernels.cu.
+// See GpuTransform in Transform.hpp for launch().
 
 struct GpuJointDetrender : public GpuTransform
 {
@@ -72,19 +74,17 @@ private:
 public:
     // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry of the arrays launch()
     // will be given, as in GpuTransform. nt_node: the time node spacing. nfreq_intervals: equal
-    // frequency intervals. mask_if_unconverged: clear a failed beam's mask. maxiter: the most CG
-    // iterations per beam and launch, 1 .. 16; values below 16 are for tests (maxiter = 1 forces a
-    // flag on a mask that needs iterations).
+    // frequency intervals. maxiter: the most CG iterations per beam and launch, 1 .. 16; values
+    // below 16 are for tests (maxiter = 1 forces a flag on a mask that needs iterations).
     //
     // Throws on whatever GpuTransform throws on, and on the geometry rules in the class comment.
     GpuJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                       long nt_node, long nfreq_intervals, bool mask_if_unconverged, long maxiter = max_iterations);
+                      long nt_node, long nfreq_intervals, long maxiter = max_iterations);
 
     ~GpuJointDetrender();
 
     const long nt_node;
     const long nfreq_intervals;
-    const bool mask_if_unconverged;
     const long maxiter;
 
     // Derived in the constructor.
@@ -99,8 +99,7 @@ public:
     // (read them and difference them):
     //   flag_counts       launches whose solve was flagged;
     //   iteration_counts  CG iterations done, summed over launches;
-    //   failed_counts     launches whose solve failed (see the class comment), whatever
-    //                     mask_if_unconverged is;
+    //   failed_counts     launches whose solve failed (see the class comment);
     //   slow_counts       launches that did not reach the tolerance within maxiter iterations.
     ksgpu::Array<long> flag_counts;
     ksgpu::Array<long> iteration_counts;
@@ -109,7 +108,7 @@ public:
 
     PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
     PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
-    PipelineArray<char> pa_fit_scratch;     // scratch, 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<char> pa_fit_scratch;     // scratch, 1-d: FitWindowArgs::scratch
 
     void declare_arrays(PipelineContext &ctx) override;
 
@@ -117,9 +116,8 @@ public:
     // Called by GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded). Overwritten on all nt_padded samples: the data
-    //               minus the fit at valid samples, 0 at masked ones.
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a failed beam if
-    //               mask_if_unconverged.
+    //               minus the fit at good samples, 0 at masked ones.
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam whose fit has failed.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
@@ -137,12 +135,11 @@ public:
     static std::vector<std::string> stage_names();
 
 private:
-    // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
-    void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                    PipelineContext &ctx) const;
+    // The fits of a launch, and what is made of them.
+    void launch_fits(FitWindow &w, PipelineContext &ctx) const;
 
-    // The launch sequence; 'timer' may be null.
-    void _launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const;
+    FitWindowArgs _window_args(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
+                               cudaStream_t stream) const;
 };
 
 

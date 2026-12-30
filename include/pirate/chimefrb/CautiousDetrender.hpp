@@ -1,6 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_CAUTIOUS_DETRENDER_HPP
 #define _PIRATE_CHIMEFRB_CAUTIOUS_DETRENDER_HPP
 
+#include <map>
 #include <string>
 #include <vector>
 #include <utility>
@@ -16,8 +17,6 @@ namespace chimefrb {
 #if 0
 }}  // editor auto-indent
 #endif
-
-struct CdArgs;   // defined in CautiousDetrender.cu
 
 
 // CautiousDetrender: turns raw intensity into data for the dedisperser. It subtracts the baseline, fills the RFI mask with
@@ -118,7 +117,7 @@ public:
     PipelineArray<float> pa_N_out;          // (nbeams, nfreq, nt_padded/32)
 
     // Scratch. The arrays on the window have one value per 32 samples, lookback included.
-    PipelineArray<char> pa_fit_scratch;     // 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<char> pa_fit_scratch;     // 1-d: FitWindowArgs::scratch
     PipelineArray<float> pa_window_V;       // (nbeams, nfreq, nt_window/32)
     PipelineArray<float> pa_scale;          // same: the factor sqrt(N_out/Nhat)
     PipelineArray<float> pa_w2, pa_amp;     // same: see mf_launch_noise_model() in MaskFillKernels.hpp
@@ -136,18 +135,17 @@ public:
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
-    // FOR TESTS: launch(), which also returns copies of intermediate results, each a new GPU array filled on 'stream'.
+    // FOR TESTS: launch(), which also returns copies of intermediate results, each a new GPU array filled on 'stream':
+    //
+    //   vbar     (nbeams,): 0 if no channel has an estimate
+    //   w2       (nbeams, nfreq, nt_window/32): the fit's weights before the mask, Vbar/Nhat
+    //   scale    (nbeams, nfreq, nt_window/32): the factor sqrt(N_out/Nhat)
+    //   scaled   (nbeams, nfreq, nt_window): the data before the final detrend
     //
     //   force_fail  empty, or shape (nbeams,), nonzero to treat the fit of a beam as failed (the counters do not count it).
-    struct Intermediates {
-        ksgpu::Array<float> vbar;     // (nbeams,): 0 if no channel has an estimate
-        ksgpu::Array<float> w2;       // (nbeams, nfreq, nt_window/32): the fit's weights before the mask, Vbar/Nhat
-        ksgpu::Array<float> scale;    // (nbeams, nfreq, nt_window/32): the factor sqrt(N_out/Nhat)
-        ksgpu::Array<float> scaled;   // (nbeams, nfreq, nt_window): the data before the final detrend
-    };
-    Intermediates launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
-                                  PipelineContext &ctx, cudaStream_t stream,
-                                  const ksgpu::Array<int> &force_fail) const;
+    std::map<std::string, ksgpu::Array<float>> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                                               PipelineContext &ctx, cudaStream_t stream,
+                                                               const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
@@ -158,11 +156,11 @@ public:
 private:
     ksgpu::Array<float> _spectral_factor;    // (nfreq,), on the GPU: (nu/nu_mid)^(2 spectral_index)
 
-    // Checks the context's beam_ids and t0, and fills a CdArgs (what the kernels need) for one launch.
-    void _fill_args(CdArgs &c, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx) const;
+    // The fits of a launch, and what is made of them.
+    void launch_fits(FitWindow &w, PipelineContext &ctx) const;
 
-    // The launch sequence; 'timer' and 'out' may be null.
-    void _launch(CdArgs &c, cudaStream_t stream, StageTimer *timer, Intermediates *out) const;
+    FitWindowArgs _window_args(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
+                               cudaStream_t stream) const;
 };
 
 

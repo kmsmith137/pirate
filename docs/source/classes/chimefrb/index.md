@@ -265,7 +265,6 @@ transforms:
   reweighting_timescale: 400.0
   prelude_timescale: 400.0
   mask_fill_variance_floor: 0.02
-  mask_if_unconverged: true
 - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
 - {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 ```

@@ -27,8 +27,8 @@ class ReferenceWeightedJointDetrender:
 
     W has one value for every channel and 32 samples of the window, lookback included.
 
-    **Failed fits.** The fit here is exact and cannot fail, so the caller says whether to treat it as failed. Then x = 0, and
-    nothing else changes.
+    **Failed fits.** The fit here is exact and cannot fail, so the caller says whether to treat it as failed. Then the block counts as
+    masked: x = 0, and the next block gets no lookback. (WeightedJointDetrender also clears the RFI mask.)
 
     **Persistent state.** A dict with the raw data of the lookback: ``d``, the intensity (0 where it is masked), and ``m`` (bool), the
     mask. The weights of the lookback are not part of it: they are given anew for each block.
@@ -64,10 +64,12 @@ class ReferenceWeightedJointDetrender:
         (d, m) = (np.concatenate([pstate['d'], d], axis=1), np.concatenate([pstate['m'], m], axis=1))
         return (d, m, m * np.repeat(W, BLOCK, axis=1))
 
-    def next_pstate(self, d, m):
-        """The state for the next block, from d and M on the window of this one: its last ``nt_node`` samples, without the postpadding."""
+    def next_pstate(self, d, m, failed=False):
+        """The state for the next block, from d and M on the window of this one: its last ``nt_node`` samples, without the postpadding.
+
+        The mask is all False if the fit has failed."""
         look = slice(self.nt_unpadded, self.nt_unpadded + self.nt_node)
-        return dict(d=d[:, look], m=m[:, look])
+        return dict(d=d[:, look], m=m[:, look] & (not failed))
 
     def apply(self, intensity, good, W, pstate, failed=False):
         """One block of one beam.
@@ -95,4 +97,4 @@ class ReferenceWeightedJointDetrender:
         if not failed:
             (residual, _) = joint_detrend(d, X, self.nt_node, self.nfreq_intervals)      # 0 where X = 0
             x = X * residual
-        return (x[:, self.nt_node:], self.next_pstate(d, m))
+        return (x[:, self.nt_node:], self.next_pstate(d, m, failed))

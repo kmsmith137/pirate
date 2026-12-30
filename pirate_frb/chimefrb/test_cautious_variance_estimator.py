@@ -45,8 +45,8 @@ from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yam
 # And in every launch: intensity and mask are unchanged, bit for bit; V is repeated in the postpadding.
 #
 # A fit FAILS because the test says so (force_fail), because a good sample is NaN or infinite, or because the solver doesn't
-# converge (in some chains it may do one iteration only). In all cases V must be held, and the next block must be fitted
-# without a lookback. The reference works with the test's own copy of the lookback, so a wrong one shows in the sums.
+# converge (in some chains it may do one iteration only). In all cases the sums must be 0, V must be held, and the next block
+# must be fitted without a lookback. The reference works with the test's own copy of the lookback, so a wrong one shows in the sums.
 
 
 # A corrected sum of squares that overflows float32 counts as masked. With this correction, and noise of rms 1, that
@@ -147,7 +147,7 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
             look[b] = ref.next_look(d, w, fail)
             (_, ngood) = ref.squares(0*w, w)
 
-            # The running variance. (After a failure, the kernels' sums don't matter, and can be NaN.)
+            # The running variance.
             (Vr, ver) = ref.running_variance(sums[b], ngood, ve0[b], fail)
             rec['overflow'] = (not fail) and bool((sums[b] * corr > np.finfo(np.float32).max).any())
             tol = TOL_VD * EPS32 * (1 + nu)
@@ -155,9 +155,10 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
             compare('D', float((np.abs(ve[b, 1] - ver[1]) / np.maximum(ver[1], 1.0e-300)).max()), tol)
             if fail:
                 assert (V[b] == ve0[b, 0][:, None]).all(), f'variance estimator: V has changed although the fit failed, {where}'
+                assert (sums[b] == 0).all(), f'variance estimator: the sums of squares are not 0 although the fit failed, {where}'
 
             # The sums, and everything together. After a failure the reference doesn't need its fit.
-            win = None if bad else window(d, w, h, nf)
+            win = None if fail else window(d, w, h, nf)
             rec['well'] = well = (win is not None) and win.well
             sums_r = np.zeros((F, nu))
             if well:
@@ -167,7 +168,7 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
             if (well or fail) and (corr < OVERFLOW_CORRECTION):
                 state0 = state[b].copy()
                 (_, state[b]) = ref.running_variance(sums_r, ngood, state0, fail)
-                if well and (k == 0) and (b == 0):       # ReferenceCautiousVarianceEstimator.apply() is these steps
+                if (k == 0) and (b == 0) and not bad:       # ReferenceCautiousVarianceEstimator.apply() is these steps
                     (_, pstate) = ref.apply(intensity[b], good[b], dict(ref.initial_pstate(), state=state0), fail)
                     assert np.array_equal(pstate['look'], look[b]) and np.allclose(pstate['state'], state[b], rtol=1.0e-9, atol=0)
                 err2[b] += 0.0 if fail else etol**2
@@ -219,7 +220,7 @@ def _check_yaml(rng):
     assert PipelineContext(chain).has_global('V')
 
     g = (1, 64, 64, 128, 32)
-    filler = MaskFillingJointDetrender(*g, dt, 32, 1, 200.0, 400.0, 400.0, 0.02, True, 0)
+    filler = MaskFillingJointDetrender(*g, dt, 32, 1, 200.0, 400.0, 400.0, 0.02, 0)
     chain = Pipeline([filler, transform_from_yaml_dict(d, *g, dt_sample=dt)])
     _expect_raise(RuntimeError, PipelineContext, chain, match="CautiousVarianceEstimator: can't create global 'V', since MaskFillingJointDetrender")
 

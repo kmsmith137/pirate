@@ -2,9 +2,8 @@
 #define _PIRATE_CHIMEFRB_MASK_FILL_KERNELS_HPP
 
 // Kernels for the transforms that detrend a block and fill its RFI mask with noise
-// (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit whose output form is jd_out_fill or jd_out_fill_scaled
-// (JointSplineFitKernels.hpp). And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else
-// should include this.
+// (MaskFillingJointDetrender.cu, CautiousDetrender.cu): what runs before the fit after which the mask is filled.
+// And AspirationalVarianceEstimator.cu, which only uses mf_launch_median(). Internal: nothing else should include this.
 //
 // That fit has inverse-variance weights 1/Nhat, with Nhat an estimate of each channel's noise variance V that can't
 // be arbitrarily small. It is made to data to which simulated noise has been added, of variance 2 Nhat - V, which
@@ -18,7 +17,7 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct JdArgs;    // defined in JointSplineFitKernels.hpp
+struct FitGeometry;    // defined in JointSplineFit.hpp
 
 
 // A typical noise variance for each beam: vbar[b] is the median of the positive values V[b,f] over channels f, or 0
@@ -32,17 +31,21 @@ void mf_launch_median(const float *V, long beam_stride, long channel_stride, lon
 
 // For every channel and segment of 32 samples of the fit window: Nhat = max(V, variance_floor * vbar), and from it
 //
-//   w2      vbar / Nhat, the weights of the fit, for JdArgs::W
-//   amp     sqrt(3 (2 Nhat - V)), the amplitude of the added noise, for JdArgs::amp
+//   w2      vbar / Nhat, the weights of the fit
+//   amp     sqrt(3 (2 Nhat - V)), the amplitude of the added noise
 //
-// Where V = 0 (no estimate yet), Nhat = vbar. In a beam with vbar = 0, or one that has failed, w2 and amp are 0. Then
-// the fit has nothing to do, and every sample counts as masked.
+// (These are the arguments of FitWindow::fit().) Where V = 0 (no estimate yet), Nhat = vbar. In a beam with vbar = 0, w2 and
+// amp are 0. Then the fit has nothing to do, and every sample counts as masked.
 //
-// V, w2 and amp have shape (B, F, NWW), and vbar has shape (B,), in the notation of JdArgs. Besides the sizes, only
-// JdArgs::failed is read from 'a'. That array contains garbage until the first jd_launch_failure_test() of a launch, so
-// a caller that has made no fit yet must zero it.
-void mf_launch_noise_model(const JdArgs &a, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
+// V, w2 and amp have shape (nbeams, nfreq, nseg_window), and vbar has shape (nbeams,).
+void mf_launch_noise_model(const FitGeometry &g, const float *V, const float *vbar, float variance_floor, float *w2, float *amp,
                            cudaStream_t stream);
+
+
+// Copies the first n elements of every row of 'src' to the row of 'dst'. There is a row for every beam and channel. The rows have
+// 'src_stride' and 'dst_stride' elements.
+void mf_launch_copy_rows(const FitGeometry &g, float *dst, long dst_stride, const float *src, long src_stride, long n,
+                         cudaStream_t stream);
 
 
 }}  // namespace pirate::chimefrb

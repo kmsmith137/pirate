@@ -1,6 +1,5 @@
 #include "../../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
@@ -21,38 +20,13 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in MaskFillingJointDetrender.hpp. The kernels of the three fits are in
-// JointSplineFitKernels.cu; the random noise is generated there too, by the passes over the data
-// that use it. The kernels here, and the two in MaskFillKernels.cu, are what runs between the fits. They work on
-// arrays with one value per channel and 32-sample SEGMENT of the window, and test the per-beam flag 'failed'
-// (jd_failure_test()) themselves, so nothing goes through the host.
+// The algorithm is described in MaskFillingJointDetrender.hpp. The three fits are made by a FitWindow (JointSplineFit.hpp).
+// The kernels here, and those in MaskFillKernels.cu, are what runs between the fits. They work on
+// arrays with one value per channel and 32-sample SEGMENT of the window. If a fit has failed in a beam, then
+// they see a window mask that is 0.
 //
-// n'' does not appear in memory: at valid samples z = (r + n'' - fit) - n'' = r - fit, so it is
+// n'' does not appear in memory: at good samples z = (r + n'' - fit) - n'' = r - fit, so it is
 // only needed inside the sums over the data of fit 2.
-
-
-// What the kernels need for one launch, passed by value. Notation as in JdArgs: B, F, FR beams,
-// channels and mask channels; NWW = segments of the window; HT = nt_node.
-struct MfArgs
-{
-    JdArgs jd;            // the fits' arguments: geometry, the transform's arrays, the fits' scratch
-    float var_weight, w_clamp;
-    float variance_floor;
-    unsigned long long *floored_counts;    // (B,)
-
-    // Pstate (the fits' saved_look and saved_mask are in 'jd').
-    float *state;             // (B, 3, F): V, D, W at the block end
-    float *saved_V, *saved_W; // (B, F, HT/32): V and W on the lookback
-
-    // Globals: the part of V and W that belongs to the padded block.
-    float *block_V, *block_W; // (B, F, nt_padded/32)
-
-    // Scratch.
-    float *V, *W;         // (B, F, NWW)
-    float *w2;            // (B, F, NWW): fit 2's weights, before the mask (mf_launch_noise_model())
-    float *amp;           // (B, F, NWW): the amplitude of n'', sqrt(3 x variance)
-    float *vbar;          // (B,): 0 if no channel has an estimate
-};
 
 
 // -------------------------------------------------------------------------------------------------
@@ -60,53 +34,58 @@ struct MfArgs
 // Kernels
 
 
-// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1 (in the
-// intensity) on the unpadded block, one 32-sample segment after another: lane = sample. Updates
+// Warp = one channel of one beam. Bonsai's running estimates over the residual of fit 1
+// on the unpadded block, one 32-sample segment after another: lane = sample. Updates
 // 'state', and writes V and W for the whole window: on the lookback from saved_V and saved_W, on the block as
 // they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
-__global__ void __launch_bounds__(1024) mf_estimator(const MfArgs m)
+//
+//   mask               (nbeams, nfreq_rfi, nseg_window): the window's mask
+//   r                  (nbeams, nfreq, nt_padded): the residual
+//   saved_V, saved_W   (nbeams, nfreq, nseg_look)
+//   state              (nbeams, 3, nfreq): V, D, W at the block end
+//   Vout, Wout         (nbeams, nfreq, nseg_window)
+__global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const uint *mask, const float *r, const float *saved_V,
+                                                     const float *saved_W, float *state, float *Vout, float *Wout,
+                                                     const float var_weight, const float w_clamp)
 {
-    const JdArgs &a = m.jd;
     const int ib = blockIdx.y, f = blockIdx.x * blockDim.y + threadIdx.y, lane = threadIdx.x;
-    if (f >= a.nfreq)
+    if (f >= g.nfreq)
         return;
 
-    const int nl = a.ht / 32, nu = a.nt_unpadded / 32;      // segments of the lookback, and of the unpadded block
-    const int rf = a.nfreq / a.nfreq_rfi;
-    const bool failed = (a.failed[ib] != 0);
+    const int nl = g.nseg_look, nu = g.nseg_unpadded;
+    const int rf = g.nfreq / g.nfreq_rfi;
 
     // Per-warp offsets: one row of each array.
-    const float *r = a.intensity + ((long)ib * a.nfreq + f) * a.nt_padded;
-    const uint *mw = a.mw + ((long)ib * a.nfreq_rfi + f/rf) * a.nww;
-    const float *pv = m.saved_V + ((long)ib * a.nfreq + f) * nl;
-    const float *pw = m.saved_W + ((long)ib * a.nfreq + f) * nl;
-    float *Vout = m.V + ((long)ib * a.nfreq + f) * a.nww;
-    float *Wout = m.W + ((long)ib * a.nfreq + f) * a.nww;
-    float *state = m.state + (long)ib * 3 * a.nfreq + f;
+    mask += ((long)ib * g.nfreq_rfi + f/rf) * g.nseg_window;
+    r += ((long)ib * g.nfreq + f) * g.nt_padded;
+    saved_V += ((long)ib * g.nfreq + f) * nl;
+    saved_W += ((long)ib * g.nfreq + f) * nl;
+    Vout += ((long)ib * g.nfreq + f) * g.nseg_window;
+    Wout += ((long)ib * g.nfreq + f) * g.nseg_window;
+    state += (long)ib * 3 * g.nfreq + f;
 
-    float V = state[0], D = state[a.nfreq], W = state[2L*a.nfreq];
+    float V = state[0], D = state[g.nfreq], W = state[2L*g.nfreq];
 
     // Lane s % 32 keeps the values of segment s, and the warp stores 32 segments at once.
     float vk = 0.0f, wk = 0.0f;
-    for (int s = 0; s < a.nww; s++) {
+    for (int s = 0; s < g.nseg_window; s++) {
         const bool mine = ((s & 31) == lane);
         if (s < nl) {
-            if (mine) { vk = pv[s]; wk = pw[s]; }
+            if (mine) { vk = saved_V[s]; wk = saved_W[s]; }
         }
         else {
             if (s < nl + nu) {
                 // The residual of a masked sample is not read. A segment whose sum of squares is not finite
-                // (only a beam whose fit failed has one, or data near the float32 limit) counts as masked: a NaN
-                // would stay in V for good. The test is on the bits, since -use_fast_math is on.
-                const uint mask = failed ? 0u : mw[s];
-                const float x = ((mask >> lane) & 1u) ? r[32*(s - nl) + lane] : 0.0f;
+                // (data near the float32 limit) counts as masked: a NaN would stay in V for good. The test is on
+                // the bits, since -use_fast_math is on.
+                const float x = ((mask[s] >> lane) & 1u) ? r[32*(s - nl) + lane] : 0.0f;
                 const float Sv = warp_sum(x * x);
                 const bool finite = (__float_as_uint(Sv) & 0x7f800000u) != 0x7f800000u;
-                bonsai_update(V, D, W, finite ? float(__popc(mask)) : 0.0f, finite ? Sv : 0.0f, m.var_weight, m.w_clamp);
+                bonsai_update(V, D, W, finite ? float(__popc(mask[s])) : 0.0f, finite ? Sv : 0.0f, var_weight, w_clamp);
             }
             if (mine) { vk = V; wk = W; }
         }
-        if (((s & 31) == 31) || (s == a.nww - 1)) {
+        if (((s & 31) == 31) || (s == g.nseg_window - 1)) {
             const int s2 = (s & ~31) + lane;
             if (s2 <= s) { Vout[s2] = vk; Wout[s2] = wk; }
         }
@@ -114,55 +93,37 @@ __global__ void __launch_bounds__(1024) mf_estimator(const MfArgs m)
 
     if (lane == 0) {
         state[0] = V;
-        state[a.nfreq] = D;
-        state[2L*a.nfreq] = W;
+        state[g.nfreq] = D;
+        state[2L*g.nfreq] = W;
     }
-}
-
-
-// Warp = one mask channel of one beam. Fit 3's window mask: every sample is valid, and a mask channel
-// is alive if W > 0 anywhere in it. (Samples with W = 0 drop out of the fit by their weight.)
-__global__ void __launch_bounds__(128) mf_outer_window(const MfArgs m)
-{
-    const JdArgs &a = m.jd;
-    const int ib = blockIdx.y, F = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
-    if (F >= a.nfreq_rfi)
-        return;
-    const int rf = a.nfreq / a.nfreq_rfi;
-    const float *W = m.W + ((long)ib * a.nfreq + (long)F * rf) * a.nww;      // rf consecutive rows
-    uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
-    bool any = false;
-    for (int s = lane; s < a.nww; s += 32) {
-        mw[s] = 0xffffffffu;
-        for (int i = 0; i < rf; i++)
-            any = any || (W[(long)i * a.nww + s] > 0.0f);
-    }
-    any = __any_sync(~0u, any);
-    if (lane == 0)
-        a.alive[(long)ib * a.nfreq_rfi + F] = any ? 1 : 0;
 }
 
 
 // Warp = one channel of one beam. V and W of the next lookback into saved_V and saved_W, and the count of
-// channels at the variance floor at the block end.
-__global__ void __launch_bounds__(128) mf_epilogue(const MfArgs m)
+// channels at the variance floor at the block end. The arrays are those of mf_estimator(), and vbar, floored_counts have
+// shape (nbeams,).
+__global__ void __launch_bounds__(128) mf_epilogue(const FitGeometry g, const float *V, const float *W, const float *state,
+                                                   const float *vbar, const float variance_floor, float *saved_V, float *saved_W,
+                                                   long *floored_counts)
 {
-    const JdArgs &a = m.jd;
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
-    if (f >= a.nfreq)
+    if (f >= g.nfreq)
         return;
-    const int nl = a.ht / 32;
-    const long row = ((long)ib * a.nfreq + f) * a.nww + a.nt_unpadded / 32;    // window segment of block sample U - HT
-    float *pv = m.saved_V + ((long)ib * a.nfreq + f) * nl;
-    float *pw = m.saved_W + ((long)ib * a.nfreq + f) * nl;
+
+    // Per-warp offsets: one row of each array. The next lookback ends with the unpadded block.
+    const int nl = g.nseg_look;
+    V += ((long)ib * g.nfreq + f) * g.nseg_window + g.nseg_unpadded;
+    W += ((long)ib * g.nfreq + f) * g.nseg_window + g.nseg_unpadded;
+    saved_V += ((long)ib * g.nfreq + f) * nl;
+    saved_W += ((long)ib * g.nfreq + f) * nl;
     for (int s = lane; s < nl; s += 32) {
-        pv[s] = m.V[row + s];
-        pw[s] = m.W[row + s];
+        saved_V[s] = V[s];
+        saved_W[s] = W[s];
     }
     if (lane == 0) {
-        const float V = m.state[(long)ib * 3 * a.nfreq + f];
-        if ((V > 0.0f) && (V < m.variance_floor * m.vbar[ib]))
-            atomicAdd(m.floored_counts + ib, 1ULL);
+        const float v = state[(long)ib * 3 * g.nfreq + f];
+        if ((v > 0.0f) && (v < variance_floor * vbar[ib]))
+            atomicAdd(reinterpret_cast<unsigned long long *>(floored_counts + ib), 1ULL);
     }
 }
 
@@ -186,8 +147,7 @@ static double _checked_floor(double x)
 MaskFillingJointDetrender::MaskFillingJointDetrender(
     long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_,
     long nt_node_, long nfreq_intervals_, double variance_timescale_, double reweighting_timescale_,
-    double prelude_timescale_, double mask_fill_variance_floor_, bool mask_if_unconverged_, uint64_t seed_,
-    long maxiter_) :
+    double prelude_timescale_, double mask_fill_variance_floor_, uint64_t seed_, long maxiter_) :
     GpuTransform("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
     _fit("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
          nfreq_intervals_, maxiter_),
@@ -199,7 +159,6 @@ MaskFillingJointDetrender::MaskFillingJointDetrender(
     reweighting_timescale(reweighting_timescale_),
     prelude_timescale(prelude_timescale_),
     mask_fill_variance_floor(_checked_floor(mask_fill_variance_floor_)),
-    mask_if_unconverged(mask_if_unconverged_),
     seed(seed_),
     maxiter(maxiter_),
     var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_)),
@@ -232,8 +191,7 @@ void MaskFillingJointDetrender::declare_arrays(PipelineContext &ctx)
     pa_block_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
     pa_block_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 
-    JdArgs unused;
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
+    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
     pa_V = add_scratch<float> (ctx, "V", {nbeams, nfreq, nt_window/32});
     pa_W = add_scratch<float> (ctx, "W", {nbeams, nfreq, nt_window/32});
     pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nt_window/32});
@@ -242,197 +200,108 @@ void MaskFillingJointDetrender::declare_arrays(PipelineContext &ctx)
 }
 
 
-void MaskFillingJointDetrender::_fill_args(MfArgs &m, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx) const
-{
-    BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
-    for (long b = 1; b < nbeams; b++)
-        if (ctx.beam_ids[b] != ctx.beam_ids[0] + b)
-            throw runtime_error(class_name + ".launch(): expected PipelineContext.beam_ids to be consecutive");
-
-    m = MfArgs();
-    JdArgs &a = m.jd;
-    _fit.init_args(a, intensity.data, rfi_mask.data, ctx[pa_saved_look].data, ctx[pa_saved_mask].data);
-    _fit.set_scratch(a, ctx[pa_fit_scratch].data);
-
-    // A failure takes effect with mask_if_unconverged, and a numerical breakdown (jd_flag_nan) always does.
-    a.mask_if_unconverged = mask_if_unconverged ? 1 : 0;
-    a.nan_takes_effect = 1;
-    a.out_look = 1;
-
-    // The random field, at the window's first sample. Before the time origin the values do not
-    // matter: the lookback is empty at the start of a stream (V = 0).
-    a.key = make_uint2(uint(seed), uint(seed >> 32));
-    a.beam_id = uint(ctx.beam_ids[0]);
-    a.s0 = ctx.t0 - nt_node;
-
-    static_assert(sizeof(long) == sizeof(unsigned long long));
-    a.flag_counts = reinterpret_cast<unsigned long long *>(flag_counts.data);
-    a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
-    a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
-    a.ncount = 2;
-
-    m.var_weight = float(var_weight);
-    m.w_clamp = float(w_clamp);
-    m.variance_floor = float(mask_fill_variance_floor);
-    m.floored_counts = reinterpret_cast<unsigned long long *>(floored_counts.data);
-
-    m.state = ctx[pa_state].data;
-    m.saved_V = ctx[pa_saved_V].data;
-    m.saved_W = ctx[pa_saved_W].data;
-    m.block_V = ctx[pa_block_V].data;
-    m.block_W = ctx[pa_block_W].data;
-
-    m.V = ctx[pa_V].data;
-    m.W = ctx[pa_W].data;
-    m.w2 = ctx[pa_w2].data;
-    m.amp = ctx[pa_amp].data;
-    m.vbar = ctx[pa_vbar].data;
-    a.V = m.V;
-}
-
-
-// For launch_for_test(): the window's data, from the lookback in scratch and the block.
-static Array<float> _copy_window(const JdArgs &a, cudaStream_t stream)
-{
-    Array<float> ret({a.nbeams, a.nfreq, a.ntw}, af_gpu);
-    const long rows = (long)a.nbeams * a.nfreq, sf = sizeof(float);
-    CUDA_CALL(cudaMemcpy2DAsync(ret.data, a.ntw * sf, a.look, a.ht * sf, a.ht * sf, rows, cudaMemcpyDeviceToDevice, stream));
-    CUDA_CALL(cudaMemcpy2DAsync(ret.data + a.ht, a.ntw * sf, a.intensity, a.nt_padded * sf, a.nt_padded * sf, rows,
-                                cudaMemcpyDeviceToDevice, stream));
-    return ret;
-}
-
-static Array<float> _copy(const float *src, initializer_list<long> shape, cudaStream_t stream)
-{
-    Array<float> ret(shape, af_gpu);
-    CUDA_CALL(cudaMemcpyAsync(ret.data, src, ret.size * sizeof(float), cudaMemcpyDeviceToDevice, stream));
-    return ret;
-}
-
-
-// The rows of 'src' without the lookback: from the window's segments, (B, F, NWW), to the padded block's.
-static void _copy_block(float *dst, const float *src, const JdArgs &a, cudaStream_t stream)
-{
-    const long sf = sizeof(float), n = a.nt_padded / 32;
-    CUDA_CALL(cudaMemcpy2DAsync(dst, n * sf, src + a.ht / 32, a.nww * sf, n * sf, (long)a.nbeams * a.nfreq,
-                                cudaMemcpyDeviceToDevice, stream));
-}
-
-
 static inline int cdiv(long n, long d) { return int((n + d - 1) / d); }
 
 
-void MaskFillingJointDetrender::_launch(MfArgs &m, cudaStream_t stream, StageTimer *timer, Intermediates *out) const
+void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
 {
-    JdArgs &a = m.jd;
-    auto mark = [timer](const char *prefix, const char *stage) {
-        if (timer) {
-            timer->prefix = "";
-            timer->mark(stage);
-            timer->prefix = prefix;      // for the stages that follow, inside JointSplineFit::solve()
-        }
-    };
-    auto mark_in = [timer](const char *stage) { if (timer) timer->mark(stage); };
-    if (timer)
-        timer->prefix = "fit1.";
+    const FitGeometry &g = w.geometry;
+    const Array<float> V = ctx[pa_V], W = ctx[pa_W], w2 = ctx[pa_w2], amp = ctx[pa_amp], vbar = ctx[pa_vbar];
+    const Array<float> state = ctx[pa_state], saved_V = ctx[pa_saved_V], saved_W = ctx[pa_saved_W];
 
-    // Before anything overwrites the intensity: the next lookback is the raw input.
-    _fit.swap_lookback(a, stream);
-
-    // Fit 1, weights 1 (and the mask). The residual replaces the data, on the lookback too.
-    _fit.solve(a, stream, timer);
-    a.out_mode = jd_out_residual;
-    _fit.write_output(a, stream);
-    mark_in("pass2");
-    jd_launch_failure_test(a, 0, stream);
-    if (out)
-        out->r = _copy_window(a, stream);
+    // Fit 1, weights 1. The residual replaces the data.
+    w.fit();
+    w.write({.lookback = true});
+    w.keep_data("r");
 
     // The estimator runs 32 warps per block, as BonsaiMaskFillingKernel does.
-    mf_estimator<<< dim3(cdiv(nfreq, 32), nbeams), dim3(32, 32), 0, stream >>> (m);
+    mf_estimator<<< dim3(cdiv(nfreq, 32), nbeams), dim3(32, 32), 0, w.stream >>>
+        (g, w.mask(), w.data(), saved_V.data, saved_W.data, state.data, V.data, W.data, float(var_weight), float(w_clamp));
     CUDA_PEEK("mf_estimator");
-    mark("", "estimator");
-    mf_launch_median(m.state, 3*nfreq, 1, nbeams, nfreq, m.vbar, stream);       // the first row of 'state' is V
-    mf_launch_noise_model(a, m.V, m.vbar, m.variance_floor, m.w2, m.amp, stream);
-    mark("fit2.", "noise_model");
+    w.mark("estimator");
+    mf_launch_median(state.data, 3*nfreq, 1, nbeams, nfreq, vbar.data, w.stream);       // the first row of 'state' is V
+    mf_launch_noise_model(g, V.data, vbar.data, float(mask_fill_variance_floor), w2.data, amp.data, w.stream);
+    w.mark("noise_model");
 
-    // Fit 2, on the residual plus n'' (added on the fly by pass 1). The failure test comes before the
-    // fill, which needs its result.
-    a.W = m.w2;
-    a.W_beam_stride = nfreq * a.nww;
-    a.amp = m.amp;
-    _fit.solve(a, stream, timer);
-    a.amp = nullptr;
-    jd_launch_failure_test(a, 1, stream);
-    a.out_mode = jd_out_fill;
-    _fit.write_output(a, stream);
-    mark("fit3.", "fill");
-    if (out)
-        out->z = _copy_window(a, stream);
+    // Fit 2, on the residual plus n''.
+    w.fit(w2, amp);
+    w.write({.fill_variance = V, .lookback = true});
+    w.keep_data("z");
 
-    // Fit 3, on z: weights W, no RFI mask, in one pass.
-    mf_outer_window<<< dim3(cdiv(nfreq_rfi, 4), nbeams), 128, 0, stream >>> (m);
-    CUDA_PEEK("mf_outer_window");
-    a.W = m.W;
-    a.one_pass = 1;
-    _fit.solve(a, stream, timer);
-    a.out_mode = jd_out_weighted;
-    a.out_look = 0;
-    _fit.write_output(a, stream);
-    mark_in("pass2");
+    // Fit 3, on z: weights W, no RFI mask, without iteration.
+    w.use_all_samples();
+    w.fit_sequential(W);
+    w.write({.scale = W});
 
-    mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, stream >>> (m);
+    // For the next launch, and the globals: the padded block's part of V and W.
+    mf_epilogue<<< dim3(cdiv(nfreq, 4), nbeams), 128, 0, w.stream >>>
+        (g, V.data, W.data, state.data, vbar.data, float(mask_fill_variance_floor), saved_V.data, saved_W.data, floored_counts.data);
     CUDA_PEEK("mf_epilogue");
-    jd_launch_clear_failed(a, stream);
-    _copy_block(m.block_V, m.V, a, stream);
-    _copy_block(m.block_W, m.W, a, stream);
-    mark("", "epilogue");
+    mf_launch_copy_rows(g, ctx[pa_block_V].data, g.nseg_padded, V.data + g.nseg_look, g.nseg_window, g.nseg_padded, w.stream);
+    mf_launch_copy_rows(g, ctx[pa_block_W].data, g.nseg_padded, W.data + g.nseg_look, g.nseg_window, g.nseg_padded, w.stream);
+    w.mark("epilogue");
 
-    if (out) {
-        out->V = _copy(m.V, {nbeams, nfreq, nt_window/32}, stream);
-        out->W = _copy(m.W, {nbeams, nfreq, nt_window/32}, stream);
-        out->w2 = _copy(m.w2, {nbeams, nfreq, nt_window/32}, stream);
-        out->vbar = _copy(m.vbar, {nbeams}, stream);
-    }
+    w.keep("V", V);
+    w.keep("W", W);
+    w.keep("w2", w2);
+    w.keep("vbar", vbar);
+}
+
+
+FitWindowArgs MaskFillingJointDetrender::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
+{
+    // First of all: this throws if the context doesn't say which block it is.
+    const FitNoise noise = FitNoise::from_context(class_name, seed, nbeams, ctx);
+
+    FitWindowArgs ret;
+    ret.intensity = intensity;
+    ret.rfi_mask = rfi_mask;
+    ret.stream = stream;
+    ret.saved_look = ctx[pa_saved_look];
+    ret.saved_mask = ctx[pa_saved_mask];
+    ret.scratch = ctx[pa_fit_scratch];
+    ret.flag_counts = flag_counts;
+    ret.iteration_counts = iteration_counts;
+    ret.failed_counts = failed_counts;
+    ret.noise = noise;
+    return ret;
 }
 
 
 void MaskFillingJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    MfArgs m;
-    _fill_args(m, intensity, rfi_mask, ctx);
-    _launch(m, stream, nullptr, nullptr);
+    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
+    launch_fits(w, ctx);
+    w.finish();
 }
 
 
-MaskFillingJointDetrender::Intermediates
-MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                           cudaStream_t stream, const Array<int> &force_fail) const
+map<string, Array<float>> MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+                                                                     cudaStream_t stream, const Array<int> &force_fail) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    if (force_fail.size > 0) {
-        xassert_shape_eq(force_fail, ({nbeams, 2}));
-        xassert(force_fail.is_fully_contiguous() && force_fail.on_gpu());
-    }
+    map<string, Array<float>> kept;
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.kept = &kept;
+    args.force_fail = force_fail;
 
-    MfArgs m;
-    _fill_args(m, intensity, rfi_mask, ctx);
-    m.jd.force_fail = (force_fail.size > 0) ? force_fail.data : nullptr;
-    Intermediates out;
-    _launch(m, stream, nullptr, &out);
-    return out;
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
+    return kept;
 }
 
 
-vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                       cudaStream_t stream) const
+vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    MfArgs m;
-    _fill_args(m, intensity, rfi_mask, ctx);
-
     StageTimer timer(stream);
-    _launch(m, stream, &timer, nullptr);
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.timer = &timer;
+
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
     xassert(timer.names == stage_names());
     return timer.finish();
 }
@@ -440,12 +309,14 @@ vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, 
 
 vector<string> MaskFillingJointDetrender::stage_names()
 {
-    // The lookback swap is part of fit1.prologue, the failure tests of the stage after them.
-    return { "fit1.prologue", "fit1.setup", "fit1.factor", "fit1.pass1", "fit1.solve", "fit1.pass2",
-             "estimator", "noise_model",
-             "fit2.prologue", "fit2.setup", "fit2.factor", "fit2.pass1", "fit2.solve", "fill",
-             "fit3.prologue", "fit3.setup", "fit3.factor", "fit3.pass1", "fit3.solve", "fit3.pass2",
-             "epilogue" };
+    vector<string> ret;
+    auto add = [&](const vector<string> &names) { ret.insert(ret.end(), names.begin(), names.end()); };
+    add(FitWindow::stage_names(1));
+    add({ "estimator", "noise_model" });
+    add(FitWindow::stage_names(2));
+    add(FitWindow::stage_names(3));
+    add({ "epilogue", "finish" });
+    return ret;
 }
 
 
@@ -459,7 +330,7 @@ void MaskFillingJointDetrender::time_selected()
     // 16-sample run, 10% of the mask channels dead); random data with a different variance in every
     // channel (over a factor of 10). The first launches are a warm-up, which also gives V and W values.
     const long B = 1, F = 16384, C = 1024, U = 4096, P = 1024, T = U + P, niter = 20;
-    MaskFillingJointDetrender det(B, F, C, U, P, 0.98304e-3, 512, 6, 200.0, 400.0, 400.0, 0.02, true, 137);
+    MaskFillingJointDetrender det(B, F, C, U, P, 0.98304e-3, 512, 6, 200.0, 400.0, 400.0, 0.02, 137);
 
     PipelineContext ctx(det);
     ctx.allocate();
@@ -506,7 +377,7 @@ void MaskFillingJointDetrender::time_selected()
     double sum = 0.0;
     stringstream ss;
     for (size_t s = 0; s < names.size(); s++) {
-        ss << (((s % 7) == 0) ? "\n       " : " ") << " " << names[s] << " " << (tot[s] / nt);
+        ss << (((s % 8) == 0) ? "\n       " : " ") << " " << names[s] << " " << (tot[s] / nt);
         sum += tot[s] / nt;
     }
     cout << "\nMaskFillingJointDetrender::time_selected()\n"

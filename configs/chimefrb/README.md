@@ -106,7 +106,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
    detrenders: a `GpuPolynomialDetrender`, followed by a `GpuSplineDetrender`. Replace the two lines by this one:
 
    ```
-   - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6, mask_if_unconverged: false}
+   - {class_name: GpuJointDetrender, nt_node: 512, nfreq_intervals: 6}
    ```
 
    It fits smooth splines in time and in frequency together, where the two old detrenders work one after the other. The
@@ -115,7 +115,6 @@ says how they were tested, and what they cost: some bright pulses, and most of t
    - `nt_node: 512`, the distance between the nodes of the splines in time, in samples. A slow variation in time is then
      suppressed by half (in power) at the same frequency as by the old polynomials (degree 4, on 1024 samples), within 1%.
    - `nfreq_intervals: 6`: the splines in frequency are those of the old spline detrender (`nbins: 6`).
-   - `mask_if_unconverged: false`: if the fit fails, its result is used anyway. (`true` would mask the whole block.)
 
 2. At the end of the list, insert four lines before the `RfiMaskExtractor`, in this order:
 
@@ -153,7 +152,6 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
 | | `prelude_timescale: 400.0` | equal to `reweighting_timescale`: the weights take this long to settle at the start of a run |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
-| | `mask_if_unconverged: true` | a block whose fit fails is treated as fully masked |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
 | `ChimeDedisperser` | `output_variance: true` | required by `BonsaiSnrmapWeights` |
 | | `normalized_mean_square: false` | see below |
@@ -174,8 +172,8 @@ detrended, so the variance of the output depends a little on how much is masked.
 **When to use it.** To see what `MaskFillingJointDetrender` changes.
 
 **How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the `MaskFillingJointDetrender` by two transforms: a
-`GpuJointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The two other
-parameters of `MaskFillingJointDetrender` have no counterpart.
+`GpuJointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The parameter
+`mask_fill_variance_floor` of `MaskFillingJointDetrender` has no counterpart.
 
 ### `pipeline_fake_bonsai_original.yml`
 

@@ -380,7 +380,7 @@ def test(args):
             chimefrb_jd_tests.test_reference_joint_detrender(i)
             chimefrb_jd_tests.test_gpu_joint_detrender(i)
             chimefrb_jd_tests.test_joint_detrender_kernels(i)
-            chimefrb_jd_tests.test_joint_fit_output_forms(i)
+            chimefrb_jd_tests.test_fit_window(i)
             chimefrb_jd_tests.test_joint_detrender_large(i)
             chimefrb_jsf_tests.test_joint_spline_fit(i)
             chimefrb_fc_tests.test_fit_cases(i)

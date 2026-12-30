@@ -18,6 +18,9 @@ a test of its own ('test --varmap', test_detrender_loss_table.py).
      similar to that of the file, all weights settle at the values that the file implies.
 
   5. The yaml form, the refusals, and the tables that are kept from one instance to the next (_test_yaml, _test_refusals).
+
+  6. A failed fit of the detrender (_test_failed_fits), in every iteration. The three transforms of the aspirational pipeline, on noise. If the
+     fit of the detrender fails, then the weights are those for a block that is completely masked.
 """
 
 import os
@@ -26,7 +29,7 @@ import tempfile
 import numpy as np
 import yaml
 
-from . import Pipeline
+from . import AspirationalVarianceEstimator, Pipeline, WeightedJointDetrender
 from ..fast_varmap import compute_detrender_free_varcoarse
 from ..pirate_pybind11 import DedispersionConfig, PrimaryTree
 from ..utils import atomic_print
@@ -38,7 +41,7 @@ from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeigh
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context
-from .utils import pack_rfi_mask, transform_from_yaml_dict
+from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict
 
 
 CHIME_CORRELATION = [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
@@ -53,11 +56,14 @@ def _set_weights_grid(config, wt_dm, nt):
     return config
 
 
-def _random_small_config(rng):
-    """A random config that AspirationalSnrmapWeights accepts, with so few channels that plain loops are not too slow."""
+def _random_small_config(rng, nfreq=None):
+    """A random config that AspirationalSnrmapWeights accepts, with so few channels that plain loops are not too slow.
 
+    The number of channels is 'nfreq', or random (64 to 512)."""
+
+    nfreq = 16 * rng.integers(4, 33) if (nfreq is None) else nfreq
     big = _random_map_config(rng)                                    # tree rank 12: only its trees and subbands are used
-    config = _map_config(12, 16 * rng.integers(4, 33), big.frequency_subband_counts, [t.max_width for t in big.primary_trees],
+    config = _map_config(12, nfreq, big.frequency_subband_counts, [t.max_width for t in big.primary_trees],
                          [t.num_early_triggers for t in big.primary_trees])
     config.toplevel_tree_rank = int(rng.integers(10 if (len(big.frequency_subband_counts) > 3) else 9, 12))
     return _set_weights_grid(config, int(rng.choice([8, 16, 32])), 512 * int(rng.choice([1, 2, 4])))
@@ -539,6 +545,58 @@ def _test_refusals(rng):
     _expect_raise(RuntimeError, stream.launch, *block, 2, match='expected ctx.iblock=1, got 2')
 
 
+####################################   6. a failed fit of the detrender   ####################################
+
+
+def _test_failed_fits(rng):
+    """Test 6 (module docstring), one random run. Returns a summary string.
+
+    The fits of random blocks are treated as failed. A second pipeline gets the same data, but instead, the test clears the RFI mask of these
+    blocks before the detrender."""
+    import cupy as cp
+
+    nfreq = 64 * int(rng.integers(2, 9))
+    config = _random_small_config(rng, nfreq)
+    nt = int(config.time_samples_per_chunk)
+    nt_node = nt // int(rng.choice([4, 8]))
+    geometry = (1, nfreq, nfreq // int(rng.choice([1, 16])), nt, nt_node * int(rng.integers(1, 3)))
+    splines = dict(nt_node=nt_node, nfreq_intervals=int(rng.integers(1, 7)))
+    files = _Files(rng, config)
+
+    def make():
+        estimator = AspirationalVarianceEstimator(*geometry, dt_sample=CHIME_DT_SAMPLE, nt_lookback=nt_node, max_drift=2.0, max_sigma=0.3, min_V_local=0.1,
+                                                  min_V_band=0.0003, alpha=-1.0, prelude_timescale=0.0, freq_range=tuple(config.zone_freq_edges))
+        ts = (estimator, WeightedJointDetrender(*geometry, **splines),
+              AspirationalSnrmapWeights(*geometry, config, **splines, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
+        return (ts, make_context(Pipeline(list(ts))))
+
+    runs = [make(), make()]
+    longest = max(int(x.first_cell.max()) for x in runs[0][0][2].tables.trees) * 512
+    nblocks = min(-(-longest // nt), 24) + int(rng.integers(1, 4))
+    fail = rng.random(nblocks) < 0.3
+    rms = 10**rng.uniform(-1, 1, size=(1, nfreq, 1)) * (rng.random((1, nfreq, 1)) > 0.1)       # some channels are dead
+    npositive = 0
+    for k in range(nblocks):
+        intensity = cp.asarray(rms * rng.normal(size=(1, nfreq, nt + geometry[4])), dtype=cp.float32)
+        good = cp.asarray(pack_rfi_mask(rng.random((1, geometry[2], nt + geometry[4])) < 0.8))
+        weights = []
+        for (((estimator, detrender, snrmap_weights), ctx), forced) in zip(runs, (True, False)):
+            (x, m) = (intensity.copy(), good.copy())
+            (ctx.iblock, ctx.is_prelude) = (k, False)
+            estimator.launch(x, m, ctx)
+            if fail[k] and not forced:
+                m[:] = 0
+            detrender.launch_for_test(x, m, ctx, [int(fail[k] and forced)])
+            assert bool((x == 0).all()) == bool(fail[k]), f'{geometry}: the output of block {k}, {fail=}'
+            snrmap_weights.launch(x, m, ctx)
+            weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])
+        for (a, b) in zip(*weights):
+            assert np.all(np.isfinite(a)) and np.all(a >= 0), f'{geometry}: weights after a failed fit, block {k}, {fail=}'
+            assert np.allclose(a, b, rtol=1.0e-5, atol=0), f'{geometry}: a failed fit is not the same as a masked block, block {k}, {fail=}'
+            npositive += np.sum(a > 0)
+    return f'{nfreq=}, {nblocks} blocks of {nt} samples, {fail.sum()} failed fits: {npositive} positive weights'
+
+
 ####################################   entry point   ####################################
 
 
@@ -548,7 +606,7 @@ def test_aspirational_snrmap_weights(iteration=0, rng=None):
     rng = _default_rng(rng)
     messages = [_test_against_loops(rng)]
     (stream, files) = _medium_size_stream(rng)
-    messages += [_test_tables(rng, stream, files), _test_burst(rng, stream)]
+    messages += [_test_tables(rng, stream, files), _test_burst(rng, stream), _test_failed_fits(rng)]
     if iteration % 10 == 0:
         _test_yaml(rng)
     if iteration == 0:

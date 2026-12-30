@@ -1,11 +1,15 @@
 #include "../../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
+#include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
+#include "../../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../../include/pirate/chimefrb/Transform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
 
 #include <cmath>
 #include <limits>
+#include <cstring>
+#include <functional>
 #include <sstream>
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/rand_utils.hpp>
@@ -61,7 +65,7 @@ void StageTimer::_record()
 void StageTimer::mark(const string &stage)
 {
     _record();
-    names.push_back(prefix + stage);
+    names.push_back(stage);
 }
 
 vector<double> StageTimer::finish() const
@@ -201,25 +205,26 @@ static long _nrow_stride(long nfreq, long nif)
     return align_up(nfreq/16 + 32*nif + 4, 32L);
 }
 
-JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
                                long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter, long maxiter_limit) :
-    JointSplineFit(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
-                   _maxiter_settings(class_name, maxiter, maxiter_limit), maxiter_limit)
+    JointSplineFit(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
+                   _maxiter_settings(class_name_, maxiter, maxiter_limit), maxiter_limit)
 { }
 
 
-JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
                                long nt_postpadding_, long nt_node_, long nfreq_intervals_,
                                const JointSplineFitSettings &settings_, long default_max_iterations) :
+    class_name(class_name_),
     nbeams(nbeams_),
     nfreq(nfreq_),
     nfreq_rfi(nfreq_rfi_),
     nt_unpadded(nt_unpadded_),
     nt_padded(nt_unpadded_ + nt_postpadding_),
-    nt_node(_checked_nt_node(class_name, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
+    nt_node(_checked_nt_node(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
                              nfreq_intervals_)),
     nfreq_intervals(nfreq_intervals_),
-    settings(_checked_settings(class_name, settings_, default_max_iterations)),
+    settings(_checked_settings(class_name_, settings_, default_max_iterations)),
     nt_window(nt_node_ + nt_padded),
     nint_t(nt_window / nt_node_),
     nrow_stride(_nrow_stride(nfreq_, nfreq_intervals_))
@@ -323,7 +328,14 @@ JointSplineFit::JointSplineFit(const string &class_name, long nbeams_, long nfre
 
 // -------------------------------------------------------------------------------------------------
 //
-// One launch
+// What a launch needs
+
+
+long JointSplineFit::scratch_nbytes() const
+{
+    JdArgs unused;
+    return set_scratch(unused, nullptr);
+}
 
 
 // See JdArgs in JointSplineFitKernels.hpp for the arrays.
@@ -379,7 +391,7 @@ long JointSplineFit::set_scratch(JdArgs &a, char *base) const
 
 void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *saved_look, uint *saved_mask) const
 {
-    a = JdArgs();     // zeroes everything not set below: a full solve, no noise, output mode jd_out_residual
+    a = JdArgs();     // zeroes everything not set below: no noise, no counters
 
     a.nbeams = int(nbeams);
     a.nfreq = int(nfreq);
@@ -424,16 +436,10 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
 }
 
 
-void JointSplineFit::swap_lookback(const JdArgs &a, cudaStream_t stream) const
-{
-    jd_launch_swap_lookback(a, stream);
-}
-
-
-void JointSplineFit::solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const
+void JointSplineFit::solve(JdArgs &a, bool sequential, cudaStream_t stream, StageTimer *timer, const string &prefix) const
 {
     const int rf = int(nfreq / nfreq_rfi);
-    auto mark = [timer](const char *stage) { if (timer) timer->mark(stage); };
+    auto mark = [&](const char *stage) { if (timer) timer->mark(prefix + stage); };
 
     jd_launch_prologue(a, stream);
     mark("prologue");
@@ -444,31 +450,53 @@ void JointSplineFit::solve(const JdArgs &a, cudaStream_t stream, StageTimer *tim
     jd_launch_pass1(a, rf, stream);
     mark("pass1");
 
-    // The start of the solver is the one-pass fit: the time coefficients a = G_a^- u of the time fit
+    // The start of the solver is the sequential fit: the time coefficients a = G_a^- u of the time fit
     // alone, then (in a.z) the frequency coefficients G_b^- (v - C^T a), the frequency fit of what the
     // time fit leaves. An iteration would end with an update of the time coefficients.
-    const int niter = a.one_pass ? 0 : int(settings.max_iterations);
+    const int niter = sequential ? 0 : int(settings.max_iterations);
     jd_launch_solve_init(a, rf, stream);
     for (int k = 1; k <= niter; k++)
         jd_launch_iteration(a, rf, k, stream);
     jd_launch_solve_final(a, niter, stream);
-    mark("solve");
-}
 
-
-void JointSplineFit::write_output(const JdArgs &a, cudaStream_t stream) const
-{
-    // Pass 2 reads the frequency coefficients from 'b', which the solver's start sets to 0.
-    JdArgs a2 = a;
-    if (a.one_pass)
-        a2.b = a.z;
-    jd_launch_pass2(a2, int(nfreq / nfreq_rfi), stream);
+    // The output takes the frequency coefficients from a.b. (Every fit overwrites both arrays at its start.)
+    if (sequential)
+        std::swap(a.b, a.z);
 }
 
 
 // -------------------------------------------------------------------------------------------------
 //
-// One fit without a transform
+// FitWindow
+
+
+FitNoise FitNoise::from_context(const string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx)
+{
+    BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
+    xassert_eq(long(ctx.beam_ids.size()), nbeams);
+    for (long b = 1; b < nbeams; b++)
+        if (ctx.beam_ids[b] != ctx.beam_ids[0] + b)
+            throw runtime_error(class_name + ".launch(): expected PipelineContext.beam_ids to be consecutive");
+
+    return { seed, ctx.beam_ids[0], ctx.t0 };
+}
+
+
+static FitGeometry _geometry(const JointSplineFit &fit)
+{
+    FitGeometry g;
+    g.nbeams = int(fit.nbeams);
+    g.nfreq = int(fit.nfreq);
+    g.nfreq_rfi = int(fit.nfreq_rfi);
+    g.nt_node = int(fit.nt_node);
+    g.nt_unpadded = int(fit.nt_unpadded);
+    g.nt_padded = int(fit.nt_padded);
+    g.nseg_look = g.nt_node / 32;
+    g.nseg_unpadded = g.nt_unpadded / 32;
+    g.nseg_padded = g.nt_padded / 32;
+    g.nseg_window = g.nseg_look + g.nseg_padded;
+    return g;
+}
 
 
 // Copies n columns of an array of nrows rows. Strides are in elements.
@@ -478,6 +506,224 @@ static void _copy_columns(T *dst, long dst_stride, const T *src, long src_stride
     CUDA_CALL(cudaMemcpy2DAsync(dst, dst_stride * sizeof(T), src, src_stride * sizeof(T), n * sizeof(T), nrows,
                                 cudaMemcpyDeviceToDevice, stream));
 }
+
+
+FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
+    geometry(_geometry(fit)),
+    stream(args.stream),
+    _fit(fit),
+    _args(args),
+    _a(new JdArgs)
+{
+    const FitGeometry &g = geometry;
+    const long B = g.nbeams, F = g.nfreq, FR = g.nfreq_rfi;
+    auto on_gpu = [](const auto &x) { return x.is_fully_contiguous() && x.on_gpu(); };
+
+    xassert_shape_eq(args.intensity, ({B, F, g.nt_padded}));
+    xassert_shape_eq(args.rfi_mask, ({B, FR, g.nseg_padded}));
+    xassert_shape_eq(args.saved_look, ({B, F, g.nt_node}));
+    xassert_shape_eq(args.saved_mask, ({B, FR, g.nseg_look}));
+    xassert_shape_eq(args.scratch, ({fit.scratch_nbytes()}));
+    xassert(on_gpu(args.intensity) && on_gpu(args.rfi_mask) && on_gpu(args.saved_look) && on_gpu(args.saved_mask) && on_gpu(args.scratch));
+
+    const long ncounts = args.flag_counts.size;
+    xassert((ncounts > 0) && (ncounts % B == 0));
+    xassert_eq(args.iteration_counts.size, ncounts);
+    xassert_eq(args.failed_counts.size, ncounts);
+    xassert((args.slow_counts.size == 0) || (args.slow_counts.size == ncounts));
+    xassert(on_gpu(args.flag_counts) && on_gpu(args.iteration_counts) && on_gpu(args.failed_counts) && on_gpu(args.slow_counts));
+    if (args.force_fail.size > 0) {
+        xassert(args.force_fail.shape_equals(args.flag_counts.ndim, args.flag_counts.shape));
+        xassert(on_gpu(args.force_fail));
+    }
+
+    JdArgs &a = *_a;
+    fit.init_args(a, args.intensity.data, args.rfi_mask.data, args.saved_look.data, args.saved_mask.data);
+    fit.set_scratch(a, args.scratch.data);
+    a.ncount = int(ncounts / B);
+    a.flag_counts = args.flag_counts.data;
+    a.iteration_counts = args.iteration_counts.data;
+    a.failed_counts = args.failed_counts.data;
+    a.slow_counts = args.slow_counts.data;
+    a.force_fail = args.force_fail.data;
+
+    if (args.noise) {
+        // The lookback can start before the time origin. The values there don't matter, since a stream starts with a masked lookback.
+        a.key = make_uint2(uint(args.noise->seed), uint(args.noise->seed >> 32));
+        a.beam_id = uint(args.noise->beam_id);
+        a.s0 = args.noise->t0 - g.nt_node;
+    }
+
+    jd_launch_swap_lookback(a, stream);
+}
+
+
+FitWindow::~FitWindow() { }
+
+
+void FitWindow::_check(bool ok, const char *what) const
+{
+    if (_finished)
+        throw runtime_error(_fit.class_name + ": FitWindow: the launch is already finished");
+    if (!ok)
+        throw runtime_error(_fit.class_name + ": FitWindow: " + what);
+}
+
+
+const float *FitWindow::_segment_array(const Array<float> &x, const char *name) const
+{
+    const FitGeometry &g = geometry;
+    if (!x.shape_equals({g.nbeams, g.nfreq, g.nseg_window}) || !x.is_fully_contiguous() || !x.on_gpu()) {
+        stringstream ss;
+        ss << _fit.class_name << ": FitWindow: expected '" << name << "' to be a contiguous GPU array of shape (" << g.nbeams << ", " << g.nfreq
+           << ", " << g.nseg_window << "), got shape " << x.shape_str();
+        throw runtime_error(ss.str());
+    }
+    return x.data;
+}
+
+
+string FitWindow::_prefix() const
+{
+    return "fit" + to_string(_nfits) + ".";
+}
+
+
+void FitWindow::_start_fit(const Array<float> &weights)
+{
+    _check(_have_lookback, "a fit after write() needs the output on the lookback, too (FitOutput::lookback)");
+
+    // Without weights: those of the constructor of JointSplineFit, which all beams share.
+    const bool weighted = (weights.size > 0);
+    _a->W = weighted ? _segment_array(weights, "weights") : _fit.unit_weights();
+    _a->W_beam_stride = weighted ? ((long)geometry.nfreq * geometry.nseg_window) : 0;
+    _nfits++;
+    _have_fit = true;
+}
+
+
+void FitWindow::fit(const Array<float> &weights, const Array<float> &noise_amplitude)
+{
+    const bool noisy = (noise_amplitude.size > 0);
+    _check(_njoint < _a->ncount, "more joint fits than the counters have columns");
+    _check(!noisy || _args.noise, "a fit with noise needs FitWindowArgs::noise");
+    _start_fit(weights);
+
+    _a->amp = noisy ? _segment_array(noise_amplitude, "noise_amplitude") : nullptr;
+    _fit.solve(*_a, false, stream, _args.timer, _prefix());
+    _a->amp = nullptr;
+
+    jd_launch_failure_test(*_a, _njoint, stream);
+    _njoint++;
+    mark(_prefix() + "solve");
+}
+
+
+void FitWindow::fit_sequential(const Array<float> &weights)
+{
+    _start_fit(weights);
+    _fit.solve(*_a, true, stream, _args.timer, _prefix());
+    mark(_prefix() + "solve");
+}
+
+
+void FitWindow::write(const FitOutput &out)
+{
+    const bool fill = (out.fill_variance.size > 0);
+    _check(_have_fit, "write() without a fit of the present data");
+    _check(!fill || _args.noise, "write() with a fill_variance needs FitWindowArgs::noise");
+    const float *scale = (out.scale.size > 0) ? _segment_array(out.scale, "scale") : nullptr;
+    const float *fill_variance = fill ? _segment_array(out.fill_variance, "fill_variance") : nullptr;
+
+    jd_launch_write(*_a, geometry.nfreq / geometry.nfreq_rfi, scale, fill_variance, out.lookback, stream);
+    _have_fit = false;
+    _have_lookback = out.lookback;
+    _written = true;
+    mark(_prefix() + "write");
+}
+
+
+void FitWindow::sum_squares(Array<float> &squares)
+{
+    const FitGeometry &g = geometry;
+    _check(_have_fit, "sum_squares() without a fit of the present data");
+    xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nseg_unpadded}));
+    xassert(squares.is_fully_contiguous() && squares.on_gpu());
+    jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_rfi, squares.data, stream);
+    mark(_prefix() + "sum_squares");
+}
+
+
+void FitWindow::use_all_samples()
+{
+    const FitGeometry &g = geometry;
+    _check(!_have_fit, "use_all_samples() between a fit and its output");
+    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_rfi * g.nseg_window * sizeof(uint), stream));
+    _a->all_samples = 1;
+}
+
+
+const uint *FitWindow::mask() const
+{
+    return _a->mw;
+}
+
+const float *FitWindow::data() const
+{
+    return _a->intensity;
+}
+
+
+void FitWindow::mark(const string &stage)
+{
+    if (_args.timer)
+        _args.timer->mark(stage);
+}
+
+
+void FitWindow::keep(const string &name, const Array<float> &x)
+{
+    if (!_args.kept)
+        return;
+    xassert(x.is_fully_contiguous());
+    Array<float> y(x.ndim, x.shape, af_gpu);
+    CUDA_CALL(cudaMemcpyAsync(y.data, x.data, x.size * sizeof(float), cudaMemcpyDeviceToDevice, stream));
+    (*_args.kept)[name] = y;
+}
+
+
+void FitWindow::keep_data(const string &name)
+{
+    if (!_args.kept)
+        return;
+    _check(_have_lookback, "keep_data() after write() needs the output on the lookback, too (FitOutput::lookback)");
+    const long B = geometry.nbeams, F = geometry.nfreq, HT = geometry.nt_node, T = geometry.nt_padded;
+    Array<float> y({B, F, HT + T}, af_gpu);
+    _copy_columns(y.data, HT + T, _a->look, HT, HT, B*F, stream);
+    _copy_columns(y.data + HT, HT + T, _a->intensity, T, T, B*F, stream);
+    (*_args.kept)[name] = y;
+}
+
+
+void FitWindow::finish()
+{
+    _check(true, "");
+    jd_launch_clear_failed(*_a, _written, stream);
+    mark("finish");
+    _finished = true;
+}
+
+
+vector<string> FitWindow::stage_names(int ifit, const string &last)
+{
+    const string prefix = "fit" + to_string(ifit) + ".";
+    return { prefix + "prologue", prefix + "setup", prefix + "factor", prefix + "pass1", prefix + "solve", prefix + last };
+}
+
+
+// -------------------------------------------------------------------------------------------------
+//
+// One fit without a transform
 
 
 static string _stop_reason(const JdCgState &s, int flag)
@@ -533,18 +779,17 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
 
     JdArgs a;
     fit.init_args(a, block.data, block_mask.data, look.data, look_mask.data);
-    const Array<char> scratch({fit.set_scratch(a, nullptr)}, af_gpu);
+    const Array<char> scratch({fit.scratch_nbytes()}, af_gpu);
     fit.set_scratch(a, scratch.data);
-    a.one_pass = sequential ? 1 : 0;
-    a.out_look = 1;
     if (weights.size > 0) {
         a.W = weights.data;
         a.W_beam_stride = F * (NT/32);
     }
 
-    fit.swap_lookback(a, stream);     // copies 'look' to a.look
-    fit.solve(a, stream);
-    fit.write_output(a, stream);
+    // Not with a FitWindow, whose output is 0 if the fit has failed.
+    jd_launch_swap_lookback(a, stream);     // copies 'look' to a.look
+    fit.solve(a, sequential, stream);
+    jd_launch_write(a, int(F/FR), nullptr, nullptr, /*lookback=*/true, stream);
     _copy_columns(residual.data, NT, a.look, HT, HT, B*F, stream);
     _copy_columns(residual.data + HT, NT, block.data, T, T, B*F, stream);
 
@@ -587,155 +832,262 @@ static Array<uint> _random_mask(long nbeams, long nfreq_rfi, long nwords)
     return ret;
 }
 
-// Random numbers with the shape of JdArgs::W: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
-static Array<float> _random_segments(long nbeams, long nfreq, long nseg, double pzero)
+// A random segment array on the GPU: 0 with probability 'pzero', otherwise uniform on [0.5, 2].
+static Array<float> _random_segments(const FitGeometry &g, double pzero)
 {
-    Array<float> ret({nbeams, nfreq, nseg}, af_uhost);
+    Array<float> ret({g.nbeams, g.nfreq, g.nseg_window}, af_uhost);
     for (long i = 0; i < ret.size; i++)
         ret.data[i] = rand_bool(pzero) ? 0.0f : float(rand_uniform(0.5, 2.0));
-    return ret;
+    return ret.to_gpu();
+}
+
+// Noise, with a random offset for every channel, on the GPU.
+static Array<float> _random_data(long nbeams, long nfreq, long nt)
+{
+    Array<float> ret({nbeams, nfreq, nt}, af_uhost);
+    ret.randomize();
+    for (long i = 0; i < nbeams * nfreq; i++) {
+        const float offset = float(rand_uniform(-5.0, 5.0));
+        for (long t = 0; t < nt; t++)
+            ret.data[i*nt + t] += offset;
+    }
+    return ret.to_gpu();
 }
 
 
-void JointSplineFit::test_output_forms()
+template<typename T>
+static Array<T> _to_host(const T *x, initializer_list<long> shape)
 {
-    // Up to 640 samples (two blocks of the kernel in time), and up to 320 channels (two blocks in frequency).
+    Array<T> ret(shape, af_uhost);
+    CUDA_CALL(cudaDeviceSynchronize());
+    CUDA_CALL(cudaMemcpy(ret.data, x, ret.size * sizeof(T), cudaMemcpyDeviceToHost));
+    return ret;
+}
+
+template<typename T>
+static bool _same_bits(const Array<T> &x, const Array<T> &y)
+{
+    xassert(x.shape_equals(y));
+    return memcmp(x.data, y.data, x.size * sizeof(T)) == 0;
+}
+
+
+// Calls f(), which must throw an exception whose message contains 'match'.
+static void _expect_error(const function<void()> &f, const string &match)
+{
+    try {
+        f();
+    } catch (const runtime_error &e) {
+        if (string(e.what()).find(match) != string::npos)
+            return;
+        throw runtime_error("FitWindow::test(): expected an error with '" + match + "', got: " + e.what());
+    }
+    throw runtime_error("FitWindow::test(): expected an error with '" + match + "', got none");
+}
+
+
+void FitWindow::test()
+{
+    // Up to 640 samples (two blocks of the kernels in time), and up to 320 channels (two blocks in frequency).
     // nt_unpadded is often not a multiple of 128, the time samples of a warp.
     const long HT = rand_element({32L, 64L, 128L});
     const long U = HT * rand_int(1, min(640/HT, jd_nit_max - 3L) + 1), T = U + HT * rand_int(1, 3);
     const long NIF = rand_int(1, 4), F = 16 * rand_int(max(NIF, 2L), 21), FR = rand_bool() ? F : (F/16);
-    const long NWW = (HT + T) / 32, B = rand_int(1, 4);
-    const JointSplineFit fit("JointSplineFit::test_output_forms()", B, F, FR, U, T - U, HT, NIF, max_iterations);
+    const long B = rand_int(1, 5), rf = F/FR, nl = HT/32, nu = U/32, nw = (HT + T)/32;
+    const JointSplineFit fit("FitWindow::test()", B, F, FR, U, T - U, HT, NIF, JointSplineFit::max_iterations);
 
-    // Noise, with an offset per channel. (Junk under the mask is left to the tests of the transforms.)
-    Array<float> hd({B, F, T}, af_uhost), hl({B, F, HT}, af_uhost);
-    for (Array<float> h: {hd, hl}) {
-        h.randomize();
-        for (long i = 0; i < B*F; i++) {
-            const float offset = float(rand_uniform(-5.0, 5.0));
-            for (long t = 0; t < h.shape[2]; t++)
-                h.data[i*h.shape[2] + t] += offset;
-        }
-    }
-    const Array<uint> hm = _random_mask(B, FR, T/32), hlm = _random_mask(B, FR, HT/32);
-    const Array<float> hs = _random_segments(B, F, NWW, 0.1);
-    const Array<float> hW = _random_segments(B, F, NWW, rand_bool() ? 0.1 : 0.0);
-    Array<int> hforce({B}, af_uhost);
-    for (long b = 0; b < B; b++)
-        hforce.data[b] = rand_bool(0.3) ? 1 : 0;
+    // One or two joint fits. In most launches, some of them are made to fail.
+    const long nfits = rand_bool(0.7) ? 2 : 1;
+    const double pfail = rand_bool(0.7) ? 0.4 : 0.0;
+    Array<int> force({B, nfits}, af_uhost);
+    for (long i = 0; i < force.size; i++)
+        force.data[i] = rand_bool(pfail) ? 1 : 0;
 
-    const Array<float> d = hd.to_gpu(), saved_look = hl.to_gpu();
-    const Array<uint> m = hm.to_gpu(), saved_mask = hlm.to_gpu();
-    const Array<float> W = hW.to_gpu();
-    const Array<float> V = _random_segments(B, F, NWW, 0.1).to_gpu(), scale = hs.to_gpu();
-    const Array<int> force = hforce.to_gpu();
-    Array<long> counts({3, B}, af_gpu | af_zero);
+    FitWindowArgs args;
+    args.intensity = _random_data(B, F, T);
+    args.rfi_mask = _random_mask(B, FR, T/32).to_gpu();
+    args.saved_look = _random_data(B, F, HT);
+    args.saved_mask = _random_mask(B, FR, nl).to_gpu();
+    args.scratch = Array<char> ({fit.scratch_nbytes()}, af_gpu);
+    CUDA_CALL(cudaMemset(args.scratch.data, 0xff, args.scratch.size));
+    args.flag_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
+    args.iteration_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
+    args.failed_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
+    args.force_fail = force.to_gpu();
+    args.noise = FitNoise { uint64_t(rand_int(0, 1L << 62)), rand_int(0, 1000), 128 * rand_int(0, 1L << 30) };
+    map<string, Array<float>> kept;
+    args.kept = &kept;
+    const Array<float> raw = args.intensity.to_host(), raw_look = args.saved_look.to_host();
+    const Array<uint> mask0 = args.rfi_mask.to_host(), look_mask0 = args.saved_mask.to_host();
 
-    JdArgs a;
-    fit.init_args(a, d.data, m.data, saved_look.data, saved_mask.data);
-    const Array<char> scratch({fit.set_scratch(a, nullptr)}, af_gpu);
-    fit.set_scratch(a, scratch.data);
-    unsigned long long *cp = reinterpret_cast<unsigned long long *>(counts.data);
-    a.flag_counts = cp;
-    a.iteration_counts = cp + B;
-    a.failed_counts = cp + 2*B;
-    a.mask_if_unconverged = 1;
-    a.force_fail = force.data;
-    a.W = W.data;
-    a.W_beam_stride = F * NWW;
-    a.V = V.data;
-    a.fill_scale = scale.data;
-    a.key = make_uint2(uint(rand_int(0, 1L << 32)), uint(rand_int(0, 1L << 32)));
-    a.s0 = 128 * rand_int(0, 1L << 30) - HT;
-    a.out_look = 1;
-
-    fit.swap_lookback(a, nullptr);
-    fit.solve(a, nullptr);
-    jd_launch_failure_test(a, 0, nullptr);
-
-    // The same solution in five forms, each with its own copy of the window. All write over it, except for
-    // jd_out_squares, which must leave it as it is.
-    const Array<float> look0 = Array<float>({B, F, HT}, af_gpu);
-    CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
-    Array<float> squares({B, F, U/32}, af_gpu);
-    CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
-    vector<Array<float>> look, block;
-    for (int form: {jd_out_fill, jd_out_fill_scaled, jd_out_residual, jd_out_squares, jd_out_masked_weighted}) {
-        const Array<float> x = d.clone(), l = look0.clone();
-        JdArgs a2 = a;
-        a2.intensity = x.data;
-        a2.look = l.data;
-        a2.out_mode = form;
-        a2.squares = (form == jd_out_squares) ? squares.data : nullptr;
-        fit.write_output(a2, nullptr);
-        CUDA_CALL(cudaDeviceSynchronize());
-        block.push_back(x.to_host());
-        look.push_back(l.to_host());
-    }
-    const Array<float> hsq = squares.to_host();
-    int hfailed[4];
-    CUDA_CALL(cudaMemcpy(hfailed, a.failed, B * sizeof(int), cudaMemcpyDeviceToHost));
-
-    // The fit is computed again for each form, with the same formula. A compiler may round it differently, so the
-    // outputs can differ by some float32 roundings of the data (which are below 'dmax'). The tolerance is
-    // 'nround' roundings. MEASURED (1000 draws): at most 1.
-    const double eps = numeric_limits<float>::epsilon(), dmax = 10.0, nround = 10.0;
-    auto fail = [&](const char *what, long b, long f, long i, double x, double y) {
+    auto fail = [&](const string &what, long b, long f, long i, double x, double y) {
         stringstream ss;
-        ss << "JointSplineFit::test_output_forms(): " << what << " at (beam, channel, index) = (" << b << ", " << f << ", " << i
-           << "): " << x << ", expected " << y << ". (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_padded, nt_node, nfreq_intervals) = ("
-           << B << ", " << F << ", " << FR << ", " << U << ", " << T << ", " << HT << ", " << NIF << ")";
+        ss << "FitWindow::test(): " << what << " at (beam, channel, index) = (" << b << ", " << f << ", " << i << "): " << x << ", expected "
+           << y << ". (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_padded, nt_node, nfreq_intervals) = (" << B << ", " << F << ", " << FR << ", "
+           << U << ", " << T << ", " << HT << ", " << NIF << "), " << nfits << " joint fits";
         throw runtime_error(ss.str());
     };
 
-    for (long b = 0; b < B; b++) {
-        for (long f = 0; f < F; f++) {
-            const long ix = (b*F + f) * T, il = (b*F + f) * HT;
-            for (long t = 0; t < HT + T; t++) {
-                auto window = [&](int form) { return double((t < HT) ? look[form].data[il + t] : block[form].data[ix + t - HT]); };
-                const double x = window(1), y = window(0) * hs.data[(b*F + f) * NWW + t/32];
-                if (!(fabs(x - y) <= nround * eps * (fabs(y) + dmax)))
-                    fail("jd_out_fill_scaled", b, f, t, x, y);
+    // Two outputs with the same formula can differ by some float32 roundings of the data (which are below 'dmax'), since the
+    // compiler may round differently in the versions of the kernel. MEASURED (1000 draws): at most 1 rounding.
+    const double eps = numeric_limits<float>::epsilon(), dmax = 10.0, nround = 10.0;
 
-                // jd_out_residual is the residual of the fit even if the fit has failed.
-                const double w = hfailed[b] ? 0.0 : hW.data[(b*F + f) * NWW + t/32];
-                const double xw = window(4), yw = w * window(2);
-                if (!(fabs(xw - yw) <= nround * eps * (fabs(yw) + w * dmax)))
-                    fail("jd_out_masked_weighted", b, f, t, xw, yw);
-            }
-            for (long s = 0; s < U/32; s++) {
-                double y = 0.0, tol = 0.0;
-                for (long t = 32*s; t < 32*(s+1); t++) {
-                    const double r = block[2].data[ix + t];
-                    y += r*r;
-                    tol += nround * eps * fabs(r) * (fabs(r) + dmax);
-                }
-                const double x = hsq.data[(b*F + f) * (U/32) + s];
-                if (!(fabs(x - y) <= tol))
-                    fail("jd_out_squares", b, f, s, x, y);
-            }
-        }
-    }
-    xassert(memcmp(block[3].data, hd.data, hd.size * sizeof(float)) == 0);
-    xassert(memcmp(look[3].data, look0.to_host().data, look0.size * sizeof(float)) == 0);
+    FitWindow w(fit, args);
+    JdArgs &a = *w._a;
+    xassert(_same_bits(_to_host(a.look, {B, F, HT}), raw_look));
 
-    // The failed beams' masks: first only the lookback's (which is now the end of this block), then both.
-    for (int both = 0; both < 2; both++) {
-        if (both)
-            jd_launch_clear_failed(a, nullptr);
-        else
-            jd_launch_clear_failed_lookback(a, nullptr);
+    // The data on the host, as one array (B, F, HT+T).
+    auto get_data = [&]() { w.keep_data("x"); CUDA_CALL(cudaDeviceSynchronize()); return kept.at("x").to_host(); };
+
+    vector<bool> failed(B, false);                   // the beams in which a fit has failed so far
+    Array<float> V, scale, W;
+    for (long ifit = 0; ifit < nfits; ifit++) {
+        W = rand_bool(0.8) ? _random_segments(w.geometry, rand_bool() ? 0.1 : 0.0) : Array<float>();
+        V = _random_segments(w.geometry, 0.1);
+        scale = _random_segments(w.geometry, 0.1);
+        w.fit(W, rand_bool() ? _random_segments(w.geometry, 0.0) : Array<float>());
+
+        // The failure rule: the window's mask of a failed beam is 0, and that of the others is unchanged.
         CUDA_CALL(cudaDeviceSynchronize());
-        const Array<uint> hm2 = m.to_host(), hlm2 = saved_mask.to_host();
+        const Array<long> nfailed = args.failed_counts.to_host(), nflagged = args.flag_counts.to_host(), niter = args.iteration_counts.to_host();
+        const Array<uint> mw = _to_host(w.mask(), {B, FR, nw});
         for (long b = 0; b < B; b++) {
-            xassert(hfailed[b] || !hforce.data[b]);
-            for (long f = 0; f < FR; f++) {
-                for (long w = 0; w < T/32; w++)
-                    xassert_eq(hm2.at({b,f,w}), (both && hfailed[b]) ? 0u : hm.at({b,f,w}));
-                for (long w = 0; w < HT/32; w++)
-                    xassert_eq(hlm2.at({b,f,w}), hfailed[b] ? 0u : hm.at({b,f,(U - HT)/32 + w}));
+            const bool had_failed = failed[b];
+            xassert_le(nfailed.at({b,ifit}), nflagged.at({b,ifit}));                             // (made-up failures are not counted)
+            xassert(!had_failed || (!nflagged.at({b,ifit}) && !niter.at({b,ifit})));             // then there is nothing to fit
+            failed[b] = had_failed || nfailed.at({b,ifit}) || force.at({b,ifit});
+            for (long f = 0; f < FR; f++)
+                for (long s = 0; s < nw; s++)
+                    xassert_eq(mw.at({b,f,s}), failed[b] ? 0u : ((s < nl) ? look_mask0.at({b,f,s}) : mask0.at({b,f,s-nl})));
+        }
+
+        // The same fit in all forms of the output. write() replaces the data, so they are restored each time.
+        const Array<float> block0 = args.intensity.clone(), look0({B, F, HT}, af_gpu);
+        CUDA_CALL(cudaMemcpy(look0.data, a.look, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+        const Array<float> x0 = get_data();
+        auto output = [&](const FitOutput &out) {
+            w.write(out);
+            w._have_lookback = true;
+            const Array<float> ret = get_data();
+            CUDA_CALL(cudaMemcpy(args.intensity.data, block0.data, block0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+            CUDA_CALL(cudaMemcpy(a.look, look0.data, look0.size * sizeof(float), cudaMemcpyDeviceToDevice));
+            w._have_fit = true;
+            return ret;
+        };
+        const Array<float> residual = output({.lookback = true});
+        const Array<float> scaled = output({.scale = scale, .lookback = true});
+        const Array<float> filled = output({.fill_variance = V, .lookback = true});
+        const Array<float> filled_scaled = output({.scale = scale, .fill_variance = V, .lookback = true});
+        const Array<float> only_block = output({});
+        w._written = false;                          // (this was not part of the launch)
+
+        Array<float> squares({B, F, nu}, af_gpu);
+        CUDA_CALL(cudaMemset(squares.data, 0xff, squares.size * sizeof(float)));
+        w.sum_squares(squares);
+        xassert(_same_bits(get_data(), x0));         // sum_squares() doesn't change the data
+        const Array<float> hsq = squares.to_host(), hs = scale.to_host(), hV = V.to_host(), hW = (W.size > 0) ? W.to_host() : W;
+
+        for (long b = 0; b < B; b++) {
+            for (long f = 0; f < F; f++) {
+                for (long t = 0; t < HT + T; t++) {
+                    const long s = t/32;
+                    const double r = residual.at({b,f,t}), z = filled.at({b,f,t}), c = hs.at({b,f,s});
+                    const bool good = ((mw.at({b,f/rf,s}) >> (t%32)) & 1u) && ((W.size == 0) || (hW.at({b,f,s}) > 0.0f));
+                    auto check = [&](const char *what, double x, double y, double size) {
+                        if (!(fabs(x - y) <= nround * eps * size))
+                            fail(what, b, f, t, x, y);
+                    };
+
+                    if (good)
+                        check("write() with a fill_variance, at a good sample", z, r, fabs(r) + dmax);
+                    else {
+                        // The values of the noise are tested with the transforms.
+                        const double amp = sqrt(3.0 * hV.at({b,f,s}));
+                        if (!(fabs(z) <= (1.0 + nround*eps) * amp) || ((z == 0.0) != (amp == 0.0)))
+                            fail("the noise at a bad sample", b, f, t, z, amp);
+                        if (r != 0.0)
+                            fail("write() at a bad sample", b, f, t, r, 0.0);
+                    }
+                    check("write() with a scale", scaled.at({b,f,t}), c*r, fabs(c*r));
+                    check("write() with a scale and a fill_variance", filled_scaled.at({b,f,t}), c*z, c * (fabs(z) + dmax));
+                    if (only_block.at({b,f,t}) != ((t < HT) ? x0.at({b,f,t}) : residual.at({b,f,t})))
+                        fail("write() without the lookback", b, f, t, only_block.at({b,f,t}), r);
+                }
+                for (long s = 0; s < nu; s++) {
+                    double y = 0.0, tol = 0.0;
+                    for (long t = HT + 32*s; t < HT + 32*(s+1); t++) {
+                        const double r = residual.at({b,f,t});
+                        y += r*r;
+                        tol += nround * eps * fabs(r) * (fabs(r) + dmax);
+                    }
+                    if (!(fabs(hsq.at({b,f,s}) - y) <= tol))
+                        fail("sum_squares()", b, f, s, hsq.at({b,f,s}), y);
+                }
             }
         }
+
+        // A second fit works on the output of the first one.
+        if (ifit < nfits-1)
+            w.write({.fill_variance = V, .lookback = true});
+    }
+
+    // Errors. They come before any kernel, so the launch can go on.
+    const Array<float> wrong({B, F, nw+1}, af_gpu);
+    Array<float> wrong_squares({B, F, nu+1}, af_gpu);
+    _expect_error([&]() { w.fit(); }, "more joint fits");
+    _expect_error([&]() { w.fit_sequential(wrong); }, "'weights'");
+    _expect_error([&]() { w.write({.scale = wrong}); }, "'scale'");
+    _expect_error([&]() { w.write({.fill_variance = wrong}); }, "'fill_variance'");
+    _expect_error([&]() { w.sum_squares(wrong_squares); }, "shape");
+    _expect_error([&]() { w.use_all_samples(); }, "between a fit and its output");
+
+    // Often, the launch goes on with a sequential fit to all samples, which includes the beams in which a fit has failed. Otherwise
+    // it ends without having changed the data.
+    const bool written = rand_bool(0.7);
+    if (written) {
+        w._have_fit = true;
+        w.write({.fill_variance = V, .lookback = true});
+        _expect_error([&]() { w.write(); }, "write() without a fit");
+        w.use_all_samples();
+
+        // The same with joint_spline_fit(), which doesn't use this class. MEASURED (1000 draws): identical. (They could differ by
+        // rounding, since the kernels use float atomics.)
+        const Array<float> x = get_data(), hW = _random_segments(w.geometry, 0.1);
+        const Array<uint> ones({B, FR, nw}, af_gpu);
+        CUDA_CALL(cudaMemset(ones.data, 0xff, ones.size * sizeof(uint)));
+        Array<float> expected({B, F, HT + T}, af_gpu);
+        joint_spline_fit(expected, x.to_gpu(), ones, HT, NIF, hW, true, JointSplineFitSettings(), nullptr);
+        w.fit_sequential(hW);
+        w.write();
+        _expect_error([&]() { w.fit_sequential(); }, "needs the output on the lookback");
+
+        const Array<float> y = args.intensity.to_host(), y2 = expected.to_host();
+        for (long b = 0; b < B; b++)
+            for (long f = 0; f < F; f++)
+                for (long t = 0; t < T; t++)
+                    if (!(fabs(y.at({b,f,t}) - y2.at({b,f,t+HT})) <= 1.0e-4))
+                        fail("fit_sequential() after use_all_samples()", b, f, t, y.at({b,f,t}), y2.at({b,f,t+HT}));
+    }
+    else
+        xassert(nfits > 1 || _same_bits(args.intensity.to_host(), raw));
+
+    // The end of the launch: the raw lookback for the next one, and which masks a failed fit clears.
+    w._written = written;
+    w.finish();
+    _expect_error([&]() { w.finish(); }, "already finished");
+    CUDA_CALL(cudaDeviceSynchronize());
+    const Array<float> look1 = args.saved_look.to_host();
+    const Array<uint> mask1 = args.rfi_mask.to_host(), look_mask1 = args.saved_mask.to_host();
+    for (long b = 0; b < B; b++) {
+        for (long f = 0; f < FR; f++) {
+            for (long s = 0; s < T/32; s++)
+                xassert_eq(mask1.at({b,f,s}), (written && failed[b]) ? 0u : mask0.at({b,f,s}));
+            for (long s = 0; s < nl; s++)
+                xassert_eq(look_mask1.at({b,f,s}), failed[b] ? 0u : mask0.at({b,f,nu-nl+s}));
+        }
+        for (long f = 0; f < F; f++)
+            for (long t = 0; t < HT; t++)
+                xassert_eq(look1.at({b,f,t}), raw.at({b,f,U-HT+t}));
     }
 }
 

@@ -127,16 +127,16 @@ class ReferenceMaskFillingJointDetrender:
         (V[:, h+U:], W[:, h+U:]) = (state[0][:, None], state[2][:, None])
         return (V, W, state)
 
-    def noise_model(self, V, state, failed1=False):
+    def noise_model(self, V, state):
         """The noise model of the second fit, (Vbar, w2, var2).
 
         Computed from V per segment and the block-end ``state``. Vbar is the lower median of the positive
         block-end V, or 0 if there is none. ``w2`` = Vbar/Nhat, the second fit's weights before the
         mask, and ``var2`` = 2 Nhat - V, the variance of n''. A channel with V = 0 has no estimate,
-        and gets Nhat = Vbar. Without a Vbar, or after a failure of fit 1, w2 is 0."""
+        and gets Nhat = Vbar. Without a Vbar, w2 is 0."""
         v = np.sort(state[0][state[0] > 0])
         vbar = v[(len(v) - 1) // 2] if len(v) else 0.0
-        if failed1 or (vbar == 0):
+        if vbar == 0:
             return (vbar, np.zeros(V.shape), np.zeros(V.shape))
         nhat = np.where(V > 0, np.maximum(V, self.variance_floor * vbar), vbar)
         return (vbar, vbar / nhat, 2 * nhat - V)
@@ -184,7 +184,7 @@ class ReferenceMaskFillingJointDetrender:
         (d, m) = self.window(intensity, good, pstate)
         r = self.fit1(d, m)
         (V, W, new_state) = self.estimate(r, m, pstate, state, fail[0])
-        (_, w2, var2) = self.noise_model(V, new_state, fail[0])
+        (_, w2, var2) = self.noise_model(V, new_state)
         z = self.fill(r, m, w2, var2, V, u, fail[0] or fail[1])
         x = self.outer(z, W)
 

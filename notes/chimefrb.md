@@ -336,15 +336,15 @@ drop it, and the variance at that sample is then off. This was seen in small tes
 channel out of four, and at none of 2.56 million samples of real CHIME masks.
 
 A beam in which fit 1 or 2 fails (it does not converge, with a relative residual above 1e-2, or
-breaks down numerically on non-finite or huge data) is treated as fully masked for the block, if
-`mask_if_unconverged` is set, and always after a breakdown: its output is noise, its mask is cleared
-and the next block gets no lookback from it, but W still varies slowly. The counters `failed_counts`
+breaks down numerically on non-finite or huge data) is treated as fully masked for the block: its output is
+noise, its mask is cleared and the next block gets no lookback from it, but W still varies slowly. (All
+transforms with a joint spline fit have this rule. Those that don't fill masked samples give 0.) The counters `failed_counts`
 and `floored_counts` say how often this happens, and how many channels are at the variance floor. As
 `RfiMaskExtractor` sits inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does
 not show such blocks. Its pstate also has the raw lookback of `nt_node` samples (36 MB per beam at
 16384 channels). Its beam ids must be consecutive. The noise is the same function of (seed, beam id, channel, sample) as
 `BonsaiMaskFiller`'s. The three fits share their code with `GpuJointDetrender`, through the helper
-class `JointSplineFit`. The numpy reference `ReferenceMaskFillingJointDetrender` defines the
+class `FitWindow` (`JointSplineFit.hpp`), which also has the rule for failed fits. The numpy reference `ReferenceMaskFillingJointDetrender` defines the
 operation, and its test checks it against the theory by computing covariances exactly.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
@@ -514,8 +514,8 @@ part 2: including a detrender".
 What differs from the fake-bonsai pipelines, for a driver: the weights don't depend on the output of the block before, so
 nothing has to be finished after the last block. There is no trigger mask. Where a weight can't be trusted (at
 the start of a run, below DM 13, in a subband with little noise), it is 0, and so is the SNR. Early triggers are
-allowed. The two fits can fail independently: then the estimator keeps its V, or the detrender treats the block as
-fully masked, and clears the RFI mask.
+allowed. The two fits can fail independently: then the estimator keeps its V (and doesn't touch the RFI mask), or the detrender
+treats the block as fully masked, and clears the RFI mask.
 
 **The aspirational pipeline.** The pipeline [`configs/chimefrb/pipeline_aspirational.yml`](../configs/chimefrb/pipeline_aspirational.yml) also predicts the
 weights, but it doesn't bring the channels to a variance of its own choice. Each channel is weighted by the inverse of its noise
@@ -538,8 +538,8 @@ ports. The theory is in `notes/detrending.tex`, section "Introduction".
 For a driver, it is like the cautious pipeline: nothing has to be finished after the last block, there is no trigger mask, early
 triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = 512
 samples BEFORE the block, since the detrender's fit does. (A detrender that expects another start refuses them.) If the fit
-fails, then the data of the block are 0, and the RFI mask is not changed. And no transform draws random numbers, so the
-pipeline file has no seed. But like all pipelines with a joint fit, it is not reproducible bit for bit.
+fails, then the data of the block are 0, and the RFI mask is cleared, so that the weights know about it. And no transform draws
+random numbers, so the pipeline file has no seed. But like all pipelines with a joint fit, it is not reproducible bit for bit.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask

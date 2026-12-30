@@ -35,6 +35,7 @@ transforms:
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, and multiplies each channel by a
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).
+# (If a fit fails, the whole block is masked.)
 - class_name: MaskFillingJointDetrender
   nt_node: 512                          # samples between the nodes of the splines in time
   nfreq_intervals: 6                    # intervals of the splines in frequency
@@ -42,7 +43,6 @@ transforms:
   reweighting_timescale: 400.0
   prelude_timescale: 400.0              # equal to the reweighting timescale
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
-  mask_if_unconverged: true             # if a fit fails, treat the whole block as masked
 
 # The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
 - class_name: BonsaiSnrmapWeights

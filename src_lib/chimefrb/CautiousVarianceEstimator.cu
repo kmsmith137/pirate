@@ -1,6 +1,5 @@
 #include "../../include/pirate/chimefrb/CautiousVarianceEstimator.hpp"
 #include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
 #include <cmath>
@@ -18,44 +17,48 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in CautiousVarianceEstimator.hpp. The fit and the sums of squares are done by the kernels in
-// JointSplineFitKernels.cu. The only kernel here is the running mean.
+// The algorithm is described in CautiousVarianceEstimator.hpp. The fit and the sums of squares are done by a FitWindow
+// (JointSplineFit.hpp). The only kernel here is the running mean.
 
 
 // Warp = one channel of one beam. The running variance over the unpadded block, one 32-sample segment after another, from
-// the sums of squares in a.squares. Updates 'state' (B, 2, F), and writes V (B, F, nt_padded/32): the value after each
-// segment, and the final value in the postpadding.
+// their sums of squares. Writes the value after each segment, and the final value in the postpadding. After a failed fit, the
+// window's mask is 0, so that V stays the same.
+//
+//   mask       (nbeams, nfreq_rfi, nseg_window): the window's mask
+//   squares    (nbeams, nfreq, nseg_unpadded)
+//   state      (nbeams, 2, nfreq): V and D at the block end, updated
+//   Vout       (nbeams, nfreq, nseg_padded)
 //
 // The loop over segments is sequential, and all lanes do it. But memory is read and written 32 segments at a time: lane i
 // has segment i of each group of 32.
-__global__ void __launch_bounds__(128) cve_running_variance(const JdArgs a, const float var_weight, const float variance_correction,
-                                                            float *state, float *Vout)
+__global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g, const uint *mask, const float *squares, const float var_weight,
+                                                            const float variance_correction, float *state, float *Vout)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
-    if (f >= a.nfreq)
+    if (f >= g.nfreq)
         return;
 
-    const int nu = a.nt_unpadded / 32, np = a.nt_padded / 32;     // segments of the unpadded, and of the padded block
-    const int rf = a.nfreq / a.nfreq_rfi;
-    const bool failed = (a.failed[ib] != 0);
+    const int nu = g.nseg_unpadded, np = g.nseg_padded;
+    const int rf = g.nfreq / g.nfreq_rfi;
 
     // Per-warp offsets: one row of each array.
-    const float *squares = a.squares + ((long)ib * a.nfreq + f) * nu;
-    const uint *mask = a.mw + ((long)ib * a.nfreq_rfi + f/rf) * a.nww + a.ht/32;       // after the lookback
-    Vout += ((long)ib * a.nfreq + f) * np;
-    state += (long)ib * 2 * a.nfreq + f;
+    mask += ((long)ib * g.nfreq_rfi + f/rf) * g.nseg_window + g.nseg_look;       // after the lookback
+    squares += ((long)ib * g.nfreq + f) * nu;
+    Vout += ((long)ib * g.nfreq + f) * np;
+    state += (long)ib * 2 * g.nfreq + f;
 
-    float V = state[0], D = state[a.nfreq];
+    float V = state[0], D = state[g.nfreq];
     float unused = 0.0f;           // bonsai's weight W
 
     for (int s0 = 0; s0 < nu; s0 += 32) {
         const int s = s0 + lane;
 
-        // This lane's segment: the number of good samples, and their sum of squares. After a failed fit, everything
-        // counts as masked. So does a segment whose sum is not finite (data near the float32 limit): a NaN would stay
-        // in V for good. The test is on the bits, since -use_fast_math is on.
+        // This lane's segment: the number of good samples, and their sum of squares. A segment whose sum is not finite
+        // (data near the float32 limit) counts as masked: a NaN would stay in V for good. The test is on the bits, since
+        // -use_fast_math is on.
         float ngood = 0.0f, sum = 0.0f;
-        if (!failed && (s < nu)) {
+        if (s < nu) {
             const float x = variance_correction * squares[s];
             if ((__float_as_uint(x) & 0x7f800000u) != 0x7f800000u) {
                 ngood = float(__popc(mask[s]));
@@ -78,7 +81,7 @@ __global__ void __launch_bounds__(128) cve_running_variance(const JdArgs a, cons
 
     if (lane == 0) {
         state[0] = V;
-        state[a.nfreq] = D;
+        state[g.nfreq] = D;
     }
 }
 
@@ -147,83 +150,76 @@ void CautiousVarianceEstimator::declare_arrays(PipelineContext &ctx)
 
     pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
 
-    JdArgs unused;
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
+    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
     pa_squares = add_scratch<float> (ctx, "squares", {nbeams, nfreq, nt_unpadded/32});
 }
 
 
-void CautiousVarianceEstimator::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx) const
+void CautiousVarianceEstimator::launch_fits(FitWindow &w, PipelineContext &ctx) const
 {
-    _fit.init_args(a, intensity.data, rfi_mask.data, ctx[pa_saved_look].data, ctx[pa_saved_mask].data);
-    _fit.set_scratch(a, ctx[pa_fit_scratch].data);
+    Array<float> squares = ctx[pa_squares];
+    w.fit();
+    w.sum_squares(squares);
 
-    a.mask_if_unconverged = 1;      // every failure takes effect
-    a.out_mode = jd_out_squares;
-    a.squares = ctx[pa_squares].data;
-
-    static_assert(sizeof(long) == sizeof(unsigned long long));
-    a.flag_counts = reinterpret_cast<unsigned long long *>(flag_counts.data);
-    a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
-    a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
+    const dim3 grid(int((nfreq + 3) / 4), int(nbeams));
+    cve_running_variance<<< grid, 128, 0, w.stream >>> (w.geometry, w.mask(), squares.data, float(var_weight), float(variance_correction),
+                                                        ctx[pa_state].data, ctx[pa_V].data);
+    CUDA_PEEK("cve_running_variance");
+    w.mark("running_variance");
+    w.keep("squares", squares);
 }
 
 
-void CautiousVarianceEstimator::_launch(JdArgs &a, PipelineContext &ctx, cudaStream_t stream, StageTimer *timer) const
+FitWindowArgs CautiousVarianceEstimator::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    _fit.swap_lookback(a, stream);
-    _fit.solve(a, stream, timer);
-    jd_launch_failure_test(a, 0, stream);
-    _fit.write_output(a, stream);
-    if (timer)
-        timer->mark("squares");
-
-    const dim3 grid(int((nfreq + 3) / 4), int(nbeams));
-    cve_running_variance<<< grid, 128, 0, stream >>> (a, float(var_weight), float(variance_correction), ctx[pa_state].data, ctx[pa_V].data);
-    CUDA_PEEK("cve_running_variance");
-    jd_launch_clear_failed_lookback(a, stream);
-    if (timer)
-        timer->mark("running_variance");
+    FitWindowArgs ret;
+    ret.intensity = intensity;
+    ret.rfi_mask = rfi_mask;
+    ret.stream = stream;
+    ret.saved_look = ctx[pa_saved_look];
+    ret.saved_mask = ctx[pa_saved_mask];
+    ret.scratch = ctx[pa_fit_scratch];
+    ret.flag_counts = flag_counts;
+    ret.iteration_counts = iteration_counts;
+    ret.failed_counts = failed_counts;
+    return ret;
 }
 
 
 void CautiousVarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    _launch(a, ctx, stream, nullptr);
+    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
+    launch_fits(w, ctx);
+    w.finish();
 }
 
 
-Array<float> CautiousVarianceEstimator::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                        cudaStream_t stream, const Array<int> &force_fail) const
+map<string, Array<float>> CautiousVarianceEstimator::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+                                                                     cudaStream_t stream, const Array<int> &force_fail) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    if (force_fail.size > 0) {
-        xassert_shape_eq(force_fail, ({nbeams}));
-        xassert(force_fail.is_fully_contiguous() && force_fail.on_gpu());
-    }
+    map<string, Array<float>> kept;
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.kept = &kept;
+    args.force_fail = force_fail;
 
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    a.force_fail = (force_fail.size > 0) ? force_fail.data : nullptr;
-    _launch(a, ctx, stream, nullptr);
-
-    Array<float> ret({nbeams, nfreq, nt_unpadded/32}, af_gpu);
-    CUDA_CALL(cudaMemcpyAsync(ret.data, a.squares, ret.size * sizeof(float), cudaMemcpyDeviceToDevice, stream));
-    return ret;
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
+    return kept;
 }
 
 
-vector<double> CautiousVarianceEstimator::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                       cudaStream_t stream) const
+vector<double> CautiousVarianceEstimator::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-
     StageTimer timer(stream);
-    _launch(a, ctx, stream, &timer);
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.timer = &timer;
+
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
     xassert(timer.names == stage_names());
     return timer.finish();
 }
@@ -231,8 +227,10 @@ vector<double> CautiousVarianceEstimator::launch_timed(Array<float> &intensity, 
 
 vector<string> CautiousVarianceEstimator::stage_names()
 {
-    // The lookback swap is part of the prologue, and the failure test of 'squares'.
-    return { "prologue", "setup", "factor", "pass1", "solve", "squares", "running_variance" };
+    vector<string> ret = FitWindow::stage_names(1, "sum_squares");
+    ret.push_back("running_variance");
+    ret.push_back("finish");
+    return ret;
 }
 
 

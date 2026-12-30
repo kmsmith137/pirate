@@ -1,10 +1,8 @@
 #ifndef _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_KERNELS_HPP
 #define _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_KERNELS_HPP
 
-// Internal interface to the CUDA kernels of the joint spline fit (JointSplineFitKernels.cu), for
-// JointSplineFit.cu, which runs them, and for the transforms built on it (JointDetrender.cu,
-// MaskFillingJointDetrender.cu, CautiousVarianceEstimator.cu, CautiousDetrender.cu, WeightedJointDetrender.cu). Nothing
-// else should include this.
+// Internal interface between JointSplineFit.cu and the CUDA kernels that it runs (JointSplineFitKernels.cu). Nothing
+// else should include this. The interface for transforms is the class FitWindow, in JointSplineFit.hpp.
 
 #include <cuda_runtime.h>
 
@@ -46,21 +44,7 @@ __host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, 
     return (flag & jd_flag_nan) || ((flag != 0) && !(s.rz <= failed_relres2 * s.rz0));    // a NaN residual fails
 }
 
-// The output of pass 2 (JdArgs::out_mode), with 'fit' the sum of both families' fits, and valid samples
-// those that the mask keeps and whose weight is not 0. All forms are written over the data, except for
-// jd_out_squares, which leaves the data as they are.
-static constexpr int jd_out_residual = 0;   // data - fit at valid samples, 0 at the others
-static constexpr int jd_out_fill = 1;       // data - fit at valid samples, noise of variance V at the others,
-                                            //   and at every sample of a beam that has 'failed'
-static constexpr int jd_out_weighted = 2;   // W (data - fit); no mask (every sample counts as valid)
-static constexpr int jd_out_fill_scaled = 3;   // jd_out_fill, times the factor JdArgs::fill_scale
-static constexpr int jd_out_squares = 4;    // into JdArgs::squares: the sum of (data - fit)^2 over the valid samples of
-                                            //   every 32 samples of the unpadded block (0 if there are none)
-static constexpr int jd_out_masked_weighted = 5;   // W (data - fit) at valid samples, 0 at the others, and at every
-                                            //   sample of a beam that has 'failed'
-
-
-// Everything a kernel needs: the geometry, the tables, and the buffers of one launch. Passed BY
+// What the kernels need: the geometry, the tables, and the buffers of one launch. Passed BY
 // VALUE to every kernel (it lives in the kernel-parameter constant bank).
 //
 // Notation (also in the kernels' comments):
@@ -79,21 +63,12 @@ struct JdArgs
     int nt_unpadded, nt_padded;
     int nrs, ngroup;          // nrs: the row-layout stride NROW, a multiple of 32
 
-    // Which failures take effect, i.e. set 'failed' (see jd_failure_test()).
-    int mask_if_unconverged;  // any
-    int nan_takes_effect;     // those with jd_flag_nan
-    const int *force_fail;    // (B, ncount), for tests: nonzero to make one up. May be null.
-
     double eps_a;             // mode-dropping cutoff of the per-channel (time) factorization
     float eps_b;              // same, per-sample (frequency) factorization
     float tol;                // CG stopping tolerance on sqrt(r.z / r0.z0)
     float lam_min;            // the guard: freeze when p.q <= lam_min p.G_b p
     float nothing_rel2;       // nothing to solve if r0.z0 <= nothing_rel2 * v.G_b^- v
     float failed_relres2;     // see jd_fit_has_failed()
-
-    int one_pass;             // the time fit, then the frequency fit, without iteration (see JointSplineFit::solve())
-    int out_mode;             // jd_out_*
-    int out_look;             // pass 2 also writes the lookback's output, over 'look' (not in jd_out_squares)
 
     // The transform's arrays.
     float *intensity;         // (B, F, nt_padded)
@@ -113,6 +88,7 @@ struct JdArgs
     // The weights, constant over 32 samples: finite, >= 0. A sample with weight 0 counts as masked.
     const float *W;           // (B, F, NWW), or (F, NWW) for all beams if W_beam_stride is 0
     long W_beam_stride;
+    int all_samples;          // the window's mask is 1 everywhere, by FitWindow::use_all_samples()
 
     // Simulated noise, from the random field fill_uniform() (bonsai_device.hpp), whose beam id is
     // beam_id + ib, at absolute time s0 + t for window sample t.
@@ -120,20 +96,17 @@ struct JdArgs
     uint beam_id;
     long s0;                  // may be negative
     const float *amp;         // (B, F, NWW): pass 1 adds noise of this amplitude to the data. May be null.
-    const float *V;           // (B, F, NWW): the noise variance in jd_out_fill and jd_out_fill_scaled
-    const float *fill_scale;  // (B, F, NWW): the factor in jd_out_fill_scaled
 
-    float *squares;           // (B, F, nt_unpadded/32): the output of jd_out_squares
-
-    // Diagnostic counters (B, ncount), cumulative: a column per fit of a launch.
+    // Diagnostic counters (B, ncount), cumulative: a column per joint fit of a launch.
     int ncount;
-    unsigned long long *flag_counts, *iteration_counts, *failed_counts;
-    unsigned long long *slow_counts;    // may be null
+    long *flag_counts, *iteration_counts, *failed_counts;
+    long *slow_counts;        // may be null
+    const int *force_fail;    // (B, ncount), for tests: nonzero to treat a fit as failed. May be null.
 
     // Scratch.
     float *look;              // (B, F, HT): the lookback's intensity, copied from 'saved_look' by jd_swap_lookback()
-    uint *mw;                 // (B, FR, NWW): the window's mask (from 'saved_mask', then from 'rfi_mask')
-    unsigned char *alive;     // (B, FR): mask channel has a valid sample in the window
+    uint *mw;                 // (B, FR, NWW): the window's mask (from 'saved_mask', then from 'rfi_mask'; all 0 after a failure)
+    unsigned char *alive;     // (B, FR): mask channel takes part in the present fit, see jd_find_alive()
     int *rowF, *rowI, *nrow;  // (B, NROW): group of 16 channels (-1: padding row), frequency interval; (B,) rows used
     float4 *Cr;               // (B, NROW, 4): the row's phi as cubics in rho
     float *Wr;                // (B, NTWS, NROW, 16): weights in row layout, 0 at ghost channels
@@ -150,23 +123,33 @@ struct JdArgs
     JdCgState *st;            // (B,)
     float2 *part;             // (B, NTW/128 rounded up): partial dot products
     int *cnt, *flag;          // (B,)
-    int *failed;              // (B,): a failure of this launch's fits so far that takes effect (jd_failure_test())
+    int *failed;              // (B,): a joint fit of this launch has failed
 };
 
 
 // The launchers, one per stage (JointSplineFitKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
+//
+// jd_launch_swap_lookback() is the first one in a launch. Then for every fit: prologue, setup, factor, pass1, solve_init,
+// the iterations, solve_final, and the failure test if the fit is iterative. Then the output.
+
 void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream);        // the window's mask, then the lookback: pstate -> look, block -> pstate
 void jd_launch_prologue(const JdArgs &a, cudaStream_t stream);             // zeroes the targets of atomics
-void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // rows, packing, Gram matrices
+void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream);        // alive, rows, packing, Gram matrices
 void jd_launch_factor(const JdArgs &a, cudaStream_t stream);               // both factorizations
 void jd_launch_pass1(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_solve_init(const JdArgs &a, int rf, cudaStream_t stream);
 void jd_launch_iteration(const JdArgs &a, int rf, int k, cudaStream_t stream);
 void jd_launch_solve_final(const JdArgs &a, int k, cudaStream_t stream);
-void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);   // after solve_final: 'failed', and the counters
-void jd_launch_pass2(const JdArgs &a, int rf, cudaStream_t stream);
-void jd_launch_clear_failed(const JdArgs &a, cudaStream_t stream);         // a failed beam's mask, in rfi_mask and pstate
-void jd_launch_clear_failed_lookback(const JdArgs &a, cudaStream_t stream);   // the same, only in pstate
+
+// Column 'fit' of the counters. If the fit has failed, then the window's mask of the beam is cleared.
+void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream);
+
+// The two forms of the output, described at jd_output(). 'scale' and 'fill_variance' may be null.
+void jd_launch_write(const JdArgs &a, int rf, const float *scale, const float *fill_variance, bool lookback, cudaStream_t stream);
+void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t stream);
+
+// Clears a failed beam's mask in pstate, and with 'block' also in rfi_mask.
+void jd_launch_clear_failed(const JdArgs &a, bool block, cudaStream_t stream);
 
 
 }}  // namespace pirate::chimefrb

@@ -1,8 +1,12 @@
 #ifndef _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_HPP
 #define _PIRATE_CHIMEFRB_JOINT_SPLINE_FIT_HPP
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
+#include <cstdint>
+#include <optional>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
 
@@ -12,7 +16,24 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct JdArgs;         // defined in JointSplineFitKernels.hpp
+struct JdArgs;           // defined in JointSplineFitKernels.hpp
+struct PipelineContext;  // defined in PipelineContext.hpp
+
+
+// The joint time + frequency spline fit, for the transforms that are built on it. This file has
+//
+//   JointSplineFitSettings   the numbers that control the solver
+//   JointSplineFit           the fit for one geometry: checks, and read-only tables. A transform has one as a member
+//   FitWindow                one launch of a transform: fits, and what is made of them
+//   joint_spline_fit()       the fit of any data, without a transform
+//
+// WHAT IS FITTED. A WINDOW of nt_node + nt_padded samples: the nt_node samples before the block (the "lookback", which the
+// previous launch has saved), then the whole block. Two families of cubic splines with a continuous slope are fitted at once: in time, one
+// spline per channel, with a node every nt_node samples; in frequency, one spline per time sample, with nfreq_intervals
+// equal intervals over the band. It is a least-squares fit with weights (RFI mask) x (weights W). Splines that the good
+// samples hardly constrain (dead channels, long gaps) are left out. notes/detrending.tex has the theory.
+//
+// The results are not reproducible bit for bit, since sums over channels use float atomics.
 
 
 // JointSplineFitSettings: the numbers that control the solver of the joint spline fit. Only tests and studies change them.
@@ -63,7 +84,6 @@ public:
     void mark(const std::string &stage);
     std::vector<double> finish() const;          // milliseconds, one per mark()
 
-    std::string prefix;                          // prepended to the names given to mark()
     std::vector<std::string> names;
 
 private:
@@ -73,30 +93,7 @@ private:
 };
 
 
-// JointSplineFit: the joint time + frequency spline fit, for the transforms that are built on it:
-// GpuJointDetrender (JointDetrender.hpp, one fit per launch), MaskFillingJointDetrender
-// (MaskFillingJointDetrender.hpp, three), CautiousVarianceEstimator (CautiousVarianceEstimator.hpp,
-// one), CautiousDetrender (CautiousDetrender.hpp, two) and WeightedJointDetrender (WeightedJointDetrender.hpp, one). Not a
-// transform itself. It owns what the fits of one geometry share: the geometry checks, the tables, the layout of the workspace and the launch
-// sequence of the kernels (JointSplineFitKernels.cu). See JointDetrender.hpp for what is fitted,
-// and notes/detrending.tex for the theory.
-//
-// Everything about one launch is in a JdArgs (JointSplineFitKernels.hpp). Usage, per launch:
-//
-//     JdArgs a;
-//     fit.init_args(a, intensity, rfi_mask, saved_look, saved_mask);
-//     fit.set_scratch(a, scratch);
-//     // ... set the members of 'a' that the caller owns: weights, counters, options
-//
-//     fit.swap_lookback(a, stream);    // once per launch
-//     fit.solve(a, stream);
-//     fit.write_output(a, stream);
-//
-// solve() and write_output() may be called again with other weights, on the same window mask. After
-// solve(), a caller that cares whether it converged runs jd_launch_failure_test(): before the next
-// solve(), and before write_output() if the output form is jd_out_fill, jd_out_fill_scaled or
-// jd_out_masked_weighted, which depend on it.
-
+// JointSplineFit: what all fits of one geometry share, i.e. the checks and the tables on the GPU.
 class JointSplineFit
 {
 public:
@@ -117,6 +114,7 @@ public:
                    long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter,
                    long maxiter_limit = max_iterations);
 
+    const std::string class_name;
     const long nbeams;
     const long nfreq;
     const long nfreq_rfi;
@@ -130,36 +128,26 @@ public:
     const long nint_t;         // nt_window / nt_node: the time intervals of the window
     const long nrow_stride;    // array stride of the kernels' row layout
 
-    // Fills in the geometry, the constants, the tables and the caller's arrays. 'saved_look' and
-    // 'saved_mask' are pstate arrays of the transform (JdArgs has their shapes), for the raw lookback.
-    // The other members get defaults: weights 1, a full solve, no noise, and the
-    // residual on the block as output. The counters are left null: the caller must set them.
+    // The size of FitWindowArgs::scratch.
+    long scratch_nbytes() const;
+
+    // Weights 1 for a fit: shape (nfreq, nt_window/32), for all beams.
+    const float *unit_weights() const { return _W1.data; }
+
+    // The rest is internal, for FitWindow and joint_spline_fit(). A JdArgs has everything that the kernels need to
+    // know about one launch.
+
+    // Fills in the geometry, the constants, the tables and the caller's arrays. The other members get defaults: weights 1,
+    // no noise. The counters are null.
     void init_args(JdArgs &a, float *intensity, uint *rfi_mask, float *saved_look, uint *saved_mask) const;
 
-    // The fit has many small work arrays, which share one block of scratch memory. set_scratch() points the
-    // scratch members of 'a' into the block that starts at 'base' (128-byte aligned), and returns the block's
+    // Points the scratch members of 'a' into the block of memory that starts at 'base' (128-byte aligned), and returns its
     // size in bytes. If 'base' is null, then it only computes the size.
     long set_scratch(JdArgs &a, char *base) const;
 
-    // The window's mask from saved_mask and rfi_mask, then the old raw lookback from saved_look to a.look
-    // and the next one from the block to saved_look and saved_mask. To be called ONCE per launch, before anything
-    // overwrites the intensity.
-    void swap_lookback(const JdArgs &a, cudaStream_t stream) const;
-
-    // The fit of a.look and the block, with weights a.W times the window's mask (plus simulated noise,
-    // if a.amp is set). With a.one_pass,
-    // not the joint fit, but the time fit followed by the frequency fit of what is left, in one pass
-    // without iteration; the flag and the residual then mean nothing.
-    void solve(const JdArgs &a, cudaStream_t stream, StageTimer *timer = nullptr) const;
-
-    // Subtracts the fit, in the form a.out_mode says (jd_out_* in JointSplineFitKernels.hpp): in place,
-    // except for jd_out_squares, which leaves the data as they are.
-    void write_output(const JdArgs &a, cudaStream_t stream) const;
-
-    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output forms jd_out_fill_scaled,
-    // jd_out_squares and jd_out_masked_weighted against jd_out_fill and jd_out_residual, after the same solve(); and which masks
-    // jd_launch_clear_failed() and jd_launch_clear_failed_lookback() clear.
-    static void test_output_forms();
+    // The joint or the sequential fit, with the data, the window's mask and the weights in 'a'. If 'timer' is not null, then it gets the
+    // stages, with names that start with 'prefix'.
+    void solve(JdArgs &a, bool sequential, cudaStream_t stream, StageTimer *timer = nullptr, const std::string &prefix = "") const;
 
 private:
     // Read-only tables, built in the constructor.
@@ -171,6 +159,167 @@ private:
     ksgpu::Array<float> _W1;     // (nfreq, nt_window/32): weights 1
 
     int _iv0[8];                 // first channel of each frequency interval, and nfreq
+};
+
+
+// The sizes that the kernels of a transform need. A SEGMENT is 32 samples, i.e. one word of the RFI mask.
+struct FitGeometry
+{
+    int nbeams, nfreq, nfreq_rfi;
+    int nt_node;                 // samples of the lookback
+    int nt_unpadded, nt_padded;  // samples of the block
+    int nseg_look, nseg_unpadded, nseg_padded;    // the same three in segments
+    int nseg_window;             // nseg_look + nseg_padded
+};
+
+
+// Which simulated noise a launch uses. It is a function of (seed, beam id, channel, absolute time sample), so a sample gets the
+// same noise in every launch and transform (fill_uniform() in bonsai_device.hpp).
+struct FitNoise
+{
+    uint64_t seed;
+    long beam_id;                // of the first beam. The others follow
+    long t0;                     // of the block's first sample
+
+    // With the beam ids and t0 of the context. They must be known, the beam ids consecutive, and t0 a multiple of 128.
+    // Otherwise it throws. To be called before the FitWindow is made, so that a refused launch changes nothing.
+    static FitNoise from_context(const std::string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx);
+};
+
+
+// The arguments of FitWindow's constructor. All arrays are contiguous, on the GPU.
+struct FitWindowArgs
+{
+    // The arguments of the transform's launch().
+    ksgpu::Array<float> intensity;          // (nbeams, nfreq, nt_padded)
+    ksgpu::Array<uint> rfi_mask;            // (nbeams, nfreq_rfi, nt_padded/32)
+    cudaStream_t stream = nullptr;
+
+    // Two pstate arrays of the transform, for the raw lookback. All zeros is a masked lookback (the start of a stream).
+    ksgpu::Array<float> saved_look;         // (nbeams, nfreq, nt_node)
+    ksgpu::Array<uint> saved_mask;          // (nbeams, nfreq_rfi, nt_node/32)
+
+    ksgpu::Array<char> scratch;             // 1-d, JointSplineFit::scratch_nbytes()
+
+    // Counters, cumulative. The size is nbeams, or (nbeams, n) for a launch with n joint fits.
+    ksgpu::Array<long> flag_counts;         // fits that did not converge
+    ksgpu::Array<long> iteration_counts;    // solver iterations
+    ksgpu::Array<long> failed_counts;       // fits that failed
+    ksgpu::Array<long> slow_counts;         // fits that reached the iteration limit. May be empty
+
+    std::optional<FitNoise> noise;          // only for a launch with simulated noise
+
+    // For timing and for tests.
+    StageTimer *timer = nullptr;                                 // if not null, gets the stages of the launch
+    std::map<std::string, ksgpu::Array<float>> *kept = nullptr;  // if not null, gets what FitWindow::keep() copies
+    ksgpu::Array<int> force_fail;           // shape as the counters: nonzero to treat a fit as failed (it isn't counted). May be empty
+};
+
+
+// The argument of FitWindow::write(): s and V_fill in the formula there. An empty array means 1 and 0.
+struct FitOutput
+{
+    ksgpu::Array<float> scale;              // (nbeams, nfreq, nt_window/32)
+    ksgpu::Array<float> fill_variance;      // (nbeams, nfreq, nt_window/32)
+    bool lookback = false;                  // write the lookback, too? It is needed if another fit follows
+};
+
+
+// FitWindow: one launch of a transform. It holds the window (the lookback, then the padded block), its mask and the last fit. For example,
+// a detrender with weights W:
+//
+//     FitWindow w(fit, args);       // args: a FitWindowArgs
+//     w.fit(W);
+//     w.write({.scale = W});
+//     w.finish();
+//
+// All steps are queued on the CUDA stream, and nothing waits for the GPU.
+//
+// GOOD SAMPLES are those that the window's mask keeps, and whose weight in the last fit is positive. The mask of the window is
+// a copy. It starts as the RFI mask.
+//
+// FAILED FITS. If a joint fit fails, then the beam has no good samples in this window: its window mask is cleared. So write() gives
+// 0 or noise, sum_squares() gives 0, a later fit has nothing to do, and a kernel of the transform that reads mask() sees a masked block.
+// At the end, finish() clears the RFI mask, for the transforms that follow, and the saved lookback, for the next launch.
+// JointSplineFitSettings::failed_residual says what a failure is.
+//
+// "Segment array" means shape (nbeams, nfreq, nt_window/32), one value per channel and 32 samples of the window.
+//
+// The methods throw if an array has the wrong shape, or if a call makes no sense at this point (for example write() without a fit).
+class FitWindow
+{
+public:
+    // Replaces the saved lookback by the one for the next launch, the last samples of the unpadded block. So this must happen exactly
+    // once per launch, before the intensity is changed.
+    FitWindow(const JointSplineFit &fit, const FitWindowArgs &args);
+    ~FitWindow();
+    FitWindow(const FitWindow &) = delete;
+    FitWindow &operator=(const FitWindow &) = delete;
+
+    const FitGeometry geometry;
+    const cudaStream_t stream;
+
+    // The joint fit. Both arguments are segment arrays, and can be left empty.
+    //   weights           finite, >= 0. Empty: 1.
+    //   noise_amplitude   noise of variance noise_amplitude^2/3 is added to the data during the fit, but not to the output.
+    void fit(const ksgpu::Array<float> &weights = {}, const ksgpu::Array<float> &noise_amplitude = {});
+
+    // The time fit, then the frequency fit of what is left. It has no iterations, and can't fail.
+    void fit_sequential(const ksgpu::Array<float> &weights = {});
+
+    // Replaces the data by
+    //
+    //     s * (data - fit)                    at good samples
+    //     s * (noise of variance V_fill)      at the others
+    //
+    // A later fit works on these data.
+    void write(const FitOutput &out = {});
+
+    // The sum of (data - fit)^2 over the good samples, for every channel and 32 samples of the unpadded block. The data don't change.
+    //   squares   shape (nbeams, nfreq, nt_unpadded/32)
+    void sum_squares(ksgpu::Array<float> &squares);
+
+    // From now on, the window's mask keeps every sample, in every beam (also after a failed fit). A joint fit would clear the mask of a
+    // failed beam again.
+    void use_all_samples();
+
+    // For the kernels of the transform.
+    const uint *mask() const;        // (nbeams, nfreq_rfi, nseg_window): the window's mask
+    const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
+
+    // For timing and tests. They do nothing in a normal launch.
+    void mark(const std::string &stage);                                   // the stage ends here
+    void keep(const std::string &name, const ksgpu::Array<float> &x);      // keeps a copy
+    void keep_data(const std::string &name);                               // the same for the data of the window, (nbeams, nfreq, nt_window)
+
+    // The end of the launch, see "FAILED FITS" above. The RFI mask is only cleared if write() was called: a transform that doesn't
+    // change the data doesn't change the mask either. No other method can be called after this.
+    void finish();
+
+    // The stages that a fit and what follows it add to a StageTimer, with the prefix "fit1.", "fit2.", ... (sequential fits count).
+    // 'last' is "write" or "sum_squares".
+    static std::vector<std::string> stage_names(int ifit, const std::string &last = "write");
+
+    // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output formula, sum_squares(), use_all_samples(), what
+    // follows a failed fit, and the errors.
+    static void test();
+
+private:
+    const JointSplineFit &_fit;
+    const FitWindowArgs _args;
+    const std::unique_ptr<JdArgs> _a;    // what the kernels need, with the weights of the last fit
+
+    int _nfits = 0;                      // fits so far
+    int _njoint = 0;                     // joint fits so far
+    bool _have_fit = false;              // there is a fit of the present data
+    bool _have_lookback = true;          // the lookback belongs to the same data as the block
+    bool _written = false;
+    bool _finished = false;
+
+    void _check(bool ok, const char *what) const;
+    const float *_segment_array(const ksgpu::Array<float> &x, const char *name) const;
+    void _start_fit(const ksgpu::Array<float> &weights);
+    std::string _prefix() const;
 };
 
 

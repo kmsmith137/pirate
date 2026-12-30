@@ -1,6 +1,7 @@
 #ifndef _PIRATE_CHIMEFRB_WEIGHTED_JOINT_DETRENDER_HPP
 #define _PIRATE_CHIMEFRB_WEIGHTED_JOINT_DETRENDER_HPP
 
+#include <map>
 #include <string>
 #include <vector>
 #include <cuda_runtime.h>
@@ -36,8 +37,8 @@ namespace chimefrb {
 // THE GLOBAL 'W' has shape (nbeams, nfreq, nt_window/32), nt_window = nt_node + nt_padded. It starts nt_node samples BEFORE
 // the block. Finite, >= 0. A sample with W = 0 counts as masked, and its intensity may be anything, NaN included.
 //
-// FAILED FITS. If the fit fails (GpuJointDetrender says when), then the output is 0 in the whole block. The RFI mask and the
-// persistent state are the same as after a good fit.
+// FAILED FITS. If the fit fails (GpuJointDetrender says when), then the whole block counts as masked: the output is 0, the RFI mask
+// is cleared, and the next block gets no lookback. The RFI mask is not changed otherwise.
 //
 // PERSISTENT STATE: the raw intensity and RFI mask of the lookback, as in GpuJointDetrender. W is not saved: the global has
 // the weights of the lookback, and they can differ from those in the previous launch. All zeros is the start of a
@@ -80,7 +81,7 @@ public:
     PipelineArray<float> pa_W;                 // global, (nbeams, nfreq, nt_window/32): from an earlier transform
     PipelineArray<float> pa_saved_intensity;   // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
     PipelineArray<uint> pa_saved_mask;         // pstate, (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
-    PipelineArray<char> pa_fit_scratch;        // scratch, 1-d: see JointSplineFit::set_scratch()
+    PipelineArray<char> pa_fit_scratch;        // scratch, 1-d: FitWindowArgs::scratch
 
     void declare_arrays(PipelineContext &ctx) override;
 
@@ -88,14 +89,15 @@ public:
     // GpuTransform::launch(), which checks the arguments first.
     //
     //   intensity   shape (nbeams, nfreq, nt_padded). Overwritten with the output.
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Not modified.
+    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read; cleared for a beam whose fit has failed.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 
     // FOR TESTS: launch(), with fits that are treated as failed. force_fail: shape (nbeams,), int32 on the GPU, nonzero for
-    // the beams whose fit is to fail (the counters do not count them).
-    void launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
-                         cudaStream_t stream, const ksgpu::Array<int> &force_fail) const;
+    // the beams whose fit is to fail (the counters do not count them). The return value is empty.
+    std::map<std::string, ksgpu::Array<float>> launch_for_test(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
+                                                               PipelineContext &ctx, cudaStream_t stream,
+                                                               const ksgpu::Array<int> &force_fail) const;
 
     // For timing runs: launch() with CUDA events between the stages; synchronizes, and returns their
     // durations in milliseconds (names: stage_names()).
@@ -104,11 +106,11 @@ public:
     static std::vector<std::string> stage_names();
 
 private:
-    // Fills a JdArgs (the kernels' geometry, tables and buffers) for one launch.
-    void _fill_args(JdArgs &a, ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx) const;
+    // The fits of a launch, and what is made of them.
+    void launch_fits(FitWindow &w, PipelineContext &ctx) const;
 
-    // The launch sequence; 'timer' may be null.
-    void _launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const;
+    FitWindowArgs _window_args(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask, PipelineContext &ctx,
+                               cudaStream_t stream) const;
 };
 
 

@@ -1,5 +1,4 @@
 #include "../../include/pirate/chimefrb/WeightedJointDetrender.hpp"
-#include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
 
 #include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
@@ -14,8 +13,7 @@ namespace chimefrb {
 #endif
 
 
-// The operation is described in WeightedJointDetrender.hpp. There are no kernels here: the fit is in JointSplineFit.cu, and
-// its kernels, which also write the output, are in JointSplineFitKernels.cu.
+// The operation is described in WeightedJointDetrender.hpp. There are no kernels here: the fit is in JointSplineFit.cu.
 
 
 WeightedJointDetrender::WeightedJointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_,
@@ -40,73 +38,72 @@ WeightedJointDetrender::~WeightedJointDetrender() { }
 
 void WeightedJointDetrender::declare_arrays(PipelineContext &ctx)
 {
-    JdArgs unused;
     pa_W = attach_global<float> (ctx, "W", vector<long> {nbeams, nfreq, nt_window/32});
     pa_saved_intensity = add_pstate<float> (ctx, "saved_intensity", {nbeams, nfreq, nt_node});
     pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.set_scratch(unused, nullptr)});
+    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
 }
 
 
-void WeightedJointDetrender::_fill_args(JdArgs &a, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx) const
+void WeightedJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
 {
-    _fit.init_args(a, intensity.data, rfi_mask.data, ctx[pa_saved_intensity].data, ctx[pa_saved_mask].data);
-    _fit.set_scratch(a, ctx[pa_fit_scratch].data);
-
-    a.W = ctx[pa_W].data;
-    a.W_beam_stride = nfreq * (nt_window/32);
-    a.out_mode = jd_out_masked_weighted;
-    a.mask_if_unconverged = 1;      // every failure sets JdArgs::failed. (In spite of the name, this does not change the mask.)
-
-    static_assert(sizeof(long) == sizeof(unsigned long long));
-    a.flag_counts = reinterpret_cast<unsigned long long *>(flag_counts.data);
-    a.iteration_counts = reinterpret_cast<unsigned long long *>(iteration_counts.data);
-    a.failed_counts = reinterpret_cast<unsigned long long *>(failed_counts.data);
-    a.slow_counts = reinterpret_cast<unsigned long long *>(slow_counts.data);
+    const Array<float> W = ctx[pa_W];
+    w.fit(W);
+    w.write({.scale = W});
 }
 
 
-void WeightedJointDetrender::_launch(const JdArgs &a, cudaStream_t stream, StageTimer *timer) const
+FitWindowArgs WeightedJointDetrender::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    _fit.swap_lookback(a, stream);
-    _fit.solve(a, stream, timer);
-    jd_launch_failure_test(a, 0, stream);     // before write_output(), which writes 0 if the fit has failed
-    _fit.write_output(a, stream);
-    if (timer)
-        timer->mark("pass2");
+    FitWindowArgs ret;
+    ret.intensity = intensity;
+    ret.rfi_mask = rfi_mask;
+    ret.stream = stream;
+    ret.saved_look = ctx[pa_saved_intensity];
+    ret.saved_mask = ctx[pa_saved_mask];
+    ret.scratch = ctx[pa_fit_scratch];
+    ret.flag_counts = flag_counts;
+    ret.iteration_counts = iteration_counts;
+    ret.failed_counts = failed_counts;
+    ret.slow_counts = slow_counts;
+    return ret;
 }
 
 
 void WeightedJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    _launch(a, stream, nullptr);
+    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
+    launch_fits(w, ctx);
+    w.finish();
 }
 
 
-void WeightedJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream,
-                                             const Array<int> &force_fail) const
+map<string, Array<float>> WeightedJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
+                                                                  cudaStream_t stream, const Array<int> &force_fail) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    xassert_shape_eq(force_fail, ({nbeams}));
-    xassert(force_fail.is_fully_contiguous() && force_fail.on_gpu());
+    map<string, Array<float>> kept;
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.kept = &kept;
+    args.force_fail = force_fail;
 
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-    a.force_fail = force_fail.data;
-    _launch(a, stream, nullptr);
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
+    return kept;
 }
 
 
 vector<double> WeightedJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
 {
     check_launch_args(intensity, rfi_mask, ctx);
-    JdArgs a;
-    _fill_args(a, intensity, rfi_mask, ctx);
-
     StageTimer timer(stream);
-    _launch(a, stream, &timer);
+    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
+    args.timer = &timer;
+
+    FitWindow w(_fit, args);
+    launch_fits(w, ctx);
+    w.finish();
     xassert(timer.names == stage_names());
     return timer.finish();
 }
@@ -114,8 +111,9 @@ vector<double> WeightedJointDetrender::launch_timed(Array<float> &intensity, Arr
 
 vector<string> WeightedJointDetrender::stage_names()
 {
-    // The lookback swap is part of 'prologue', and the failure test of 'pass2'.
-    return { "prologue", "setup", "factor", "pass1", "solve", "pass2" };
+    vector<string> ret = FitWindow::stage_names(1);
+    ret.push_back("finish");
+    return ret;
 }
 
 

@@ -110,7 +110,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
     - Creates ``snrmap_weights_{i}``, shape (1, ndm_wt, nt_wt, N, P), float32: the block's peak-finding weights. They are finite
       and nonnegative.
 
-    The RFI mask is read, but not changed. It must be the same one that the detrender has used.
+    The RFI mask is read, but not changed. It must be the one that the detrender has used, or cleared after a failed fit.
 
     **The weight is 0** (and the output is not searched)
 
@@ -120,8 +120,10 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
       times the number of channels of the subband. Then the output is a few channels with RFI or a gain problem, or most of the band is
       masked.
 
-    **What the weights don't know:** RFI that is neither masked nor in ``V``. Then the weights are too large. And that the
-    detrender's fit has failed, if it has replaced the block by zeros. Then the weights are too small, and nothing is found.
+    **What the weights don't know:** RFI that is neither masked nor in ``V``. Then the weights are too large.
+
+    **If the detrender's fit has failed,** then the block is 0, and the detrender has cleared the RFI mask. So the weights are right: this
+    block adds no noise to the sums that contain it.
 
     **The dedispersion config** must have weights with a time resolution of 512 input samples in every tree. At low DM, the noise that the
     detrender removes changes quickly with DM, so ``wt_dm_downsampling = 16`` is recommended.

@@ -4,7 +4,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 ``test_weighted_joint_detrender()`` runs a random stream of blocks through the CUDA kernels, and compares every block with
 ReferenceWeightedJointDetrender: see the comment above check_weighted_stream(). On one iteration in LARGE_EVERY, also a stream
-with a window of thousands of samples. It also checks a NaN in the good data, and that the solver can do more than 16 iterations.
+with a window of thousands of samples. It also checks a NaN in the good data (check_nan_in_good_data() in test_joint_detrender.py), and
+that the solver can do more than 16 iterations.
 
 ``test_weighted_joint_detrender_noise()`` checks the variance of the output for noise and weights 1/variance (Monte Carlo).
 
@@ -24,11 +25,11 @@ from . import (AspirationalVarianceEstimator, CautiousDetrender, CautiousVarianc
                Pipeline, PipelineContext, ReferenceWeightedJointDetrender, WeightedJointDetrender)
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, gram_pinv
 from .test_joint_detrender import (KERNEL_MASK_KINDS, KERNEL_NBLOCKS, KERNEL_NOTHING_REL, LARGE_EVERY, WELL_SPECTRUM_MIN, KernelWindow,
-                                   LargeKernelWindow, _kernel_mask, _unit_diagonal, _variance_bound, kernel_mask_probs,
+                                   LargeKernelWindow, _kernel_mask, _unit_diagonal, _variance_bound, check_nan_in_good_data, kernel_mask_probs,
                                    kernel_must_converge, kernel_tolerance, random_fit_weights, random_kernel_shape, random_large_shape)
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, fill_masked_samples, make_context
-from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_from_yaml_dict, unpack_rfi_mask, yaml_string
 
 
 # ------------------------------------------------------------------------------------------------
@@ -93,8 +94,8 @@ def random_weighted_problem(rng, shape=None):
 # they had in block k-1, and the weights of block k. So a transform that keeps the wrong state fails. For every block and beam:
 #
 #   - The output is finite, and 0 where the sample is masked or W = 0. The input has junk at these samples (NaN, infinity).
-#   - The RFI mask is unchanged.
-#   - If the fit has failed, really or because the test wants it, the output is 0. The next blocks are not affected.
+#   - If the fit has failed, really or because the test wants it, the output is 0, and the RFI mask is cleared. So the next block has no
+#     lookback. Otherwise the RFI mask is unchanged.
 #   - On a well-constrained window (KernelWindow) where the solver must converge (kernel_must_converge()), it does. So a fit that
 #     fails without a reason is noticed.
 #   - If the fit has not failed, on any well-constrained window, the output agrees with the reference, within the
@@ -137,7 +138,7 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
     ref = ReferenceWeightedJointDetrender(F, U, P, h, nf)
     pstate = ref.initial_pstate()                       # of beam 0
 
-    # The stream, with nt_node samples in front of it (masked). The mask of the unpadded blocks is final.
+    # The stream, with nt_node samples in front of it (masked). 'final' is the mask of the unpadded blocks after their launch.
     d = np.concatenate([np.zeros((B, F, h)), prob['intensity']], axis=2)
     final = np.concatenate([np.zeros((B, C, h), dtype=bool)] + [m[:, :, :U] for m in prob['masks']], axis=2)
 
@@ -150,7 +151,6 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
 
         intensity = fill_masked_samples(_default_rng(), dw[:, :, h:].astype(np.float32), xw[:, :, h:] > 0)
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        m0 = m.copy()
         counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts, t.slow_counts)]
         before = counts()
         source.values['W'] = W
@@ -162,15 +162,18 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
         (flags, iters, failed, slow) = [b - a for (a, b) in zip(before, counts())]
         ctx.poison_for_test()
         out = cp.asnumpy(x).astype(np.float64)
-        assert (m == m0).all(), f'weighted detrender: the RFI mask has changed, block {k}, {g}'
+        mask = unpack_rfi_mask(cp.asnumpy(m))
         assert ((failed <= flags) & (slow <= flags) & (iters <= t.maxiter)).all(), f'weighted detrender: counters {flags}, {iters}, {failed}, {slow}, {g}'
 
         for b in range(B):
             where = f'block {k}, beam {b} ({prob["kinds"][b]}), geometry={g}'
             assert np.isfinite(out[b]).all(), f'weighted detrender: output not finite, {where}'
             assert (out[b][xw[b, :, h:] == 0] == 0).all(), f'weighted detrender: output where the weight is 0, {where}'
-            if failed[b] or force[b]:
+            fail = bool(failed[b] or force[b])
+            if fail:
                 assert (out[b] == 0).all(), f'weighted detrender: output after a failed fit, {where}'
+                final[b, :, (h + k*U):(h + (k+1)*U)] = False
+            assert np.array_equal(mask[b], good[b] & (not fail)), f'weighted detrender: the RFI mask (failed={fail}), {where}'
 
             win = window(np.where(xw[b] > 0, dw[b], 0.0), xw[b], h, nf)
             rec = dict(k=k, beam=b, kind=prob['kinds'][b], rf=rf, well=win.well, flag=int(flags[b]), failed=int(failed[b]), forced=int(force[b]),
@@ -183,14 +186,14 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
                 if (k == nblocks - 1) and win.well and (window is KernelWindow):         # (this is slow, and too slow for a large window)
                     (x1, _) = ref.apply(intensity[b], good[b], W[b], pstate)
                     assert np.array_equal(x1, (xw[b] * win.out)[:, h:]), f'weighted detrender: the reference disagrees with itself, {where}'
-                pstate = ref.next_pstate(d1, m1)
+                pstate = ref.next_pstate(d1, m1, fail)
 
             if win.well:
                 rec.update(must_converge=bool(kernel_must_converge(win)))
                 if measure is None:
                     assert not (flags[b] and rec['must_converge']), f'weighted detrender: the solver should have converged ({iters[b]} iterations), {where}'
 
-            if not (failed[b] or force[b]):
+            if not fail:
                 if win.well:
                     # The norm of the error of (data - fit), weighted: X (error)^2 = (error of x)^2 / X.
                     valid = xw[b, :, h:] > 0
@@ -208,37 +211,13 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
                 measure.append(rec)
 
 
-def _check_nan_in_good_data(rng):
-    """A NaN in the good data, at a sample with W > 0: this fit fails in this beam, and the output is 0.
-
-    The other beam, and the RFI mask, are as if nothing had happened. So is the next block, if the NaN is not in its lookback."""
-    import cupy as cp
-
-    (B, F, C, U, P, h, nf) = g = (2, 64, int(rng.choice([4, 64])), 128, 64, 32, 2)
-    (intensity, good) = (rng.normal(size=(2, B, F, U + P)).astype(np.float32), rng.uniform(size=(2, B, C, U + P)) < 0.9)
-    bad = int(rng.integers(0, B))
-    out = []
-    for with_nan in (False, True):
-        source = ToyGlobalSource(*g[:5], {'W': ((B, F, (h + U + P) // 32), 'float32')})
-        source.values['W'] = np.float32(1.0)
-        t = WeightedJointDetrender(*g)
-        chain = Pipeline([source, t])
-        ctx = make_context(chain)
-        for k in range(2):
-            (x, m) = (intensity[k].copy(), good[k].copy())
-            if with_nan and (k == 0):
-                (f, s) = (int(rng.integers(0, F)), int(rng.integers(0, U - h)))
-                m[bad, f // (F//C), s] = True
-                x[bad, f, s] = rng.choice([np.nan, np.inf])
-            (x, m) = (cp.asarray(x), cp.asarray(pack_rfi_mask(m)))
-            m0 = m.copy()
-            chain.launch(x, m, ctx)
-            assert (m == m0).all()
-            out.append(cp.asnumpy(x))
-    assert [int(n) for n in t.failed_counts] == [int(b == bad) for b in range(B)], f'weighted detrender: NaN in the good data: {t.failed_counts}'
-    assert (out[2][bad] == 0).all()
-    for (a, b) in ((out[0][1-bad], out[2][1-bad]), (out[1], out[3])):
-        assert np.abs(a - b).max() < 1.0e-3, f'weighted detrender: a NaN has changed another beam or the next block by {np.abs(a - b).max():.3g}'
+def _make_unit_weights_chain(geometry):
+    """For check_nan_in_good_data(): a WeightedJointDetrender with W = 1."""
+    (B, F, C, U, P, h, nf) = geometry
+    source = ToyGlobalSource(B, F, C, U, P, {'W': ((B, F, (h + U + P) // 32), 'float32')})
+    source.values['W'] = np.float32(1.0)
+    t = WeightedJointDetrender(*geometry)
+    return (Pipeline([source, t]), t)
 
 
 def _check_iteration_limit(rng):
@@ -270,7 +249,7 @@ def test_weighted_joint_detrender(iteration=0, rng=None):
     """One random stream of blocks through the kernels, against the reference (see the module docstring)."""
     rng = _default_rng(rng)
     check_weighted_stream(random_weighted_problem(rng))
-    _check_nan_in_good_data(rng)
+    check_nan_in_good_data(rng, 'WeightedJointDetrender', _make_unit_weights_chain)
     _check_iteration_limit(rng)
     if iteration % LARGE_EVERY == 0:
         check_weighted_stream(random_weighted_problem(rng, random_large_shape(rng)), window=LargeKernelWindow)
@@ -402,8 +381,8 @@ def _check_refusals():
     _expect_raise(RuntimeError, make((2, 64, 32, 128, 64)), match='16 or 1')
     _expect_raise(ValueError, make((2, 64, 64, 128, 0)), match='nt_postpadding')
 
-    others = [lambda **kw: GpuJointDetrender(*g, 64, 2, True, **kw),
-              lambda **kw: MaskFillingJointDetrender(*g, CHIME_DT_SAMPLE, 64, 2, 200.0, 400.0, 1.0, 0.02, True, 0, **kw),
+    others = [lambda **kw: GpuJointDetrender(*g, 64, 2, **kw),
+              lambda **kw: MaskFillingJointDetrender(*g, CHIME_DT_SAMPLE, 64, 2, 200.0, 400.0, 1.0, 0.02, 0, **kw),
               lambda **kw: CautiousVarianceEstimator(*g, CHIME_DT_SAMPLE, 64, 2, 200.0, 1.0, 0.0, **kw),
               lambda **kw: CautiousDetrender(*g, CHIME_DT_SAMPLE, 64, 2, 8.0, 0.02, 0.0, CHIME_FREQ_RANGE, 0, **kw)]
     for f in others:
