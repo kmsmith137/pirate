@@ -4,22 +4,15 @@ They are combined into pipelines that search CHIME's saved data.
 
 A pipeline is a chain of transforms, launched on one block of data after another:
 
-- *RFI removal*: GPU ports of the transforms of the old search (each with a numpy reference), and new ones
-  (``GpuNestedBoxClipper``, ``JointDetrender``), inside an ``RfiMaskPipeline``.
-- *Mask filling*: bonsai's mask filler (``BonsaiMaskFiller``, which runs the kernel
-  ``BonsaiMaskFillingKernel``), or a detrender that also fills the mask (``MaskFillingJointDetrender``, not part of the
-  old code). They also estimate the noise variance of every channel.
-- *Variance estimation* and *detrending*: the cautious and the aspirational pipeline have these two transforms in place of a mask
-  filler. They are ``CautiousVarianceEstimator`` and ``CautiousDetrender``, or ``AspirationalVarianceEstimator`` and
-  ``JointDetrender``.
-- *The peak finder's weights*: bonsai's running variance estimator (``BonsaiSnrmapWeights``), which normalizes the
-  dedisperser's output. Its parts are ``ChimeVarianceRingbuf``, ``ChimeVarianceEstimator``, ``ChimeTransferMatrix`` and
-  ``ChimeTreeAdapter``. Or ``CautiousSnrmapWeights`` and ``AspirationalSnrmapWeights``, which compute the weights from the known noise level of
-  every channel, for two different detrenders.
+- *RFI removal*: GPU ports of the transforms of the old search, and new ones, inside an ``RfiMaskPipeline``.
+- *Detrending*, which also estimates the noise variance of every channel. Some pipelines also fill the RFI mask with noise.
+- *The peak finder's weights*, which normalize the dedisperser's output: from its measured variance, as in the old search
+  (``BonsaiSnrmapWeights``), or predicted from the noise of the channels.
 - *Dedispersion and peak finding*: ``ChimeDedisperser``.
 
 Three yaml files describe a pipeline (``ChimePipelineConfig``). Those of our pipelines are in ``configs/chimefrb/``, with a
-README.
+README that says which transforms each one has, and when to use it. ``docs/source/classes/chimefrb/index.md`` has a list of
+all classes.
 
 Around the pipelines: a reader for CHIME's msgpack data files (``AssembledChunk`` for one,
 ``AssembledChunkReader`` for a list); ``ChimePipeline``, which runs a chain on a stream of these; and
@@ -40,7 +33,7 @@ classes imported below from files of their own; each has a numpy reference in it
 ``Reference<ClassName>.py``; and ``utils.py`` holds the class-name lookup, the legacy-json
 tables, and the yaml/json file functions.
 
-See ``notes/chimefrb.md`` for the porting rules this subpackage follows.
+See ``notes/chimefrb.md`` for the porting rules this subpackage follows, and for how the parts work together.
 """
 
 # The two pybind11 classes with no method injections. Every other one comes from
@@ -87,24 +80,12 @@ from .ReferencePolynomialDetrender import ReferencePolynomialDetrender
 from .ReferenceBonsaiMaskFillingKernel import ReferenceBonsaiMaskFillingKernel
 from .ReferenceNestedBoxClipper import ReferenceNestedBoxClipper
 
-# The numpy references of the transforms with a joint spline fit. What they share (the splines, the exact fits, and one block of
-# a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
-#
-# The detrender, with or without weights.
+# The numpy references of the new detrenders and variance estimators. What those with a joint spline fit share (the splines, the exact
+# fits, and one block of a transform) is in ReferenceJointSplineFit.py, and is not re-exported either.
 from .ReferenceJointDetrender import ReferenceJointDetrender
-
-# The detrender that also fills the mask: joint fits, bonsai's variance estimator and simulated noise, combined so that
-# the output does not depend on the mask.
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
-
-# The running variance per channel: a joint fit, and bonsai's variance estimator.
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
-
-# The detrender that uses these variances: a mask fill, every channel scaled to a slowly varying
-# variance, and a second detrender with equal weights.
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
-
-# The numpy reference of the other variance estimator, which follows fast changes of the noise, and computes weights. It has no fit.
 from .ReferenceAspirationalVarianceEstimator import ReferenceAspirationalVarianceEstimator
 
 # The transform that marks where a chain's RFI mask is taken, and copies it out (python, on

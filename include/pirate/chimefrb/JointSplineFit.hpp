@@ -39,8 +39,8 @@ struct JdArgs;    // defined in JointSplineFitKernels.hpp
 // JointSplineFitSettings: the numbers that control the solver of the joint spline fit. Only tests and studies change them.
 //
 // The solver runs conjugate gradients (CG) per beam. The "relative residual" is the norm of CG's residual, divided by the
-// norm that it had at the start, which is what the time fit alone leaves for the frequency splines to explain.
-// notes/detrending.tex has the equations, and more about the values.
+// norm that it had at the start, which is what the time fit alone leaves for the frequency splines to explain. The comments say
+// where the values come from. notes/detrending.tex has the equations.
 struct JointSplineFitSettings
 {
     // The most iterations per beam and fit. 0 = the default of the transform or function that makes the fit.
@@ -96,8 +96,8 @@ private:
 class JointSplineFit
 {
 public:
-    // The geometry of the transform 'class_name' (which prefixes the error messages), with the rules in
-    // JointFitTransform.hpp. Allocates the tables on the current CUDA device.
+    // The geometry of the transform 'class_name' (which prefixes the error messages). Throws if it breaks a rule in the python
+    // docstring of JointFitTransform. Allocates the tables on the current CUDA device.
     //
     // default_max_iterations: the iteration limit if settings.max_iterations is 0.
     JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
@@ -124,7 +124,7 @@ public:
     // Weights 1 for a fit: shape (nfreq, nt_window/32), for all beams.
     const float *unit_weights() const { return _W1.data; }
 
-    // The rest is internal, for FitWindow and joint_spline_fit(). A JdArgs has everything that the kernels need to
+    // The rest is internal, for FitWindow and joint_spline_fit(). The struct has everything that the kernels need to
     // know about one launch.
 
     // Fills in the geometry, the constants, the tables and the caller's arrays. The other members get defaults: weights 1,

@@ -458,8 +458,9 @@ status is 1 only if the two runs cannot be compared (not of the same files, or t
 fit a common grid). A run whose files are the first files of the other's (pirate with
 postpadding against the old pipeline, or against pirate without) is compared over the chunks
 both have, and the report says how many were left out. Two pirate runs of the same config,
-flags, seed and files are identical (apart from the snrmap file's provenance); the report then
-says IDENTICAL and stops, which makes the command a regression check too.
+flags, seed and files are identical (apart from the snrmap file's provenance), if the pipeline has
+no joint spline fit; the report then says IDENTICAL and stops, which makes the command a regression
+check too.
 `--help` defines every statistic; the code is `pirate_frb/chimefrb/compare_runs.py`.
 
     R=/scratch/pirate_runs/frb_B0458+46_2026-07-08-10-56

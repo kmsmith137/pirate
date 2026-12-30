@@ -47,7 +47,9 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 
 ## RFI removal and mask filling (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. Our three kinds of pipelines do this in different ways. In the fake-bonsai pipelines, there is a mask filler, `BonsaiMaskFiller` or `MaskFillingJointDetrender`, which creates the globals `V` and `W`, its running variance and weight per channel, every 32 samples. The cautious pipeline has `CautiousVarianceEstimator` and `CautiousDetrender`, and the aspirational pipeline `AspirationalVarianceEstimator` and `JointDetrender`. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](../../configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+
+A class that is a port of old code says so. The others are new. The numpy reference of a transform or kernel, if it has one, is the class `Reference<name>`, which shows exactly what is computed.
 
 ```{list-table}
 :widths: 36 64
@@ -69,17 +71,17 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
 * - &emsp;&#8627;&nbsp;[`JointFitTransform`](JointFitTransform.md)
-  - *Subclass.* Base class of the next four transforms, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters. None of them is part of the old code.
+  - *Subclass.* Base class of the transforms listed under it, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters.
 * - &emsp;&emsp;&#8627;&nbsp;[`JointDetrender`](JointDetrender.md)
-  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`. Its numpy reference is `ReferenceJointDetrender`.
+  - *Subclass.* Subtracts the fit. Masked samples become 0. It can use weights, for example the global `W` of `AspirationalVarianceEstimator`: then every good sample counts with weight `W` in the fit, and the result is multiplied by `W`.
 * - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
-  - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Its numpy reference is `ReferenceMaskFillingJointDetrender`.
+  - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)
-  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask. Its numpy reference is `ReferenceCautiousVarianceEstimator`.
+  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask.
 * - &emsp;&emsp;&#8627;&nbsp;[`CautiousDetrender`](CautiousDetrender.md)
-  - *Subclass.* A detrender that comes after `CautiousVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global. Its numpy reference is `ReferenceCautiousDetrender`.
+  - *Subclass.* A detrender that comes after `CautiousVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global.
 * - &emsp;&#8627;&nbsp;[`AspirationalVarianceEstimator`](AspirationalVarianceEstimator.md)
-  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, from the raw data within 0.8 seconds, so that it can follow fast changes. Creates the globals `V` and `W`, where the weight `W` is 1/`V` times a power of the frequency, or 0 where `V` is not reliable. Changes neither the intensity nor the mask. Not part of the old code; its numpy reference is `ReferenceAspirationalVarianceEstimator`.
+  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, from the raw data within 0.8 seconds, so that it can follow fast changes. Creates the globals `V` and `W`, where the weight `W` is 1/`V` times a power of the frequency, or 0 where `V` is not reliable. Changes neither the intensity nor the mask.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two ported clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -91,7 +93,7 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuWiDownsamplingKernel`](GpuWiDownsamplingKernel.md)
   - *Helper.* Downsamples the intensity by (Df, Dt), weighted by float32 weights or by an RFI mask, and sums the weights. Port of `rf_kernels::wi_downsampler`. (Also used by `RfiMaskPipeline`.)
 * - &emsp;&#8627;&nbsp;[`GpuNestedBoxClipper`](GpuNestedBoxClipper.md)
-  - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise. Not part of the old code; its numpy reference is `ReferenceNestedBoxClipper`.
+  - *Subclass.* Masks boxes in the (frequency, time) plane with RFI too weak to be seen in single samples, such as digital TV: compares the sums of the smaller boxes inside each box with independent noise.
 * - &emsp;&#8627;&nbsp;[`GpuPythonTransform`](GpuPythonTransform.md)
   - *Subclass.* Base class of a transform written in python (cupy): define `launch_checked()` and the yaml methods.
 * - &emsp;&emsp;&#8627;&nbsp;[`ExamplePythonTransform`](ExamplePythonTransform.md)
@@ -143,7 +145,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 * - [`CautiousSnrmapWeights`](CautiousSnrmapWeights.md)
   - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the global `N_out`, the noise variance of every channel of the dedisperser's input, which an earlier transform has chosen. It needs no feedback from the output. (`pirate_frb.varmap.DetrendedVarianceMap` does most of the work.)
 * - [`AspirationalSnrmapWeights`](AspirationalSnrmapWeights.md)
-  - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.varmap.DetrenderLossTable` computes the part that the detrender removes.) Not part of the old code; its numpy reference is `ReferenceAspirationalSnrmapWeights`.
+  - A transform (subclass of `GpuPythonTransform`), before the dedisperser. Computes the weights from the RFI mask and the globals `V` and `W`, for data that were detrended with the weights `W`: it adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed. It needs no feedback from the output. (`pirate_frb.varmap.DetrenderLossTable` computes the part that the detrender removes.)
 ```
 
 ## Running the whole search on saved data
@@ -184,8 +186,8 @@ Every transform is a subclass of `GpuTransform` (the module docstring of
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
-transform normally treats them all alike. The ported transforms, `GpuNestedBoxClipper`,
-`BonsaiMaskFiller`, `AspirationalVarianceEstimator` and the subclasses of `JointFitTransform` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+transform normally treats them all alike. Most of the transforms above
+are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `declare_arrays(ctx)` if it needs arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in

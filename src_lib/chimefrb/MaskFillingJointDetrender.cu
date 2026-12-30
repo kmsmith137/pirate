@@ -16,7 +16,9 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in MaskFillingJointDetrender.hpp. The three fits are made by a FitWindow (JointSplineFit.hpp).
+// The python docstring of MaskFillingJointDetrender describes the algorithm. The three fits are made by a FitWindow
+// (JointSplineFit.hpp). In fit 2, the data are the residual r of fit 1, plus simulated noise n'' of variance 2 Nhat - V.
+//
 // The kernels here, and those in MaskFillKernels.cu, are what runs between the fits. They work on
 // arrays with one value per channel and 32-sample SEGMENT of the window. If a fit has failed in a beam, then
 // they see a window mask that is 0.

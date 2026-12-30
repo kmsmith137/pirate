@@ -2,19 +2,12 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. There is one section below for each kind of
-injection: the python side shared by EVERY transform (GpuTransform); a stream=None default for
-PipelineContext.poison_for_test(), and for the two compute kernels' launch() and launch_masked();
-the yaml / legacy-json methods of the five ported RFI transforms; the yaml methods of
-GpuNestedBoxClipper, which is not a port, and has no legacy json form (neither do the ones that
-follow); the yaml methods and the test entry points of JointFitTransform, for all its subclasses;
-and the constructor and yaml methods of BonsaiMaskFiller and AspirationalVarianceEstimator. Some
-transforms are built with values from the chain reader, in addition to their yaml form: dt_sample, the
-seed or the dedispersion config (see yaml_context_keys, and _reader_args()).
+needs, with ksgpu.inject_methods, and re-exports them. That is a default for the CUDA stream (the current
+cupy stream), the yaml methods of the transforms, the legacy-json methods of the five ported RFI transforms,
+and conversions of constructor arguments. What all transforms share is in the first section (GpuTransform).
 
-The injections are small and all follow one pattern, so they live together here rather than
-one per class. The numpy reference for each class -- which is the interesting code, and much
-longer -- stays in its own Reference<ClassName>.py.
+The numpy reference for each class -- which is the interesting code, and much longer -- is in its own
+Reference<ClassName>.py.
 
 pirate_frb/chimefrb/__init__.py imports this module before anything else in the subpackage, so
 the injections are in place whichever submodule a caller imports first (importing any submodule
@@ -23,10 +16,9 @@ from pirate_frb.pirate_pybind11, which hands back the same class objects but doe
 that the injections have run.
 
 Not every bound class in the subpackage is here. AssembledChunk and GpuClipperBase have no
-injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11;
-AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel have files of their
-own, since they are not transforms: the reader and the decode kernel are the steps before a
-chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here) runs.
+injections at all, and __init__.py imports them straight from pirate_frb.pirate_pybind11.
+AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel are not transforms, and have files of their
+own.
 """
 
 import ksgpu
@@ -82,12 +74,8 @@ class GpuTransformInjections:
     consecutive channels of the intensity. The intensity at a masked sample can be anything,
     NaN included.
 
-    The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
-    are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
-    GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuNestedBoxClipper`,
-    :class:`JointFitTransform` (the base class of the transforms with a spline fit in time and frequency),
-    :class:`BonsaiMaskFiller`, :class:`AspirationalVarianceEstimator`, and :class:`GpuPythonTransform`. To write
-    a transform in python, subclass GpuPythonTransform, not this class; its docstring is the how-to.
+    The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and so are most transforms. To write one in python,
+    subclass :class:`GpuPythonTransform`, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -104,12 +92,7 @@ class GpuTransformInjections:
     - ``yaml_context_keys`` (tuple of str, a class attribute) -- the values that the chain
       reader passes to the class's ``from_yaml_dict()`` as keyword arguments, beyond the yaml
       dict and the geometry: a subset of ``('dt_sample', 'seed', 'dedispersion_config')`` (the "reader
-      context", ``chimefrb.utils``). ``()`` by default; :class:`BonsaiMaskFiller` and
-      :class:`MaskFillingJointDetrender` take the first two, :class:`GpuNestedBoxClipper` and
-      :class:`CautiousVarianceEstimator` ``dt_sample``, :class:`AspirationalVarianceEstimator` ``dt_sample``
-      and ``dedispersion_config``, and :class:`CautiousDetrender` all three. :class:`ChimeDedisperser` and the
-      transforms that compute its weights (:class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights`,
-      :class:`AspirationalSnrmapWeights`) take ``dedispersion_config``.
+      context", ``chimefrb.utils``). ``()`` by default.
     - ``seed`` (int or None) -- the seed of the transform's random numbers, None for a
       transform that draws none (the default). A container's is the common value of its
       elements'. A pipeline file stores it once, as the root key ``seed``.

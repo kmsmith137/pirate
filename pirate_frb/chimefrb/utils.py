@@ -5,10 +5,7 @@ yaml/json file functions. Also :func:`pack_rfi_mask` and :func:`unpack_rfi_mask`
 RFI mask.
 
 WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
-:class:`Pipeline` or :class:`RfiMaskPipeline` can run. In C++, there are the five ported RFI
-transforms (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper, GpuPolynomialDetrender,
-GpuSplineDetrender), GpuNestedBoxClipper, BonsaiMaskFiller, AspirationalVarianceEstimator, and the
-subclasses of :class:`JointFitTransform`. A transform written in python subclasses
+:class:`Pipeline` or :class:`RfiMaskPipeline` can run. Most are C++. A transform written in python subclasses
 :class:`GpuPythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
@@ -35,7 +32,7 @@ transform has::
     from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
                                                            classmethod -> instance
 
-and, for the transforms with a legacy form only -- the five C++ transforms, the two
+and, for the transforms with a legacy form only -- the five ported RFI transforms, the two
 pipelines, and :class:`RfiMaskExtractor`, which is the old ``mask_counter`` in its
 mask-saving role::
 
@@ -95,13 +92,8 @@ SERIALIZATION.
   dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
   the geometry); the seed, which a pipeline file stores once, at its
   root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's
-  factory takes the ones named in its class's ``yaml_context_keys`` as keyword arguments, e.g. ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-  *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
-  :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper` and
-  :class:`CautiousVarianceEstimator`, and only
-  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights`,
-  :class:`AspirationalSnrmapWeights` and :class:`ChimeDedisperser`, both of these for
-  :class:`AspirationalVarianceEstimator`, and all three for :class:`CautiousDetrender`; a
+  factory takes the ones named in its class's ``yaml_context_keys`` as keyword arguments, e.g.
+  ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None)``. A
   container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is

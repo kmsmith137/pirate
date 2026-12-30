@@ -2,55 +2,16 @@
 // are defined in include/pirate/chimefrb/*.hpp; see pirate_pybind11.cpp for the main
 // module.
 //
-// The method injections of the transforms and kernels all live in one file,
-// pirate_frb/chimefrb/cpp_transforms.py, which applies them and re-exports the classes:
-//   - AssembledChunk, GpuClipperBase: none
-//   - GpuWiDownsamplingKernel: launch() and launch_masked() convert stream=None to the current
-//     cupy stream, and launch_masked() converts out_w=None to an empty array
-//   - GpuWrmsKernel: launch() and launch_masked() convert stream=None to the current cupy
-//     stream, and let the caller omit the scratch array
-//   - GpuTransform: the python side shared by every transform, C++ or python -- launch() (converts
-//     stream=None to the current cupy stream), the check_yaml_keys() classmethod, __repr__, and
-//     the defaults of three python-side declarations: yaml_context_keys = (), seed = None and
-//     prelude_timescale = 0.0 (see cpp_transforms.py). The python side specific to
-//     transforms WRITTEN in python (the constructor, the launch_checked() and yaml stubs, the
-//     hook the trampoline below calls) is the plain python class GpuPythonTransform, not an
-//     injection.
-//   - The five "transforms" -- GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
-//     GpuPolynomialDetrender, GpuSplineDetrender -- add to_yaml_dict() / from_yaml_dict()
-//     (the yaml form) and from_json_dict() (the old rf_pipelines json form); see
-//     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
-//     its range arguments to python floats.
-//   - JointFitTransform: the yaml pair, for all its subclasses. (Each of them only lists its yaml keys, and the values that it needs
-//     from the reader.) launch_timed() and launch_for_test() convert stream=None, and launch_for_test() force_fail=None.
-//   - GpuNestedBoxClipper: the yaml pair is added, with the class attribute yaml_context_keys =
-//     ('dt_sample',).
-//   - BonsaiMaskFiller: __init__ converts its arguments, and the yaml pair is added, with the
-//     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
-//     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
-//   - AspirationalVarianceEstimator: __init__ converts its arguments, and the yaml pair is added, with
-//     yaml_context_keys = ('dt_sample', 'dedispersion_config').
-//   - JointSplineFitSettings: none. The function joint_spline_fit() has a python wrapper, with the docstring, in
-//     pirate_frb/chimefrb/JointSplineFit.py.
-//   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
+// Most classes get a few more methods in python ("injections", see notes/pybind11.md): launch() with a default stream, the yaml
+// methods of the transforms, conversions of arguments. For the transforms, and most kernels, they are in
+// pirate_frb/chimefrb/cpp_transforms.py. Three classes that are not transforms have a file of their own in pirate_frb/chimefrb/:
+// AssembledChunkReader, ChimeDequantizationKernel and BonsaiMaskFillingKernel. The function joint_spline_fit() has a python wrapper, in
+// JointSplineFit.py.
 //
-// Three classes are the exception, none of them part of the transform interface -- they are
-// the steps that surround a chain rather than links in it -- and each with its injections in
-// a file of its own:
+// Class docstrings are here (option 1 in notes/docstrings.md), except for those of GpuTransform and AssembledChunkReader, which
+// are in python (option 2).
 //
-//   - AssembledChunkReader (pirate_frb/chimefrb/AssembledChunkReader.py): __iter__ (so
-//     "for chunk in reader" works), the context-manager pair, and __repr__, plus the class
-//     docstring (option 2 in notes/docstrings.md), since the python interface IS the
-//     injection.
-//   - ChimeDequantizationKernel (pirate_frb/chimefrb/ChimeDequantizationKernel.py), the step
-//     BEFORE a chain: launch() converts stream=None to the current cupy stream. Its class
-//     docstring is here (option 1), like the other kernels'.
-//   - BonsaiMaskFillingKernel (pirate_frb/chimefrb/BonsaiMaskFillingKernel.py), the step AFTER
-//     a chain: launch() converts stream=None to the current cupy stream, and V=None, W=None to
-//     empty arrays, and the methods make_state() and from_timescales() are added.
-//
-// The numpy reference for each transform and kernel is a file of its own,
-// pirate_frb/chimefrb/Reference<ClassName>.py, and holds no injections.
+// The numpy reference of a transform or kernel is in pirate_frb/chimefrb/Reference<ClassName>.py.
 
 #define PY_ARRAY_UNIQUE_SYMBOL PyArray_API_pirate
 #define NO_IMPORT_ARRAY  // Secondary file: don't call _import_array()
@@ -1033,31 +994,31 @@ void register_chimefrb_bindings(pybind11::module &m)
         py::arg("residual"), py::arg("d"), py::arg("rfi_mask"), py::arg("nt_node"), py::arg("nfreq_intervals"),
         py::arg("weights"), py::arg("sequential"), py::arg("settings"), py::arg("stream_ptr"));
 
-    // JointFitTransform: Python injections in cpp_transforms.py (the yaml methods, launch_timed() and launch_for_test(); see the
-    // top of this file).
+    // JointFitTransform: Python injections in cpp_transforms.py (the yaml methods, launch_timed() and launch_for_test()).
     py::class_<JointFitTransform, GpuTransform>(m, "JointFitTransform",
         "Base class of the transforms that fit splines in time and in frequency together. It has what they share: the\n"
         "splines, the data before the block, the counters, and simulated noise. It can't be constructed on its own.\n"
         "\n"
         "**The fit.** The splines are cubic, with a continuous slope: in time, one for every channel, with a node every\n"
         "``nt_node`` samples; in frequency, one for every time sample, with ``nfreq_intervals`` equal intervals over the band. It is\n"
-        "a least-squares fit to the good samples, with weights that the subclass chooses. Splines that the good samples hardly\n"
-        "constrain (dead channels, long gaps) are left out. The fit is solved iteratively, and mostly in float32, so it is not\n"
-        "exact. :func:`joint_spline_fit` makes the same fit for any array, and says more about it.\n"
+        "a least-squares fit to the good samples, with weights that the subclass chooses. A sample is *good* if the RFI mask keeps\n"
+        "it, and its weight is not 0. Splines that the good samples hardly constrain (dead channels, long gaps) are left out. The fit\n"
+        "is solved iteratively, and mostly in float32, so it is not exact. :func:`joint_spline_fit` makes the same fit for any array.\n"
+        "The theory is in ``notes/detrending.tex``.\n"
         "\n"
         "**The window** of the fit is the ``nt_node`` samples before the block (the \"lookback\"), then the block with its\n"
         "postpadding. The lookback is the raw input of the previous launch, which is kept in pstate. So launches must be\n"
-        "consecutive blocks of one stream. At its start, the lookback counts as masked.\n"
+        "consecutive blocks of one stream (this can't be checked). At the start of a stream, the lookback counts as masked.\n"
         "\n"
-        "**Failed fits.** A fit that the solver stops before it has converged is *flagged*. That is often harmless. The fit has *failed*\n"
-        "if its relative residual is above 1e-2, or if there is a NaN or an infinity at a good sample. Then the whole block\n"
-        "counts as masked in this beam. What the output is then depends on the subclass. If the transform has changed the intensity,\n"
-        "then it also clears the RFI mask, so that later transforms know about it. The next block gets no lookback. (The RFI mask\n"
-        "is not changed otherwise.) Both cases are counted.\n"
+        "**Failed fits.** A fit that the solver stops before it has converged is *flagged*. That is often harmless. It has *failed*\n"
+        "if it is still far from the solution (``failed_residual`` in :class:`JointSplineFitSettings`), or if there is a NaN or an\n"
+        "overflow. Then the whole block counts as masked in this beam, and the next block gets no lookback. What the output is\n"
+        "depends on the subclass. If the transform changes the intensity, then it also clears the RFI mask, so that later\n"
+        "transforms know about it. (Nothing else changes the RFI mask.)\n"
         "\n"
         "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
         "``ctx.beam_ids``, which must be consecutive, and ``ctx.t0``, a multiple of 128. The noise is a function of (seed, beam id,\n"
-        "channel, absolute time sample).\n"
+        "channel, absolute time sample), the same one as in :class:`BonsaiMaskFiller`.\n"
         "\n"
         "**Geometry.** ``nfreq/nfreq_rfi`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"
         "``nfreq/16``. ``nt_node`` is 32, 64 or a multiple of 128. ``nt_unpadded`` and ``nt_postpadding`` are multiples of ``nt_node``,\n"
@@ -1068,7 +1029,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Arguments of the constructors.** All subclasses have the arguments of :class:`GpuTransform`, ``nt_node`` and\n"
         "``nfreq_intervals``. The optional keyword ``settings`` (:class:`JointSplineFitSettings`) is for tests and studies, and not\n"
-        "in the yaml form. All wrong arguments are a RuntimeError, or a TypeError if they have the wrong type.\n"
+        "in the yaml form. The solver makes at most 16 iterations, unless the settings or the subclass say something else. A wrong\n"
+        "argument is a RuntimeError, or a TypeError if it has the wrong type.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
@@ -1113,8 +1075,8 @@ void register_chimefrb_bindings(pybind11::module &m)
 
     py::class_<JointDetrender, JointFitTransform>(m, "JointDetrender",
         "Subtracts a smooth baseline, a sum of splines in time and in frequency that are fitted together. It can use weights W.\n"
-        ":class:`JointFitTransform` describes the fit, the state, and failed fits. It is usually an element of a pipeline file, and\n"
-        "constructed by :class:`ChimePipelineConfig`.\n"
+        ":class:`JointFitTransform` describes the fit, the state that it needs, and failed fits. It is usually an element of a\n"
+        "pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
         "\n"
         "**Without weights,** all good samples count the same in the fit. The output is the data minus the fit at good samples, and\n"
         "0 at the others. The noise under the mask can then be filled in by another transform.\n"
@@ -1127,10 +1089,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    output = 0                       at masked samples, and where W = 0\n"
         "\n"
         "**Why one W for both.** Then the output is orthogonal to every frequency spline, at every time sample and\n"
-        "for any W. In particular, its sum over all channels is 0. If the residual were multiplied by other weights than\n"
-        "those of the fit, then a part of the baseline would be left in this sum.\n"
+        "for any W. In particular, its sum over all channels is 0 (up to the accuracy of the fit). If the residual were multiplied\n"
+        "by other weights than those of the fit, then a part of the baseline would be left in this sum.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` states the operation exactly.\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` defines the operation.\n"
         "\n"
         "**The global with the weights** comes from an earlier transform, for example :class:`AspirationalVarianceEstimator`. The\n"
         "argument ``weights`` is its name, or None. It has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and\n"
@@ -1140,11 +1102,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "need to contain the RFI mask. A sample with W = 0 counts as masked, and can be NaN.\n"
         "\n"
         "**Few good channels.** The fit is less exact at times when only a small part of the band is good, or if many\n"
-        "channels have long gaps. In the hardest cases that we have tested, the error in a sum over a part of the band was\n"
-        "up to a quarter of the noise of this sum, and in the sum over all channels up to about 5% of it. (In ordinary\n"
-        "data, both are below 1%.) With weights, the default iteration limit is 64, and not 16 as in the other transforms.\n"
+        "channels have long gaps. ``pirate_frb cfrb fit_cases --exact`` measures the errors for such masks. In the worst ones,\n"
+        "the error is about 5% of the noise in the sum over all channels, and a third of the noise in the sum over an eighth of\n"
+        "the band. (In ordinary data, both are below 1%.) With weights, the default iteration limit is 64, not 16.\n"
         "\n"
-        "**Failed fits.** If the fit fails, then the output is 0, so nothing is found in this block, and nothing false.\n"
+        "**Failed fits.** The output is 0.\n"
         "\n"
         "In a yaml file, every key is required::\n"
         "\n"
@@ -1170,52 +1132,44 @@ void register_chimefrb_bindings(pybind11::module &m)
         "(called via 'python -m pirate_frb test --cfrb')");
 
     py::class_<MaskFillingJointDetrender, JointFitTransform>(m, "MaskFillingJointDetrender",
-        "Detrends a block and fills its RFI mask, so that the statistics of the output do not depend\n"
-        "on the mask. It takes the place of a detrender and a :class:`BonsaiMaskFiller`, before the dedisperser.\n"
-        ":class:`JointFitTransform` describes the spline fits, the state, and failed fits.\n"
+        "Detrends a block and fills its RFI mask with noise, so that the statistics of the output do not depend on the mask.\n"
+        "It takes the place of a detrender and a :class:`BonsaiMaskFiller`, before the dedisperser. It is usually an element of a\n"
+        "pipeline file, and constructed by :class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fits, the\n"
+        "state that they need, and failed fits.\n"
         "\n"
-        "Noise that is put under the mask after detrending has not gone through the detrender, so the\n"
-        "variance of a dedispersed sum depends on how much of it is masked. This class combines the\n"
-        "two steps so that it does not. Per beam:\n"
+        "**Why one transform for both.** Noise that is put under the mask after detrending has not gone through the detrender. So the\n"
+        "variance of a dedispersed sum then depends on how much of it is masked. Here it does not. Per beam:\n"
         "\n"
-        "1. Fit 1: a joint spline fit, with weight 1 at good samples. What follows works on its residual.\n"
-        "2. The running estimates of :class:`BonsaiMaskFillingKernel`: per channel and 32-sample\n"
-        "   segment, a variance V and a weight W (the unmasked fraction).\n"
-        "3. Fit 2: a joint fit with inverse-variance weights, to the good samples plus simulated noise\n"
-        "   that makes up for the variance the fit removes. Good samples keep the residual of this fit;\n"
-        "   masked samples get noise of variance V.\n"
-        "4. Fit 3: the time fit, then the frequency fit, with weights W and without the mask. The\n"
-        "   output is W times the residual.\n"
+        "1. Fit 1: a joint spline fit, with weight 1 at good samples. The next steps work on its residual.\n"
+        "2. The running estimates of :class:`BonsaiMaskFillingKernel`, for every channel and 32 samples: a variance V, and a\n"
+        "   weight W, which slowly follows the fraction of good samples.\n"
+        "3. Fit 2: a joint fit with weight 1/Nhat at good samples. Here Nhat is V, or ``mask_fill_variance_floor`` times the median\n"
+        "   of V over channels, if that is larger. Simulated noise is added to the data of this fit, but not to its\n"
+        "   residual. It makes up for the variance that the fit removes. Good samples get the residual, masked samples get\n"
+        "   noise of variance V.\n"
+        "4. Fit 3: the time fit, then the frequency fit, with weights W and without the mask. The output is W times the residual.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender` states the operation exactly.\n"
-        "The output carries only the slowly varying weights W, never the mask.\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender` defines the operation. The output carries only the\n"
+        "slowly varying weights W, never the mask.\n"
         "\n"
-        "**A limit:** the mask leaves no trace as long as fit 2 keeps every spline that fit 1 removed. At a\n"
-        "time sample where a frequency spline is right at the solver's cutoff for dropping splines that the\n"
-        "good samples barely constrain, fit 1 can keep it and fit 2 drop it, and the variance at that\n"
-        "sample is then off. It takes very few good channels in some part of the band; none was found\n"
-        "among 2.56 million samples of real CHIME masks.\n"
+        "**The globals** ``V`` and ``W`` are as in :class:`BonsaiMaskFiller`: shape (nbeams, nfreq, nt_padded//32), with the values\n"
+        "after each 32 samples of the block. ``W**2 * V`` is the predicted variance of each channel, without what fit 3 removes.\n"
         "\n"
-        "``launch()`` replaces the intensity (on all ``nt_padded`` samples; only the unpadded part is meant\n"
-        "to be used). As for :class:`BonsaiMaskFiller`, the estimator's state (V, D, W per channel) is a pstate\n"
-        "array, and the globals ``V`` and ``W``, of shape (nbeams, nfreq, nt_padded//32), have the values after\n"
-        "each segment of the block. ``W**2 * V`` is the predicted variance of each channel, before the outer\n"
-        "fit's own suppression. The first blocks of a stream give 0 until a channel has an estimate, and W ramps\n"
-        "up from 0 over ``reweighting_timescale``.\n"
+        "**Start of a stream.** The output is 0 until a channel has an estimate, and W rises from 0 over ``reweighting_timescale``.\n"
         "\n"
-        "**Failed fits.** Fits 1 and 2 are iterative, and can fail. Then the block counts as masked in this beam: its output is\n"
-        "made of noise, and is still statistically right.\n"
+        "**Failed fits.** Fits 1 and 2 can fail. Then the output is made of noise. It still has the right statistics, and W still\n"
+        "varies slowly.\n"
         "\n"
-        "**Simulated noise.** The noise is the same function as in BonsaiMaskFiller.\n"
+        "**A limit.** The mask leaves no trace as long as fit 2 keeps every spline that fit 1 has removed. At a time sample\n"
+        "where a frequency spline is right at the solver's cutoff for splines that the good samples hardly constrain, fit 1 can\n"
+        "keep it and fit 2 drop it. The variance at that sample is then off. This takes very few good channels in some part\n"
+        "of the band. Among 2.56 million samples of real CHIME masks, there was no such case.\n"
         "\n"
-        "The times (``dt_sample``, the three timescales, in seconds) are those of BonsaiMaskFiller.\n"
-        "``mask_fill_variance_floor``, in (0, 1], is the smallest variance that fit 2 believes, as a\n"
-        "fraction of the median over channels: a channel far below the median would otherwise dominate\n"
-        "the fit. Below about 0.003, some fits of heavily masked blocks need more than the solver's 16\n"
-        "iterations, and are flagged.\n"
+        "**Arguments.** ``dt_sample`` and the three timescales (in seconds) are those of BonsaiMaskFiller. The floor\n"
+        "``mask_fill_variance_floor``, in (0, 1], keeps a channel with very little noise from dominating fit 2. Below\n"
+        "about 0.003, some fits of heavily masked blocks need more than 16 iterations, and are flagged.\n"
         "\n"
-        "In a yaml file, as for BonsaiMaskFiller, ``dt_sample`` and the seed come from the reader. Every key is\n"
-        "required::\n"
+        "In a yaml file, ``dt_sample`` and the seed come from the reader. Every key is required::\n"
         "\n"
         "    class_name: MaskFillingJointDetrender\n"
         "    nt_node: 512\n"
@@ -1228,12 +1182,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Attributes (read-only):\n"
         "\n"
         "- those of :class:`JointFitTransform`. The counters have a column each for fits 1 and 2.\n"
-        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array with the estimator's state.\n"
         "- ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale``,\n"
         "  ``mask_fill_variance_floor`` -- the constructor arguments.\n"
-        "- ``var_weight``, ``w_clamp`` -- the estimator's rates (BonsaiMaskFiller has the formulas).\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels at the variance floor, summed\n"
-        "  over launches.\n")
+        "- ``var_weight``, ``w_clamp`` -- the rates of step 2 (BonsaiMaskFiller has the formulas).\n"
+        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
+        "  denominator D, and W.\n"
+        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
+        "  block, summed over launches.\n")
 
         .def(py::init<long, long, long, long, long, double, long, long, double, double, double, double, uint64_t, const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
@@ -1254,41 +1209,36 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
-        "Estimates the noise variance V of every channel, every 32 samples, for a later transform that\n"
-        "detrends the data. ``launch()`` creates the global ``V``. It doesn't change the intensity or the\n"
-        "RFI mask. It is usually an element of a pipeline file, and constructed by\n"
-        ":class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fit, and the state that it needs.\n"
+        "Estimates the noise variance V of every channel, every 32 samples, for a later transform that detrends the data.\n"
+        "It creates the global ``V``, and doesn't change the intensity or the RFI mask. It is usually an element of a pipeline\n"
+        "file, and constructed by :class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fit, and the state\n"
+        "that it needs. (:class:`ChimeVarianceEstimator` is something else: it is about the variance of the dedisperser's output.)\n"
         "\n"
         "Per beam:\n"
         "\n"
-        "1. A joint spline fit, with weight 1 at good samples. It removes the baseline.\n"
-        "2. The mean square of the residual over the good samples, for every channel and 32 samples of\n"
-        "   the unpadded block, times ``variance_correction``.\n"
-        "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A\n"
-        "   channel keeps its V while it is masked. V = 0 means that there is no estimate yet.\n"
+        "1. A joint spline fit, with weight 1 at good samples. It removes the baseline, which is much larger than the noise.\n"
+        "2. The mean square of the residual over the good samples, for every channel and 32 samples of the unpadded block,\n"
+        "   times ``variance_correction``.\n"
+        "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A channel keeps its V\n"
+        "   while it is masked. V = 0 means that there is no estimate yet.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator` states the operation exactly.\n"
-        "(:class:`ChimeVarianceEstimator` is something else: it is about the variance of the\n"
-        "dedisperser's output.)\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceCautiousVarianceEstimator` defines the operation.\n"
         "\n"
-        "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value\n"
-        "after samples 32*s to 32*s+31 of the block, and the last value of the unpadded part is repeated\n"
-        "in the postpadding. :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender` and\n"
-        ":class:`AspirationalVarianceEstimator` create a global with the same name, so a chain can have only\n"
-        "one of the four.\n"
+        "**The global** ``V`` has shape (nbeams, nfreq, nt_padded//32), float32. Element [b,f,s] is the value after samples 32*s to\n"
+        "32*s+31 of the block, and the last value of the unpadded part is repeated in the postpadding. Other transforms\n"
+        "also create a global ``V`` (the mask fillers, :class:`AspirationalVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
-        "**variance_correction.** The fit removes a little noise together with the baseline, so the mean\n"
-        "square of the residual is smaller than the variance of the noise. This factor makes up for it. It\n"
-        "depends on the fit: for ``nt_node`` 512 and 6 frequency intervals, 1.0044 is right on average for\n"
-        "CHIME data. It also depends a little on the mask, and on how much the noise differs between\n"
-        "channels: in single beams it was between 1.0038 and 1.0058.\n"
+        "**variance_correction.** The fit removes a little noise together with the baseline, so the mean square of the residual is\n"
+        "smaller than the variance of the noise. This factor makes up for it. It depends on the fit: for ``nt_node`` 512 and 6\n"
+        "frequency intervals, 1.0044 is right on average for CHIME data. It also depends a little on the mask, and on how much\n"
+        "the noise differs between channels: in single beams it was between 1.0038 and 1.0058.\n"
         "\n"
-        "**Failed fits.** If the fit fails, then the whole block counts as masked, so V keeps its last value. The RFI mask is not\n"
-        "changed, so a later transform must have its own way to detect bad data.\n"
+        "**Failed fits.** V keeps its last value. The RFI mask is not changed, so a later transform must have its own way to\n"
+        "detect bad data.\n"
         "\n"
-        "The times (``dt_sample``, ``variance_timescale``, ``prelude_timescale``, in seconds) are those of\n"
-        ":class:`BonsaiMaskFiller`. In particular, V averages over a time that is much shorter than\n"
-        "``variance_timescale``: 3.4 seconds for 200.\n"
+        "**Times.** ``dt_sample``, ``variance_timescale`` and ``prelude_timescale`` (in seconds) are those of\n"
+        ":class:`BonsaiMaskFiller`. In particular, V averages over a time that is much shorter than ``variance_timescale``: for\n"
+        "CHIME, 3.4 seconds if it is 200.\n"
         "\n"
         "In a yaml file, ``dt_sample`` comes from the reader. Every key is required::\n"
         "\n"
@@ -1304,8 +1254,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- those of :class:`JointFitTransform`.\n"
         "- ``dt_sample``, ``variance_timescale``, ``variance_correction``, ``prelude_timescale`` -- the constructor arguments.\n"
         "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula).\n"
-        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
-        "  mean's state: V at the end of the block, and its denominator D.\n")
+        "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
+        "  end of the unpadded block, and its denominator D.\n")
 
         .def(py::init<long, long, long, long, long, double, long, long, double, double, double, const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
@@ -1322,51 +1272,45 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     py::class_<CautiousDetrender, JointFitTransform>(m, "CautiousDetrender",
-        "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask\n"
-        "with simulated noise, and scales every channel to a noise variance ``N_out`` that changes slowly in\n"
-        "time. ``launch()`` replaces the intensity, reads the global ``V`` (the noise variance of every\n"
-        "channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
+        "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask with simulated noise, and\n"
+        "scales every channel to a noise variance ``N_out`` that changes slowly in time. It reads the global ``V`` (the noise\n"
+        "variance of every channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
         "It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
         ":class:`JointFitTransform` describes the spline fits, the state that they need, and failed fits.\n"
         "\n"
-        "The last step is a detrender with equal weights in all channels, and without the mask. So it is the\n"
-        "same linear operation in every block, and the variance of the dedispersed data can be predicted\n"
-        "from ``N_out`` alone.\n"
+        "The last step is a detrender with equal weights in all channels, and without the mask. So it is the same linear\n"
+        "operation in every block, and the variance of the dedispersed data can be predicted from ``N_out`` alone.\n"
         "\n"
         "Per beam:\n"
         "\n"
         "1. A joint spline fit to the raw data, with weight 1/Nhat at good samples. Here Nhat is V, or\n"
-        "   ``mask_fill_variance_floor`` times the median of V over channels, if that is larger. Good\n"
-        "   samples get the data minus the fit, masked samples get noise of variance V. (As in\n"
-        "   :class:`MaskFillingJointDetrender`, simulated noise makes up for the variance that the fit\n"
-        "   removes.)\n"
+        "   ``mask_fill_variance_floor`` times the median of V over channels, if that is larger. Good samples get the data minus\n"
+        "   the fit, masked samples get noise of variance V. (As in :class:`MaskFillingJointDetrender`, simulated noise makes up\n"
+        "   for the variance that the fit removes.)\n"
         "2. ``N_out`` is computed, and every channel is multiplied by sqrt(``N_out``/Nhat).\n"
-        "3. The time fit, then the frequency fit, with weight 1 at every sample.\n"
+        "3. The time fit, then the frequency fit, with weight 1 at every sample, also in dead channels.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceCautiousDetrender` states the operation exactly.\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceCautiousDetrender` defines the operation.\n"
         "\n"
-        "**The choice of N_out.** Let g be the good fraction of 32 samples. Then ``N_out`` is the running\n"
-        "average of g, times the running average of g/Nhat, times ``(nu/nu_mid)**(2*spectral_index)``. The\n"
-        "averages have the time constant ``n_out_timescale``, nu is the frequency of the channel, and nu_mid\n"
-        "the geometric mean of the band's edges. If a fraction f of the data is good all the time, this is\n"
-        "f**2/V, the variance after weighting with f/V. A channel that gets masked fades out, and one that\n"
-        "comes back fades in. ``N_out`` can fall by at most a factor exp(-2t/``n_out_timescale``) in a time t.\n"
+        "**The choice of N_out.** Let g be the good fraction of 32 samples. Then ``N_out`` is the running average of g, times the\n"
+        "running average of g/Nhat, times ``(nu/nu_mid)**(2*spectral_index)``. The averages have the time constant\n"
+        "``n_out_timescale``, nu is the frequency of the channel, and nu_mid the geometric mean of the band's edges. If a\n"
+        "fraction f of the data is good all the time, this is f**2/V (for a spectral index of 0), the variance after weighting with\n"
+        "f/V. A channel that gets masked fades out, and one that comes back fades in. ``N_out`` can fall by at most a factor\n"
+        "exp(-2t/``n_out_timescale``) in a time t.\n"
         "\n"
-        "**The global** ``N_out`` has shape (nbeams, nfreq, nt_padded//32), float32, like ``V``. It is the\n"
-        "variance of the noise before step 3. In a channel whose V is below the floor, the variance is\n"
-        "different: usually smaller, and at most 2 ``N_out``. In the postpadding, the last value of the\n"
-        "unpadded part is repeated. Its unit is 1/intensity**2, and that of the output 1/intensity.\n"
+        "**The global** ``N_out`` has shape (nbeams, nfreq, nt_padded//32), float32, like ``V``. It is the variance of the noise\n"
+        "before step 3. In a channel whose V is below the floor, the variance is different: usually smaller, and at most\n"
+        "2 ``N_out``. In the postpadding, the last value of the unpadded part is repeated. Its unit is 1/intensity**2, and that of\n"
+        "the output 1/intensity.\n"
         "\n"
-        "**No estimate yet.** Where V = 0, g counts as 0, and the scaled data are 0. So at the start of a\n"
-        "stream the output is 0, and it rises over ``n_out_timescale``.\n"
+        "**No estimate yet.** Where V = 0, g counts as 0, and the data are multiplied by 0. So at the start of a stream the\n"
+        "output is 0, and it rises over ``n_out_timescale``.\n"
         "\n"
-        "**Failed fits.** If the first fit fails, then the block counts as masked in this beam: the output is made of noise, and g is\n"
-        "0. The last fit does not iterate, and can't fail.\n"
+        "**Failed fits.** Only the first fit can fail. Then the output is made of noise, and g is 0.\n"
         "\n"
-        "**Simulated noise.** The noise is the same function as in :class:`MaskFillingJointDetrender`.\n"
-        "\n"
-        "In a yaml file, ``dt_sample``, the seed and the band come from the reader (the band from the\n"
-        "dedispersion config, which must have a single frequency zone). Every key is required::\n"
+        "In a yaml file, ``dt_sample``, the seed and the band come from the reader (the band from the dedispersion config,\n"
+        "which must have a single frequency zone). Every key is required::\n"
         "\n"
         "    class_name: CautiousDetrender\n"
         "    nt_node: 512\n"
@@ -1381,10 +1325,9 @@ void register_chimefrb_bindings(pybind11::module &m)
         "- ``dt_sample``, ``n_out_timescale``, ``mask_fill_variance_floor``, ``spectral_index``, ``freq_range`` -- the constructor\n"
         "  arguments. (``freq_range`` is the band (lowest, highest) in MHz. Channel 0 has the HIGHEST frequency.)\n"
         "- ``kappa`` -- the rate of the running averages per 32 samples, ``1 - exp(-32*dt_sample/n_out_timescale)``.\n"
-        "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
-        "  averages of g and g/Nhat.\n"
-        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end\n"
-        "  of the block, summed over launches.\n")
+        "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running averages of g and g/Nhat.\n"
+        "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
+        "  block, summed over launches.\n")
 
         .def(py::init<long, long, long, long, long, double, long, long, double, double, double, std::pair<double,double>, uint64_t,
                       const JointSplineFitSettings &>(),
@@ -1444,8 +1387,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "``nt_lookback`` samples BEFORE the block, unlike the ``V`` of other transforms: a detrender that also uses\n"
         "the data before the block needs weights there. Element [b,f,i] is for the samples\n"
         "``32*i - nt_lookback`` to ``32*i - nt_lookback + 31`` of the block. W doesn't contain the RFI mask: a masked\n"
-        "sample can have W > 0. :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender` and\n"
-        ":class:`CautiousVarianceEstimator` also create a global ``V``, so a chain can have only one of the four.\n"
+        "sample can have W > 0. Other transforms also create a global ``V`` (the mask fillers,\n"
+        ":class:`CautiousVarianceEstimator`), so a chain can have only one of them.\n"
         "\n"
         "**Start of a stream.** Before the first block, V = W = 0. The first vbins of the first block are\n"
         "already used, although their lines have data on one side only.\n"

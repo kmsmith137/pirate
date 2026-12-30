@@ -1,7 +1,4 @@
-"""Numpy reference for CautiousDetrender, in float64, written for clarity rather than speed.
-
-It is the oracle that the CUDA implementation is tested against.
-"""
+"""Numpy reference for CautiousDetrender, in float64, written for clarity rather than speed."""
 
 import numpy as np
 
@@ -11,54 +8,23 @@ from .ReferenceMaskFillingJointDetrender import noise_model
 
 
 class ReferenceCautiousDetrender(ReferenceJointFitTransform):
-    """Numpy reference for CautiousDetrender: one beam, float64, exact fits.
+    """Defines the operation of :class:`CautiousDetrender`: one beam, float64, exact fits.
 
-    The input is raw intensity, an RFI mask, and the noise variance V of every channel, estimated by an earlier
-    transform. The output x is ready for dedispersion: the baseline is subtracted, masked samples are filled
-    with simulated noise, and every channel is scaled to a variance ``N_out`` that is chosen here, and that
-    changes slowly in time. The last step is a detrender with equal weights in all channels and no mask. It is
-    the same linear operation in every block, so the variance of the dedispersed data can be predicted from
-    ``N_out`` alone. Theory: notes/detrending.tex, "Introduction" and "Mask filling".
+    The docstring of CautiousDetrender says what the steps are for. :meth:`launch_fits` shows them, with
+    :func:`~pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender.noise_model` and :meth:`output_variance`.
 
-    **Steps.** The arrays cover a window: ``nt_node`` samples before the block (the lookback, kept from the
-    previous block), then the padded block. V and ``N_out`` have one value per channel and segment of 32 samples.
-
-    1. :func:`~pirate_frb.chimefrb.ReferenceMaskFillingJointDetrender.noise_model`: ``Nhat = max(V, mask_fill_variance_floor * Vbar)``, where Vbar is the median of V over
-       channels at the end of the block. Where V = 0 (no estimate yet), ``Nhat = Vbar``.
-    2. A joint spline fit to the raw data with weights mask/Nhat, and the mask fill. The result z has
-       no baseline, and variance V at every sample, masked or not.
-    3. :meth:`output_variance`: ``N_out``, from the mask and Nhat, and the factor ``a = sqrt(N_out/Nhat)``, or 0 where V = 0.
-    4. ``scaled = a * z``.
-    5. The final detrend: the time fit, then the frequency fit, with weights 1 at every sample. A dead
-       channel, which is 0 at this point, counts like any other. (If the fit left it out, the operation would
-       depend on the mask.)
-
-    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` runs them on one block. It takes ``V``, the noise
-    variances, shape (nfreq, nt_padded/32), finite and >= 0, where 0 means no estimate yet. It also returns ``N_out``, shape (nfreq,
-    nt_padded/32), and ``floored``, the number of channels whose V is below the floor at the end of the unpadded block.
-
-    **The choice of N_out.** Let g be the unmasked fraction of a segment, or 0 if V = 0 there. Two running averages per
-    channel, ``fbar`` of g and ``hbar`` of g/Nhat, have the time constant ``n_out_timescale``. Then::
-
-        N_out = fbar * hbar * (nu / nu_mid)^(2 * spectral_index)
-
-    with nu the center frequency of the channel, and ``nu_mid`` the geometric mean of the band's edges. If a
-    fraction f of the data is unmasked all the time, this is f^2/V, the variance after weighting with f/V. A
-    channel that gets masked fades out, and one that comes back fades in.
-
-    **After a failed fit,** the block counts as fully masked: z is simulated noise, g = 0, the RFI mask is cleared, and the next block
-    gets no lookback.
+    :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` takes ``V``, the noise variances, shape (nfreq,
+    nt_padded/32), finite and >= 0, where 0 means no estimate yet. It also returns ``N_out``, shape (nfreq, nt_padded/32), and ``floored``, the
+    number of channels whose V is below the floor at the end of the unpadded block.
 
     **Below the floor,** where V < Nhat, the variance of the scaled data is not ``N_out``. It is ``N_out V/Nhat`` at a masked
-    sample, and ``N_out (V/Nhat + 2 P (1 - V/Nhat))`` at an unmasked one. P is the leverage of the sample in the fit, between 0
+    sample, and ``N_out (V/Nhat + 2 P (1 - V/Nhat))`` at a good one. P is the leverage of the sample in the fit, between 0
     and 1: about (number of modes) / (number of samples) in ordinary data, and nearly 1 if only a few samples of the
-    channel are unmasked. So the variance is usually smaller than ``N_out``, and never more than twice as large. (With V in
-    place of Nhat in the factor a, there would be no such limit.) See notes/detrending.tex, "A regularized noise model",
-    Proposition R.
+    channel are good. See notes/detrending.tex, "A regularized noise model", Proposition R.
 
-    **Persistent state**, besides the lookback. On the last ``nt_node`` samples of the unpadded block: ``V``; and ``scale``, the factor a. The
-    factor itself is kept, since Vbar, and so Nhat, changes from block to block, but a sample must be scaled by the same factor in both
-    blocks whose window contains it. Per channel: ``averages``, shape (2, nfreq), the running averages
+    **Persistent state**, besides the lookback. On the last ``nt_node`` samples of the unpadded block: ``V``; and ``scale``, the factor a of
+    :meth:`output_variance`. The factor itself is kept, since Vbar, and so Nhat, changes from block to block, but a sample must be
+    scaled by the same factor in both blocks whose window contains it. Per channel: ``averages``, shape (2, nfreq), the running averages
     ``fbar`` and ``hbar``.
     """
 
@@ -81,7 +47,7 @@ class ReferenceCautiousDetrender(ReferenceJointFitTransform):
         return dict(super().initial_pstate(), V=look, scale=look, averages=np.zeros((2, self.nfreq)))
 
     def output_variance(self, mask, V, vbar, w2, pstate):
-        """Step 3, from the mask (nfreq, nt_window), V per segment of the window, and the noise model.
+        """``N_out``, and the factor ``a = sqrt(N_out/Nhat)``, from the mask (nfreq, nt_window), V per segment of the window, and the noise model.
 
         Returns ``(N_out, a, averages)``: ``N_out`` on the padded block; the factor a on the window; and the running averages at the
         end of the unpadded block. In the postpadding, ``N_out`` keeps its last value."""

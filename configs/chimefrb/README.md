@@ -258,7 +258,7 @@ numbers come from the following places.
 
 | entry | parameter | where the value comes from |
 |---|---|---|
-| the last two | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
+| `JointDetrender`, `AspirationalSnrmapWeights` | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
 | `AspirationalVarianceEstimator` | `nt_lookback: 512` | must be equal to `nt_node` |
 | | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
 | | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |

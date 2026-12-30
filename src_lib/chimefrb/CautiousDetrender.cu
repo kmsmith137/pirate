@@ -16,7 +16,7 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in CautiousDetrender.hpp. The two fits are made by a FitWindow (JointSplineFit.hpp), which
+// The python docstring of CautiousDetrender describes the algorithm. The two fits are made by a FitWindow (JointSplineFit.hpp), which
 // also makes the simulated noise, and multiplies by the factor sqrt(N_out/Nhat). The noise model of the first fit is in
 // MaskFillKernels.cu. The only kernel here computes N_out, and the factor.
 //
@@ -65,8 +65,8 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
     for (int s0 = 0; s0 < nu; s0 += 32) {
         const int s = s0 + lane;
 
-        // This lane's segment: the good fraction ('good', the g of the class comment), g/Nhat and 1/Nhat. A segment without a variance estimate (V = 0) counts as masked, although
-        // w2 is not 0 there (see mf_launch_noise_model()).
+        // This lane's segment: the good fraction g ('good'), g/Nhat ('h') and 1/Nhat. A segment without a variance estimate (V = 0)
+        // counts as masked, although w2 is not 0 there (see mf_launch_noise_model()).
         float good = 0.0f, h = 0.0f, inv_nhat = 0.0f;
         if ((s < nu) && (V[s] > 0.0f)) {
             inv_nhat = w2[s] * inv_vbar;

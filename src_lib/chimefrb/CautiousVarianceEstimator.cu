@@ -16,7 +16,7 @@ namespace chimefrb {
 #endif
 
 
-// The algorithm is described in CautiousVarianceEstimator.hpp. The fit and the sums of squares are done by a FitWindow
+// The python docstring of CautiousVarianceEstimator describes the algorithm. The fit and the sums of squares are done by a FitWindow
 // (JointSplineFit.hpp). The only kernel here is the running mean.
 
 

@@ -1,8 +1,4 @@
-"""Numpy reference for CautiousVarianceEstimator, in float64.
-
-The estimator is a joint spline fit, and bonsai's running variance of what it leaves. The reference
-is written for clarity rather than speed. It is the oracle that the CUDA implementation is tested
-against."""
+"""Numpy reference for CautiousVarianceEstimator, in float64, written for clarity rather than speed."""
 
 import numpy as np
 
@@ -11,17 +7,9 @@ from .ReferenceJointSplineFit import ReferenceJointFitTransform, joint_detrend
 
 
 class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):
-    """Numpy reference for CautiousVarianceEstimator: one beam, float64, an exact fit.
+    """Defines the operation of :class:`CautiousVarianceEstimator`: one beam, float64, an exact fit.
 
-    A block is processed in three steps:
-
-    1. The joint spline fit, with weight 1 at good samples.
-    2. For every channel and 32-sample segment of the unpadded block, the sum of squares of the fit's residual over the good samples.
-    3. :meth:`running_variance`: these sums, times ``variance_correction``, go into the running mean V of
-       :class:`ReferenceBonsaiMaskFillingKernel`.
-
-    After a failed fit, the block counts as masked in step 3, so V is held, and the next block gets no lookback. The intensity and the RFI
-    mask are never changed.
+    :meth:`launch_fits` and :meth:`running_variance` show the steps.
 
     :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` returns ``V``, shape (nfreq, nt_padded/32).
 
@@ -40,7 +28,7 @@ class ReferenceCautiousVarianceEstimator(ReferenceJointFitTransform):
         return dict(super().initial_pstate(), state=np.zeros((2, self.nfreq)))
 
     def running_variance(self, squares, ngood, state):
-        """Step 3, from the sums of squares and the numbers of good samples, both of shape (nfreq, nt_unpadded/32).
+        """The running mean V, from the sums of squares and the numbers of good samples, both of shape (nfreq, nt_unpadded/32).
 
         Returns (V, new_state): V has shape (nfreq, nt_padded/32), with the last value of the unpadded part
         repeated in the postpadding. A segment whose corrected sum overflows float32 counts as

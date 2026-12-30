@@ -1,8 +1,6 @@
-"""Numpy reference for MaskFillingJointDetrender.
+"""Numpy reference for MaskFillingJointDetrender, in float64, written for clarity rather than speed.
 
-Three spline fits, bonsai's variance estimator and the posterior-sample mask fill, in
-float64, written for clarity rather than speed. It is the oracle that the CUDA implementation is
-tested against. The theory is in notes/detrending.tex.
+Also :func:`noise_model`, which :class:`ReferenceCautiousDetrender` uses, too. The theory is in notes/detrending.tex.
 """
 
 import numpy as np
@@ -32,27 +30,10 @@ def noise_model(V, V_end, variance_floor):
 
 
 class ReferenceMaskFillingJointDetrender(ReferenceJointFitTransform):
-    """Numpy reference for MaskFillingJointDetrender: one beam, float64, exact fits.
+    """Defines the operation of :class:`MaskFillingJointDetrender`: one beam, float64, exact fits.
 
-    **What it computes.** On the window (``nt_node`` samples of lookback, then the padded block), with d the
-    intensity and M the RFI mask:
-
-    1. The joint fit with weights M, and its residual ``r``.
-    2. :meth:`estimate`: bonsai's running estimates of ``r``'s variance V and of the unmasked
-       fraction W, one value per channel and 32-sample segment (:class:`ReferenceBonsaiMaskFillingKernel`).
-    3. :func:`noise_model`: the floored variance ``Nhat = max(V, variance_floor * Vbar)``, with Vbar
-       the median of V over channels, and from it the weights of the second fit and the variance of
-       the noise it needs.
-    4. The joint fit with weights M/Nhat, on ``r`` plus noise ``n''`` of variance ``2 Nhat -
-       V``. At valid samples ``z = r - fit``; at masked ones ``z`` is noise ``n'`` of variance V. If V is
-       the true variance, z has the covariance of unmasked, detrended noise, whatever the mask.
-    5. ``x = W D_W^(f) D_W^(t) z``, where ``D_W^(t)`` subtracts the time fit alone and ``D_W^(f)``
-       the frequency fit alone, both weighted by W (never by the mask). x on the padded block is the output.
-
-    Both kinds of noise are made from one field u of random numbers.
-
-    After a failed fit, the block's output is that of a fully masked block (z = n' everywhere), its mask is cleared and the next
-    block gets no lookback. If the first fit failed, the estimator, too, sees a fully masked block.
+    The docstring of MaskFillingJointDetrender says what the three fits are for, and :meth:`launch_fits` shows them. If V is the true variance,
+    then the data after the second fit (``z``) have the covariance of noise that was never masked, and then detrended.
 
     :meth:`~pirate_frb.chimefrb.ReferenceJointSplineFit.ReferenceJointFitTransform.apply` also returns ``V`` and ``W`` on the padded
     block, shape (nfreq, nt_padded/32), and ``floored``, the number of channels whose V is below the floor at the end of the unpadded block.

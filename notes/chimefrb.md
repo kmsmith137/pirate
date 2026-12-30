@@ -68,20 +68,15 @@ explicitly), but if you're unsure, just ask.
 
 ## The transform interface
 
-Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
-GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
-(`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
-`AspirationalVarianceEstimator` (not ports), the mask filler `BonsaiMaskFiller` (below), the
-transforms that fit splines in time and frequency together (not ports: the subclasses of
-`JointFitTransform`, which are `JointDetrender`, `MaskFillingJointDetrender`,
-`CautiousVarianceEstimator` and `CautiousDetrender`), and the container classes
-`Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
-(`rf_pipelines::wi_sub_pipeline`), which are
-python; a pipeline can therefore run any sequence of them. The base class owns the geometry
+Every step of a pipeline is a "transform", a subclass of the C++ class `GpuTransform`
+(`include/pirate/chimefrb/Transform.hpp`). There are ports of the old RFI transforms and of bonsai's mask filler, and new
+transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
+transforms: `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
+python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
-C++ by the transforms above, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
+C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
@@ -152,11 +147,8 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
   - *Scratch* (`add_scratch()`) is workspace, private to the transform. The transforms of a chain use
     the same memory, one after another.
   - *Pstate* (`add_pstate()`), "persistent state", is private to the transform too, zero before the first
-    launch, and kept from block to block. The ported transforms have none; those with a joint spline fit keep a
-    lookback (its input at the last `nt_node` samples of the unpadded part), `GpuNestedBoxClipper` a running
-    average of what it flags, if its `memory` is on, and the mask fillers and the transforms of the cautious pipeline
-    (below) their running estimates. The transforms of the aspirational pipeline (below) have no running estimates. They keep
-    data of the last 1.3 s, and sums over channels for the length of a dispersion sweep.
+    launch, and kept from block to block. The ported RFI transforms have none. Others keep their input at the end of the
+    unpadded part (a "lookback", which their next fit needs), or running averages.
   - A *global* (`create_global()`, `attach_global()`) has a name. One transform creates it, and later
     transforms, and the driver (`ctx.get_global()`), can read it until the next launch. The
     elements of an `RfiMaskPipeline` work at another frequency resolution, so they have globals of their
@@ -314,38 +306,20 @@ differs by up to 14% (of the larger of the two) for a few chunks in the channels
 of the last detrender and `BonsaiMaskFiller` together, in [`configs/chimefrb/pipeline_fake_bonsai.yml`](../configs/chimefrb/pipeline_fake_bonsai.yml). In the
 other two fake-bonsai pipelines the detrender runs first and noise is then put under the mask. That noise has not gone
 through the detrender, so the variance of a dedispersed sum depends on how much of it is masked. The
-new class combines the two steps so that the mask leaves no trace in the variance (within one block and
-its lookback; see `notes/detrending.tex` for the theory, and the limit below). A launch makes three
-joint spline fits, `JointDetrender`'s on the same window, on the GPU without a host round trip:
+new class combines the two steps, in three spline fits, so that the mask leaves no trace in the variance. The class
+docstring describes the fits, and a known limit. `notes/detrending.tex` has the theory, and the test of the numpy
+reference `ReferenceMaskFillingJointDetrender` checks it by computing covariances exactly.
 
-- fit 1, weighted by the mask, whose residual feeds bonsai's running estimates of variance and
-  weight, V and W, one value per channel and 32 samples (the arithmetic of `BonsaiMaskFillingKernel`,
-  shared through `bonsai_device.hpp`; the globals `V` and `W` have the block's values, as for
-  `BonsaiMaskFiller`);
-- fit 2, weighted by the mask over the variance (with a floor, `mask_fill_variance_floor` times the
-  median over channels), on the residual plus simulated noise that makes up for the variance that
-  the fit removes; masked samples then get noise of variance V;
-- fit 3, weighted by W and not by the mask, whose residual times W is the output. It is one pass,
-  the time fit and then the frequency fit, not iterated, so it cannot fail.
-
-So the output carries only the slowly varying weights W. There is one known limit. Fit 2 works on fit
-1's residual, which is equivalent to fitting the data as long as fit 2 keeps every spline that fit 1 has
-removed. The solver drops splines that the valid samples barely constrain, and the two fits have different
-weights: at a time sample where a frequency spline is right at the cutoff, fit 1 can keep it and fit 2
-drop it, and the variance at that sample is then off. This was seen in small tests with one valid mask
-channel out of four, and at none of 2.56 million samples of real CHIME masks.
-
-A beam in which fit 1 or 2 fails (it does not converge, with a relative residual above 1e-2, or
-breaks down numerically on non-finite or huge data) is treated as fully masked for the block: its output is
-noise, its mask is cleared and the next block gets no lookback from it, but W still varies slowly. (All
-transforms with a joint spline fit have this rule. Those that don't fill masked samples give 0.) The counters `failed_counts`
-and `floored_counts` say how often this happens, and how many channels are at the variance floor. As
-`RfiMaskExtractor` sits inside the `RfiMaskPipeline`, before this transform, the saved RFI mask does
-not show such blocks. Its pstate also has the raw lookback of `nt_node` samples (36 MB per beam at
-16384 channels). Its beam ids must be consecutive. The noise is the same function of (seed, beam id, channel, sample) as
-`BonsaiMaskFiller`'s. The three fits share their code with `JointDetrender`, through the helper
-class `FitWindow` (`JointSplineFit.hpp`), which also has the rule for failed fits. The numpy reference `ReferenceMaskFillingJointDetrender` defines the
-operation, and its test checks it against the theory by computing covariances exactly.
+**Transforms with a joint spline fit.** `MaskFillingJointDetrender` is a subclass of `JointFitTransform`, the base class of all
+transforms that fit splines in time and in frequency together. (Another one is `JointDetrender`, which just subtracts the
+fit.) The docstring of the base class describes the fit, the rules for its arguments, and what a driver must know: the launches
+must be consecutive blocks, the beam ids must be consecutive if there is simulated noise, and results are not reproducible bit for
+bit. If a fit fails, then the block counts as masked in this beam. A transform that changes the intensity then clears the
+RFI mask, too. But the saved RFI mask only shows a failure in the RFI removal, since `RfiMaskExtractor` comes before the other
+transforms. The counters `failed_counts` and `flag_counts` say how often this happens, and `ChimeRunReader.fits()`
+in which blocks of a run. A C++ transform makes its fits with the helper class `FitWindow` (`JointSplineFit.hpp`), which also has the
+rule for failed fits. The numpy version of all this is in `pirate_frb/chimefrb/ReferenceJointSplineFit.py`. To try the fit on any
+array, use `joint_spline_fit()`. `pirate_frb cfrb fit_cases` shows its errors, for RFI masks that cause numerical problems.
 
 After dedispersion, bonsai normalizes each tree's output with a running estimate of its variance
 (`notes/chimefrb.tex`, sections 8 and 9), and that is ported as two host-only python classes.
@@ -484,7 +458,8 @@ zero. Only a test uses it: that of `ChimeOfflineDedisperser` compares a run with
 m is exactly 0.
 Since the weights depend on m, `binned_mean_square()` reduces a cupy array deterministically (a
 padded gather and a plain sum; `cupyx.scatter_add`'s atomic adds gave different bits on every
-call), so a run's weights are reproducible bit for bit. `test --cfrb` checks `BonsaiSnrmapWeights` against
+call), so a run's weights are reproducible bit for bit, if its
+pipeline has no joint spline fit. `test --cfrb` checks `BonsaiSnrmapWeights` against
 the four pieces run by hand, and on Gaussian noise, followed by `ChimeDedisperser`. On noise at
 CHIME's size with a real beam's channel variances sigma_f^2 (measured once, by hand), the
 converged Omega is the exact E[m]^(-1/2) to better than 1% and scatters by 0.04-0.9% (no subbands; up to
@@ -501,7 +476,7 @@ part 2: including a detrender".
 
   - `CautiousVarianceEstimator` (C++) estimates the noise variance of every channel: a joint spline fit removes the baseline,
     and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the
-    intensity and the mask alone. So the global `V` is all that it passes on.
+    intensity and the mask alone.
   - `CautiousDetrender` (C++) starts again from the raw intensity. A second joint fit removes the baseline, masked samples are
     filled with noise of variance V, and every channel is scaled to a variance `N_out` that we choose, and that changes over
     about 8 s. At last, it detrends with equal weights in all channels. This step is the same linear operation in every
@@ -526,8 +501,7 @@ ports. The theory is in `notes/detrending.tex`, section "Introduction".
     within 0.8 s. It creates the globals `V` and `W`. The weight W is 1/V times a power of the frequency, or 0 where V is not
     reliable or the channel is dead. It leaves the intensity and the mask alone.
   - `JointDetrender` (C++), with weights, subtracts a joint spline fit, in which every good sample counts with weight W, and
-    multiplies the result by W. It works for any weights, and knows nothing about variances. The fit can need more iterations than
-    in the other transforms if few channels are good, so the limit is 64 instead of 16.
+    multiplies the result by W. It works for any weights, and knows nothing about variances.
   - `AspirationalSnrmapWeights` (python, one beam) predicts the variance of every dedispersed output from the RFI mask, `V` and
     `W`. It adds up the noise along the dispersion sweep, from sums over 256 groups of channels that it keeps for the last 40 s (in
     steps of 32 samples, for the first tree) and 4.4 minutes (128 samples, for the others). Then it multiplies by the share of the noise
@@ -539,7 +513,7 @@ For a driver, it is like the cautious pipeline: nothing has to be finished after
 triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = 512
 samples BEFORE the block, since the detrender's fit does. (A detrender that expects another start refuses them.) If the fit
 fails, then the data of the block are 0, and the RFI mask is cleared, so that the weights know about it. And no transform draws
-random numbers, so the pipeline file has no seed. But like all pipelines with a joint fit, it is not reproducible bit for bit.
+random numbers, so the pipeline file has no seed.
 
 Where in a chain the mask is taken is itself a transform, `RfiMaskExtractor`
 (`pirate_frb/chimefrb/RfiMaskExtractor.py`, python): it changes nothing, and copies the mask
@@ -827,7 +801,7 @@ a band the other does not search), the two estimators' weights chunk by chunk, t
 and optionally a pulsar's pulses. Two runs of one code differ, because the mask filler fills
 masked samples with random numbers (an unseeded generator in the old code, a seed in pirate's),
 and such pairs give the floors (`--floor`); two pirate runs of the same config, flags and seed
-are identical (apart from the snrmap file's provenance), which the report says first. A run
+are identical (apart from the snrmap file's provenance) if the pipeline has no joint spline fit, which the report says first. A run
 whose files are the first files of the other's (a pirate run with postpadding against one
 without, which has one block more) is compared over the chunks both have, and the report says
 how many were left out. The width

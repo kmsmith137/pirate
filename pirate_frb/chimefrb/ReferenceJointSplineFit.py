@@ -1,6 +1,6 @@
 """The joint fit of splines in time and in frequency, in numpy: exact, in float64, and written for clarity rather than speed.
 
-This file defines what the joint detrenders compute. It has
+With the reference classes that are built on it, this file defines what the subclasses of :class:`JointFitTransform` compute. It has
 
 - the splines: :func:`hermite`, :func:`basis`, :func:`basis_matrix`. The C++ code fits the same functions;
 - the fits: :func:`joint_detrend` (both families of splines together, with a dense matrix), :func:`joint_detrend_cg` (the same by

@@ -120,7 +120,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 }
 
 
-// The geometry rules in JointFitTransform.hpp, except for the one about the seed. Returns nt_node.
+// The geometry rules in the python docstring of JointFitTransform, except for the one about the seed. Returns nt_node.
 static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
                              long nt_postpadding, long nt_node, long nfreq_intervals)
 {

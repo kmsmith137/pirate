@@ -21,8 +21,13 @@ namespace chimefrb {
 
 
 // JointFitTransform: the base class of the transforms that fit splines in time and in frequency together. It has what they
-// share: the splines, the lookback, the counters, the simulated noise and the launch. A subclass has its parameters, its own
-// arrays, and the function launch_fits(), which says what to fit and what to make of it. For example, a detrender:
+// share: the splines, the samples before the block (the "lookback"), the counters, the simulated noise and the launch.
+//
+// The python docstring (in src_pybind11/pirate_pybind11_chimefrb.cpp) describes all this for users: the fit and its window, the persistent
+// state, failed fits, and the rules for the arguments. The python side is in pirate_frb/chimefrb/cpp_transforms.py.
+//
+// TO WRITE A SUBCLASS: it has its parameters, its own arrays, and the function launch_fits(), which says what to fit and what to
+// make of it. For example, a detrender:
 //
 //     void MyDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
 //     {
@@ -30,32 +35,8 @@ namespace chimefrb {
 //         w.write();
 //     }
 //
-// The fit, and the class FitWindow, are described in JointSplineFit.hpp. Theory: notes/detrending.tex.
-//
-// THE WINDOW of a launch is what the splines are fitted to: the nt_node samples before the block (the "lookback"), then the
-// padded block.
-//
-// PERSISTENT STATE. The lookback is the raw INPUT of the previous launch, intensity and RFI mask, at the last nt_node samples of its
-// unpadded part. So launches must be consecutive blocks of one stream (a transform can't check that). All zeros is a lookback
-// that is masked, the right start of a stream.
-//
-// FAILED FITS. If a fit fails in a beam, then the whole block counts as masked there. What the transform makes of a masked block is
-// up to launch_fits(). The next block gets no lookback, and if the transform has changed the intensity, then the RFI mask is cleared.
-// (Nothing else changes the RFI mask.) JointSplineFitSettings::failed_residual says when a fit has failed.
-//
-// SIMULATED NOISE. A transform that uses noise has a seed. The noise is a function of (seed, beam id, channel, absolute time
-// sample). So launch() then needs PipelineContext::beam_ids, which must be consecutive, and t0, which must be a multiple of 128. It
-// throws if it doesn't get them, before anything has changed.
-//
-// GEOMETRY RULES (checked by the constructor):
-//   - nfreq/nfreq_rfi is 16 or 1, and nfreq is a multiple of 16;
-//   - 1 <= nfreq_intervals <= 7, and nfreq >= 16*nfreq_intervals;
-//   - nt_node is 32, 64 or a multiple of 128;
-//   - nt_unpadded and nt_postpadding are multiples of nt_node, nt_postpadding >= nt_node, and the window has at most 15*nt_node
-//     samples;
-//   - with a seed, nt_unpadded is a multiple of 128.
-//
-// NOT REPRODUCIBLE BIT FOR BIT: the fit adds floats in random order. Results can only be compared with tolerances.
+// The class FitWindow (JointSplineFit.hpp) makes the fits. It also takes care of the lookback and of failed fits: after a failed
+// fit, FitWindow::mask() is 0 in this beam, and a kernel of the subclass must treat this like any other masked block.
 
 struct JointFitTransform : public GpuTransform
 {
@@ -69,9 +50,8 @@ public:
     const std::optional<uint64_t> seed;        // of the simulated noise, if the transform uses any
     const long nt_window;         // nt_node + nt_padded
 
-    // Counters, shape (nbeams, number of joint fits per launch), int64 on the GPU. They are cumulative over the object's life, so
-    // the caller reads and differences them.
-    ksgpu::Array<long> flag_counts;         // fits that did not converge ("flagged"; often harmless)
+    // Counters, shape (nbeams, number of joint fits per launch), on the GPU. They are cumulative over the object's life.
+    ksgpu::Array<long> flag_counts;         // fits that did not converge ("flagged")
     ksgpu::Array<long> iteration_counts;    // iterations of the solver
     ksgpu::Array<long> failed_counts;       // fits that failed
     ksgpu::Array<long> limit_counts;        // fits that reached the iteration limit
@@ -98,7 +78,7 @@ public:
                                                             PipelineContext &ctx, cudaStream_t stream) const;
 
 protected:
-    // The first arguments are those of GpuTransform and the members above. Throws if they break the geometry rules.
+    // The first arguments are those of GpuTransform and the members above. Throws if they break a rule in the python docstring.
     //
     //   num_joint_fits           how often launch_fits() calls FitWindow::fit().
     //   default_max_iterations   the iteration limit if settings.max_iterations is 0.
