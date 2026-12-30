@@ -82,6 +82,7 @@
 #include "../include/pirate/chimefrb/PolynomialDetrender.hpp"
 #include "../include/pirate/chimefrb/SplineDetrender.hpp"
 #include "../include/pirate/chimefrb/StdDevClipper.hpp"
+#include "../include/pirate/chimefrb/SweepWeightKernels.hpp"
 #include "../include/pirate/chimefrb/Transform.hpp"
 #include "../include/pirate/chimefrb/WiDownsamplingKernel.hpp"
 #include "../include/pirate/chimefrb/WrmsKernel.hpp"
@@ -2305,6 +2306,36 @@ void register_chimefrb_bindings(pybind11::module &m)
             "BonsaiMaskFillingKernel.py documents the arguments, and replaces 'stream_ptr' by\n"
             "'stream'.")
         ;
+
+    // The two kernels of the python transform AspirationalSnrmapWeights (pirate_frb/chimefrb/AspirationalSnrmapWeights.py), the
+    // only user. Not re-exported by the python package.
+    m.def("launch_sweep_sums",
+        [](Array<float> &sums, const Array<float> &ring, long nt_step, long ring_pos, long nring_new, long tout0, long dtout,
+           long delay0, long ddelay, long ngroups, long nsegments, const Array<int> &n_to_flo, const Array<int> &n_to_fhi,
+           uintptr_t stream_ptr) {
+            cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+            launch_sweep_sums(sums, ring, nt_step, ring_pos, nring_new, tout0, dtout, delay0, ddelay, ngroups, nsegments,
+                              n_to_flo, n_to_fhi, stream);
+        },
+        py::arg("sums"), py::arg("ring"), py::kw_only(), py::arg("nt_step"), py::arg("ring_pos"), py::arg("nring_new"),
+        py::arg("tout0"), py::arg("dtout"), py::arg("delay0"), py::arg("ddelay"), py::arg("ngroups"), py::arg("nsegments"),
+        py::arg("n_to_flo"), py::arg("n_to_fhi"), py::arg("stream_ptr"),
+        py::call_guard<py::gil_scoped_release>(),
+        "Adds up a ring buffer of noise variances along the dispersion sweeps of one tree (async, does not sync\n"
+        "stream). See include/pirate/chimefrb/SweepWeightKernels.hpp.");
+
+    m.def("launch_sweep_weights",
+        [](Array<float> &weights, const Array<float> &sums, const Array<float> &factors, const Array<float> &flat_variance,
+           const Array<float> &loss, const Array<int> &first_cell, long icell, long ntout_step, double min_neff,
+           uintptr_t stream_ptr) {
+            cudaStream_t stream = reinterpret_cast<cudaStream_t>(stream_ptr);
+            launch_sweep_weights(weights, sums, factors, flat_variance, loss, first_cell, icell, ntout_step, min_neff, stream);
+        },
+        py::arg("weights"), py::arg("sums"), py::arg("factors"), py::arg("flat_variance"), py::arg("loss"), py::arg("first_cell"),
+        py::kw_only(), py::arg("icell"), py::arg("ntout_step"), py::arg("min_neff"), py::arg("stream_ptr"),
+        py::call_guard<py::gil_scoped_release>(),
+        "Peak-finding weights of one tree, from the output of launch_sweep_sums() (async, does not sync stream).\n"
+        "See include/pirate/chimefrb/SweepWeightKernels.hpp.");
 }
 
 

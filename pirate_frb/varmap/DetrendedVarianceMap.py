@@ -147,8 +147,7 @@ class DetrendedVarianceMap:
         j = np.arange(_NGROUPS)
         self._in_band = ((j >= self._jlo[:, None]) & (j < self._jhi[:, None])).astype(np.float64)      # (nsubbands, 256)
 
-        self.group_share = self._sum_over_blocks(_NGROUPS) @ r.w
-        self.group_share.sort_indices()
+        self.group_share = r.group_share(_NGROUPS)
         self._gbar = np.asarray(self.group_share.sum(axis=1)).ravel()    # number of channels in each group
         self._a_tilde = [r.a_tilde(gamma) for gamma in range(len(r.nprofiles))]
         self._A_padded = np.pad(r.A, ((0, 0), (0, 1)))               # A_p is 0 at the last lag and beyond
@@ -182,12 +181,6 @@ class DetrendedVarianceMap:
 
 
     # ---------------- step 1: without a detrender ----------------
-
-
-    def _sum_over_blocks(self, nblocks):
-        """Sparse matrix of shape (nblocks, ntree): sums over blocks of consecutive tree-freq channels."""
-        f = np.arange(self.response.ntree)
-        return scipy.sparse.csr_matrix((np.ones(len(f)), (f // (len(f) // nblocks), f)), shape=(nblocks, len(f)))
 
 
     def _compute_free_tables(self):
@@ -384,7 +377,7 @@ class DetrendedVarianceMap:
         lags = np.arange(nblocks)
         acf_matrix = acf[:, np.abs(lags[:, None] - lags)]            # A-tilde(l - l')
 
-        w = self._sum_over_blocks(nblocks) @ r.w                     # w_uF
+        w = r.group_share(nblocks)                                   # w_uF
         phi_bar = w @ r.phi_hat                                      # (nblocks, nsplines)
         ww = (w @ w.T).tocoo()                                       # sum_F w_uF w_u'F: few pairs (u,u') share a channel
 

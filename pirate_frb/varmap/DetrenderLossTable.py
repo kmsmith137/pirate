@@ -357,11 +357,14 @@ class DetrenderLossTable:
         return SimpleNamespace(m=m, L=L, L_minus_Z=L_minus_Z)
 
 
-    def surviving_share(self, gamma, state):
+    def surviving_share(self, gamma, state, correction=None):
         """q at the delay nodes of one primary tree, shape (nnodes, nprofiles, nstates). 'state' is from :meth:`noise_state`.
 
         q is not negative, and can be larger than 1: the detrender carries noise from other channels into a subband. It
-        is 1 where the subband has no noise."""
+        is 1 where the subband has no noise.
+
+        'correction' is an optional array of shape (nnodes, nprofiles). If the errors of the approximations in this class are known, then
+        they can be corrected by multiplying q by these factors (except where the subband has no noise)."""
 
         xp = self._xp
         S = self.S[gamma]
@@ -381,7 +384,10 @@ class DetrenderLossTable:
         # unevenly inside the intervals of the triangular functions. So it has a lower limit: half of its share for equal noise.
         rest = xp.maximum(total - resolved_before_fit, 0.5 * self.unresolved[gamma][:, :, None] * total)
         good = (free > 1.0e-7 * free.max(axis=(0, 1)))
-        return xp.where(good, (xp.maximum(resolved, 0) + rest) / xp.where(good, free, 1), 1)
+        q = (xp.maximum(resolved, 0) + rest) / xp.where(good, free, 1)
+        if correction is not None:
+            q = q * correction[:, :, None]
+        return xp.where(good, q, 1)
 
 
     def max_over_cells(self, itree, q, ndm_cell):

@@ -159,6 +159,21 @@ class DetrendedResponse:
         self.pairs = (f[i1], f[i2], F[i1], length[i1] * length[i2])
 
 
+    def group_share(self, ngroups):
+        """g_jF: the share of channel F in group j, as a sparse matrix of shape (ngroups, nfreq).
+
+        Group j consists of the ``ntree/ngroups`` consecutive tree-freq channels from ``j*ntree/ngroups`` on, so all groups have
+        the same dispersion delay. j=0 is the highest frequency."""
+
+        if (ngroups < 1) or (self.ntree % ngroups):
+            raise RuntimeError(f'DetrendedResponse.group_share: {ngroups=} must be a divisor of ntree={self.ntree}')
+        f = np.arange(self.ntree)
+        blocks = scipy.sparse.csr_matrix((np.ones(self.ntree), (f // (self.ntree // ngroups), f)), shape=(ngroups, self.ntree))
+        share = blocks @ self.w
+        share.sort_indices()
+        return share
+
+
     def theta(self, gamma):
         """Theta_gamma: the autocorrelation of white noise with variance 1 after the time fit.
 

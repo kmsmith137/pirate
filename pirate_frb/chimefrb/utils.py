@@ -100,8 +100,9 @@ SERIALIZATION.
   *, dt_sample=None, seed=None)`` for the two mask fillers (:class:`BonsaiMaskFiller`,
   :class:`MaskFillingJointDetrender`), only ``dt_sample`` for :class:`GpuNestedBoxClipper` and
   :class:`CautiousVarianceEstimator`, and only
-  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights` and :class:`ChimeDedisperser`, both of
-  these for :class:`AspirationalVarianceEstimator`, and all three for :class:`CautiousDetrender`; a
+  ``dedispersion_config`` for :class:`BonsaiSnrmapWeights`, :class:`CautiousSnrmapWeights`,
+  :class:`AspirationalSnrmapWeights` and :class:`ChimeDedisperser`, both of these for
+  :class:`AspirationalVarianceEstimator`, and all three for :class:`CautiousDetrender`; a
   container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
   factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
