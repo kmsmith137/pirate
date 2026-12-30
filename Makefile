@@ -571,6 +571,7 @@ PYFILES = \
   pirate_frb/varmap/__init__.py \
   pirate_frb/varmap/DetrendedResponse.py \
   pirate_frb/varmap/DetrendedVarianceMap.py \
+  pirate_frb/varmap/DetrenderLossTable.py \
   pirate_frb/varmap/ExactDetrendedRows.py \
   pirate_frb/varmap/PfVarianceConvolver.py \
   pirate_frb/varmap/SparseTile.py \
@@ -578,6 +579,7 @@ PYFILES = \
   pirate_frb/varmap/brute_force.py \
   pirate_frb/varmap/detrender_free.py \
   pirate_frb/varmap/mc.py \
+  pirate_frb/varmap/test_detrender_loss_table.py \
   pirate_frb/varmap/tests.py \
   pirate_frb/fast_varmap/__init__.py \
   pirate_frb/fast_varmap/test_fast_varmap.py \

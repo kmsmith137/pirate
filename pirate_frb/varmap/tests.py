@@ -613,6 +613,7 @@ def test_apply_restriction():
 #
 # A chain of three classes: DetrendedResponse has the inputs, ExactDetrendedRows is compared with
 # explicit matrices at a small size, and DetrendedVarianceMap with ExactDetrendedRows at CHIME's size.
+# A fourth class, DetrenderLossTable, has its own file: test_detrender_loss_table.py.
 
 
 def _random_detrender(rng, config):
@@ -628,11 +629,12 @@ def _random_detrender(rng, config):
                 input_freq_descending = bool(rng.integers(2)))
 
 
-def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h):
+def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h, W=None):
     """One exact row of the variance map with a detrender, from explicit matrices. Shape (nfreq,).
 
     The output is that of kernel 'h', in the tree 'gamma', for the tree-freq channels flo <= f < fhi and
-    the delay 'delta' across them. The only code in common with ExactDetrendedRows is the channel map and
+    the delay 'delta' across them. If W (nfreq,) is given, then the detrender's fit has these weights, and its
+    output is multiplied by them. The only code in common with ExactDetrendedRows is the channel map and
     the spline basis: the response of the output comes from the recursive definition of tree dedispersion,
     and the detrender is one_pass_detrend(), applied to the response in one window after another.
     """
@@ -665,12 +667,15 @@ def _explicit_detrended_row(config, detrender, gamma, flo, fhi, delta, h):
             L[t0, :, B*Nb + t0 - s] = resp[:, s]
     L = np.repeat(L, ds, axis=2) / ds**0.5
 
-    # The detrender's output in a block is a symmetric projection of its window, so the adjoint is easy.
+    # The detrender's output in a block is W times a projection of its window. This is a symmetric matrix, since the
+    # projection is orthogonal with respect to the weights W. So the adjoint is easy.
+    W = np.ones(nfreq) if (W is None) else W
     adj = np.zeros((Nb, nfreq, (B+1)*Nu + Nh + Np))
     for b in range(B+1):
         win = np.zeros((Nb, nfreq, Nh + Nu + Np))
         win[:, :, Nh:Nh+Nu] = L[:, :, b*Nu:(b+1)*Nu]
-        adj[:, :, b*Nu : (b+1)*Nu + Nh + Np] += one_pass_detrend(win, np.ones(win.shape[1:]), Nh, detrender['nfreq_intervals'])
+        adj[:, :, b*Nu : (b+1)*Nu + Nh + Np] += W[:, None] * one_pass_detrend(win, np.tile(W[:, None], win.shape[2]), Nh,
+                                                                                    detrender['nfreq_intervals'])
 
     return np.sum(adj**2, axis=(0, 2)) / Nb
 
@@ -1938,12 +1943,15 @@ def run_all():
     run_once() for the handful that deliberately does not.
     """
 
+    from .test_detrender_loss_table import test_detrender_loss_table     # here, because it imports this file
+
     run_primitive_tests(once=False)
     test_index_arithmetic()
     test_apply_restriction()
     test_variance_map()
     test_exact_detrended_rows()
     test_detrended_variance_map()
+    test_detrender_loss_table()
 
     # The C++ compute_detrender_free_{varfine,varcoarse} (src_lib/varmap.cpp), checked against
     # VarianceMap.apply(). It lives in fast_varmap with the other C++-vs-python comparisons, but

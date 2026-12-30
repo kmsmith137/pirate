@@ -16,12 +16,17 @@
 #   DetrendedVarianceMap.py  class DetrendedVarianceMap: with this detrender, the variances of all
 #                       outputs at the granularity of the weights array, approximately. The noise
 #                       can change with time. Builds in a few seconds, and is evaluated with cupy.
+#   DetrenderLossTable.py  class DetrenderLossTable: the share of the output noise that survives
+#                       the detrender, for any weights of the detrender's fit. Builds in a few seconds
+#                       on a GPU, and is evaluated with numpy or cupy.
 #   ExactDetrendedRows.py  single rows of the variance map with this detrender, exactly. For tests.
 #   brute_force.py      the brute-force sweep through the real dedisperser: the ground truth.
 #   mc.py               the Monte-Carlo check behind 'pirate_frb varmap mc'.
-#   tests.py            'pirate_frb test --varmap'.
+#   tests.py            'pirate_frb test --varmap'. (DetrenderLossTable has its own file,
+#                       test_detrender_loss_table.py.)
 from .SparseTile import SparseTile, SparseTileTriple
 from .PfVarianceConvolver import PfVarianceConvolver
 from .VarianceMap import VarianceMap, coarse_grain_vector, restrict_fine_vector, expand_fine_vectors
 from .DetrendedVarianceMap import DetrendedVarianceMap
+from .DetrenderLossTable import DetrenderLossTable
 from .detrender_free import SdPlan
