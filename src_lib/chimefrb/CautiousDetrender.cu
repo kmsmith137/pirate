@@ -109,43 +109,36 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
 
 
 // Checks the parameters that are not checked elsewhere. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, double dt_sample, double n_out_timescale, double variance_floor,
-                                 double spectral_index, pair<double,double> freq_range)
+static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double n_out_timescale,
+                                 double variance_floor, double spectral_index)
 {
-    const double lo = freq_range.first, hi = freq_range.second;
     stringstream ss;
     ss << class_name << ": ";
 
     // Written so that NaN fails.
-    if (!((dt_sample > 0.0) && isfinite(dt_sample)))
-        ss << "expected dt_sample (the length of a time sample, in seconds) to be positive and finite, got " << dt_sample;
-    else if (!((n_out_timescale > 0.0) && isfinite(n_out_timescale)))
+    if (!((n_out_timescale > 0.0) && isfinite(n_out_timescale)))
         ss << "expected n_out_timescale to be positive and finite, got " << n_out_timescale;
     else if (!((variance_floor > 0.0) && (variance_floor <= 1.0)))
         ss << "expected 0 < mask_fill_variance_floor <= 1, got " << variance_floor;
     else if (!isfinite(spectral_index))
         ss << "expected a finite spectral_index, got " << spectral_index;
-    else if (!((lo > 0.0) && (lo < hi) && isfinite(hi)))
-        ss << "expected freq_range=(lo, hi) with 0 < lo < hi, got (" << lo << ", " << hi << ")";
     else
-        return dt_sample;
+        return params.get_dt_sample(class_name);
 
     throw runtime_error(ss.str());
 }
 
 
 CautiousDetrender::CautiousDetrender(
-    long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_, long nt_node_,
-    long nfreq_intervals_, double n_out_timescale_, double mask_fill_variance_floor_, double spectral_index_,
-    pair<double,double> freq_range_, uint64_t seed_, const JointSplineFitSettings &settings_) :
-    JointFitTransform("CautiousDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
-                      settings_, /*num_joint_fits=*/1, seed_),
-    dt_sample(_checked_dt_sample(class_name, dt_sample_, n_out_timescale_, mask_fill_variance_floor_, spectral_index_, freq_range_)),
+    const Params &params_, double n_out_timescale_, double mask_fill_variance_floor_, double spectral_index_,
+    const JointSplineFitSettings &settings_) :
+    JointFitTransform("CautiousDetrender", params_, settings_, /*num_joint_fits=*/1, /*uses_noise=*/true),
+    dt_sample(_checked_dt_sample(class_name, params_, n_out_timescale_, mask_fill_variance_floor_, spectral_index_)),
     n_out_timescale(n_out_timescale_),
     mask_fill_variance_floor(mask_fill_variance_floor_),
     spectral_index(spectral_index_),
-    freq_range(freq_range_),
-    kappa(-expm1(-32.0 * dt_sample_ / n_out_timescale_))
+    freq_range(params_.get_freq_range(class_name)),
+    kappa(-expm1(-32.0 * dt_sample / n_out_timescale_))
 {
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 

@@ -40,8 +40,8 @@ from .AspirationalSnrmapWeights import AspirationalSnrmapWeights
 from .ReferenceAspirationalSnrmapWeights import ReferenceAspirationalSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context
-from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
+from .utils import pack_rfi_mask, transform_from_yaml_dict
 
 
 CHIME_CORRELATION = [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
@@ -106,8 +106,8 @@ class _Stream:
 
         (_, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = geometry
         self.shape = (nfreq, (kwargs['nt_node'] + nt_unpadded + nt_postpadding) // 32)
-        self.source = ToyGlobalSource(*geometry, {k: ((1,) + self.shape, 'float32') for k in 'VW'})
-        self.weights = AspirationalSnrmapWeights(*geometry, config, **kwargs)
+        self.source = ToyGlobalSource(make_params(*geometry), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
+        self.weights = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain)
         self.intensity = cp.full((1, nfreq, nt_unpadded + nt_postpadding), cp.nan, dtype=cp.float32)
@@ -421,9 +421,10 @@ def _test_chime(rng):
     """Test 4 (module docstring). Returns a summary string."""
 
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_sb2_et_wt16.yml'])
-    d = {'class_name': 'AspirationalSnrmapWeights', 'nt_node': 512, 'nfreq_intervals': 6, 'min_neff': 0.1, 'channel_correlation': CHIME_CORRELATION,
+    d = {'class_name': 'AspirationalSnrmapWeights', 'min_neff': 0.1, 'channel_correlation': CHIME_CORRELATION,
          'typical_noise': 'chime_typical_noise.npz', 'loss_correction': 'chime_sb2_et_loss_correction.npz'}
-    stream = _Stream((1, 16384, 1024, 4096, 1024), config, **{k: x for (k, x) in d.items() if k != 'class_name'})
+    stream = _Stream((1, 16384, 1024, 4096, 1024), config, nt_node=512, nfreq_intervals=6,
+                     **{k: x for (k, x) in d.items() if k != 'class_name'})
     t = stream.weights
     assert t.to_yaml_dict() == d
 
@@ -465,21 +466,22 @@ def _test_yaml(rng):
     config = _random_small_config(rng)
     (stream, _, geometry, kwargs) = _random_stream(rng, config)
     d = yaml.safe_load(yaml.safe_dump(stream.weights.to_yaml_dict()))
+    splines = {k: kwargs.pop(k) for k in ('nt_node', 'nfreq_intervals')}
     assert d == {'class_name': 'AspirationalSnrmapWeights', **kwargs}
 
-    def tables(d):
-        t = transform_from_yaml_dict(d, *geometry, dedispersion_config=config)
+    def tables(d, **kw):
+        t = transform_from_yaml_dict(d, make_params(*geometry, config=config, **{**splines, **kw}))
         assert (t.to_yaml_dict() == d) and (t.tables is None)        # they are not computed by the constructor
-        source = ToyGlobalSource(*geometry, {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
+        source = ToyGlobalSource(make_params(*geometry), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
         make_context(Pipeline([source, t]))
         return t.tables
 
     assert tables(d) is stream.weights.tables                        # equal parameters: not computed again
     assert tables({**d, 'min_neff': 0.7}) is stream.weights.tables   # not a parameter of the tables
-    assert tables({**d, 'nfreq_intervals': 7}) is not stream.weights.tables if (d['loss_correction'] is None) else True
+    assert tables(d, nfreq_intervals=7) is not stream.weights.tables if (d['loss_correction'] is None) else True
 
     del d['min_neff']
-    _expect_raise(ValueError, transform_from_yaml_dict, d, *geometry, dedispersion_config=config, match='min_neff')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, config=config, **splines), match='min_neff')
 
 
 def _test_refusals(rng):
@@ -494,7 +496,7 @@ def _test_refusals(rng):
     files.write_correction(rng, config, detrender, stream.weights.tables)
 
     def refused(match, geometry=geometry, config=config, **kw):
-        _expect_raise(ValueError, AspirationalSnrmapWeights, *geometry, config, **{**kwargs, **kw}, match=match)
+        _expect_raise((ValueError, RuntimeError), make_transform, AspirationalSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
     refused('one beam', geometry=(2, 512, 32, 1024, 256))
     refused('dedispersion config', geometry=(1, 512, 32, 2048, 256))
@@ -533,12 +535,13 @@ def _test_refusals(rng):
         _expect_raise(ValueError, _Stream, geometry, other, **{**kwargs, **correction}, match=match)
 
     # V and W that start at another time. No transform that creates them. A block that is left out.
-    source = ToyGlobalSource(*geometry, {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
-    t = AspirationalSnrmapWeights(*geometry, config, **kwargs)
+    source = ToyGlobalSource(make_params(*geometry), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
+    t = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
     _expect_raise(RuntimeError, make_context, Pipeline([source, t]), match='V')
-    _expect_raise(RuntimeError, make_context, AspirationalSnrmapWeights(*geometry, config, **kwargs), match='V')
-    d = AspirationalSnrmapWeights(*geometry, config, **kwargs).to_yaml_dict()
-    _expect_raise(ValueError, transform_from_yaml_dict, d, *geometry, match='needs the dedispersion config')
+    _expect_raise(RuntimeError, make_context, make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs), match='V')
+    d = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs).to_yaml_dict()
+    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, nt_node=256, nfreq_intervals=2), match='dedispersion_config')
+    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
     block = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)
     stream.launch(*block, 0)
@@ -560,14 +563,13 @@ def _test_failed_fits(rng):
     nt = int(config.time_samples_per_chunk)
     nt_node = nt // int(rng.choice([4, 8]))
     geometry = (1, nfreq, nfreq // int(rng.choice([1, 16])), nt, nt_node * int(rng.integers(1, 3)))
-    splines = dict(nt_node=nt_node, nfreq_intervals=int(rng.integers(1, 7)))
+    params = make_params(*geometry, config=config, nt_node=nt_node, nfreq_intervals=int(rng.integers(1, 7)))
     files = _Files(rng, config)
 
     def make():
-        estimator = AspirationalVarianceEstimator(*geometry, dt_sample=CHIME_DT_SAMPLE, nt_lookback=nt_node, max_drift=2.0, max_sigma=0.3, min_V_local=0.1,
-                                                  min_V_band=0.0003, alpha=-1.0, prelude_timescale=0.0, freq_range=tuple(config.zone_freq_edges))
-        ts = (estimator, JointDetrender(*geometry, **splines, weights='W'),
-              AspirationalSnrmapWeights(*geometry, config, **splines, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
+        estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0, prelude_timescale=0.0)
+        ts = (estimator, JointDetrender(params, weights='W'),
+              AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
         return (ts, make_context(Pipeline(list(ts))))
 
     runs = [make(), make()]

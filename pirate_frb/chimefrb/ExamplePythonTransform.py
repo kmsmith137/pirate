@@ -26,16 +26,12 @@ class ExamplePythonTransform(GpuPythonTransform):
     ``>=`` where this uses ``>``. It is here as the example to copy when writing a transform
     in cupy, not as something to run.
 
-    Attributes (read-only): ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``,
-    ``nt_postpadding``, ``nt_padded``, and ``sigma``.
+    Attributes (read-only): those of :class:`GpuTransform`, and ``sigma``.
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=3.0):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-
-        if nfreq_rfi != nfreq:
-            raise ValueError(f'ExamplePythonTransform: expected nfreq_rfi == nfreq, got nfreq={nfreq},'
-                             f' nfreq_rfi={nfreq_rfi}')
+    def __init__(self, params, sigma=3.0):
+        super().__init__(params)
+        params.require_full_resolution_mask('ExamplePythonTransform')
         if not (sigma > 0):
             raise ValueError(f'ExamplePythonTransform: expected sigma > 0, got {sigma!r}')
         self.sigma = float(sigma)
@@ -56,6 +52,6 @@ class ExamplePythonTransform(GpuPythonTransform):
         return {'class_name': 'ExamplePythonTransform', 'sigma': self.sigma}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['sigma'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, sigma=d['sigma'])
+        return cls(params, sigma=d['sigma'])

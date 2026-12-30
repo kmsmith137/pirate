@@ -14,27 +14,36 @@ namespace chimefrb {
 #endif
 
 
-static optional<uint64_t> _checked_seed(const string &class_name, const optional<uint64_t> &seed, long nt_unpadded)
+// Throws if the splines are missing in 'params'.
+static long _checked_nt_node(const string &class_name, const GpuTransform::Params &params)
 {
-    if (seed && (nt_unpadded % 128)) {
-        stringstream ss;
-        ss << class_name << ": expected nt_unpadded to be a multiple of 128 (as PipelineContext.t0 must be), got nt_unpadded=" << nt_unpadded;
-        throw runtime_error(ss.str());
-    }
-    return seed;
+    params.require_detrender(class_name);
+    return params.detrender_nt_node;
 }
 
 
-JointFitTransform::JointFitTransform(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                     long nt_postpadding_, long nt_node_, long nfreq_intervals_, const JointSplineFitSettings &settings_,
-                                     long num_joint_fits, const optional<uint64_t> &seed_, long default_max_iterations) :
-    GpuTransform(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
-    _fit(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_, settings_,
-         default_max_iterations),
-    nt_node(nt_node_),
-    nfreq_intervals(nfreq_intervals_),
+static optional<uint64_t> _checked_seed(const string &class_name, const GpuTransform::Params &params, bool uses_noise)
+{
+    if (!uses_noise)
+        return nullopt;
+    if (params.nt_unpadded % 128) {
+        stringstream ss;
+        ss << class_name << ": expected nt_unpadded to be a multiple of 128 (as PipelineContext.t0 must be), got nt_unpadded=" << params.nt_unpadded;
+        throw runtime_error(ss.str());
+    }
+    return params.get_seed(class_name);
+}
+
+
+JointFitTransform::JointFitTransform(const string &class_name_, const Params &params_, const JointSplineFitSettings &settings_,
+                                     long num_joint_fits, bool uses_noise, long default_max_iterations) :
+    GpuTransform(class_name_, params_),
+    _fit(class_name_, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, _checked_nt_node(class_name_, params_),
+         params_.detrender_nfreq_intervals, settings_, default_max_iterations),
+    nt_node(params_.detrender_nt_node),
+    nfreq_intervals(params_.detrender_nfreq_intervals),
     settings(_fit.settings),
-    seed(_checked_seed(class_name_, seed_, nt_unpadded_)),
+    seed(_checked_seed(class_name_, params_, uses_noise)),
     nt_window(_fit.nt_window)
 {
     for (Array<long> *counts: { &flag_counts, &iteration_counts, &failed_counts, &limit_counts })

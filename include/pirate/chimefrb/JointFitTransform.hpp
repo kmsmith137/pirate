@@ -78,13 +78,13 @@ public:
                                                             PipelineContext &ctx, cudaStream_t stream) const;
 
 protected:
-    // The first arguments are those of GpuTransform and the members above. Throws if they break a rule in the python docstring.
+    // Needs the splines, Params::detrender_*. Throws if an argument breaks a rule in the python docstring.
     //
     //   num_joint_fits           how often launch_fits() calls FitWindow::fit().
+    //   uses_noise               whether the transform uses simulated noise. If so, it also needs Params::seed.
     //   default_max_iterations   the iteration limit if settings.max_iterations is 0.
-    JointFitTransform(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                      long nt_node, long nfreq_intervals, const JointSplineFitSettings &settings, long num_joint_fits,
-                      const std::optional<uint64_t> &seed = std::nullopt, long default_max_iterations = 16);
+    JointFitTransform(const std::string &class_name, const Params &params, const JointSplineFitSettings &settings, long num_joint_fits,
+                      bool uses_noise = false, long default_max_iterations = 16);
 
     // The fits of a launch, and what is made of them.
     virtual void launch_fits(FitWindow &w, PipelineContext &ctx) const = 0;

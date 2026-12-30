@@ -47,34 +47,29 @@ struct AspirationalVarianceEstimator : public GpuTransform
     static constexpr long nfreq_per_group = 64;     // channels that share a local median
     static constexpr double local_MHz = 25.0;       // the local median is over a range of this width
 
-    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry, as in GpuTransform.
+    // Needs Params::dt_sample, and Params::dedispersion_config for freq_range. If the chain has a joint detrender, then it must also be
+    // given the splines, since 'V' and 'W' start Params::detrender_nt_node samples before the block.
     //
-    //   dt_sample     length of a time sample, in seconds.
-    //   nt_lookback   'V' and 'W' start this many samples before the block. Can be 0.
     //   max_drift     fastest fractional change of the noise, per second. Determines line_halfwidth.
     //   max_sigma     V = 0 if its relative error is this large or larger.
     //   min_V_local   W = 0 if V is less than min_V_local times the local median. In [0,1).
     //   min_V_band    the same, for the median over the band.
     //   alpha         exponent of the frequency in W.
     //   prelude_timescale   in seconds. Not used by the transform: see GpuTransform (python).
-    //   freq_range    the band (lowest, highest) in MHz. It is divided into nfreq equal channels, and channel 0 has the
-    //                 HIGHEST frequency.
     //
     // Throws std::runtime_error if an argument breaks these rules.
-    AspirationalVarianceEstimator(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                                  double dt_sample, long nt_lookback, double max_drift, double max_sigma,
-                                  double min_V_local, double min_V_band, double alpha, double prelude_timescale,
-                                  std::pair<double,double> freq_range);
+    AspirationalVarianceEstimator(const Params &params, double max_drift, double max_sigma, double min_V_local, double min_V_band,
+                                  double alpha, double prelude_timescale);
 
     const double dt_sample;
-    const long nt_lookback;
+    const long nt_lookback;       // 'V' and 'W' start this many samples before the block: Params::detrender_nt_node
     const double max_drift;
     const double max_sigma;
     const double min_V_local;
     const double min_V_band;
     const double alpha;
     const double prelude_timescale;
-    const std::pair<double,double> freq_range;
+    const std::pair<double,double> freq_range;    // (lowest, highest), in MHz. Channel 0 has the HIGHEST frequency.
 
     // Derived in the constructor.
     const long line_halfwidth;    // in vbins: the line at vbin i is fitted to vbins i-line_halfwidth, ..., i+line_halfwidth

@@ -1,7 +1,7 @@
-"""Randomized unit tests for BonsaiMaskFiller, and for the chain reader's context.
+"""Randomized unit tests for BonsaiMaskFiller, and for the parameters that the yaml reader gives to the transforms of a chain.
 
-BonsaiMaskFiller is the mask filler as a transform. It is the first transform to need the reader's
-context (dt_sample, the seed).
+BonsaiMaskFiller is the mask filler as a transform. It needs two optional members of GpuTransformParams: dt_sample and
+the seed.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -21,14 +21,13 @@ compute them with the same operations in the same order, but they are different 
 allows 4 ulps in double, and the float32 values that the kernel uses must be equal or 1 ulp
 apart. How often they are exactly equal is printed once, as a diagnostic.
 
-The reader context (_check_reader_context()): a random chain in yaml form, with containers (Pipeline,
+The parameters (_check_params_from_reader()): a random chain in yaml form, with containers (Pipeline,
 RfiMaskPipeline, and a container written outside the package) nested up to two deep, and leaves
-that take none, one or both of two context keys (yaml_context_keys), BonsaiMaskFiller among them.
-Every leaf must get exactly its keys, with the reader's values, at any depth; the chain's seed
-and prelude_timescale must be its elements' common seed and largest prelude; and the chain's yaml form must
+(BonsaiMaskFiller, and one that does nothing).
+Every leaf must get the reader's GpuTransformParams, at any depth, except that nfreq is the number of mask channels inside an
+RfiMaskPipeline; the chain's prelude_timescale must be the largest of its elements'; and the chain's yaml form must
 be the one that it was read from. Then the refusals: a filler with no
-dt_sample or no seed, a seed key in a container or in the filler's element, and seeds that are not
-integers in [0, 2**64).
+dt_sample or no seed, and a seed key in a container or in the filler's element.
 """
 
 import os
@@ -42,7 +41,7 @@ from ..utils import atomic_print
 from .test_bonsai_mask_filling_kernel import random_intensity, random_state, random_stream
 from .test_pipeline import _ToyContainer, _expect_raise
 from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples, make_context,
-                        random_good_samples, random_nt_postpadding)
+                        random_good_samples, random_nt_postpadding, make_params)
 from .utils import pack_rfi_mask, transform_from_yaml_dict
 
 
@@ -93,7 +92,7 @@ def _check_against_kernel(cp, rng):
     beam_id = min(beam_id, 2**32 - B)
     (dt, tv, tr, tp) = random_timescales(rng)
 
-    filler = BonsaiMaskFiller(B, F, C, U, P, dt, tv, tr, tp, seed)
+    filler = BonsaiMaskFiller(make_params(B, F, C, U, P, dt_sample=dt, seed=seed), tv, tr, tp)
     chain = Pipeline([filler]) if case['in_pipeline'] else filler
     ctx = make_context(chain)
     assert ctx.scratch_nbytes == 0
@@ -145,7 +144,7 @@ def _check_rates(rng, ndraws=20):
         (dt, tv, tr, tp) = random_timescales(rng)
         if rng.uniform() < 0.2:
             (dt, tv, tr) = (CHIME_DT_SAMPLE, 200.0, 400.0)      # the production values
-        filler = BonsaiMaskFiller(1, 32, 32, 128, 0, dt, tv, tr, tp, 1)
+        filler = BonsaiMaskFiller(make_params(1, 32, 32, 128, 0, dt_sample=dt, seed=1), tv, tr, tp)
         k = BonsaiMaskFillingKernel.from_timescales(32, 32, 128, dt, tv, tr, 1)
         for (what, a, b) in (('var_weight', filler.var_weight, k.var_weight), ('w_clamp', filler.w_clamp, k.w_clamp)):
             assert abs(a - b) <= 4 * np.spacing(max(abs(a), abs(b))), \
@@ -158,60 +157,32 @@ def _check_rates(rng, ndraws=20):
 
 # -------------------------------------------------------------------------------------------------
 #
-# The reader context
+# What the yaml reader gives to a transform at any depth: its GpuTransformParams
 
 
 class _Plain(GpuPythonTransform):
-    """A leaf that takes no reader context.
-
-    Its factory has the plain signature, so a dispatcher that handed it a context key would raise
-    TypeError."""
+    """A leaf that does nothing."""
     def launch_checked(self, intensity, rfi_mask, ctx):
         pass
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__}
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, [])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        return cls(params)
 
 
-class _SpyBoth(_Plain):
-    """A leaf that takes both context keys, and records what it was given.
+SPY_CLASSES = (_Plain, _ToyContainer)
 
-    Its seed (if it was given one) makes it a transform that draws random numbers, as far as the chain
-    is concerned."""
-    yaml_context_keys = ('dt_sample', 'seed')
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **context):
-        cls.check_yaml_keys(d, [])
-        t = cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-        t.context = dict(context)
-        return t
-    @property
-    def seed(self):
-        return self.context.get('seed')
-
-
-class _SpyDt(_SpyBoth):
-    yaml_context_keys = ('dt_sample',)
-
-
-class _SpySeed(_SpyBoth):
-    yaml_context_keys = ('seed',)
-
-
-SPY_CLASSES = (_Plain, _SpyBoth, _SpyDt, _SpySeed, _ToyContainer)
-
-# The geometry of the reader-context chains: an RfiMaskPipeline needs nfreq_rfi a multiple of
+# The geometry of these chains: an RfiMaskPipeline needs nfreq_rfi a multiple of
 # 32 and nfreq a larger multiple of it, and BonsaiMaskFiller a block of a multiple of 128.
 (_B, _F, _C, _U) = (1, 64, 32, 128)
 
 
-def random_context_layout(rng, depth=0, in_rfi=False):
+def random_layout(rng, depth=0, in_rfi=False):
     """A random list of elements for a container's 'transforms', as yaml dicts.
 
-    The elements are leaves (_Plain, the three spies, and BonsaiMaskFiller except inside an
+    The elements are leaves (_Plain, and BonsaiMaskFiller except inside an
     RfiMaskPipeline, where it doesn't belong) and, in the lists at depths 0 and 1 only, containers
     (Pipeline, RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
     prelude_timescale is random."""
@@ -220,9 +191,9 @@ def random_context_layout(rng, depth=0, in_rfi=False):
         if (depth < 2) and (rng.uniform() < 0.4):
             kind = str(rng.choice(['Pipeline', '_ToyContainer'] + ([] if in_rfi else ['RfiMaskPipeline'])))
             out.append({'class_name': kind,
-                        'transforms': random_context_layout(rng, depth + 1, in_rfi or (kind == 'RfiMaskPipeline'))})
+                        'transforms': random_layout(rng, depth + 1, in_rfi or (kind == 'RfiMaskPipeline'))})
         else:
-            leaves = ['_Plain', '_SpyBoth', '_SpyDt', '_SpySeed'] + ([] if in_rfi else ['BonsaiMaskFiller'] * 2)
+            leaves = ['_Plain'] * 2 + ([] if in_rfi else ['BonsaiMaskFiller'])
             kind = str(rng.choice(leaves))
             if kind == 'BonsaiMaskFiller':
                 out.append({'class_name': kind, 'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
@@ -244,28 +215,29 @@ def _dicts(d):
     return [d] + [x for e in d.get('transforms', []) for x in _dicts(e)]
 
 
-def _check_reader_context(rng):
-    d = {'class_name': 'Pipeline', 'transforms': random_context_layout(rng)}
+def _check_params_from_reader(rng):
+    d = {'class_name': 'Pipeline', 'transforms': random_layout(rng)}
     kinds = [e['class_name'] for e in _dicts(d)]
-    random = any(k in ('BonsaiMaskFiller', '_SpyBoth', '_SpySeed') for k in kinds)
     nfillers = kinds.count('BonsaiMaskFiller')
 
     dt = float(rng.choice([CHIME_DT_SAMPLE, float(10.0 ** rng.uniform(-4.0, -2.5))]))
-    seed = int(rng.integers(1 << 62)) * 4 + int(rng.integers(4))
-    read = lambda **kw: transform_from_yaml_dict(d, _B, _F, _C, _U, 0, SPY_CLASSES, **kw)
-    chain = read(dt_sample=dt, seed=seed)
-    tag = f'test_bonsai_mask_filler: reader context, layout {kinds}'
+    seed = int(rng.integers(1 << 62)) * 4 + int(rng.integers(1, 4))
+    (nt_node, nfreq_intervals) = (int(rng.integers(1, 1000)), int(rng.integers(1, 10)))
+    params = make_params(_B, _F, _C, _U, 0, dt_sample=dt, seed=seed, nt_node=nt_node, nfreq_intervals=nfreq_intervals)
+    read = lambda p=params: transform_from_yaml_dict(d, p, SPY_CLASSES)
+    chain = read()
+    tag = f'test_bonsai_mask_filler: params from the reader, layout {kinds}'
 
+    # Every leaf, at any depth, has these parameters. Inside an RfiMaskPipeline, nfreq is _C.
     preludes = [0.0]
     for t in _leaves(chain):
+        p = t.params
+        assert (p.nbeams, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding) == (_B, _C, _U, 0) and (p.nfreq in (_F, _C)), (tag, p)
+        assert (p.seed, p.detrender_nt_node, p.detrender_nfreq_intervals) == (seed, nt_node, nfreq_intervals), (tag, p)
+        assert p.dt_sample == dt, tag
         if isinstance(t, BonsaiMaskFiller):
-            assert (t.dt_sample, t.seed) == (dt, seed), (tag, t.dt_sample, t.seed)
+            assert (t.dt_sample, t.seed, p.nfreq) == (dt, seed, _F), (tag, t.dt_sample, t.seed)
             preludes.append(t.prelude_timescale)
-        elif isinstance(t, _SpyBoth):
-            want = {'dt_sample': dt, 'seed': seed}
-            assert t.context == {k: want[k] for k in type(t).yaml_context_keys}, (tag, type(t).__name__, t.context)
-    want_seed = seed if random else None
-    assert chain.seed == want_seed, (tag, chain.seed, want_seed)
     assert chain.prelude_timescale == max(preludes), (tag, chain.prelude_timescale, preludes)
     assert chain.to_yaml_dict() == d, tag
     if nfillers <= 1:
@@ -275,28 +247,30 @@ def _check_reader_context(rng):
 
     if nfillers > 0:
         # The filler needs dt_sample and a seed.
-        _expect_raise(ValueError, read, seed=seed, match='dt_sample=')
-        _expect_raise(ValueError, read, dt_sample=dt, match="root key 'seed'")
+        _expect_raise(RuntimeError, read, params.replace(dt_sample=0), match="'dt_sample'")
+        _expect_raise(RuntimeError, read, params.replace(seed=0), match="'seed' is missing")
 
 
 def _check_refusals(cp):
     """The constructor's, launch()'s and the reader's refusals, on fixed small cases."""
 
     g = (2, 64, 32, 256, 64)                     # (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-    ok = (CHIME_DT_SAMPLE, 200.0, 400.0, 400.0)
+    ok = (200.0, 400.0, 400.0)
+    P5 = lambda g=g, dt_sample=CHIME_DT_SAMPLE, seed=5: make_params(*g, dt_sample=dt_sample, seed=seed)
 
     # The constructor.
-    _expect_raise(RuntimeError, BonsaiMaskFiller, 1, 64, 32, 96, 0, *ok, 0, match='multiple of 128')
-    for (i, bad) in ((0, 0.0), (0, float('nan')), (1, -1.0), (2, 0.0), (2, float('inf')), (3, -1.0)):
+    _expect_raise(RuntimeError, BonsaiMaskFiller, P5((1, 64, 32, 96, 0)), *ok, match='multiple of 128')
+    for bad in (0.0, float('nan')):
+        _expect_raise(RuntimeError, BonsaiMaskFiller, P5(dt_sample=bad), *ok, match='BonsaiMaskFiller')
+    for (i, bad) in ((0, -1.0), (1, 0.0), (1, float('inf')), (2, -1.0)):
         args = list(ok)
         args[i] = bad
-        _expect_raise(RuntimeError, BonsaiMaskFiller, *g, *args, 0, match='BonsaiMaskFiller')
-    _expect_raise(RuntimeError, BonsaiMaskFiller, *g, CHIME_DT_SAMPLE, 0.1, 400.0, 400.0, 0, match='var_weight')
-    for bad in (-1, 2**64, 1.5, True, None):
-        _expect_raise(ValueError, BonsaiMaskFiller, *g, *ok, bad, match='seed')
-    f = BonsaiMaskFiller(*g, *ok, 2**64 - 1)
+        _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), *args, match='BonsaiMaskFiller')
+    _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), 0.1, 400.0, 400.0, match='var_weight')
+    f = BonsaiMaskFiller(P5(seed=2**64 - 1), *ok)
     assert (f.seed, f.prelude_timescale) == (2**64 - 1, 400.0)
-    assert BonsaiMaskFiller(*g, CHIME_DT_SAMPLE, 200.0, 400.0, 0.0, np.int64(7)).seed == 7
+    for bad in (-1, 2**64, 1.5, None):
+        _expect_raise(TypeError, lambda: P5().replace(seed=bad))
 
     # launch(): the filler's rules on the beam ids and t0.
     (B, F, C, U, P) = g
@@ -315,36 +289,21 @@ def _check_refusals(cp):
     _expect_raise(RuntimeError, launch([0, 1], 64), match='multiple of 128')
     launch([2**32 - 2, 2**32 - 1], 128)()
 
-    # The reader. A seed in the filler's element or in a container, and seeds that are not integers in [0, 2**64).
+    # The reader. A seed in the filler's element or in a container.
     filler = {'class_name': 'BonsaiMaskFiller', 'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
               'prelude_timescale': 400.0}
-    read = lambda *transforms, seed=3: transform_from_yaml_dict({'class_name': 'Pipeline', 'transforms': list(transforms)}, *g,
-                                                                dt_sample=CHIME_DT_SAMPLE, seed=seed)
-    assert read(filler).seed == 3
+    read = lambda *transforms: transform_from_yaml_dict({'class_name': 'Pipeline', 'transforms': list(transforms)}, P5())
+    assert read(filler).transforms[0].seed == 5
     _expect_raise(ValueError, read, dict(filler, seed=3), match='belong at the root')
     _expect_raise(ValueError, read, {'class_name': 'Pipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
-    for bad in (-1, 2**64, 1.5, True, '3'):
-        _expect_raise(ValueError, read, filler, seed=bad, match='the seed must be an integer')
     _expect_raise(RuntimeError, read, dict(filler, prelude_timescale=-1.0), match='prelude_timescale')
 
-    # A filler three containers deep (Pipeline > Pipeline > Pipeline > filler) gets the reader's
-    # dt_sample and seed.
-    c = read({'class_name': 'Pipeline', 'transforms': [{'class_name': 'Pipeline', 'transforms': [filler]}]})
-    f3 = c.transforms[0].transforms[0].transforms[0]
-    assert isinstance(f3, BonsaiMaskFiller) and (f3.dt_sample, f3.seed, c.seed) == (CHIME_DT_SAMPLE, 3, 3), f3
-
-    # Two fillers with different seeds in one container: it has no single seed.
-    two = Pipeline([BonsaiMaskFiller(*g, *ok, 1), BonsaiMaskFiller(*g, *ok, 2)])
-    _expect_raise(ValueError, lambda: two.seed, match='different seeds')
-
-    # read_yaml_file() takes the context.
+    # read_yaml_file() takes the params, and doesn't get them from the file.
     with tempfile.TemporaryDirectory() as tmp:
         path = os.path.join(tmp, 'chain.yml')
-        Pipeline([BonsaiMaskFiller(*g, *ok, 5)]).write_yaml_file(path)
-        read = lambda **kw: Pipeline.read_yaml_file(path, nbeams=B, nfreq=F, nfreq_rfi=C, nt_unpadded=g[3], nt_postpadding=P, **kw)
-        c = read(dt_sample=CHIME_DT_SAMPLE, seed=6)
-        assert (c.seed, c.nt_postpadding, c.transforms[0].dt_sample) == (6, P, CHIME_DT_SAMPLE)
-        _expect_raise(ValueError, read, seed=6, match='dt_sample=')
+        Pipeline([BonsaiMaskFiller(P5(), *ok)]).write_yaml_file(path)
+        c = Pipeline.read_yaml_file(path, P5(seed=6))
+        assert (c.params.seed, c.transforms[0].seed, c.nt_postpadding) == (6, 6, P)
 
 
 def test_bonsai_mask_filler(iteration=0, rng=None, verbose=False):
@@ -362,4 +321,4 @@ def test_bonsai_mask_filler(iteration=0, rng=None, verbose=False):
         _check_rates(rng)
 
     _check_against_kernel(cp, rng)
-    _check_reader_context(rng)
+    _check_params_from_reader(rng)

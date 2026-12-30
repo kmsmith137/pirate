@@ -66,7 +66,7 @@ struct GpuSplineDetrender : public GpuTransform
     // Throws on whatever GpuTransform throws on, nbins < 1, nfreq < nbins (every bin must hold
     // at least one channel), or epsilon <= 0. The old code's nfreq >= 16*nbins was an AVX2
     // convenience and is not carried over.
-    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+    GpuSplineDetrender(const Params &params,
                        long nbins, double epsilon);
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
@@ -126,7 +126,7 @@ private:
     // Geometry.
     static Geometry _geometry(long nfreq, long nt_unpadded, long nt_postpadding, long nbins);
 
-    GpuSplineDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
+    GpuSplineDetrender(const Params &params,
                        long nbins, double epsilon, const Geometry &g);
 
     // Tables on the GPU, built once in the constructor. See the .cu file.

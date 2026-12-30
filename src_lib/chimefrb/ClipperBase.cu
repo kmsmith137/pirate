@@ -20,23 +20,26 @@ namespace chimefrb {
 
 // -------------------------------------------------------------------------------------------------
 //
-// Constructor helpers. _checked_nt_unpadded() runs the clipper's argument checks and returns
-// 'nt_unpadded', so that the constructor can call it as the GpuTransform constructor's
-// nt_unpadded argument -- i.e. before any member is initialized, since a base class is
+// Constructor helpers. _checked_params() runs the clipper's argument checks and returns
+// 'params', so that the constructor can call it as an argument of the GpuTransform
+// constructor -- i.e. before any member is initialized, since a base class is
 // initialized first. That ordering is load-bearing: F_ds and T_ds divide by Df and Dt, so a Df
 // of 0 has to be rejected before they are computed. (They also use xdiv(), which asserts the
 // divisor and the divisibility, so the member initializers are safe even if that ordering is
 // ever disturbed -- but xdiv's message names a line of inlines.hpp, where
-// _checked_nt_unpadded's names the parameter, so the check below is the one a caller wants to
+// _checked_params' names the parameter, so the check below is the one a caller wants to
 // hit.)
 
 
-static long _checked_nt_unpadded(const char *class_name, long nfreq, long nt_unpadded, long nt_postpadding,
-                                 long Df, long Dt, long niter, double iter_sigma)
+static const GpuTransform::Params &_checked_params(const char *class_name, const GpuTransform::Params &params, long Df, long Dt,
+                                                   long niter, double iter_sigma)
 {
+    const long nfreq = params.nfreq;
+
     // nbeams and nfreq >= 1 are GpuTransform's checks. The time geometry is checked first,
     // since the checks below need nt_padded.
-    const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
+    const long nt_padded = GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
+    params.require_full_resolution_mask(class_name);
 
     if (Df < 1)
         throw runtime_error(string(class_name) + ": expected Df >= 1");
@@ -61,7 +64,7 @@ static long _checked_nt_unpadded(const char *class_name, long nfreq, long nt_unp
         throw runtime_error(ss.str());
     }
 
-    return nt_unpadded;
+    return params;
 }
 
 
@@ -87,18 +90,14 @@ static long _wrms_R(ClipperAxis axis, long B, long F_ds, long T_ds)
 }
 
 
-GpuClipperBase::GpuClipperBase(const char *class_name_, long nbeams_, long nfreq_, long nt_unpadded_,
-                               long nt_postpadding_, ClipperAxis axis_, long Df_, long Dt_,
+GpuClipperBase::GpuClipperBase(const char *class_name_, const Params &params_, ClipperAxis axis_, long Df_, long Dt_,
                                long niter_, double iter_sigma_, bool two_pass_) :
-    GpuTransform(class_name_, nbeams_, nfreq_, /*nfreq_rfi=*/nfreq_,
-                 _checked_nt_unpadded(class_name_, nfreq_, nt_unpadded_, nt_postpadding_, Df_, Dt_,
-                                      niter_, iter_sigma_),
-                 nt_postpadding_),
+    GpuTransform(class_name_, _checked_params(class_name_, params_, Df_, Dt_, niter_, iter_sigma_)),
     axis(axis_), Df(Df_), Dt(Dt_),
     niter(niter_), iter_sigma(iter_sigma_), two_pass(two_pass_),
-    F_ds(xdiv(nfreq_, Df_)), T_ds(xdiv(nt_padded, Dt_)),
-    wrms_L(_wrms_L(axis_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_))),
-    wrms_R(_wrms_R(axis_, nbeams_, xdiv(nfreq_, Df_), xdiv(nt_padded, Dt_)))
+    F_ds(xdiv(nfreq, Df_)), T_ds(xdiv(nt_padded, Dt_)),
+    wrms_L(_wrms_L(axis_, xdiv(nfreq, Df_), xdiv(nt_padded, Dt_))),
+    wrms_R(_wrms_R(axis_, nbeams, xdiv(nfreq, Df_), xdiv(nt_padded, Dt_)))
 { }
 
 

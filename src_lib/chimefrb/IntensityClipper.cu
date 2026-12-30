@@ -115,11 +115,10 @@ static long _checked_warps(long warps_per_block)
 }
 
 
-GpuIntensityClipper::GpuIntensityClipper(long nbeams_, long nfreq_, long nt_unpadded_,
-                                         long nt_postpadding_, ClipperAxis axis_, double sigma_,
+GpuIntensityClipper::GpuIntensityClipper(const Params &params_, ClipperAxis axis_, double sigma_,
                                          long Df_, long Dt_, long niter_, double iter_sigma_,
                                          bool two_pass_, long warps_per_block_) :
-    GpuClipperBase("GpuIntensityClipper", nbeams_, nfreq_, nt_unpadded_, nt_postpadding_,
+    GpuClipperBase("GpuIntensityClipper", params_,
                    axis_, Df_, Dt_, niter_, iter_sigma_, two_pass_),
     sigma(_checked_sigma(sigma_)),
     warps_per_block(_checked_warps(warps_per_block_))
@@ -193,12 +192,14 @@ void GpuIntensityClipper::time_selected()
         CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
     }
 
+    const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
+
     for (const TimingConfig &c: configs) {
         const long F_ds = F / c.Df;
         const long T_ds = T / c.Dt;
         const bool need_ds = (c.Df != 1) || (c.Dt != 1);
 
-        GpuIntensityClipper probe(B, F, T, /*nt_postpadding=*/0, c.axis, c.sigma, c.Df, c.Dt,
+        GpuIntensityClipper probe(params, c.axis, c.sigma, c.Df, c.Dt,
                                   c.niter, c.iter_sigma, two_pass);
         GpuWrmsKernel wprobe(probe.wrms_L, c.niter, c.iter_sigma, two_pass);
 
@@ -230,7 +231,7 @@ void GpuIntensityClipper::time_selected()
              << " (clean data: the clip writes ~nothing)" << endl;
 
         for (long W: warp_counts) {
-            GpuIntensityClipper ic(B, F, T, /*nt_postpadding=*/0, c.axis, c.sigma, c.Df, c.Dt,
+            GpuIntensityClipper ic(params, c.axis, c.sigma, c.Df, c.Dt,
                                    c.niter, c.iter_sigma, two_pass, W);
             PipelineContext ctx(ic);
             ctx.allocate();

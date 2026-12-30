@@ -5,7 +5,7 @@ the class docstring for what a subclass supplies and what it inherits.
 """
 
 from .GpuPythonTransform import GpuPythonTransform
-from .cpp_transforms import GpuTransform
+from .cpp_transforms import GpuTransform, GpuTransformParams
 from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
                     transform_from_yaml_dict, write_yaml)
 
@@ -24,9 +24,8 @@ class GpuContainerBase(GpuPythonTransform):
     ``super().__init__()``, then sets ``self.transforms``), its ``declare_arrays()`` and
     ``launch_checked()``, and its yaml and legacy-json methods.
     This class supplies the pieces those share: the validation, the yaml list of elements, the two
-    element-building helpers, the three file methods, and the container's ``seed`` and
-    ``prelude_timescale`` (see :class:`GpuTransform`), which it derives from its elements': their common
-    seed, and the largest prelude.
+    element-building helpers, the three file methods, and the container's
+    ``prelude_timescale`` (see :class:`GpuTransform`), which is the largest of its elements'.
 
     DECLARE_ARRAYS() of a container declares the container's own arrays, and then calls
     ``declare_arrays()`` of the elements, in launch order. The elements run one after another, so they
@@ -55,18 +54,13 @@ class GpuContainerBase(GpuPythonTransform):
     merely LOOKING like a container is not enough: the argument would be dropped, and the
     container's own elements would then fail to resolve.
 
-    The same test decides who gets the READER CONTEXT (``dt_sample``, the seed and the dedispersion config, see
-    ``chimefrb.utils``): a container gets all of it, as keyword arguments, and passes it on to
-    :meth:`transforms_from_yaml_list` with ``classes``, whatever its elements need.
-
     So a container's yaml factory signature is::
 
-        from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context)
+        from_yaml_dict(cls, d, params, classes=None)
 
     which is the one way it differs from the signatures in :class:`GpuPythonTransform`'s
     docstring. It is not declared here (there is nothing useful a base could do in it), just
-    required. A container that does not pass ``**context`` on leaves an element that needs it
-    (a mask filler) to raise, saying what it was not given.
+    required.
 
     Attributes (read-only):
 
@@ -74,8 +68,7 @@ class GpuContainerBase(GpuPythonTransform):
       container runs them. Set by the subclass's ``__init__``.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
-    - ``seed`` -- the common ``seed`` of the elements that have one (at any depth), or None if
-      none has; ``ValueError`` if they disagree, since a pipeline has one seed.
+    - ``params`` -- those of the elements, except ``nfreq`` if the container downsamples.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
     """
 
@@ -89,16 +82,15 @@ class GpuContainerBase(GpuPythonTransform):
         """Validate a sequence of transforms that are to share one block.
 
         The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
-        the checked ``launch()``), all have the same geometry, and all were built on the current
-        CUDA device, which is the one the container is built on. The time geometry is compared in
-        full, ``nt_unpadded`` and ``nt_postpadding``, not only their sum: transforms that see the
-        same arrays but disagree on which samples are the postpadding are refused. Returns
-        ``(tuple_of_transforms, (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding))``.
+        the checked ``launch()``), all have the same :class:`GpuTransformParams`, and all were built on the current
+        CUDA device, which is the one the container is built on. An optional parameter can be missing in
+        some of the transforms. (The dedispersion configs are not compared.) Returns ``(tuple_of_transforms, params)``,
+        where a parameter is only missing if it is missing in all of them.
 
         Raises
         ------
         ValueError
-            If the sequence is empty, the geometries disagree, or a transform was built on
+            If the sequence is empty, the parameters disagree, or a transform was built on
             another device.
         TypeError
             If an element is not a transform.
@@ -112,42 +104,32 @@ class GpuContainerBase(GpuPythonTransform):
         import cupy as cp
         device = cp.cuda.Device().id
 
-        geometry = None
+        geometry = GpuTransformParams.names[:5]        # nbeams, ..., nt_postpadding
+        params = {}                                    # name -> value, for the parameters that are given
         for (i, t) in enumerate(transforms):
             what = f'{who}: transforms[{i}] ({type(t).__name__})'
             if not isinstance(t, GpuTransform):
                 raise TypeError(f"{what} is not a transform: it does not subclass GpuTransform; see"
                                 f" pirate_frb.chimefrb.utils for what a transform is")
 
-            g = (t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding)
-            if geometry is None:
-                geometry = g
-            elif g != geometry:
-                raise ValueError(f'{what} has geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)'
-                                 f' = {g}, but transforms[0] has {geometry}; every transform in a pipeline'
-                                 f' processes the same block')
+            for k in GpuTransformParams.names:
+                v = getattr(t.params, k)
+                if (k not in geometry) and not v:
+                    continue           # an optional parameter that is missing: None or 0
+                if (params.setdefault(k, v) != v) and (k != 'dedispersion_config'):
+                    raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
+                                     f' of a pipeline have the same GpuTransformParams')
 
             # A container launches its elements on its own device, the current one now.
             if t.cuda_device_id != device:
                 raise ValueError(f'{what} was built on CUDA device {t.cuda_device_id}, but the container'
                                  f' is being built on device {device}; build both on one device')
 
-        return (transforms, geometry)
+        return (transforms, GpuTransformParams(**params))
 
     # ---------------------------------------------------------------------------------
     #
-    # Properties of the container that are derived from its elements
-
-    @property
-    def seed(self):
-        """The common ``seed`` of the elements that have one, at any depth, or None if none has.
-
-        See :class:`GpuTransform`. Raises ``ValueError`` if they disagree: a pipeline has one seed."""
-        seeds = {t.seed for t in self.transforms if t.seed is not None}
-        if len(seeds) > 1:
-            raise ValueError(f'{type(self).__name__}.seed: its transforms have different seeds {sorted(seeds)},'
-                             f' and a pipeline has one seed')
-        return seeds.pop() if seeds else None
+    # A property of the container that is derived from its elements
 
     @property
     def prelude_timescale(self):
@@ -165,31 +147,27 @@ class GpuContainerBase(GpuPythonTransform):
         return [t.to_yaml_dict() for t in self.transforms]
 
     @classmethod
-    def transforms_from_yaml_list(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes,
-                                  **context):
+    def transforms_from_yaml_list(cls, d, params, classes):
         """The inverse of :meth:`transforms_yaml_list`: builds the transforms in ``d['transforms']``.
 
-        They are built at the given geometry, which is the geometry the container RUNS them at, so a
-        container that downsamples passes the inner one. ``classes`` and the reader context
-        (``**context``, see the class docstring) are passed down, so that a transform of the
-        caller's own is found, and a transform that needs the context gets it, at any depth."""
+        They are built with the given ``params``, which are those the container RUNS them with, so a
+        container that downsamples passes a modified copy. ``classes`` is passed down, so that a transform of the
+        caller's own is found at any depth."""
 
         if not (isinstance(d['transforms'], list) and (len(d['transforms']) > 0)):
             raise ValueError(f"{cls.__name__}.from_yaml_dict: 'transforms' must be a non-empty list")
-        return [transform_from_yaml_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes, **context)
-                for e in d['transforms']]
+        return [transform_from_yaml_dict(e, params, classes) for e in d['transforms']]
 
     @classmethod
-    def transforms_from_json_elements(cls, elements, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, what):
+    def transforms_from_json_elements(cls, elements, params, what):
         """The transforms that a list of legacy rf_pipelines elements describes.
 
-        They are built at the given geometry. Elements with no pirate counterpart that do not
+        They are built with the given ``params``. Elements with no pirate counterpart that do not
         modify the data are skipped (``chimefrb.utils.transform_from_json_dict`` returns None and
         prints a note); ``what`` is the legacy key they came from, named in the message if that
         leaves nothing at all."""
 
-        transforms = [transform_from_json_dict(e, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-                      for e in elements]
+        transforms = [transform_from_json_dict(e, params) for e in elements]
         transforms = [t for t in transforms if t is not None]
         if len(transforms) == 0:
             raise ValueError(f"{cls.__name__}.from_json_dict: the legacy {what!r} has no element"
@@ -201,9 +179,8 @@ class GpuContainerBase(GpuPythonTransform):
     # Files
 
     @classmethod
-    def read_yaml_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample=None, seed=None,
-                       dedispersion_config=None, classes=None):
-        """Read a yaml file, and build the container for the given data geometry.
+    def read_yaml_file(cls, filename, params, classes=None):
+        """Read a yaml file, and build the container with the given parameters.
 
         The file has the container's :meth:`to_yaml_dict` (e.g. an rfi file, with :class:`RfiMaskPipeline`).
         (For a pipeline file, see :class:`ChimePipelineConfig`.)
@@ -211,16 +188,9 @@ class GpuContainerBase(GpuPythonTransform):
         Parameters
         ----------
         filename : str
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry the container will be launched on (see :class:`GpuTransform`), which
-            for a container that downsamples is the FULL-RESOLUTION one. The file does not
-            record it.
-        dt_sample : float or None, optional
-            The length of a time sample, in seconds. This and the next two are only required if the chain contains a
-            transform that needs them (the "reader context", see ``pirate_frb.chimefrb.utils``).
-        seed : int or None, optional
-            The seed of the chain's random numbers.
-        dedispersion_config : DedispersionConfig or None, optional
+        params : GpuTransformParams
+            What the file doesn't have: the size of the block (at FULL RESOLUTION, for a container that downsamples), and
+            the optional parameters that the transforms need.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
             anything in ``pirate_frb.chimefrb`` is found without this.
@@ -235,8 +205,7 @@ class GpuContainerBase(GpuPythonTransform):
         name = d.get('class_name') if isinstance(d, dict) else None
         if name != cls.__name__:
             raise ValueError(f'{filename}: expected a yaml file whose root is a {cls.__name__}, got class_name {name!r}')
-        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes,
-                                  dt_sample=dt_sample, seed=seed, dedispersion_config=dedispersion_config)
+        return cls.from_yaml_dict(d, params, classes=classes)
 
     @classmethod
     def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):

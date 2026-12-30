@@ -9,42 +9,34 @@ WHAT A TRANSFORM IS. A subclass of :class:`GpuTransform`, which is anything a
 :class:`GpuPythonTransform`, which is plain python on top of it -- ``ExamplePythonTransform`` (the
 worked example) and anything a user writes. ``GpuPythonTransform``'s docstring says how. A transform that RUNS other
 transforms subclasses :class:`GpuContainerBase` one level further down: the two pipeline
-classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument and the
-reader context that the dispatcher below forwards to a container (see SERIALIZATION). Every
+classes are those, and its ``from_yaml_dict`` takes the extra ``classes`` argument (see SERIALIZATION). Every
 transform has::
 
-    nbeams, nfreq            ints: the beams and channels of the block it processes,
-                             fixed at construction
+    params                   GpuTransformParams: the parameters that the transforms of a
+                             chain have in common, the first argument of the constructor
+    nbeams, nfreq            ints: the beams and channels of the block it processes (from params)
     nt_unpadded,             ints: the block's time samples, then the samples after them
-      nt_postpadding         that the chain also sees ("postpadding"; may be 0), fixed at
-                             construction
+      nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
-    nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq
-    yaml_context_keys        tuple of str (class attribute): the reader context its
-                             from_yaml_dict() takes; () for most (see SERIALIZATION)
-    seed                     int or None: the seed of its random numbers; None for most
+    nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq (from params)
     prelude_timescale        float: seconds a driver runs a cold chain before using its
                              output; 0.0 for most
 
     declare_arrays(ctx)                                    declares the arrays that it needs
     launch(intensity, rfi_mask, ctx, stream=None)          inherited from GpuTransform
     to_yaml_dict()                                         -> dict
-    from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-                                                           classmethod -> instance
+    from_yaml_dict(d, params)                              classmethod -> instance
 
 and, for the transforms with a legacy form only -- the five ported RFI transforms, the two
 pipelines, and :class:`RfiMaskExtractor`, which is the old ``mask_counter`` in its
 mask-saving role::
 
-    from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-                                                           classmethod -> instance
+    from_json_dict(d, params)                              classmethod -> instance
 
-Every constructor and factory takes the geometry in that order, (nbeams, nfreq, nfreq_rfi,
-nt_unpadded, nt_postpadding), and none has a default for ``nt_postpadding``. Most transforms
-treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
+Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
 
-A clipper's mask has the resolution of the intensity, so its constructor takes no
-``nfreq_rfi``, and its factories raise unless ``nfreq == nfreq_rfi``.
+A clipper's mask has the resolution of the intensity, so its constructor raises an exception unless
+``nfreq == nfreq_rfi``.
 
 ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
@@ -76,26 +68,18 @@ SERIALIZATION.
 - ``to_yaml_dict()`` returns a plain dict of python scalars and lists that
   ``yaml.safe_dump`` accepts: a ``class_name`` key holding the transform's PYTHON class
   name (``GpuBadChannelMask``, ``Pipeline``, ...), then its semantic parameters. It never
-  writes the geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding: properties of
-  the data, supplied when reading) and never writes performance knobs, so a file is not tied
+  writes what is in its ``params``, which is supplied when reading (for a pipeline file, these are the
+  keys at the root, and the dedispersion file), and never writes performance knobs, so a file is not tied
   to a GPU.
-- ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`` checks that
+- ``from_yaml_dict(d, params)`` checks that
   ``d['class_name']`` is the class's
   own name and that the other keys are EXACTLY the expected ones (a misspelled key must not
   silently become a default), then constructs. The ``check_yaml_keys()`` classmethod of
   GpuTransform does both checks.
 - FILES. ``write_yaml_file()`` and ``read_yaml_file()`` of a container write and read its dict,
-  and nothing else. A whole pipeline, with its block length and its random seed, is described by
+  and nothing else. A whole pipeline, with everything that is in ``params``, is described by
   three yaml files (:class:`ChimePipelineConfig`). One of them, the rfi file, is the dict of an
   :class:`RfiMaskPipeline`; ``pirate_frb cfrb json2yaml`` makes one from a legacy json file.
-- THE READER CONTEXT. A few values that a transform's factory may need are not in its yaml
-  dict: ``dt_sample``, the length of a time sample in seconds, a property of the data (like
-  the geometry); the seed, which a pipeline file stores once, at its
-  root; and ``dedispersion_config``, the DedispersionConfig of a pipeline that dedisperses. A leaf's
-  factory takes the ones named in its class's ``yaml_context_keys`` as keyword arguments, e.g.
-  ``from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None)``. A
-  container's factory takes the whole context and passes it on (:func:`transform_from_yaml_dict`, which hands each
-  factory what it takes).
 - ``from_json_dict`` reads one element of the old rf_pipelines json, whose ``class_name`` is
   the legacy name (``badchannel_mask``, ``intensity_clipper``, ...). A WHOLE legacy file goes
   through :func:`legacy_chain_from_json`, not ``from_json_dict`` directly, because of the
@@ -148,6 +132,23 @@ def channel_frequencies(dedispersion_config):
                          f' zone_freq_edges={list(edges)}')
     first = np.concatenate([[0], np.cumsum(zone_nfreq)])          # first channel of each zone, counted from the lowest frequency
     return np.interp(np.arange(first[-1]) + 0.5, first, edges)[::-1].copy()
+
+
+def get_search_config(params, class_name):
+    """The dedispersion config in ``params``, for the constructor of the dedisperser or of a transform that works on its output.
+
+    Raises an exception if there is none, or if it is not for the block in ``params``: one beam, and the config's number of
+    channels and samples. ``class_name`` is the transform that needs it, for the message."""
+    config = params.dedispersion_config
+    if config is None:
+        raise ValueError(f"{class_name}: the parameter 'dedispersion_config' is missing (see GpuTransformParams)")
+
+    want = (1, int(config.get_total_nfreq()), int(config.time_samples_per_chunk))
+    got = (params.nbeams, params.nfreq, params.nt_unpadded)
+    if got != want:
+        raise ValueError(f'{class_name}: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion config'
+                         f' (one beam only), got {got}')
+    return config
 
 
 def source_configs_dir():
@@ -358,28 +359,12 @@ def _checked_transform_class(cls, class_name):
     return cls
 
 
-# The READER CONTEXT: values that are not in a transform's own yaml dict, and that some
-# transforms' yaml factories need. A transform names the ones it takes in its class attribute
-# yaml_context_keys (see GpuTransform).
-YAML_CONTEXT_KEYS = ('dt_sample', 'seed', 'dedispersion_config')
+def transform_from_yaml_dict(d, params, classes=None):
+    """Build the transform that the yaml dict ``d`` describes, with the given :class:`GpuTransformParams`.
 
-
-def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, *,
-                             dt_sample=None, seed=None, dedispersion_config=None):
-    """Build the transform that the yaml dict ``d`` describes, at the given geometry.
-
-    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). Two kinds of argument go
-    only to the factories that take them, so that a leaf transform's factory keeps the plain
-    signature (d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-
-    - ``classes`` goes only to a CONTAINER -- a transform that runs other transforms, i.e. a
-      :class:`GpuContainerBase` -- which needs it in order to resolve its own elements, at
-      any depth.
-    - The reader context, ``dt_sample`` (the length of a time sample, in seconds), ``seed``
-      (the chain's random seed) and ``dedispersion_config`` (a DedispersionConfig), keyword-only, goes WHOLE to a container, which passes it on
-      to its elements, and to a leaf only as the keywords named in its class's
-      ``yaml_context_keys``: none, for most transforms. None means "not given"; a factory that
-      needs a value refuses None.
+    Dispatches on ``d['class_name']`` (see :func:`resolve_class`). The argument ``classes`` is only passed on to a
+    CONTAINER -- a transform that runs other transforms, i.e. a :class:`GpuContainerBase` -- which needs it in order
+    to resolve its own elements, at any depth. So the factory of any other transform has the plain signature (d, params).
     """
 
     from .GpuContainerBase import GpuContainerBase     # here, not at module level: import cycle
@@ -387,19 +372,10 @@ def transform_from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
     if not isinstance(d, dict) or ('class_name' not in d):
         raise ValueError(f"expected a dict with a 'class_name' key describing a transform, got {d!r}")
 
-    context = {'dt_sample': dt_sample, 'seed': seed, 'dedispersion_config': dedispersion_config}
     cls = resolve_class(d['class_name'], classes)
     if issubclass(cls, GpuContainerBase):
-        return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=classes,
-                                  **context)
-
-    keys = tuple(cls.yaml_context_keys)
-    unknown = [k for k in keys if k not in context]
-    if unknown:
-        raise ValueError(f'{cls.__name__}.yaml_context_keys names {unknown}, which the chain reader does not'
-                         f' provide: the reader context is {YAML_CONTEXT_KEYS}')
-    return cls.from_yaml_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
-                              **{k: context[k] for k in keys})
+        return cls.from_yaml_dict(d, params, classes=classes)
+    return cls.from_yaml_dict(d, params)
 
 
 # -------------------------------------------------------------------------------------------------
@@ -438,10 +414,10 @@ IGNORED_JSON_CLASSES = frozenset([
 ])
 
 
-def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+def transform_from_json_dict(d, params):
     """Build the transform that one element of a legacy rf_pipelines json describes.
 
-    It is built at the given geometry. Returns None if the element is one of
+    It is built with the given :class:`GpuTransformParams`. Returns None if the element is one of
     :data:`IGNORED_JSON_CLASSES`, or a ``mask_counter`` that is not the marked extraction point.
 
     A whole file should go through :func:`legacy_chain_from_json`, which does the marking;
@@ -469,7 +445,7 @@ def transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpa
                          f"{sorted(LEGACY_JSON_CLASS_NAMES)}, skipped names: {sorted(IGNORED_JSON_CLASSES)}")
 
     cls = resolve_class(LEGACY_JSON_CLASS_NAMES[name])
-    return cls.from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    return cls.from_json_dict(d, params)
 
 
 def _legacy_leaves(d):
@@ -569,7 +545,9 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     if nt_postpadding is None:
         nt_postpadding = 0
 
-    return transform_from_json_dict(d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    from .cpp_transforms import GpuTransformParams      # here, not at module level: import cycle
+    return transform_from_json_dict(d, GpuTransformParams(nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_unpadded=nt_unpadded,
+                                                          nt_postpadding=nt_postpadding))
 
 
 # CHIME's sample length in seconds: 384 FPGA counts of 2.56 us (bonsai's dt_sample).
@@ -628,8 +606,7 @@ def pipeline_yaml_header(class_name, from_json=False):
                  'default_files.rfi in a pipeline file (see configs/chimefrb/README.md).']
     else:
         lines = ['A list of chimefrb transforms. To read it:',
-                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, nbeams=..., nfreq=..., nfreq_rfi=...,',
-                 '                                                      nt_unpadded=..., nt_postpadding=...)']
+                 f'  chain = pirate_frb.chimefrb.{class_name}.read_yaml_file(filename, params)      # params: a GpuTransformParams']
     if from_json:
         lines += ['It was converted from the "rf_pipelines" json format,'
                   " using 'pirate_frb cfrb json2yaml'."]
@@ -638,16 +615,18 @@ def pipeline_yaml_header(class_name, from_json=False):
 
 
 def _checked_seed(seed, what):
-    """The seed as a python int, after checking that it is an integer in [0, 2**64).
+    """The seed as a python int, after checking that it is an integer in [1, 2**64).
 
-    That is what BonsaiMaskFillingKernel takes. The seed is from a pipeline file or an argument ('what'
-    says which, for the message)."""
+    The seed is from a pipeline file or an argument ('what' says which, for the message). Zero is refused, since it means
+    "no seed" in GpuTransformParams."""
     try:
         s = operator.index(seed)    # a python or numpy integer, not a float
     except TypeError:
         s = None
     if isinstance(seed, bool) or (s is None) or not (0 <= s < 2**64):
-        raise ValueError(f'{what} must be an integer in [0, 2**64), got {seed!r}')
+        raise ValueError(f'{what} must be an integer in [1, 2**64), got {seed!r}')
+    if s == 0:
+        raise ValueError(f'{what} must not be 0, which means "no seed". Choose another number, e.g. 137')
     return int(s)
 
 

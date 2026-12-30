@@ -20,7 +20,7 @@ import numpy as np
 
 from . import GpuPythonTransform, PipelineContext
 from ..utils import atomic_print
-from .testutils import default_rng as _default_rng
+from .testutils import default_rng as _default_rng, make_params
 
 
 # The geometry of every toy. It doesn't matter, since the arrays have random shapes.
@@ -54,7 +54,7 @@ class _Toy(GpuPythonTransform):
     it has attached."""
 
     def __init__(self, decls=()):
-        super().__init__(*_GEOMETRY)
+        super().__init__(make_params(*_GEOMETRY))
         self.decls = list(decls)
         self.pas = []
 
@@ -517,7 +517,7 @@ def _check_errors(cp):
             _expect(ctx.allocate, f'device {ctx.cuda_device_id}')
 
     # A transform that declares nothing, and a context without memory.
-    ctx = PipelineContext(GpuPythonTransform(*_GEOMETRY))
+    ctx = PipelineContext(GpuPythonTransform(make_params(*_GEOMETRY)))
     ctx.allocate()
     ctx.poison_for_test()
     assert (ctx.scratch_nbytes, ctx.pstate_nbytes, ctx.global_nbytes) == (0, 0, 0)

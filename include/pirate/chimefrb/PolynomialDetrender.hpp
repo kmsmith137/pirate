@@ -72,8 +72,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     // test asserts bitwise agreement across settings); 32 is not offered because the fit's
     // registers would not fit a 1024-thread block. On an L40S at 16384 channels, the three
     // settings are within 3% of each other, see time_selected().
-    GpuPolynomialDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                           long nt_postpadding, long polydeg, double epsilon, long nt_chunk,
+    GpuPolynomialDetrender(const Params &params, long polydeg, double epsilon, long nt_chunk,
                            long warps_per_block = 16);
 
     // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,

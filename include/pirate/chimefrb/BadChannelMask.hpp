@@ -39,9 +39,7 @@ namespace chimefrb {
 
 struct GpuBadChannelMask : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
-    // launch() will be given, as in GpuTransform. The masked channels are cleared over all
-    // nt_padded samples.
+    // The masked channels are cleared over all nt_padded samples. No optional member of 'params' is used.
     //
     // 'mask_ranges' are (lo, hi) pairs in MHz, each with lo < hi, in any order; overlaps are
     // fine. 'freq_range' is (lo, hi) of the band, 400 and 800 for CHIME.
@@ -60,8 +58,7 @@ struct GpuBadChannelMask : public GpuTransform
     // time_selected() tries, little more than a cudaMemset of the whole mask (3.6 us), so the
     // choice hardly matters there. Run time_selected() on a new GPU before assuming it still
     // holds.
-    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                      long nt_postpadding,
+    GpuBadChannelMask(const Params &params,
                       const std::vector<std::pair<double,double>> &mask_ranges,
                       std::pair<double,double> freq_range,
                       long warps_per_block = 4);
@@ -94,8 +91,7 @@ private:
     // The public constructor validates its arguments, converts the ranges to a host 'keep'
     // array, and delegates here, so that 'nmasked' and 'keep' can both be initialized from
     // one conversion.
-    GpuBadChannelMask(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                      long nt_postpadding,
+    GpuBadChannelMask(const Params &params,
                       const std::vector<std::pair<double,double>> &mask_ranges,
                       std::pair<double,double> freq_range, long warps_per_block,
                       const ksgpu::Array<uint8_t> &host_keep);

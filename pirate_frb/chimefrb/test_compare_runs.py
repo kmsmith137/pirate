@@ -57,7 +57,7 @@ import tempfile
 
 import numpy as np
 
-from .testutils import default_rng as _default_rng
+from .testutils import default_rng as _default_rng, make_params
 
 
 # -------------------------------------------------------------------------------------------------
@@ -712,7 +712,7 @@ def test_end_to_end(iteration=0, rng=None):
             # Two runs without files of the weights.
             for name in ('toy1', 'toy2'):
                 dirs[name] = os.path.join(tmp, name, 'beam_0007')
-                toy = ToyCautiousWeights(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config,
+                toy = ToyCautiousWeights(make_params(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config=config),
                                          toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
                 pc_toy = search_config(rng, config, with_filler(config, chain, tau, seed), nfreq_bins, toy)
                 ChimeOfflineDedisperser(pc_toy, classes=TOY_CLASSES + [ToyCautiousWeights], prelude=prelude, prescale=prescale,

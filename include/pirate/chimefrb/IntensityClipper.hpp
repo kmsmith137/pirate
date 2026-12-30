@@ -46,9 +46,8 @@ namespace chimefrb {
 
 struct GpuIntensityClipper : public GpuClipperBase
 {
-    // (nbeams, nfreq, nt_unpadded + nt_postpadding) is the full-resolution array shape, fixed
-    // at construction (see GpuTransform for the two time lengths). The statistics cover all
-    // nt_padded samples (ClipperBase.hpp). The old code has no beam axis.
+    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). The statistics cover all
+    // nt_padded samples (ClipperBase.hpp). No optional member of 'params' is used. The old code has no beam axis.
     //
     // Throws on sigma < 0 or an unsupported warps_per_block, and on everything
     // GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0; nbeams < 1;
@@ -73,7 +72,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     // costs up to 26% of the whole transform. Three kernels in one port, three
     // different answers: run time_selected() on a new GPU rather than assuming any of
     // them carries over.
-    GpuIntensityClipper(long nbeams, long nfreq, long nt_unpadded, long nt_postpadding,
+    GpuIntensityClipper(const Params &params,
                         ClipperAxis axis, double sigma, long Df, long Dt, long niter,
                         double iter_sigma, bool two_pass, long warps_per_block = 16);
 

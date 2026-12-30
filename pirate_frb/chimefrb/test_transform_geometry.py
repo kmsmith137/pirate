@@ -13,25 +13,25 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
    nt_padded. What it catches is code that sizes something by nt_unpadded where nt_padded is
    meant: a word count, a scratch array, a kernel grid, a statistic's row length.
 
-2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword with distinct
-   U and P, and its
+2. KEYWORD CONSTRUCTION, every iteration: every bound transform built by keyword, from GpuTransformParams
+   with distinct U and P, and its
    attributes read back. A pybind11 ``py::arg`` name is free text: a list whose names do not
    match the constructor's slots compiles, and a caller writing that keyword would set the wrong
    number. The python base class GpuPythonTransform is included.
 
 3. THE CONSTRUCTORS' GEOMETRY CHECKS, at iteration 0: nt_unpadded a positive multiple of 32,
-   nt_postpadding a multiple of 32 (0 accepted), no default for nt_postpadding, and a call in
-   the old form without it refused rather than read with shifted meanings.
+   nt_postpadding a multiple of 32 (0 accepted), and no default for nt_postpadding. The clippers
+   refuse a mask that is coarser than the intensity.
 """
 
 import numpy as np
 
 from . import (ExamplePythonTransform, GpuBadChannelMask, GpuIntensityClipper, GpuNestedBoxClipper,
                GpuPolynomialDetrender, GpuPythonTransform, GpuSplineDetrender, GpuStdDevClipper,
-               GpuTransform, Pipeline, PipelineContext, RfiMaskPipeline)
+               GpuTransform, GpuTransformParams, Pipeline, PipelineContext, RfiMaskPipeline)
 from ..utils import atomic_print
 from .testutils import (assert_same_bits, default_rng as _default_rng, fill_masked_samples,
-                        make_context, random_good_samples)
+                        make_context, make_params, random_good_samples)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -80,13 +80,13 @@ def _random_leaves(rng, B, C, T):
     (nb_Fo, nb_Fi, nb_Ti) = (int(rng.choice([8, 16, 32])), int(rng.choice([1, 4, 8])), int(rng.choice([1, 8, 32])))
 
     return [
-        ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(B, C, C, U, P, ranges, (400.0, 800.0))),
-        ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(B, C, U, P, ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
-        ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(B, C, U, P, sd_axis, 2.0, 1, 1, True)),
-        ('GpuNestedBoxClipper', lambda U, P: GpuNestedBoxClipper(B, C, U, P, (nb_Fo, 32), (nb_Fi, nb_Ti), 1.0, None, None)),
-        ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(B, C, C, U, P, 2, 0.01, poly_chunk)),
-        ('GpuSplineDetrender', lambda U, P: GpuSplineDetrender(B, C, C, U, P, nbins, 3.0e-4)),
-        ('ExamplePythonTransform', lambda U, P: ExamplePythonTransform(B, C, C, U, P, sigma=2.0)),
+        ('GpuBadChannelMask', lambda U, P: GpuBadChannelMask(make_params(B, C, C, U, P), ranges, (400.0, 800.0))),
+        ('GpuIntensityClipper', lambda U, P: GpuIntensityClipper(make_params(B, C, C, U, P), ic_axis, 3.0, ic_Df, ic_Dt, 2, 3.0, True)),
+        ('GpuStdDevClipper', lambda U, P: GpuStdDevClipper(make_params(B, C, C, U, P), sd_axis, 2.0, 1, 1, True)),
+        ('GpuNestedBoxClipper', lambda U, P: GpuNestedBoxClipper(make_params(B, C, C, U, P), (nb_Fo, 32), (nb_Fi, nb_Ti), 1.0, None, None)),
+        ('GpuPolynomialDetrender', lambda U, P: GpuPolynomialDetrender(make_params(B, C, C, U, P), 2, 0.01, poly_chunk)),
+        ('GpuSplineDetrender', lambda U, P: GpuSplineDetrender(make_params(B, C, C, U, P), nbins, 3.0e-4)),
+        ('ExamplePythonTransform', lambda U, P: ExamplePythonTransform(make_params(B, C, C, U, P), sigma=2.0)),
     ]
 
 
@@ -137,9 +137,9 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     # detrender: the containers' plumbing of the two numbers.
     def chain(U, P):
         inner = [make(U, P) for (_, make) in _random_leaves(np.random.default_rng(seed), B, C, T)]
-        return Pipeline([GpuBadChannelMask(B, F, C, U, P, [(600.0, 610.0)], (400.0, 800.0)),
+        return Pipeline([GpuBadChannelMask(make_params(B, F, C, U, P), [(600.0, 610.0)], (400.0, 800.0)),
                          RfiMaskPipeline(inner, F),
-                         GpuSplineDetrender(B, F, C, U, P, 2, 3.0e-4)])
+                         GpuSplineDetrender(make_params(B, F, C, U, P), 2, 3.0e-4)])
 
     seed = int(rng.integers(0, 2**31))
     (intensity, good) = _random_data(rng, B, F, C, T)
@@ -158,8 +158,8 @@ def _check_padded_against_unpadded(cp, rng, verbose):
     # channels, CHIME's full band, it grows with every 256 samples of nt_padded.
     nfreq = int(rng.choice([1024, 4096, 16384]))
     (U2, P2) = (32 * int(rng.integers(1, 257)), 32 * int(rng.integers(1, 129)))
-    (s_pad, s_flat) = (GpuSplineDetrender(1, nfreq, nfreq, U2, P2, 6, 3.0e-4),
-                       GpuSplineDetrender(1, nfreq, nfreq, U2 + P2, 0, 6, 3.0e-4))
+    (s_pad, s_flat) = (GpuSplineDetrender(make_params(1, nfreq, nfreq, U2, P2), 6, 3.0e-4),
+                       GpuSplineDetrender(make_params(1, nfreq, nfreq, U2 + P2, 0), 6, 3.0e-4))
     for attr in ('channels_per_range', 'nfrange', 'solve_threads'):
         assert getattr(s_pad, attr) == getattr(s_flat, attr), \
             f'GpuSplineDetrender at (nfreq, U, P) = ({nfreq}, {U2}, {P2}): {attr} differs from (U+P, 0)'
@@ -179,16 +179,16 @@ def _check_keyword_construction(rng):
     def geometry(t):
         return (t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding, t.nt_padded)
 
-    common = dict(nbeams=B, nfreq=C, nt_unpadded=U, nt_postpadding=P)
+    common = dict(params=make_params(B, C, C, U, P))
     made = [
-        GpuTransform('Bare', nfreq_rfi=C, **common),
-        GpuPythonTransform(nfreq_rfi=C, **common),
-        GpuBadChannelMask(nfreq_rfi=C, mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
+        GpuTransform(class_name='Bare', **common),
+        GpuPythonTransform(**common),
+        GpuBadChannelMask(mask_ranges=[(500.0, 520.0)], freq_range=(400.0, 800.0), **common),
         GpuIntensityClipper(axis='time', sigma=3.0, Df=1, Dt=1, niter=2, iter_sigma=3.0, two_pass=True, **common),
         GpuStdDevClipper(axis='freq', sigma=3.0, Df=1, Dt=1, two_pass=True, **common),
-        GpuPolynomialDetrender(nfreq_rfi=C, polydeg=2, epsilon=0.01, nt_chunk=64, **common),
-        GpuSplineDetrender(nfreq_rfi=C, nbins=3, epsilon=3.0e-4, **common),
-        ExamplePythonTransform(nfreq_rfi=C, sigma=2.0, **common),
+        GpuPolynomialDetrender(polydeg=2, epsilon=0.01, nt_chunk=64, **common),
+        GpuSplineDetrender(nbins=3, epsilon=3.0e-4, **common),
+        ExamplePythonTransform(sigma=2.0, **common),
         GpuNestedBoxClipper(outer=(8, 32), inner=(4, 8), sigma=4.0, lags=None, memory=None, **common),
     ]
     for t in made:
@@ -200,53 +200,45 @@ def _check_keyword_construction(rng):
 def _check_constructor_args():
     """Check 3 of the module docstring, for every leaf and the base classes.
 
-    Each factory takes (U, P) and the other arguments fixed; a bad geometry is a RuntimeError from C++,
-    and a call without nt_postpadding a TypeError."""
+    Each factory takes a GpuTransformParams, and the other arguments are fixed. Bad parameters are a RuntimeError from C++."""
 
     (B, C) = (1, 64)
     ranges = [(500.0, 520.0)]
     makers = {
-        'GpuTransform': lambda *g: GpuTransform('GpuTransform', B, C, C, *g),
-        'GpuPythonTransform': lambda *g: GpuPythonTransform(B, C, C, *g),
-        'GpuBadChannelMask': lambda *g: GpuBadChannelMask(B, C, C, *g, ranges, (400.0, 800.0)),
-        'GpuIntensityClipper': lambda *g: GpuIntensityClipper(B, C, *g, 'time', 3.0, 1, 1, 2, 3.0, True),
-        'GpuStdDevClipper': lambda *g: GpuStdDevClipper(B, C, *g, 'time', 3.0, 1, 1, True),
-        'GpuNestedBoxClipper': lambda *g: GpuNestedBoxClipper(B, C, *g, (8, 32), (4, 8), 4.0, None, None),
-        'GpuPolynomialDetrender': lambda *g: GpuPolynomialDetrender(B, C, C, *g, 2, 0.01, 64),
-        'GpuSplineDetrender': lambda *g: GpuSplineDetrender(B, C, C, *g, 3, 3.0e-4),
-        'ExamplePythonTransform': lambda *g: ExamplePythonTransform(B, C, C, *g, 2.0),
+        'GpuTransform': lambda p: GpuTransform('GpuTransform', p),
+        'GpuPythonTransform': lambda p: GpuPythonTransform(p),
+        'GpuBadChannelMask': lambda p: GpuBadChannelMask(p, ranges, (400.0, 800.0)),
+        'GpuIntensityClipper': lambda p: GpuIntensityClipper(p, 'time', 3.0, 1, 1, 2, 3.0, True),
+        'GpuStdDevClipper': lambda p: GpuStdDevClipper(p, 'time', 3.0, 1, 1, True),
+        'GpuNestedBoxClipper': lambda p: GpuNestedBoxClipper(p, (8, 32), (4, 8), 4.0, None, None),
+        'GpuPolynomialDetrender': lambda p: GpuPolynomialDetrender(p, 2, 0.01, 64),
+        'GpuSplineDetrender': lambda p: GpuSplineDetrender(p, 3, 3.0e-4),
+        'ExamplePythonTransform': lambda p: ExamplePythonTransform(p, 2.0),
     }
 
     for (name, make) in makers.items():
         for (U, P) in ((64, 0), (64, 64), (128, 64), (64, 192)):
-            t = make(U, P)
+            t = make(make_params(B, C, C, U, P))
             assert (t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (U, P, U + P), name
         for (U, P) in ((0, 64), (-64, 128), (48, 16), (96, -32), (64, -64), (64, 16)):
             try:
-                make(U, P)
+                make(make_params(B, C, C, U, P))
             except RuntimeError as e:
                 assert name in str(e), f'{name}: the message does not name the class: {e}'
                 assert ('nt_unpadded' in str(e)) or ('nt_postpadding' in str(e)), f'{name}: {e}'
             else:
                 raise AssertionError(f'{name} accepted (nt_unpadded, nt_postpadding) = ({U}, {P})')
 
-    # No default for nt_postpadding: a call in the old form, with one time number, is refused
-    # rather than read with every later argument shifted by one slot.
-    _expect_raise(TypeError, GpuPythonTransform, B, C, C, 64)
-    _expect_raise(TypeError, GpuTransform, 'Bare', B, C, C, 64)
-    _expect_raise(TypeError, GpuBadChannelMask, B, C, C, 64, ranges, (400.0, 800.0))
-    _expect_raise(TypeError, GpuNestedBoxClipper, B, C, 64, (8, 32), (4, 8), 4.0, None, None)
-    _expect_raise(TypeError, GpuPolynomialDetrender, B, C, C, 64, 2, 0.01, 64)
-    _expect_raise(TypeError, GpuSplineDetrender, B, C, C, 64, 3, 3.0e-4)
-    _expect_raise(TypeError, ExamplePythonTransform, B, C, C, 64)
+        # A mask that is coarser than the intensity.
+        if name in ('GpuIntensityClipper', 'GpuStdDevClipper', 'GpuNestedBoxClipper', 'ExamplePythonTransform'):
+            _expect_raise(RuntimeError, make, make_params(B, C, C // 2, 64, 0))
+        else:
+            make(make_params(B, C, C // 2, 64, 0))
 
-    # The clippers take no nt_chunk: a call that passes one lands it in the axis slot, which
-    # refuses an integer. (Note that a call with the block length in the nt_postpadding slot,
-    # (B, F, T, T, axis, ...), is a valid call, which no check can refuse.)
-    _expect_raise(RuntimeError, GpuStdDevClipper, B, C, 64, 0, 64, 'time', 3.0, 1, 1, True)
-    _expect_raise(RuntimeError, GpuIntensityClipper, B, C, 64, 0, 64, 'time', 3.0, 1, 1, 2, 3.0, True)
+    _expect_raise(TypeError, GpuTransformParams, nbeams=B, nfreq=C, nfreq_rfi=C, nt_unpadded=64)        # no default for nt_postpadding
+    _expect_raise(TypeError, GpuTransformParams, B, C, C, 64, 0)                                        # keywords only
     # The polynomial detrender's nt_chunk must divide the padded block.
-    _expect_raise(RuntimeError, GpuPolynomialDetrender, B, C, C, 128, 64, 2, 0.01, 128)
+    _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(B, C, C, 128, 64), 2, 0.01, 128)
 
 
 # -------------------------------------------------------------------------------------------------

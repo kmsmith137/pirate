@@ -20,7 +20,7 @@ import numpy as np
 from . import GpuPythonTransform, Pipeline, PipelineContext, RfiMaskExtractor, RfiMaskPipeline
 from ..utils import atomic_print
 from .utils import LEGACY_EXTRACT_KEY, legacy_chain_from_json, pack_rfi_mask, unpack_rfi_mask
-from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding
+from .testutils import default_rng as _default_rng, make_context, random_good_samples, random_nt_postpadding, make_params
 
 
 class ToyClipper(GpuPythonTransform):
@@ -38,8 +38,8 @@ class ToyClipper(GpuPythonTransform):
     around 100, and the ~1% deliberately bumped to ~150.
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, cutoff=130.0):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, cutoff=130.0):
+        super().__init__(params)
         self.cutoff = float(cutoff)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -51,9 +51,9 @@ class ToyClipper(GpuPythonTransform):
         return {'class_name': 'ToyClipper', 'cutoff': self.cutoff}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['cutoff'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, cutoff=d['cutoff'])
+        return cls(params, cutoff=d['cutoff'])
 
 
 class ToyMaskEveryOther(GpuPythonTransform):
@@ -69,9 +69,9 @@ class ToyMaskEveryOther(GpuPythonTransform):
         return {'class_name': 'ToyMaskEveryOther'}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, [])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        return cls(params)
 
 
 def _expect_raise(exc, f, *args, **kwds):
@@ -139,8 +139,8 @@ def _check_plain(cp, rng, verbose):
     g = (B, F, C, T, P)
     tag = f'plain (B,F,nfreq_rfi,T,P)=({B},{F},{C},{T},{P})'
 
-    (gi, gg, ctx) = _run(cp, Pipeline([ToyClipper(*g), RfiMaskExtractor(*g), ToyMaskEveryOther(*g)]), intensity, good)
-    (gi2, gg2, _) = _run(cp, Pipeline([ToyClipper(*g), ToyMaskEveryOther(*g)]), intensity, good)
+    (gi, gg, ctx) = _run(cp, Pipeline([ToyClipper(make_params(*g)), RfiMaskExtractor(make_params(*g)), ToyMaskEveryOther(make_params(*g))]), intensity, good)
+    (gi2, gg2, _) = _run(cp, Pipeline([ToyClipper(make_params(*g)), ToyMaskEveryOther(make_params(*g))]), intensity, good)
     assert np.array_equal(gi, gi2) and np.array_equal(gg, gg2), f'{tag}: the extractor modified the data'
 
     # The mask at the extractor: a mask channel is clipped where any of its r channels is.
@@ -154,8 +154,8 @@ def _check_plain(cp, rng, verbose):
 class ToyReadMask(GpuPythonTransform):
     """Attaches the global 'array_name', and keeps a copy of what it reads in the attribute 'seen'."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, array_name):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, array_name):
+        super().__init__(params)
         self.array_name = array_name
 
     def declare_arrays(self, ctx):
@@ -187,9 +187,9 @@ def _check_sub_pipeline(cp, rng, verbose):
     good = random_good_samples(rng, B, C, T + P)
 
     (g, G) = ((B, C, C, T, P), (B, F, C, T, P))
-    inner = [RfiMaskExtractor(*g, array_name='before'), ToyClipper(*g), RfiMaskExtractor(*g)]
-    readers = [ToyReadMask(*G, name) for name in ('before', 'extracted_rfi_mask', 'last')]
-    p = Pipeline([RfiMaskPipeline(inner, F), ToyMaskEveryOther(*G), RfiMaskExtractor(*G, array_name='last')] + readers)
+    inner = [RfiMaskExtractor(make_params(*g), array_name='before'), ToyClipper(make_params(*g)), RfiMaskExtractor(make_params(*g))]
+    readers = [ToyReadMask(make_params(*G), name) for name in ('before', 'extracted_rfi_mask', 'last')]
+    p = Pipeline([RfiMaskPipeline(inner, F), ToyMaskEveryOther(make_params(*G)), RfiMaskExtractor(make_params(*G), array_name='last')] + readers)
     tag = f'sub-pipeline (B,F,nfreq_rfi,T,P)=({B},{F},{C},{T},{P})'
 
     (gi, gg, ctx) = _run(cp, p, intensity, good)
@@ -214,11 +214,11 @@ def _check_names():
     (g, G) = ((B, C, C, T, P), (B, F, C, T, P))
     name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
 
-    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([RfiMaskExtractor(*g), ToyReadMask(*g, name)], F))
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskExtractor(*G), RfiMaskExtractor(*G)]))
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([RfiMaskExtractor(*g)], F), RfiMaskExtractor(*G)]))
+    _expect_raise(RuntimeError, PipelineContext, RfiMaskPipeline([RfiMaskExtractor(make_params(*g)), ToyReadMask(make_params(*g), name)], F))
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskExtractor(make_params(*G)), RfiMaskExtractor(make_params(*G))]))
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([RfiMaskPipeline([RfiMaskExtractor(make_params(*g))], F), RfiMaskExtractor(make_params(*G))]))
     for bad in ('', None, 3):
-        _expect_raise(ValueError, RfiMaskExtractor, *G, array_name=bad)
+        _expect_raise(ValueError, RfiMaskExtractor, make_params(*G), array_name=bad)
 
 
 def _check_yaml():
@@ -228,14 +228,14 @@ def _check_yaml():
 
     (B, F, C, T, P) = (1, 64, 32, 2048, 512)
     g = (B, C, C, T, P)
-    inner = [RfiMaskExtractor(*g, array_name='before'), ToyClipper(*g), RfiMaskExtractor(*g)]
-    p = Pipeline([RfiMaskPipeline(inner, F), ToyMaskEveryOther(B, F, C, T, P)])
+    inner = [RfiMaskExtractor(make_params(*g), array_name='before'), ToyClipper(make_params(*g)), RfiMaskExtractor(make_params(*g))]
+    p = Pipeline([RfiMaskPipeline(inner, F), ToyMaskEveryOther(make_params(B, F, C, T, P))])
 
     d = p.to_yaml_dict()
     assert d['transforms'][0]['transforms'][0] == {'class_name': 'RfiMaskExtractor', 'array_name': 'before'}, d
     assert d['transforms'][0]['transforms'][-1] == {'class_name': 'RfiMaskExtractor'}, d
 
-    p2 = Pipeline.from_yaml_dict(d, B, F, C, T, P, classes=[ToyClipper, ToyMaskEveryOther])
+    p2 = Pipeline.from_yaml_dict(d, make_params(B, F, C, T, P), classes=[ToyClipper, ToyMaskEveryOther])
     assert p2.to_yaml_dict() == d
     (e1, _, e2) = p2.transforms[0].transforms
     assert (e1.array_name, e2.array_name) == ('before', 'extracted_rfi_mask')
@@ -245,7 +245,7 @@ def _check_yaml():
 
     for bad in ({'class_name': 'RfiMaskExtractor', 'x': 1}, {'class_name': 'Pipeline'}, 'not a dict',
                 {'class_name': 'RfiMaskExtractor', 'array_name': None}):
-        _expect_raise(ValueError, RfiMaskExtractor.from_yaml_dict, bad, B, F, C, T, P)
+        _expect_raise(ValueError, RfiMaskExtractor.from_yaml_dict, bad, make_params(B, F, C, T, P))
 
 
 def _legacy_clipper():

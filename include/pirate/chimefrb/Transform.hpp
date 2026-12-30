@@ -3,8 +3,11 @@
 
 #include <map>
 #include <set>
+#include <memory>
 #include <string>
 #include <vector>
+#include <utility>
+#include <cstdint>
 #include <optional>
 #include <cuda_runtime.h>
 #include <ksgpu/Array.hpp>
@@ -12,6 +15,9 @@
 #include "PipelineContext.hpp"
 
 namespace pirate {
+
+struct DedispersionConfig;   // defined in DedispersionConfig.hpp
+
 namespace chimefrb {
 #if 0
 }}  // editor auto-indent
@@ -82,17 +88,75 @@ namespace chimefrb {
 
 struct GpuTransform
 {
+    // Params: the parameters that the transforms of a chain have in common. It is the first constructor argument of every
+    // transform. (For example, the transform that computes the weights of the search must know the splines of the detrender.
+    // If each had its own parameters, then a mismatch would give wrong weights.) A parameter that only one transform needs
+    // is an ordinary constructor argument.
+    //
+    // All transforms of a chain get the same Params, with one exception: the transforms inside an RfiMaskPipeline have
+    // nfreq = nfreq_rfi.
+    //
+    // The python name is pirate_frb.chimefrb.GpuTransformParams.
+    struct Params
+    {
+        // The block, see above. All five must be set.
+        long nbeams = 0;
+        long nfreq = 0;                        // channels of the intensity
+        long nfreq_rfi = 0;                    // channels of the RFI mask, a divisor of nfreq
+        long nt_unpadded = 0;                  // time samples of the block proper, a positive multiple of 32
+        long nt_postpadding = 0;               // time samples after them, a multiple of 32 (0 is allowed)
+
+        // The rest is optional. The default (null or zero) means "not given", and then a transform that needs the
+        // parameter throws an exception in its constructor.
+
+        double dt_sample = 0.0;                // length of a time sample, in seconds
+
+        // The parameters of the search. The frequencies of the channels are also from here. (It also has the length of a time
+        // sample, which must agree with dt_sample.)
+        std::shared_ptr<const DedispersionConfig> dedispersion_config;
+
+        // The splines that the chain's joint detrenders fit (JointSplineFit.hpp has the definition). Either both are given, or
+        // neither.
+        long detrender_nt_node = 0;            // time samples between the nodes of the splines in time
+        long detrender_nfreq_intervals = 0;    // intervals of the splines in frequency
+
+        // Selects the random numbers that replace masked samples.
+        uint64_t seed = 0;
+
+        // For the constructor of a transform that needs an optional parameter: these throw std::runtime_error if it is
+        // missing. The transform's 'class_name' is for the message.
+        //
+        // get_dt_sample() also throws if dt_sample is negative, infinite or NaN. get_freq_range() returns the (lowest, highest)
+        // frequency of the band, in MHz. It is for transforms that assume nfreq channels of equal width, so it also throws if
+        // the dedispersion config has other channels.
+        double get_dt_sample(const std::string &class_name) const;
+        std::pair<double,double> get_freq_range(const std::string &class_name) const;
+        uint64_t get_seed(const std::string &class_name) const;
+        void require_detrender(const std::string &class_name) const;
+
+        // For the constructor of a transform whose mask must have the resolution of the intensity: throws
+        // std::runtime_error if nfreq != nfreq_rfi.
+        void require_full_resolution_mask(const std::string &class_name) const;
+
+        // For the time_selected() functions: this block, and CHIME's values for everything else.
+        static Params make_for_timing(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding);
+    };
+
     // 'class_name' is the class name as python sees it, and prefixes every message this class
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
     // Throws std::runtime_error on nbeams, nfreq or nfreq_rfi < 1, if nfreq is not a multiple
-    // of nfreq_rfi, and on whatever checked_nt_padded() below throws on.
-    GpuTransform(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi,
-                 long nt_unpadded, long nt_postpadding);
+    // of nfreq_rfi, if only one of the two detrender parameters is given (or if one is negative), if
+    // dt_sample and the dedispersion config disagree about the length of a time sample, and on
+    // whatever checked_nt_padded() below throws on.
+    GpuTransform(const std::string &class_name, const Params &params);
     virtual ~GpuTransform() = default;
 
     const std::string class_name;
+    const Params params;
+
+    // The first five are copies of members of 'params'.
     const long nbeams;
     const long nfreq;            // channels of the intensity
     const long nfreq_rfi;        // channels of the RFI mask, a divisor of nfreq

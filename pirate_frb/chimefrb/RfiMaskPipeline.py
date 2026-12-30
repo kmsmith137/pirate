@@ -68,7 +68,8 @@ class RfiMaskPipeline(GpuContainerBase):
         ValueError
             On a geometry that breaks those rules.
         """
-        (transforms, (nbeams, nfreq_in, nfreq_rfi, nt_unpadded, nt_postpadding)) = self.check_transforms(transforms)
+        (transforms, params) = self.check_transforms(transforms)       # of the transforms, with nfreq = nfreq_rfi
+        (nfreq_in, nfreq_rfi) = (params.nfreq, params.nfreq_rfi)
 
         if nfreq_in != nfreq_rfi:
             raise ValueError(f'RfiMaskPipeline: the transforms must run at the resolution of the mask'
@@ -87,7 +88,7 @@ class RfiMaskPipeline(GpuContainerBase):
             raise ValueError(f'RfiMaskPipeline: nfreq_rfi={nfreq_rfi} must be a multiple of 32, the'
                              f' output tile of GpuWiDownsamplingKernel')
 
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params.replace(nfreq=nfreq))
         self.transforms = transforms
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_rfi, 1, False)
 
@@ -116,12 +117,10 @@ class RfiMaskPipeline(GpuContainerBase):
         return {'class_name': 'RfiMaskPipeline', 'transforms': [t.to_yaml_dict() for t in self.transforms]}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, classes=None, **context):
-        """The inverse of :meth:`to_yaml_dict`, at the given FULL-RESOLUTION geometry.
+    def from_yaml_dict(cls, d, params, classes=None):
+        """The inverse of :meth:`to_yaml_dict`. See :meth:`read_yaml_file` for the arguments.
 
-        The transforms are built at (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding). ``classes``
-        and the reader context (``dt_sample`` etc.) are passed to the reader of each element (see
-        :meth:`read_yaml_file`).
+        ``params`` has the FULL-RESOLUTION number of channels. The transforms are built with ``nfreq = nfreq_rfi``.
 
         Raises ValueError on a dict with the keys ``Df``, ``Dt`` or ``w_cutoff``, which an
         RfiMaskPipeline does not take, with a message that says what to do."""
@@ -135,16 +134,14 @@ class RfiMaskPipeline(GpuContainerBase):
                              f' Df = nfreq/nfreq_rfi, Dt = 1 and w_cutoff = 0; otherwise it cannot be expressed')
 
         cls.check_yaml_keys(d, ['transforms'])
-        # The elements are built at the INNER geometry: that is what they will be launched at.
-        transforms = cls.transforms_from_yaml_list(d, nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding,
-                                                   classes, **context)
-        return cls(transforms, nfreq)
+        transforms = cls.transforms_from_yaml_list(d, params.replace(nfreq=params.nfreq_rfi), classes)
+        return cls(transforms, params.nfreq)
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_json_dict(cls, d, params):
         """From a legacy rf_pipelines ``wi_sub_pipeline`` element.
 
-        The given geometry is the FULL-RESOLUTION one. The old object could be given (Df, Dt)
+        ``params`` has the FULL-RESOLUTION number of channels. The old object could be given (Df, Dt)
         directly, or as the downsampled channel count ``nfreq_out`` and the downsampled time
         resolution ``nds_out``, with 0 meaning "not given"; both spellings are resolved as the old
         bind step did. The element is refused unless it downsamples ``nfreq`` to ``nfreq_rfi``
@@ -156,6 +153,7 @@ class RfiMaskPipeline(GpuContainerBase):
         check_json_keys(d, 'wi_sub_pipeline', ['sub_pipeline', 'w_cutoff', 'nfreq_out', 'nds_out', 'Df', 'Dt'])
         (Df_j, Dt_j, nfreq_out, nds_out) = (int(d['Df']), int(d['Dt']), int(d['nfreq_out']), int(d['nds_out']))
         who = 'RfiMaskPipeline.from_json_dict'
+        (nfreq, nfreq_rfi) = (params.nfreq, params.nfreq_rfi)
 
         if min(Df_j, Dt_j, nfreq_out, nds_out) < 0:
             raise ValueError(f'{who}: Df, Dt, nfreq_out and nds_out must all be >= 0 (0 means unspecified)')
@@ -197,8 +195,7 @@ class RfiMaskPipeline(GpuContainerBase):
             elements = sub['elements']
         else:
             elements = [sub]
-        transforms = cls.transforms_from_json_elements(elements, nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded,
-                                                       nt_postpadding, 'sub_pipeline')
+        transforms = cls.transforms_from_json_elements(elements, params.replace(nfreq=nfreq_rfi), 'sub_pipeline')
 
         return cls(transforms, nfreq)
 

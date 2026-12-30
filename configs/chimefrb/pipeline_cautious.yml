@@ -24,11 +24,16 @@ default_files:
   dedispersion: null
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
-# the chain also sees: at least nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
+# the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
 
-seed: 0                                 # of the noise that replaces masked samples (--seed N overrides it)
+# The splines that the detrenders subtract, those below and the one in the rfi file. The variance estimates and the weights
+# depend on them too.
+detrender_nt_node: 512                  # samples between the nodes of the splines in time
+detrender_nfreq_intervals: 6            # intervals of the splines in frequency
+
+seed: 137                               # of the noise that replaces masked samples (--seed N overrides it)
 
 transforms:
 
@@ -37,25 +42,19 @@ transforms:
 
 # Estimates the noise variance V of every channel, every 32 samples. Changes neither the data nor the mask. Creates V.
 - class_name: CautiousVarianceEstimator
-  nt_node: 512                          # samples between the nodes of the splines in time
-  nfreq_intervals: 6                    # intervals of the splines in frequency
   variance_timescale: 200.0             # in bonsai's convention, in seconds. (V is averaged over 3.4 s, see README.md)
-  variance_correction: 1.0044           # makes up for the noise that the fit removes. Measured for the two numbers above
+  variance_correction: 1.0044           # makes up for the noise that the fit removes. Measured for the splines above
   prelude_timescale: 60.0               # seconds until the running averages of the whole pipeline have settled
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, scales every channel to the
 # variance N_out, and subtracts splines again, with equal weights in all channels. Creates N_out.
 - class_name: CautiousDetrender
-  nt_node: 512                          # as above
-  nfreq_intervals: 6                    # as above
   n_out_timescale: 8.0                  # N_out follows the noise and the mask with this time constant, in seconds
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
   spectral_index: -1.0                  # N_out is multiplied by frequency^(2 * spectral_index), to favor bursts with this spectrum
 
 # The peak finder's weights, from N_out along each dispersion sweep. Computes its tables when the pipeline starts (3 s).
 - class_name: CautiousSnrmapWeights
-  nt_node: 512                          # nt_node and nfreq_intervals must be those of the CautiousDetrender (this is checked)
-  nfreq_intervals: 6
   guard: true                           # predict a larger variance if few channels have most of the noise
   dm_min: 13.0                          # don't search below this DM
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position

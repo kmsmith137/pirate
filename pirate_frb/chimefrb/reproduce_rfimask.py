@@ -86,14 +86,15 @@ def _unpack(packed):
     return np.unpackbits(packed, axis=1, bitorder='little').astype(bool)
 
 
-def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postpadding=0, nfiles=0,
-                      nthreads=4, gpu=0, pinned=False, verbose=False):
+def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postpadding=0, detrender_nt_node=512,
+                      detrender_nfreq_intervals=6, nfiles=0, nthreads=4, gpu=0, pinned=False, verbose=False):
     """Run the comparison; returns the exit status (0 identical, 2 different).
 
-    'rfi_file' has an RfiMaskPipeline, in yaml. The default block length is the L1 server's. The files
+    'rfi_file' has an RfiMaskPipeline, in yaml. The default block length is the L1 server's. The splines
+    (detrender_*) are only used if the file has a joint detrender. The files
     of the last block are not compared if there is postpadding."""
 
-    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, RfiMaskPipeline
+    from . import AssembledChunk, AssembledChunkReader, ChimePipeline, GpuTransformParams, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
     from ..core import SlabAllocator
 
@@ -108,9 +109,10 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     # so the chain is built on the GPU it will run on.
     import cupy as cp
     with cp.cuda.Device(gpu):
-        chain = RfiMaskPipeline.read_yaml_file(rfi_file, nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse,
-                                               nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                                               dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT)
+        params = GpuTransformParams(nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse, nt_unpadded=nt_unpadded,
+                                    nt_postpadding=nt_postpadding, dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT,
+                                    detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
+        chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
     if nt_unpadded % md.nt:
         raise ValueError(f'the block length {nt_unpadded} is not a multiple of the chunk length {md.nt}')
     chunks_per_block = nt_unpadded // md.nt

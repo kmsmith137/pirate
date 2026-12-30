@@ -25,7 +25,7 @@ from ..utils import atomic_print
 from . import (CautiousDetrender, CautiousVarianceEstimator, JointDetrender, JointFitTransform, JointSplineFitSettings, MaskFillingJointDetrender,
                Pipeline, PipelineContext)
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
 from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
@@ -34,7 +34,7 @@ from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_f
 # The transforms, with
 #
 #   cls       the class
-#   args      the arguments of the constructor, besides the geometry, nt_node, nfreq_intervals and settings
+#   args      what the constructor needs, besides the geometry, the splines and settings: its own arguments, and arguments of make_params()
 #   nfits     number of joint fits per launch
 #   limit     the default limit on the solver's iterations
 #   reads     the names of the globals that the transform reads. They have one value per channel and 32 samples. (W starts nt_node samples
@@ -66,7 +66,7 @@ TRANSFORMS = {
 
 def _make(name, geometry, nt_node, nfreq_intervals, **kwargs):
     """The transform ``name`` of TRANSFORMS. ``kwargs`` replaces some of its arguments there, or is ``settings``."""
-    return TRANSFORMS[name]['cls'](*geometry, nt_node=nt_node, nfreq_intervals=nfreq_intervals, **{**TRANSFORMS[name]['args'], **kwargs})
+    return make_transform(TRANSFORMS[name]['cls'], geometry, nt_node=nt_node, nfreq_intervals=nfreq_intervals, **{**TRANSFORMS[name]['args'], **kwargs})
 
 
 def _make_source(name, geometry, nt_node):
@@ -76,7 +76,7 @@ def _make_source(name, geometry, nt_node):
     inputs = TRANSFORMS[name]['reads']
     if not inputs:
         return []
-    source = ToyGlobalSource(*geometry, {x: (shapes[x], 'float32') for x in inputs})
+    source = ToyGlobalSource(make_params(*geometry), {x: (shapes[x], 'float32') for x in inputs})
     source.values.update({x: np.float32(1.0) for x in inputs})
     return [source]
 
@@ -91,39 +91,35 @@ def _check_arguments(name):
         _expect_raise(exc, lambda: _make(name, geometry, **args), match=match)
 
     (cls, own_args) = (TRANSFORMS[name]['cls'], TRANSFORMS[name]['args'])
-    for nt_node in (0, -32, 16, 48, 96):
+    refused(RuntimeError, f"{cls.__name__}: the parameters 'detrender_nt_node' and 'detrender_nfreq_intervals'", nt_node=0, nfreq_intervals=0)
+    for nt_node in (16, 48, 96):
         refused(RuntimeError, f'{cls.__name__}: expected nt_node', nt_node=nt_node)
     refused(RuntimeError, f'{cls.__name__}: expected nt_unpadded and nt_postpadding', nt_node=128)
     refused(RuntimeError, f'{cls.__name__}: expected nt_unpadded and nt_postpadding', nt_unpadded=96)
     for nt_postpadding in (0, 32, 96):
         refused(RuntimeError, f'{cls.__name__}: expected nt_unpadded and nt_postpadding', nt_postpadding=nt_postpadding)
     refused(RuntimeError, 'at most 15', nt_unpadded=16 * 64)
-    for nfreq_intervals in (-1, 0, 5, 8):                    # 64 channels are enough for 4 intervals
+    for nfreq_intervals in (5, 8):                           # 64 channels are enough for 4 intervals
         refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=nfreq_intervals)
     refused(RuntimeError, '16 or 1', nfreq_rfi=32)
     refused(RuntimeError, 'multiple of 16', nfreq=72, nfreq_rfi=72)
     refused(RuntimeError, 'nbeams', nbeams=0)
-    for (k, v) in (('nt_node', 64.0), ('nfreq_intervals', 2.0), ('nt_node', '64'), ('nt_node', None), ('settings', 16)):
-        refused(TypeError, 'incompatible', **{k: v})
+    refused(TypeError, 'incompatible', settings=16)
 
     # With simulated noise, nt_unpadded must be a multiple of 128.
     has_noise = 'seed' in own_args
     geometry = (2, 64, 64, 64, 64)
     if has_noise:
         _expect_raise(RuntimeError, _make, name, geometry, 64, 2, match='multiple of 128')
-        for seed in (-1, 2**64, 1.5):
-            refused(TypeError, 'incompatible', seed=seed)
     else:
         _make(name, geometry, 64, 2)
     for (k, v) in own_args.items():
         if isinstance(v, float):
             refused(TypeError, 'incompatible', **{k: str(v)})
     for (k, bad) in TRANSFORMS[name]['refused']:
-        refused(RuntimeError, k, **{k: bad})
+        refused(RuntimeError, 'zone_freq_edges' if (k == 'freq_range') else k, **{k: bad})      # (the dedispersion config has the band)
     if 'variance_timescale' in own_args:
         refused(RuntimeError, 'var_weight', variance_timescale=0.1)
-    if 'freq_range' in own_args:
-        refused(TypeError, 'incompatible', freq_range=(400.0,))
     allowed = {k: v for (k, v) in dict(mask_fill_variance_floor=1.0, prelude_timescale=0.0).items() if k in own_args}      # these are at the limit
     _make(name, list(g.values()), 64, 2, **allowed)
 
@@ -131,7 +127,7 @@ def _check_arguments(name):
     t = _make(name, list(g.values()), 64, 2)
     assert isinstance(t, JointFitTransform) and ((t.seed == 137) if has_noise else (t.seed is None))
     for k in cls.yaml_keys:
-        _expect_raise(TypeError, cls.from_yaml_dict, dict(t.to_yaml_dict(), **{k: True}), *g.values(), match=k)
+        _expect_raise(TypeError, cls.from_yaml_dict, dict(t.to_yaml_dict(), **{k: True}), t.params, match=k)
 
 
 def _check_settings(name):
@@ -162,48 +158,47 @@ def _config(nfreq, edges):
 def _check_yaml(rng, name):
     """The yaml form: a round trip through text, with random parameters, and what the reader refuses.
 
-    The reader supplies dt_sample, the seed and the band (from the dedispersion config), and refuses the yaml form without one that the transform
-    needs."""
+    What is in GpuTransformParams is not in the yaml form. (_check_params() in test_pipeline.py tests what happens if a parameter is missing.)"""
     g = (int(rng.integers(1, 3)), 64, int(rng.choice([4, 64])), 128, 64)
     lo = float(rng.uniform(300, 600))
-    context = dict(dt_sample=float(rng.uniform(0.5e-3, 1.5e-3)), seed=int(rng.integers(0, 1 << 62)), dedispersion_config=_config(64, (lo, 2 * lo)))
+    values = dict(dt_sample=float(rng.uniform(0.5e-3, 1.5e-3)), seed=int(rng.integers(1, 1 << 62)), nt_node=int(rng.choice([32, 64])),
+                  nfreq_intervals=int(rng.integers(1, 5)), freq_range=(lo, 2 * lo))
+    params = make_params(*g, **values)
     (cls, args) = (TRANSFORMS[name]['cls'], TRANSFORMS[name]['args'])
-    params = {k: (v * float(rng.uniform(0.5, 1.0)) if isinstance(v, float) else v) for (k, v) in args.items() if k in cls.yaml_keys}
-    d = {'class_name': cls.__name__, 'nt_node': int(rng.choice([32, 64])), 'nfreq_intervals': int(rng.integers(1, 5)), **params}
+    own_args = {k: (v * float(rng.uniform(0.5, 1.0)) if isinstance(v, float) else v) for (k, v) in args.items() if k in cls.yaml_keys}
+    d = {'class_name': cls.__name__, **own_args}
     assert set(d) == {'class_name', *cls.yaml_keys} and (yaml.safe_load(yaml_string(d)) == d)
 
-    t = transform_from_yaml_dict(d, *g, **context)
+    t = transform_from_yaml_dict(d, params)
     assert isinstance(t, cls) and (t.to_yaml_dict() == d), f'{name}: {t.to_yaml_dict()}, not {d}'
-    values = dict(dt_sample=context['dt_sample'], seed=context['seed'], freq_range=(lo, 2 * lo), **{k: d[k] for k in cls.yaml_keys})
+    values.update({k: d[k] for k in cls.yaml_keys})
     for k in ('nt_node', 'nfreq_intervals', *args):
         assert getattr(t, k) == values[k], f'{name}: {k} = {getattr(t, k)}, not {values[k]}'
 
-    def refused(d, match, **changed):
-        _expect_raise(ValueError, transform_from_yaml_dict, d, *g, **{**context, **changed}, match=match)
+    def refused(d, match):
+        _expect_raise(ValueError, transform_from_yaml_dict, d, params, match=match)
 
     for k in cls.yaml_keys:
         refused({q: v for (q, v) in d.items() if q != k}, k)
     refused(dict(d, max_iterations=100), 'max_iterations')
     refused(dict(d, mask_if_unconverged=False), 'please delete this line')        # a key of older files
-    for (k, match) in (('dt_sample', 'dt_sample='), ('seed', "root key 'seed'"), ('dedispersion_config', 'dedispersion_config=')):
-        if k in cls.yaml_context_keys:
-            refused(d, match, **{k: None})
-    if 'dedispersion_config' in cls.yaml_context_keys:
+    refused(dict(d, nt_node=64), 'nt_node')                                       # another one
+    if 'freq_range' in args:
         for config in (_config(64, (lo, 1.5 * lo, 2 * lo)), _config(128, (lo, 2 * lo))):
-            refused(d, 'single frequency zone', dedispersion_config=config)
+            _expect_raise(RuntimeError, transform_from_yaml_dict, d, params.replace(dedispersion_config=config), match='single frequency zone')
 
 
 def _check_old_class_names():
     """Older yaml files are refused, with a message that says what to write instead."""
     for (name, weights) in (('GpuJointDetrender', 'null'), ('WeightedJointDetrender', 'W')):
-        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': 32, 'nfreq_intervals': 2}, 1, 64, 64, 128, 64,
+        _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': name, 'nt_node': 32, 'nfreq_intervals': 2}, make_params(1, 64, 64, 128, 64),
                       match=f"Write 'class_name: JointDetrender', and add the key 'weights: {weights}'")
 
 
 def _check_globals(name):
     """The globals that the transform reads and creates: it is refused if an input is missing, or if another transform has created an output.
 
-    And what a pipeline takes from its transforms: the seed, and the length of the prelude."""
+    And the length of the prelude, which a pipeline takes from its transforms."""
     (g, args) = ((1, 64, 64, 128, 64), TRANSFORMS[name]['args'])
     make_chain = lambda n: Pipeline(_make_source(name, g, 64) + [_make(name, g, 64, 2) for _ in range(n)])
     for x in TRANSFORMS[name]['reads']:
@@ -213,7 +208,7 @@ def _check_globals(name):
     for x in TRANSFORMS[name]['creates']:
         assert ctx.has_global(x), f'{name}: no global {x}'
         _expect_raise(RuntimeError, PipelineContext, make_chain(2), match="can't create global")
-    assert (chain.seed == args.get('seed')) and (chain.prelude_timescale == args.get('prelude_timescale', 0.0)), f'{name}: {chain.seed}, {chain.prelude_timescale}'
+    assert chain.prelude_timescale == args.get('prelude_timescale', 0.0), f'{name}: {chain.prelude_timescale}'
 
 
 # Largest difference between two launches with the same input, relative to the largest number. They differ by float32 rounding, since the

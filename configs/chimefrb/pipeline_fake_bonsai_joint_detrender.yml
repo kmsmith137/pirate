@@ -23,11 +23,15 @@ default_files:
   dedispersion: null
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
-# the chain also sees: at least nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
+# the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
 
-seed: 0                                 # of the noise that replaces masked samples (--seed N overrides it)
+# The splines that the detrenders subtract, this one and the one in the rfi file.
+detrender_nt_node: 512                  # samples between the nodes of the splines in time
+detrender_nfreq_intervals: 6            # intervals of the splines in frequency
+
+seed: 137                               # of the noise that replaces masked samples (--seed N overrides it)
 
 transforms:
 
@@ -36,8 +40,6 @@ transforms:
 
 # Subtracts smooth splines in time and in frequency. (If a fit fails, the whole block is masked.)
 - class_name: JointDetrender
-  nt_node: 512                          # samples between the nodes of the splines in time
-  nfreq_intervals: 6                    # intervals of the splines in frequency
   weights: null                         # all good samples count the same
 
 # Replaces masked samples by noise, and multiplies each channel by a slowly varying weight. Creates V and W (variance and

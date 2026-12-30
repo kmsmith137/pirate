@@ -18,13 +18,14 @@ namespace chimefrb {
 
 struct CautiousVarianceEstimator : public JointFitTransform
 {
-    // The first arguments, nt_node, nfreq_intervals and settings: see JointFitTransform.
-    // dt_sample, variance_timescale, prelude_timescale (seconds): see BonsaiMaskFiller.hpp. V averages over a time that is much
+    // Needs the splines and Params::dt_sample.
+    //
+    // variance_timescale, prelude_timescale (seconds): see BonsaiMaskFiller.hpp. V averages over a time that is much
     // shorter than variance_timescale, and prelude_timescale is not used by the transform.
     // variance_correction: multiplies the residual's variance, to make up for the noise that the fit removes.
-    CautiousVarianceEstimator(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                              double dt_sample, long nt_node, long nfreq_intervals, double variance_timescale,
-                              double variance_correction, double prelude_timescale, const JointSplineFitSettings &settings = {});
+    // settings: see JointFitTransform.
+    CautiousVarianceEstimator(const Params &params, double variance_timescale, double variance_correction, double prelude_timescale,
+                              const JointSplineFitSettings &settings = {});
 
     const double dt_sample;
     const double variance_timescale;

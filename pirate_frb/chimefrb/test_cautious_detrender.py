@@ -20,7 +20,8 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import CautiousDetrender, JointSplineFitSettings
-from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, DenseProjection, check_stream, exact_tolerance, random_stream)
+from .joint_fit_testutils import (EPS32, LARGE_EVERY, NUM_STREAMS, STREAM_NBLOCKS, DenseProjection, check_stream, exact_tolerance, geometry_params,
+                                  random_stream)
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 from .ReferenceCautiousVarianceEstimator import ReferenceCautiousVarianceEstimator
 from .ReferenceJointSplineFit import basis_matrix, joint_detrend, per_sample
@@ -435,8 +436,10 @@ def check_kernels(rng, large=False, measure=None):
     kappa = float(np.exp(rng.uniform(np.log(0.02), np.log(0.5)) if (rng.uniform() < 0.5) else rng.uniform(np.log(0.002), np.log(0.02))))
     averages = (rng.uniform(size=(B, 2, F)) / np.stack([np.ones((B, F)), s.sigma**2], axis=1) * (rng.uniform() < 0.5)).astype(np.float32)
     (dt, floor, lo) = (1.0e-3, float(np.exp(rng.uniform(np.log(0.01), 0))), float(rng.uniform(300, 600)))
-    params = (dt, h, nf, -0.032 / np.log1p(-kappa), floor, float(rng.uniform(-2, 2)) if (rng.uniform() < 0.5) else 0.0, (lo, lo * float(rng.uniform(1.1, 3))))
-    t = CautiousDetrender(B, F, C, U, P, *params, s.seed, settings=JointSplineFitSettings(max_iterations=s.max_iterations))
+    own_args = (-0.032 / np.log1p(-kappa), floor, float(rng.uniform(-2, 2)) if (rng.uniform() < 0.5) else 0.0)     # n_out_timescale, floor, spectral_index
+    freq_range = (lo, lo * float(rng.uniform(1.1, 3)))
+    t = CautiousDetrender(geometry_params(s.geometry, dt_sample=dt, freq_range=freq_range, seed=s.seed), *own_args,
+                          settings=JointSplineFitSettings(max_iterations=s.max_iterations))
     assert np.isclose(t.kappa, kappa, rtol=1.0e-12)
 
     def compare(c, name, got, want):
@@ -452,7 +455,7 @@ def check_kernels(rng, large=False, measure=None):
             if name == 'scale':
                 assert np.array_equal(got[:, :h//32], want[:, :h//32]), f'the factor on the lookback is not that of the launch before, {c.where}'
 
-    check_stream(rng, s, t, lambda joint_fit: ReferenceCautiousDetrender(F, U, P, *params, joint_fit), compare,
+    check_stream(rng, s, t, lambda joint_fit: ReferenceCautiousDetrender(F, U, P, dt, h, nf, *own_args, freq_range, joint_fit), compare,
                  arrays={'V': [V[:, k].astype(np.float32) for k in range(n)]}, state=('pa_averages', 'averages', averages), own_tolerance=OWN_TOL, measure=measure)
 
 

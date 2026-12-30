@@ -44,18 +44,17 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     DEFAULT_ARRAY_NAME = 'extracted_rfi_mask'     # the one that ChimePipeline reads
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, array_name=DEFAULT_ARRAY_NAME):
+    def __init__(self, params, array_name=DEFAULT_ARRAY_NAME):
         """Create an RfiMaskExtractor.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry at this transform's position in the chain (see :class:`GpuTransform`).
+        params : GpuTransformParams
         array_name : str, optional
             The name of the global that the mask is copied to. The default is the one that
             :class:`ChimePipeline` reads.
         """
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params)
         if not (isinstance(array_name, str) and array_name):
             raise ValueError(f'RfiMaskExtractor: expected array_name to be a nonempty string, got {array_name!r}')
         self.array_name = array_name
@@ -75,22 +74,22 @@ class RfiMaskExtractor(GpuPythonTransform):
         return d
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry."""
+    def from_yaml_dict(cls, d, params):
+        """The inverse of :meth:`to_yaml_dict`."""
         has_name = isinstance(d, dict) and ('array_name' in d)
         cls.check_yaml_keys(d, ['array_name'] if has_name else [])
         array_name = d['array_name'] if has_name else cls.DEFAULT_ARRAY_NAME
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, array_name)
+        return cls(params, array_name)
 
     @classmethod
-    def from_json_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_json_dict(cls, d, params):
         """From the legacy rf_pipelines ``mask_counter`` element that marks the extraction point.
 
         The conversion marks it (see ``chimefrb.utils.legacy_chain_from_json``). The element's
         ``nt_chunk`` (the old per-file packing granularity) and ``where`` (a label for the
         statistics we do not port) are ignored."""
         check_json_keys(d, 'mask_counter', ['nt_chunk', 'where'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        return cls(params)
 
     def __repr__(self):
         return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'

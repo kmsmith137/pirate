@@ -7,8 +7,8 @@ It has four parts:
   3. check_stream(): a transform against its numpy reference, block after block, and step by step.
   4. DenseProjection, exact_tolerance(): for the tests of the numpy code itself, in float64.
 
-"Geometry" always means the tuple (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals), the first arguments of the
-transforms without weights. In the code, its members are called B, F, C, U, P, h, nf.
+"Geometry" always means the tuple (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
+called B, F, C, U, P, h, nf. geometry_params() makes the GpuTransformParams of a transform from it.
 
 The numbers marked MEASURED are from the records that the check functions make if they get a list ``measure``. (Then they don't assert
 their tolerances.) ``pirate_frb dev coverage --cfrb`` uses the same records.
@@ -22,12 +22,18 @@ import scipy.linalg
 from . import JointSplineFitSettings, Pipeline
 from .ReferenceJointSplineFit import RCOND, basis_matrix, gram_matrices, joint_detrend_cg, per_sample
 from .test_bonsai_mask_filling_kernel import random_stream as random_seed_beam_time
-from .testutils import ToyGlobalSource, fill_masked_samples, make_context, random_good_samples
+from .testutils import ToyGlobalSource, fill_masked_samples, make_context, make_params, random_good_samples
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
 EPS32 = float(np.finfo(np.float32).eps)
 EPS64 = float(np.finfo(np.float64).eps)
+
+
+def geometry_params(geometry, **kwargs):
+    """The GpuTransformParams for a geometry (see the module docstring). The keyword arguments are those of make_params()."""
+    (*g, h, nf) = geometry
+    return make_params(*g, nt_node=h, nfreq_intervals=nf, **kwargs)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -167,6 +173,7 @@ def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_o
     max_iterations = int(rng.integers(1, 3)) if (rng.uniform() < 0.2) else 0
     (seed, beam_id, t0) = random_seed_beam_time(rng)
     (beam_id, t0) = (min(beam_id, 2**32 - B), 0 if (rng.uniform() < 0.15) else t0)
+    seed = max(seed, 1)                      # 0 would mean "no seed"
     return types.SimpleNamespace(geometry=g, large=large, data=data, sigma=sigma, masks=masks, kinds=kinds, fail=fail, max_iterations=max_iterations,
                                  seed=seed, beam_ids=[beam_id + b for b in range(B)], t0=t0)
 
@@ -459,7 +466,7 @@ def check_stream(rng, s, t, make_reference, compare=None, arrays={}, state=None,
 
     (B, F, C, U, P, h, nf) = g = s.geometry
     limit = t.settings.max_iterations
-    source = ToyGlobalSource(B, F, C, U, P, {name: (a[0].shape, 'float32') for (name, a) in arrays.items()})
+    source = ToyGlobalSource(t.params, {name: (a[0].shape, 'float32') for (name, a) in arrays.items()})
     ctx = make_context(Pipeline([source, t]))
     ctx.beam_ids = s.beam_ids
 

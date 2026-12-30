@@ -12,6 +12,7 @@ normalized_mean_square() with a loop over rows.
 import numpy as np
 
 from .GpuPythonTransform import GpuPythonTransform
+from .utils import get_search_config
 
 
 # The global normalized_mean_square_{i} assumes that the weights are constant in pieces of this many input samples.
@@ -277,19 +278,17 @@ class ChimeDedisperser(GpuPythonTransform):
 
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, output_variance=True,
-                 normalized_mean_square=False):
+    def __init__(self, params, output_variance=True, normalized_mean_square=False):
         """Build the plan and every kernel, and check that the config is usable.
 
         Takes one or two seconds at CHIME's size.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with ``nbeams = 1``. ``nfreq`` and ``nt_unpadded`` must be the
-            channels and the ``time_samples_per_chunk`` of ``dedispersion_config``.
-        dedispersion_config : DedispersionConfig
-            E.g. ``configs/chimefrb/dedisperser_nosb.yml``. See the class docstring for the requirements.
+        params : GpuTransformParams
+            With ``nbeams = 1``. It must have the dedispersion config, e.g. ``configs/chimefrb/dedisperser_nosb.yml``. ``nfreq`` and
+            ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``. See the class docstring for the
+            other requirements.
         output_variance : bool, optional
             Whether to compute and create the globals ``output_variance_{i}``.
         normalized_mean_square : bool, optional
@@ -310,17 +309,14 @@ class ChimeDedisperser(GpuPythonTransform):
                                GpuPeakFindingKernel, GpuPfSquare, GpuSbDedispersionKernel,
                                GpuTreeGriddingKernel)
 
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params)
 
-        want = (1, int(dedispersion_config.get_total_nfreq()), int(dedispersion_config.time_samples_per_chunk))
-        if (nbeams, nfreq, nt_unpadded) != want:
-            raise ValueError(f'ChimeDedisperser: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion'
-                             f' config (one beam only), got ({nbeams}, {nfreq}, {nt_unpadded})')
+        config = get_search_config(params, 'ChimeDedisperser')
 
-        self.config = dedispersion_config
+        self.config = config
         self.output_variance = bool(output_variance)
         self.normalized_mean_square = bool(normalized_mean_square)
-        self.plan = plan = DedispersionPlan(dedispersion_config, input_freq_descending=True)
+        self.plan = plan = DedispersionPlan(config, input_freq_descending=True)
         self.ntrees = int(plan.ntrees)
         self.trees = plan.trees     # plan.trees builds a new list on each access
 
@@ -352,8 +348,8 @@ class ChimeDedisperser(GpuPythonTransform):
         if self.normalized_mean_square:
             # GpuPfSquare works on multiples of 32 samples. The grid of the weights needs no check: one cell is a
             # power of 2, so it is a multiple of a piece, or a fraction 1/2, 1/4, ... of it.
-            if nt_unpadded % PIECE_NT:
-                errs.append(f'time_samples_per_chunk = {nt_unpadded}, expected a multiple of {PIECE_NT} (for normalized_mean_square)')
+            if self.nt_unpadded % PIECE_NT:
+                errs.append(f'time_samples_per_chunk = {self.nt_unpadded}, expected a multiple of {PIECE_NT} (for normalized_mean_square)')
             ds = 1 << (int(plan.num_primary_trees) - 1)
             if PIECE_NT % (32 * ds):
                 errs.append(f'there is a primary tree that is downsampled in time by {ds}, expected at most {PIECE_NT // 32}'
@@ -406,25 +402,19 @@ class ChimeDedisperser(GpuPythonTransform):
 
         self.nblocks = 0
 
-    yaml_context_keys = ('dedispersion_config',)
-
     def to_yaml_dict(self):
         return {'class_name': 'ChimeDedisperser', 'output_variance': self.output_variance,
                 'normalized_mean_square': self.normalized_mean_square}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
-        """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
+    def from_yaml_dict(cls, d, params):
+        """From the yaml form in the class docstring."""
         flags = ['output_variance', 'normalized_mean_square']
         cls.check_yaml_keys(d, flags)
         for k in flags:
             if not isinstance(d[k], bool):
                 raise ValueError(f'ChimeDedisperser.from_yaml_dict: {k} must be true or false, got {d[k]!r}')
-        if dedispersion_config is None:
-            raise ValueError('ChimeDedisperser.from_yaml_dict: needs the dedispersion config (the dedispersion_config= argument of'
-                             ' the reader)')
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config,
-                   **{k: d[k] for k in flags})
+        return cls(params, **{k: d[k] for k in flags})
 
     def declare_arrays(self, ctx):
         import cupy as cp

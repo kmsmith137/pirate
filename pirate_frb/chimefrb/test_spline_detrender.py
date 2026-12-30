@@ -31,7 +31,7 @@ from . import GpuSplineDetrender, ReferenceSplineDetrender
 from .ReferenceSplineDetrender import bin_edges, hermite_basis
 from ..utils import atomic_print, random_nfreq
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples,
-                        make_context, random_good_samples, random_weight_base)
+                        make_context, random_good_samples, random_weight_base, make_params)
 from .utils import pack_rfi_mask
 
 
@@ -261,7 +261,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     intensity = random_intensity(rng, M, nfreq, nbins, T)
     tag = f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
 
-    det = GpuSplineDetrender(M, nfreq, nfreq_rfi, T, 0, nbins, epsilon)
+    det = GpuSplineDetrender(make_params(M, nfreq, nfreq_rfi, T, 0), nbins, epsilon)
     ctx = make_context(det)
     ref = ReferenceSplineDetrender(nfreq, nbins, epsilon)
     assert list(det.bin_edges()) == list(ref.edges), f'bin edges differ {tag}'
@@ -293,7 +293,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     # ---- The r channels that share a mask channel are fit exactly as if each had a mask channel
     # of its own.
     if r > 1:
-        det1 = GpuSplineDetrender(M, nfreq, nfreq, T, 0, nbins, epsilon)
+        det1 = GpuSplineDetrender(make_params(M, nfreq, nfreq, T, 0), nbins, epsilon)
         ctx1 = make_context(det1)
         assert np.array_equal(_run_gpu(cp, det1, ctx1, intensity, fine), gpu), \
             f'the output at r={r} differs from r=1 with the mask repeated {tag}'
@@ -301,7 +301,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     # ---- The beam axis is a spectator (the old code ran one beam per pipeline, so this
     # axis is ours and nothing else checks it).
     if M > 1:
-        det_b = GpuSplineDetrender(1, nfreq, nfreq_rfi, T, 0, nbins, epsilon)
+        det_b = GpuSplineDetrender(make_params(1, nfreq, nfreq_rfi, T, 0), nbins, epsilon)
         ctx_b = make_context(det_b)
         for m in range(M):
             one = _run_gpu(cp, det_b, ctx_b, intensity[m:m+1], good[m:m+1])

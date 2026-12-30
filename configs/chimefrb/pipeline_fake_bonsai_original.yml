@@ -27,7 +27,7 @@ default_files:
 nt_unpadded: 4096
 nt_postpadding: 0
 
-seed: 0                                 # of the noise that replaces masked samples (--seed N overrides it)
+seed: 137                               # of the noise that replaces masked samples (--seed N overrides it)
 
 transforms:
 

@@ -38,7 +38,7 @@ from ..varmap.tests import _map_config, _random_map_config, _random_noise, _vari
 from .CautiousSnrmapWeights import CautiousSnrmapWeights
 from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
 from .utils import transform_from_yaml_dict
 
 
@@ -62,7 +62,7 @@ def _random_config(rng):
 
 
 def _random_args(rng, config):
-    """Random (geometry, kwargs) for CautiousSnrmapWeights(*geometry, config, **kwargs)."""
+    """Random (geometry, kwargs) for make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)."""
 
     nt_node = int(rng.choice([128, 256, 512]))
     dm_max = DedispersionPlan(config, mega_ringbuf=False, gpu_kernels=False).trees[0].dm_max
@@ -83,8 +83,8 @@ class _Stream:
 
         (_, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = geometry
         nt_padded = nt_unpadded + nt_postpadding
-        self.source = ToyGlobalSource(*geometry, {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
-        self.weights = CautiousSnrmapWeights(*geometry, config, **kwargs)
+        self.source = ToyGlobalSource(make_params(*geometry), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
+        self.weights = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain)
         self.arrays = (cp.zeros((1, nfreq, nt_padded), dtype=cp.float32),
@@ -368,11 +368,11 @@ def _test_dedisperser_times(rng, config_name):
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[config_name])
     (nfreq, nt) = (16384, 4096)
     geometry = (1, nfreq, 1024, nt, 1024)
-    source = ToyGlobalSource(*geometry, {'N_out': ((1, nfreq, 160), 'float32')})
+    source = ToyGlobalSource(make_params(*geometry), {'N_out': ((1, nfreq, 160), 'float32')})
     # The guard is not linear in N_out, and would move the mean time a little.
-    t = CautiousSnrmapWeights(*geometry, config, nt_node=512, nfreq_intervals=6, guard=False, dm_min=0.0,
+    t = CautiousSnrmapWeights(make_params(*geometry, config=config, nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
-    dd = ChimeDedisperser(*geometry, config, output_variance=False)
+    dd = ChimeDedisperser(make_params(*geometry, config=config), output_variance=False)
     chain = Pipeline([source, t, dd])
     ctx = make_context(chain)
     trees = t.map.response.plan.trees
@@ -449,17 +449,18 @@ def _test_yaml(rng):
 
     config = _random_config(rng)
     (geometry, kwargs) = _random_args(rng, config)
-    t = CautiousSnrmapWeights(*geometry, config, **kwargs)
+    t = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
 
     d = yaml.safe_load(yaml.safe_dump(t.to_yaml_dict()))
+    params = make_params(*geometry, config=config, **{k: kwargs.pop(k) for k in ('nt_node', 'nfreq_intervals')})
     assert d == {'class_name': 'CautiousSnrmapWeights', **kwargs}
-    t2 = transform_from_yaml_dict(d, *geometry, dedispersion_config=config)
+    t2 = transform_from_yaml_dict(d, params)
     assert (t2.to_yaml_dict() == d) and (t2.map is t.map)                  # equal parameters: not computed again
-    t3 = transform_from_yaml_dict({**d, 'guard': not d['guard']}, *geometry, dedispersion_config=config)
+    t3 = transform_from_yaml_dict({**d, 'guard': not d['guard']}, params)
     assert (t3.map is not t.map) and (t3.map.guard != t.map.guard)
 
     del d['dm_min']
-    _expect_raise(ValueError, transform_from_yaml_dict, d, *geometry, dedispersion_config=config, match='dm_min')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, params, match='dm_min')
 
 
 def _test_refusals():
@@ -467,11 +468,12 @@ def _test_refusals():
 
     config = _map_config(12, 2048, [0, 0, 0, 1], [32], [0])
     geometry = (1, 2048, 1, 4096, 1024)
-    kwargs = dict(nt_node=512, nfreq_intervals=6, guard=True, dm_min=0.0, channel_correlation=None)
+    kwargs = dict(guard=True, dm_min=0.0, channel_correlation=None)
     d = {'class_name': 'CautiousSnrmapWeights', **kwargs}
+    kwargs.update(nt_node=512, nfreq_intervals=6)
 
     def refused(error, match, geometry=geometry, **kw):
-        _expect_raise(error, CautiousSnrmapWeights, *geometry, config, **{**kwargs, **kw}, match=match)
+        _expect_raise(error, make_transform, CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
     refused(ValueError, 'one beam', geometry=(2, 2048, 1, 4096, 1024))
     refused(ValueError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
@@ -482,10 +484,11 @@ def _test_refusals():
     refused(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
     refused(RuntimeError, 'correlation', channel_correlation=[0.1] * 8)
-    _expect_raise(ValueError, transform_from_yaml_dict, d, *geometry, match='needs the dedispersion config')
+    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, nt_node=512, nfreq_intervals=6), match='dedispersion_config')
+    _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
 
     # No transform before it that creates N_out. A block that is left out.
-    _expect_raise(RuntimeError, make_context, CautiousSnrmapWeights(*geometry, config, **kwargs), match='N_out')
+    _expect_raise(RuntimeError, make_context, make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs), match='N_out')
     stream = _Stream(geometry, config, **kwargs)
     _expect_raise(RuntimeError, stream.weights.group_sums, stream.ctx, match='no block')
     stream.launch(np.ones((2048, 128)), 0)

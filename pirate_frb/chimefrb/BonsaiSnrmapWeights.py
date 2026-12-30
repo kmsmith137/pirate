@@ -13,6 +13,7 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, variance_record
 from .GpuPythonTransform import GpuPythonTransform
+from .utils import get_search_config
 
 
 class BonsaiSnrmapWeights(GpuPythonTransform):
@@ -74,34 +75,28 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
 
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, *, nfreq_bins=16,
-                 nbins=8, nclip0=32):
+    def __init__(self, params, *, nfreq_bins=16, nbins=8, nclip0=32):
         """Computing the transfer matrix takes one or two seconds at CHIME's size.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with ``nbeams = 1``. ``nfreq`` and ``nt_unpadded`` must be the
-            channels and the ``time_samples_per_chunk`` of ``dedispersion_config``.
-        dedispersion_config : DedispersionConfig
-            The dedisperser's: one frequency zone, and no early triggers (:class:`ChimeTreeAdapter`).
+        params : GpuTransformParams
+            With ``nbeams = 1``. It must have the dedispersion config, with one frequency zone, and no early triggers
+            (:class:`ChimeTreeAdapter`). ``nfreq`` and ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``.
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of
             the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a
             yaml file can't set it.)
         """
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params)
 
-        want = (1, int(dedispersion_config.get_total_nfreq()), int(dedispersion_config.time_samples_per_chunk))
-        if (nbeams, nfreq, nt_unpadded) != want:
-            raise ValueError(f'BonsaiSnrmapWeights: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion'
-                             f' config (one beam only), got ({nbeams}, {nfreq}, {nt_unpadded})')
+        config = get_search_config(params, 'BonsaiSnrmapWeights')
 
-        ad = ChimeTreeAdapter(dedispersion_config, nclip0=nclip0)
-        ctm = ChimeTransferMatrix(dedispersion_config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=ad.nclip)
+        ad = ChimeTreeAdapter(config, nclip0=nclip0)
+        ctm = ChimeTransferMatrix(config, nfreq_bins=nfreq_bins, nbins=nbins, nclip=ad.nclip)
         vrb = ChimeVarianceRingbuf(ad.freq_lo, ad.freq_hi, ctm.nfreq_bins, nt_chunk=ad.nt_chunk, max_delay=ad.max_delay)
 
-        self.config = dedispersion_config
+        self.config = config
         self.ntrees = ad.ntrees
         self.nfreq_bins = ctm.nfreq_bins
         self.nbins = ctm.nbins
@@ -114,20 +109,14 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
         self.m = [np.zeros(est.omega.shape) for est in self.estimators]
         self._unfinished = False        # the last block's launch was not followed by finish_block() yet
 
-    yaml_context_keys = ('dedispersion_config',)
-
     def to_yaml_dict(self):
         return {'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': self.nfreq_bins, 'nbins': self.nbins}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
-        """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
+    def from_yaml_dict(cls, d, params):
+        """From the yaml form in the class docstring."""
         cls.check_yaml_keys(d, ['nfreq_bins', 'nbins'])
-        if dedispersion_config is None:
-            raise ValueError('BonsaiSnrmapWeights.from_yaml_dict: needs the dedispersion config (the dedispersion_config= argument of'
-                             ' the reader)')
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, nfreq_bins=d['nfreq_bins'],
-                   nbins=d['nbins'])
+        return cls(params, nfreq_bins=d['nfreq_bins'], nbins=d['nbins'])
 
     def declare_arrays(self, ctx):
         (self.pa_output_variance, self.pa_weights, self.pa_trigger_mask) = ([], [], [])

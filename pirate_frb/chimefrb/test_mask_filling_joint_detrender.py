@@ -15,7 +15,7 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import JointSplineFitSettings, MaskFillingJointDetrender
-from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, random_mask,
+from .joint_fit_testutils import (DOCUMENTED_RCOND, EPS32, LARGE_EVERY, NUM_STREAMS, WELL_SPECTRUM_MIN, DenseProjection, check_stream, exact_tolerance, geometry_params, random_mask,
                                   random_stream, unit_diagonal)
 from .ReferenceJointSplineFit import basis_matrix, gram_matrices, joint_detrend, per_sample
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender
@@ -182,9 +182,8 @@ def random_rates(rng):
 
 def filler_from_rates(geometry, var_weight, w_clamp, floor, seed, max_iterations=0):
     """A MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates."""
-    (*g, h, nf) = geometry
     dt = 1.0e-3
-    t = MaskFillingJointDetrender(*g, dt, h, nf, dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, 0.0, floor, seed,
+    t = MaskFillingJointDetrender(geometry_params(geometry, dt_sample=dt, seed=seed), dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, 0.0, floor,
                                   settings=JointSplineFitSettings(max_iterations=max_iterations))
     assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
     return t
@@ -289,7 +288,7 @@ def check_invisibility(rng, measure=None):
     (C, U, T) = (F // rf, 128, 128 + h)
     geometry = (B, F, C, U, h, h, 1)
     kind = str(rng.choice(('scattered', 'gap', 'runs')))
-    seed = int(rng.integers(0, 2**63))
+    seed = int(rng.integers(1, 2**63))
     var = np.exp(rng.uniform(0, np.log(30), size=F))               # above the floor: the mask is then exactly invisible
     state = np.stack([var, np.ones(F), rng.uniform(0.3, 1, size=F)]).astype(np.float32)
 

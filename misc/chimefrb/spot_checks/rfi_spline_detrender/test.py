@@ -101,7 +101,7 @@ def main():
 
     try:
         import cupy as cp
-        from pirate_frb.chimefrb import GpuSplineDetrender, PipelineContext
+        from pirate_frb.chimefrb import GpuSplineDetrender, GpuTransformParams, PipelineContext
     except ImportError:
         cp = None
         t.note("cupy not available: comparing the numpy reference only")
@@ -142,7 +142,8 @@ def main():
 
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
-            det = GpuSplineDetrender(1, nfreq, nfreq, NT, 0, nbins, epsilon)
+            params = GpuTransformParams(nbeams=1, nfreq=nfreq, nfreq_rfi=nfreq, nt_unpadded=NT, nt_postpadding=0)
+            det = GpuSplineDetrender(params, nbins, epsilon)
             gi = cp.asarray(x[0][None, :, :])
             ctx = PipelineContext(det)
             ctx.allocate()

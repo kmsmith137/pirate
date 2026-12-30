@@ -43,7 +43,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # cpp_transforms.py holds the python side of every OTHER pybind11 class in this subpackage.
 # It applies the injections as an import side effect and re-exports the classes, so it is
 # imported first: from here on, these names are the injected classes.
-from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
+from .cpp_transforms import (GpuTransform, GpuTransformParams, GpuBadChannelMask, GpuIntensityClipper,
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
                              GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform, JointDetrender,
                              BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,

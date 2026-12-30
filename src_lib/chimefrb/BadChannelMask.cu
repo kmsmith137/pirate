@@ -159,21 +159,19 @@ static long _count_masked(const Array<uint8_t> &keep)
 }
 
 
-GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                     long nt_postpadding_,
+GpuBadChannelMask::GpuBadChannelMask(const Params &params_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_) :
-    GpuBadChannelMask(nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, mask_ranges_,
-                      freq_range_, warps_per_block_, _host_keep(mask_ranges_, nfreq_rfi_, freq_range_))
+    GpuBadChannelMask(params_, mask_ranges_,
+                      freq_range_, warps_per_block_, _host_keep(mask_ranges_, params_.nfreq_rfi, freq_range_))
 { }
 
 
-GpuBadChannelMask::GpuBadChannelMask(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                     long nt_postpadding_,
+GpuBadChannelMask::GpuBadChannelMask(const Params &params_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_,
                                      const Array<uint8_t> &host_keep) :
-    GpuTransform("GpuBadChannelMask", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
+    GpuTransform("GpuBadChannelMask", params_),
     mask_ranges(mask_ranges_),
     freq_range(freq_range_),
     warps_per_block(_checked_warps(warps_per_block_)),
@@ -246,6 +244,7 @@ void GpuBadChannelMask::time_selected()
     const pair<double,double> band = { 400.0, 800.0 };
     const vector<long> warp_counts = { 4, 8, 16, 32 };
     const int niter_timing = 20;
+    const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
 
     // The kernel never reads the mask, so one array serves every launch, and its contents do not
     // matter. The intensity is checked and never read.
@@ -255,7 +254,7 @@ void GpuBadChannelMask::time_selected()
 
     for (int which = 0; which < 4; which++) {
         vector<pair<double,double>> ranges = _timing_ranges(F, which, band);
-        GpuBadChannelMask probe(B, F, F, T, /*nt_postpadding=*/0, ranges, band);
+        GpuBadChannelMask probe(params, ranges, band);
 
         // Predicted traffic: the masked channels, written once. Nothing is read but 'keep'.
         const double nbytes = 4.0 * B * (T/32) * probe.nmasked;
@@ -267,7 +266,7 @@ void GpuBadChannelMask::time_selected()
              << (nbytes / full) << " passes over the mask" << endl;
 
         for (long W: warp_counts) {
-            GpuBadChannelMask bcm(B, F, F, T, /*nt_postpadding=*/0, ranges, band, W);
+            GpuBadChannelMask bcm(params, ranges, band, W);
             PipelineContext ctx(bcm);
             ctx.allocate();
 

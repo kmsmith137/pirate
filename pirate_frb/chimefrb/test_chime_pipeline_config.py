@@ -11,8 +11,6 @@ chain has an RfiMaskPipeline, it goes into an rfi file half of the time. Then:
   - from_files() gives the texts exactly as they are in the files, with the defaults of the pipeline file (relative to its
     directory) or the files that are given, and with another seed.
 
-A pipeline whose transforms have different splines is refused (_check_splines()).
-
 On iteration 0 also the errors, each identified by its message; and load_module_classes(), with a file that has two
 transforms: RunningVariance, which publishes a running average of the variance per channel, and DumpGlobal, which writes a
 global to disk. The pipeline runs on a few chunks, and the numbers on disk are compared with numpy.
@@ -26,20 +24,40 @@ import textwrap
 
 import numpy as np
 
-from . import AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig
+from . import AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, GpuPythonTransform
 from ..utils import atomic_print
 from .test_pipeline import _expect_raise
-from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
+from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng, make_params
 from .utils import load_module_classes, yaml_string
 
 
-TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform]
+class ToyUsesDetrender(GpuPythonTransform):
+    """A transform that needs the splines of the detrender, and does nothing."""
+
+    def __init__(self, params):
+        super().__init__(params)
+        params.require_detrender('ToyUsesDetrender')
+
+    def launch_checked(self, intensity, rfi_mask, ctx):
+        pass
+
+    def to_yaml_dict(self):
+        return {'class_name': 'ToyUsesDetrender'}
+
+    @classmethod
+    def from_yaml_dict(cls, d, params):
+        cls.check_yaml_keys(d, [])
+        return cls(params)
 
 
-def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, defaults=(None, None)):
+TOY_CLASSES = [ToyStatefulTransform, ToyClockTransform, ToyUsesDetrender]
+
+
+def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, defaults=(None, None), splines=(0, 0)):
     """Returns (pipeline_yaml, rfi_yaml), for a pipeline with the given transforms and seed.
 
-    The transforms are a list of yaml dicts, and the seed can be None. If there is an RfiMaskPipeline
+    The transforms are a list of yaml dicts. The seed can be 0 or None, and the splines (nt_node, nfreq_intervals)
+    can be (0, 0): then they are not in the file. If there is an RfiMaskPipeline
     among the transforms, it goes to an rfi file half of the time. Otherwise, rfi_yaml is None.
     'defaults' are the default filenames of the rfi and dedispersion files, or None."""
 
@@ -53,7 +71,8 @@ def write_pipeline_texts(rng, transforms, nt_unpadded, nt_postpadding, seed, def
     lines = ['# A pipeline file', 'class_name: ChimePipeline', '', 'default_files:']
     lines += ([] if (rfi_yaml is None) else [f'  rfi: {name(defaults[0])}   # a comment'])
     lines += [f'  dedispersion: {name(defaults[1])}', '', f'nt_unpadded: {nt_unpadded}', f'nt_postpadding: {nt_postpadding}']
-    lines += ([] if (seed is None) else [f'seed: {seed}     # the seed: 17, for example'])
+    lines += ([] if (splines == (0, 0)) else [f'detrender_nt_node: {splines[0]}', f'detrender_nfreq_intervals: {splines[1]}'])
+    lines += ([] if (not seed) else [f'seed: {seed}     # the seed: 17, for example'])
     return ('\n'.join(lines) + '\n\n' + yaml_string({'transforms': transforms}), rfi_yaml)
 
 
@@ -79,8 +98,12 @@ def _check_random_pipeline(rng, tmp):
     chain = random_chain(rng, *G[1:])
     if rng.uniform() < 0.7:
         chain = append_filler(chain, random_filler(rng, chain))
-    seed = chain.seed
+    seed = chain.params.seed
     transforms = chain.to_yaml_dict()['transforms']
+    splines = (0, 0)
+    if rng.uniform() < 0.5:
+        splines = (int(rng.integers(1, 1000)), int(rng.integers(1, 10)))
+        transforms.insert(int(rng.integers(0, len(transforms) + 1)), {'class_name': 'ToyUsesDetrender'})
     search = (rng.uniform() < 0.5)
     if search:
         transforms.append({'class_name': 'BonsaiSnrmapWeights', 'nfreq_bins': int(rng.integers(1, min(16, G[1]) + 1)), 'nbins': 8})
@@ -89,7 +112,7 @@ def _check_random_pipeline(rng, tmp):
         transforms.append({'class_name': 'ChimeDedisperser', **flags})
 
     defaults = tuple(None if (rng.uniform() < 0.5) else f'defaults/{x}.yml' for x in ('rfi', 'dd'))
-    (pipeline_yaml, rfi_yaml) = write_pipeline_texts(rng, transforms, G[3], G[4], seed, defaults)
+    (pipeline_yaml, rfi_yaml) = write_pipeline_texts(rng, transforms, G[3], G[4], seed, defaults, splines)
     dd_yaml = '# A dedispersion file\n' + dd.to_yaml_string() + '\n'
     tag = f'test_chime_pipeline_config:\n{pipeline_yaml}\n{rfi_yaml}'
 
@@ -97,6 +120,7 @@ def _check_random_pipeline(rng, tmp):
     config = ChimePipelineConfig(pipeline_yaml, rfi_yaml, dd_yaml)
     assert (config.pipeline_yaml, config.rfi_yaml, config.dedispersion_yaml) == (pipeline_yaml, rfi_yaml, dd_yaml)
     assert (config.nt_unpadded, config.nt_postpadding, config.seed) == (G[3], G[4], seed), tag
+    assert (config.detrender_nt_node, config.detrender_nfreq_intervals) == splines, tag
     assert config.dedispersion_config.to_yaml_string() == dd.to_yaml_string()
     assert config.filenames == dict(pipeline=None, rfi=None, dedispersion=None)
 
@@ -106,12 +130,13 @@ def _check_random_pipeline(rng, tmp):
     assert c1 is not c2 and not any(t1 is t2 for (t1, t2) in zip(c1.transforms, c2.transforms))
     for c in (c1, c2):
         assert c.to_yaml_dict() == {'class_name': 'Pipeline', 'transforms': transforms}, f'{tag}\n{c.to_yaml_dict()}'
-        assert (c.nbeams, c.nfreq, c.nfreq_rfi, c.nt_unpadded, c.nt_postpadding) == G and (c.seed == seed), tag
+        assert (c.nbeams, c.nfreq, c.nfreq_rfi, c.nt_unpadded, c.nt_postpadding) == G, tag
+        assert (c.params.seed, c.params.detrender_nt_node, c.params.detrender_nfreq_intervals) == (seed, *splines), tag
     for t in c1.transforms:
         if isinstance(t, BonsaiMaskFiller):
             assert (t.dt_sample, t.seed) == (float(dd.time_sample_ms) * 1e-3, seed), tag
         if isinstance(t, (BonsaiSnrmapWeights, ChimeDedisperser)):
-            assert t.config is config.dedispersion_config, tag
+            assert t.config.to_yaml_string() == dd.to_yaml_string(), tag
         if isinstance(t, ChimeDedisperser):
             assert {k: getattr(t, k) for k in flags} == flags, tag
 
@@ -147,13 +172,14 @@ def _check_random_pipeline(rng, tmp):
         _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, rfi=path('dd2.yml'), match="doesn't use an rfi file")
 
     # Another seed changes one number in the text.
-    new_seed = int(rng.integers(0, 1 << 62))
-    if seed is None:
+    new_seed = int(rng.integers(1, 1 << 62))
+    if seed == 0:
         _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, seed=new_seed, match="no line 'seed: N'")
     else:
         config = ChimePipelineConfig.from_files(path('pipeline.yml'), **kw, seed=new_seed)
         assert config.seed == new_seed and config.pipeline_yaml == pipeline_yaml.replace(f'\nseed: {seed} ', f'\nseed: {new_seed} '), tag
-        assert config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES).seed == new_seed
+        assert config.build_chain(nfreq_rfi=G[2], classes=TOY_CLASSES).params.seed == new_seed
+        _expect_raise(ValueError, ChimePipelineConfig.from_files, path('pipeline.yml'), **kw, seed=0, match='must not be 0')
 
     return f'{[t["class_name"] for t in transforms]}, rfi file: {rfi_yaml is not None}'
 
@@ -192,9 +218,10 @@ def _check_errors(tmp):
     bad('nt_unpadded: 4096', 'nt_unpadded: 4096.0', 'nt_unpadded must be an integer')
     bad('nt_unpadded: 4096', 'nt_unpadded: 2048', 'd.yml has time_samples_per_chunk=4096')
     bad('seed: 5', 'seed: -1', 'p.yml: seed must be an integer')
-    bad('seed: 5\n', '', "root key 'seed'", build=True)
-    bad('{class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}',
-        '{class_name: RfiMaskExtractor, array_name: other}', 'no transform of the pipeline draws random numbers', build=True)
+    bad('seed: 5', 'seed: 0', 'p.yml: seed must not be 0')
+    bad('seed: 5\n', '', "'seed' is missing", build=True, exc=RuntimeError)
+    bad('seed: 5\n', 'seed: 5\ndetrender_nt_node: 512\n', "p.yml: 'detrender_nt_node' and 'detrender_nfreq_intervals' must be given together")
+    bad('seed: 5\n', 'seed: 5\ndetrender_nt_node: 512\ndetrender_nfreq_intervals: 0\n', 'detrender_nfreq_intervals must be a positive integer')
     R = '- class_name: RfiMaskPipeline\n'
     bad(R, '- {class_name: RfiMaskPipeline, x: 1}\n', "can't have other keys")
     bad(R, R + R, "only one RfiMaskPipeline can be without 'transforms'")
@@ -226,7 +253,7 @@ def _check_errors(tmp):
     for cls in (BonsaiSnrmapWeights, ChimeDedisperser):
         d = {'class_name': cls.__name__, **({'output_variance': True, 'normalized_mean_square': False} if (cls is ChimeDedisperser) else
                                             {'nfreq_bins': 16, 'nbins': 8})}
-        _expect_raise(ValueError, cls.from_yaml_dict, d, 1, 16384, 1024, 4096, 0, match='needs the dedispersion config')
+        _expect_raise(ValueError, cls.from_yaml_dict, d, make_params(1, 16384, 1024, 4096, 0), match="'dedispersion_config' is missing")
 
     # load_module_classes().
     write = lambda name, text: open(os.path.join(tmp, name), 'w').write(text) and os.path.join(tmp, name)
@@ -248,14 +275,14 @@ from pirate_frb.chimefrb import GpuPythonTransform
 
 
 class RunningVariance(GpuPythonTransform):
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, tau):
+        super().__init__(params)
         self.tau = float(tau)           # in blocks
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['tau'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['tau'])
+        return cls(params, d['tau'])
 
     def declare_arrays(self, ctx):
         self.pa_avg = self.add_pstate(ctx, 'avg', (self.nbeams, self.nfreq), 'float32')
@@ -269,14 +296,14 @@ class RunningVariance(GpuPythonTransform):
 
 
 class DumpGlobal(GpuPythonTransform):
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, array_name, outdir):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, array_name, outdir):
+        super().__init__(params)
         (self.array_name, self.outdir) = (array_name, outdir)
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['array_name', 'outdir'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['array_name'], d['outdir'])
+        return cls(params, d['array_name'], d['outdir'])
 
     def declare_arrays(self, ctx):
         self.pa = self.attach_global(ctx, self.array_name)
@@ -285,31 +312,6 @@ class DumpGlobal(GpuPythonTransform):
         if not ctx.is_prelude:
             np.save(f'{self.outdir}/{self.array_name}_{ctx.t0}.npy', ctx[self.pa].get())
 '''
-
-
-def _check_splines(rng):
-    """The transforms of a pipeline file must have the same nt_node and nfreq_intervals. Otherwise, the error names them all.
-
-    Transforms without these parameters don't matter, nor does a detrender in the rfi file."""
-    from .test_chime_dedisperser_kernels import CHIME_CONFIG_YAML
-
-    (nt_node, nfreq_intervals) = (int(rng.choice([256, 512])), int(rng.integers(2, 7)))
-    (names, splines) = (['CautiousVarianceEstimator', 'JointDetrender', 'CautiousSnrmapWeights'], dict(nt_node=nt_node, nfreq_intervals=nfreq_intervals))
-    transforms = [{'class_name': name, **splines} for name in names] + [{'class_name': 'BonsaiMaskFiller'}, {'class_name': 'RfiMaskPipeline'}]
-    transforms = [transforms[i] for i in rng.permutation(len(transforms))]
-    rfi = yaml_string({'class_name': 'RfiMaskPipeline', 'transforms': [{'class_name': 'JointDetrender', 'nt_node': 2 * nt_node, 'nfreq_intervals': 1}]})
-
-    def make():
-        text = yaml_string({'class_name': 'ChimePipeline', 'default_files': {'rfi': None, 'dedispersion': None}, 'nt_unpadded': 4096,
-                            'nt_postpadding': 1024, 'transforms': transforms})
-        return ChimePipelineConfig(text, rfi, CHIME_CONFIG_YAML['dedisperser_nosb.yml'], dict(pipeline='p.yml'))
-
-    make()
-    name = str(rng.choice(names))
-    t = next(t for t in transforms if t['class_name'] == name)
-    t[str(rng.choice(['nt_node', 'nfreq_intervals']))] *= 2
-    want = ', '.join(f"{t['class_name']}: {t['nt_node']}, {t['nfreq_intervals']}" for t in transforms if 'nt_node' in t)
-    _expect_raise(ValueError, make, match=f'p.yml: all transforms must have the same nt_node and nfreq_intervals, got {want}')
 
 
 def _check_module(rng, tmp):
@@ -358,7 +360,6 @@ def test_chime_pipeline_config(iteration=0, rng=None):
     tmp = _scratch_dir()
     try:
         s = _check_random_pipeline(rng, tmp)
-        _check_splines(rng)
         if iteration == 0:
             _check_errors(tmp)
             _check_module(rng, tmp)

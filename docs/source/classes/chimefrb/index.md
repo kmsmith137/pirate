@@ -59,7 +59,9 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - [`PipelineContext`](PipelineContext.md)
   - Owns the GPU arrays that the transforms of a chain declare: workspace, state that is kept from block to block, and named arrays that one transform passes to later ones.
 * - [`GpuTransform`](GpuTransform.md)
-  - Base class of every transform: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
+  - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
+* - &emsp;&#8627;&nbsp;[`GpuTransformParams`](GpuTransformParams.md)
+  - *Helper.* The parameters that the transforms of a chain have in common: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the length of a time sample, the dedispersion config, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -188,7 +190,7 @@ writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
 transform normally treats them all alike. Most of the transforms above
 are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
-`super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
+`super().__init__(params)`, a
 `declare_arrays(ctx)` if it needs arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in
 cupy, in place, and a `to_yaml_dict()` / `from_yaml_dict()` pair:
@@ -203,12 +205,11 @@ from pirate_frb.chimefrb.utils import unpack_rfi_mask
 class ChannelNormalizer(GpuPythonTransform):
     """Divides each channel by its rms, estimated with an averaging time of 'tau' seconds."""
 
-    yaml_context_keys = ('dt_sample',)                  # see below
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, tau):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, tau):
+        super().__init__(params)                                             # params: see below
         self.tau = float(tau)
-        self.decay = float(np.exp(-nt_unpadded * dt_sample / self.tau))      # from one block to the next
+        block_seconds = self.nt_unpadded * params.get_dt_sample('ChannelNormalizer')
+        self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
 
     def declare_arrays(self, ctx):
         shape = (self.nbeams, self.nfreq)
@@ -236,9 +237,9 @@ class ChannelNormalizer(GpuPythonTransform):
         return {'class_name': 'ChannelNormalizer', 'tau': self.tau}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['tau'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, tau=d['tau'])
+        return cls(params, tau=d['tau'])
 ```
 
 To search data with it, write a pipeline file. This one is `configs/chimefrb/pipeline_fake_bonsai.yml` with one more transform (`$PIRATE`
@@ -254,14 +255,14 @@ default_files:
 
 nt_unpadded: 4096
 nt_postpadding: 1024
-seed: 0
+detrender_nt_node: 512
+detrender_nfreq_intervals: 6
+seed: 137
 
 transforms:
 - class_name: RfiMaskPipeline       # its transforms are in default_files.rfi
 - {class_name: ChannelNormalizer, tau: 60.0}
 - class_name: MaskFillingJointDetrender
-  nt_node: 512
-  nfreq_intervals: 6
   variance_timescale: 200.0
   reweighting_timescale: 400.0
   prelude_timescale: 400.0
@@ -321,13 +322,16 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `launch_checked()` is a `NotImplementedError` at the first launch. In python, a class defined outside
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
-A factory that needs a value that the transform's own yaml dict does not have names it in the class attribute
-`yaml_context_keys`, and the reader passes it as a keyword argument. There are three such values: `dt_sample`, the length of a
-time sample in seconds; `seed`, from the root of the pipeline file; and `dedispersion_config`.
+The first constructor argument of every transform, `params`, is a `GpuTransformParams`: what the transforms of a chain have in
+common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. Besides the size of
+the block, it has the length of a time sample; the dedispersion config, which also has the frequencies of the channels; the
+splines of the detrenders; and the random seed. All of these are optional, so a transform that needs one of them
+must check: `params.get_dt_sample()`, `get_freq_range()`, `get_seed()` and `require_detrender()` raise an exception with a clear
+message.
 
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
-further down. That is how the yaml reader knows to pass `classes`, and the reader context, on
-to it, so that the elements it holds are resolved and built too.
+further down. That is how the yaml reader knows to pass `classes` on
+to it, so that the elements it holds are resolved too.
 
 ```{toctree}
 :hidden:
@@ -366,6 +370,7 @@ GpuPythonTransform
 GpuSplineDetrender
 GpuStdDevClipper
 GpuTransform
+GpuTransformParams
 GpuWiDownsamplingKernel
 GpuWrmsKernel
 JointDetrender

@@ -236,10 +236,9 @@ static long _checked_warps(long warps_per_block)
 
 // Step 2 is a single pass (niter = 1), so the base gets iter_sigma = 0, which GpuWrmsKernel
 // ignores at niter = 1.
-GpuStdDevClipper::GpuStdDevClipper(long nbeams_, long nfreq_, long nt_unpadded_,
-                                   long nt_postpadding_, ClipperAxis axis_, double sigma_,
+GpuStdDevClipper::GpuStdDevClipper(const Params &params_, ClipperAxis axis_, double sigma_,
                                    long Df_, long Dt_, bool two_pass_, long warps_per_block_) :
-    GpuClipperBase("GpuStdDevClipper", nbeams_, nfreq_, nt_unpadded_, nt_postpadding_,
+    GpuClipperBase("GpuStdDevClipper", params_,
                    _checked_axis(axis_), Df_, Dt_, 1, 0.0, two_pass_),
     sigma(_checked_sigma(sigma_)),
     warps_per_block(_checked_warps(warps_per_block_))
@@ -311,9 +310,11 @@ void GpuStdDevClipper::time_selected()
     for (int i = 0; i < niter_timing + 4; i++)
         masks.push_back(Array<uint> ({B, F, T/32}, af_gpu));
 
+    const Params params = Params::make_for_timing(B, F, F, T, /*nt_postpadding=*/0);
+
     for (ClipperAxis axis: axes) {
         const bool freq = (axis == ClipperAxis::FREQ);
-        GpuStdDevClipper probe(B, F, T, /*nt_postpadding=*/0, axis, sigma, 1, 1, two_pass);
+        GpuStdDevClipper probe(params, axis, sigma, 1, 1, two_pass);
 
         // Predicted global memory traffic. GpuWrmsKernel reads the intensity and the mask once,
         // the FREQ transpose reads and writes them once more, and steps 3-4 touch only the
@@ -330,7 +331,7 @@ void GpuStdDevClipper::time_selected()
              << (nbytes / full) << " full-resolution array passes" << endl;
 
         for (long W: warp_counts) {
-            GpuStdDevClipper sd(B, F, T, /*nt_postpadding=*/0, axis, sigma, 1, 1, two_pass, W);
+            GpuStdDevClipper sd(params, axis, sigma, 1, 1, two_pass, W);
             PipelineContext ctx(sd);
             ctx.allocate();
 

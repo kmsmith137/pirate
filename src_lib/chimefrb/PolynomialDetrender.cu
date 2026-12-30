@@ -406,10 +406,10 @@ static long _checked_warps(long warps_per_block)
 }
 
 
-// Returns nt_unpadded, after checking the time geometry and nt_chunk: the base class
-// (GpuTransform, which takes nt_unpadded) is initialized before 'nt_chunk' is.
-static long _checked_nt_unpadded(long nt_unpadded, long nt_postpadding, long nt_chunk)
+// Returns 'params', after checking the time geometry and nt_chunk: the base class is initialized before 'nt_chunk' is.
+static const GpuTransform::Params &_checked_params(const GpuTransform::Params &params, long nt_chunk)
 {
+    const long nt_unpadded = params.nt_unpadded, nt_postpadding = params.nt_postpadding;
     const long nt_padded = GpuTransform::checked_nt_padded("GpuPolynomialDetrender", nt_unpadded, nt_postpadding);
     _checked_nt_chunk(nt_chunk);
     if (nt_padded % nt_chunk != 0) {
@@ -418,15 +418,13 @@ static long _checked_nt_unpadded(long nt_unpadded, long nt_postpadding, long nt_
            << ", nt_postpadding=" << nt_postpadding << ") must be a multiple of nt_chunk=" << nt_chunk;
         throw runtime_error(ss.str());
     }
-    return nt_unpadded;
+    return params;
 }
 
 
-GpuPolynomialDetrender::GpuPolynomialDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                               long nt_postpadding_, long polydeg_, double epsilon_,
+GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polydeg_, double epsilon_,
                                                long nt_chunk_, long warps_per_block_) :
-    GpuTransform("GpuPolynomialDetrender", nbeams_, nfreq_, nfreq_rfi_,
-                 _checked_nt_unpadded(nt_unpadded_, nt_postpadding_, nt_chunk_), nt_postpadding_),
+    GpuTransform("GpuPolynomialDetrender", _checked_params(params_, nt_chunk_)),
     polydeg(_checked_polydeg(polydeg_)),
     epsilon(_checked_epsilon(epsilon_)),
     nt_chunk(_checked_nt_chunk(nt_chunk_)),
@@ -539,7 +537,7 @@ void GpuPolynomialDetrender::time_selected()
              << endl;
 
         for (long W: warp_counts) {
-            GpuPolynomialDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, polydeg, epsilon,
+            GpuPolynomialDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0), polydeg, epsilon,
                                        nt_chunk, W);
             PipelineContext ctx(det);
             ctx.allocate();

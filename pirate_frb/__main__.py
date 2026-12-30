@@ -2147,6 +2147,10 @@ def parse_cfrb_reproduce_rfimask(subparsers):
     parser.add_argument('--nt-postpadding', type=int, default=0, metavar='P',
                         help='the samples after each block that the RFI removal also sees (default 0;'
                              ' rfi_21_03_07_nested_box.yml needs some, e.g. 1024)')
+    parser.add_argument('--detrender-nt-node', type=int, default=512, metavar='N',
+                        help='samples between the nodes of the splines in time, if the rfi file has a joint detrender (default 512)')
+    parser.add_argument('--detrender-nfreq-intervals', type=int, default=6, metavar='N',
+                        help='intervals of its splines in frequency (default 6)')
     parser.add_argument('--nfiles', type=int, default=0, metavar='N',
                         help='after trimming, use only the first N files (a multiple of the chunks per block), for a quick run')
     parser.add_argument('--nthreads', type=int, default=4, help='file-reading threads (default 4)')
@@ -2166,7 +2170,8 @@ def cfrb_reproduce_rfimask(args):
     try:
         status = reproduce_rfimask(args.acqdir, args.rfi_file, prescale=args.prescale,
                                    nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding,
-                                   nfiles=args.nfiles, nthreads=args.nthreads, gpu=args.gpu,
+                                   detrender_nt_node=args.detrender_nt_node,
+                                   detrender_nfreq_intervals=args.detrender_nfreq_intervals, nfiles=args.nfiles, nthreads=args.nthreads, gpu=args.gpu,
                                    pinned=args.pinned, verbose=args.verbose)
     except (ValueError, RuntimeError, OSError) as e:
         sys.exit(f'pirate_frb cfrb reproduce_rfimask: {e}')

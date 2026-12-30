@@ -10,6 +10,7 @@ import re
 import yaml
 
 from .Pipeline import Pipeline
+from .cpp_transforms import GpuTransformParams
 from .utils import _checked_seed, transform_from_yaml_dict
 
 
@@ -36,13 +37,18 @@ def _parse_pipeline(text, where):
                          f" 'default_files', or it is given with --rfi.) See configs/chimefrb/README.md")
 
     required = {'class_name', 'default_files', 'nt_unpadded', 'nt_postpadding', 'transforms'}
-    (missing, unexpected) = (sorted(required - set(d)), sorted(str(k) for k in set(d) - required - {'seed'}))
+    (missing, unexpected) = (sorted(required - set(d)), sorted(str(k) for k in set(d) - required - {'detrender_nt_node', 'detrender_nfreq_intervals', 'seed'}))
     if missing or unexpected:
         raise ValueError(f'{where}: wrong keys at the root of the pipeline file: missing {missing}, unexpected {unexpected}')
 
     for k in ('nt_unpadded', 'nt_postpadding'):
         if isinstance(d[k], bool) or not isinstance(d[k], int):
             raise ValueError(f'{where}: {k} must be an integer, got {d[k]!r}')
+    if ('detrender_nt_node' in d) != ('detrender_nfreq_intervals' in d):
+        raise ValueError(f"{where}: 'detrender_nt_node' and 'detrender_nfreq_intervals' must be given together (or neither)")
+    for k in ('detrender_nt_node', 'detrender_nfreq_intervals'):
+        if (k in d) and (isinstance(d[k], bool) or not isinstance(d[k], int) or (d[k] < 1)):
+            raise ValueError(f'{where}: {k} must be a positive integer, got {d[k]!r}')
     if 'seed' in d:
         d['seed'] = _checked_seed(d['seed'], f'{where}: seed')
 
@@ -84,18 +90,6 @@ def _has_nested_rfi_file(transforms):
     return False
 
 
-def _check_splines(transforms, where):
-    """The transforms that depend on the detrender's splines must have the same 'nt_node' and 'nfreq_intervals'.
-
-    These are the detrenders themselves, and the transforms that predict what is left of the noise after them. Nothing else would notice a
-    difference: the peak finder's weights would be wrong. A detrender inside the RfiMaskPipeline has nothing to do with the others."""
-    splines = [(t.get('class_name'), t['nt_node'], t['nfreq_intervals']) for t in transforms
-               if isinstance(t, dict) and ('nt_node' in t) and ('nfreq_intervals' in t)]
-    if any(s[1:] != splines[0][1:] for s in splines):
-        raise ValueError(f"{where}: all transforms must have the same nt_node and nfreq_intervals, got "
-                         + ', '.join(f'{name}: {h}, {n}' for (name, h, n) in splines))
-
-
 class ChimePipelineConfig:
     """A CHIME pipeline: the texts of the yaml files that describe it, exactly as read. Usage::
 
@@ -105,7 +99,7 @@ class ChimePipelineConfig:
 
     There are three files:
 
-    - The **pipeline file** has the list of transforms, the block length, and the random seed::
+    - The **pipeline file** has the list of transforms, and the parameters that they have in common::
 
           class_name: ChimePipeline
 
@@ -115,11 +109,13 @@ class ChimePipelineConfig:
 
           nt_unpadded: 4096
           nt_postpadding: 1024
-          seed: 0                        # only if a transform draws random numbers
+          detrender_nt_node: 512         # needed if there is a joint detrender: samples between the nodes of its splines in time
+          detrender_nfreq_intervals: 6   # intervals of its splines in frequency
+          seed: 137                      # needed if a transform draws random numbers. Not 0
 
           transforms:
           - class_name: RfiMaskPipeline  # without 'transforms': they are in the rfi file
-          - {class_name: MaskFillingJointDetrender, nt_node: 512, ...}
+          - {class_name: MaskFillingJointDetrender, variance_timescale: 200.0, ...}
           - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
           - {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
 
@@ -131,15 +127,13 @@ class ChimePipelineConfig:
 
     ``default_files`` lists the other files that the pipeline uses, each with a filename or null.
 
-    All transforms in the pipeline file that have the parameters ``nt_node`` and ``nfreq_intervals`` (the splines of a joint fit) must
-    agree on them.
-
     Attributes (read-only):
 
     - ``pipeline_yaml``, ``rfi_yaml``, ``dedispersion_yaml`` (str) -- the texts. ``rfi_yaml`` is None if the pipeline has
       no rfi file.
     - ``nt_unpadded``, ``nt_postpadding`` (int) -- samples per block, and samples after it that the chain also sees.
-    - ``seed`` (int or None) -- of the transforms' random numbers.
+    - ``detrender_nt_node``, ``detrender_nfreq_intervals`` (int) -- the splines of the joint detrender. 0 if they are not given.
+    - ``seed`` (int) -- of the transforms' random numbers. 0 if it is not given.
     - ``dedispersion_config`` (DedispersionConfig) -- the dedispersion file, parsed.
     - ``dt_sample`` (float) -- the length of a time sample in seconds.
     - ``filenames`` (dict) -- where the texts came from, with the keys ``pipeline``, ``rfi`` and ``dedispersion``. A
@@ -198,12 +192,13 @@ class ChimePipelineConfig:
         self.dedispersion_yaml = dedispersion_yaml
         self.nt_unpadded = d['nt_unpadded']
         self.nt_postpadding = d['nt_postpadding']
-        self.seed = d.get('seed')
+        self.detrender_nt_node = d.get('detrender_nt_node', 0)
+        self.detrender_nfreq_intervals = d.get('detrender_nfreq_intervals', 0)
+        self.seed = d.get('seed', 0)
         self.dedispersion_config = dd
         self.dt_sample = float(dd.time_sample_ms) * 1e-3
         # The yaml form of each transform, with the contents of the rfi file.
         self._transforms = [(rfi if _is_from_rfi_file(t) else t) for t in d['transforms']]
-        _check_splines(d['transforms'], where('pipeline'))
 
     @staticmethod
     def from_files(pipeline, rfi=None, dedispersion=None, seed=None):
@@ -286,15 +281,12 @@ class ChimePipelineConfig:
                                  f' is out of range')
             transforms = transforms[:ntransforms]
 
-        geometry = (nbeams, int(self.dedispersion_config.get_total_nfreq()), nfreq_rfi, self.nt_unpadded, self.nt_postpadding)
-        context = dict(dt_sample=self.dt_sample, seed=self.seed, dedispersion_config=self.dedispersion_config)
-        chain = Pipeline([transform_from_yaml_dict(t, *geometry, classes, **context) for t in transforms])
-
-        # A transform that needs the seed refuses to be built without it. This is the opposite case.
-        if (ntransforms is None) and (self.seed is not None) and (chain.seed is None):
-            raise ValueError(f"{self.filenames['pipeline'] or 'pipeline file'}: there is a seed ({self.seed}), but no transform of the pipeline"
-                             f' draws random numbers. Remove it')
-        return chain
+        params = GpuTransformParams(nbeams=nbeams, nfreq=int(self.dedispersion_config.get_total_nfreq()), nfreq_rfi=nfreq_rfi,
+                                    nt_unpadded=self.nt_unpadded, nt_postpadding=self.nt_postpadding,
+                                    dt_sample=self.dt_sample, dedispersion_config=self.dedispersion_config,
+                                    detrender_nt_node=self.detrender_nt_node, detrender_nfreq_intervals=self.detrender_nfreq_intervals,
+                                    seed=self.seed)
+        return Pipeline([transform_from_yaml_dict(t, params, classes) for t in transforms])
 
     def __repr__(self):
         names = [os.path.basename(f) for f in self.filenames.values() if f is not None]

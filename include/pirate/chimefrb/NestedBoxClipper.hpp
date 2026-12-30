@@ -48,21 +48,22 @@ struct GpuNestedBoxClipper : public GpuTransform
     //            outer[1]/inner[1]. If empty, then the mean square of the inner boxes is used.
     //   memory   {time constant in seconds, smallest flagged fraction}. If empty, then the flags of a
     //            block don't depend on earlier blocks.
-    //   dt_sample  length of a time sample in seconds. Only needed for 'memory'.
+    //
+    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). A clipper with 'memory' needs
+    // Params::dt_sample.
     //
     // Throws std::runtime_error if an argument breaks these rules, or those of GpuTransform.
-    GpuNestedBoxClipper(long nbeams, long nfreq, long nt_unpadded, long nt_postpadding,
+    GpuNestedBoxClipper(const Params &params,
                         const std::array<long,2> &outer, const std::array<long,2> &inner, double sigma,
                         const std::optional<std::array<long,2>> &lags,
-                        const std::optional<std::array<double,2>> &memory,
-                        const std::optional<double> &dt_sample);
+                        const std::optional<std::array<double,2>> &memory);
 
     const std::array<long,2> outer;
     const std::array<long,2> inner;
     const double sigma;
     const std::optional<std::array<long,2>> lags;
     const std::optional<std::array<double,2>> memory;
-    const std::optional<double> dt_sample;
+    const std::optional<double> dt_sample;    // length of a time sample in seconds. Empty if 'memory' is.
 
     // Scratch arrays.
     PipelineArray<float> pa_mean, pa_var;  // (nbeams*nfreq,)

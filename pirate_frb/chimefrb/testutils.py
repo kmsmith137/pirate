@@ -7,8 +7,8 @@ import collections
 import numpy as np
 
 from .GpuPythonTransform import GpuPythonTransform
-from .cpp_transforms import PipelineContext
-from .utils import pack_rfi_mask, unpack_rfi_mask
+from .cpp_transforms import GpuTransformParams, PipelineContext
+from .utils import CHIME_FREQ_RANGE, pack_rfi_mask, unpack_rfi_mask
 
 
 def default_rng(rng=None):
@@ -25,6 +25,33 @@ def default_rng(rng=None):
     tests before it: e.g. test_std_dev_clipper(1, rng=np.random.default_rng(235)).
     """
     return np.random.default_rng(np.random.randint(0, 1 << 32)) if rng is None else rng
+
+
+def make_params(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
+                nt_node=0, nfreq_intervals=0, seed=0):
+    """A GpuTransformParams, with shorter names, and the geometry in the order in which our tests draw it.
+
+    With 'config', dt_sample is that of the config. With 'dt_sample' (seconds) instead of 'config', the dedispersion config only
+    has the band. This is enough for all transforms but the dedisperser and those that compute its weights. The defaults mean
+    "not given"."""
+    from ..pirate_pybind11 import DedispersionConfig
+
+    assert (config is None) or (dt_sample is None)
+    if config is not None:
+        dt_sample = 1.0e-3 * config.time_sample_ms
+    elif dt_sample is not None:
+        config = DedispersionConfig()
+        (config.zone_nfreq, config.zone_freq_edges) = ([int(nfreq)], [float(f) for f in freq_range])
+    return GpuTransformParams(nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
+                              dt_sample=(dt_sample or 0.0), dedispersion_config=config, detrender_nt_node=nt_node, detrender_nfreq_intervals=nfreq_intervals,
+                              seed=int(seed))
+
+
+def make_transform(cls, geometry, **kwargs):
+    """``cls(make_params(*geometry, ...), ...)``, where each keyword argument goes to the one of the two calls that has it."""
+    keys = ('config', 'dt_sample', 'freq_range', 'nt_node', 'nfreq_intervals', 'seed')
+    params = make_params(*geometry, **{k: v for (k, v) in kwargs.items() if k in keys})
+    return cls(params, **{k: v for (k, v) in kwargs.items() if k not in keys})
 
 
 def draw_within_budget(rng, candidates, cost, budget):
@@ -279,8 +306,8 @@ class ToyGlobalSource(GpuPythonTransform):
     'arrays' is a dict ``{name: (shape, dtype)}``. Before the first launch, the test sets ``values[name]`` for every name: a
     numpy or cupy array that can be broadcast to the shape. It can change the values before any launch."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, arrays):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, arrays):
+        super().__init__(params)
         self.arrays = dict(arrays)
         self.values = {}
 
@@ -300,23 +327,21 @@ class ToySnrmapWeights(GpuPythonTransform):
     also ``trigger_mask_{i}`` with random bits. They depend only on 'toy_seed' and on the block's
     index (:meth:`values`). A yaml reader needs ``classes=[ToySnrmapWeights]``."""
 
-    yaml_context_keys = ('dedispersion_config',)
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, toy_seed, trigger_mask):
+    def __init__(self, params, toy_seed, trigger_mask):
         from .ChimeTreeAdapter import ChimeTreeAdapter
 
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params)
         (self.toy_seed, self.trigger_mask) = (int(toy_seed), bool(trigger_mask))
-        adapter = ChimeTreeAdapter(dedispersion_config)
+        adapter = ChimeTreeAdapter(params.dedispersion_config)
         (self.wt_shapes, self.ndm_out) = (adapter.wt_shapes, adapter.ndm_out)
 
     def to_yaml_dict(self):
         return {'class_name': type(self).__name__, 'toy_seed': self.toy_seed, 'trigger_mask': self.trigger_mask}
 
     @classmethod
-    def from_yaml_dict(cls, d, *geometry, dedispersion_config=None):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['toy_seed', 'trigger_mask'])
-        return cls(*geometry, dedispersion_config, d['toy_seed'], d['trigger_mask'])
+        return cls(params, d['toy_seed'], d['trigger_mask'])
 
     def values(self, iblock):
         """The arrays of one block, (weights, masks): two lists with one numpy array per tree."""
@@ -414,8 +439,8 @@ class ToyStatefulTransform(GpuPythonTransform):
 
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, period):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params, period):
+        super().__init__(params)
         if not (int(period) >= 1):
             raise ValueError(f'ToyStatefulTransform: expected period >= 1, got {period!r}')
         self.period = int(period)
@@ -445,9 +470,9 @@ class ToyStatefulTransform(GpuPythonTransform):
         return {'class_name': 'ToyStatefulTransform', 'period': self.period}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, ['period'])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['period'])
+        return cls(params, d['period'])
 
 
 class ToyClockTransform(GpuPythonTransform):
@@ -476,8 +501,8 @@ class ToyClockTransform(GpuPythonTransform):
 
     PERIOD = 8191
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params):
+        super().__init__(params)
 
     def clock(self, beam_ids, t0):
         """The cupy float32 array (nbeams, nt_padded) that a launch adds to every channel.
@@ -500,6 +525,6 @@ class ToyClockTransform(GpuPythonTransform):
         return {'class_name': 'ToyClockTransform'}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def from_yaml_dict(cls, d, params):
         cls.check_yaml_keys(d, [])
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        return cls(params)

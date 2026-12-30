@@ -351,10 +351,13 @@ static bool _is_power_of_two(long n)
 
 // Checks all arguments of the constructor, and returns sigma. Called after the base class is constructed,
 // so that a bad nt_unpadded is reported as such.
-static double _checked_sigma(const string &class_name, long nfreq, long nt_unpadded, const array<long,2> &outer,
+static double _checked_sigma(const string &class_name, const GpuTransform::Params &params, const array<long,2> &outer,
                              const array<long,2> &inner, double sigma, const optional<array<long,2>> &lags,
-                             const optional<array<double,2>> &memory, const optional<double> &dt_sample)
+                             const optional<array<double,2>> &memory)
 {
+    params.require_full_resolution_mask(class_name);
+
+    const long nfreq = params.nfreq, nt_unpadded = params.nt_unpadded;
     stringstream ss;
     ss << class_name << ": ";
 
@@ -380,10 +383,6 @@ static double _checked_sigma(const string &class_name, long nfreq, long nt_unpad
         ss << "expected the time constant of 'memory' (seconds) to be positive and finite, got " << (*memory)[0];
     else if (memory && !(((*memory)[1] >= 0.0) && ((*memory)[1] < 1.0)))
         ss << "expected the flagged fraction of 'memory' to be in [0,1), got " << (*memory)[1];
-    else if (memory && !dt_sample)
-        ss << "'memory' needs dt_sample, the length of a time sample in seconds";
-    else if (dt_sample && !((*dt_sample > 0.0) && isfinite(*dt_sample)))
-        ss << "expected dt_sample to be positive and finite, got " << *dt_sample;
     else
         return sigma;
 
@@ -391,17 +390,16 @@ static double _checked_sigma(const string &class_name, long nfreq, long nt_unpad
 }
 
 
-GpuNestedBoxClipper::GpuNestedBoxClipper(long nbeams_, long nfreq_, long nt_unpadded_, long nt_postpadding_,
+GpuNestedBoxClipper::GpuNestedBoxClipper(const Params &params_,
                                          const array<long,2> &outer_, const array<long,2> &inner_, double sigma_,
-                                         const optional<array<long,2>> &lags_, const optional<array<double,2>> &memory_,
-                                         const optional<double> &dt_sample_) :
-    GpuTransform("GpuNestedBoxClipper", nbeams_, nfreq_, nfreq_, nt_unpadded_, nt_postpadding_),
+                                         const optional<array<long,2>> &lags_, const optional<array<double,2>> &memory_) :
+    GpuTransform("GpuNestedBoxClipper", params_),
     outer(outer_),
     inner(inner_),
-    sigma(_checked_sigma(class_name, nfreq_, nt_unpadded_, outer_, inner_, sigma_, lags_, memory_, dt_sample_)),
+    sigma(_checked_sigma(class_name, params_, outer_, inner_, sigma_, lags_, memory_)),
     lags(lags_),
     memory(memory_),
-    dt_sample(dt_sample_),
+    dt_sample(memory_ ? optional<double> (params_.get_dt_sample(class_name)) : nullopt),
     _wrms_kernel(nt_padded, /*niter=*/1, /*iter_sigma=*/0.0, /*two_pass=*/true)
 { }
 
@@ -503,7 +501,6 @@ void GpuNestedBoxClipper::time_selected()
     };
 
     const long F = 1024, U = 4096, P = 1024, T = U + P;
-    const double dt_sample = 0.98304e-3;
     const int niter_timing = 50;
 
     for (long B: {1L, 8L}) {
@@ -527,7 +524,7 @@ void GpuNestedBoxClipper::time_selected()
              << "    two passes over the intensity and the mask = " << (nbytes / 1.0e9) << " GB" << endl;
 
         for (const Setting &s: settings) {
-            GpuNestedBoxClipper c(B, F, U, P, s.outer, s.inner, s.sigma, s.lags, s.memory, dt_sample);
+            GpuNestedBoxClipper c(Params::make_for_timing(B, F, F, U, P), s.outer, s.inner, s.sigma, s.lags, s.memory);
             PipelineContext ctx(c);
             ctx.allocate();
 

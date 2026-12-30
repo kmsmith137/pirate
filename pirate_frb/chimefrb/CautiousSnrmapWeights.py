@@ -9,6 +9,7 @@ import numpy as np
 
 from ..varmap import DetrendedVarianceMap
 from .GpuPythonTransform import GpuPythonTransform
+from .utils import get_search_config
 
 
 # The noise level is averaged over steps of this many samples, and each step gets one set of weights.
@@ -81,19 +82,18 @@ class CautiousSnrmapWeights(GpuPythonTransform):
     In a yaml file (the numbers are those of CHIME)::
 
         class_name: CautiousSnrmapWeights
-        nt_node: 512
-        nfreq_intervals: 6
         guard: true
         dm_min: 13.0
         channel_correlation: [0.187, 0.115, 0.048, 0.015, 0.003, 0.001, 0, 0, 0, 0, 0.001, 0.003, 0.012, 0.042, 0.105, 0.181]
 
-    ``nt_node`` and ``nfreq_intervals`` must be those of the detrender. Otherwise the weights are wrong. This class can't notice
-    it, but :class:`ChimePipelineConfig` refuses such a pipeline file.
+    The variance also depends on the splines of the detrender. They are in the constructor argument ``params``, like those of
+    the detrender itself.
 
     Attributes (read-only). Those per tree are lists of length ``ntrees``:
 
     - ``config`` -- the DedispersionConfig.
-    - ``nt_node``, ``nfreq_intervals`` (int), ``dm_min`` (float) -- the constructor's arguments.
+    - ``nt_node``, ``nfreq_intervals`` (int) -- the splines of the detrender, from ``params``.
+    - ``dm_min`` (float) -- the constructor's argument.
     - ``map`` -- the :class:`~pirate_frb.varmap.DetrendedVarianceMap`, with its arrays in host memory. It has the two
       other arguments.
     - ``ntrees`` (int), ``wt_shapes`` (list of tuple) -- number of trees, shapes of the globals
@@ -106,8 +106,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, *, nt_node,
-                 nfreq_intervals, guard, dm_min, channel_correlation):
+    def __init__(self, params, *, guard, dm_min, channel_correlation):
         """Compute the variance map.
 
         This takes about 3 seconds at CHIME's size, except if the last CautiousSnrmapWeights had the same
@@ -115,16 +114,11 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with ``nbeams = 1``, and ``nt_unpadded`` a multiple of 512.
-            ``nfreq`` and ``nt_unpadded`` must be the channels and the ``time_samples_per_chunk`` of
-            ``dedispersion_config``.
-        dedispersion_config : DedispersionConfig
-            The dedisperser's. Early triggers and any set of subbands are allowed. See
-            :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the requirements.
-        nt_node, nfreq_intervals : int
-            Parameters of the detrender before the dedisperser: distance between two nodes of its time splines, in
-            samples, and number of intervals of its frequency splines.
+        params : GpuTransformParams
+            With ``nbeams = 1``, and ``nt_unpadded`` a multiple of 512. It must have the dedispersion config and the splines of
+            the detrender. ``nfreq`` and ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``. Early
+            triggers and any set of subbands are allowed. See :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the
+            other requirements.
         guard : bool
             Whether to raise the predicted variance by an amount that matters if few channels have most of the noise.
         dm_min : float
@@ -136,12 +130,11 @@ class CautiousSnrmapWeights(GpuPythonTransform):
 
         """
 
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        super().__init__(params)
 
-        want = (1, int(dedispersion_config.get_total_nfreq()), int(dedispersion_config.time_samples_per_chunk))
-        if (nbeams, nfreq, nt_unpadded) != want:
-            raise ValueError(f'CautiousSnrmapWeights: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion'
-                             f' config (one beam only), got ({nbeams}, {nfreq}, {nt_unpadded})')
+        config = get_search_config(params, 'CautiousSnrmapWeights')
+        params.require_detrender('CautiousSnrmapWeights')
+        (nt_unpadded, nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         if nt_unpadded % NT_STEP:
             raise ValueError(f'CautiousSnrmapWeights: expected nt_unpadded to be a multiple of {NT_STEP}, got {nt_unpadded}')
         if not isinstance(guard, bool):
@@ -151,16 +144,16 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         if channel_correlation is not None:
             channel_correlation = [float(x) for x in channel_correlation]
 
-        self.config = dedispersion_config
-        self.nt_node = int(nt_node)
-        self.nfreq_intervals = int(nfreq_intervals)
+        self.config = config
+        self.nt_node = params.detrender_nt_node
+        self.nfreq_intervals = params.detrender_nfreq_intervals
         self.dm_min = float(dm_min)
         self.nsteps = nt_unpadded // NT_STEP
         self.nblocks = 0
 
         # input_freq_descending: channel 0 has the highest frequency, a convention that this class shares with
         # ChimeDedisperser.
-        self.map = _get_map(dedispersion_config, nt_node=self.nt_node, nfreq_intervals=self.nfreq_intervals,
+        self.map = _get_map(config, nt_node=self.nt_node, nfreq_intervals=self.nfreq_intervals,
                             nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, guard=guard,
                             input_freq_descending=True, channel_correlation=channel_correlation)
 
@@ -190,23 +183,17 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         return -(-it0 * (self.nt_unpadded // int(tree.nt_out)) // NT_STEP)
 
 
-    yaml_context_keys = ('dedispersion_config',)
-
     def to_yaml_dict(self):
         rho = self.map.channel_correlation
         rho = None if (rho is None) else rho.tolist()
-        return {'class_name': 'CautiousSnrmapWeights', 'nt_node': self.nt_node, 'nfreq_intervals': self.nfreq_intervals,
-                'guard': self.map.guard, 'dm_min': self.dm_min, 'channel_correlation': rho}
+        return {'class_name': 'CautiousSnrmapWeights', 'guard': self.map.guard, 'dm_min': self.dm_min, 'channel_correlation': rho}
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dedispersion_config=None):
-        """From the yaml form in the class docstring. The reader supplies ``dedispersion_config``."""
-        keys = ['nt_node', 'nfreq_intervals', 'guard', 'dm_min', 'channel_correlation']
+    def from_yaml_dict(cls, d, params):
+        """From the yaml form in the class docstring."""
+        keys = ['guard', 'dm_min', 'channel_correlation']
         cls.check_yaml_keys(d, keys)
-        if dedispersion_config is None:
-            raise ValueError('CautiousSnrmapWeights.from_yaml_dict: needs the dedispersion config (the'
-                             ' dedispersion_config= argument of the reader)')
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dedispersion_config, **{k: d[k] for k in keys})
+        return cls(params, **{k: d[k] for k in keys})
 
 
     def declare_arrays(self, ctx):

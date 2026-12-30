@@ -506,17 +506,15 @@ void GpuSplineDetrender::declare_arrays(PipelineContext &ctx)
 }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                       long nt_postpadding_, long nbins_, double epsilon_) :
-    GpuSplineDetrender(nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nbins_, epsilon_,
-                       _geometry(nfreq_, nt_unpadded_, nt_postpadding_, nbins_))
+GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_) :
+    GpuSplineDetrender(params_, nbins_, epsilon_,
+                       _geometry(params_.nfreq, params_.nt_unpadded, params_.nt_postpadding, nbins_))
 { }
 
 
-GpuSplineDetrender::GpuSplineDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                                       long nt_postpadding_, long nbins_, double epsilon_,
+GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_,
                                        const Geometry &g) :
-    GpuTransform("GpuSplineDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
+    GpuTransform("GpuSplineDetrender", params_),
     nbins(nbins_), epsilon(_checked_epsilon(epsilon_)),
     N_phi(g.N_phi), nfrange(g.nfrange()), channels_per_range(g.channels_per_range),
     _bin_edges(g.bin_edges)
@@ -629,7 +627,7 @@ void GpuSplineDetrender::time_selected()
     const int niter = 20;
 
     for (const TimingConfig &c: configs) {
-        GpuSplineDetrender det(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0, c.nbins, epsilon);
+        GpuSplineDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0), c.nbins, epsilon);
         PipelineContext ctx(det);
         ctx.allocate();
 

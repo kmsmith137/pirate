@@ -46,7 +46,7 @@ import numpy as np
 from . import (AssembledChunk, AssembledChunkReader, BonsaiMaskFiller, ChimePipeline,
                ExamplePythonTransform, GpuPythonTransform, Pipeline, RfiMaskExtractor,
                RfiMaskPipeline)
-from .testutils import ToyClockTransform, ToyStatefulTransform, make_context
+from .testutils import ToyClockTransform, ToyStatefulTransform, make_context, make_params
 from ..core import SlabAllocator
 from ..utils import atomic_print
 from .test_assembled_chunk import Chunk, random_chunk_data
@@ -58,8 +58,8 @@ from .utils import pack_rfi_mask
 class ToyBlockSpy(GpuPythonTransform):
     """Appends (ctx.is_prelude, ctx.iblock) to the list 'seen' in every launch, and does nothing else."""
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    def __init__(self, params):
+        super().__init__(params)
         self.seen = []
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -192,28 +192,28 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
 
     G = (1, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
     if nfreq == nfreq_rfi:
-        outer = [ExamplePythonTransform(*G, sigma=3.0)]
+        outer = [ExamplePythonTransform(make_params(*G), sigma=3.0)]
         if extractor is not None:
-            outer.append(RfiMaskExtractor(*G))
+            outer.append(RfiMaskExtractor(make_params(*G)))
         if toy == 'outer':
-            outer = insert(outer, ToyStatefulTransform(*G, period))
+            outer = insert(outer, ToyStatefulTransform(make_params(*G), period))
         if clock:
-            outer = insert(outer, ToyClockTransform(*G))
+            outer = insert(outer, ToyClockTransform(make_params(*G)))
         return Pipeline(outer)
 
     g = (1, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding)
-    inner = [ExamplePythonTransform(*g, sigma=3.0)]
+    inner = [ExamplePythonTransform(make_params(*g), sigma=3.0)]
     if extractor == 'inner':
-        inner.append(RfiMaskExtractor(*g))
+        inner.append(RfiMaskExtractor(make_params(*g)))
     if toy == 'inner':
-        inner = insert(inner, ToyStatefulTransform(*g, period))
+        inner = insert(inner, ToyStatefulTransform(make_params(*g), period))
     outer = [RfiMaskPipeline(inner, nfreq)]
     if extractor == 'outer':
-        outer.append(RfiMaskExtractor(*G))
+        outer.append(RfiMaskExtractor(make_params(*G)))
     if toy == 'outer':
-        outer = insert(outer, ToyStatefulTransform(*G, period))
+        outer = insert(outer, ToyStatefulTransform(make_params(*G), period))
     if clock:
-        outer = insert(outer, ToyClockTransform(*G))
+        outer = insert(outer, ToyClockTransform(make_params(*G)))
     return Pipeline(outer)
 
 
@@ -231,9 +231,9 @@ def random_filler(rng, chain):
     # with that one.
     tvar = dt_sample * float(np.exp(rng.uniform(np.log(4200.0), np.log(1.0e6))))
     trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
-    seed = int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2))
+    seed = max(1, int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2)))
     G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
-    return BonsaiMaskFiller(*G, dt_sample, tvar, trw, float(rng.uniform(0, 2 * trw)), seed)
+    return BonsaiMaskFiller(make_params(*G, dt_sample=dt_sample, seed=seed), tvar, trw, float(rng.uniform(0, 2 * trw)))
 
 
 def append_filler(chain, filler):
@@ -246,15 +246,8 @@ def append_filler(chain, filler):
 def copy_chain(pipeline):
     """A second, independent copy of a random_chain() chain, made through its yaml form.
 
-    The chain may have a filler at its end (append_filler()). The copy is made with the filler's
-    dt_sample and the chain's seed as the reader context (each is None without a filler, which needs
-    neither)."""
-    last = pipeline.transforms[-1]
-    dt_sample = last.dt_sample if isinstance(last, BonsaiMaskFiller) else None
-    return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.nbeams, pipeline.nfreq, pipeline.nfreq_rfi,
-                                   pipeline.nt_unpadded, pipeline.nt_postpadding,
-                                   classes=[ToyStatefulTransform, ToyClockTransform], dt_sample=dt_sample,
-                                   seed=pipeline.seed)
+    The chain may have a filler at its end (append_filler())."""
+    return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.params, classes=[ToyStatefulTransform, ToyClockTransform])
 
 
 def decode_block(chunks, prescale, reverse=False):
@@ -453,7 +446,7 @@ def check_run(cp, rng, verbose):
            f' filler={filler is not None} chain={pipeline!r}')
 
     # The driver's chain has a spy at the end, which the oracle's copy of 'pipeline' doesn't have.
-    spy = ToyBlockSpy(1, nfreq, nfreq_coarse, U, P)
+    spy = ToyBlockSpy(make_params(1, nfreq, nfreq_coarse, U, P))
     chain = Pipeline([pipeline, spy])
 
     with TempChunkFiles(chunks, rng) as filenames:
@@ -523,11 +516,11 @@ def check_errors(cp, rng):
     (nfreq_coarse, nupfreq, nt_coarse, cpb) = (2, 2, 64, 2)
     nfreq = nfreq_coarse * nupfreq
     nt = 16 * nt_coarse
-    chain = lambda: Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 0)])
+    chain = lambda: Pipeline([RfiMaskExtractor(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0))])
 
     # Construction.
-    _expect_raise(ValueError, ChimePipeline, Pipeline([RfiMaskExtractor(2, nfreq, nfreq_coarse, cpb * nt, 0)]), 1.0)     # nbeams
-    _expect_raise(ValueError, ChimePipeline, Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, cpb * nt + nt)]), 1.0)  # P > U
+    _expect_raise(ValueError, ChimePipeline, Pipeline([RfiMaskExtractor(make_params(2, nfreq, nfreq_coarse, cpb * nt, 0))]), 1.0)     # nbeams
+    _expect_raise(ValueError, ChimePipeline, Pipeline([RfiMaskExtractor(make_params(1, nfreq, nfreq_coarse, cpb * nt, cpb * nt + nt))]), 1.0)  # P > U
     _expect_raise(ValueError, ChimePipeline, chain(), 0.0)                                              # prescale
     _expect_raise(TypeError, ChimePipeline, 'not a chain', 1.0)
     _expect_raise(TypeError, ChimePipeline, chain(), 1.0, stream='not a stream')
@@ -546,8 +539,8 @@ def check_errors(cp, rng):
     _expect_raise(TypeError, ChimePipeline, chain(), 1.0, None)
 
     # Without an extractor of the default name, there are no masks to take.
-    for c in (Pipeline([ExamplePythonTransform(1, nfreq, nfreq, cpb * nt, 0)]),
-              Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 0, 'other_name')])):
+    for c in (Pipeline([ExamplePythonTransform(make_params(1, nfreq, nfreq, cpb * nt, 0))]),
+              Pipeline([RfiMaskExtractor(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0), 'other_name')])):
         pipe = ChimePipeline(c, 1.0)
         assert not pipe.has_rfimask
         _expect_raise(RuntimeError, pipe.get_rfimask)
@@ -567,7 +560,7 @@ def check_errors(cp, rng):
         # A block must start at a whole sample, since the chain gets its absolute time t0: with
         # a filler or without one.
         G = (1, nfreq, nfreq_coarse, cpb * nt, 0)
-        for c in (chain(), Pipeline([RfiMaskExtractor(*G), BonsaiMaskFiller(*G, 1.0e-3, 10.0, 1.0, 1.0, 137)])):
+        for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G)), BonsaiMaskFiller(make_params(*G, dt_sample=1.0e-3, seed=137), 10.0, 1.0, 1.0)])):
             pipe = ChimePipeline(c, 1.0)
             _expect_raise(ValueError, pipe.put_chunk, read(len(chunks) + 2))
             assert pipe.is_stopped
@@ -598,9 +591,9 @@ def check_errors(cp, rng):
 
         # A chain whose mask does not have one channel per coarse channel; one whose postpadding
         # is not a whole number of chunks.
-        pipe = ChimePipeline(Pipeline([RfiMaskExtractor(1, nfreq, nfreq, cpb * nt, 0)]), 1.0)
+        pipe = ChimePipeline(Pipeline([RfiMaskExtractor(make_params(1, nfreq, nfreq, cpb * nt, 0))]), 1.0)
         _expect_raise(ValueError, pipe.put_chunk, read(0))
-        pipe = ChimePipeline(Pipeline([RfiMaskExtractor(1, nfreq, nfreq_coarse, cpb * nt, 32)]), 1.0)
+        pipe = ChimePipeline(Pipeline([RfiMaskExtractor(make_params(1, nfreq, nfreq_coarse, cpb * nt, 32))]), 1.0)
         _expect_raise(ValueError, pipe.put_chunk, read(0))
 
         # Another beam; other parameters; the wrong channel count; metadata only; a partial block.
@@ -721,7 +714,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
 
     chunks = make_chunk_sequence(rng, cpb * nblocks, nfreq_coarse, nupfreq, nt_coarse, ichunk0)
     g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
-    chain = RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0), RfiMaskExtractor(*g)], nfreq)
+    chain = RfiMaskPipeline([ExamplePythonTransform(make_params(*g), sigma=3.0), RfiMaskExtractor(make_params(*g))], nfreq)
 
     d = tempfile.mkdtemp(prefix=f'pirate_rrm_{os.getpid()}_', dir=_SCRATCH_DIR)
     try:
@@ -764,7 +757,7 @@ def test_reproduce_rfimask(iteration=0, rng=None, verbose=False):
         assert status in (0, 2), f'test_reproduce_rfimask: expected exit status 0 or 2, got {status!r}'
         err = run(nfreq, chain)
         assert isinstance(err, ValueError), f'test_reproduce_rfimask: expected a ValueError, got {err!r}'
-        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(*g, sigma=3.0)], nfreq))
+        err = run(nfreq_coarse, RfiMaskPipeline([ExamplePythonTransform(make_params(*g), sigma=3.0)], nfreq))
         assert isinstance(err, ValueError) and ('rfi.yml: the chain has no RfiMaskExtractor' in str(err)), \
             f'test_reproduce_rfimask: expected a ValueError about the missing extractor, got {err!r}'
     finally:

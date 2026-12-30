@@ -49,9 +49,8 @@ namespace chimefrb {
 
 struct GpuStdDevClipper : public GpuClipperBase
 {
-    // (nbeams, nfreq, nt_unpadded + nt_postpadding) is the full-resolution array shape, fixed
-    // at construction (see GpuTransform for the two time lengths). The statistics cover all
-    // nt_padded samples (ClipperBase.hpp).
+    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). The statistics cover all
+    // nt_padded samples (ClipperBase.hpp). No optional member of 'params' is used.
     //
     // Throws on axis == NONE, sigma < 0, or an unsupported warps_per_block, and on
     // everything GpuClipperBase checks: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0;
@@ -68,7 +67,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     // configurations, 4, 8 and 16 are within 0.3% of each other and 32 is up to 0.5%
     // slower, so the default is 16. Do not assume a setting carries over from another
     // chimefrb kernel: the ones built so far have each wanted a different one.
-    GpuStdDevClipper(long nbeams, long nfreq, long nt_unpadded, long nt_postpadding,
+    GpuStdDevClipper(const Params &params,
                      ClipperAxis axis, double sigma, long Df, long Dt, bool two_pass,
                      long warps_per_block = 16);
 

@@ -58,15 +58,13 @@ namespace chimefrb {
 
 struct BonsaiMaskFiller : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding): the geometry, as in GpuTransform;
-    // nt_unpadded must be a multiple of 128 (the kernel's rule). The timescales are in seconds.
+    // Needs Params::dt_sample and Params::seed. nt_unpadded must be a multiple of 128 (the
+    // kernel's rule). The timescales are in seconds.
     //
-    // Throws on whatever GpuTransform throws on, on dt_sample, variance_timescale or
+    // Throws on whatever GpuTransform throws on, on variance_timescale or
     // reweighting_timescale not positive and finite, on prelude_timescale negative or not finite,
     // and if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
-    BonsaiMaskFiller(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                     double dt_sample, double variance_timescale, double reweighting_timescale,
-                     double prelude_timescale, uint64_t seed);
+    BonsaiMaskFiller(const Params &params, double variance_timescale, double reweighting_timescale, double prelude_timescale);
 
     const double dt_sample;
     const double variance_timescale;
@@ -99,7 +97,7 @@ struct BonsaiMaskFiller : public GpuTransform
     // (MaskFillingJointDetrender): the checks on nt_unpadded and the times, the two rates (var_weight
     // is checked), and launch()'s checks on beam_ids and t0. They throw std::runtime_error, with
     // messages prefixed by 'class_name'. checked_dt_sample() returns dt_sample.
-    static double checked_dt_sample(const std::string &class_name, long nt_unpadded, double dt_sample, double variance_timescale,
+    static double checked_dt_sample(const std::string &class_name, const Params &params, double variance_timescale,
                                     double reweighting_timescale, double prelude_timescale);
     static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);
     static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);

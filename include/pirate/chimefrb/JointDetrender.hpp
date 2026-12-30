@@ -25,8 +25,8 @@ struct JointDetrender : public JointFitTransform
     //
     // See JointFitTransform for the other arguments. The default iteration limit is 16, or 64 with weights: with few good
     // channels, a fit with weights can need more than 16 iterations.
-    JointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding, long nt_node, long nfreq_intervals,
-                   const std::optional<std::string> &weights = std::nullopt, const JointSplineFitSettings &settings = {});
+    JointDetrender(const Params &params, const std::optional<std::string> &weights = std::nullopt,
+                   const JointSplineFitSettings &settings = {});
 
     const std::optional<std::string> weights;
 

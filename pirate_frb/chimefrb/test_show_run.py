@@ -256,7 +256,7 @@ def test_show_run_pirate(iteration=0, rng=None):
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        toy = toy_class(chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding, config,
+        toy = toy_class(chain.params.replace(dedispersion_config=config),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     tmp = _scratch_dir('show_run_pirate')
     try:

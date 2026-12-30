@@ -23,9 +23,14 @@ default_files:
   dedispersion: dedisperser_sb2_et_wt16.yml
 
 # Samples per block (4.03 seconds), the time_samples_per_chunk of the dedispersion file. And samples after the block that
-# the chain also sees: at least nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
+# the chain also sees: at least detrender_nt_node = 512, for the spline fits, and a multiple of the 1024 samples in a data file.
 nt_unpadded: 4096
 nt_postpadding: 1024
+
+# The splines that the detrenders subtract, the one below and the one in the rfi file. The variance estimates and the weights
+# depend on them too.
+detrender_nt_node: 512                  # samples between the nodes of the splines in time
+detrender_nfreq_intervals: 6            # intervals of the splines in frequency
 
 # (There is no seed: no transform draws random numbers.)
 transforms:
@@ -36,7 +41,6 @@ transforms:
 # Estimates the noise variance V, and the weights W = (f/f_mid)^alpha / V. W = 0 where V is not reliable. Changes neither the
 # data nor the mask. Creates V and W.
 - class_name: AspirationalVarianceEstimator
-  nt_lookback: 512                      # V and W start this many samples before the block. Must be nt_node of the detrender
   max_drift: 0.5                        # fastest change of the noise by a source in the beam, as a fraction per second
   max_sigma: 0.15                       # W = 0 if the relative error of V is this large
   min_V_local: 0.1                      # W = 0 if V is less than this times the median within 12.5 MHz (dead channels)
@@ -46,14 +50,10 @@ transforms:
 
 # Subtracts smooth splines in time and in frequency, fitted together with weights W, and multiplies the result by W.
 - class_name: JointDetrender
-  nt_node: 512                          # samples between the nodes of the splines in time
-  nfreq_intervals: 6                    # intervals of the splines in frequency
   weights: W                            # the name of the weights
 
 # The peak finder's weights, from the RFI mask, V and W. Computes its tables when the pipeline starts (about 10 s).
 - class_name: AspirationalSnrmapWeights
-  nt_node: 512                          # nt_node and nfreq_intervals must be those of the detrender (this is checked)
-  nfreq_intervals: 6
   min_neff: 0.1                         # don't search with less than this fraction of a subband's channels
   # The noise in the channels F and F+16 is correlated, because of CHIME's channelizer. The coefficients depend on the position
   # of F in its coarse channel, F mod 16 = 0, ..., 15. F=0 is the highest frequency.

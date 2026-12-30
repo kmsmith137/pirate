@@ -91,7 +91,7 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
 
 
 // Checks the parameters that are not checked elsewhere. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, double dt_sample, double variance_timescale,
+static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double variance_timescale,
                                  double variance_correction, double prelude_timescale)
 {
     // Written so that NaN fails.
@@ -102,25 +102,22 @@ static double _checked_dt_sample(const string &class_name, double dt_sample, dou
             throw runtime_error(ss.str());
         }
     };
-    check("dt_sample (the length of a time sample, in seconds)", dt_sample, dt_sample > 0.0, "positive");
     check("variance_timescale", variance_timescale, variance_timescale > 0.0, "positive");
     check("variance_correction", variance_correction, variance_correction > 0.0, "positive");
     check("prelude_timescale", prelude_timescale, prelude_timescale >= 0.0, ">= 0");
-    return dt_sample;
+    return params.get_dt_sample(class_name);
 }
 
 
 CautiousVarianceEstimator::CautiousVarianceEstimator(
-    long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_,
-    long nt_node_, long nfreq_intervals_, double variance_timescale_, double variance_correction_,
-    double prelude_timescale_, const JointSplineFitSettings &settings_) :
-    JointFitTransform("CautiousVarianceEstimator", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-                      nfreq_intervals_, settings_, /*num_joint_fits=*/1),
-    dt_sample(_checked_dt_sample(class_name, dt_sample_, variance_timescale_, variance_correction_, prelude_timescale_)),
+    const Params &params_, double variance_timescale_, double variance_correction_, double prelude_timescale_,
+    const JointSplineFitSettings &settings_) :
+    JointFitTransform("CautiousVarianceEstimator", params_, settings_, /*num_joint_fits=*/1),
+    dt_sample(_checked_dt_sample(class_name, params_, variance_timescale_, variance_correction_, prelude_timescale_)),
     variance_timescale(variance_timescale_),
     variance_correction(variance_correction_),
     prelude_timescale(prelude_timescale_),
-    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_))
+    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale_))
 { }
 
 

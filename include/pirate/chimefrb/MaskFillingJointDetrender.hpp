@@ -24,13 +24,13 @@ namespace chimefrb {
 
 struct MaskFillingJointDetrender : public JointFitTransform
 {
-    // The first arguments, nt_node, nfreq_intervals, seed and settings: see JointFitTransform.
-    // dt_sample, the three timescales (seconds): see BonsaiMaskFiller.hpp.
+    // Needs the splines, Params::dt_sample and Params::seed.
+    //
+    // The three timescales (seconds): see BonsaiMaskFiller.hpp.
     // mask_fill_variance_floor: 'floor' above, in (0, 1].
-    MaskFillingJointDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                              double dt_sample, long nt_node, long nfreq_intervals, double variance_timescale,
-                              double reweighting_timescale, double prelude_timescale,
-                              double mask_fill_variance_floor, uint64_t seed, const JointSplineFitSettings &settings = {});
+    // settings: see JointFitTransform.
+    MaskFillingJointDetrender(const Params &params, double variance_timescale, double reweighting_timescale, double prelude_timescale,
+                              double mask_fill_variance_floor, const JointSplineFitSettings &settings = {});
 
     const double dt_sample;
     const double variance_timescale;

@@ -22,8 +22,8 @@ class GpuPythonTransform(GpuTransform):
     the data after them, which the chain sees as context (see :class:`GpuTransform`). To write one::
 
         class MyTransform(GpuPythonTransform):
-            def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau):
-                super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+            def __init__(self, params, tau):
+                super().__init__(params)
                 self.tau = float(tau)
 
             def declare_arrays(self, ctx):      # not needed for a transform without arrays
@@ -38,11 +38,18 @@ class GpuPythonTransform(GpuTransform):
                 return {'class_name': 'MyTransform', 'tau': self.tau}
 
             @classmethod
-            def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+            def from_yaml_dict(cls, d, params):
                 cls.check_yaml_keys(d, ['tau'])
-                return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, tau=d['tau'])
+                return cls(params, tau=d['tau'])
 
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
+
+    **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`GpuTransformParams`. It has
+    what the transforms of a chain have in common: the size of the block, the length of a time sample, the dedispersion config, the splines
+    of the detrender, and the random seed. It is afterwards available as ``self.params``. (``self.nbeams`` etc. are
+    shortcuts.) All but the size of the block can be missing, so a transform that needs one of the others checks it, for
+    example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
+    the keys of its yaml form.
 
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
     :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
@@ -90,15 +97,7 @@ class GpuPythonTransform(GpuTransform):
         ChimePipelineConfig.from_files('my_pipeline.yml').build_chain(classes=[MyTransform])
 
     or, if it is in a file of its own, on the command line: ``pirate_frb cfrb run_acq my_pipeline.yml
-    --module my_transform.py ...``. A transform
-    whose factory needs a value that its yaml dict does not hold -- the length of a time sample
-    ``dt_sample``, the pipeline's random ``seed``, or the
-    ``dedispersion_config`` (a DedispersionConfig) -- names it in the
-    class attribute ``yaml_context_keys`` and takes it as a keyword argument of
-    ``from_yaml_dict()``, which must refuse None (the reader passes None when it was not given
-    the value), with a message that says where the value comes from; one that draws random
-    numbers also returns its seed from a ``seed`` property (see :class:`GpuTransform` and
-    ``pirate_frb.chimefrb.utils``).
+    --module my_transform.py ...``.
 
     There is no ``from_json_dict`` unless the transform has a legacy counterpart, which only
     :class:`RfiMaskExtractor` (the old ``mask_counter``) does. ``pirate_frb.chimefrb.utils``
@@ -115,34 +114,32 @@ class GpuPythonTransform(GpuTransform):
 
     Attributes (read-only):
 
+    - ``params`` (:class:`GpuTransformParams`) -- the constructor's argument.
     - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
-      from the constructor; ``nt_padded`` -- the arrays' time length, ``nt_unpadded + nt_postpadding``.
+      from ``params``; ``nt_padded`` -- the arrays' time length, ``nt_unpadded + nt_postpadding``.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
     """
 
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+    def __init__(self, params):
         """Create the base of a transform. A subclass's ``__init__`` calls this first.
 
         Parameters
         ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry ``launch()`` will be given: the intensity has shape (nbeams, nfreq,
-            nt_padded), and the RFI mask (nbeams, nfreq_rfi, nt_padded//32), where ``nt_padded =
+        params : GpuTransformParams
+            ``launch()`` will be given an intensity of shape (nbeams, nfreq,
+            nt_padded), and an RFI mask of shape (nbeams, nfreq_rfi, nt_padded//32), where ``nt_padded =
             nt_unpadded + nt_postpadding``. ``nbeams``, ``nfreq`` and ``nfreq_rfi`` are >= 1,
             ``nfreq`` is a multiple of ``nfreq_rfi``, ``nt_unpadded`` a positive multiple of 32,
-            and ``nt_postpadding`` a multiple of 32 (0 allowed). There is no default for
-            ``nt_postpadding``.
+            and ``nt_postpadding`` a multiple of 32 (0 allowed).
 
         Raises
         ------
         RuntimeError
-            On a geometry that breaks those rules.
+            On parameters that break those rules.
         """
-        # The C++ base class also takes the class name, which prefixes its messages. Everything
-        # after nfreq_rfi goes by keyword: four adjacent integers are easy to swap.
-        super().__init__(type(self).__name__, nbeams, nfreq, nfreq_rfi, nt_unpadded=nt_unpadded,
-                         nt_postpadding=nt_postpadding)
+        # The C++ base class also takes the class name, which prefixes its messages.
+        super().__init__(type(self).__name__, params)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         """The computation, defined by the subclass.
@@ -168,8 +165,8 @@ class GpuPythonTransform(GpuTransform):
         raise NotImplementedError(f'{type(self).__name__} must define to_yaml_dict(); see GpuPythonTransform')
 
     @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+    def from_yaml_dict(cls, d, params):
+        """The inverse of :meth:`to_yaml_dict`, with the given :class:`GpuTransformParams`.
 
         Defined by the subclass (see the class docstring)."""
         raise NotImplementedError(f'{cls.__name__} must define from_yaml_dict(); see GpuPythonTransform')

@@ -15,7 +15,7 @@ The yaml form and the arguments are tested in test_joint_fit_transform.py.
 import numpy as np
 
 from . import CautiousVarianceEstimator, JointSplineFitSettings, ReferenceCautiousVarianceEstimator
-from .joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, random_stream
+from .joint_fit_testutils import EPS32, LARGE_EVERY, NUM_STREAMS, check_stream, geometry_params, random_stream
 from .test_bonsai_mask_filling_kernel import TOL_VD, random_state
 from .test_mask_filling_joint_detrender import random_rates
 from .testutils import default_rng
@@ -32,11 +32,11 @@ OWN_TOL = 1.0e-3
 def check_kernels(rng, large=False, measure=None):
     """A random stream, with a random correction. In a tenth of the draws, it makes many sums overflow."""
     s = random_stream(rng, large=large)
-    (*g, h, nf) = s.geometry
-    (B, F, C, U, P) = g
+    (B, F, C, U, P, h, nf) = s.geometry
     correction = float(rng.uniform(0.5, 2.0)) if (rng.uniform() < 0.9) else OVERFLOW_CORRECTION
     (dt, var_weight) = (1.0e-3, random_rates(rng)[0])
-    t = CautiousVarianceEstimator(*g, dt, h, nf, dt * (32.0 / var_weight)**1.5, correction, 0.0, settings=JointSplineFitSettings(max_iterations=s.max_iterations))
+    t = CautiousVarianceEstimator(geometry_params(s.geometry, dt_sample=dt), dt * (32.0 / var_weight)**1.5, correction, 0.0,
+                                  settings=JointSplineFitSettings(max_iterations=s.max_iterations))
     assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
     state = np.stack([random_state(rng, x)[:2] for x in s.sigma])
 

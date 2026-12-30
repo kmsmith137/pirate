@@ -143,19 +143,17 @@ static double _checked_floor(double x)
 
 
 MaskFillingJointDetrender::MaskFillingJointDetrender(
-    long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_,
-    long nt_node_, long nfreq_intervals_, double variance_timescale_, double reweighting_timescale_,
-    double prelude_timescale_, double mask_fill_variance_floor_, uint64_t seed_, const JointSplineFitSettings &settings_) :
-    JointFitTransform("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-                      nfreq_intervals_, settings_, /*num_joint_fits=*/2, seed_),
-    dt_sample(BonsaiMaskFiller::checked_dt_sample(class_name, nt_unpadded_, dt_sample_, variance_timescale_,
-                                                  reweighting_timescale_, prelude_timescale_)),
+    const Params &params_, double variance_timescale_, double reweighting_timescale_, double prelude_timescale_,
+    double mask_fill_variance_floor_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("MaskFillingJointDetrender", params_, settings_, /*num_joint_fits=*/2, /*uses_noise=*/true),
+    dt_sample(BonsaiMaskFiller::checked_dt_sample(class_name, params_, variance_timescale_, reweighting_timescale_,
+                                                  prelude_timescale_)),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
     prelude_timescale(prelude_timescale_),
     mask_fill_variance_floor(_checked_floor(mask_fill_variance_floor_)),
-    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_)),
-    w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample_, reweighting_timescale_))
+    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample, variance_timescale_)),
+    w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample, reweighting_timescale_))
 {
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 }

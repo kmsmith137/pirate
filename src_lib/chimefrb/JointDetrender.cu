@@ -10,10 +10,9 @@ namespace chimefrb {
 #endif
 
 
-JointDetrender::JointDetrender(long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, long nt_node_,
-                               long nfreq_intervals_, const optional<string> &weights_, const JointSplineFitSettings &settings_) :
-    JointFitTransform("JointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
-                      settings_, /*num_joint_fits=*/1, /*seed=*/nullopt, /*default_max_iterations=*/(weights_ ? 64 : 16)),
+JointDetrender::JointDetrender(const Params &params_, const optional<string> &weights_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("JointDetrender", params_, settings_, /*num_joint_fits=*/1, /*uses_noise=*/false,
+                      /*default_max_iterations=*/(weights_ ? 64 : 16)),
     weights(weights_)
 { }
 

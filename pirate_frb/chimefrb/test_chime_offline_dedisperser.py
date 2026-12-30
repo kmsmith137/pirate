@@ -82,7 +82,7 @@ import weakref
 import numpy as np
 
 from ..utils import atomic_print
-from .testutils import ToyCautiousWeights, ToySnrmapWeights, default_rng as _default_rng
+from .testutils import ToyCautiousWeights, ToySnrmapWeights, default_rng as _default_rng, make_params
 
 
 def random_search_config(rng):
@@ -119,7 +119,7 @@ def random_search_config(rng):
             config.validate()
             if min(int(p.dd_rank) for p in DedispersionPlan(config).stage2_dd_kernel_params) < 3:
                 continue
-            ChimeDedisperser(1, nfreq, nfreq_coarse, cpb * nt, 0, config)
+            ChimeDedisperser(make_params(1, nfreq, nfreq_coarse, cpb * nt, 0, config=config))
             # BonsaiSnrmapWeights' defaults (8 DM bins, nclip0 = 32).
             ad = ChimeTreeAdapter(config)
             ChimeTransferMatrix(config, nfreq_bins=1, nclip=ad.nclip)
@@ -169,7 +169,7 @@ def _draw_case(rng):
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)
 
     prescale = float(rng.choice([1.0, 1.0e-4, rng.uniform(0.01, 100.0)]))
-    seed = int(rng.integers(0, 1 << 62))
+    seed = int(rng.integers(1, 1 << 62))
     return (config, chain, chunks, nblocks, prescale, seed)
 
 
@@ -183,7 +183,7 @@ def with_filler(config, chain, tau, seed, prelude_timescale=None):
     from .test_chime_pipeline import append_filler
     G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
     ptau = tau if (prelude_timescale is None) else prelude_timescale
-    return append_filler(chain, BonsaiMaskFiller(*G, config.time_sample_ms * 1e-3, 200.0, tau, ptau, seed))
+    return append_filler(chain, BonsaiMaskFiller(make_params(*G, config=config, seed=seed), 200.0, tau, ptau))
 
 
 def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
@@ -200,7 +200,7 @@ def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
     if dedisperse:
         transforms.append({'class_name': 'ChimeDedisperser', 'output_variance': (toy is None),
                            'normalized_mean_square': isinstance(toy, ToyCautiousWeights)})
-    return make_pipeline_config(rng, transforms, chain.nt_unpadded, chain.nt_postpadding, chain.seed, config)
+    return make_pipeline_config(rng, transforms, chain.nt_unpadded, chain.nt_postpadding, chain.params.seed, config)
 
 
 def _mask_diff(new, saved, reverse):
@@ -325,8 +325,8 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
     G = (1, nfreq, nfreq_rfi, ntime, 0)
     cautious = isinstance(toy, ToyCautiousWeights)
-    cd = ChimeDedisperser(*G, config, normalized_mean_square=cautious)
-    source = ToyGlobalSource(*G, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    cd = ChimeDedisperser(make_params(*G, config=config), normalized_mean_square=cautious)
+    source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
     dd_chain = Pipeline([source, cd])
     ctx = make_context(dd_chain)
     rfi_mask = cp.zeros((1, nfreq_rfi, ntime // 32), dtype=cp.uint32)      # not used
@@ -639,7 +639,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        toy = toy_class(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config,
+        toy = toy_class(make_params(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config=config),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     new = lambda chain, **kw: ChimeOfflineDedisperser(search_config(rng, config, chain, nfreq_bins, toy, **kw),
                                                       classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,

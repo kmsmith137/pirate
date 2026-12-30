@@ -67,7 +67,7 @@ from ..core import BumpAllocator, CudaStreamPool
 from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, random_nt_postpadding
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, random_nt_postpadding, make_params
 
 
 # sb_out tolerance (epsabs and epsrel, in the sense of ksgpu.assert_arrays_equal()): the default
@@ -182,8 +182,8 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
     def new_chain(nt_postpadding, **kwds):
         """Returns (the toy transform that creates the weights, ChimeDedisperser, their chain, its context)."""
         G = (1, nfreq, 1, nt_in, nt_postpadding)
-        cd = ChimeDedisperser(*G, config, **kwds)
-        source = ToyGlobalSource(*G, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+        cd = ChimeDedisperser(make_params(*G, config=config), **kwds)
+        source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
         chain = Pipeline([source, cd])
         return (source, cd, chain, make_context(chain))
 
@@ -465,9 +465,9 @@ def _test_constructor_rejects(good_config, rng):
 
     G = _geometry(good_config)
     for bad in ((2,) + G[1:], (1, 2*G[1]) + G[2:], G[:3] + (G[3] + 32, 0)):
-        _expect_raise(ValueError, ChimeDedisperser, *bad, good_config, match='dedispersion config')
+        _expect_raise(ValueError, ChimeDedisperser, make_params(*bad, config=good_config), match='dedispersion config')
     if G[3] % 512:
-        _expect_raise(RuntimeError, ChimeDedisperser, *G, good_config, normalized_mean_square=True, match='multiple of 512')
+        _expect_raise(RuntimeError, ChimeDedisperser, make_params(*G, config=good_config), normalized_mean_square=True, match='multiple of 512')
 
     base, expected = good_config, []
     if rng.uniform() < 0.5:
@@ -509,7 +509,7 @@ def _test_constructor_rejects(good_config, rng):
         return
 
     try:
-        ChimeDedisperser(*_geometry(config), config)
+        ChimeDedisperser(make_params(*_geometry(config), config=config))
     except RuntimeError as e:
         msg = str(e)
         missing = [k for k in expected if k not in msg]
@@ -531,7 +531,7 @@ def _test_device(config):
     if ndev < 2:
         return
     with cp.cuda.Device((here + 1) % ndev):
-        cd = ChimeDedisperser(*_geometry(config), config)
+        cd = ChimeDedisperser(make_params(*_geometry(config), config=config))
     _expect_raise(RuntimeError, PipelineContext, cd, match='CUDA device')
 
 
@@ -685,8 +685,8 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
     npieces = nt // 512
 
     G = _geometry(config)
-    cd = ChimeDedisperser(*G, config, output_variance=True, normalized_mean_square=True)
-    source = ToyGlobalSource(*G, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    cd = ChimeDedisperser(make_params(*G, config=config), output_variance=True, normalized_mean_square=True)
+    source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
     chain = Pipeline([source, cd])
     ctx = make_context(chain)
 
@@ -732,7 +732,7 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
         d = yaml.safe_load(CHIME_CONFIG_YAML['dedisperser_nosb.yml'])
         d['primary_trees'] = 6 * [d['primary_trees'][-1]]
         c = DedispersionConfig.from_yaml_string(yaml.safe_dump(d))
-        _expect_raise(RuntimeError, ChimeDedisperser, *_geometry(c), c, normalized_mean_square=True, match='downsampled in time by 32')
+        _expect_raise(RuntimeError, ChimeDedisperser, make_params(*_geometry(c), config=c), normalized_mean_square=True, match='downsampled in time by 32')
 
 
 ####################################   by hand, CHIME size   ####################################

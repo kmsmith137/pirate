@@ -14,7 +14,7 @@ yaml files describe it:
 
 | kind | what it has | files |
 |---|---|---|
-| **pipeline file** | the list of transforms, the length of a block, the random seed | `pipeline_*.yml` |
+| **pipeline file** | the list of transforms, the length of a block, the splines of the detrender, the random seed | `pipeline_*.yml` |
 | **rfi file** | the RFI removal: a long list of clippers, kept in a file of its own | `rfi_*.yml` |
 | **dedispersion file** | the dedisperser's configuration: trees, frequency subbands, sample length | `dedisperser_*.yml` |
 
@@ -106,15 +106,19 @@ says how they were tested, and what they cost: some bright pulses, and most of t
    detrenders: a `GpuPolynomialDetrender`, followed by a `GpuSplineDetrender`. Replace the two lines by this one:
 
    ```
-   - {class_name: JointDetrender, nt_node: 512, nfreq_intervals: 6, weights: null}
+   - {class_name: JointDetrender, weights: null}
    ```
 
-   It fits smooth splines in time and in frequency together, where the two old detrenders work one after the other. The
-   parameters are chosen to remove nearly the same signals as the old ones:
+   It fits smooth splines in time and in frequency together, where the two old detrenders work one after the other. The splines are
+   not in this file. They are given at the root of the pipeline file, for all detrenders of the pipeline, and are
+   chosen to remove nearly the same signals as the old ones:
 
-   - `nt_node: 512`, the distance between the nodes of the splines in time, in samples. A slow variation in time is then
+   - `detrender_nt_node: 512`, the distance between the nodes of the splines in time, in samples. A slow variation in time is then
      suppressed by half (in power) at the same frequency as by the old polynomials (degree 4, on 1024 samples), within 1%.
-   - `nfreq_intervals: 6`: the splines in frequency are those of the old spline detrender (`nbins: 6`).
+   - `detrender_nfreq_intervals: 6`: the splines in frequency are those of the old spline detrender (`nbins: 6`).
+
+   The parameter in the file:
+
    - `weights: null`: all good samples count the same.
 
 2. At the end of the list, insert four lines before the `RfiMaskExtractor`, in this order:
@@ -148,9 +152,9 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 |---|---|---|
 | root | `nt_unpadded: 4096` | the block of the old search: its clippers work on 4096 samples |
 | | `nt_postpadding: 1024` | see "What must be changed together" |
-| | `seed: 0` | arbitrary. It selects the noise that replaces masked samples |
-| `MaskFillingJointDetrender` | `nt_node`, `nfreq_intervals` | the same numbers, for the same reasons, as for the `JointDetrender` in the rfi file |
-| | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
+| | `detrender_nt_node: 512`, `detrender_nfreq_intervals: 6` | the splines of the `MaskFillingJointDetrender` and of the `JointDetrender` in the rfi file. See `rfi_21_03_07_nested_box.yml` for the reasons |
+| | `seed: 137` | arbitrary, but not 0. It selects the noise that replaces masked samples |
+| `MaskFillingJointDetrender` | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
 | | `prelude_timescale: 400.0` | equal to `reweighting_timescale`: the weights take this long to settle at the start of a run |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
@@ -221,7 +225,7 @@ following places.
 
 | entry | parameter | where the value comes from |
 |---|---|---|
-| the first three | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
+| root | everything | as in `pipeline_fake_bonsai.yml` |
 | `CautiousVarianceEstimator` | `variance_timescale: 200.0` | as in `pipeline_fake_bonsai.yml`. V is averaged over 3.4 seconds |
 | | `variance_correction: 1.0044` | the baseline fit removes a little noise, so that V would be too low. Measured in 12 beams, with these two spline parameters |
 | | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
@@ -258,9 +262,8 @@ numbers come from the following places.
 
 | entry | parameter | where the value comes from |
 |---|---|---|
-| `JointDetrender`, `AspirationalSnrmapWeights` | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
-| `AspirationalVarianceEstimator` | `nt_lookback: 512` | must be equal to `nt_node` |
-| | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
+| root | everything | as in `pipeline_fake_bonsai.yml`, but no `seed` |
+| `AspirationalVarianceEstimator` | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
 | | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
 | | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
 | | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
@@ -307,20 +310,21 @@ needs one weight per 64 trial DMs, and says so.
   files `rfi_21_03_07_*.yml`. The date in the name says that these are CHIME's settings of that day. For other settings, e.g. those of today's
   telescope, make a new file with another name.
 - **`nt_postpadding`** must be a multiple of the 1024 samples in a data file, and at most `nt_unpadded`. With a joint detrender, in the
-  pipeline file OR in the rfi file, it must also be a multiple of its `nt_node`, and not 0.
+  pipeline file OR in the rfi file, it must also be a multiple of `detrender_nt_node`, and not 0.
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
   on, so another value changes the RFI removal.
 - **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three fake-bonsai pipelines).
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
-- **`nt_node` and `nfreq_intervals`** must be the same in all transforms of a pipeline file that have them. This is checked when the file is
-  read. (The rfi file is separate.) If you change them in `pipeline_cautious.yml`, then `variance_correction` must be measured again.
-- **`nt_lookback`** in `pipeline_aspirational.yml` must be equal to `nt_node` (the test below checks this). The file `loss_correction` is only valid for these values, and for the
+- **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
+  also the detrender in the rfi file. So another value changes the RFI removal too.
+  And two other things were measured for one choice of these numbers. With other values, `variance_correction` in `pipeline_cautious.yml` must be
+  measured again. And the file `loss_correction` in `pipeline_aspirational.yml` is only valid for these values, and for the
   trees and subbands of `dedisperser_sb2_et_wt16.yml`. For others, `AspirationalSnrmapWeights` refuses it: make a new file, or set it to `null`.
 - **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
-- **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Except for the
-  splines (see above), nothing checks that the two agree. So say it in a comment in the file, next to both.
+- **If a transform depends on a parameter of another one,** then it should be a key at the root of the pipeline file, like the splines and the
+  seed, so that the two can't disagree. (This needs a new member of `GpuTransform::Params`, see `notes/chimefrb.md`.)
 - **The sample length** is only in the dedispersion file (`time_sample_ms`).
 - **The GPU memory** of the three fake-bonsai pipelines is in `_CHAIN_NBYTES` in `pirate_frb/chimefrb/test_pipeline.py`. If a pipeline needs more
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in

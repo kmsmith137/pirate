@@ -27,21 +27,20 @@ namespace chimefrb {
 
 struct CautiousDetrender : public JointFitTransform
 {
-    // The first arguments, nt_node, nfreq_intervals, seed and settings: see JointFitTransform.
-    // dt_sample, n_out_timescale: in seconds. The latter is the time constant of the running averages, positive.
+    // Needs all optional members of 'params': the splines, dt_sample, the seed, and the dedispersion config (for freq_range, which
+    // only matters if spectral_index is not 0).
+    //
+    // n_out_timescale: time constant of the running averages, in seconds, positive.
     // mask_fill_variance_floor: 'floor' above, in (0, 1].
-    // freq_range: (lowest, highest) frequency of the band, in MHz. It is divided into nfreq equal channels, and channel 0 has
-    //   the HIGHEST frequency, as in CHIME's data. Only matters if spectral_index is not 0.
-    CautiousDetrender(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding, double dt_sample,
-                      long nt_node, long nfreq_intervals, double n_out_timescale, double mask_fill_variance_floor,
-                      double spectral_index, std::pair<double,double> freq_range, uint64_t seed,
+    // settings: see JointFitTransform.
+    CautiousDetrender(const Params &params, double n_out_timescale, double mask_fill_variance_floor, double spectral_index,
                       const JointSplineFitSettings &settings = {});
 
     const double dt_sample;
     const double n_out_timescale;
     const double mask_fill_variance_floor;
     const double spectral_index;
-    const std::pair<double,double> freq_range;
+    const std::pair<double,double> freq_range;   // (lowest, highest), in MHz. Channel 0 has the HIGHEST frequency.
 
     // Derived in the constructor.
     const double kappa;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)

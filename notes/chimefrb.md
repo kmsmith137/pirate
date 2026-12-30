@@ -74,45 +74,49 @@ transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says wha
 transforms: `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
-paragraphs), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
+paragraphs), the member `params` (below), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
 `launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; `__repr__`; and
-three declarations with defaults that a transform overrides if it needs to (`yaml_context_keys`, `seed`
-and `prelude_timescale`, below). A transform written in python subclasses
+the attribute `prelude_timescale` (below), with a default that a transform overrides if it needs to. A transform written in python subclasses
 `GpuPythonTransform` (`pirate_frb/chimefrb/GpuPythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
 One that RUNS other transforms subclasses `GpuContainerBase` one level further down (the
 two pipeline classes are those): it supplies what they share, and it is the class the
 readers in `pirate_frb/chimefrb/utils.py` test in order to pass the extra `classes`
-argument, and the whole reader context (below), down to a container's factory. That file
+argument down to a container's factory. That file
 states the whole interface. A newly
-ported transform should follow it (constructor: geometry first, then the semantic
+ported transform should follow it (constructor: `params` first, then the semantic
 parameters in the old code's order, then performance knobs; the class name passed to the
 base is what prefixes its error messages), and only transforms
 with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` converts
 the RFI removal of an old json chain to yaml.
 
+**Common parameters.** What the transforms of a chain have in common is in one struct, `GpuTransform::Params` (python:
+`GpuTransformParams`), the first constructor argument of every transform. It has the geometry of the block, and
+optional parts: `dt_sample`, the length of a time sample in seconds; the dedispersion config, which also has the frequencies of the
+channels; the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`); and the random `seed`. A
+parameter belongs there if it would be a bug for two transforms to disagree about it. For example, the transform that predicts the
+variance of the output must know the detrender's splines, and with other ones its weights would be wrong. Everything else is an
+ordinary constructor argument. If the RFI removal has a joint detrender too, then it has the same splines. A transform that needs an optional part refuses to be constructed without it. A container refuses
+transforms with different params, and an `RfiMaskPipeline` runs its transforms with `nfreq = nfreq_rfi`.
+
 A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
-and `nt_postpadding` (below), and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
+and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
 entry `class_name: RfiMaskPipeline` (without `transforms`) in that list. The *dedispersion file* is a `DedispersionConfig`.
 `configs/chimefrb/README.md` says what the files in `configs/chimefrb/` are, and how to make and change them.
 `ChimePipelineConfig` reads the three files and builds the chain. The commands are `pirate_frb cfrb run_acq`, which searches
 saved data with a pipeline; `time_pipeline`, which times one on random data; and `reproduce_rfimask`, which runs an rfi file
 alone and compares its masks with the saved ones.
 
-The yaml form of a transform doesn't have the block's geometry, or the other values that are the same for the whole
-pipeline. Its factory gets the geometry as arguments, and three other values as keyword arguments (the "reader
-context"): `dt_sample`, the length of a time sample in seconds; `seed`; and `dedispersion_config`. The reader passes each transform
-the ones that its class names in `yaml_context_keys`, and passes a container all of them, to forward. In a pipeline, the number of
-channels and `dt_sample` come from the dedispersion file. To read an rfi file alone, the caller gives all of them
-(`RfiMaskPipeline.read_yaml_file(path, nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096, nt_postpadding=1024,
-dt_sample=0.00098304)` for CHIME). A factory that needs a value refuses a missing one. A pipeline file with a `seed` is
-refused if none of its transforms draws random numbers.
+The yaml form of a transform doesn't have what is in its `params`. Its factory gets them as an argument,
+`from_yaml_dict(d, params)`. In a pipeline, they come from the root of the pipeline file and from the dedispersion file. To read an rfi
+file alone, the caller makes them: `RfiMaskPipeline.read_yaml_file(path, params)`. The dedispersion file has the
+sample length, and `ChimePipelineConfig` makes `dt_sample` from it. A seed of 0 means "no seed", and is not allowed in a file.
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
@@ -128,7 +132,7 @@ instead, but on CHIME's data that makes no difference: in the files we have, the
 of a coarse channel are always masked together, and the old chain ran its clippers and its
 bad-channel mask at 1024 channels too (`notes/chimefrb.tex`, the "Pirate notes" of sections
 2-5). The clippers need the mask at the resolution of the intensity (`nfreq == nfreq_rfi`), as
-in the old chain, where they all ran at 1024 channels; their yaml and json factories raise
+in the old chain, where they all ran at 1024 channels; their constructors raise an exception
 otherwise.
 
 The time axis of a block has two parts: `nt_unpadded` samples, the block proper, followed by
@@ -285,10 +289,9 @@ In a pipeline file, the filler's element holds bonsai's two timescales, `varianc
 `reweighting_timescale` (200 and 400 s in CHIME's production config), and `prelude_timescale`,
 the time a driver that starts from zeroed estimates should run the chain before using its output
 (400 s, normally equal to the reweighting timescale: see `ChimeOfflineDedisperser` below; a
-real-time driver ignores it). Its factory takes `dt_sample` and the seed from the reader (its
-`yaml_context_keys`), and refuses to build without either. A driver asks the whole chain, never
-the filler: `chain.seed` (the common seed of the elements that
-draw random numbers) and `chain.prelude_timescale` (the largest of the elements'). The old
+real-time driver ignores it). The sample length and the seed are in its `params`, and it refuses
+to be built without either. A driver asks the whole chain for the prelude, never
+the filler: `chain.prelude_timescale` is the largest of the elements'. The old
 scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
 one that ran in production, and the one we ported. The filler does not compute bonsai's record
 of the weighted variance (the record part of `bonsai::online_mask_filler`): it is a function of
@@ -510,7 +513,7 @@ ports. The theory is in `notes/detrending.tex`, section "Introduction".
     corrections, which are only valid for one set of trees and one detrender.
 
 For a driver, it is like the cautious pipeline: nothing has to be finished after the last block, there is no trigger mask, early
-triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = 512
+triggers are allowed, and where a weight can't be trusted, it is 0. Three things are different. The globals `V` and `W` start `nt_lookback` = `detrender_nt_node` = 512
 samples BEFORE the block, since the detrender's fit does. (A detrender that expects another start refuses them.) If the fit
 fails, then the data of the block are 0, and the RFI mask is cleared, so that the weights know about it. And no transform draws
 random numbers, so the pipeline file has no seed.

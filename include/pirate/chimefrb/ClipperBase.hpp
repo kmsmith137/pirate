@@ -84,10 +84,9 @@ protected:
     //
     // Throws on: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0 (the 32 is
     // GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp width); Df < 1;
-    // Dt < 1; niter < 1; iter_sigma < 0; and whatever GpuTransform throws on (nbeams or nfreq
+    // Dt < 1; niter < 1; iter_sigma < 0; nfreq_rfi != nfreq; and whatever GpuTransform throws on (nbeams or nfreq
     // < 1, the time geometry). The derived class checks its own parameters.
-    GpuClipperBase(const char *class_name, long nbeams, long nfreq, long nt_unpadded,
-                   long nt_postpadding, ClipperAxis axis, long Df, long Dt, long niter,
+    GpuClipperBase(const char *class_name, const Params &params, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);
 
     // Scratch arrays of steps 1-2. Those with a condition are only declared if it holds.

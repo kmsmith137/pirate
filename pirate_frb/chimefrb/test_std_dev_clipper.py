@@ -153,7 +153,7 @@ from . import (GpuStdDevClipper, GpuWiDownsamplingKernel, GpuWrmsKernel,
                ReferenceStdDevClipper)
 from ..utils import atomic_print
 from .testutils import (default_rng as _default_rng, assert_same_bits, fill_masked_samples, make_context,
-                        plant_degenerate_rows, random_good, random_wi_pair)
+                        plant_degenerate_rows, random_good, random_wi_pair, make_params)
 from .utils import pack_rfi_mask, unpack_rfi_mask
 
 
@@ -344,7 +344,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     in_w = good.astype(np.float32)
     W64 = in_w.astype(np.float64)
 
-    sd = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
+    sd = GpuStdDevClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, two_pass, warps)
     ctx = make_context(sd)
     assert (sd.nfreq_rfi == F) and (ctx.scratch_nbytes > 0)
     w_gpu = _run_gpu(cp, sd, ctx, in_i, good)
@@ -388,7 +388,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # the intensity through exactly; (w*i)/w would move the variances by roundoff, and a stage-2 decision
     # within roundoff of its threshold would then flip.
     if (Df, Dt) == (1, 1) and (axis == 'freq'):
-        sd_t = GpuStdDevClipper(B, T, F, 0, 'time', sigma, 1, 1, two_pass, warps)
+        sd_t = GpuStdDevClipper(make_params(B, T, T, F, 0), 'time', sigma, 1, 1, two_pass, warps)
         ctx_t = make_context(sd_t)
         w_t = _run_gpu(cp, sd_t, ctx_t, np.ascontiguousarray(np.swapaxes(in_i, 1, 2)),
                        np.ascontiguousarray(np.swapaxes(good, 1, 2)))
@@ -420,7 +420,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
     # only the step-4 kernels (StdDevClipper.hpp), which involve no statistic.
     for w2 in WARP_COUNTS:
         if w2 != warps:
-            sd2 = GpuStdDevClipper(B, F, T, 0, axis, sigma, Df, Dt, two_pass, w2)
+            sd2 = GpuStdDevClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, two_pass, w2)
             ctx2 = make_context(sd2)
             assert np.array_equal(_run_gpu(cp, sd2, ctx2, in_i, good), w_gpu), \
                 f'warps_per_block {warps} vs {w2}: different result'
@@ -438,7 +438,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
 
     # Structural check 8: B is a spectator.
     if B > 1:
-        sd1 = GpuStdDevClipper(1, F, T, 0, axis, sigma, Df, Dt, two_pass, warps)
+        sd1 = GpuStdDevClipper(make_params(1, F, F, T, 0), axis, sigma, Df, Dt, two_pass, warps)
         ctx1 = make_context(sd1)
         for b in range(B):
             assert np.array_equal(_run_gpu(cp, sd1, ctx1, in_i[b:b+1], good[b:b+1])[0], w_gpu[b]), \
