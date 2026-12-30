@@ -802,7 +802,7 @@ def _sec_chimefrb(rep, ndraw):
         array_good += good.all()
         array_masked += not good.any()
 
-        ngood = good.sum(axis=2)                     # shape (nbeams, nfreq_rfi)
+        ngood = good.sum(axis=2)                     # shape (nbeams, nfreq_coarse)
         nrows += ngood.size
         row_good += int(np.sum(ngood == shape[2]))
         row_masked += int(np.sum(ngood == 0))
@@ -818,8 +818,8 @@ def _sec_chimefrb(rep, ndraw):
         pairs = dead_f[:, 1:] & dead_f[:, :-1]
         chan_masked += bool(np.any(pairs.any(axis=1) & ~dead_f.all(axis=1)))
 
-        (Df, Dt, _, F, _, nfreq_rfi) = wd.random_masked_config(rng)
-        r = F // nfreq_rfi
+        (Df, Dt, _, F, _, nfreq_coarse) = wd.random_masked_config(rng)
+        r = F // nfreq_coarse
         odd_r += (r & (r - 1)) != 0
         split_mask += (r % Df) != 0                  # some cell has several mask channels
         split_word += (32 % Dt) != 0                 # some cell crosses a word boundary
@@ -841,7 +841,7 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('two or more consecutive channels masked', chan_masked, ndraw, (30, 85),
              'a frequency range with no data, as a bad-channel mask makes')
     rep.rate('downsampler: r not a power of two', odd_r, ndraw, (4, 40),
-             'r = F/nfreq_rfi is any divisor of F')
+             'r = F/nfreq_coarse is any divisor of F')
     rep.rate('downsampler: a cell covers several mask channels', split_mask, ndraw, (15, 60),
              'the mask channel then changes inside the loop over a cell')
     rep.rate('downsampler: a cell crosses a word boundary', split_word, ndraw, (4, 30),
@@ -1128,11 +1128,11 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         c = bct.random_kernel_case(rng)
         keep_kinds[c['keep_kind']] = keep_kinds.get(c['keep_kind'], 0) + 1
-        production += (c['F'], c['nfreq_rfi'], c['T']) == (16384, 1024, 4096)
-        odd_C += (c['nfreq_rfi'] % 32) != 0
+        production += (c['F'], c['nfreq_coarse'], c['T']) == (16384, 1024, 4096)
+        odd_C += (c['nfreq_coarse'] % 32) != 0
         short_T += (c['T'] == 32)
         fine_ranges += (c['where'] == 'intensity channels')
-        r = c['F'] // c['nfreq_rfi']
+        r = c['F'] // c['nfreq_coarse']
         per_r[r] = per_r.get(r, 0) + 1
 
     # 'all kept' and 'all masked' are drawn at 5% each, so 200 draws has a mean of 10 counts
@@ -1145,12 +1145,12 @@ def _sec_chimefrb(rep, ndraw):
         band = (1, 12) if kind.startswith('all') else (30, 60)
         rep.rate(f'keep: {kind}', keep_kinds.get(kind, 0), ndraw, band,
                  'masks of every shape, and launch()\'s early return when nothing is masked')
-    rep.rate('production (nfreq, nfreq_rfi, ntime) = (16384, 1024, 4096)', production, ndraw, (4, 18),
+    rep.rate('production (nfreq, nfreq_coarse, ntime) = (16384, 1024, 4096)', production, ndraw, (4, 18),
              'the geometry the chain runs at')
     for r in (1, 2, 3, 16):
-        rep.rate(f'r = nfreq/nfreq_rfi = {r}', per_r.get(r, 0), ndraw, (12, 40),
+        rep.rate(f'r = nfreq/nfreq_coarse = {r}', per_r.get(r, 0), ndraw, (12, 40),
                  'the kernel works on the channels of the mask, and must not see the intensity\'s')
-    rep.rate('nfreq_rfi % 32 != 0', odd_C, ndraw, (50, 85),
+    rep.rate('nfreq_coarse % 32 != 0', odd_C, ndraw, (50, 85),
              'the kernel has no divisibility rule of its own, unlike most chimefrb kernels')
     # MEASURED 31% over 20000 draws, above the 24% at which random_geometry() draws T = 32: its
     # size limit rejects long rows more often than short ones.
@@ -1203,34 +1203,34 @@ def _sec_chimefrb(rep, ndraw):
     zero, single, dead_bin, full = 0, 0, 0, 0
 
     for _ in range(ndraw):
-        (nfreq, nfreq_rfi, nbins, epsilon, kind) = spd.random_config_r(rng)
+        (nfreq, nfreq_coarse, nbins, epsilon, kind) = spd.random_config_r(rng)
         (M, T) = spd.random_geometry(rng, nfreq)
         production += (kind == 'binary')
         big += (nfreq >= 4096)
         few += (nfreq < 200)
-        coarse += (nfreq > nfreq_rfi)
-        r16 += (nfreq == 16 * nfreq_rfi)
+        coarse += (nfreq > nfreq_coarse)
+        r16 += (nfreq == 16 * nfreq_coarse)
         spd_cost.append(nfreq * M * T)
 
         # The mask, drawn as in test_spline_detrender(). Its 'random_good_samples(...) |
         # (rng.uniform() < 0.5)' leaves the mask alone half of the time, so a quarter of the
         # draws are ANDed.
-        nb = min(nbins, nfreq_rfi)
-        good = spd.random_weights(rng, M, nfreq_rfi, nb, T, kind, binary=True) > 0
+        nb = min(nbins, nfreq_coarse)
+        good = spd.random_weights(rng, M, nfreq_coarse, nb, T, kind, binary=True) > 0
         if rng.uniform() < 0.5:
-            other = random_good_samples(rng, M, nfreq_rfi, T)
+            other = random_good_samples(rng, M, nfreq_coarse, T)
             if not (rng.uniform() < 0.5):
                 good &= other
                 anded += 1
 
         # The column patterns, over every (beam, time) column of the draw.
-        edges = bin_edges(nfreq_rfi, nb)
+        edges = bin_edges(nfreq_coarse, nb)
         nz = good.sum(axis=1)                                            # (M, T)
         bins = np.stack([good[:, edges[b]:edges[b+1]].any(axis=1) for b in range(nb)])
         ncols += nz.size
         zero += int(np.sum(nz == 0))
         single += int(np.sum(nz == 1))
-        full += int(np.sum(nz == nfreq_rfi))
+        full += int(np.sum(nz == nfreq_coarse))
         dead_bin += int(np.sum((nz > 0) & ~bins.all(axis=0)))
 
     rep.rate('config drawn from the production two', production, ndraw, (25, 50),
@@ -1243,9 +1243,9 @@ def _sec_chimefrb(rep, ndraw):
              'full-band scale: freq-ranges of hundreds of channels, the longest accumulations')
     rep.rate('nfreq < 200', few, ndraw, (12, 45),
              'bins of a few channels: utils.random_nfreq() is log-uniform to reach them')
-    rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (45, 85),
+    rep.rate('nfreq > nfreq_coarse (a coarse mask)', coarse, ndraw, (45, 85),
              'the mask\'s channel f/r, and the comparison with the same transform at r = 1')
-    rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (15, 45), 'the production full-band instance, and more')
+    rep.rate('nfreq = 16 nfreq_coarse', r16, ndraw, (15, 45), 'the production full-band instance, and more')
     rep.rate('mask ANDed with random_good_samples()', anded, ndraw, (12, 40),
              'scattered and time-run masking, which the column patterns alone do not make')
 
@@ -1290,16 +1290,16 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         # The draws of test_polynomial_detrender(), in its order.
         (polydeg, epsilon, nt_chunk, kind, _W) = pdt.random_config(rng, binary=True)
-        (M, nfreq, nfreq_rfi, nchunk) = pdt.random_geometry_r(rng)
+        (M, nfreq, nfreq_coarse, nchunk) = pdt.random_geometry_r(rng)
         T = nchunk * nt_chunk
         ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
         is_prod = (polydeg, epsilon, nt_chunk, kind) in pdt.PRODUCTION_CONFIGS
 
         # The test's 'random_good_samples(...) | (rng.uniform() < 0.5)' leaves the mask alone
         # half of the time, so a quarter of the draws are ANDed.
-        good = pdt.random_weights(rng, ref, (M, nfreq_rfi, T), kind, binary=True) > 0
+        good = pdt.random_weights(rng, ref, (M, nfreq_coarse, T), kind, binary=True) > 0
         if rng.uniform() < 0.5:
-            other = random_good_samples(rng, M, nfreq_rfi, T)
+            other = random_good_samples(rng, M, nfreq_coarse, T)
             if not (rng.uniform() < 0.5):
                 good &= other
                 anded += 1
@@ -1315,7 +1315,7 @@ def _sec_chimefrb(rep, ndraw):
 
         noise = pdt.random_noise_level(rng)
         intensity = pdt.random_intensity(rng, ref, (M, nfreq, T), noise)
-        fine = np.repeat(good, nfreq // nfreq_rfi, axis=1)
+        fine = np.repeat(good, nfreq // nfreq_coarse, axis=1)
         (_, junk, rows_nan) = pdt.inject_nans(rng, ref, intensity, fine)
 
         production += (kind is not None)
@@ -1323,8 +1323,8 @@ def _sec_chimefrb(rep, ndraw):
         deg0 += (polydeg == 0)
         deg6 += (polydeg >= 6)
         multichunk += (nchunk > 1)
-        coarse += (nfreq > nfreq_rfi)
-        r16 += (nfreq == 16 * nfreq_rfi)
+        coarse += (nfreq > nfreq_coarse)
+        r16 += (nfreq == 16 * nfreq_coarse)
         nan_planted += bool(junk.any() or rows_nan.any())
         nulling += (noise == 0.0)
 
@@ -1332,7 +1332,7 @@ def _sec_chimefrb(rep, ndraw):
         # the row patterns that reach the kernels' branches.
         w = good.astype(np.float32)
         (surely_masked, _, band) = pdt.gate_bracket(ref, w)
-        nz = good.reshape(M, nfreq_rfi, nchunk, nt_chunk).sum(axis=3)
+        nz = good.reshape(M, nfreq_coarse, nchunk, nt_chunk).sum(axis=3)
         any_masked += bool(surely_masked.any())
         masked_frac.append(float(surely_masked.mean()))
         band_frac.append(float(band.mean()))
@@ -1350,9 +1350,9 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('polydeg >= 6', deg6, ndraw, (10, 35),
              'the register-heavy instantiations, and the pivots that compound roundoff')
     rep.rate('nchunk > 1', multichunk, ndraw, (45, 85), 'test_polynomial_detrender: chunk independence')
-    rep.rate('nfreq > nfreq_rfi (a coarse mask)', coarse, ndraw, (55, 90),
+    rep.rate('nfreq > nfreq_coarse (a coarse mask)', coarse, ndraw, (55, 90),
              'one gate per mask channel, and the comparison with the same transform at r = 1')
-    rep.rate('nfreq = 16 nfreq_rfi', r16, ndraw, (10, 40), 'the production full-band instance')
+    rep.rate('nfreq = 16 nfreq_coarse', r16, ndraw, (10, 40), 'the production full-band instance')
     rep.rate('NaN planted somewhere', nan_planted, ndraw, (35, 75),
              'junk under the mask (the select), and the all-NaN row')
     rep.rate('mask ANDed with random_good_samples()', anded, ndraw, (12, 40),
@@ -1402,13 +1402,13 @@ def _sec_chimefrb(rep, ndraw):
     nsamp, filled = 0, 0
 
     for _ in range(ndraw):
-        (nfreq_rfi, nt, var_weight, w_clamp, _) = mft.random_config(rng)
+        (nfreq_coarse, nt, var_weight, w_clamp, _) = mft.random_config(rng)
         r = mft.random_r(rng)
         (seed, beam_id, t0) = mft.random_stream(rng)
         # The mask as the test draws it (testutils.random_good()), as weights 0 and 1.
-        w = mft.random_weights(rng, nfreq_rfi, nt, 0.5, binary=True)
+        w = mft.random_weights(rng, nfreq_coarse, nt, 0.5, binary=True)
         w = random_good(rng, w[None] > 0)[0].astype(np.float32)
-        (intensity, scale) = mft.random_intensity(rng, nfreq_rfi, nt)
+        (intensity, scale) = mft.random_intensity(rng, nfreq_coarse, nt)
         state0 = mft.random_state(rng, scale)
 
         per_r[str(r) if (r in (1, 16)) else 'other'] += 1
@@ -1420,10 +1420,10 @@ def _sec_chimefrb(rep, ndraw):
         # The state before and after every block, and the mask of every block. The rates below
         # depend on the mask of a channel alone, so the reference runs at the mask's channels,
         # as if r = 1.
-        ref1 = ReferenceBonsaiMaskFillingKernel(nfreq_rfi, 32, var_weight, w_clamp, 0.5, seed)
+        ref1 = ReferenceBonsaiMaskFillingKernel(nfreq_coarse, 32, var_weight, w_clamp, 0.5, seed)
         (_, after) = mft.reference_history(ref1, state0, intensity, w, beam_id, t0)
         before = np.concatenate([state0[:, :, None], after[:, :, :-1]], axis=2)
-        wb = w.reshape(nfreq_rfi, nt//32, 32).astype(np.float64)
+        wb = w.reshape(nfreq_coarse, nt//32, 32).astype(np.float64)
         wbar = wb.mean(axis=2)
         is_masked = (wbar == 0)
 
@@ -1434,7 +1434,7 @@ def _sec_chimefrb(rep, ndraw):
         up += int((wbar > before[2] + w_clamp).sum())
         down += int((wbar < before[2] - w_clamp).sum())
 
-        nchan += nfreq_rfi
+        nchan += nfreq_coarse
         dead += int(is_masked.all(axis=1).sum())
         # Live, then masked for at least two blocks, then live.
         for m in is_masked:
@@ -1497,8 +1497,8 @@ def _sec_chimefrb(rep, ndraw):
     rep.rate('filler: nbeams > 1', multi, ndraw, (50, 80), 'beam b has its own state and beam id')
     rep.rate('filler: launched inside a Pipeline', in_pipe, ndraw, (35, 65), 'the block\'s beam ids and t0 passed on by the container')
     rep.rate('filler: the state starts at zero', zero, ndraw, (35, 65), 'a new stream; the rest are random states')
-    rep.rate('filler: nfreq = nfreq_rfi', r1, ndraw, (25, 50), 'the mask at the resolution of the intensity')
-    rep.rate('filler: nfreq = 16 nfreq_rfi', r16, ndraw, (25, 50), "CHIME's ratio")
+    rep.rate('filler: nfreq = nfreq_coarse', r1, ndraw, (25, 50), 'the mask at the resolution of the intensity')
+    rep.rate('filler: nfreq = 16 nfreq_coarse', r16, ndraw, (25, 50), "CHIME's ratio")
     rep.rate('params: a BonsaiMaskFiller in the chain', fillers, ndraw, (50, 90), 'the filler gets dt_sample and seed')
     rep.rate('params: a BonsaiMaskFiller two containers deep', deep_filler, ndraw, (3, 30),
              'containers pass the params on')
@@ -1596,7 +1596,7 @@ def _sec_chimefrb(rep, ndraw):
                 consumer='test --cfrb: check_stream(), for JointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender')
     streams = [jft.random_stream(rng, nfits=2, noise=(i % 2 == 0)) for i in range(ndraw)]
     geometries = [s.geometry for s in streams]
-    rep.rate('nfreq_rfi = nfreq', sum(C == F for (B, F, C, U, P, h, nf) in geometries), ndraw, (30, 70), 'the kernels for one channel per mask channel, as in the RFI removal')
+    rep.rate('nfreq_coarse = nfreq', sum(C == F for (B, F, C, U, P, h, nf) in geometries), ndraw, (30, 70), 'the kernels for one channel per mask channel, as in the RFI removal')
     rep.rate('nt_node = 64', sum(g[5] == 64 for g in geometries), ndraw, (20, 50), 'a second node spacing below 128')
     rep.rate('nt_node = 128', sum(g[5] == 128 for g in geometries), ndraw, (7, 25), 'the kernels\' path for the node spacings in production')
     rep.rate('2 or more beams', sum(g[0] > 1 for g in geometries), ndraw, (35, 65), 'beams with different masks in one launch')

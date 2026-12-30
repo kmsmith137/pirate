@@ -115,10 +115,9 @@ class CautiousSnrmapWeights(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            With ``nbeams = 1``, and ``nt_unpadded`` a multiple of 512. It must have the dedispersion config and the splines of
-            the detrender. ``nfreq`` and ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``. Early
+            For one beam, and ``nt_unpadded`` a multiple of 512. It must have the splines of the detrender. Early
             triggers and any set of subbands are allowed. See :class:`~pirate_frb.varmap.DetrendedVarianceMap` for the
-            other requirements.
+            other requirements on the dedispersion config.
         guard : bool
             Whether to raise the predicted variance by an amount that matters if few channels have most of the noise.
         dm_min : float

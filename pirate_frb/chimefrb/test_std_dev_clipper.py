@@ -346,7 +346,7 @@ def test_std_dev_clipper(iteration=0, rng=None, verbose=False):
 
     sd = GpuStdDevClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, two_pass, warps)
     ctx = make_context(sd)
-    assert (sd.nfreq_rfi == F) and (ctx.scratch_nbytes > 0)
+    assert (sd.nfreq_coarse == F) and (ctx.scratch_nbytes > 0)
     w_gpu = _run_gpu(cp, sd, ctx, in_i, good)
     v_gpu = _run_statistic(cp, sd, in_i, good)
 

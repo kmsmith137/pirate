@@ -36,7 +36,7 @@ class Pipeline(GpuContainerBase):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the transforms, in launch order.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, shared by every transform.
 
     """
@@ -86,6 +86,6 @@ class Pipeline(GpuContainerBase):
         return cls(cls.transforms_from_json_elements(d['elements'], params, 'pipeline'))
 
     def __repr__(self):
-        return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+        return (f'Pipeline(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
                 f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
                 f' {len(self.transforms)} transform(s))')

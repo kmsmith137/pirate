@@ -15,7 +15,7 @@ namespace chimefrb {
 // pirate_frb/chimefrb/utils.py.)
 //
 // An array called 'rfi_mask' has one bit per (beam, mask channel, time sample). In a GpuTransform,
-// it is a uint32 array of shape (nbeams, nfreq_rfi, nt/32), C-contiguous, where nt is the
+// it is a uint32 array of shape (nbeams, nfreq_coarse, nt/32), C-contiguous, where nt is the
 // block's time length (GpuTransform::nt_padded, a multiple of 32). Some kernels take a 2-d piece
 // of one (one beam, or the rows of a statistic), with the same layout along time.
 //
@@ -24,8 +24,8 @@ namespace chimefrb {
 //   - A SET bit means GOOD data. A clear bit means that the sample is masked.
 //
 //   - The mask can be coarser in frequency than the intensity array that it describes. If the
-//     intensity has nfreq channels, then nfreq is a multiple of nfreq_rfi, and each mask
-//     channel covers r = nfreq/nfreq_rfi consecutive channels: channel f has mask channel f/r.
+//     intensity has nfreq channels, then nfreq is a multiple of nfreq_coarse, and each mask
+//     channel covers r = nfreq/nfreq_coarse consecutive channels: channel f has mask channel f/r.
 //     There is no restriction on r (for example, it need not be a power of two).
 //
 //   - The intensity at a masked sample is arbitrary, and can be NaN. So a kernel must not

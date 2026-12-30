@@ -47,7 +47,7 @@ A pipeline is a chain of transforms: RFI removal, detrending and mask filling, t
 
 ## RFI removal and mask filling (GPU transforms)
 
-Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_rfi` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](../../configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
+Each transform works in place on a block of intensity, of shape `(nbeams, nfreq, nt_padded)`, and its RFI mask: one bit per (beam, mask channel, time sample), at `nfreq_coarse` channels, which can be fewer than `nfreq` (1024 for CHIME, one per coarse channel). The block's `nt_padded = nt_unpadded + nt_postpadding` samples are the block proper followed by its postpadding, the data after it that the chain sees as context (0 samples in the production chain). All other arrays belong to a `PipelineContext`: workspace, state that a transform keeps from one block to the next, and named arrays ("globals") that one transform passes to later ones. Each transform declares the arrays that it needs. The context also tells the transforms the block's beam ids and `t0`, the absolute index of its first time sample. After the RFI removal, the data are detrended for the last time, and the result is what is dedispersed. The [README](../../configs/chimefrb/README.md) says which transforms do this in our pipelines. The last two transforms of a search, the peak finder's weights and `ChimeDedisperser`, are in the next two sections. `pirate_frb cfrb json2yaml` converts the RFI removal of an old rf_pipelines json config to yaml. To write your own transform, see {ref}`below <chimefrb-writing-transform>`.
 
 A class that is a port of old code says so. The others are new. The numpy reference of a transform or kernel, if it has one, is the class `Reference<name>`, which shows exactly what is computed.
 
@@ -61,7 +61,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - [`GpuTransform`](GpuTransform.md)
   - Base class of every transform: the methods that declare arrays, a checked `launch()`, and reading/writing its yaml form.
 * - &emsp;&#8627;&nbsp;[`GpuTransformParams`](GpuTransformParams.md)
-  - *Helper.* The parameters that the transforms of a chain have in common: the block geometry (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), the length of a time sample, the dedispersion config, the splines of the detrender, and the random seed. The first constructor argument of every transform.
+  - *Helper.* The parameters that the transforms of a chain have in common: the dedispersion config, which defines the data (beams, channels, length of a time sample, band), the length of a block, the splines of the detrender, and the random seed. The first constructor argument of every transform.
 * - &emsp;&#8627;&nbsp;[`GpuBadChannelMask`](GpuBadChannelMask.md)
   - *Subclass.* Masks a fixed list of bad frequency ranges, in whole channels of the mask. Port of `rf_pipelines::badchannel_mask`.
 * - &emsp;&#8627;&nbsp;[`GpuPolynomialDetrender`](GpuPolynomialDetrender.md)
@@ -107,7 +107,7 @@ A class that is a port of old code says so. The others are new. The numpy refere
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`Pipeline`](Pipeline.md)
   - *Subclass.* Runs a list of transforms in order; the whole search is one. Reads the old rf_pipelines json configs. Port of `rf_pipelines::pipeline`.
 * - &emsp;&emsp;&emsp;&#8627;&nbsp;[`RfiMaskPipeline`](RfiMaskPipeline.md)
-  - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_rfi` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
+  - *Subclass.* Runs a list of transforms at the resolution of the RFI mask: on a copy of the intensity downsampled to `nfreq_coarse` channels, and on the caller's mask. Port of `rf_pipelines::wi_sub_pipeline`.
 * - [`joint_spline_fit()`](joint_spline_fit.md)
   - *Function, not a transform.* The spline fit of `JointDetrender`, with optional weights, for any array and without a pipeline. It says how well the solver has converged, and the solver's settings can be changed. For tests and studies. The page also has the masks for which the fit has numerical problems (`pirate_frb cfrb fit_cases`).
 ```
@@ -183,7 +183,7 @@ The weights &omega;<sub>*dsp*</sub> that make the peak finder's output a signal-
 
 Every transform is a subclass of `GpuTransform` (the module docstring of
 `pirate_frb.chimefrb.utils` states the whole interface): it processes one
-`(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_rfi` channels, through
+`(nbeams, nfreq, nt_padded)` block of intensity, and its RFI mask at `nfreq_coarse` channels, through
 `launch(intensity, rfi_mask, ctx, stream=None)`, which the base class supplies and which
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
@@ -208,7 +208,7 @@ class ChannelNormalizer(GpuPythonTransform):
     def __init__(self, params, tau):
         super().__init__(params)                                             # params: see below
         self.tau = float(tau)
-        block_seconds = self.nt_unpadded * params.get_dt_sample('ChannelNormalizer')
+        block_seconds = self.nt_unpadded * params.get_dt_sample()
         self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
 
     def declare_arrays(self, ctx):
@@ -305,11 +305,11 @@ for (intensity, rfi_mask, t0) in blocks:       # in time order
     var = ctx.get_global('channel_var')        # valid until the next launch
 ```
 
-The mask is a cupy uint32 array of shape `(nbeams, nfreq_rfi, nt_padded//32)`, one bit per sample,
+The mask is a cupy uint32 array of shape `(nbeams, nfreq_coarse, nt_padded//32)`, one bit per sample,
 a set bit meaning good data. `unpack_rfi_mask(rfi_mask, nfreq)` (in `pirate_frb.chimefrb.utils`)
 turns it into a bool array of the intensity's shape, and `rfi_mask &= pack_rfi_mask(keep)` masks
 the samples where `keep` is False, with `keep` at the mask's resolution,
-`(nbeams, nfreq_rfi, nt_padded)`. The intensity at a masked sample can be NaN, so select it out
+`(nbeams, nfreq_coarse, nt_padded)`. The intensity at a masked sample can be NaN, so select it out
 (`cp.where(good, intensity, 0)`) rather than multiply it by zero.
 
 `ExamplePythonTransform` is a complete example in fifty lines, and the `GpuPythonTransform`
@@ -323,11 +323,11 @@ Forgetting `super().__init__()` is a `TypeError` at construction; forgetting
 `pirate_frb.chimefrb` is handed to the yaml readers as `classes=[ChannelNormalizer]`.
 
 The first constructor argument of every transform, `params`, is a `GpuTransformParams`: what the transforms of a chain have in
-common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. Besides the size of
-the block, it has the length of a time sample; the dedispersion config, which also has the frequencies of the channels; the
-splines of the detrenders; and the random seed. All of these are optional, so a transform that needs one of them
-must check: `params.get_dt_sample()`, `get_freq_range()`, `get_seed()` and `require_detrender()` raise an exception with a clear
-message.
+common. The reader makes it from the keys at the root of the pipeline file and from the dedispersion file. It has the dedispersion config,
+which defines the data: `params.get_dt_sample()` is the length of a time sample in seconds, and `params.get_freq_range()` the band. (The
+numbers of beams and channels are attributes of the transform.) It also has the splines of the detrenders and the random seed.
+These two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
+and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
 
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
 further down. That is how the yaml reader knows to pass `classes` on

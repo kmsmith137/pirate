@@ -69,11 +69,11 @@ struct BonsaiMaskFillingKernel
     // BonsaiMaskFillingKernel.from_timescales() computes them from bonsai's timescales.
     //
     // 'warps_per_block' is a performance knob, and does not change the result.
-    BonsaiMaskFillingKernel(long nfreq, long nfreq_rfi, long nt, double var_weight, double w_clamp,
+    BonsaiMaskFillingKernel(long nfreq, long nfreq_coarse, long nt, double var_weight, double w_clamp,
                             uint64_t seed, long warps_per_block = 32);
 
     const long nfreq;              // frequency channels of the intensity
-    const long nfreq_rfi;          // frequency channels of the RFI mask, a divisor of nfreq
+    const long nfreq_coarse;       // frequency channels of the RFI mask, a divisor of nfreq
     const long nt;                 // time samples per launch, a multiple of 128
     const double var_weight;       // > 0 and < 0.2
     const double w_clamp;          // > 0
@@ -94,7 +94,7 @@ struct BonsaiMaskFillingKernel
     //
     //   intensity   shape (nfreq, nt). Read only.
     //
-    //   rfi_mask    shape (nfreq_rfi, nt/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask    shape (nfreq_coarse, nt/32), uint32 (rfi_mask.hpp). Read only.
     //
     //   beam_id     CHIME beam id, >= 0 and < 2^32. Selects random numbers only.
     //

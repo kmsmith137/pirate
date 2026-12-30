@@ -7,8 +7,8 @@ old code's own reference, on the mask patterns the real pipeline produces -- and
 on adversarially constructed masks. The goal is to reproduce the old estimator, not to
 characterize it (see the class comment in include/pirate/chimefrb/SplineDetrender.hpp),
 and the patterns below are the ones a CHIME RFI chain emits: clipper flagging, bad-channel
-runs, and the degenerate columns those produce. The port takes an RFI mask with nfreq_rfi
-channels, each covering r = nfreq/nfreq_rfi channels of the intensity (r is drawn from 1, 2,
+runs, and the degenerate columns those produce. The port takes an RFI mask with nfreq_coarse
+channels, each covering r = nfreq/nfreq_coarse channels of the intensity (r is drawn from 1, 2,
 3 and 16), and the reference takes float32 weights: it gets weight 1 at a good sample and 0 at
 a masked one, repeated over the r channels.
 
@@ -95,10 +95,10 @@ def random_config(rng):
 
 
 def random_config_r(rng):
-    """Draw (nfreq, nfreq_rfi, nbins, epsilon, weight kind) for the GPU port.
+    """Draw (nfreq, nfreq_coarse, nbins, epsilon, weight kind) for the GPU port.
 
-    The mask can express the weights: nfreq_rfi = 1024 at a production draw (random_config()), so that
-    r = nfreq/nfreq_rfi is 1 or 16, and otherwise r is 1, 2, 3 or 16. The kind is 'binary' at a production
+    The mask can express the weights: nfreq_coarse = 1024 at a production draw (random_config()), so that
+    r = nfreq/nfreq_coarse is 1 or 16, and otherwise r is 1, 2, 3 or 16. The kind is 'binary' at a production
     draw, and otherwise None (a mix of BINARY_KINDS, see random_weights())."""
     (nfreq, nbins, epsilon, kind) = random_config(rng)
     if kind is not None:
@@ -224,7 +224,7 @@ def random_intensity(rng, M, nfreq, nbins, T):
 def _run_gpu(cp, det, ctx, intensity, good):
     """Run one GpuSplineDetrender on numpy inputs; returns the detrended intensity (numpy).
 
-    'good' is a bool mask with det.nfreq_rfi channels. Also checks that the mask is unchanged."""
+    'good' is a bool mask with det.nfreq_coarse channels. Also checks that the mask is unchanged."""
     gi = cp.asarray(intensity)          # a copy: the kernel works in place
     mask = pack_rfi_mask(good)
     gm = cp.asarray(mask)
@@ -246,22 +246,22 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
 
     rng = _default_rng(rng)
 
-    (nfreq, nfreq_rfi, nbins, epsilon, kind) = random_config_r(rng)
-    r = nfreq // nfreq_rfi
+    (nfreq, nfreq_coarse, nbins, epsilon, kind) = random_config_r(rng)
+    r = nfreq // nfreq_coarse
     (M, T) = random_geometry(rng, nfreq)
 
     # The mask, from the reference's patterns at the mask's resolution. In a quarter of the draws,
     # it is also ANDed with testutils.random_good_samples(): the first draw picks half of the
     # draws, and in half of those the '| True' makes the AND a no-op.
-    good = random_weights(rng, M, nfreq_rfi, min(nbins, nfreq_rfi), T, kind, binary=True) > 0
+    good = random_weights(rng, M, nfreq_coarse, min(nbins, nfreq_coarse), T, kind, binary=True) > 0
     if rng.uniform() < 0.5:
-        good &= random_good_samples(rng, M, nfreq_rfi, T) | (rng.uniform() < 0.5)
+        good &= random_good_samples(rng, M, nfreq_coarse, T) | (rng.uniform() < 0.5)
     fine = np.repeat(good, r, axis=1)
     weights = fine.astype(np.float32)
     intensity = random_intensity(rng, M, nfreq, nbins, T)
-    tag = f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
+    tag = f'(nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nbins={nbins}, epsilon={epsilon:.3g}, kind={kind}, M={M}, T={T})'
 
-    det = GpuSplineDetrender(make_params(M, nfreq, nfreq_rfi, T, 0), nbins, epsilon)
+    det = GpuSplineDetrender(make_params(M, nfreq, nfreq_coarse, T, 0), nbins, epsilon)
     ctx = make_context(det)
     ref = ReferenceSplineDetrender(nfreq, nbins, epsilon)
     assert list(det.bin_edges()) == list(ref.edges), f'bin edges differ {tag}'
@@ -301,7 +301,7 @@ def test_spline_detrender(iteration=0, rng=None, verbose=False):
     # ---- The beam axis is a spectator (the old code ran one beam per pipeline, so this
     # axis is ours and nothing else checks it).
     if M > 1:
-        det_b = GpuSplineDetrender(make_params(1, nfreq, nfreq_rfi, T, 0), nbins, epsilon)
+        det_b = GpuSplineDetrender(make_params(1, nfreq, nfreq_coarse, T, 0), nbins, epsilon)
         ctx_b = make_context(det_b)
         for m in range(M):
             one = _run_gpu(cp, det_b, ctx_b, intensity[m:m+1], good[m:m+1])

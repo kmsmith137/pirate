@@ -1849,4 +1849,39 @@ DedispersionConfig DedispersionConfig::make_mini_chord(Dtype dtype)
 }
 
 
+// static member function
+DedispersionConfig DedispersionConfig::make_placeholder_for_rfi(long nfreq, long nfreq_coarse, double freq_min_MHz, double freq_max_MHz,
+                                                                double time_sample_ms, long time_samples_per_chunk, long nbeams)
+{
+    // ceil(log2(nfreq)), but at least 1, the smallest rank that is allowed. (The bound on nfreq keeps the loop finite. If it
+    // is exceeded, then validate() throws.)
+    long rank = 1;
+    while ((rank <= constants::max_tree_rank) && (pow2(rank) < nfreq))
+        rank++;
+
+    // The smallest downsampling factor of the weights that validate() allows.
+    const long dd_rank = rank - rank/2;
+    const long wt = pow2((dd_rank + 1) / 2);
+
+    DedispersionConfig ret;
+    ret.zone_nfreq = { nfreq };
+    ret.zone_nfreq_coarse = { nfreq_coarse };
+    ret.zone_freq_edges = { freq_min_MHz, freq_max_MHz };
+    ret.time_sample_ms = time_sample_ms;
+    ret.toplevel_tree_rank = rank;
+    ret.time_samples_per_chunk = time_samples_per_chunk;
+    ret.dtype = Dtype::native<float> ();
+    ret.beams_per_gpu = nbeams;
+    ret.beams_per_batch = nbeams;
+    ret.num_active_batches = 1;
+    ret.frequency_subband_counts = { 1 };
+
+    // (num_early_triggers, max_width, wt_dm_downsampling, wt_time_downsampling)
+    ret.primary_trees = { { 0, 1, wt, wt } };
+
+    ret.validate();
+    return ret;
+}
+
+
 }  // namespace pirate

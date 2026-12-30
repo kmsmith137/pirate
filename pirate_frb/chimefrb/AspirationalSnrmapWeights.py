@@ -174,9 +174,8 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            With ``nbeams = 1``. It must have the dedispersion config and the splines of the detrender. ``nfreq`` and ``nt_unpadded``
-            must be the config's channels and ``time_samples_per_chunk``. See the class docstring for the requirements on the config. Early
-            triggers and any set of subbands are allowed.
+            For one beam. It must have the splines of the detrender. See the class docstring for the requirements on the dedispersion
+            config. Early triggers and any set of subbands are allowed.
         min_neff : float
             In [0,1): smallest effective number of channels, as a fraction of the channels of the subband.
         channel_correlation : list of float, or None
@@ -327,7 +326,7 @@ class AspirationalSnrmapWeights(GpuPythonTransform):
         block = slice(self.nt_node // 32, self.nt_node // 32 + nvbins)
         (V, W) = (ctx[pa][0, :, block] for pa in (self.pa_V, self.pa_W))
         good = cp.bitwise_count(rfi_mask[0, :, None, :nvbins]).astype(cp.float32) / 32
-        w = (W.reshape(self.nfreq_rfi, -1, nvbins) * good).reshape(self.nfreq, nvbins)
+        w = (W.reshape(self.nfreq_coarse, -1, nvbins) * good).reshape(self.nfreq, nvbins)
         v = w * W * V
         v = cp.where(v < V_MAX, v, V_MAX)
 

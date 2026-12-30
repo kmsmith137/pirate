@@ -4,8 +4,9 @@
 #include <cmath>
 #include <cstdint>
 #include <sstream>
-#include <ksgpu/cuda_utils.hpp>
 #include <ksgpu/xassert.hpp>
+#include <ksgpu/cuda_utils.hpp>
+#include <ksgpu/string_utils.hpp>
 
 using namespace std;
 using namespace ksgpu;
@@ -22,40 +23,48 @@ namespace chimefrb {
 // Params
 
 
-double GpuTransform::Params::get_dt_sample(const string &class_name) const
+// The dedispersion config, after checking that there is one, with one frequency zone. 'class_name' is for the message.
+static const DedispersionConfig &_single_zone_config(const string &class_name, const GpuTransform::Params &params)
 {
-    if (dt_sample == 0.0)
-        throw runtime_error(class_name + ": the parameter 'dt_sample' (the length of a time sample, in seconds) is missing");
-    if (!((dt_sample > 0.0) && isfinite(dt_sample))) {     // written so that NaN fails
+    if (!params.dedispersion_config)
+        throw runtime_error(class_name + ": the parameter 'dedispersion_config' is missing. If there is no search, use"
+                            " DedispersionConfig::make_placeholder_for_rfi()");
+
+    const DedispersionConfig &config = *params.dedispersion_config;
+
+    if ((config.zone_nfreq.size() != 1) || (config.zone_nfreq_coarse.size() != 1) || (config.zone_freq_edges.size() != 2)) {
         stringstream ss;
-        ss << class_name << ": expected dt_sample (the length of a time sample, in seconds) to be positive and finite, got " << dt_sample;
+        ss << class_name << ": expected a dedispersion config with a single frequency zone, got zone_nfreq=" << ksgpu::tuple_str(config.zone_nfreq)
+           << ", zone_nfreq_coarse=" << ksgpu::tuple_str(config.zone_nfreq_coarse) << " and " << config.zone_freq_edges.size() << " zone_freq_edges";
         throw runtime_error(ss.str());
     }
-    return dt_sample;
+    return config;
 }
 
 
-pair<double,double> GpuTransform::Params::get_freq_range(const string &class_name) const
+long GpuTransform::Params::get_nbeams() const
 {
-    if (!dedispersion_config)
-        throw runtime_error(class_name + ": the parameter 'dedispersion_config' is missing. The transform needs the frequencies of the channels");
+    return _single_zone_config("GpuTransform::Params", *this).beams_per_batch;
+}
 
-    const DedispersionConfig &config = *dedispersion_config;
-    const vector<double> &edges = config.zone_freq_edges;
+long GpuTransform::Params::get_nfreq() const
+{
+    return _single_zone_config("GpuTransform::Params", *this).zone_nfreq[0];
+}
 
-    if ((config.zone_nfreq != vector<long> {nfreq}) || (edges.size() != 2)) {
-        stringstream ss;
-        ss << class_name << ": expected a dedispersion config with a single frequency zone of " << nfreq << " channels, got zone_nfreq=[";
-        for (size_t i = 0; i < config.zone_nfreq.size(); i++)
-            ss << (i ? "," : "") << config.zone_nfreq[i];
-        ss << "] and " << edges.size() << " zone_freq_edges";
-        throw runtime_error(ss.str());
-    }
-    if (!((0.0 < edges[0]) && (edges[0] < edges[1]) && isfinite(edges[1]))) {
-        stringstream ss;
-        ss << class_name << ": expected DedispersionConfig::zone_freq_edges=[lo,hi] with 0 < lo < hi, got [" << edges[0] << "," << edges[1] << "]";
-        throw runtime_error(ss.str());
-    }
+long GpuTransform::Params::get_nfreq_coarse() const
+{
+    return _single_zone_config("GpuTransform::Params", *this).zone_nfreq_coarse[0];
+}
+
+double GpuTransform::Params::get_dt_sample() const
+{
+    return 1.0e-3 * _single_zone_config("GpuTransform::Params", *this).time_sample_ms;
+}
+
+pair<double,double> GpuTransform::Params::get_freq_range() const
+{
+    const vector<double> &edges = _single_zone_config("GpuTransform::Params", *this).zone_freq_edges;
     return { edges[0], edges[1] };
 }
 
@@ -79,29 +88,24 @@ void GpuTransform::Params::require_detrender(const string &class_name) const
 
 void GpuTransform::Params::require_full_resolution_mask(const string &class_name) const
 {
-    if (nfreq != nfreq_rfi) {
+    const long nfreq = get_nfreq(), nfreq_coarse = get_nfreq_coarse();
+
+    if (nfreq != nfreq_coarse) {
         stringstream ss;
         ss << class_name << ": the transform needs an RFI mask with one channel per channel of the intensity, got nfreq=" << nfreq
-           << " and nfreq_rfi=" << nfreq_rfi << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_rfi channels";
+           << " and nfreq_coarse=" << nfreq_coarse << ". Put it inside an RfiMaskPipeline, which runs its transforms at nfreq_coarse channels";
         throw runtime_error(ss.str());
     }
 }
 
 
-GpuTransform::Params GpuTransform::Params::make_for_timing(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding)
+GpuTransform::Params GpuTransform::Params::make_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded, long nt_postpadding)
 {
-    auto config = make_shared<DedispersionConfig> ();
-    config->zone_nfreq = { nfreq };
-    config->zone_freq_edges = { 400.0, 800.0 };
-
     Params ret;
-    ret.nbeams = nbeams;
-    ret.nfreq = nfreq;
-    ret.nfreq_rfi = nfreq_rfi;
+    ret.dedispersion_config = make_shared<const DedispersionConfig> (
+        DedispersionConfig::make_placeholder_for_rfi(nfreq, nfreq_coarse, 400.0, 800.0, 0.98304, nt_unpadded, nbeams));
     ret.nt_unpadded = nt_unpadded;
     ret.nt_postpadding = nt_postpadding;
-    ret.dt_sample = 0.98304e-3;
-    ret.dedispersion_config = config;
     ret.detrender_nt_node = 512;
     ret.detrender_nfreq_intervals = 6;
     ret.seed = 137;
@@ -112,31 +116,6 @@ GpuTransform::Params GpuTransform::Params::make_for_timing(long nbeams, long nfr
 // -------------------------------------------------------------------------------------------------
 //
 // Constructor
-
-
-static long _checked_positive(const string &class_name, const char *what, long x)
-{
-    if (x < 1) {
-        stringstream ss;
-        ss << class_name << ": expected " << what << " >= 1, got " << x;
-        throw runtime_error(ss.str());
-    }
-    return x;
-}
-
-
-// Assumes that nfreq >= 1 has been checked.
-static long _checked_nfreq_rfi(const string &class_name, long nfreq, long nfreq_rfi)
-{
-    _checked_positive(class_name, "nfreq_rfi", nfreq_rfi);
-    if (nfreq % nfreq_rfi) {
-        stringstream ss;
-        ss << class_name << ": expected nfreq to be a multiple of nfreq_rfi (the number of channels of"
-           << " the RFI mask), got nfreq=" << nfreq << ", nfreq_rfi=" << nfreq_rfi;
-        throw runtime_error(ss.str());
-    }
-    return nfreq_rfi;
-}
 
 
 long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded, long nt_postpadding)
@@ -157,6 +136,43 @@ long GpuTransform::checked_nt_padded(const string &class_name, long nt_unpadded,
 }
 
 
+// The rules for Params, see Transform.hpp. Returns 'params'.
+static const GpuTransform::Params &_checked_params(const string &class_name, const GpuTransform::Params &params)
+{
+    const DedispersionConfig &config = _single_zone_config(class_name, params);
+    stringstream ss;
+    ss << class_name << ": ";
+
+    if (config.beams_per_gpu != config.beams_per_batch) {
+        ss << "expected a dedispersion config with beams_per_gpu == beams_per_batch, since a chain is for the beams of one batch, got beams_per_gpu="
+           << config.beams_per_gpu << " and beams_per_batch=" << config.beams_per_batch;
+        throw runtime_error(ss.str());
+    }
+    if (config.time_samples_per_chunk != params.nt_unpadded) {
+        ss << "expected nt_unpadded to be time_samples_per_chunk of the dedispersion config, got nt_unpadded=" << params.nt_unpadded
+           << " and time_samples_per_chunk=" << config.time_samples_per_chunk;
+        throw runtime_error(ss.str());
+    }
+
+    GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
+
+    try {
+        config.validate();
+    } catch (const exception &e) {
+        throw runtime_error(class_name + ": the dedispersion config is not valid: " + e.what());
+    }
+
+    const long nt_node = params.detrender_nt_node, nfreq_intervals = params.detrender_nfreq_intervals;
+
+    if ((nt_node < 0) || (nfreq_intervals < 0) || ((nt_node == 0) != (nfreq_intervals == 0))) {
+        ss << "expected detrender_nt_node and detrender_nfreq_intervals to be both positive, or both zero (not given), got "
+           << nt_node << " and " << nfreq_intervals;
+        throw runtime_error(ss.str());
+    }
+    return params;
+}
+
+
 static int _current_device()
 {
     int dev = -1;
@@ -167,33 +183,15 @@ static int _current_device()
 
 GpuTransform::GpuTransform(const string &class_name_, const Params &params_) :
     class_name(class_name_),
-    params(params_),
-    nbeams(_checked_positive(class_name_, "nbeams", params_.nbeams)),
-    nfreq(_checked_positive(class_name_, "nfreq", params_.nfreq)),
-    nfreq_rfi(_checked_nfreq_rfi(class_name_, params_.nfreq, params_.nfreq_rfi)),
+    params(_checked_params(class_name_, params_)),      // before the members below, which are from it
+    nbeams(params_.get_nbeams()),
+    nfreq(params_.get_nfreq()),
+    nfreq_coarse(params_.get_nfreq_coarse()),
     nt_unpadded(params_.nt_unpadded),
     nt_postpadding(params_.nt_postpadding),
-    nt_padded(checked_nt_padded(class_name_, params_.nt_unpadded, params_.nt_postpadding)),
+    nt_padded(params_.nt_unpadded + params_.nt_postpadding),
     cuda_device_id(_current_device())
-{
-    const long nt_node = params.detrender_nt_node, nfreq_intervals = params.detrender_nfreq_intervals;
-
-    if ((nt_node < 0) || (nfreq_intervals < 0) || ((nt_node == 0) != (nfreq_intervals == 0))) {
-        stringstream ss;
-        ss << class_name << ": expected detrender_nt_node and detrender_nfreq_intervals to be both positive, or both zero (not given), got "
-           << nt_node << " and " << nfreq_intervals;
-        throw runtime_error(ss.str());
-    }
-
-    // Two sources for one number. (A config that was not read from a file can have time_sample_ms = 0.)
-    const double dt = params.dt_sample, dt_config = params.dedispersion_config ? (1.0e-3 * params.dedispersion_config->time_sample_ms) : 0.0;
-
-    if ((dt != 0.0) && (dt_config != 0.0) && (fabs(dt - dt_config) > 1.0e-6 * fabs(dt_config))) {
-        stringstream ss;
-        ss << class_name << ": dt_sample=" << dt << " seconds and the dedispersion config, with time_sample_ms=" << (1.0e3 * dt_config) << ", disagree";
-        throw runtime_error(ss.str());
-    }
-}
+{ }
 
 
 // -------------------------------------------------------------------------------------------------
@@ -268,7 +266,7 @@ void GpuTransform::check_launch_args(const Array<float> &intensity, const Array<
         fail("the PipelineContext has no memory yet, call PipelineContext.allocate() first");
 
     _check_data_array(class_name, "intensity", intensity, nbeams, nfreq, nt_padded);
-    _check_data_array(class_name, "rfi_mask", rfi_mask, nbeams, nfreq_rfi, nt_padded/32);
+    _check_data_array(class_name, "rfi_mask", rfi_mask, nbeams, nfreq_coarse, nt_padded/32);
     if (_overlaps(intensity, rfi_mask))
         fail("'rfi_mask' overlaps 'intensity'");
 

@@ -44,8 +44,8 @@ EXACT_LIMITS = {'easy': 1.5e-4, 'linked_blocks': 8.0e-4, 'sparse_channels': 5.0e
 def random_case(rng, names):
     """A random case of 1024 channels, with 64 or 1024 mask channels, which use different kernels."""
     name = str(rng.choice(names))
-    nfreq_rfi = 1024 if name.startswith('few_good_samples') else int(rng.choice([64, 1024]))
-    return make_case(name, 1024, nfreq_rfi)
+    nfreq_coarse = 1024 if name.startswith('few_good_samples') else int(rng.choice([64, 1024]))
+    return make_case(name, 1024, nfreq_coarse)
 
 
 def check_case(rng, measure=None):

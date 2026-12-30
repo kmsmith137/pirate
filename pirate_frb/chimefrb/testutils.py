@@ -8,7 +8,7 @@ import numpy as np
 
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransformParams, PipelineContext
-from .utils import CHIME_FREQ_RANGE, pack_rfi_mask, unpack_rfi_mask
+from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, CHIME_TIME_SAMPLE_MS, pack_rfi_mask, unpack_rfi_mask
 
 
 def default_rng(rng=None):
@@ -27,24 +27,41 @@ def default_rng(rng=None):
     return np.random.default_rng(np.random.randint(0, 1 << 32)) if rng is None else rng
 
 
-def make_params(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
+def make_params(nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, *, config=None, dt_sample=None, freq_range=CHIME_FREQ_RANGE,
                 nt_node=0, nfreq_intervals=0, seed=0):
     """A GpuTransformParams, with shorter names, and the geometry in the order in which our tests draw it.
 
-    With 'config', dt_sample is that of the config. With 'dt_sample' (seconds) instead of 'config', the dedispersion config only
-    has the band. This is enough for all transforms but the dedisperser and those that compute its weights. The defaults mean
-    "not given"."""
+    With 'config' (a DedispersionConfig with nfreq channels), the transform gets a copy that has nbeams beams and nfreq_coarse
+    coarse channels. Without it, a placeholder with the band 'freq_range' (MHz) and the sample length 'dt_sample' (seconds, None = CHIME's)."""
     from ..pirate_pybind11 import DedispersionConfig
 
-    assert (config is None) or (dt_sample is None)
-    if config is not None:
-        dt_sample = 1.0e-3 * config.time_sample_ms
-    elif dt_sample is not None:
-        config = DedispersionConfig()
-        (config.zone_nfreq, config.zone_freq_edges) = ([int(nfreq)], [float(f) for f in freq_range])
-    return GpuTransformParams(nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
-                              dt_sample=(dt_sample or 0.0), dedispersion_config=config, detrender_nt_node=nt_node, detrender_nfreq_intervals=nfreq_intervals,
-                              seed=int(seed))
+    if config is None:
+        # The made-up trees depend on nfreq_coarse, not on nfreq. So if a test builds an RfiMaskPipeline by hand, then the params of the
+        # transforms inside and outside only differ in zone_nfreq, as they must.
+        time_sample_ms = CHIME_TIME_SAMPLE_MS if (dt_sample in (None, CHIME_DT_SAMPLE)) else (1.0e3 * dt_sample)
+        config = DedispersionConfig.make_placeholder_for_rfi(
+            nfreq=nfreq_coarse, nfreq_coarse=nfreq_coarse, freq_min_MHz=freq_range[0], freq_max_MHz=freq_range[1],
+            time_sample_ms=time_sample_ms, time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
+        config.zone_nfreq = [nfreq]
+    else:
+        assert dt_sample is None
+        assert list(config.zone_nfreq) == [nfreq]
+        config = config.clone()
+        config.beams_per_gpu = config.beams_per_batch = nbeams
+        config.zone_nfreq_coarse = [nfreq_coarse]
+    return GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding, detrender_nt_node=nt_node,
+                              detrender_nfreq_intervals=nfreq_intervals, seed=int(seed))
+
+
+def merge_zones(config):
+    """Merges the frequency zones of a DedispersionConfig into one, since the transforms only accept one. Returns the config.
+
+    DedispersionConfig.make_random() draws up to five. Merging them into one with the same channel count and band edges
+    changes no tree."""
+    config.zone_nfreq = config.zone_nfreq_coarse = [int(sum(config.zone_nfreq))]
+    config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
+    config.validate()
+    return config
 
 
 def make_transform(cls, geometry, **kwargs):
@@ -190,8 +207,8 @@ def _random_run(rng, n):
     return (i, i + length)
 
 
-def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
-    """A random RFI mask, as a bool array of shape (nbeams, nfreq_rfi, ntime), where True is good data.
+def random_good_samples(rng, nbeams, nfreq_coarse, ntime):
+    """A random RFI mask, as a bool array of shape (nbeams, nfreq_coarse, ntime), where True is good data.
 
     utils.pack_rfi_mask() turns it into the bit-packed array that a kernel takes.
 
@@ -212,8 +229,8 @@ def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
     'pirate_frb dev coverage --cfrb' reports how often each case is drawn.
     """
 
-    shape = (nbeams, nfreq_rfi, ntime)
-    rows = (nbeams, nfreq_rfi, 1)
+    shape = (nbeams, nfreq_coarse, ntime)
+    rows = (nbeams, nfreq_coarse, 1)
 
     u = rng.uniform()
     if u < 0.06:
@@ -235,7 +252,7 @@ def random_good_samples(rng, nbeams, nfreq_rfi, ntime):
     for b in range(nbeams):
         if rng.uniform() < 0.3:
             for _ in range(rng.integers(1, 4)):
-                (f0, f1) = _random_run(rng, nfreq_rfi)
+                (f0, f1) = _random_run(rng, nfreq_coarse)
                 (t0, t1) = (0, ntime) if (rng.uniform() < 0.5) else _random_run(rng, ntime)
                 good[b, f0:f1, t0:t1] = False
 
@@ -451,7 +468,7 @@ class ToyStatefulTransform(GpuPythonTransform):
     def launch_checked(self, intensity, rfi_mask, ctx):
         import cupy as cp
 
-        (F, C, T, U) = (self.nfreq, self.nfreq_rfi, self.nt_padded, self.nt_unpadded)
+        (F, C, T, U) = (self.nfreq, self.nfreq_coarse, self.nt_padded, self.nt_unpadded)
         s = ctx[self.pa_s]
 
         intensity += s[:, :, None]

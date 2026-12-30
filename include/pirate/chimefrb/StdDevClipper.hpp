@@ -49,7 +49,7 @@ namespace chimefrb {
 
 struct GpuStdDevClipper : public GpuClipperBase
 {
-    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). The statistics cover all
+    // The mask must have the resolution of the intensity (nfreq_coarse == nfreq). The statistics cover all
     // nt_padded samples (ClipperBase.hpp). No optional member of 'params' is used.
     //
     // Throws on axis == NONE, sigma < 0, or an unsupported warps_per_block, and on
@@ -74,7 +74,7 @@ struct GpuStdDevClipper : public GpuClipperBase
     const double sigma;            // step-3 threshold, in units of sd(variances)
     const long warps_per_block;    // 4, 8, 16 or 32; step 4 only
 
-    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_rfi
+    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_coarse
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, two_pass;
     // the derived geometry F_ds, T_ds, wrms_L, wrms_R (the rows per beam are wrms_R /
     // nbeams); the scratch arrays; launch(); and niter and iter_sigma, which are always 1 and 0

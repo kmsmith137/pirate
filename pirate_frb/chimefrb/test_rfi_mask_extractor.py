@@ -26,7 +26,7 @@ from .testutils import default_rng as _default_rng, make_context, random_good_sa
 class ToyClipper(GpuPythonTransform):
     """Toy transform: masks the samples where the intensity exceeds 'cutoff'.
 
-    A sample of a mask channel is masked if the intensity of any of its r = nfreq/nfreq_rfi channels
+    A sample of a mask channel is masked if the intensity of any of its r = nfreq/nfreq_coarse channels
     exceeds 'cutoff' there. Leaves intensity alone.
 
     File-local on purpose. These tests need a transform that changes the mask in a way they
@@ -43,7 +43,7 @@ class ToyClipper(GpuPythonTransform):
         self.cutoff = float(cutoff)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
-        (B, C, T) = (self.nbeams, self.nfreq_rfi, self.nt_padded)
+        (B, C, T) = (self.nbeams, self.nfreq_coarse, self.nt_padded)
         bad = (intensity > self.cutoff).reshape(B, C, self.nfreq // C, T).any(axis=2)
         rfi_mask &= pack_rfi_mask(~bad)
 
@@ -85,8 +85,8 @@ def _expect_raise(exc, f, *args, **kwds):
 def packed_reference(good, nt_unpadded):
     """The array that an extractor should create, from the bool mask it saw.
 
-    The mask has shape (nbeams, nfreq_rfi, nt_padded). The array holds its first nt_unpadded samples
-    only, as a uint32 array of shape (nbeams, nfreq_rfi, nt_unpadded//32), whose bytes are
+    The mask has shape (nbeams, nfreq_coarse, nt_padded). The array holds its first nt_unpadded samples
+    only, as a uint32 array of shape (nbeams, nfreq_coarse, nt_unpadded//32), whose bytes are
     LSB-first, set bit = good (as in a data file's rfi_mask)."""
     packed = np.packbits(good[:, :, :nt_unpadded].astype(np.uint8), axis=-1, bitorder='little')
     return np.ascontiguousarray(packed).view(np.uint32)
@@ -123,7 +123,7 @@ def _check_mask(cp, got, want_mask, nt_unpadded, tag):
 def _check_plain(cp, rng, verbose):
     """Checks an extractor between two masking transforms, in a plain Pipeline.
 
-    The first is a clipper. The Pipeline has r = nfreq/nfreq_rfi channels of intensity per mask channel
+    The first is a clipper. The Pipeline has r = nfreq/nfreq_coarse channels of intensity per mask channel
     (r = 1 half of the time; r = 3 and 5 are not powers of two): the mask is the clipper's output,
     and the extractor changes nothing."""
 
@@ -137,7 +137,7 @@ def _check_plain(cp, rng, verbose):
     intensity = random_intensity(rng, (B, F, T + P))
     good = random_good_samples(rng, B, C, T + P)
     g = (B, F, C, T, P)
-    tag = f'plain (B,F,nfreq_rfi,T,P)=({B},{F},{C},{T},{P})'
+    tag = f'plain (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
     (gi, gg, ctx) = _run(cp, Pipeline([ToyClipper(make_params(*g)), RfiMaskExtractor(make_params(*g)), ToyMaskEveryOther(make_params(*g))]), intensity, good)
     (gi2, gg2, _) = _run(cp, Pipeline([ToyClipper(make_params(*g)), ToyMaskEveryOther(make_params(*g))]), intensity, good)
@@ -159,7 +159,7 @@ class ToyReadMask(GpuPythonTransform):
         self.array_name = array_name
 
     def declare_arrays(self, ctx):
-        self.pa = self.attach_global(ctx, self.array_name, (self.nbeams, self.nfreq_rfi, self.nt_unpadded // 32), 'uint32')
+        self.pa = self.attach_global(ctx, self.array_name, (self.nbeams, self.nfreq_coarse, self.nt_unpadded // 32), 'uint32')
 
     def launch_checked(self, intensity, rfi_mask, ctx):
         self.seen = ctx[self.pa].copy()
@@ -170,7 +170,7 @@ def _check_sub_pipeline(cp, rng, verbose):
 
     There are two in the RfiMaskPipeline, before and after a clipper, and one in the Pipeline around it,
     after another masking transform. The clipper sees the mean of each mask channel's good samples,
-    and the extractors copy the caller's mask (at nfreq_rfi channels) as it is at their positions. A
+    and the extractors copy the caller's mask (at nfreq_coarse channels) as it is at their positions. A
     later transform of the outer Pipeline, and the caller, can read all three masks."""
 
     B = int(rng.integers(1, 3))
@@ -190,7 +190,7 @@ def _check_sub_pipeline(cp, rng, verbose):
     inner = [RfiMaskExtractor(make_params(*g), array_name='before'), ToyClipper(make_params(*g)), RfiMaskExtractor(make_params(*g))]
     readers = [ToyReadMask(make_params(*G), name) for name in ('before', 'extracted_rfi_mask', 'last')]
     p = Pipeline([RfiMaskPipeline(inner, F), ToyMaskEveryOther(make_params(*G)), RfiMaskExtractor(make_params(*G), array_name='last')] + readers)
-    tag = f'sub-pipeline (B,F,nfreq_rfi,T,P)=({B},{F},{C},{T},{P})'
+    tag = f'sub-pipeline (B,F,nfreq_coarse,T,P)=({B},{F},{C},{T},{P})'
 
     (gi, gg, ctx) = _run(cp, p, intensity, good)
     assert np.array_equal(gi, intensity), f'{tag}: RfiMaskPipeline modified the full-resolution intensity'
@@ -241,7 +241,7 @@ def _check_yaml():
     assert (e1.array_name, e2.array_name) == ('before', 'extracted_rfi_mask')
     for e in (e1, e2):
         assert isinstance(e, RfiMaskExtractor)
-        assert (e.nbeams, e.nfreq, e.nfreq_rfi, e.nt_unpadded, e.nt_postpadding) == g
+        assert (e.nbeams, e.nfreq, e.nfreq_coarse, e.nt_unpadded, e.nt_postpadding) == g
 
     for bad in ({'class_name': 'RfiMaskExtractor', 'x': 1}, {'class_name': 'Pipeline'}, 'not a dict',
                 {'class_name': 'RfiMaskExtractor', 'array_name': None}):
@@ -281,7 +281,7 @@ def _check_legacy_json():
     assert isinstance(sub, RfiMaskPipeline)
     assert len(sub.transforms) == 2, 'the leading mask_counter should have been skipped'
     ext = sub.transforms[-1]
-    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_rfi, ext.nt_unpadded) == (B, C, C, T)
+    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_coarse, ext.nt_unpadded) == (B, C, C, T)
     assert PipelineContext(chain).has_global('extracted_rfi_mask')
     assert LEGACY_EXTRACT_KEY not in j['elements'][0]['sub_pipeline']['elements'][-1]
 
@@ -290,7 +290,7 @@ def _check_legacy_json():
          'elements': [_legacy_sub([_legacy_clipper(), _legacy_counter('inner')]), _legacy_counter('outer')]}
     chain = legacy_chain_from_json(j, *G)
     ext = chain.transforms[-1]
-    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_rfi, ext.nt_unpadded) == (B, F, C, T)
+    assert isinstance(ext, RfiMaskExtractor) and (ext.nbeams, ext.nfreq, ext.nfreq_coarse, ext.nt_unpadded) == (B, F, C, T)
     assert not any(isinstance(t, RfiMaskExtractor) for t in chain.transforms[0].transforms)
 
     # None at all.

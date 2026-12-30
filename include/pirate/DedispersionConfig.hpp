@@ -247,6 +247,17 @@ struct DedispersionConfig
     // make_mini_chord(): returns a "throwaway" CHORD-like DedispersionConfig.
     // Useful for testing and timing kernels that need a valid config.
     static DedispersionConfig make_mini_chord(ksgpu::Dtype dtype);
+
+    // make_placeholder_for_rfi(): for code that runs RFI removal without a search, e.g. unit tests and timing. (A chimefrb
+    // transform gets the shape of its data from a DedispersionConfig, see GpuTransform::Params.)
+    //
+    // The arguments define the data: one frequency zone, and beams_per_gpu = beams_per_batch = nbeams. Everything else is
+    // made up, so that validate() succeeds: float32, and a single tree of rank ceil(log2(nfreq)). Don't search with it.
+    //
+    // Throws an exception if validate() does. In particular, nfreq is at most 65536, a multiple of nfreq_coarse, and
+    // time_samples_per_chunk is a multiple of 32.
+    static DedispersionConfig make_placeholder_for_rfi(long nfreq, long nfreq_coarse, double freq_min_MHz, double freq_max_MHz,
+                                                       double time_sample_ms, long time_samples_per_chunk, long nbeams);
 };
 
 

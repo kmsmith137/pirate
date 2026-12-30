@@ -286,9 +286,8 @@ class ChimeDedisperser(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            With ``nbeams = 1``. It must have the dedispersion config, e.g. ``configs/chimefrb/dedisperser_nosb.yml``. ``nfreq`` and
-            ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``. See the class docstring for the
-            other requirements.
+            For one beam. See the class docstring for the other requirements on the dedispersion config
+            (e.g. ``configs/chimefrb/dedisperser_nosb.yml``).
         output_variance : bool, optional
             Whether to compute and create the globals ``output_variance_{i}``.
         normalized_mean_square : bool, optional
@@ -297,7 +296,7 @@ class ChimeDedisperser(GpuPythonTransform):
         Raises
         ------
         ValueError
-            If the geometry is not that of the config.
+            If there is more than one beam.
         RuntimeError
             If the config is not usable (the message lists every problem), or if a kernel is not compiled (the
             kernel registry's message).
@@ -327,10 +326,6 @@ class ChimeDedisperser(GpuPythonTransform):
         if np.dtype(plan.dtype) != np.float32:
             errs.append(f'config dtype is {np.dtype(plan.dtype)}, expected float32'
                         ' (GpuSbDedispersionKernel is float32-only)')
-
-        if int(plan.beams_per_gpu) != 1:
-            errs.append(f'beams_per_gpu = {int(plan.beams_per_gpu)}, expected 1 (one beam'
-                        ' per ChimeDedisperser)')
 
         nseg = int(plan.mega_ringbuf.host_global_nseg)
         if nseg != 0:

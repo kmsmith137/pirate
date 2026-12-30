@@ -96,7 +96,9 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
 
     from . import AssembledChunk, AssembledChunkReader, ChimePipeline, GpuTransformParams, RfiMaskPipeline
     from .ChimeOfflineDedisperser import SECONDS_PER_FPGA_COUNT
+    from .utils import CHIME_FREQ_RANGE
     from ..core import SlabAllocator
+    from ..pirate_pybind11 import DedispersionConfig
 
     pairs = list_chunk_files(acqdir)
 
@@ -109,8 +111,10 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     # so the chain is built on the GPU it will run on.
     import cupy as cp
     with cp.cuda.Device(gpu):
-        params = GpuTransformParams(nbeams=1, nfreq=md.nfreq, nfreq_rfi=md.nfreq_coarse, nt_unpadded=nt_unpadded,
-                                    nt_postpadding=nt_postpadding, dt_sample=md.fpga_counts_per_sample * SECONDS_PER_FPGA_COUNT,
+        config = DedispersionConfig.make_placeholder_for_rfi(
+            nfreq=md.nfreq, nfreq_coarse=md.nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
+            time_sample_ms=1.0e3*md.fpga_counts_per_sample*SECONDS_PER_FPGA_COUNT, time_samples_per_chunk=nt_unpadded, nbeams=1)
+        params = GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding,
                                     detrender_nt_node=detrender_nt_node, detrender_nfreq_intervals=detrender_nfreq_intervals)
         chain = RfiMaskPipeline.read_yaml_file(rfi_file, params)
     if nt_unpadded % md.nt:
@@ -122,7 +126,7 @@ def reproduce_rfimask(acqdir, rfi_file, prescale=1.0, nt_unpadded=4096, nt_postp
     paths = [os.path.join(acqdir, name) for name in names]
     atomic_print(f'Using {len(names)} files ({len(names) // chunks_per_block} blocks of {nt_unpadded}'
                  f' samples): {names[0]} .. {names[-1]}')
-    atomic_print(f'Chain: {rfi_file} at (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1,'
+    atomic_print(f'Chain: {rfi_file} at (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1,'
                  f' {md.nfreq}, {md.nfreq_coarse}, {nt_unpadded}, {nt_postpadding}), {chunks_per_block}'
                  f' chunks of {md.nt} samples per block')
     if nt_postpadding > 0:

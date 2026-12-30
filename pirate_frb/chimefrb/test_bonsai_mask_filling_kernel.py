@@ -6,7 +6,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The kernel is compared with ReferenceBonsaiMaskFillingKernel, in every element of the state and of
 the output, including the filled samples, since the two use the same random numbers. The
-kernel takes an RFI mask with nfreq_rfi channels, each covering r = nfreq/nfreq_rfi channels of
+kernel takes an RFI mask with nfreq_coarse channels, each covering r = nfreq/nfreq_coarse channels of
 the intensity (r is drawn from 1 to 16), and the reference takes float32 weights: it gets weight
 1 at a good sample and 0 at a masked one, repeated over the r channels, and a cutoff in [0, 1)
 (which is the same for every such cutoff).
@@ -284,7 +284,7 @@ def _check_fill_uniform(rng):
 def _launch(cp, k, state, intensity, good, beam_id, t0):
     """Launches the kernel on numpy arrays, out of place, with contiguous arrays on the GPU.
 
-    'good' is a bool mask with k.nfreq_rfi channels. Returns numpy arrays (out, new_state)."""
+    'good' is a bool mask with k.nfreq_coarse channels. Returns numpy arrays (out, new_state)."""
     (gs, gi) = (cp.array(x, order='C') for x in (state, intensity))
     gm = cp.asarray(pack_rfi_mask(good))
     go = cp.full(gi.shape, np.nan, dtype=cp.float32)
@@ -353,7 +353,7 @@ def launch_windows(cp, rng, k, state, intensity, good, beam_id, t0, edges, in_pl
     big_state[1:4] = cp.asarray(state)
 
     for (a, b) in zip(edges[:-1], edges[1:]):
-        kab = BonsaiMaskFillingKernel(k.nfreq, k.nfreq_rfi, b-a, k.var_weight, k.w_clamp, k.seed, k.warps_per_block)
+        kab = BonsaiMaskFillingKernel(k.nfreq, k.nfreq_coarse, b-a, k.var_weight, k.w_clamp, k.seed, k.warps_per_block)
         kab.launch(go[:, a:b], big_state[1:4], gi[:, a:b], gm[:, a//32:b//32], beam_id, t0+a)
     cp.cuda.get_current_stream().synchronize()
 
@@ -441,18 +441,18 @@ def _check_history(V, W, k, state0, intensity, weights, w_cutoff, beam_id, t0, t
 
 
 def random_r(rng):
-    """r = nfreq/nfreq_rfi for a test: 1, 16 (as in the production chain), or anything between."""
+    """r = nfreq/nfreq_coarse for a test: 1, 16 (as in the production chain), or anything between."""
     return int(rng.choice([1, 16, int(rng.integers(2, 16))]))
 
 
 def _check_random(cp, rng, verbose):
     """One random draw: comparison with the reference, and everything that holds bitwise."""
 
-    (nfreq_rfi, nt, var_weight, w_clamp, _) = random_config(rng)
+    (nfreq_coarse, nt, var_weight, w_clamp, _) = random_config(rng)
     r = random_r(rng)
-    nfreq = r * nfreq_rfi
+    nfreq = r * nfreq_coarse
     (seed, beam_id, t0) = random_stream(rng)
-    good = random_good(rng, random_weights(rng, nfreq_rfi, nt, 0.5, binary=True)[None] > 0)[0]
+    good = random_good(rng, random_weights(rng, nfreq_coarse, nt, 0.5, binary=True)[None] > 0)[0]
     fine = np.repeat(good, r, axis=0)
     weights = fine.astype(np.float32)
     (intensity, scale) = random_intensity(rng, nfreq, nt)
@@ -462,11 +462,11 @@ def _check_random(cp, rng, verbose):
     # The reference's cutoff: any value in [0,1) has the same effect on weights 0 and 1.
     w_cutoff = float(rng.choice([0.0, 0.5, rng.uniform(0.0, 0.999)]))
 
-    tag = (f'(nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nt={nt}, var_weight={var_weight:.4g}, w_clamp={w_clamp:.4g},'
+    tag = (f'(nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nt={nt}, var_weight={var_weight:.4g}, w_clamp={w_clamp:.4g},'
            f' seed={seed}, beam_id={beam_id}, t0={t0}, warps={warps})')
 
     def kernel(nt_, warps_):
-        return BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt_, var_weight, w_clamp, seed, warps_)
+        return BonsaiMaskFillingKernel(nfreq, nfreq_coarse, nt_, var_weight, w_clamp, seed, warps_)
 
     k = kernel(nt, warps)
     base = _launch(cp, k, state0, intensity, good, beam_id, t0)
@@ -515,7 +515,7 @@ def _check_random(cp, rng, verbose):
     # ---- Permuting the mask channels, with their r channels of the intensity, permutes the
     # state, and everything in 'out' that does not depend on the random numbers.
 
-    pm = rng.permutation(nfreq_rfi)
+    pm = rng.permutation(nfreq_coarse)
     p = (r * pm[:, None] + np.arange(r)).reshape(-1)
     args = (state0[:, p], intensity[p], good[pm], beam_id, t0)
     got = _launch(cp, k, *args)
@@ -534,7 +534,7 @@ def _check_fill_statistics(cp, rng):
     The neighbors are in time, frequency and beam. Uses about 10^6 samples, and 6-sigma thresholds."""
 
     (nfreq, nt) = (256, 4096)
-    nfreq_rfi = nfreq // int(rng.choice([1, 16]))
+    nfreq_coarse = nfreq // int(rng.choice([1, 16]))
     (seed, beam_id, t0) = random_stream(rng)
     beam_id = min(beam_id, 2**32 - 2)
     sigma = 10.0 ** rng.uniform(-6.0, 6.0)
@@ -544,8 +544,8 @@ def _check_fill_statistics(cp, rng):
     state0 = np.ones((3, nfreq), dtype=np.float32)
     state0[0] = sigma**2
     intensity = np.full((nfreq, nt), np.nan, dtype=np.float32)
-    good = np.zeros((nfreq_rfi, nt), dtype=bool)
-    k = BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt, 0.01, 1.0e-12, seed)
+    good = np.zeros((nfreq_coarse, nt), dtype=bool)
+    k = BonsaiMaskFillingKernel(nfreq, nfreq_coarse, nt, 0.01, 1.0e-12, seed)
 
     u = []
     for b in (beam_id, beam_id + 1):
@@ -569,13 +569,13 @@ def _check_production_size(cp, rng):
     Compared with the reference in full. Runs on iteration 0 only, since the reference takes a few
     seconds."""
 
-    (nfreq, nfreq_rfi, nt) = (16384, 1024, 4096)
+    (nfreq, nfreq_coarse, nt) = (16384, 1024, 4096)
     (seed, beam_id, t0) = random_stream(rng)
-    k = BonsaiMaskFillingKernel.from_timescales(nfreq, nfreq_rfi, nt, 0.00098304, 200.0, 400.0, seed)
+    k = BonsaiMaskFillingKernel.from_timescales(nfreq, nfreq_coarse, nt, 0.00098304, 200.0, 400.0, seed)
 
     gi = cp.random.RandomState(int(rng.integers(1 << 31))).normal(size=(nfreq, nt), dtype=cp.float32)
-    good = random_weights(rng, nfreq_rfi, nt, 0.5, binary=True) > 0
-    weights = np.repeat(good, nfreq // nfreq_rfi, axis=0).astype(np.float32)
+    good = random_weights(rng, nfreq_coarse, nt, 0.5, binary=True) > 0
+    weights = np.repeat(good, nfreq // nfreq_coarse, axis=0).astype(np.float32)
     intensity = cp.asnumpy(gi)
     state = cp.asnumpy(k.make_state())
 
@@ -601,12 +601,12 @@ def _check_arguments(cp):
     """Constructor and launch() arguments. Runs on iteration 0 only."""
 
     k = BonsaiMaskFillingKernel.from_timescales(8, 4, 256, 0.00098304, 200.0, 400.0, 2**63 + 137)
-    assert (k.nfreq, k.nfreq_rfi, k.nt, k.seed, k.warps_per_block) == (8, 4, 256, 2**63 + 137, 32)
+    assert (k.nfreq, k.nfreq_coarse, k.nt, k.seed, k.warps_per_block) == (8, 4, 256, 2**63 + 137, 32)
     assert np.allclose([k.var_weight, k.w_clamp], [0.0092508, 7.86432e-5], rtol=1.0e-5)
 
-    good = dict(nfreq=8, nfreq_rfi=4, nt=256, var_weight=0.01, w_clamp=0.1, seed=0, warps_per_block=8)
+    good = dict(nfreq=8, nfreq_coarse=4, nt=256, var_weight=0.01, w_clamp=0.1, seed=0, warps_per_block=8)
     BonsaiMaskFillingKernel(**good)
-    for (key, values) in (('nfreq', [0, -1, 6]), ('nfreq_rfi', [0, -1, 3, 16]), ('nt', [0, 64, 192, -128]),
+    for (key, values) in (('nfreq', [0, -1, 6]), ('nfreq_coarse', [0, -1, 3, 16]), ('nt', [0, 64, 192, -128]),
                           ('var_weight', [0.0, -0.1, 0.2, np.nan]),
                           ('w_clamp', [0.0, -0.1, np.nan, np.inf]),
                           ('warps_per_block', [0, 2, 5, 64])):
@@ -618,9 +618,9 @@ def _check_arguments(cp):
     def zeros(*shape, dtype=cp.float32):
         return cp.zeros(shape, dtype=dtype)
 
-    for nfreq_rfi in (1, 2, 3, 4, 6, 12):
-        k = BonsaiMaskFillingKernel(F, nfreq_rfi, nt, 0.01, 0.1, 0)
-        k.launch(zeros(F, nt), k.make_state(), zeros(F, nt), zeros(nfreq_rfi, nt//32, dtype=cp.uint32), 0, 0)
+    for nfreq_coarse in (1, 2, 3, 4, 6, 12):
+        k = BonsaiMaskFillingKernel(F, nfreq_coarse, nt, 0.01, 0.1, 0)
+        k.launch(zeros(F, nt), k.make_state(), zeros(F, nt), zeros(nfreq_coarse, nt//32, dtype=cp.uint32), 0, 0)
 
     k = BonsaiMaskFillingKernel(F, 4, nt, 0.01, 0.1, 0)
 

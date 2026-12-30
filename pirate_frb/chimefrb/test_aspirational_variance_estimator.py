@@ -31,38 +31,38 @@ TOL_V = 10
 # The random stream
 
 
-def random_mask(rng, nfreq_rfi, nt):
-    """A random RFI mask (True = good), shape (nfreq_rfi, nt), for one beam.
+def random_mask(rng, nfreq_coarse, nt):
+    """A random RFI mask (True = good), shape (nfreq_coarse, nt), for one beam.
 
     It has what the estimator treats in a special way: vbins with 0, 1 or 2 good samples, short runs of good
     vbins in a gap, and channels that are masked all the time. In a few percent of the draws, everything is masked."""
     nvbin = nt // 32
     p = np.clip(rng.uniform(-0.05, 1.5), 0.0, 1.0)
-    good = rng.uniform(size=(nfreq_rfi, nt)) < p
+    good = rng.uniform(size=(nfreq_coarse, nt)) < p
 
     # In some vbins, only 0 to 3 good samples.
-    few = rng.uniform(size=(nfreq_rfi, nvbin)) < rng.choice([0.0, 0.1, 0.5])
-    keep = rng.uniform(size=(nfreq_rfi, nt)) < (rng.uniform(0, 3) / 32)
+    few = rng.uniform(size=(nfreq_coarse, nvbin)) < rng.choice([0.0, 0.1, 0.5])
+    keep = rng.uniform(size=(nfreq_coarse, nt)) < (rng.uniform(0, 3) / 32)
     good &= keep | ~np.repeat(few, 32, axis=1)
 
     # Gaps, in one channel or in all channels: whole vbins, with a random duty cycle.
     if rng.uniform() < 0.6:
-        n = 1 if (rng.uniform() < 0.3) else nfreq_rfi
+        n = 1 if (rng.uniform() < 0.3) else nfreq_coarse
         length = int(rng.integers(1, 40))
         on = rng.uniform(size=(n, nvbin // length + 2)) < rng.uniform(0.2, 0.9)
         shift = int(rng.integers(0, length))
         good &= np.repeat(np.repeat(on, length, axis=1)[:, shift:(shift + nvbin)], 32, axis=1)
 
-    return good & (rng.uniform(size=(nfreq_rfi, 1)) >= rng.choice([0.0, 0.3]))
+    return good & (rng.uniform(size=(nfreq_coarse, 1)) >= rng.choice([0.0, 0.3]))
 
 
 def random_estimator_stream(rng):
     """A random transform and a random stream of blocks, for check_estimator_stream(), as a dict.
 
-    - ``geometry``: (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding).
+    - ``geometry``: (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding).
     - ``args``: the other constructor arguments.
     - ``intensity``: float32, shape (nbeams, nfreq, nblocks*nt_unpadded + nt_postpadding), the whole stream.
-    - ``masks``: one array (nbeams, nfreq_rfi, nt_padded) per block, bool (True = good). Where two blocks overlap (the postpadding
+    - ``masks``: one array (nbeams, nfreq_coarse, nt_padded) per block, bool (True = good). Where two blocks overlap (the postpadding
       of the first), their masks are different, as in a real chain.
 
     The noise of each channel has a random rms, which drifts and can jump. Some channels are dead: their noise is much lower, or
@@ -73,7 +73,7 @@ def random_estimator_stream(rng):
 
     nbeams = int(rng.integers(1, 3))
     nfreq = 64 * int(rng.integers(1, 9))
-    nfreq_rfi = nfreq // int(rng.choice([1, 4, 16, 64]))
+    nfreq_coarse = nfreq // int(rng.choice([1, 4, 16, 64]))
     nlook = int(rng.integers(0, 17))
     nblock = nlook + halfwidth + int(rng.integers(0, 40)) * int(rng.integers(0, 2))      # often the shortest that is allowed
     npost = int(rng.integers(0, 33)) * int(rng.uniform() < 0.8)
@@ -97,7 +97,7 @@ def random_estimator_stream(rng):
     intensity = np.where(dead & (rng.uniform(size=dead.shape) < 0.3), 0.0, intensity).astype(np.float32)
 
     # The final mask of the whole stream, and other masks for the postpadding.
-    final = np.stack([random_mask(rng, nfreq_rfi, T) for _ in range(nbeams)])
+    final = np.stack([random_mask(rng, nfreq_coarse, T) for _ in range(nbeams)])
     masks = []
     for k in range(nblocks):
         m = final[:, :, (k*U):((k+1)*U + P)].copy()
@@ -108,7 +108,7 @@ def random_estimator_stream(rng):
         bad = rng.uniform(size=intensity.shape) < 1.0e-4
         intensity[bad] = rng.choice(np.array([np.nan, np.inf, -np.inf], dtype=np.float32), size=int(bad.sum()))
 
-    return dict(geometry=(nbeams, nfreq, nfreq_rfi, U, P), args=args, intensity=intensity, masks=masks)
+    return dict(geometry=(nbeams, nfreq, nfreq_coarse, U, P), args=args, intensity=intensity, masks=masks)
 
 
 # ------------------------------------------------------------------------------------------------
@@ -212,9 +212,8 @@ def test_aspirational_variance_estimator(iteration=0, rng=None):
 
 
 def _config(zone_nfreq, edges):
-    """A dedispersion config with nothing but CHIME's sample length and the given band."""
+    """A dedispersion config with nothing but the given band."""
     config = DedispersionConfig()
-    config.time_sample_ms = 1.0e3 * CHIME_DT_SAMPLE
     (config.zone_nfreq, config.zone_freq_edges) = (list(zone_nfreq), list(edges))
     return config
 
@@ -235,18 +234,13 @@ def _check_yaml(rng):
     assert yaml.safe_load(yaml_string(d)) == d
 
     lo = float(rng.uniform(300, 600))
-    config = _config([F], [lo, 2*lo])
-    params = lambda config=config: make_params(*g, config=config, nt_node=nt_lookback, nfreq_intervals=int(nt_lookback > 0))
-    t = transform_from_yaml_dict(d, params())
+    params = make_params(*g, freq_range=(lo, 2*lo), nt_node=nt_lookback, nfreq_intervals=int(nt_lookback > 0))
+    t = transform_from_yaml_dict(d, params)
     assert isinstance(t, AspirationalVarianceEstimator) and (t.to_yaml_dict() == d)
-    assert np.isclose(t.dt_sample, CHIME_DT_SAMPLE, rtol=1.0e-12, atol=0) and ((t.freq_range, t.nt_lookback) == ((lo, 2*lo), nt_lookback))
+    assert (t.dt_sample, t.freq_range, t.nt_lookback) == (CHIME_DT_SAMPLE, (lo, 2*lo), nt_lookback)
 
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, params().replace(dedispersion_config=None), match='dedispersion_config')
-    _expect_raise(RuntimeError, transform_from_yaml_dict, d, params().replace(dt_sample=0), match='dt_sample')
-    for bad in (_config([F//2, F//2], [lo, 1.5*lo, 2*lo]), _config([2*F], [lo, 2*lo])):
-        _expect_raise(RuntimeError, transform_from_yaml_dict, d, params(bad), match='single frequency zone')
     k = str(rng.choice([k for k in d if k != 'class_name']))
-    _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params(), match=k)
+    _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params, match=k)
 
     chain = Pipeline([t])
     assert chain.prelude_timescale == t.prelude_timescale == d['prelude_timescale']
@@ -255,12 +249,12 @@ def _check_yaml(rng):
     chain.launch(x, cp.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=cp.uint32), ctx)
     (V, W) = (cp.asnumpy(ctx.get_global(name)).astype(np.float64) for name in ('V', 'W'))
     assert V.shape == W.shape == (g[0], F, (nt_lookback + g[3] + g[4]) // 32)
-    (freqs, i) = (channel_frequencies(config), V.shape[2] // 2)
+    (freqs, i) = (channel_frequencies(params.dedispersion_config), V.shape[2] // 2)
     assert (freqs.shape == (F,)) and (np.diff(freqs) < 0).all() and np.isclose(freqs.mean(), 1.5*lo, rtol=1.0e-12)
     assert (W[:, :, i] > 0).all() and np.allclose(V[:, :, i] * W[:, :, i], (freqs / (lo * np.sqrt(2)))**d['alpha'], rtol=1.0e-5, atol=0)
 
-    other = CautiousVarianceEstimator(make_params(1, 64, 64, 1024, 128, dt_sample=CHIME_DT_SAMPLE, nt_node=128, nfreq_intervals=1), 200.0, 1.0, 0.0)
-    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1, 64, 64, 1024, 128, dt_sample=CHIME_DT_SAMPLE), 0.5, 0.15, 0.1, 0.0, 0.0, 0.0)])
+    other = CautiousVarianceEstimator(make_params(1, 64, 64, 1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0, 0.0)
+    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1, 64, 64, 1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0, 0.0)])
     _expect_raise(RuntimeError, PipelineContext, chain, match="AspirationalVarianceEstimator: can't create global 'V', since CautiousVarianceEstimator")
 
 
@@ -277,16 +271,16 @@ def _check_channel_frequencies(rng):
 def _check_refusals():
     """The constructor's refusals, on fixed small cases."""
     g = (2, 128, 8, 32*41, 32)
-    ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0,
-              prelude_timescale=60.0, freq_range=CHIME_FREQ_RANGE)
+    ok = dict(nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0,
+              prelude_timescale=60.0)
     make = lambda g=g, **kw: (lambda: make_transform(AspirationalVarianceEstimator, g, **{**ok, **kw}))
     assert make()().line_halfwidth == 25
     make(min_V_local=0.0, min_V_band=0.0, prelude_timescale=0.0, nt_node=0, nfreq_intervals=0)()
     (nan, inf) = (float('nan'), float('inf'))
-    for (k, bad) in (('dt_sample', 0.0), ('dt_sample', nan), ('max_drift', 0.0), ('max_drift', inf), ('max_sigma', 0.0), ('min_V_local', 1.0),
+    for (k, bad) in (('max_drift', 0.0), ('max_drift', inf), ('max_sigma', 0.0), ('min_V_local', 1.0),
                      ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('prelude_timescale', -1.0), ('nt_node', 48),
-                     ('nt_node', -32), ('max_drift', 30.0), ('freq_range', (800.0, 400.0)), ('freq_range', (0.0, 400.0))):
-        what = {'freq_range': 'zone_freq_edges', 'nt_node': 'nt_'}.get(k, k)
+                     ('nt_node', -32), ('max_drift', 30.0)):
+        what = 'nt_' if (k == 'nt_node') else k
         _expect_raise(RuntimeError, make(**{k: bad}), match=what)
     _expect_raise(RuntimeError, make(nt_node=544), match='too short')                 # one vbin more than the block has
     _expect_raise(RuntimeError, make(max_drift=0.1), match='too short')

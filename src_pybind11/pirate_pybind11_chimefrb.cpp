@@ -508,7 +508,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    out_w: shape (B, F_ds, T_ds), float32. The number of good samples in each\n"
             "        cell. Can be an empty array, if not wanted.\n"
             "    in_i: as in launch(), but can be anything, including NaN, where masked.\n"
-            "    rfi_mask: shape (B, nfreq_rfi, T/32), uint32, fully contiguous, where nfreq_rfi\n"
+            "    rfi_mask: shape (B, nfreq_coarse, T/32), uint32, fully contiguous, where nfreq_coarse\n"
             "        divides F. Read only.\n"
             "    stream_ptr: CUDA stream pointer (integer, e.g. from cupy stream.ptr)")
         ;
@@ -769,7 +769,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         ;
 
     // GpuTransform::Params: Python injections in cpp_transforms.py:
-    //   - replace, __repr__
+    //   - replace, replace_config, __repr__
     //
     // Read-only, and the dedispersion config is copied on the way in and out, so that nobody can change the parameters
     // of an existing transform.
@@ -784,27 +784,31 @@ void register_chimefrb_bindings(pybind11::module &m)
         "Usually constructed by :meth:`ChimePipelineConfig.build_chain`, from the yaml files. By hand (all\n"
         "arguments are keyword-only)::\n"
         "\n"
-        "    params = GpuTransformParams(nbeams=1, nfreq=16384, nfreq_rfi=1024, nt_unpadded=4096, nt_postpadding=1024,\n"
-        "                                dt_sample=0.98304e-3, dedispersion_config=config, detrender_nt_node=512,\n"
-        "                                detrender_nfreq_intervals=6, seed=137)\n"
+        "    params = GpuTransformParams(dedispersion_config=config, nt_unpadded=4096, nt_postpadding=1024,\n"
+        "                                detrender_nt_node=512, detrender_nfreq_intervals=6, seed=137)\n"
         "\n"
         "All transforms of a chain get the same parameters, with one exception: the transforms inside an\n"
-        ":class:`RfiMaskPipeline` have ``nfreq = nfreq_rfi``.\n"
+        ":class:`RfiMaskPipeline` have a dedispersion config with ``zone_nfreq = zone_nfreq_coarse``.\n"
         "\n"
-        "**The block.** These five are required:\n"
+        "**Required parameters:**\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi`` (int) -- beams, channels of the intensity, and channels of the RFI mask\n"
-        "  (a divisor of ``nfreq``).\n"
+        "- ``dedispersion_config`` (:class:`~pirate_frb.DedispersionConfig`) -- the data that the transform receives, and the\n"
+        "  search. The number of beams, the numbers of channels, the length of a time sample and the band are not parameters\n"
+        "  of their own, since they are here (see the methods). If there is no search, use\n"
+        "  :meth:`DedispersionConfig.make_placeholder_for_rfi() <pirate_frb.DedispersionConfig.make_placeholder_for_rfi>`.\n"
         "- ``nt_unpadded``, ``nt_postpadding`` (int) -- time samples of the block, and samples after it that the chain also\n"
         "  sees. Multiples of 32. The second one can be 0.\n"
+        "\n"
+        "**Rules for the dedispersion config:**\n"
+        "\n"
+        "- ``beams_per_gpu == beams_per_batch``. A chain keeps state from block to block, for the beams of one block. If there\n"
+        "  are several batches, then every batch needs its own chain, and a config with the beam counts of one batch.\n"
+        "- There is one frequency zone.\n"
+        "- ``time_samples_per_chunk == nt_unpadded``.\n"
         "\n"
         "**Optional parameters.** A transform that needs one of them raises an exception in its constructor if it is\n"
         "missing:\n"
         "\n"
-        "- ``dt_sample`` (float) -- the length of a time sample in seconds. 0 means \"not given\".\n"
-        "- ``dedispersion_config`` (DedispersionConfig or None) -- the parameters of the search. The frequencies of the\n"
-        "  channels are also from here. (It has the length of a time sample too, and it is an error if this is not\n"
-        "  ``dt_sample``.)\n"
         "- ``detrender_nt_node``, ``detrender_nfreq_intervals`` (int) -- the splines that the chain's joint detrenders fit\n"
         "  (see :class:`JointFitTransform`): the time samples between the nodes of the splines in time, and the number of\n"
         "  intervals of the splines in frequency. Either both are given, or neither. 0 means \"not given\".\n"
@@ -812,53 +816,45 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "The attributes have the same names, and are read-only. :meth:`replace` makes a modified copy.\n")
 
-        .def(py::init([](long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding,
-                         double dt_sample, const DedispersionConfig *dedispersion_config, long detrender_nt_node, long detrender_nfreq_intervals,
-                         uint64_t seed) {
+        .def(py::init([](const DedispersionConfig &dedispersion_config, long nt_unpadded, long nt_postpadding, long detrender_nt_node,
+                         long detrender_nfreq_intervals, uint64_t seed) {
                 GpuTransform::Params p;
-                p.nbeams = nbeams;
-                p.nfreq = nfreq;
-                p.nfreq_rfi = nfreq_rfi;
+                p.dedispersion_config = std::make_shared<const DedispersionConfig> (dedispersion_config);
                 p.nt_unpadded = nt_unpadded;
                 p.nt_postpadding = nt_postpadding;
-                p.dt_sample = dt_sample;
                 p.detrender_nt_node = detrender_nt_node;
                 p.detrender_nfreq_intervals = detrender_nfreq_intervals;
                 p.seed = seed;
-                if (dedispersion_config)
-                    p.dedispersion_config = std::make_shared<const DedispersionConfig> (*dedispersion_config);
                 return p;
             }),
-            py::kw_only(), py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
-            py::arg("dt_sample") = 0.0, py::arg("dedispersion_config") = py::none(), py::arg("detrender_nt_node") = 0, py::arg("detrender_nfreq_intervals") = 0,
-            py::arg("seed") = 0,
+            py::kw_only(), py::arg("dedispersion_config"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
+            py::arg("detrender_nt_node") = 0, py::arg("detrender_nfreq_intervals") = 0, py::arg("seed") = 0,
             "See the class docstring. The values are checked later, by the constructors of the transforms.")
 
-        .def_readonly("nbeams", &GpuTransform::Params::nbeams)
-        .def_readonly("nfreq", &GpuTransform::Params::nfreq)
-        .def_readonly("nfreq_rfi", &GpuTransform::Params::nfreq_rfi)
         .def_readonly("nt_unpadded", &GpuTransform::Params::nt_unpadded)
         .def_readonly("nt_postpadding", &GpuTransform::Params::nt_postpadding)
-        .def_readonly("dt_sample", &GpuTransform::Params::dt_sample)
         .def_readonly("detrender_nt_node", &GpuTransform::Params::detrender_nt_node)
         .def_readonly("detrender_nfreq_intervals", &GpuTransform::Params::detrender_nfreq_intervals)
         .def_readonly("seed", &GpuTransform::Params::seed)
-        .def_property_readonly("dedispersion_config", [](const GpuTransform::Params &self) {
-                return self.dedispersion_config ? optional<DedispersionConfig>(*self.dedispersion_config) : nullopt;
-            })
+        .def_property_readonly("dedispersion_config", [](const GpuTransform::Params &self) { return DedispersionConfig(*self.dedispersion_config); })
 
-        .def("get_dt_sample", &GpuTransform::Params::get_dt_sample, py::arg("class_name"),
-            "The length of a time sample in seconds. Raises RuntimeError if it is not given.\n"
-            "``class_name`` is the transform that needs it, for the message.")
-        .def("get_freq_range", &GpuTransform::Params::get_freq_range, py::arg("class_name"),
-            "The (lowest, highest) frequency of the band in MHz, from the dedispersion config, for a transform that assumes\n"
-            "``nfreq`` channels of equal width. Raises RuntimeError if there is no config, or if it has other channels.")
+        .def("get_nbeams", &GpuTransform::Params::get_nbeams,
+            "The number of beams: ``beams_per_batch`` of the dedispersion config. This and the other methods that use the config raise\n"
+            "RuntimeError if it has more than one frequency zone.")
+        .def("get_nfreq", &GpuTransform::Params::get_nfreq,
+            "The channels of the intensity: ``zone_nfreq`` of the dedispersion config.")
+        .def("get_nfreq_coarse", &GpuTransform::Params::get_nfreq_coarse,
+            "The channels of the RFI mask: ``zone_nfreq_coarse`` of the dedispersion config.")
+        .def("get_dt_sample", &GpuTransform::Params::get_dt_sample,
+            "The length of a time sample in seconds: ``time_sample_ms`` of the dedispersion config.")
+        .def("get_freq_range", &GpuTransform::Params::get_freq_range,
+            "The (lowest, highest) frequency of the band in MHz: ``zone_freq_edges`` of the dedispersion config.")
         .def("get_seed", &GpuTransform::Params::get_seed, py::arg("class_name"),
             "The seed. Raises RuntimeError if there is none.")
         .def("require_detrender", &GpuTransform::Params::require_detrender, py::arg("class_name"),
             "Raises RuntimeError if the two ``detrender_*`` parameters are not given.")
         .def("require_full_resolution_mask", &GpuTransform::Params::require_full_resolution_mask, py::arg("class_name"),
-            "Raises RuntimeError if ``nfreq != nfreq_rfi``.")
+            "Raises RuntimeError if ``nfreq != nfreq_coarse``.")
         ;
 
     // GpuTransform: the base class of every transform. Python injections in
@@ -875,7 +871,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("params", &GpuTransform::params)
         .def_readonly("nbeams", &GpuTransform::nbeams)
         .def_readonly("nfreq", &GpuTransform::nfreq)
-        .def_readonly("nfreq_rfi", &GpuTransform::nfreq_rfi)
+        .def_readonly("nfreq_coarse", &GpuTransform::nfreq_coarse)
         .def_readonly("nt_unpadded", &GpuTransform::nt_unpadded)
         .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
@@ -971,7 +967,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``nbins``, ``epsilon`` -- the constructor arguments.\n"
         "- ``N_phi`` (int) -- number of spline coefficients, 2*(nbins+1).\n"
@@ -1109,7 +1105,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "``ctx.beam_ids``, which must be consecutive, and ``ctx.t0``, a multiple of 128. The noise is a function of (seed, beam id,\n"
         "channel, absolute time sample), the same one as in :class:`BonsaiMaskFiller`.\n"
         "\n"
-        "**Geometry.** ``nfreq/nfreq_rfi`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"
+        "**Geometry.** ``nfreq/nfreq_coarse`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"
         "``nfreq/16``. ``nt_node`` is 32, 64 or a multiple of 128. ``nt_unpadded`` and ``nt_postpadding`` are multiples of ``nt_node``,\n"
         "``nt_postpadding`` is at least ``nt_node``, and the window is at most ``15*nt_node`` samples long. With a seed,\n"
         "``nt_unpadded`` is also a multiple of 128.\n"
@@ -1131,7 +1127,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  joint fits per launch): the fits that were flagged, the solver's iterations, the fits that have failed, and those that\n"
         "  reached the iteration limit. They are cumulative over the object's life (the caller reads and differences them).\n"
         "- ``pa_saved_look``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the lookback in pstate: intensity, shape\n"
-        "  (nbeams, nfreq, nt_node), and RFI mask, shape (nbeams, nfreq_rfi, nt_node//32).\n")
+        "  (nbeams, nfreq, nt_node), and RFI mask, shape (nbeams, nfreq_coarse, nt_node//32).\n")
 
         .def_readonly("nt_node", &JointFitTransform::nt_node)
         .def_readonly("nfreq_intervals", &JointFitTransform::nfreq_intervals)
@@ -1255,7 +1251,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "``mask_fill_variance_floor``, in (0, 1], keeps a channel with very little noise from dominating fit 2. Below\n"
         "about 0.003, some fits of heavily masked blocks need more than 16 iterations, and are flagged.\n"
         "\n"
-        "The constructor argument ``params`` must have the splines, ``dt_sample`` and the seed. In a yaml file, every key is required::\n"
+        "The constructor argument ``params`` must have the splines and the seed. In a yaml file, every key is required::\n"
         "\n"
         "    class_name: MaskFillingJointDetrender\n"
         "    variance_timescale: 200.0\n"
@@ -1321,7 +1317,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "**Times.** ``variance_timescale`` and ``prelude_timescale`` (in seconds) are those of :class:`BonsaiMaskFiller`. In\n"
         "particular, V averages over a time that is much shorter than ``variance_timescale``: for CHIME, 3.4 seconds if it is 200.\n"
         "\n"
-        "The constructor argument ``params`` must have the splines and ``dt_sample``. In a yaml file, every key is required::\n"
+        "The constructor argument ``params`` must have the splines. In a yaml file, every key is required::\n"
         "\n"
         "    class_name: CautiousVarianceEstimator\n"
         "    variance_timescale: 200.0\n"
@@ -1387,8 +1383,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "**Failed fits.** Only the first fit can fail. Then the output is made of noise, and g is 0.\n"
         "\n"
-        "The constructor argument ``params`` must have all optional parameters: the splines, ``dt_sample``, the seed, and the\n"
-        "dedispersion config (for the band, so it must have a single frequency zone). In a yaml file, every key is required::\n"
+        "The constructor argument ``params`` must have the splines and the seed. In a yaml file, every key is required::\n"
         "\n"
         "    class_name: CautiousDetrender\n"
         "    n_out_timescale: 8.0\n"
@@ -1470,8 +1465,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "enough: ``nt_lookback/32 + line_halfwidth <= nt_unpadded/32``. A range of 25 MHz can have at most 1024\n"
         "channels (CHIME's 16384 channels are just wide enough).\n"
         "\n"
-        "The constructor argument ``params`` must have ``dt_sample``, and the dedispersion config (for the\n"
-        "band, so it must have a single frequency zone). ``nt_lookback`` is ``params.detrender_nt_node``, which is what the\n"
+        "``nt_lookback`` is ``params.detrender_nt_node``, which is what the\n"
         "detrender needs, or 0 if the chain has no joint detrender. In a yaml file, every key is required::\n"
         "\n"
         "    class_name: AspirationalVarianceEstimator\n"
@@ -1488,7 +1482,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``dt_sample``, ``freq_range``, ``nt_lookback`` -- from ``params``.\n"
         "- ``max_drift``, ``max_sigma``, ``min_V_local``, ``min_V_band``, ``alpha``, ``prelude_timescale`` -- the constructor\n"
@@ -1505,8 +1499,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create an AspirationalVarianceEstimator.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. It must have dt_sample, the dedispersion config, and the splines if the\n"
-            "        chain has a joint detrender.\n"
+            "    params: a :class:`GpuTransformParams`. It must have the splines if the chain has a joint\n"
+            "        detrender.\n"
             "    max_drift: the fastest change of the noise that a source in the beam can make, as a fraction\n"
             "        per second.\n"
             "    max_sigma: V is not used if its relative error is this large or larger.\n"
@@ -1578,7 +1572,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
         ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
         "\n"
-        "The constructor argument ``params`` must have ``dt_sample`` and the seed. In a yaml\n"
+        "The constructor argument ``params`` must have the seed. In a yaml\n"
         "file, every key is required::\n"
         "\n"
         "    class_name: BonsaiMaskFiller\n"
@@ -1588,7 +1582,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array.\n"
         "- ``dt_sample`` (float, seconds), ``seed`` (int, 64 bits) -- from ``params``.\n"
@@ -1602,8 +1596,8 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a BonsaiMaskFiller.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. It must have dt_sample and the seed, and\n"
-            "        nt_unpadded must be a multiple of 128.\n"
+            "    params: a :class:`GpuTransformParams`. It must have the seed, and nt_unpadded\n"
+            "        must be a multiple of 128.\n"
             "    variance_timescale, reweighting_timescale, prelude_timescale: in seconds (see the\n"
             "        class docstring). prelude_timescale may be 0.\n"
             "\n"
@@ -1659,7 +1653,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``polydeg``, ``epsilon``, ``nt_chunk``, ``warps_per_block`` -- the constructor arguments.\n")
 
@@ -1703,7 +1697,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "GpuIntensityClipper and GpuStdDevClipper derive from it.\n"
         "\n"
         "A clipper's RFI mask has the frequency resolution of the intensity: the constructor raises an\n"
-        "exception unless ``nfreq_rfi == nfreq``.\n"
+        "exception unless ``nfreq_coarse == nfreq``.\n"
         "\n"
         "CHUNKING: a clipper's chunk is the whole block it is given -- its statistics cover all\n"
         "nt_padded samples, the postpadding included -- so there is no ``nt_chunk`` parameter.\n"
@@ -1774,7 +1768,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuIntensityClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_rfi = nfreq).\n"
+            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples (see CHUNKING above).\n"
             "    axis: 'freq', 'time' or 'none' -- which axis the statistic reduces along.\n"
             "    sigma: the FINAL clip threshold, in units of the row's rms.\n"
@@ -1846,7 +1840,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuStdDevClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_rfi = nfreq).\n"
+            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "        The statistics cover all nt_padded samples.\n"
             "    axis: 'time' or 'freq' ('none' is not supported; see above).\n"
             "    sigma: the clip threshold, in units of the standard deviation OF THE\n"
@@ -1914,8 +1908,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "launch() modifies ``rfi_mask`` only; ``intensity`` is read.\n"
         "\n"
-        "A clipper with ``memory`` needs ``params.dt_sample``, the length of a time sample. In a yaml\n"
-        "file, all keys are required, and ``lags`` and ``memory`` can be null::\n"
+        "In a yaml file, all keys are required, and ``lags`` and ``memory`` can be null::\n"
         "\n"
         "    class_name: GpuNestedBoxClipper\n"
         "    outer: [16, 16]             # channels, time samples\n"
@@ -1937,14 +1930,14 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Create a GpuNestedBoxClipper.\n"
             "\n"
             "Args:\n"
-            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_rfi = nfreq).\n"
+            "    params: a :class:`GpuTransformParams`. The mask must have nfreq channels too (nfreq_coarse = nfreq).\n"
             "    outer: size of an outer box, (channels, time samples). Two powers of two, at least 2.\n"
             "        nfreq must be a multiple of outer[0], and nt_unpadded of outer[1].\n"
             "    inner: size of an inner box. Two powers of two, at most outer.\n"
             "    sigma: threshold on the significance, > 0.\n"
             "    lags: None, or (first, last) in inner boxes, with 1 <= first <= last < outer[1]/inner[1].\n"
             "    memory: None, or (timescale, fraction): the timescale in seconds, > 0, and the fraction\n"
-            "        in [0, 1). Then params must have dt_sample.\n"
+            "        in [0, 1).\n"
             "\n"
             "Raises:\n"
             "    RuntimeError: if an argument breaks these rules, or those of GpuTransform.")
@@ -1978,7 +1971,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "arithmetic, including its quirks; ``badchannel_keep()`` is the python transcription of\n"
         "that arithmetic, and its docstring states the rule.\n"
         "\n"
-        "The channels are those of the RFI mask (``nfreq_rfi`` of them), not of the intensity.\n"
+        "The channels are those of the RFI mask (``nfreq_coarse`` of them), not of the intensity.\n"
         "If the mask is coarser, then a mask channel that is only partly inside a range is\n"
         "masked in full. The kernel writes only the masked channels, so its cost is proportional\n"
         "to their number.\n"
@@ -1987,11 +1980,11 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
+        "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``mask_ranges``, ``freq_range``, ``warps_per_block`` -- the constructor arguments.\n"
         "- ``nmasked`` (int) -- number of masked channels of the RFI mask.\n"
-        "- ``keep`` (cupy uint8 array, shape (nfreq_rfi,)) -- 1 = keep, 0 = mask.\n")
+        "- ``keep`` (cupy uint8 array, shape (nfreq_coarse,)) -- 1 = keep, 0 = mask.\n")
 
         .def(py::init<const GpuTransform::Params &, const std::vector<std::pair<double,double>> &, std::pair<double,double>, long>(),
             py::arg("params"), py::arg("mask_ranges"), py::arg("freq_range"),
@@ -2128,7 +2121,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Constructor (or :meth:`from_timescales`)::\n"
         "\n"
-        "    BonsaiMaskFillingKernel(nfreq, nfreq_rfi, nt, var_weight, w_clamp, seed, warps_per_block=32)\n"
+        "    BonsaiMaskFillingKernel(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed, warps_per_block=32)\n"
         "\n"
         "Time is processed in order, in blocks of 32 samples. Each channel has a state, with\n"
         "three numbers: V (running variance), D (the denominator of the running variance), and\n"
@@ -2150,7 +2143,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "- The kernel itself is stateless: the caller owns the state array, see\n"
         "  :meth:`make_state`.\n"
-        "- The RFI mask can be coarser in frequency than the intensity (``nfreq_rfi`` channels).\n"
+        "- The RFI mask can be coarser in frequency than the intensity (``nfreq_coarse`` channels).\n"
         "  The state and the random numbers are per channel of the intensity.\n"
         "- The mean of the intensity is assumed to be zero, which is what the detrenders at the\n"
         "  end of the chain are for.\n"
@@ -2162,20 +2155,20 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nfreq``, ``nfreq_rfi`` (int) -- frequency channels of the intensity and of the mask.\n"
+        "- ``nfreq``, ``nfreq_coarse`` (int) -- frequency channels of the intensity and of the mask.\n"
         "- ``nt`` (int) -- time samples per launch, a multiple of 128.\n"
         "- ``var_weight``, ``w_clamp`` (float) -- see formulas above.\n"
         "- ``seed`` (int) -- 64 bits, selects random numbers.\n"
         "- ``warps_per_block`` (int) -- performance knob (4, 8, 16 or 32).")
 
         .def(py::init<long, long, long, double, double, uint64_t, long>(),
-            py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
+            py::arg("nfreq"), py::arg("nfreq_coarse"), py::arg("nt"), py::arg("var_weight"), py::arg("w_clamp"),
             py::arg("seed"), py::arg("warps_per_block") = 32,
             "Create a BonsaiMaskFillingKernel. See also :meth:`from_timescales`.\n"
             "\n"
             "Args:\n"
             "    nfreq: frequency channels of the intensity\n"
-            "    nfreq_rfi: frequency channels of the RFI mask, a divisor of nfreq\n"
+            "    nfreq_coarse: frequency channels of the RFI mask, a divisor of nfreq\n"
             "    nt: time samples per launch, which must be a multiple of 128\n"
             "    var_weight: see the formulas in the class docstring. Must be > 0 and < 0.2.\n"
             "    w_clamp: see the formulas in the class docstring. Must be > 0.\n"
@@ -2187,7 +2180,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    RuntimeError: if an argument is invalid.")
 
         .def_readonly("nfreq", &BonsaiMaskFillingKernel::nfreq)
-        .def_readonly("nfreq_rfi", &BonsaiMaskFillingKernel::nfreq_rfi)
+        .def_readonly("nfreq_coarse", &BonsaiMaskFillingKernel::nfreq_coarse)
         .def_readonly("nt", &BonsaiMaskFillingKernel::nt)
         .def_readonly("var_weight", &BonsaiMaskFillingKernel::var_weight)
         .def_readonly("w_clamp", &BonsaiMaskFillingKernel::w_clamp)

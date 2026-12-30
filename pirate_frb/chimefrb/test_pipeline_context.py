@@ -24,7 +24,7 @@ from .testutils import default_rng as _default_rng, make_params
 
 
 # The geometry of every toy. It doesn't matter, since the arrays have random shapes.
-_GEOMETRY = (1, 32, 32, 32, 0)     # nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding
+_GEOMETRY = (1, 32, 32, 32, 0)     # nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding
 
 _DTYPES = ('float32', 'float64', 'float16', 'uint32', 'int64', 'uint8', 'complex64')
 _ALIGNMENT = 128
@@ -284,9 +284,9 @@ def _check_scratch(ctx, t, parents, next_value):
 
 def _check_launches(cp, rng, ctx, root):
     """Launches the tree a few times. The toys check the values of the globals that they read (_Toy)."""
-    (nbeams, nfreq, nfreq_rfi, nt, _) = _GEOMETRY
+    (nbeams, nfreq, nfreq_coarse, nt, _) = _GEOMETRY
     intensity = cp.zeros((nbeams, nfreq, nt), dtype=cp.float32)
-    rfi_mask = cp.zeros((nbeams, nfreq_rfi, nt // 32), dtype=cp.uint32)
+    rfi_mask = cp.zeros((nbeams, nfreq_coarse, nt // 32), dtype=cp.uint32)
 
     for i in range(int(rng.integers(1, 4))):
         ctx.poison_for_test()        # must not touch the values of the previous launch

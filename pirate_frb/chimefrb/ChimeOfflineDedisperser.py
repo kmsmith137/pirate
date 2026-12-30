@@ -414,7 +414,7 @@ class ChimeOfflineDedisperser:
             if not pipe.has_rfimask:
                 return None
             if mask_out is None:
-                mask_out = [np.empty((pipe.nfreq_rfi, pipe.nt // 8), dtype=np.uint8) for _ in range(cpb)]
+                mask_out = [np.empty((pipe.nfreq_coarse, pipe.nt // 8), dtype=np.uint8) for _ in range(cpb)]
             new = [pipe.get_rfimask(out=mask_out[j]) for j in range(cpb)]
             return _count_mask_differences(new, saved)
 

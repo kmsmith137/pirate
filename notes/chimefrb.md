@@ -73,7 +73,7 @@ Every step of a pipeline is a "transform", a subclass of the C++ class `GpuTrans
 transforms. `docs/source/classes/chimefrb/index.md` lists them all, and says what each one does. Two of them run other
 transforms: `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline` (`rf_pipelines::wi_sub_pipeline`), which are
 python. The base class owns the geometry
-members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
+members `nbeams`, `nfreq`, `nfreq_coarse`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), the member `params` (below), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
 C++ by the C++ transforms, and in python by the others, and by anything a user writes (a pybind11
@@ -97,13 +97,20 @@ with a legacy json form get a `from_json_dict()`. `pirate_frb cfrb json2yaml` co
 the RFI removal of an old json chain to yaml.
 
 **Common parameters.** What the transforms of a chain have in common is in one struct, `GpuTransform::Params` (python:
-`GpuTransformParams`), the first constructor argument of every transform. It has the geometry of the block, and
-optional parts: `dt_sample`, the length of a time sample in seconds; the dedispersion config, which also has the frequencies of the
-channels; the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`); and the random `seed`. A
+`GpuTransformParams`), the first constructor argument of every transform. It has the dedispersion config, `nt_unpadded` and `nt_postpadding`
+(below), and two optional parts: the splines that the joint detrenders fit (`detrender_nt_node`, `detrender_nfreq_intervals`), and the
+random `seed`. A
 parameter belongs there if it would be a bug for two transforms to disagree about it. For example, the transform that predicts the
 variance of the output must know the detrender's splines, and with other ones its weights would be wrong. Everything else is an
 ordinary constructor argument. If the RFI removal has a joint detrender too, then it has the same splines. A transform that needs an optional part refuses to be constructed without it. A container refuses
-transforms with different params, and an `RfiMaskPipeline` runs its transforms with `nfreq = nfreq_rfi`.
+transforms with different params.
+
+**The dedispersion config defines the data.** The number of beams, the numbers of channels, the length of a time sample and the band are
+not members of `Params`, but have getters (`get_nfreq()` etc.) that take them from the config. The config describes the data that the
+transform receives: an `RfiMaskPipeline` gives its transforms a copy with `zone_nfreq = zone_nfreq_coarse`. The constructor of `GpuTransform` checks
+three rules. The config has one frequency zone. Its `time_samples_per_chunk` is `nt_unpadded`. And `beams_per_gpu` is `beams_per_batch`: a
+chain keeps state from block to block, for the beams of one block, so if there were several batches, then every batch would need its own chain.
+For RFI removal without a search, `DedispersionConfig::make_placeholder_for_rfi()` makes a config whose trees are made up.
 
 A whole pipeline is described by three yaml files. The *pipeline file* has the list of transforms, the block's `nt_unpadded`
 and `nt_postpadding` (below), the splines of the detrender, and the random `seed`. The *rfi file* is an `RfiMaskPipeline`, which takes the place of the
@@ -115,26 +122,25 @@ alone and compares its masks with the saved ones.
 
 The yaml form of a transform doesn't have what is in its `params`. Its factory gets them as an argument,
 `from_yaml_dict(d, params)`. In a pipeline, they come from the root of the pipeline file and from the dedispersion file. To read an rfi
-file alone, the caller makes them: `RfiMaskPipeline.read_yaml_file(path, params)`. The dedispersion file has the
-sample length, and `ChimePipelineConfig` makes `dt_sample` from it. A seed of 0 means "no seed", and is not allowed in a file.
+file alone, the caller makes them: `RfiMaskPipeline.read_yaml_file(path, params)`. A seed of 0 means "no seed", and is not allowed in a file.
 
 A transform runs on two arrays: the float32 intensity, of shape (nbeams, nfreq, nt_padded), and
 the RFI mask, bit-packed with one bit per (beam, mask channel, time sample), a set bit meaning
-good data, as a uint32 array of shape (nbeams, nfreq_rfi, nt_padded/32) (`nt_padded` is the
+good data, as a uint32 array of shape (nbeams, nfreq_coarse, nt_padded/32) (`nt_padded` is the
 block's length; see below). `include/pirate/chimefrb/rfi_mask.hpp` states the format, and
 `pack_rfi_mask()` / `unpack_rfi_mask()` in `pirate_frb/chimefrb/utils.py` convert it to and
 from a bool array. The mask can be coarser in frequency than the intensity:
-each of its `nfreq_rfi` channels covers `nfreq/nfreq_rfi` consecutive channels of the intensity.
-In a pipeline, `nfreq_rfi` is the number of coarse channels, `zone_nfreq_coarse` in the dedispersion file.
-(The number of channels per coarse channel must be the same in the whole band. For CHORD it isn't, and
-the transforms can't do that yet.)
-For CHIME, `nfreq_rfi` is 1024 everywhere, one mask channel per coarse channel, so everything
+each of its `nfreq_coarse` channels covers `nfreq/nfreq_coarse` consecutive channels of the intensity.
+These are the telescope's channels before upchannelization, `zone_nfreq_coarse` in the dedispersion file.
+(The transforms need a config with one frequency zone. For CHORD, the number of channels per coarse channel differs between
+zones, and the transforms can't do that yet.)
+For CHIME, `nfreq_coarse` is 1024 everywhere, one mask channel per coarse channel, so everything
 pirate masks -- missing data at the decode, the bad channels, and every decision of the chain --
 is masked in whole coarse channels. The old code carries float32 weights at 16384 channels
 instead, but on CHIME's data that makes no difference: in the files we have, the 16 fine channels
 of a coarse channel are always masked together, and the old chain ran its clippers and its
 bad-channel mask at 1024 channels too (`notes/chimefrb.tex`, the "Pirate notes" of sections
-2-5). The clippers need the mask at the resolution of the intensity (`nfreq == nfreq_rfi`), as
+2-5). The clippers need the mask at the resolution of the intensity (`nfreq == nfreq_coarse`), as
 in the old chain, where they all ran at 1024 channels; their constructors raise an exception
 otherwise.
 
@@ -177,7 +183,7 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 
 | global | shape | created by | read by |
 |---|---|---|---|
-| `extracted_rfi_mask` | (1, nfreq_rfi, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipeline.get_rfimask()` |
+| `extracted_rfi_mask` | (1, nfreq_coarse, nt_unpadded/32) | `RfiMaskExtractor` (exported) | `ChimePipeline.get_rfimask()` |
 | `V`, `W` | (1, nfreq, nt_padded/32) | the mask filler | `BonsaiSnrmapWeights`, `ChimeRunWriter` |
 | `V` (cautious) | (1, nfreq, nt_padded/32) | `CautiousVarianceEstimator` | `CautiousDetrender`, `ChimeRunWriter` |
 | `N_out` (cautious) | (1, nfreq, nt_padded/32) | `CautiousDetrender` | `CautiousSnrmapWeights`, `ChimeRunWriter` |
@@ -190,13 +196,13 @@ The globals of the pipelines in `configs/chimefrb/` (`i` is the tree). `ChimeRun
 | `normalized_mean_square_{i}` | (1, ndm_wt, N, P) | `ChimeDedisperser`, if asked | `ChimeRunWriter` |
 
 `RfiMaskPipeline` is how a chain runs at 1024 channels. A launch downsamples the intensity
-from `nfreq` to `nfreq_rfi` channels with `GpuWiDownsamplingKernel` (each sample becomes the
+from `nfreq` to `nfreq_coarse` channels with `GpuWiDownsamplingKernel` (each sample becomes the
 mean of the good samples behind it), and runs the pipeline's transforms on that copy and on the
 caller's mask, which they modify in place. So there is nothing to upsample afterwards, and the
 class has none of the old `wi_sub_pipeline`'s parameters: it always downsamples to the mask's
 resolution, never in time, and has no weight cutoff. The legacy-json reader refuses a
 `wi_sub_pipeline` that does anything else, and a clipper outside one (unless `nfreq ==
-nfreq_rfi`), with a message that names the element; the production chain is not affected.
+nfreq_coarse`), with a message that names the element; the production chain is not affected.
 
 `GpuNestedBoxClipper` (`include/pirate/chimefrb/NestedBoxClipper.hpp`) is a clipper that is not
 a port. The ported clippers look at single samples (possibly downsampled), or at the variance of
@@ -292,8 +298,8 @@ In a pipeline file, the filler's element holds bonsai's two timescales, `varianc
 `reweighting_timescale` (200 and 400 s in CHIME's production config), and `prelude_timescale`,
 the time a driver that starts from zeroed estimates should run the chain before using its output
 (400 s, normally equal to the reweighting timescale: see `ChimeOfflineDedisperser` below; a
-real-time driver ignores it). The sample length and the seed are in its `params`, and it refuses
-to be built without either. A driver asks the whole chain for the prelude, never
+real-time driver ignores it). The seed is in its `params`, and it refuses
+to be built without one. A driver asks the whole chain for the prelude, never
 the filler: `chain.prelude_timescale` is the largest of the elements'. The old
 scalar code (`scalar_mask_fill_in_place()`) is not equivalent to the old AVX2 code, which is the
 one that ran in production, and the one we ported. The filler does not compute bonsai's record
@@ -534,7 +540,7 @@ json2yaml`) turns that one into an extractor and skips the rest.
 `ChimePipeline` (`pirate_frb/chimefrb/ChimePipeline.py`, python) runs a chain on a stream of chunks: it decodes them, assembles
 them into blocks, and launches the chain on each block, on one CUDA stream. The results are the chain's globals, which a driver
 reads with `pipe.ctx.get_global()`. The class doesn't know what the chain computes. The chain can be RFI removal alone, or
-a whole search. The chain's `nfreq_rfi` must be the chunks' number of coarse channels (`nfreq_coarse`), which is checked. Points that matter
+a whole search. The chain's `nfreq_coarse` must be that of the chunks, which is checked. Points that matter
 to a driver (the class docstring has the details):
 
   - *Blocks.* With postpadding, the blocks overlap: block k is the chunks of its unpadded part

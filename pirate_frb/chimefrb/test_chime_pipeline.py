@@ -169,12 +169,12 @@ def random_chain_layout(rng, sub_pipeline):
     return (toy, extractor, clock)
 
 
-def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+def random_chain(rng, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding):
     """A random chain with one extractor, or in a fifth of the draws none.
 
-    Its geometry is (1, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding). With nfreq == nfreq_rfi, a plain
+    Its geometry is (1, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding). With nfreq == nfreq_coarse, a plain
     Pipeline of an ExamplePythonTransform and the extractor. Otherwise a Pipeline wrapping an
-    RfiMaskPipeline (which needs nfreq_rfi to be a multiple of 32) of an ExamplePythonTransform,
+    RfiMaskPipeline (which needs nfreq_coarse to be a multiple of 32) of an ExamplePythonTransform,
     with the extractor inside it or after it. In two thirds of the draws a ToyStatefulTransform
     (testutils), which keeps state between blocks and changes the intensity and the mask on every
     sample, sits at a random position in the Pipeline (before or after the extractor) or in the
@@ -183,15 +183,15 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
     random position in the Pipeline (where its change to the intensity is visible: inside the
     RfiMaskPipeline it would be discarded)."""
 
-    (toy, extractor, clock) = random_chain_layout(rng, nfreq != nfreq_rfi)
+    (toy, extractor, clock) = random_chain_layout(rng, nfreq != nfreq_coarse)
     period = int(rng.integers(2, 12))
 
     def insert(elements, t):
         k = int(rng.integers(0, len(elements) + 1))
         return elements[:k] + [t] + elements[k:]
 
-    G = (1, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
-    if nfreq == nfreq_rfi:
+    G = (1, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
+    if nfreq == nfreq_coarse:
         outer = [ExamplePythonTransform(make_params(*G), sigma=3.0)]
         if extractor is not None:
             outer.append(RfiMaskExtractor(make_params(*G)))
@@ -201,7 +201,7 @@ def random_chain(rng, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
             outer = insert(outer, ToyClockTransform(make_params(*G)))
         return Pipeline(outer)
 
-    g = (1, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding)
+    g = (1, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     inner = [ExamplePythonTransform(make_params(*g), sigma=3.0)]
     if extractor == 'inner':
         inner.append(RfiMaskExtractor(make_params(*g)))
@@ -232,22 +232,23 @@ def random_filler(rng, chain):
     tvar = dt_sample * float(np.exp(rng.uniform(np.log(4200.0), np.log(1.0e6))))
     trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
     seed = max(1, int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2)))
-    G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
+    G = (chain.nbeams, chain.nfreq, chain.nfreq_coarse, chain.nt_unpadded, chain.nt_postpadding)
     return BonsaiMaskFiller(make_params(*G, dt_sample=dt_sample, seed=seed), tvar, trw, float(rng.uniform(0, 2 * trw)))
 
 
 def append_filler(chain, filler):
-    """A new Pipeline: the elements of 'chain' (a Pipeline), then 'filler'.
+    """A new Pipeline: a copy of 'chain' (a random_chain()) with the filler's params, then 'filler'.
 
-    The filler is the chain's last element, which is where a mask filler goes."""
-    return Pipeline(list(chain.transforms) + [filler])
+    The filler is the chain's last element, which is where a mask filler goes. (Its dedispersion config can be different from that of
+    'chain', and all transforms of a pipeline must have the same one.)"""
+    return Pipeline(list(copy_chain(chain, filler.params).transforms) + [filler])
 
 
-def copy_chain(pipeline):
-    """A second, independent copy of a random_chain() chain, made through its yaml form.
+def copy_chain(pipeline, params=None):
+    """A second, independent copy of a random_chain() chain, made through its yaml form, and with the given params (None: the same ones).
 
     The chain may have a filler at its end (append_filler())."""
-    return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), pipeline.params, classes=[ToyStatefulTransform, ToyClockTransform])
+    return Pipeline.from_yaml_dict(pipeline.to_yaml_dict(), params or pipeline.params, classes=[ToyStatefulTransform, ToyClockTransform])
 
 
 def decode_block(chunks, prescale, reverse=False):
@@ -291,7 +292,7 @@ class OracleChain:
         beam_id and t0 (the absolute index of the block's first sample). Returns (masks, intensity,
         rfi_mask): the per-chunk masks of the unpadded part (numpy; an empty list if the chain has
         no extractor), and the chain's output on the whole padded block, cupy arrays of shapes (1,
-        nfreq, nt_padded) and (1, nfreq_rfi, nt_padded//32). The chain's globals are then in
+        nfreq, nt_padded) and (1, nfreq_coarse, nt_padded//32). The chain's globals are then in
         'ctx'."""
         cp = self.cp
         (gi, gm) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
@@ -301,7 +302,7 @@ class OracleChain:
         cp.cuda.get_current_stream().synchronize()
         if not self.ctx.has_global('extracted_rfi_mask'):
             return ([], gi, gm)
-        mask = cp.asnumpy(self.ctx.get_global('extracted_rfi_mask'))[0].view(np.uint8)      # (nfreq_rfi, nt_unpadded/8)
+        mask = cp.asnumpy(self.ctx.get_global('extracted_rfi_mask'))[0].view(np.uint8)      # (nfreq_coarse, nt_unpadded/8)
         return (np.split(mask, self.cpb, axis=1), gi, gm)
 
 
@@ -397,7 +398,7 @@ def run_two_threads(cp, pipe, filenames, nprelude, nthreads, allocator, stream_c
     got = []
     while pipe.has_rfimask:
         if len(got) % 2:
-            out = np.zeros((pipe.nfreq_rfi, pipe.nt // 8), dtype=np.uint8) if pipe.nt else None
+            out = np.zeros((pipe.nfreq_coarse, pipe.nt // 8), dtype=np.uint8) if pipe.nt else None
             m = pipe.get_rfimask(out=out) if (out is not None) else pipe.get_rfimask()
             if (m is not None) and (out is not None):
                 assert m is out, f'{tag}: out= was not written in place'
@@ -446,7 +447,7 @@ def check_run(cp, rng, verbose):
            f' filler={filler is not None} chain={pipeline!r}')
 
     # The driver's chain has a spy at the end, which the oracle's copy of 'pipeline' doesn't have.
-    spy = ToyBlockSpy(make_params(1, nfreq, nfreq_coarse, U, P))
+    spy = ToyBlockSpy(pipeline.params)
     chain = Pipeline([pipeline, spy])
 
     with TempChunkFiles(chunks, rng) as filenames:
@@ -459,7 +460,7 @@ def check_run(cp, rng, verbose):
         nmasks = nproc * cpb if pipe.has_rfimask else 0
         assert pipe.stream.ptr == (s.ptr if (s is not None) else cp.cuda.get_current_stream().ptr), tag
         assert pipe.cuda_device_id == cp.cuda.Device().id, tag
-        assert (pipe.nfreq, pipe.nfreq_rfi, pipe.nt_unpadded, pipe.nt_postpadding, pipe.nt, pipe.chunks_per_block) == \
+        assert (pipe.nfreq, pipe.nfreq_coarse, pipe.nt_unpadded, pipe.nt_postpadding, pipe.nt, pipe.chunks_per_block) == \
             (nfreq, nfreq_coarse, U, P, None, None), tag
         assert (pipe.beam_id, pipe.block_t0) == (None, None)
         assert pipe.ctx.has_global('V') == pipe.ctx.has_global('W') == (filler is not None), tag
@@ -560,7 +561,7 @@ def check_errors(cp, rng):
         # A block must start at a whole sample, since the chain gets its absolute time t0: with
         # a filler or without one.
         G = (1, nfreq, nfreq_coarse, cpb * nt, 0)
-        for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G)), BonsaiMaskFiller(make_params(*G, dt_sample=1.0e-3, seed=137), 10.0, 1.0, 1.0)])):
+        for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G)), BonsaiMaskFiller(make_params(*G, seed=137), 10.0, 1.0, 1.0)])):
             pipe = ChimePipeline(c, 1.0)
             _expect_raise(ValueError, pipe.put_chunk, read(len(chunks) + 2))
             assert pipe.is_stopped

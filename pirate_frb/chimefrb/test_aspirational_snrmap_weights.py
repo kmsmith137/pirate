@@ -104,16 +104,16 @@ class _Stream:
     def __init__(self, geometry, config, **kwargs):
         import cupy as cp
 
-        (_, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = geometry
+        (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         self.shape = (nfreq, (kwargs['nt_node'] + nt_unpadded + nt_postpadding) // 32)
-        self.source = ToyGlobalSource(make_params(*geometry), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
+        self.source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1,) + self.shape, 'float32') for k in 'VW'})
         self.weights = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain)
         self.intensity = cp.full((1, nfreq, nt_unpadded + nt_postpadding), cp.nan, dtype=cp.float32)
 
     def launch(self, good, V, W, iblock, is_prelude=False):
-        """One block. 'good' is a bool array of shape (nfreq_rfi, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
+        """One block. 'good' is a bool array of shape (nfreq_coarse, nt_unpadded). V and W have shape (nfreq, nt_unpadded/32), and the
         transform gets nan for the times before and after the block. Returns the weights as numpy arrays [dc, tc, n, p]."""
         import cupy as cp
 
@@ -168,7 +168,7 @@ def _random_stream(rng, config):
 def _random_blocks(rng, geometry, nblocks):
     """Random (good, V, W) for a whole stream, see _Stream.launch()."""
 
-    (_, nfreq, nfreq_rfi, nt, _) = geometry
+    (_, nfreq, nfreq_coarse, nt, _) = geometry
     nvbins = nblocks * nt // 32
 
     # The noise jumps between a few spectra, and fluctuates in every vbin. The last spectrum has no noise.
@@ -181,10 +181,10 @@ def _random_blocks(rng, geometry, nblocks):
     W[rng.random(W.shape) < rng.choice([0, 0.3])] = 0                # W can be 0 where V is not
 
     # Isolated bad samples, and gaps.
-    good = rng.random((nfreq_rfi, nvbins * 32)) < rng.uniform(0.5, 1.5)
+    good = rng.random((nfreq_coarse, nvbins * 32)) < rng.uniform(0.5, 1.5)
     for _ in range(rng.integers(6)):
-        (t0, f0) = (int(rng.integers(nvbins * 32)), int(rng.integers(nfreq_rfi)))
-        good[f0:f0+int(rng.integers(1, nfreq_rfi + 1)), t0:t0+int(rng.integers(1, 2*nt))] = False
+        (t0, f0) = (int(rng.integers(nvbins * 32)), int(rng.integers(nfreq_coarse)))
+        good[f0:f0+int(rng.integers(1, nfreq_coarse + 1)), t0:t0+int(rng.integers(1, 2*nt))] = False
     if rng.random() < 0.2:
         (V if (rng.random() < 0.5) else W)[rng.integers(nfreq), rng.integers(nvbins)] = rng.choice([np.nan, np.inf])
     return good, V.astype(np.float32), W.astype(np.float32)
@@ -472,7 +472,7 @@ def _test_yaml(rng):
     def tables(d, **kw):
         t = transform_from_yaml_dict(d, make_params(*geometry, config=config, **{**splines, **kw}))
         assert (t.to_yaml_dict() == d) and (t.tables is None)        # they are not computed by the constructor
-        source = ToyGlobalSource(make_params(*geometry), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
+        source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1,) + stream.shape, 'float32') for k in 'VW'})
         make_context(Pipeline([source, t]))
         return t.tables
 
@@ -535,12 +535,11 @@ def _test_refusals(rng):
         _expect_raise(ValueError, _Stream, geometry, other, **{**kwargs, **correction}, match=match)
 
     # V and W that start at another time. No transform that creates them. A block that is left out.
-    source = ToyGlobalSource(make_params(*geometry), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
+    source = ToyGlobalSource(make_params(*geometry, config=config), {k: ((1, 512, 44), 'float32') for k in 'VW'})       # 128 samples before the block
     t = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs)
     _expect_raise(RuntimeError, make_context, Pipeline([source, t]), match='V')
     _expect_raise(RuntimeError, make_context, make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs), match='V')
     d = make_transform(AspirationalSnrmapWeights, geometry, config=config, **kwargs).to_yaml_dict()
-    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, nt_node=256, nfreq_intervals=2), match='dedispersion_config')
     _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
     block = (np.ones((32, 1024), dtype=bool), np.ones((512, 32)), np.ones((512, 32)))
     stream = _Stream(geometry, config, **kwargs)

@@ -46,7 +46,7 @@ namespace chimefrb {
 
 struct GpuIntensityClipper : public GpuClipperBase
 {
-    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). The statistics cover all
+    // The mask must have the resolution of the intensity (nfreq_coarse == nfreq). The statistics cover all
     // nt_padded samples (ClipperBase.hpp). No optional member of 'params' is used. The old code has no beam axis.
     //
     // Throws on sigma < 0 or an unsupported warps_per_block, and on everything
@@ -79,7 +79,7 @@ struct GpuIntensityClipper : public GpuClipperBase
     const double sigma;            // FINAL clip threshold, in rms units (not iter_sigma)
     const long warps_per_block;    // 4, 8, 16 or 32; intensity_clip only
 
-    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_rfi
+    // Inherited from GpuClipperBase and GpuTransform: class_name, nbeams, nfreq, nfreq_coarse
     // (== nfreq), nt_unpadded, nt_postpadding, nt_padded, axis, Df, Dt, niter, iter_sigma,
     // two_pass; the derived geometry F_ds, T_ds, wrms_L, wrms_R; the scratch arrays; and launch().
 

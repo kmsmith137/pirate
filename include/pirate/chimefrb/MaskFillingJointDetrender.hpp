@@ -24,7 +24,7 @@ namespace chimefrb {
 
 struct MaskFillingJointDetrender : public JointFitTransform
 {
-    // Needs the splines, Params::dt_sample and Params::seed.
+    // Needs the splines and Params::seed.
     //
     // The three timescales (seconds): see BonsaiMaskFiller.hpp.
     // mask_fill_variance_floor: 'floor' above, in (0, 1].

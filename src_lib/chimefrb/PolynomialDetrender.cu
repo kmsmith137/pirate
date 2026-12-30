@@ -64,7 +64,7 @@ __device__ __forceinline__ void legendre_eval(float z, float P[N])
 //
 // A "row" of the intensity is nt_chunk consecutive samples of one channel, and a row of the RFI
 // mask (rfi_mask.hpp) is the same for one mask channel. Each row of the mask applies to
-// r = nfreq/nfreq_rfi rows of the intensity. Each row of the intensity is fit independently, by least squares: with P_a the
+// r = nfreq/nfreq_coarse rows of the intensity. Each row of the intensity is fit independently, by least squares: with P_a the
 // Legendre polynomials on the grid z_t = (2t+1-n)/n, n = nt_chunk, and 0 <= a < N = polydeg+1,
 // solve A c = v, where the sums run over the good samples,
 //
@@ -258,7 +258,7 @@ poly_fit_kernel(float *intensity, const uint *rfi_mask, const float *records,
     const int lane = threadIdx.x;
 
     // The row of the mask. The intensity has shape (nbeams*nfreq, nchunk, n), and the mask has
-    // shape (nbeams*nfreq_rfi, nchunk, n/32). Since nfreq = r*nfreq_rfi, dividing the combined
+    // shape (nbeams*nfreq_coarse, nchunk, n/32). Since nfreq = r*nfreq_coarse, dividing the combined
     // (beam, channel) index by r gives the combined (beam, mask channel) index.
     const long bf = row / nchunk;
     const long mask_row = (bf / r) * nchunk + (row - bf*nchunk);
@@ -435,7 +435,7 @@ GpuPolynomialDetrender::GpuPolynomialDetrender(const Params &params_, long polyd
 void GpuPolynomialDetrender::declare_arrays(PipelineContext &ctx)
 {
     // One factor record per row of the mask (see poly_gate_kernel).
-    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_rfi, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
+    pa_records = add_scratch<float> (ctx, "records", {nbeams, nfreq_coarse, nt_padded / nt_chunk, factor_record_size(int(polydeg) + 1)});
 }
 
 
@@ -468,7 +468,7 @@ void GpuPolynomialDetrender::launch_checked(Array<float> &intensity, Array<uint>
     const long nrows = nbeams * nfreq * nchunk;
     xassert_lt((nrows + warps_per_block - 1) / warps_per_block, (1L << 31));
 
-    const long r = nfreq / nfreq_rfi;
+    const long r = nfreq / nfreq_coarse;
 
     float *ip = intensity.data;
     uint *mp = rfi_mask.data;
@@ -506,14 +506,14 @@ void GpuPolynomialDetrender::time_selected()
         { 1024,  "sub-pipeline instances (16x downsampled)" },
         { 16384, "top-level instance (full resolution)" },
     };
-    const long M = 8, T = 1024, nt_chunk = 1024, polydeg = 4, nfreq_rfi = 1024;
+    const long M = 8, T = 1024, nt_chunk = 1024, polydeg = 4, nfreq_coarse = 1024;
     const double epsilon = 0.01;
     const vector<long> warp_counts = { 4, 8, 16 };
     const int niter = 20;
 
     // Every sample is good, so the gate never fails. This is the slowest case: the fit kernel
     // returns early on a row that fails. One mask serves every launch, since it does not change.
-    Array<uint> rfi_mask({M, nfreq_rfi, T/32}, af_gpu);
+    Array<uint> rfi_mask({M, nfreq_coarse, T/32}, af_gpu);
     CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, 4 * rfi_mask.size));
 
     for (const TimingConfig &c: configs) {
@@ -531,13 +531,13 @@ void GpuPolynomialDetrender::time_selected()
         cout << "\nGpuPolynomialDetrender::time_selected()\n"
              << "    polydeg = " << polydeg << ", epsilon = " << epsilon << ", nt_chunk = " << nt_chunk
              << ":  " << c.what << "\n"
-             << "    (M, nfreq, nfreq_rfi, T) = (" << M << ", " << c.nfreq << ", " << nfreq_rfi << ", " << T << ")"
+             << "    (M, nfreq, nfreq_coarse, T) = (" << M << ", " << c.nfreq << ", " << nfreq_coarse << ", " << T << ")"
              << ", global memory traffic per launch = " << (nbytes / 1.0e9) << " GB"
              << (c.nfreq * M * T * 4 < 96L*1024*1024 ? "  (fits in the L40S's 96 MB L2; the bandwidth below is optimistic)" : "")
              << endl;
 
         for (long W: warp_counts) {
-            GpuPolynomialDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0), polydeg, epsilon,
+            GpuPolynomialDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_coarse, T, /*nt_postpadding=*/0), polydeg, epsilon,
                                        nt_chunk, W);
             PipelineContext ctx(det);
             ctx.allocate();

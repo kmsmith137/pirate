@@ -42,7 +42,7 @@ def check_reference(rng):
     pstate = ref.initial_pstate()
     m = np.zeros((F, h + T), dtype=bool)                  # the mask of the stream, as far as the blocks are processed
     for k in range(nblocks):
-        where = f'ReferenceJointDetrender: block {k}, (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nfreq_intervals) = {(F, C, U, P, nf)}, failed={failed}'
+        where = f'ReferenceJointDetrender: block {k}, (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nfreq_intervals) = {(F, C, U, P, nf)}, failed={failed}'
         (good, W) = (np.repeat(masks[k], F // C, axis=0), weights[k])
         (window, block) = (slice(k*U, k*U + h + U + P), slice(k*U + h, k*U + h + U + P))
         m[:, block] = good

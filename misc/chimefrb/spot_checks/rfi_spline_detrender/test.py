@@ -101,6 +101,7 @@ def main():
 
     try:
         import cupy as cp
+        from pirate_frb import DedispersionConfig
         from pirate_frb.chimefrb import GpuSplineDetrender, GpuTransformParams, PipelineContext
     except ImportError:
         cp = None
@@ -142,7 +143,9 @@ def main():
 
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (cp is not None) and np.all((x[1] == 0) | (x[1] == 1)):
-            params = GpuTransformParams(nbeams=1, nfreq=nfreq, nfreq_rfi=nfreq, nt_unpadded=NT, nt_postpadding=0)
+            config = DedispersionConfig.make_placeholder_for_rfi(nfreq=nfreq, nfreq_coarse=nfreq, freq_min_MHz=400.0, freq_max_MHz=800.0,
+                                                                 time_sample_ms=0.98304, time_samples_per_chunk=NT, nbeams=1)
+            params = GpuTransformParams(dedispersion_config=config, nt_unpadded=NT, nt_postpadding=0)
             det = GpuSplineDetrender(params, nbins, epsilon)
             gi = cp.asarray(x[0][None, :, :])
             ctx = PipelineContext(det)

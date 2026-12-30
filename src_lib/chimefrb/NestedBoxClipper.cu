@@ -357,7 +357,7 @@ static double _checked_sigma(const string &class_name, const GpuTransform::Param
 {
     params.require_full_resolution_mask(class_name);
 
-    const long nfreq = params.nfreq, nt_unpadded = params.nt_unpadded;
+    const long nfreq = params.get_nfreq(), nt_unpadded = params.nt_unpadded;
     stringstream ss;
     ss << class_name << ": ";
 
@@ -399,7 +399,7 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(const Params &params_,
     sigma(_checked_sigma(class_name, params_, outer_, inner_, sigma_, lags_, memory_)),
     lags(lags_),
     memory(memory_),
-    dt_sample(memory_ ? optional<double> (params_.get_dt_sample(class_name)) : nullopt),
+    dt_sample(memory_ ? optional<double> (params_.get_dt_sample()) : nullopt),
     _wrms_kernel(nt_padded, /*niter=*/1, /*iter_sigma=*/0.0, /*two_pass=*/true)
 { }
 

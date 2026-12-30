@@ -346,7 +346,7 @@ def test_intensity_clipper(iteration=0, rng=None, verbose=False):
 
     ic = GpuIntensityClipper(make_params(B, F, F, T, 0), axis, sigma, Df, Dt, niter, iter_sigma, two_pass, warps)
     ctx = make_context(ic)
-    assert (ic.nfreq_rfi == F) and (ctx.scratch_nbytes > 0)
+    assert (ic.nfreq_coarse == F) and (ctx.scratch_nbytes > 0)
     w_gpu = _run_gpu(cp, ic, ctx, in_i, good)
 
     # Check 1 (the main one): the statistic comes from the GPU, the clip from numpy.

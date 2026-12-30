@@ -202,9 +202,9 @@ def test_wi_downsampling_kernel(iteration=0, rng=None, verbose=False):
 
 
 def random_masked_config(rng):
-    """Draw (Df, Dt, B, F, T, nfreq_rfi) for launch_masked(), which does not transpose.
+    """Draw (Df, Dt, B, F, T, nfreq_coarse) for launch_masked(), which does not transpose.
 
-    nfreq_rfi is drawn as r = F / nfreq_rfi, the number of intensity channels per mask channel.
+    nfreq_coarse is drawn as r = F / nfreq_coarse, the number of intensity channels per mask channel.
     Half of the time it is 1 or Df, as in the production chain, where a cell has whole mask
     channels. Otherwise it is any divisor of F, so that r is often not a power of two, and a
     cell can contain parts of several mask channels.
@@ -275,9 +275,9 @@ def test_wi_downsampling_kernel_masked(iteration=0, rng=None, verbose=False):
     if iteration == 0:
         _check_masked_arguments(cp)
 
-    (Df, Dt, B, F, T, nfreq_rfi) = random_masked_config(rng)
+    (Df, Dt, B, F, T, nfreq_coarse) = random_masked_config(rng)
     (in_i, _) = random_arrays(rng, B, F, T)
-    rfi_mask = pack_rfi_mask(random_good_samples(rng, B, nfreq_rfi, T))
+    rfi_mask = pack_rfi_mask(random_good_samples(rng, B, nfreq_coarse, T))
     good = unpack_rfi_mask(rfi_mask, F)           # shape (B, F, T)
 
     g_i = cp.asarray(in_i)
@@ -297,7 +297,7 @@ def test_wi_downsampling_kernel_masked(iteration=0, rng=None, verbose=False):
         ds.launch_masked(i1, w1, g_junk, g_mask)
         ds.launch_masked(i2, None, g_junk, g_mask)
 
-        tag = f'Df={Df} Dt={Dt} B={B} F={F} T={T} nfreq_rfi={nfreq_rfi} W={W}'
+        tag = f'Df={Df} Dt={Dt} B={B} F={F} T={T} nfreq_coarse={nfreq_coarse} W={W}'
         assert bool(cp.isfinite(i0).all() & cp.isfinite(w0).all()), f'launch() output not finite [{tag}]'
         assert_same_bits(cp.asnumpy(i1), cp.asnumpy(i0), f'launch_masked() out_i [{tag}]')
         assert_same_bits(cp.asnumpy(w1), cp.asnumpy(w0), f'launch_masked() out_w [{tag}]')

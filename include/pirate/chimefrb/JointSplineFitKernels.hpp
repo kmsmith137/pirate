@@ -48,7 +48,7 @@ __host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, 
 // VALUE to every kernel (it lives in the kernel-parameter constant bank).
 //
 // Notation (also in the kernels' comments):
-//   B = nbeams, F = nfreq, FR = nfreq_rfi, NIF = frequency intervals, HT = nt_node,
+//   B = nbeams, F = nfreq, FR = nfreq_coarse, NIF = frequency intervals, HT = nt_node,
 //   NTW = window samples (HT + nt_padded), NTWS = NTW/16 weight samples (the kernels' tiles in time;
 //   the weights W are given per 32 samples), NWW = NTW/32 mask words and W's time samples,
 //   NIT = time intervals of the window (NTW/HT), NN = NIT+1 time nodes, PT = 2*NN time coefficients,
@@ -57,7 +57,7 @@ __host__ __device__ inline bool jd_fit_has_failed(const JdCgState &s, int flag, 
 //   Window sample t is block sample t - HT; samples t < HT are the lookback.
 struct JdArgs
 {
-    int nbeams, nfreq, nfreq_rfi, nif;
+    int nbeams, nfreq, nfreq_coarse, nif;
     int iv0[8];               // iv0[i] = first channel of frequency interval i; iv0[nif] = nfreq
     int ht, tpi, nit, nn, pt, ntw, ntws, nww;
     int nt_unpadded, nt_padded;
@@ -125,7 +125,7 @@ struct JdArgs
 };
 
 
-// The launchers, one per stage (JointSplineFitKernels.cu). 'rf' is nfreq/nfreq_rfi (16 or 1).
+// The launchers, one per stage (JointSplineFitKernels.cu). 'rf' is nfreq/nfreq_coarse (16 or 1).
 //
 // jd_launch_swap_lookback() is the first one in a launch. Then for every fit: prologue, setup, factor, pass1, solve_init,
 // the iterations, solve_final, and the failure test if the fit is iterative. Then the output.

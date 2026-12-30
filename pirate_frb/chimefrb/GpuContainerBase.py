@@ -4,6 +4,8 @@ Pipeline and RfiMaskPipeline are the two in this package; a user may write anoth
 the class docstring for what a subclass supplies and what it inherits.
 """
 
+import itertools
+
 from .GpuPythonTransform import GpuPythonTransform
 from .cpp_transforms import GpuTransform, GpuTransformParams
 from .utils import (legacy_chain_from_json, pipeline_yaml_header, read_json, read_yaml, transform_from_json_dict,
@@ -66,9 +68,9 @@ class GpuContainerBase(GpuPythonTransform):
 
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
       container runs them. Set by the subclass's ``__init__``.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
-    - ``params`` -- those of the elements, except ``nfreq`` if the container downsamples.
+    - ``params`` -- those of the elements. If the container downsamples, then the dedispersion config has another ``zone_nfreq``.
     - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
     """
 
@@ -82,9 +84,9 @@ class GpuContainerBase(GpuPythonTransform):
         """Validate a sequence of transforms that are to share one block.
 
         The rules: each is a :class:`GpuTransform` (which guarantees the geometry attributes and
-        the checked ``launch()``), all have the same :class:`GpuTransformParams`, and all were built on the current
-        CUDA device, which is the one the container is built on. An optional parameter can be missing in
-        some of the transforms. (The dedispersion configs are not compared.) Returns ``(tuple_of_transforms, params)``,
+        the checked ``launch()``), all have the same :class:`GpuTransformParams` (with equal dedispersion configs), and
+        all were built on the current CUDA device, which is the one the container is built on. An optional parameter
+        can be missing in some of the transforms. Returns ``(tuple_of_transforms, params)``,
         where a parameter is only missing if it is missing in all of them.
 
         Raises
@@ -104,8 +106,9 @@ class GpuContainerBase(GpuPythonTransform):
         import cupy as cp
         device = cp.cuda.Device().id
 
-        geometry = GpuTransformParams.names[:5]        # nbeams, ..., nt_postpadding
+        required = ('dedispersion_config', 'nt_unpadded', 'nt_postpadding')
         params = {}                                    # name -> value, for the parameters that are given
+        config_yaml = None                             # text of the dedispersion config of the first transform
         for (i, t) in enumerate(transforms):
             what = f'{who}: transforms[{i}] ({type(t).__name__})'
             if not isinstance(t, GpuTransform):
@@ -114,9 +117,19 @@ class GpuContainerBase(GpuPythonTransform):
 
             for k in GpuTransformParams.names:
                 v = getattr(t.params, k)
-                if (k not in geometry) and not v:
-                    continue           # an optional parameter that is missing: None or 0
-                if (params.setdefault(k, v) != v) and (k != 'dedispersion_config'):
+                if (k not in required) and not v:
+                    continue           # an optional parameter that is missing
+                if k == 'dedispersion_config':
+                    # Configs are compared as text. (It has all digits of a double.)
+                    text = v.to_yaml_string()
+                    config_yaml = config_yaml or text
+                    if text != config_yaml:
+                        (a, b) = next(((x, y) for (x, y) in itertools.zip_longest(text.splitlines(), config_yaml.splitlines(), fillvalue='')
+                                       if x != y))
+                        raise ValueError(f'{what} has another dedispersion config than an earlier transform: "{a.strip()}", not "{b.strip()}";'
+                                         f' all transforms of a pipeline have the same GpuTransformParams')
+                    params.setdefault(k, v)
+                elif params.setdefault(k, v) != v:
                     raise ValueError(f'{what} has the parameter {k}={v}, but an earlier transform has {params[k]}; all transforms'
                                      f' of a pipeline have the same GpuTransformParams')
 
@@ -189,8 +202,8 @@ class GpuContainerBase(GpuPythonTransform):
         ----------
         filename : str
         params : GpuTransformParams
-            What the file doesn't have: the size of the block (at FULL RESOLUTION, for a container that downsamples), and
-            the optional parameters that the transforms need.
+            What the file doesn't have: the dedispersion config (at FULL RESOLUTION, for a container that downsamples), the
+            length of the block, and the optional parameters that the transforms need.
         classes : sequence of type or None, optional
             Transform classes of your own that the file may name (matched by class name);
             anything in ``pirate_frb.chimefrb`` is found without this.
@@ -208,7 +221,7 @@ class GpuContainerBase(GpuPythonTransform):
         return cls.from_yaml_dict(d, params, classes=classes)
 
     @classmethod
-    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
+    def read_json_file(cls, filename, *, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
         """Read a legacy rf_pipelines json file whose top-level element is this class's.
 
         The file is one written by the old ``jsonize()``. The container is built for the given data
@@ -217,7 +230,7 @@ class GpuContainerBase(GpuPythonTransform):
         :class:`RfiMaskExtractor`; see ``chimefrb.utils.legacy_chain_from_json``, which also says
         which chains cannot be read, and where the block length comes from when ``nt_unpadded`` is
         None (the clippers' common ``nt_chunk``; ``nt_postpadding`` None means 0)."""
-        chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+        chain = legacy_chain_from_json(read_json(filename), nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
         if not isinstance(chain, cls):
             raise ValueError(f'{cls.__name__}.read_json_file: the top-level element of {filename!r}'
                              f' is a {type(chain).__name__}, not a {cls.__name__}')

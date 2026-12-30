@@ -18,7 +18,7 @@ namespace chimefrb {
 
 struct CautiousVarianceEstimator : public JointFitTransform
 {
-    // Needs the splines and Params::dt_sample.
+    // Needs the splines.
     //
     // variance_timescale, prelude_timescale (seconds): see BonsaiMaskFiller.hpp. V averages over a time that is much
     // shorter than variance_timescale, and prelude_timescale is not used by the transform.

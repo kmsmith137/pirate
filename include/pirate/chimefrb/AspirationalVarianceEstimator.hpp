@@ -47,8 +47,8 @@ struct AspirationalVarianceEstimator : public GpuTransform
     static constexpr long nfreq_per_group = 64;     // channels that share a local median
     static constexpr double local_MHz = 25.0;       // the local median is over a range of this width
 
-    // Needs Params::dt_sample, and Params::dedispersion_config for freq_range. If the chain has a joint detrender, then it must also be
-    // given the splines, since 'V' and 'W' start Params::detrender_nt_node samples before the block.
+    // If the chain has a joint detrender, then 'params' must have the splines, since 'V' and 'W' start Params::detrender_nt_node
+    // samples before the block.
     //
     //   max_drift     fastest fractional change of the noise, per second. Determines line_halfwidth.
     //   max_sigma     V = 0 if its relative error is this large or larger.

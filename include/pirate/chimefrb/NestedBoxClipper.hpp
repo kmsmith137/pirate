@@ -32,7 +32,7 @@ namespace chimefrb {
 //     subtracted.
 //
 //   - Only the RFI mask is modified. It must have the same frequency resolution as the intensity
-//     (nfreq_rfi == nfreq, as for the clippers).
+//     (nfreq_coarse == nfreq, as for the clippers).
 //
 //   - The statistics cover all nt_padded samples of a block. Boxes don't cross into the
 //     previous block.
@@ -49,8 +49,7 @@ struct GpuNestedBoxClipper : public GpuTransform
     //   memory   {time constant in seconds, smallest flagged fraction}. If empty, then the flags of a
     //            block don't depend on earlier blocks.
     //
-    // The mask must have the resolution of the intensity (nfreq_rfi == nfreq). A clipper with 'memory' needs
-    // Params::dt_sample.
+    // The mask must have the resolution of the intensity (nfreq_coarse == nfreq).
     //
     // Throws std::runtime_error if an argument breaks these rules, or those of GpuTransform.
     GpuNestedBoxClipper(const Params &params,

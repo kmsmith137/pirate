@@ -121,7 +121,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 
 
 // The geometry rules in the python docstring of JointFitTransform, except for the one about the seed. Returns nt_node.
-static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded,
                              long nt_postpadding, long nt_node, long nfreq_intervals)
 {
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, nt_unpadded, nt_postpadding);
@@ -130,9 +130,9 @@ static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, 
 
     if (nbeams < 1)
         ss << "expected nbeams >= 1, got nbeams=" << nbeams;
-    else if ((nfreq_rfi < 1) || (nfreq % nfreq_rfi) || ((nfreq / nfreq_rfi != 16) && (nfreq / nfreq_rfi != 1)) || (nfreq % 16))
-        ss << "expected nfreq/nfreq_rfi to be 16 or 1 (the compiled mask tiles) and nfreq a multiple of 16, got nfreq="
-           << nfreq << ", nfreq_rfi=" << nfreq_rfi;
+    else if ((nfreq_coarse < 1) || (nfreq % nfreq_coarse) || ((nfreq / nfreq_coarse != 16) && (nfreq / nfreq_coarse != 1)) || (nfreq % 16))
+        ss << "expected nfreq/nfreq_coarse to be 16 or 1 (the compiled mask tiles) and nfreq a multiple of 16, got nfreq="
+           << nfreq << ", nfreq_coarse=" << nfreq_coarse;
     else if ((nfreq_intervals < 1) || (nfreq_intervals > jd_nif_max) || (nfreq < 16*nfreq_intervals))
         ss << "expected 1 <= nfreq_intervals <= " << jd_nif_max << " and nfreq >= 16*nfreq_intervals, got nfreq="
            << nfreq << ", nfreq_intervals=" << nfreq_intervals;
@@ -190,16 +190,16 @@ static long _nrow_stride(long nfreq, long nif)
     return align_up(nfreq/16 + 32*nif + 4, 32L);
 }
 
-JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
+JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_coarse_, long nt_unpadded_,
                                long nt_postpadding_, long nt_node_, long nfreq_intervals_,
                                const JointSplineFitSettings &settings_, long default_max_iterations) :
     class_name(class_name_),
     nbeams(nbeams_),
     nfreq(nfreq_),
-    nfreq_rfi(nfreq_rfi_),
+    nfreq_coarse(nfreq_coarse_),
     nt_unpadded(nt_unpadded_),
     nt_padded(nt_unpadded_ + nt_postpadding_),
-    nt_node(_checked_nt_node(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
+    nt_node(_checked_nt_node(class_name_, nbeams_, nfreq_, nfreq_coarse_, nt_unpadded_, nt_postpadding_, nt_node_,
                              nfreq_intervals_)),
     nfreq_intervals(nfreq_intervals_),
     settings(_checked_settings(class_name_, settings_, default_max_iterations)),
@@ -319,7 +319,7 @@ long JointSplineFit::scratch_nbytes() const
 // See JdArgs in JointSplineFitKernels.hpp for the arrays.
 long JointSplineFit::set_scratch(JdArgs &a, char *base) const
 {
-    const long B = nbeams, F = nfreq, FR = nfreq_rfi, nrs = nrow_stride;
+    const long B = nbeams, F = nfreq, FR = nfreq_coarse, nrs = nrow_stride;
     const long ntw = nt_window, ntws = nt_window/16, nww = nt_window/32, nit = nint_t, nn = nint_t + 1;
     const long nsb = (ntw + 127) / 128;
     long pos = 0;
@@ -373,7 +373,7 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
 
     a.nbeams = int(nbeams);
     a.nfreq = int(nfreq);
-    a.nfreq_rfi = int(nfreq_rfi);
+    a.nfreq_coarse = int(nfreq_coarse);
     a.nif = int(nfreq_intervals);
     for (int i = 0; i < 8; i++)
         a.iv0[i] = _iv0[i];
@@ -416,7 +416,7 @@ void JointSplineFit::init_args(JdArgs &a, float *intensity, uint *rfi_mask, floa
 
 void JointSplineFit::solve(JdArgs &a, bool sequential, cudaStream_t stream, StageTimer *timer, const string &prefix) const
 {
-    const int rf = int(nfreq / nfreq_rfi);
+    const int rf = int(nfreq / nfreq_coarse);
     auto mark = [&](const char *stage) { if (timer) timer->mark(prefix + stage); };
 
     jd_launch_prologue(a, stream);
@@ -453,7 +453,7 @@ static FitGeometry _geometry(const JointSplineFit &fit)
     FitGeometry g;
     g.nbeams = int(fit.nbeams);
     g.nfreq = int(fit.nfreq);
-    g.nfreq_rfi = int(fit.nfreq_rfi);
+    g.nfreq_coarse = int(fit.nfreq_coarse);
     g.nt_node = int(fit.nt_node);
     g.nt_unpadded = int(fit.nt_unpadded);
     g.nt_padded = int(fit.nt_padded);
@@ -482,7 +482,7 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
     _a(new JdArgs)
 {
     const FitGeometry &g = geometry;
-    const long B = g.nbeams, F = g.nfreq, FR = g.nfreq_rfi;
+    const long B = g.nbeams, F = g.nfreq, FR = g.nfreq_coarse;
     auto on_gpu = [](const auto &x) { return x.is_fully_contiguous() && x.on_gpu(); };
 
     xassert_shape_eq(args.intensity, ({B, F, g.nt_padded}));
@@ -602,7 +602,7 @@ void FitWindow::write(const FitOutput &out)
     const float *scale = (out.scale.size > 0) ? _segment_array(out.scale, "scale") : nullptr;
     const float *fill_variance = fill ? _segment_array(out.fill_variance, "fill_variance") : nullptr;
 
-    jd_launch_write(*_a, geometry.nfreq / geometry.nfreq_rfi, scale, fill_variance, out.lookback, stream);
+    jd_launch_write(*_a, geometry.nfreq / geometry.nfreq_coarse, scale, fill_variance, out.lookback, stream);
     _have_fit = false;
     _have_lookback = out.lookback;
     _written = true;
@@ -616,7 +616,7 @@ void FitWindow::sum_squares(Array<float> &squares)
     _check(_have_fit, "sum_squares() without a fit of the present data");
     xassert_shape_eq(squares, ({g.nbeams, g.nfreq, g.nseg_unpadded}));
     xassert(squares.is_fully_contiguous() && squares.on_gpu());
-    jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_rfi, squares.data, stream);
+    jd_launch_sum_squares(*_a, g.nfreq / g.nfreq_coarse, squares.data, stream);
     mark(_prefix() + "sum_squares");
 }
 
@@ -625,7 +625,7 @@ void FitWindow::use_all_samples()
 {
     const FitGeometry &g = geometry;
     _check(!_have_fit, "use_all_samples() between a fit and its output");
-    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_rfi * g.nseg_window * sizeof(uint), stream));
+    CUDA_CALL(cudaMemsetAsync(_a->mw, 0xff, (long)g.nbeams * g.nfreq_coarse * g.nseg_window * sizeof(uint), stream));
 }
 
 
@@ -778,10 +778,10 @@ JointSplineFitInfo joint_spline_fit(Array<float> &residual, const Array<float> &
 
 
 // Random mask words: a mask channel is dead (10%), or a mixture of words that are all good (60%), random, or 0.
-static Array<uint> _random_mask(long nbeams, long nfreq_rfi, long nwords)
+static Array<uint> _random_mask(long nbeams, long nfreq_coarse, long nwords)
 {
-    Array<uint> ret({nbeams, nfreq_rfi, nwords}, af_uhost);
-    for (long i = 0; i < nbeams * nfreq_rfi; i++) {
+    Array<uint> ret({nbeams, nfreq_coarse, nwords}, af_uhost);
+    for (long i = 0; i < nbeams * nfreq_coarse; i++) {
         const bool dead = rand_bool(0.1);
         for (long w = 0; w < nwords; w++) {
             const double u = rand_uniform();
@@ -804,8 +804,8 @@ static Array<float> _random_segments(const FitGeometry &g, double pzero)
 static Array<float> _random_weights(const FitGeometry &g, double pzero)
 {
     Array<float> ret = _random_segments(g, pzero).to_host();
-    const long n = (long)(g.nfreq / g.nfreq_rfi) * g.nseg_window;      // elements per mask channel
-    for (long i = 0; i < (long)g.nbeams * g.nfreq_rfi; i++)
+    const long n = (long)(g.nfreq / g.nfreq_coarse) * g.nseg_window;   // elements per mask channel
+    for (long i = 0; i < (long)g.nbeams * g.nfreq_coarse; i++)
         if (rand_bool(0.1))
             memset(ret.data + i*n, 0, n * sizeof(float));
     return ret.to_gpu();
@@ -894,7 +894,7 @@ void FitWindow::test()
     auto fail = [&](const string &what, long b, long f, long i, double x, double y) {
         stringstream ss;
         ss << "FitWindow::test(): " << what << " at (beam, channel, index) = (" << b << ", " << f << ", " << i << "): " << x << ", expected "
-           << y << ". (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_padded, nt_node, nfreq_intervals) = (" << B << ", " << F << ", " << FR << ", "
+           << y << ". (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_padded, nt_node, nfreq_intervals) = (" << B << ", " << F << ", " << FR << ", "
            << U << ", " << T << ", " << HT << ", " << NIF << "), " << nfits << " joint fits";
         throw runtime_error(ss.str());
     };

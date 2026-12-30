@@ -18,7 +18,7 @@ transform has::
     nt_unpadded,             ints: the block's time samples, then the samples after them
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
-    nfreq_rfi                int: the channels of its RFI mask, a divisor of nfreq (from params)
+    nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq (from params)
     prelude_timescale        float: seconds a driver runs a cold chain before using its
                              output; 0.0 for most
 
@@ -36,7 +36,7 @@ mask-saving role::
 Most transforms treat all ``nt_padded`` samples alike; :class:`RfiMaskExtractor` copies the unpadded part only.
 
 A clipper's mask has the resolution of the intensity, so its constructor raises an exception unless
-``nfreq == nfreq_rfi``.
+``nfreq == nfreq_coarse``.
 
 ARRAYS. The intensity and the RFI mask are arguments of ``launch()``. All other arrays belong to a
 :class:`PipelineContext`, whose docstring describes the three kinds: scratch, pstate and globals. A
@@ -51,9 +51,9 @@ raises RuntimeError, naming the transform, on a violation, before running the tr
 
 - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), C-contiguous. It
   can be anything, including NaN, at a masked sample.
-- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_rfi, nt_padded//32), C-contiguous, in
+- ``rfi_mask`` is a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), C-contiguous, in
   the format of :func:`pack_rfi_mask`: one bit per (beam, mask channel, time sample), and a set
-  bit means good data. Each mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the
+  bit means good data. Each mask channel covers ``nfreq/nfreq_coarse`` consecutive channels of the
   intensity. Either array, or both, may be modified in place; which one is the transform's
   business, stated in its docstring. The two arrays must not overlap.
 - ``ctx`` is the context that was constructed from the chain, and allocated. The caller sets
@@ -137,18 +137,10 @@ def channel_frequencies(dedispersion_config):
 def get_search_config(params, class_name):
     """The dedispersion config in ``params``, for the constructor of the dedisperser or of a transform that works on its output.
 
-    Raises an exception if there is none, or if it is not for the block in ``params``: one beam, and the config's number of
-    channels and samples. ``class_name`` is the transform that needs it, for the message."""
-    config = params.dedispersion_config
-    if config is None:
-        raise ValueError(f"{class_name}: the parameter 'dedispersion_config' is missing (see GpuTransformParams)")
-
-    want = (1, int(config.get_total_nfreq()), int(config.time_samples_per_chunk))
-    got = (params.nbeams, params.nfreq, params.nt_unpadded)
-    if got != want:
-        raise ValueError(f'{class_name}: expected (nbeams, nfreq, nt_unpadded) = {want}, from the dedispersion config'
-                         f' (one beam only), got {got}')
-    return config
+    These transforms take one beam only. Raises an exception if there are more. ``class_name`` is the transform, for the message."""
+    if params.get_nbeams() != 1:
+        raise ValueError(f'{class_name}: expected a dedispersion config with one beam, got {params.get_nbeams()}')
+    return params.dedispersion_config
 
 
 def source_configs_dir():
@@ -187,14 +179,14 @@ def pack_rfi_mask(good):
     Parameters
     ----------
     good : numpy.ndarray or cupy.ndarray
-        Bool array of shape (nbeams, nfreq_rfi, nt), where nt (``nt_padded`` for a transform's
+        Bool array of shape (nbeams, nfreq_coarse, nt), where nt (``nt_padded`` for a transform's
         mask) is a multiple of 32. Any other number of leading axes is also allowed.
 
     Returns
     -------
     numpy.ndarray or cupy.ndarray
         The same kind of array as ``good``: uint32, C-contiguous, shape
-        (nbeams, nfreq_rfi, nt//32).
+        (nbeams, nfreq_coarse, nt//32).
     """
 
     xp = _array_module(good, 'good')
@@ -219,18 +211,18 @@ def unpack_rfi_mask(rfi_mask, nfreq=None):
     Parameters
     ----------
     rfi_mask : numpy.ndarray or cupy.ndarray
-        Uint32 array of shape (nbeams, nfreq_rfi, nt//32). Any other number of leading axes
+        Uint32 array of shape (nbeams, nfreq_coarse, nt//32). Any other number of leading axes
         is also allowed.
     nfreq : int or None, optional
-        If given, a multiple of nfreq_rfi: the number of frequency channels of an intensity
-        array that the mask describes. Each mask channel is then repeated nfreq/nfreq_rfi
+        If given, a multiple of nfreq_coarse: the number of frequency channels of an intensity
+        array that the mask describes. Each mask channel is then repeated nfreq/nfreq_coarse
         times, so that the result has the shape of the intensity.
 
     Returns
     -------
     numpy.ndarray or cupy.ndarray
         The same kind of array as ``rfi_mask``: a new bool array of shape
-        (nbeams, nfreq_rfi, nt), or (nbeams, nfreq, nt) if ``nfreq`` is given.
+        (nbeams, nfreq_coarse, nt), or (nbeams, nfreq, nt) if ``nfreq`` is given.
     """
 
     xp = _array_module(rfi_mask, 'rfi_mask')
@@ -483,7 +475,7 @@ def legacy_clipper_nt_chunk(d):
     return next(iter(values)) if values else None
 
 
-def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_postpadding=None):
+def legacy_chain_from_json(d, nbeams, nfreq, nfreq_coarse, nt_unpadded=None, nt_postpadding=None):
     """Build the transform that a WHOLE legacy rf_pipelines json describes, at the given geometry.
 
     This is the entry point for a legacy file (``Pipeline.read_json_file`` and
@@ -496,6 +488,9 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     has none, needs ``nt_unpadded`` given. A given ``nt_unpadded`` must equal it.
     ``nt_postpadding=None`` means 0: the old code had no postpadding.
 
+    THE BAND and the length of a time sample are not in a legacy file either. They are CHIME's (:data:`CHIME_FREQ_RANGE`,
+    :data:`CHIME_TIME_SAMPLE_MS`).
+
     THE LAST ``mask_counter`` IS THE EXTRACTION POINT. The old CHIME L1 server saved the RFI
     mask at the last ``mask_counter`` of its chain, in document order, and used the others
     for monitoring statistics only. So this marks the last one (a private key on a COPY of
@@ -506,10 +501,10 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     runs such a chain -- the mask is whatever the extractor sees -- but prints a note on
     stderr, since the mask then differs from what the old server would have saved.
 
-    Since every transform modifies one mask, at ``nfreq_rfi`` channels, some legacy chains
-    cannot be read: a ``wi_sub_pipeline`` must downsample ``nfreq`` to ``nfreq_rfi`` channels,
-    with no downsampling in time and ``w_cutoff = 0``, and a clipper must run at ``nfreq_rfi``
-    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_rfi``. Such a chain is
+    Since every transform modifies one mask, at ``nfreq_coarse`` channels, some legacy chains
+    cannot be read: a ``wi_sub_pipeline`` must downsample ``nfreq`` to ``nfreq_coarse`` channels,
+    with no downsampling in time and ``w_cutoff = 0``, and a clipper must run at ``nfreq_coarse``
+    channels, i.e. inside a ``wi_sub_pipeline`` unless ``nfreq == nfreq_coarse``. Such a chain is
     refused with a message that says which element is the problem.
 
     Returns the top-level transform, or None if the top-level element has no pirate
@@ -545,13 +540,18 @@ def legacy_chain_from_json(d, nbeams, nfreq, nfreq_rfi, nt_unpadded=None, nt_pos
     if nt_postpadding is None:
         nt_postpadding = 0
 
+    from ..pirate_pybind11 import DedispersionConfig
     from .cpp_transforms import GpuTransformParams      # here, not at module level: import cycle
-    return transform_from_json_dict(d, GpuTransformParams(nbeams=nbeams, nfreq=nfreq, nfreq_rfi=nfreq_rfi, nt_unpadded=nt_unpadded,
-                                                          nt_postpadding=nt_postpadding))
+    config = DedispersionConfig.make_placeholder_for_rfi(
+        nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=CHIME_FREQ_RANGE[0], freq_max_MHz=CHIME_FREQ_RANGE[1],
+        time_sample_ms=CHIME_TIME_SAMPLE_MS, time_samples_per_chunk=nt_unpadded, nbeams=nbeams)
+    return transform_from_json_dict(d, GpuTransformParams(dedispersion_config=config, nt_unpadded=nt_unpadded, nt_postpadding=nt_postpadding))
 
 
-# CHIME's sample length in seconds: 384 FPGA counts of 2.56 us (bonsai's dt_sample).
-CHIME_DT_SAMPLE = 0.00098304
+# CHIME's sample length: 384 FPGA counts of 2.56 us (bonsai's dt_sample). In milliseconds, as in a DedispersionConfig, and in seconds, as
+# returned by GpuTransformParams.get_dt_sample().
+CHIME_TIME_SAMPLE_MS = 0.98304
+CHIME_DT_SAMPLE = 1.0e-3 * CHIME_TIME_SAMPLE_MS
 
 
 def check_json_keys(d, class_name, required):

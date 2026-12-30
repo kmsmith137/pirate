@@ -34,9 +34,9 @@ namespace chimefrb {
 static const GpuTransform::Params &_checked_params(const char *class_name, const GpuTransform::Params &params, long Df, long Dt,
                                                    long niter, double iter_sigma)
 {
-    const long nfreq = params.nfreq;
+    const long nfreq = params.get_nfreq();
 
-    // nbeams and nfreq >= 1 are GpuTransform's checks. The time geometry is checked first,
+    // The dedispersion config is checked by GpuTransform. The time geometry is checked first,
     // since the checks below need nt_padded.
     const long nt_padded = GpuTransform::checked_nt_padded(class_name, params.nt_unpadded, params.nt_postpadding);
     params.require_full_resolution_mask(class_name);

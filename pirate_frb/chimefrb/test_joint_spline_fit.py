@@ -136,8 +136,8 @@ def check_exact_fits(rng, measure=None):
 def random_window(rng, weighted):
     """Random data for joint_spline_fit(), as a dict.
 
-    ``geometry`` = (nbeams, nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals); ``d``, the data, float32 (nbeams, nfreq, nt), with junk at masked
-    samples; ``good``, the mask, bool (nbeams, nfreq_rfi, nt); and ``w``, the weights, float32 (nbeams, nfreq, nt/32), or None if not ``weighted``.
+    ``geometry`` = (nbeams, nfreq, nfreq_coarse, nt, nt_node, nfreq_intervals); ``d``, the data, float32 (nbeams, nfreq, nt), with junk at masked
+    samples; ``good``, the mask, bool (nbeams, nfreq_coarse, nt); and ``w``, the weights, float32 (nbeams, nfreq, nt/32), or None if not ``weighted``.
 
     After the first nt_node samples, the mask and the offsets of the channels have a jump. (A transform sees the same after a gap in the data.) A quarter
     of the windows are long, with 7 to 15 node intervals."""
@@ -201,7 +201,7 @@ def check_against_exact_fit(rng, weighted, measure=None):
     assert (seq_info['reason'] == ['sequential'] * B) and not seq_info['failed'].any() and not seq_info['iterations'].any()
 
     for b in range(B):
-        where = f"beam {b} (mask {s['kinds'][b]}), {weighted=}, (nbeams, nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) = {s['geometry']}"
+        where = f"beam {b} (mask {s['kinds'][b]}), {weighted=}, (nbeams, nfreq, nfreq_coarse, nt, nt_node, nfreq_intervals) = {s['geometry']}"
         for (what, r) in (('joint', joint), ('sequential', seq)):
             assert np.isfinite(r[b]).all(), f'{what} fit: residual is not finite, {where}'
             assert (r[b][x[b] == 0] == 0).all(), f'{what} fit: residual is not 0 at a bad sample, {where}'
@@ -249,22 +249,22 @@ LEAK_TOL = 0.05
 IDEMPOTENCE_TOL = 2.0e-2
 
 
-def random_hard_mask(rng, kind, nfreq_rfi, nt):
+def random_hard_mask(rng, kind, nfreq_coarse, nt):
     """A mask of one of the HARD_MASK_KINDS. These are the hard ones of random_mask(), and two more:
 
     'band' (good samples only in a narrow diagonal band) and 'linked' (two halves of the channels have good samples in the two halves of the
     window, linked by two short runs: the mask for which the precision of the matrices per channel matters most)."""
-    (c, t) = (np.arange(nfreq_rfi)[:, None], np.arange(nt)[None, :])
+    (c, t) = (np.arange(nfreq_coarse)[:, None], np.arange(nt)[None, :])
     if kind == 'band':
-        return np.abs(t - nt * (c + 0.5) / nfreq_rfi) < rng.uniform(0.05, 0.15) * nt
+        return np.abs(t - nt * (c + 0.5) / nfreq_coarse) < rng.uniform(0.05, 0.15) * nt
     if kind == 'linked':
-        half = nfreq_rfi // 2
+        half = nfreq_coarse // 2
         good = ((c < half) & (t < nt // 2)) | ((c >= half) & (t >= nt // 2))
         n = max(4, nt // 16)
         good[int(rng.integers(0, max(1, half))), nt//2:nt//2 + n] = True
-        good[int(rng.integers(half, nfreq_rfi)), nt//2 - n:nt//2] = True
+        good[int(rng.integers(half, nfreq_coarse)), nt//2 - n:nt//2] = True
         return good
-    return random_mask(rng, kind, nfreq_rfi, nt)
+    return random_mask(rng, kind, nfreq_coarse, nt)
 
 
 def check_hard_masks(rng, measure=None):
@@ -288,7 +288,7 @@ def check_hard_masks(rng, measure=None):
     base = rng.uniform(-1, 1, size=(HARD_NBASE, F, 1)) * 10.0**rng.uniform(0, 2, size=(HARD_NBASE, 1, 1))
     base = base + rng.uniform(0, 3, size=(HARD_NBASE, 1, 1)) * sum(random_baseline(rng, HARD_NBASE, F, nt, h, nf))
     d = np.concatenate([base, rng.normal(size=(HARD_NNOISE, F, nt))]).astype(np.float32)
-    where = f'mask {kind}, (nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) = {(F, C, nt, h, nf)}'
+    where = f'mask {kind}, (nfreq, nfreq_coarse, nt, nt_node, nfreq_intervals) = {(F, C, nt, h, nf)}'
 
     (r, info) = _fit(fill_masked_samples(rng, d, np.broadcast_to(fine, d.shape)), np.broadcast_to(good, (len(d), C, nt)), None, h, nf)
     (r2, info2) = _fit(r[HARD_NBASE:].astype(np.float32), np.broadcast_to(good, (HARD_NNOISE, C, nt)), None, h, nf)
@@ -325,7 +325,7 @@ RELATIVE_RESIDUAL_TOL = 0.01
 
 
 def _small_geometry(rng):
-    """A random (nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) with 32 or 64 mask channels.
+    """A random (nfreq, nfreq_coarse, nt, nt_node, nfreq_intervals) with 32 or 64 mask channels.
 
     With so many, a fit with a random mask needs more than two iterations."""
     C = int(rng.choice([32, 64]))
@@ -357,7 +357,7 @@ def check_solver_info(rng, measure=None):
     (F, C, nt, h, nf) = geom
     n = int(rng.integers(1, 3))
     (r, info) = _fit(d, good, None, h, nf, settings=JointSplineFitSettings(max_iterations=n))
-    where = f'max_iterations={n}, (nfreq, nfreq_rfi, nt, nt_node, nfreq_intervals) = {geom}: {info}'
+    where = f'max_iterations={n}, (nfreq, nfreq_coarse, nt, nt_node, nfreq_intervals) = {geom}: {info}'
     assert info['reason'] == reasons, where
     assert list(info['iterations'][[0, 2, 3, 4]]) == [n, 0, 0, 0] and (1 <= info['iterations'][1] <= n), where
     assert list(np.isnan(info['relative_residual'][2:5])) == [True] * 3, where
@@ -434,8 +434,8 @@ def _check_refusals():
     """The arguments that joint_spline_fit() refuses, each with a RuntimeError."""
     import cupy as cp
 
-    def arrays(nt=160, nfreq=64, nfreq_rfi=4, nt_mask=None):
-        return (cp.zeros((2, nfreq, nt), dtype=cp.float32), cp.zeros((2, nfreq_rfi, (nt_mask or nt)//32), dtype=cp.uint32))
+    def arrays(nt=160, nfreq=64, nfreq_coarse=4, nt_mask=None):
+        return (cp.zeros((2, nfreq, nt), dtype=cp.float32), cp.zeros((2, nfreq_coarse, (nt_mask or nt)//32), dtype=cp.uint32))
     def refused(args, match, **kwargs):
         _expect_raise(RuntimeError, joint_spline_fit, *args, match=match, **{**dict(nt_node=32, nfreq_intervals=2), **kwargs})
 
@@ -448,7 +448,7 @@ def _check_refusals():
     for nf in (0, 5, 8):
         refused(arrays(), 'nfreq_intervals', nfreq_intervals=nf)
     for (F, C) in ((64, 8), (64, 128), (60, 60)):
-        refused(arrays(nfreq=F, nfreq_rfi=C), 'nfreq_rfi')
+        refused(arrays(nfreq=F, nfreq_coarse=C), 'nfreq_coarse')
     refused(arrays(nt_mask=192), 'rfi_mask')
     refused((arrays()[0][:1], arrays()[1]), 'rfi_mask')
     for shape in ((2, 64, 4), (1, 64, 5), (64, 5)):

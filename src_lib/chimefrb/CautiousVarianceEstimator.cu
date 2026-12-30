@@ -24,7 +24,7 @@ namespace chimefrb {
 // their sums of squares. Writes the value after each segment, and the final value in the postpadding. After a failed fit, the
 // window's mask is 0, so that V stays the same.
 //
-//   mask       (nbeams, nfreq_rfi, nseg_window): the window's mask
+//   mask       (nbeams, nfreq_coarse, nseg_window): the window's mask
 //   squares    (nbeams, nfreq, nseg_unpadded)
 //   state      (nbeams, 2, nfreq): V and D at the block end, updated
 //   Vout       (nbeams, nfreq, nseg_padded)
@@ -39,10 +39,10 @@ __global__ void __launch_bounds__(128) cve_running_variance(const FitGeometry g,
         return;
 
     const int nu = g.nseg_unpadded, np = g.nseg_padded;
-    const int rf = g.nfreq / g.nfreq_rfi;
+    const int rf = g.nfreq / g.nfreq_coarse;
 
     // Per-warp offsets: one row of each array.
-    mask += ((long)ib * g.nfreq_rfi + f/rf) * g.nseg_window + g.nseg_look;       // after the lookback
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window + g.nseg_look;    // after the lookback
     squares += ((long)ib * g.nfreq + f) * nu;
     Vout += ((long)ib * g.nfreq + f) * np;
     state += (long)ib * 2 * g.nfreq + f;
@@ -105,7 +105,7 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     check("variance_timescale", variance_timescale, variance_timescale > 0.0, "positive");
     check("variance_correction", variance_correction, variance_correction > 0.0, "positive");
     check("prelude_timescale", prelude_timescale, prelude_timescale >= 0.0, ">= 0");
-    return params.get_dt_sample(class_name);
+    return params.get_dt_sample();
 }
 
 

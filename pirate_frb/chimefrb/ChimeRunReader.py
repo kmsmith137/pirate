@@ -98,7 +98,7 @@ class ChimeRunReader:
       nt_out)`` float32 and uint32: the triggers of each chunk, saved before the trigger mask
       (see :meth:`coarse_snr`), and the argmax tokens that say which trial won. In pirate's
       snrmap file format (:class:`SnrMapFile`, notes/snrmap_format.md).
-    - ``rfimask.npy`` -- ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, where nfreq_rfi is the
+    - ``rfimask.npy`` -- ``(nfiles, nfreq_coarse, nt_file // 8)`` uint8, where nfreq_coarse is the
       number of coarse channels (1024) and nt_file the samples per data file (1024): the RFI
       chain's mask of each data file, bit-packed as in the file's ``rfi_mask`` (:meth:`rfimask`).
       Not in runs with ``save_rfimask=False`` (``run_acq --no-rfimask``), or if the pipeline has no
@@ -524,7 +524,7 @@ class ChimeRunReader:
     def rfimask(self):
         """The RFI chain's mask of each data file, or None if the run did not save it.
 
-        ``(nfiles, nfreq_rfi, nt_file // 8)`` uint8, memory-mapped. Each row is bit-packed like a
+        ``(nfiles, nfreq_coarse, nt_file // 8)`` uint8, memory-mapped. Each row is bit-packed like a
         data file's ``rfi_mask`` (bit i of byte j is sample 8j + i, set where the data are good), so
         a file's saved mask, or the old pipeline's ``rfimask.npy`` of the same files
         (:meth:`BonsaiRunReader.rfimask`), compares with it byte for byte. File i is line i of

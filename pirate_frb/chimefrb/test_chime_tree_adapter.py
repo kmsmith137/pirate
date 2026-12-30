@@ -37,7 +37,7 @@ from ..utils import atomic_print
 from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf
-from .testutils import default_rng as _default_rng
+from .testutils import default_rng as _default_rng, merge_zones
 
 
 # Float64 throughout, and nothing is summed over many terms: roundoff.
@@ -67,10 +67,7 @@ def _random_config(rng, max_toplevel_rank=8, gpu_valid=True, single_beam=True):
     """
     config = DedispersionConfig.make_random(max_toplevel_rank=max_toplevel_rank, max_early_triggers=0,
                                             single_beam=single_beam, gpu_valid=gpu_valid)
-    config.zone_nfreq = config.zone_nfreq_coarse = [int(sum(config.zone_nfreq))]
-    config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
-    config.validate()
-    return config
+    return merge_zones(config)
 
 
 def _random_nclip0(rng, config):

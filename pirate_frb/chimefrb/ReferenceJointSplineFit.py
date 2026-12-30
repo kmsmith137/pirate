@@ -335,7 +335,7 @@ class ReferenceFitWindow:
         intensity : numpy.ndarray
             The block, shape (.., nfreq, nt_padded). The values at masked samples are not used (NaN allowed).
         good : numpy.ndarray
-            The RFI mask, unpacked: bool, shape (nfreq_rfi, nt_padded), where ``nfreq_rfi`` divides ``nfreq``.
+            The RFI mask, unpacked: bool, shape (nfreq_coarse, nt_padded), where ``nfreq_coarse`` divides ``nfreq``.
         nt_unpadded, nfreq_intervals : int
             Samples of the block without the postpadding, and intervals of the splines in frequency.
         u : numpy.ndarray or None

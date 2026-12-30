@@ -172,6 +172,7 @@ def main():
     gpu = None
     try:
         import cupy as cp
+        from pirate_frb import DedispersionConfig
         from pirate_frb.chimefrb import GpuPolynomialDetrender, GpuTransformParams, PipelineContext
         gpu = (cp, GpuPolynomialDetrender)
     except ImportError:
@@ -195,7 +196,9 @@ def main():
         # The GPU takes an RFI mask, which can express weights 0 and 1 only.
         if (gpu is not None) and (axis == 'time') and np.all((x[1] == 0) | (x[1] == 1)):
             (cp, Gpu) = gpu
-            params = GpuTransformParams(nbeams=1, nfreq=F, nfreq_rfi=F, nt_unpadded=T, nt_postpadding=0)
+            config = DedispersionConfig.make_placeholder_for_rfi(nfreq=F, nfreq_coarse=F, freq_min_MHz=400.0, freq_max_MHz=800.0,
+                                                                 time_sample_ms=0.98304, time_samples_per_chunk=T, nbeams=1)
+            params = GpuTransformParams(dedispersion_config=config, nt_unpadded=T, nt_postpadding=0)
             det = Gpu(params, polydeg, epsilon, nt_chunk)
             gi = cp.asarray(x[0][None])
             gm = cp.asarray(pack_rfi_mask(x[1][None] > 0))

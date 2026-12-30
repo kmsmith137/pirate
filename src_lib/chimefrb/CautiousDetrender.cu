@@ -27,7 +27,7 @@ namespace chimefrb {
 // the factor sqrt(N_out/Nhat). Also counts the channels at the variance floor at the end of the block. After a failed fit, the
 // window's mask is 0, so that g is 0 in the whole block.
 //
-//   mask              (nbeams, nfreq_rfi, nseg_window): the window's mask
+//   mask              (nbeams, nfreq_coarse, nseg_window): the window's mask
 //   V, w2, scale      (nbeams, nfreq, nseg_window): V, the weights of the first fit, and the factor
 //   vbar              (nbeams,)
 //   spectral_factor   (nfreq,)
@@ -46,14 +46,14 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
         return;
 
     const int nl = g.nseg_look, nu = g.nseg_unpadded, np = g.nseg_padded;
-    const int rf = g.nfreq / g.nfreq_rfi;
+    const int rf = g.nfreq / g.nfreq_coarse;
     const float vbar = vbar_[ib];
     const float inv_vbar = (vbar > 0.0f) ? (1.0f / vbar) : 0.0f;       // (w2 is 0 if vbar is)
     const float spectral_factor = spectral_factor_[f];
 
     // Per-warp offsets: one row of each array, from the first segment of the block.
     const long row = (long)ib * g.nfreq + f;
-    mask += ((long)ib * g.nfreq_rfi + f/rf) * g.nseg_window + nl;
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window + nl;
     V += row * g.nseg_window + nl;
     w2 += row * g.nseg_window + nl;
     scale += row * g.nseg_window + nl;
@@ -123,7 +123,7 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     else if (!isfinite(spectral_index))
         ss << "expected a finite spectral_index, got " << spectral_index;
     else
-        return params.get_dt_sample(class_name);
+        return params.get_dt_sample();
 
     throw runtime_error(ss.str());
 }
@@ -137,7 +137,7 @@ CautiousDetrender::CautiousDetrender(
     n_out_timescale(n_out_timescale_),
     mask_fill_variance_floor(mask_fill_variance_floor_),
     spectral_index(spectral_index_),
-    freq_range(params_.get_freq_range(class_name)),
+    freq_range(params_.get_freq_range()),
     kappa(-expm1(-32.0 * dt_sample / n_out_timescale_))
 {
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);

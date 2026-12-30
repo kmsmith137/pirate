@@ -178,7 +178,7 @@ __global__ void __launch_bounds__(1024)
 wi_downsample_masked_kernel(float *out_i, float *out_w,
                             const float *in_i, const uint *rfi_mask,
                             int Df, int Dt, long F, long T, long F_ds, long T_ds,
-                            long nfreq_rfi)
+                            long nfreq_coarse)
 {
     const int tx = threadIdx.x;
     const int ty = threadIdx.y;
@@ -188,16 +188,16 @@ wi_downsample_masked_kernel(float *out_i, float *out_w,
     const long t0 = long(blockIdx.x) * 32;
     const long b = blockIdx.z;
 
-    const long r = F / nfreq_rfi;            // intensity channels per mask channel
+    const long r = F / nfreq_coarse;         // intensity channels per mask channel
     const long nw = T / 32;                  // mask words per mask channel
     const long t_in = (t0 + tx) * Dt;        // first input sample of this thread's cells
 
     // Apply per-beam pointer offsets.
     //   in_i:       (B, F, T) contiguous          ->  (F, T), strides (T, 1)
-    //   rfi_mask:   (B, nfreq_rfi, nw) contiguous ->  (nfreq_rfi, nw), strides (nw, 1)
+    //   rfi_mask:   (B, nfreq_coarse, nw) contiguous ->  (nfreq_coarse, nw), strides (nw, 1)
     //   out_i:      (B, F_ds, T_ds) contiguous    ->  (F_ds, T_ds), strides (T_ds, 1)
     in_i += b*F*T;
-    rfi_mask += b*nfreq_rfi*nw;
+    rfi_mask += b*nfreq_coarse*nw;
     out_i += b*F_ds*T_ds;
 
     for (int f_local = ty; f_local < 32; f_local += W) {
@@ -211,7 +211,7 @@ wi_downsample_masked_kernel(float *out_i, float *out_w,
 
         // Apply per-cell pointer offsets.
         //   ip: (F, T)          -> (Df, Dt), strides (T, 1)
-        //   mp: (nfreq_rfi, nw) -> (nw,), the mask channel of the current input channel
+        //   mp: (nfreq_coarse, nw) -> (nw,), the mask channel of the current input channel
         const float *ip = in_i + f_in*T + t_in;
         const uint *mp = rfi_mask + g*nw;
 
@@ -374,18 +374,18 @@ void GpuWiDownsamplingKernel::launch_masked(Array<float> &out_i, Array<float> &o
     long T_ds = T / Dt;
 
     xassert_eq(rfi_mask.ndim, 3);
-    long nfreq_rfi = rfi_mask.shape[1];
+    long nfreq_coarse = rfi_mask.shape[1];
 
-    if ((nfreq_rfi < 1) || (F % nfreq_rfi)) {
+    if ((nfreq_coarse < 1) || (F % nfreq_coarse)) {
         stringstream ss;
         ss << "GpuWiDownsamplingKernel::launch_masked(): expected the number of mask channels to"
-           << " divide the number of intensity channels, got rfi_mask.shape[1]=" << nfreq_rfi
+           << " divide the number of intensity channels, got rfi_mask.shape[1]=" << nfreq_coarse
            << " and F=" << F;
         throw runtime_error(ss.str());
     }
 
     // T is a multiple of 32, since it is a multiple of 32*Dt.
-    xassert_shape_eq(rfi_mask, ({B, nfreq_rfi, T/32}));
+    xassert_shape_eq(rfi_mask, ({B, nfreq_coarse, T/32}));
     xassert(rfi_mask.is_fully_contiguous());
     xassert(rfi_mask.on_gpu());
 
@@ -414,7 +414,7 @@ void GpuWiDownsamplingKernel::launch_masked(Array<float> &out_i, Array<float> &o
 
     wi_downsample_masked_kernel <<< nblocks, nthreads, 0, stream >>>
         (out_i.data, (want_w ? out_w.data : nullptr), in_i.data, rfi_mask.data,
-         int(Df), int(Dt), F, T, F_ds, T_ds, nfreq_rfi);
+         int(Df), int(Dt), F, T, F_ds, T_ds, nfreq_coarse);
 
     CUDA_PEEK("wi_downsample_masked_kernel");
 }
@@ -482,9 +482,9 @@ void GpuWiDownsamplingKernel::time_selected()
         // For launch_masked(): a mask with every sample good, at the resolution of the
         // production chain, which is 1024 channels in every configuration. No weights output
         // at (16,1), since the sub-pipeline has no use for it.
-        const long nfreq_rfi = 1024;
+        const long nfreq_coarse = 1024;
         const bool want_w = (c.Df != 16);
-        Array<uint> rfi_mask({c.B, nfreq_rfi, c.T/32}, af_gpu);
+        Array<uint> rfi_mask({c.B, nfreq_coarse, c.T/32}, af_gpu);
         CUDA_CALL(cudaMemset(rfi_mask.data, 0xff, rfi_mask.size * sizeof(uint)));
         Array<float> no_w;
 

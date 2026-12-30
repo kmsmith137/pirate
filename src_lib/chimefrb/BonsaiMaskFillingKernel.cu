@@ -154,16 +154,16 @@ mask_filling_kernel(float *out, float *state, const float *intensity, const uint
 
 
 // Validates all constructor arguments except 'seed' (any value is valid), and returns nfreq.
-static long _checked_nfreq(long nfreq, long nfreq_rfi, long nt, double var_weight, double w_clamp,
+static long _checked_nfreq(long nfreq, long nfreq_coarse, long nt, double var_weight, double w_clamp,
                            long warps_per_block)
 {
     stringstream ss;
 
-    if ((nfreq < 1) || (nfreq_rfi < 1) || (nt < 1))
-        ss << "expected positive (nfreq, nfreq_rfi, nt), got (" << nfreq << ", " << nfreq_rfi << ", " << nt << ")";
+    if ((nfreq < 1) || (nfreq_coarse < 1) || (nt < 1))
+        ss << "expected positive (nfreq, nfreq_coarse, nt), got (" << nfreq << ", " << nfreq_coarse << ", " << nt << ")";
 
-    else if ((nfreq % nfreq_rfi) != 0)
-        ss << "nfreq (" << nfreq << ") must be a multiple of nfreq_rfi (" << nfreq_rfi << "), the number"
+    else if ((nfreq % nfreq_coarse) != 0)
+        ss << "nfreq (" << nfreq << ") must be a multiple of nfreq_coarse (" << nfreq_coarse << "), the number"
            << " of channels of the RFI mask";
 
     else if ((nt % 128) != 0)
@@ -189,10 +189,10 @@ static long _checked_nfreq(long nfreq, long nfreq_rfi, long nt, double var_weigh
 }
 
 
-BonsaiMaskFillingKernel::BonsaiMaskFillingKernel(long nfreq_, long nfreq_rfi_, long nt_, double var_weight_,
+BonsaiMaskFillingKernel::BonsaiMaskFillingKernel(long nfreq_, long nfreq_coarse_, long nt_, double var_weight_,
                                                  double w_clamp_, uint64_t seed_, long warps_per_block_) :
-    nfreq(_checked_nfreq(nfreq_, nfreq_rfi_, nt_, var_weight_, w_clamp_, warps_per_block_)),
-    nfreq_rfi(nfreq_rfi_),
+    nfreq(_checked_nfreq(nfreq_, nfreq_coarse_, nt_, var_weight_, w_clamp_, warps_per_block_)),
+    nfreq_coarse(nfreq_coarse_),
     nt(nt_),
     var_weight(var_weight_),
     w_clamp(w_clamp_),
@@ -241,7 +241,7 @@ void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
 {
     _check_array(out, "out", nfreq, nt);
     _check_array(intensity, "intensity", nfreq, nt);
-    _check_array(rfi_mask, "rfi_mask", nfreq_rfi, nt/32);
+    _check_array(rfi_mask, "rfi_mask", nfreq_coarse, nt/32);
 
     xassert_shape_eq(state, ({3, nfreq}));
     xassert(state.is_fully_contiguous());
@@ -283,7 +283,7 @@ void BonsaiMaskFillingKernel::launch(Array<float> &out, Array<float> &state,
 
     mask_filling_kernel <<< nblocks, nthreads, 0, stream >>>
         (out.data, state.data, intensity.data, rfi_mask.data,
-         nfreq, nt, nfreq / nfreq_rfi, out.strides[0], intensity.strides[0], rfi_mask.strides[0],
+         nfreq, nt, nfreq / nfreq_coarse, out.strides[0], intensity.strides[0], rfi_mask.strides[0],
          float(var_weight), float(w_clamp), key, uint(beam_id), uint64_t(t0),
          V.data, W.data, nout);
 
@@ -302,14 +302,14 @@ static void _time_one(const string &what, long warps_per_block, Array<float> &ou
 {
     const int niter_timing = 20;
     const long nfreq = intensity.shape[0];
-    const long nfreq_rfi = rfi_mask.shape[0];
+    const long nfreq_coarse = rfi_mask.shape[0];
     const long nt = intensity.shape[1];
 
     // An upper limit, since the kernel does not read the intensity of masked samples.
     const double nbytes = 4.0 * (intensity.size + out.size + rfi_mask.size);
 
     // The production parameters, rounded. They do not affect the timing.
-    BonsaiMaskFillingKernel k(nfreq, nfreq_rfi, nt, /*var_weight=*/0.01, /*w_clamp=*/1.0e-4,
+    BonsaiMaskFillingKernel k(nfreq, nfreq_coarse, nt, /*var_weight=*/0.01, /*w_clamp=*/1.0e-4,
                               /*seed=*/137, warps_per_block);
 
     KernelTimer kt(niter_timing, 1);
@@ -333,15 +333,15 @@ void BonsaiMaskFillingKernel::time_selected()
     // The production geometry: one beam, and one 4096-sample block of the RFI chain. The arrays
     // are much larger than the L40S's 96 MB L2, so the bandwidths are for DRAM.
     const long nfreq = 16384;
-    const long nfreq_rfi = 1024;
+    const long nfreq_coarse = 1024;
     const long nt = 4096;
 
     cout << "\nBonsaiMaskFillingKernel::time_selected()\n"
-         << "    (nfreq, nfreq_rfi, nt) = (" << nfreq << ", " << nfreq_rfi << ", " << nt
+         << "    (nfreq, nfreq_coarse, nt) = (" << nfreq << ", " << nfreq_coarse << ", " << nt
          << "), half of the samples masked" << endl;
 
     Array<float> intensity({nfreq, nt}, af_gpu);
-    Array<uint> rfi_mask({nfreq_rfi, nt/32}, af_gpu);
+    Array<uint> rfi_mask({nfreq_coarse, nt/32}, af_gpu);
     Array<float> out({nfreq, nt}, af_gpu | af_zero);
     Array<float> state({3, nfreq}, af_gpu | af_zero);
     {
@@ -349,7 +349,7 @@ void BonsaiMaskFillingKernel::time_selected()
         host.randomize();       // uniform on [-1,1]
         intensity.fill(host);
 
-        Array<uint> host_mask({nfreq_rfi, nt/32}, af_uhost);
+        Array<uint> host_mask({nfreq_coarse, nt/32}, af_uhost);
         host_mask.randomize();  // random bits
         rfi_mask.fill(host_mask);
     }

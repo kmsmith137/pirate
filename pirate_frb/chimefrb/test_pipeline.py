@@ -45,7 +45,7 @@ import yaml
 
 from . import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, ExamplePythonTransform, GpuBadChannelMask, GpuContainerBase,
                GpuIntensityClipper, GpuPolynomialDetrender, GpuPythonTransform,
-               GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, GpuTransform, GpuTransformParams,
+               GpuNestedBoxClipper, GpuSplineDetrender, GpuStdDevClipper, GpuTransform,
                JointDetrender, MaskFillingJointDetrender, RfiMaskPipeline, Pipeline, PipelineContext)
 from .utils import (legacy_chain_from_json, pack_rfi_mask, transform_from_json_dict, transform_from_yaml_dict,
                     unpack_rfi_mask, yaml_string)
@@ -127,7 +127,7 @@ class _ToyZeroChannels(GpuPythonTransform):
 
 
 class _ToyThreshold(GpuPythonTransform):
-    """Masks every sample whose intensity exceeds 'cutoff'. Needs nfreq == nfreq_rfi."""
+    """Masks every sample whose intensity exceeds 'cutoff'. Needs nfreq == nfreq_coarse."""
 
     def __init__(self, params, cutoff):
         super().__init__(params)
@@ -185,7 +185,7 @@ class _DuckTransform:
 
     def __init__(self, params):
         self.params = params
-        (self.nbeams, self.nfreq, self.nfreq_rfi) = (params.nbeams, params.nfreq, params.nfreq_rfi)
+        (self.nbeams, self.nfreq, self.nfreq_coarse) = (params.get_nbeams(), params.get_nfreq(), params.get_nfreq_coarse())
         (self.nt_unpadded, self.nt_postpadding) = (params.nt_unpadded, params.nt_postpadding)
         self.nt_padded = params.nt_unpadded + params.nt_postpadding
 
@@ -250,7 +250,7 @@ TOY_CLASSES = [_ToyAdd, _ToyScale, _ToyZeroChannels, _ToyThreshold, _ToyContaine
 def predict(pipeline, intensity, good):
     """The closed-form effect of a pipeline of toys on numpy (intensity, good).
 
-    'good' is a bool mask at nfreq_rfi channels. The effect is what the toys do, in order, with an
+    'good' is a bool mask at nfreq_coarse channels. The effect is what the toys do, in order, with an
     RfiMaskPipeline written out -- its transforms see the mean of the good samples of each mask channel
     (0 where there are none), at full time resolution, and act on the caller's mask, and its changes to
     that intensity are discarded. Exact on integer data, as long as no threshold is near a mean of
@@ -268,7 +268,7 @@ def predict(pipeline, intensity, good):
             g[:, ::t.step, :] = False
         elif isinstance(t, RfiMaskPipeline):
             (B, F, T) = i.shape
-            (C, r) = (t.nfreq_rfi, F // t.nfreq_rfi)
+            (C, r) = (t.nfreq_coarse, F // t.nfreq_coarse)
             fine = np.repeat(g, r, axis=1)
             sums = np.where(fine, i, 0.0).reshape(B, C, r, T).sum(axis=2)
             i_ds = np.where(g, sums / r, 0.0)
@@ -319,18 +319,18 @@ def random_pipeline(rng):
     """
 
     nbeams = int(rng.integers(1, 3))
-    nfreq_rfi = int(rng.choice([32, 64]))
+    nfreq_coarse = int(rng.choice([32, 64]))
     r = int(rng.choice([2, 3, 4]))
     (nt_unpadded, nt_postpadding) = random_time_geometry(rng)
-    nfreq = r * nfreq_rfi
+    nfreq = r * nfreq_coarse
 
-    g = (nbeams, nfreq_rfi, nfreq_rfi, nt_unpadded, nt_postpadding)
+    g = (nbeams, nfreq_coarse, nfreq_coarse, nt_unpadded, nt_postpadding)
     inner = [_ToyAdd(make_params(*g), int(rng.integers(1, 6))),
              _ToyThreshold(make_params(*g), int(rng.integers(20, 200)) + 0.4),
              _ToyZeroChannels(make_params(*g), int(rng.integers(1, 4)))]
     inner = [inner[k] for k in rng.permutation(3)]
 
-    G = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    G = (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
     outer = [_ToyAdd(make_params(*G), int(rng.integers(1, 6))),
              _ToyScale(make_params(*G), int(rng.integers(2, 5))),
              RfiMaskPipeline(inner, nfreq)]
@@ -340,12 +340,12 @@ def random_pipeline(rng):
 def random_data(rng, p):
     """Integer-valued float32 intensity of the shape of pipeline 'p', and a random mask.
 
-    The intensity is in 0..100, and the mask has nfreq_rfi channels; half of the time, there are NaN,
+    The intensity is in 0..100, and the mask has nfreq_coarse channels; half of the time, there are NaN,
     infinities or large numbers at the masked samples."""
     intensity = rng.integers(0, 101, size=(p.nbeams, p.nfreq, p.nt_padded)).astype(np.float32)
-    good = random_good_samples(rng, p.nbeams, p.nfreq_rfi, p.nt_padded)
+    good = random_good_samples(rng, p.nbeams, p.nfreq_coarse, p.nt_padded)
     if rng.uniform() < 0.5:
-        intensity = fill_masked_samples(rng, intensity, np.repeat(good, p.nfreq // p.nfreq_rfi, axis=1))
+        intensity = fill_masked_samples(rng, intensity, np.repeat(good, p.nfreq // p.nfreq_coarse, axis=1))
     return (intensity, good)
 
 
@@ -392,7 +392,7 @@ def _expect_raise(exc, f, *args, match=None, **kwargs):
 
 
 # A legacy rf_pipelines json, just long enough to reach every branch of the reader, at
-# (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
+# (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = (1, 512, 128, 1024, 0): an ignored
 # element in each pipeline; a badchannel_mask (whose band is assumed); a wi_sub_pipeline in the
 # nfreq_out/nds_out spelling wrapping a 'pipeline' whose clippers use nt_chunk = 0 and 1024 (both
 # the block) and iter_sigma = 0
@@ -426,19 +426,19 @@ LEGACY_JSON = {
 
 
 def _check_legacy_json():
-    (nbeams, nfreq, nfreq_rfi, ntime) = (1, 512, 128, 1024)
-    geom = (nbeams, nfreq, nfreq_rfi, ntime, 0)
+    (nbeams, nfreq, nfreq_coarse, ntime) = (1, 512, 128, 1024)
+    geom = (nbeams, nfreq, nfreq_coarse, ntime, 0)
     p = Pipeline.from_json_dict(LEGACY_JSON, make_params(*geom))
-    assert (p.nbeams, p.nfreq, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding) == geom
+    assert (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding) == geom
     assert len(p.transforms) == 4, 'mask_counter should have been skipped'
 
     (bcm, sub1, sub2, poly) = p.transforms
     assert isinstance(bcm, GpuBadChannelMask)
     assert bcm.freq_range == (400.0, 800.0) and bcm.mask_ranges == [(440.2099609375, 440.4052734375)]
-    assert (bcm.nfreq, bcm.nfreq_rfi, bcm.nmasked) == (nfreq, nfreq_rfi, 1)
+    assert (bcm.nfreq, bcm.nfreq_coarse, bcm.nmasked) == (nfreq, nfreq_coarse, 1)
 
     assert isinstance(sub1, RfiMaskPipeline)
-    assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_rfi, sub1.nt_unpadded, sub1.nt_postpadding) == geom
+    assert (sub1.nbeams, sub1.nfreq, sub1.nfreq_coarse, sub1.nt_unpadded, sub1.nt_postpadding) == geom
     assert len(sub1.transforms) == 3, 'chime_slow_pulsar_writer should have been skipped'
     (sd, ic, pd) = sub1.transforms
     assert isinstance(sd, GpuStdDevClipper) and (sd.nfreq, sd.nt_padded) == (128, 1024)
@@ -452,7 +452,7 @@ def _check_legacy_json():
     assert (sub2.transforms[0].nfreq, sub2.transforms[0].nt_padded, sub2.transforms[0].nbins) == (128, 1024, 6)
 
     assert isinstance(poly, GpuPolynomialDetrender) and (poly.polydeg, poly.nt_chunk, poly.epsilon) == (4, 1024, 0.01)
-    assert (poly.nfreq, poly.nfreq_rfi) == (nfreq, nfreq_rfi)
+    assert (poly.nfreq, poly.nfreq_coarse) == (nfreq, nfreq_coarse)
 
     # The real transforms' yaml methods: a dict round trip, and the file-level string.
     d = p.to_yaml_dict()
@@ -489,7 +489,7 @@ def _check_legacy_json():
     for (what, d, match) in [('downsampling in time', dict(sub, nds_out=2), 'Dt=2'),
                              ('downsampling in time, Df/Dt spelling', dict(sub, Df=4, Dt=2, nds_out=0), 'Dt=2'),
                              ('a nonzero cutoff', dict(sub, w_cutoff=1.5), 'w_cutoff'),
-                             ('another frequency resolution', dict(sub, nfreq_out=256), 'nfreq_rfi=128')]:
+                             ('another frequency resolution', dict(sub, nfreq_out=256), 'nfreq_coarse=128')]:
         try:
             RfiMaskPipeline.from_json_dict(d, make_params(*geom))
         except ValueError as e:
@@ -497,11 +497,11 @@ def _check_legacy_json():
         else:
             raise AssertionError(f'a legacy wi_sub_pipeline with {what} was accepted')
 
-    # A clipper outside a sub-pipeline, at a geometry with nfreq != nfreq_rfi, and the same file
-    # read at nfreq == nfreq_rfi, where it is fine.
+    # A clipper outside a sub-pipeline, at a geometry with nfreq != nfreq_coarse, and the same file
+    # read at nfreq == nfreq_coarse, where it is fine.
     j = {'class_name': 'pipeline', 'name': 'p', 'elements': [sub['sub_pipeline']['elements'][0]]}
     _expect_raise(RuntimeError, Pipeline.from_json_dict, j, make_params(*geom), match='RfiMaskPipeline')
-    assert isinstance(Pipeline.from_json_dict(j, make_params(nbeams, nfreq_rfi, nfreq_rfi, ntime, 0)).transforms[0], GpuStdDevClipper)
+    assert isinstance(Pipeline.from_json_dict(j, make_params(nbeams, nfreq_coarse, nfreq_coarse, ntime, 0)).transforms[0], GpuStdDevClipper)
 
 
 def _check_json2yaml():
@@ -520,7 +520,7 @@ def _check_json2yaml():
             jpath = os.path.join(tmp, 'chain.json')
             with open(jpath, 'w') as f:
                 json.dump(dict(LEGACY_JSON, elements=elements), f)
-            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath, '--nbeams', '1', '--nfreq', '512', '--nfreq-rfi', '128', '--nt-unpadded', '1024'])
+            args = get_parser().parse_args(['cfrb', 'json2yaml', jpath, '--nbeams', '1', '--nfreq', '512', '--nfreq-coarse', '128', '--nt-unpadded', '1024'])
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 args.func(args)
@@ -612,28 +612,20 @@ def _check_arguments():
 
     _expect_raise(ValueError, Pipeline, [])
     _expect_raise(ValueError, Pipeline, [add, _ToyAdd(make_params(B, 2*F, C, T, 0), 1)])               # mixed nfreq
-    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(make_params(B, F, 2*C, T, 0), 1)])               # mixed nfreq_rfi
+    _expect_raise(ValueError, Pipeline, [add, _ToyAdd(make_params(B, F, 2*C, T, 0), 1)])               # mixed nfreq_coarse
     _expect_raise(TypeError, Pipeline, [add, 'not a transform'])
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 0), 1)], C)            # nothing to downsample
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 0), 1)], 3*C + 1)      # not a multiple
-    _expect_raise(ValueError, RfiMaskPipeline, [add], 2*F)                                 # inner nfreq != nfreq_rfi
+    _expect_raise(ValueError, RfiMaskPipeline, [add], 2*F)                                 # inner nfreq != nfreq_coarse
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, 48, 48, T, 0), 1)], 96)         # inner nfreq % 32
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(0, F, C, T, 0))            # nbeams < 1
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, 0, T, 0))            # nfreq_rfi < 1
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, 48, T, 0))           # nfreq_rfi does not divide nfreq
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, C, 48, 0))           # nt_unpadded % 32
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, C, 0, 32))           # nt_unpadded < 32
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, C, T, -32))          # nt_postpadding < 0
-    _expect_raise(RuntimeError, GpuPythonTransform, make_params(B, F, C, T, 48))           # nt_postpadding % 32
-    _expect_raise(TypeError, GpuTransformParams, nbeams=B, nfreq=F, nfreq_rfi=C, nt_unpadded=T)                               # no default for nt_postpadding
     _expect_raise(TypeError, Pipeline, [add, _DuckTransform(make_params(*G))])                          # not a GpuTransform
 
     # A container refuses elements that see the same arrays (nt_padded) but split them
     # differently into the block and its postpadding: the full time geometry must agree.
     _expect_raise(ValueError, Pipeline, [_ToyAdd(make_params(B, F, C, T, 32), 1), _ToyAdd(make_params(B, F, C, T + 32, 0), 1)],
-                  match='nt_unpadded')
+                  match='time_samples_per_chunk')
     _expect_raise(ValueError, RfiMaskPipeline, [_ToyAdd(make_params(B, C, C, T, 32), 1), _ToyAdd(make_params(B, C, C, T + 32, 0), 1)], F,
-                  match='nt_unpadded')
+                  match='time_samples_per_chunk')
 
     _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': 'NoSuchTransform'}, make_params(*G))
     _expect_raise(ValueError, transform_from_yaml_dict, {'class_name': '_ToyAdd', 'c': 1.0}, make_params(*G))  # no classes=
@@ -757,7 +749,7 @@ def _check_base_class(cp):
             raise AssertionError('a launch_checked() defined outside GpuPythonTransform was called')
 
     d = _Direct()
-    assert (d.nbeams, d.nfreq, d.nfreq_rfi, d.nt_unpadded, d.nt_postpadding, d.nt_padded) == (B, F, C, U, P, T), repr(d)
+    assert (d.nbeams, d.nfreq, d.nfreq_coarse, d.nt_unpadded, d.nt_postpadding, d.nt_padded) == (B, F, C, U, P, T), repr(d)
     for t in (GpuTransform('Bare', make_params(B, F, C, U, P)), d):
         _expect_raise(RuntimeError, t.launch, intensity, rfi_mask, make_context(t), match='GpuPythonTransform')
 
@@ -1009,71 +1001,86 @@ def _check_container_base(cp):
 
 
 def _check_params(rng):
-    """GpuTransformParams: the copy, the checks on the optional parameters, and what a container does with them.
+    """GpuTransformParams: the copies, the rules, the optional parameters, and what a container does with them.
 
     A transform that needs an optional parameter must raise an exception if it is missing. In a container, transforms can
     have parameters that are missing in others, but not different ones."""
 
-    G = (1, 64, 64, 256, 128)
-    given = dict(dt_sample=float(rng.uniform(0.5e-3, 1.5e-3)), nt_node=int(rng.choice([32, 64, 128])), nfreq_intervals=int(rng.integers(1, 4)),
-                 seed=int(rng.integers(1, 1 << 63)))
-    p = make_params(*G, **given)
-    names = [k for k in p.names if k != 'dedispersion_config']
-    values = lambda p: {k: getattr(p, k) for k in names}
+    (B, F, C) = (int(rng.integers(1, 4)), 128, 64)
+    G = (B, F, C, 256, 128)
+    (dt, lo) = (float(rng.uniform(0.5e-3, 1.5e-3)), float(rng.uniform(300, 600)))
+    band = dict(dt_sample=dt, freq_range=(lo, 2*lo))
+    given = dict(nt_node=int(rng.choice([32, 64, 128])), nfreq_intervals=int(rng.integers(1, 4)), seed=int(rng.integers(1, 1 << 63)))
+    p = make_params(*G, **band, **given)
+    values = lambda p: {k: (v.to_yaml_string() if (k == 'dedispersion_config') else v) for k in p.names for v in [getattr(p, k)]}
 
-    # replace() changes one value, and nothing else. The transform's 'params' is a copy.
-    q = p.replace(nfreq=128)
-    assert values(q) == {**values(p), 'nfreq': 128} and (p.nfreq == 64)
-    (cp1, cq1) = (p.dedispersion_config, q.dedispersion_config)
-    assert (cp1.zone_nfreq, cp1.zone_freq_edges) == (cq1.zone_nfreq, cq1.zone_freq_edges)
-    cp1.zone_nfreq = [1]                # a copy too: this must not change p
-    assert p.dedispersion_config.zone_nfreq == [64]
-    assert values(_ToyAdd(p, 1.0).params) == values(p)
+    # The getters.
+    assert (p.get_nbeams(), p.get_nfreq(), p.get_nfreq_coarse(), p.get_freq_range()) == (B, F, C, (lo, 2*lo))
+    assert np.isclose(p.get_dt_sample(), dt, rtol=1.0e-15, atol=0)
+    t = _ToyAdd(p, 1.0)
+    assert (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (*G, 384)
+    assert values(t.params) == values(p)
+
+    # replace() and replace_config() change one value, and nothing else. The config is a copy, on the way in and out.
+    q = p.replace_config(zone_nfreq=[C])
+    assert (q.get_nfreq(), p.get_nfreq()) == (C, F)
+    assert values(q.replace_config(zone_nfreq=[F])) == values(p)
+    assert values(p.replace(seed=5)) == {**values(p), 'seed': 5}
+    c = p.dedispersion_config
+    r = p.replace(dedispersion_config=c)
+    c.zone_nfreq = [1]
+    assert p.get_nfreq() == r.get_nfreq() == F
     _expect_raise(AttributeError, setattr, p, 'seed', 5)
+    _expect_raise(AttributeError, p.replace_config, no_such_member=1, match='no_such_member')
+    _expect_raise(TypeError, p.replace, dedispersion_config=None)
+
+    # The rules for the dedispersion config. With more than one frequency zone, the getters raise an exception too.
+    bad = p.replace_config(beams_per_gpu=2*B)
+    _expect_raise(RuntimeError, _ToyAdd, bad, 1.0, match='beams_per_gpu == beams_per_batch')
+    _expect_raise(RuntimeError, _ToyAdd, p.replace(nt_unpadded=128), 1.0, match='nt_unpadded to be time_samples_per_chunk')
+    bad = p.replace_config(zone_nfreq=[F//2, F//2], zone_nfreq_coarse=[C//2, C//2], zone_freq_edges=[lo, 1.5*lo, 2*lo])
+    for f in (lambda: _ToyAdd(bad, 1.0), bad.get_nbeams, bad.get_nfreq, bad.get_nfreq_coarse, bad.get_dt_sample, bad.get_freq_range):
+        _expect_raise(RuntimeError, f, match='single frequency zone')
+    for member in (dict(zone_nfreq_coarse=[C - 1]), dict(zone_freq_edges=[2*lo, lo]), dict(time_sample_ms=0.0), dict(toplevel_tree_rank=0)):
+        _expect_raise(RuntimeError, _ToyAdd, p.replace_config(**member), 1.0, match='_ToyAdd: the dedispersion config is not valid')
 
     # The splines must be given together.
     for bad in (dict(detrender_nt_node=0), dict(detrender_nfreq_intervals=0), dict(detrender_nt_node=-32)):
         _expect_raise(RuntimeError, _ToyAdd, p.replace(**bad), 1.0, match='detrender_nt_node')
 
-    # The dedispersion config has the length of a time sample too.
-    c = p.dedispersion_config
-    c.time_sample_ms = 1.0e3 * given['dt_sample']
-    _ToyAdd(p.replace(dedispersion_config=c), 1.0)
-    c.time_sample_ms *= 1.001
-    _expect_raise(RuntimeError, _ToyAdd, p.replace(dedispersion_config=c), 1.0, match='disagree')
-    _ToyAdd(p.replace(dedispersion_config=c, dt_sample=0), 1.0)
-
-    # The band is only known for the channels of the dedispersion config.
-    assert p.get_freq_range('X') == (400.0, 800.0)
-    _expect_raise(RuntimeError, q.get_freq_range, 'X', match='single frequency zone of 128 channels')
-
     # Every transform with every parameter that it needs missing.
-    (splines, config) = (dict(detrender_nt_node=0, detrender_nfreq_intervals=0), dict(dedispersion_config=None))
-    (dt, seed) = (dict(dt_sample=0), dict(seed=0))
-    cases = [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0, 0.0), (dt, seed)),
-             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.0, 0.02), (dt, seed, splines)),
-             (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0, 0.0), (dt, splines)),
-             (lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (dt, config, seed, splines)),
+    p = make_params(1, 64, 64, 256, 128, **band, **given)
+    (splines, seed) = (dict(detrender_nt_node=0, detrender_nfreq_intervals=0), dict(seed=0))
+    long_block = lambda p: p.replace(nt_unpadded=2048).replace_config(time_samples_per_chunk=2048)
+    cases = [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0, 0.0), (seed,)),
+             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.0, 0.02), (seed, splines)),
+             (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0, 0.0), (splines,)),
+             (lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (seed, splines)),
              (lambda p: JointDetrender(p), (splines,)),
              (lambda p: JointDetrender(p, 'W'), (splines,)),
-             (lambda p: AspirationalVarianceEstimator(p.replace(nt_unpadded=2048), 1.0, 0.2, 0.1, 0.0, 0.0, 0.0), (dt, config)),
-             (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), (dt,))]
+             (lambda p: AspirationalVarianceEstimator(long_block(p), 1.0, 0.2, 0.1, 0.0, 0.0, 0.0), ()),
+             (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), ())]
     for (make, needs) in cases:
         t = make(p)
-        for missing in (dt, config, seed, splines):
+        for missing in (seed, splines):
             if missing in needs:
                 _expect_raise(RuntimeError, make, p.replace(**missing), match=f'{type(t).__name__}: the parameter')
             else:
                 make(p.replace(**missing))
 
     # A container has what any of its transforms has, and an RfiMaskPipeline changes nfreq.
-    bare = make_params(*G)
+    bare = make_params(1, 64, 64, 256, 128, **band)
     c = Pipeline([_ToyAdd(bare, 1.0), JointDetrender(p.replace(seed=0), 'W'), BonsaiMaskFiller(p, 200.0, 400.0, 0.0)])
-    assert (values(c.params) == values(p)) and (c.params.dedispersion_config is not None)
+    assert values(c.params) == values(p)
     r = RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)], 128)
-    assert values(r.params) == values(q)
-    for k in ('dt_sample', 'seed', 'detrender_nt_node', 'detrender_nfreq_intervals'):
+    assert values(r.params) == values(p.replace_config(zone_nfreq=[128]))
+    for k in ('seed', 'detrender_nt_node', 'detrender_nfreq_intervals'):
         _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace(**{k: getattr(p, k) + 1}), 1.0)], match=k)
+
+    # Any difference of the dedispersion configs is noticed, also in the last bit of a number.
+    t_ms = p.dedispersion_config.time_sample_ms
+    for (k, v) in (('time_sample_ms', float(np.nextafter(t_ms, 1.0e9))), ('zone_freq_edges', [lo, 3*lo]), ('future_write_max_samples', 32)):
+        _expect_raise(ValueError, Pipeline, [_ToyAdd(p, 1.0), _ToyAdd(p.replace_config(**{k: v}), 1.0)], match=f'another dedispersion config than an earlier transform: "{k}')
 
 
 def _check_real_transforms(cp, rng):
@@ -1140,7 +1147,7 @@ def _check_example_transform(cp, rng):
     (_, gg1) = _run(cp, ex, ctx, poisoned, good)
     assert np.array_equal(gg0, gg1), 'a NaN at a masked sample changed the result'
 
-    _expect_raise(RuntimeError, ExamplePythonTransform, make_params(B, 2 * F, F, T, 0))    # nfreq_rfi != nfreq
+    _expect_raise(RuntimeError, ExamplePythonTransform, make_params(B, 2 * F, F, T, 0))    # nfreq_coarse != nfreq
 
     d = ex.to_yaml_dict()
     assert transform_from_yaml_dict(d, make_params(B, F, F, T, 0)).to_yaml_dict() == d
@@ -1270,7 +1277,7 @@ def test_pipeline(iteration=0, rng=None, verbose=False):
 
     # (b) yaml round trip: the dict, and the reconstruction's output. The toys are not part of
     # pirate_frb.chimefrb, so the reader needs classes=; without it, it must say so.
-    shape = (p.nbeams, p.nfreq, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding)
+    shape = (p.nbeams, p.nfreq, p.nfreq_coarse, p.nt_unpadded, p.nt_postpadding)
     d = p.to_yaml_dict()
     d2 = yaml.safe_load(yaml.safe_dump(d, sort_keys=False))
     assert d2 == d, f'yaml.safe_dump/safe_load changed the dict {tag}'

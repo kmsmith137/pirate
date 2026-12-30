@@ -81,14 +81,14 @@ class _Stream:
     def __init__(self, geometry, config, **kwargs):
         import cupy as cp
 
-        (_, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) = geometry
+        (_, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) = geometry
         nt_padded = nt_unpadded + nt_postpadding
-        self.source = ToyGlobalSource(make_params(*geometry), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
+        self.source = ToyGlobalSource(make_params(*geometry, config=config), {'N_out': ((1, nfreq, nt_padded // 32), 'float32')})
         self.weights = make_transform(CautiousSnrmapWeights, geometry, config=config, **kwargs)
         self.chain = Pipeline([self.source, self.weights])
         self.ctx = make_context(self.chain)
         self.arrays = (cp.zeros((1, nfreq, nt_padded), dtype=cp.float32),
-                       cp.zeros((1, nfreq_rfi, nt_padded // 32), dtype=cp.uint32))
+                       cp.zeros((1, nfreq_coarse, nt_padded // 32), dtype=cp.uint32))
         self.nseg = nt_unpadded // 32
 
     def launch(self, N_out, iblock, is_prelude=False):
@@ -368,7 +368,7 @@ def _test_dedisperser_times(rng, config_name):
     config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML[config_name])
     (nfreq, nt) = (16384, 4096)
     geometry = (1, nfreq, 1024, nt, 1024)
-    source = ToyGlobalSource(make_params(*geometry), {'N_out': ((1, nfreq, 160), 'float32')})
+    source = ToyGlobalSource(make_params(*geometry, config=config), {'N_out': ((1, nfreq, 160), 'float32')})
     # The guard is not linear in N_out, and would move the mean time a little.
     t = CautiousSnrmapWeights(make_params(*geometry, config=config, nt_node=512, nfreq_intervals=6), guard=False, dm_min=0.0,
                               channel_correlation=None)
@@ -476,7 +476,7 @@ def _test_refusals():
         _expect_raise(error, make_transform, CautiousSnrmapWeights, geometry, config=config, **{**kwargs, **kw}, match=match)
 
     refused(ValueError, 'one beam', geometry=(2, 2048, 1, 4096, 1024))
-    refused(ValueError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
+    refused(RuntimeError, 'dedispersion config', geometry=(1, 2048, 1, 2048, 1024))
     refused(ValueError, 'guard', guard=1)
     refused(ValueError, 'dm_min', dm_min=-1.0)
     refused(ValueError, 'dm_min', dm_min=float('nan'))
@@ -484,7 +484,6 @@ def _test_refusals():
     refused(RuntimeError, 'nt_postpadding', nt_node=2048)                  # nor of the postpadding
     refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=0)
     refused(RuntimeError, 'correlation', channel_correlation=[0.1] * 8)
-    _expect_raise(ValueError, transform_from_yaml_dict, d, make_params(*geometry, nt_node=512, nfreq_intervals=6), match='dedispersion_config')
     _expect_raise(RuntimeError, transform_from_yaml_dict, d, make_params(*geometry, config=config), match='detrender_nt_node')
 
     # No transform before it that creates N_out. A block that is left out.

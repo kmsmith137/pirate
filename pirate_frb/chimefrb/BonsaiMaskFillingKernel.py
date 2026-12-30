@@ -41,9 +41,9 @@ class BonsaiMaskFillingKernelInjections:
             Shape ``(nfreq, nt)``, float32. Read only. Can be anything, including NaN, where
             masked.
         rfi_mask : cupy.ndarray
-            Shape ``(nfreq_rfi, nt//32)``, uint32
+            Shape ``(nfreq_coarse, nt//32)``, uint32
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Read only. Each
-            mask channel covers ``nfreq/nfreq_rfi`` consecutive channels of the intensity.
+            mask channel covers ``nfreq/nfreq_coarse`` consecutive channels of the intensity.
         beam_id : int
             CHIME beam id, ``0 <= beam_id < 2^32``. Selects random numbers only.
         t0 : int
@@ -75,7 +75,7 @@ class BonsaiMaskFillingKernelInjections:
         return cp.zeros((3, self.nfreq), dtype=cp.float32)
 
     @classmethod
-    def from_timescales(cls, nfreq, nfreq_rfi, nt, dt_sample, variance_timescale, reweighting_timescale, seed):
+    def from_timescales(cls, nfreq, nfreq_coarse, nt, dt_sample, variance_timescale, reweighting_timescale, seed):
         """Constructs a BonsaiMaskFillingKernel from the parameters in a bonsai config file.
 
         All times are in seconds. The production CHIME config has ``dt_sample=0.00098304``,
@@ -83,7 +83,7 @@ class BonsaiMaskFillingKernelInjections:
 
         Parameters
         ----------
-        nfreq, nfreq_rfi, nt : int
+        nfreq, nfreq_coarse, nt : int
             As in the constructor.
         dt_sample : float
             Length of one time sample.
@@ -99,4 +99,4 @@ class BonsaiMaskFillingKernelInjections:
         variance_estimation_timescale = variance_timescale**(2/3) * dt_sample**(1/3)
         var_weight = dt_block / variance_estimation_timescale
         w_clamp = dt_block / reweighting_timescale
-        return cls(nfreq, nfreq_rfi, nt, var_weight, w_clamp, seed)
+        return cls(nfreq, nfreq_coarse, nt, var_weight, w_clamp, seed)

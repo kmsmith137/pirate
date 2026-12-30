@@ -18,7 +18,7 @@ class ExamplePythonTransform(GpuPythonTransform):
     intensity at the good samples, then every sample with ``|intensity - mean| > sigma * sqrt(variance)`` is masked.
     The intensity is not modified. A row with no good samples, or with zero variance, has
     nothing masked. The mask must have one channel per channel of the intensity
-    (``nfreq_rfi == nfreq``), as for the clippers.
+    (``nfreq_coarse == nfreq``), as for the clippers.
 
     This is :class:`GpuIntensityClipper` with ``axis='time'``, ``Df = Dt = 1``, ``niter = 1``
     and ``two_pass = True``, except for two details of the real thing: the clipper also

@@ -27,7 +27,7 @@ import numpy as np
 from . import AssembledChunk, BonsaiMaskFiller, BonsaiSnrmapWeights, ChimeDedisperser, ChimePipeline, ChimePipelineConfig, GpuPythonTransform
 from ..utils import atomic_print
 from .test_pipeline import _expect_raise
-from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng, make_params
+from .testutils import ToyClockTransform, ToyStatefulTransform, default_rng as _default_rng
 from .utils import load_module_classes, yaml_string
 
 
@@ -121,7 +121,7 @@ def _check_random_pipeline(rng, tmp):
     assert (config.pipeline_yaml, config.rfi_yaml, config.dedispersion_yaml) == (pipeline_yaml, rfi_yaml, dd_yaml)
     assert (config.nt_unpadded, config.nt_postpadding, config.seed) == (G[3], G[4], seed), tag
     assert (config.detrender_nt_node, config.detrender_nfreq_intervals) == splines, tag
-    assert (config.nfreq, config.nfreq_rfi) == G[1:3], tag
+    assert (config.nfreq, config.nfreq_coarse) == G[1:3], tag
     assert config.dedispersion_config.to_yaml_string() == dd.to_yaml_string()
     assert config.filenames == dict(pipeline=None, rfi=None, dedispersion=None)
 
@@ -131,7 +131,7 @@ def _check_random_pipeline(rng, tmp):
     assert c1 is not c2 and not any(t1 is t2 for (t1, t2) in zip(c1.transforms, c2.transforms))
     for c in (c1, c2):
         assert c.to_yaml_dict() == {'class_name': 'Pipeline', 'transforms': transforms}, f'{tag}\n{c.to_yaml_dict()}'
-        assert (c.nbeams, c.nfreq, c.nfreq_rfi, c.nt_unpadded, c.nt_postpadding) == G, tag
+        assert (c.nbeams, c.nfreq, c.nfreq_coarse, c.nt_unpadded, c.nt_postpadding) == G, tag
         assert (c.params.seed, c.params.detrender_nt_node, c.params.detrender_nfreq_intervals) == (seed, *splines), tag
     for t in c1.transforms:
         if isinstance(t, BonsaiMaskFiller):
@@ -246,18 +246,18 @@ def _check_errors(tmp):
     _expect_raise(ValueError, make, r=rfi + 'nt_unpadded: 4096\n', match='r.yml: expected an rfi file')
     _expect_raise(ValueError, make, d=dd.replace('dtype: float32', 'dtype: float31'), match='d.yml: ')
     _expect_raise(ValueError, ChimePipelineConfig, good, rfi, dd, {'config': 'x.yml'}, match='expected filenames')
-    zones = lambda nc: ('zone_nfreq: [8192, 8192]\nzone_nfreq_coarse: [%s]\nzone_freq_edges: [400, 600, 800]\n' % nc) + dd[dd.index('time_sample_ms:'):]
-    assert make(d=zones('512, 512')).nfreq_rfi == 1024
-    _expect_raise(ValueError, make, d=zones('512, 256'), match='d.yml: expected the same number of channels per coarse channel')
+    two_zones = 'zone_nfreq: [8192, 8192]\nzone_nfreq_coarse: [512, 512]\nzone_freq_edges: [400, 600, 800]\n' + dd[dd.index('time_sample_ms:'):]
+    _expect_raise(ValueError, make, d=two_zones, match='d.yml: expected a single frequency zone')
+
+    # The number of beams: from the dedispersion file, or the argument of build_chain().
+    beams = lambda *n: make(d=dd.replace('beams_per_gpu: 1', f'beams_per_gpu: {n[0]}').replace('beams_per_batch: 1', f'beams_per_batch: {n[1]}'))
+    assert (beams(2, 2).build_chain().nbeams, beams(4, 2).build_chain(nbeams=3).nbeams) == (2, 3)
+    _expect_raise(RuntimeError, beams(4, 2).build_chain, match='beams_per_gpu == beams_per_batch')
 
     # The yaml forms of the two transforms that need the dedispersion config.
     ext = '- {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}\n- {class_name: ChimeDedisperser, output_variance: %s, normalized_mean_square: %s}\n'
     _expect_raise(ValueError, make(good + ext % ('"false"', 'false')).build_chain, match='output_variance must be true or false')
     _expect_raise(ValueError, make(good + ext % ('true', '1')).build_chain, match='normalized_mean_square must be true or false')
-    for cls in (BonsaiSnrmapWeights, ChimeDedisperser):
-        d = {'class_name': cls.__name__, **({'output_variance': True, 'normalized_mean_square': False} if (cls is ChimeDedisperser) else
-                                            {'nfreq_bins': 16, 'nbins': 8})}
-        _expect_raise(ValueError, cls.from_yaml_dict, d, make_params(1, 16384, 1024, 4096, 0), match="'dedispersion_config' is missing")
 
     # load_module_classes().
     write = lambda name, text: open(os.path.join(tmp, name), 'w').write(text) and os.path.join(tmp, name)

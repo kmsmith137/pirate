@@ -45,9 +45,9 @@ class GpuPythonTransform(GpuTransform):
     :class:`ExamplePythonTransform` is a complete example, without arrays of its own, in fifty lines.
 
     **Parameters.** The first constructor argument of every transform, ``params``, is a :class:`GpuTransformParams`. It has
-    what the transforms of a chain have in common: the size of the block, the length of a time sample, the dedispersion config, the splines
+    what the transforms of a chain have in common: the dedispersion config, which defines the data, the length of the block, the splines
     of the detrender, and the random seed. It is afterwards available as ``self.params``. (``self.nbeams`` etc. are
-    shortcuts.) All but the size of the block can be missing, so a transform that needs one of the others checks it, for
+    shortcuts.) The splines and the seed can be missing, so a transform that needs them checks that, for
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
     the keys of its yaml form.
 
@@ -69,12 +69,12 @@ class GpuPythonTransform(GpuTransform):
     **What launch_checked() may assume, and must respect:**
 
     - ``intensity`` is a cupy float32 array of shape (nbeams, nfreq, nt_padded), and ``rfi_mask``
-      a cupy uint32 array of shape (nbeams, nfreq_rfi, nt_padded//32), one bit per sample, a set
+      a cupy uint32 array of shape (nbeams, nfreq_coarse, nt_padded//32), one bit per sample, a set
       bit meaning good data. Both are C-contiguous, and to be modified IN PLACE (either, both, or
       neither). ``unpack_rfi_mask(rfi_mask, nfreq)``
       (:func:`~pirate_frb.chimefrb.utils.unpack_rfi_mask`) turns the mask into a bool array of
       the intensity's shape, and ``rfi_mask &= pack_rfi_mask(keep)`` masks the samples where
-      ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_rfi, nt_padded).
+      ``keep`` is False, with ``keep`` at the mask's resolution, (nbeams, nfreq_coarse, nt_padded).
       Two footguns: a NaN intensity at a masked sample must not poison its row -- select with
       ``cp.where(good, intensity, 0)``, never multiply -- and a row with no good samples must not
       divide by zero.
@@ -115,7 +115,7 @@ class GpuPythonTransform(GpuTransform):
     Attributes (read-only):
 
     - ``params`` (:class:`GpuTransformParams`) -- the constructor's argument.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
       from ``params``; ``nt_padded`` -- the arrays' time length, ``nt_unpadded + nt_postpadding``.
     - ``cuda_device_id`` -- the CUDA device current at construction, on which ``launch()``
       must run (see :class:`GpuTransform`).
@@ -128,10 +128,8 @@ class GpuPythonTransform(GpuTransform):
         ----------
         params : GpuTransformParams
             ``launch()`` will be given an intensity of shape (nbeams, nfreq,
-            nt_padded), and an RFI mask of shape (nbeams, nfreq_rfi, nt_padded//32), where ``nt_padded =
-            nt_unpadded + nt_postpadding``. ``nbeams``, ``nfreq`` and ``nfreq_rfi`` are >= 1,
-            ``nfreq`` is a multiple of ``nfreq_rfi``, ``nt_unpadded`` a positive multiple of 32,
-            and ``nt_postpadding`` a multiple of 32 (0 allowed).
+            nt_padded), and an RFI mask of shape (nbeams, nfreq_coarse, nt_padded//32), where ``nt_padded =
+            nt_unpadded + nt_postpadding``. The docstring of :class:`GpuTransformParams` has the rules.
 
         Raises
         ------

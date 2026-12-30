@@ -508,7 +508,7 @@ void GpuSplineDetrender::declare_arrays(PipelineContext &ctx)
 
 GpuSplineDetrender::GpuSplineDetrender(const Params &params_, long nbins_, double epsilon_) :
     GpuSplineDetrender(params_, nbins_, epsilon_,
-                       _geometry(params_.nfreq, params_.nt_unpadded, params_.nt_postpadding, nbins_))
+                       _geometry(params_.get_nfreq(), params_.nt_unpadded, params_.nt_postpadding, nbins_))
 { }
 
 
@@ -593,7 +593,7 @@ void GpuSplineDetrender::launch_checked(Array<float> &intensity, Array<uint> &rf
 
     spline_accumulate_kernel <<< pass_blocks, PASS_THREADS, 0, stream >>>
         (intensity.data, rfi_mask.data, gu.data, phi_tab.data, prod_tab.data, fr_desc.data,
-         int(nfreq), int(nfreq / nfreq_rfi), int(nfrange), T);
+         int(nfreq), int(nfreq / nfreq_coarse), int(nfrange), T);
     CUDA_PEEK("spline_accumulate_kernel");
 
     const dim3 solve_blocks(T/S, int(nbeams));
@@ -622,19 +622,19 @@ void GpuSplineDetrender::time_selected()
         { 1024,  6, "sub-pipeline instances (16x downsampled)" },
         { 16384, 6, "top-level instance (full resolution)" },
     };
-    const long M = 8, T = 1024, nfreq_rfi = 1024;
+    const long M = 8, T = 1024, nfreq_coarse = 1024;
     const double epsilon = 3.0e-4;
     const int niter = 20;
 
     for (const TimingConfig &c: configs) {
-        GpuSplineDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_rfi, T, /*nt_postpadding=*/0), c.nbins, epsilon);
+        GpuSplineDetrender det(Params::make_for_timing(M, c.nfreq, nfreq_coarse, T, /*nt_postpadding=*/0), c.nbins, epsilon);
         PipelineContext ctx(det);
         ctx.allocate();
 
         // Random intensity, and a mask with every sample good. The work does not depend on the
         // data or on the mask.
         Array<float> intensity({M, c.nfreq, T}, af_gpu);
-        Array<uint> rfi_mask({M, nfreq_rfi, T/32}, af_gpu);
+        Array<uint> rfi_mask({M, nfreq_coarse, T/32}, af_gpu);
         {
             Array<float> hi({M, c.nfreq, T}, af_uhost);
             hi.randomize();
@@ -648,7 +648,7 @@ void GpuSplineDetrender::time_selected()
         const double nbytes = double(M) * double(c.nfreq) * double(T) * 12.0;
 
         cout << "\nGpuSplineDetrender::time_selected()\n"
-             << "    (nfreq, nfreq_rfi, nbins, epsilon) = (" << c.nfreq << ", " << nfreq_rfi << ", " << c.nbins << ", " << epsilon
+             << "    (nfreq, nfreq_coarse, nbins, epsilon) = (" << c.nfreq << ", " << nfreq_coarse << ", " << c.nbins << ", " << epsilon
              << "):  " << c.what << "\n"
              << "    M = " << M << ", T = " << T << ", N_phi = " << det.N_phi
              << ", nfrange = " << det.nfrange << ", channels_per_range = " << det.channels_per_range

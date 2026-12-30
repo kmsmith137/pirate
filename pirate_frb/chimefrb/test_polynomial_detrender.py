@@ -6,7 +6,7 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 The GPU port is checked against ReferencePolynomialDetrender, a numpy transcription of
 the old kernel, on the mask patterns the real pipeline produces. The port takes an RFI mask
-with nfreq_rfi channels, each covering r = nfreq/nfreq_rfi channels of the intensity (r is
+with nfreq_coarse channels, each covering r = nfreq/nfreq_coarse channels of the intensity (r is
 drawn from 1, 2, 3 and 16), and the reference takes float32 weights: it gets weight 1 at a
 good sample and 0 at a masked one, repeated over the r channels.
 
@@ -321,7 +321,7 @@ def _same(a, b):
 def _run_gpu(cp, det, ctx, intensity, good):
     """Run one GpuPolynomialDetrender on numpy inputs, and return (intensity, good) after the launch.
 
-    'good' is a bool mask with det.nfreq_rfi channels."""
+    'good' is a bool mask with det.nfreq_coarse channels."""
     gi = cp.asarray(intensity)          # copies: the kernel works in place on both
     gm = cp.asarray(pack_rfi_mask(good))
     det.launch(gi, gm, ctx)
@@ -330,10 +330,10 @@ def _run_gpu(cp, det, ctx, intensity, good):
 
 
 def random_geometry_r(rng):
-    """Draw (M, nfreq, nfreq_rfi, nchunk), with r = nfreq/nfreq_rfi in {1, 2, 3, 16}."""
-    (M, nfreq_rfi, nchunk) = random_geometry(rng)
+    """Draw (M, nfreq, nfreq_coarse, nchunk), with r = nfreq/nfreq_coarse in {1, 2, 3, 16}."""
+    (M, nfreq_coarse, nchunk) = random_geometry(rng)
     r = int(rng.choice([1, 2, 3, 16]))
-    return (M, r * nfreq_rfi, nfreq_rfi, nchunk)
+    return (M, r * nfreq_coarse, nfreq_coarse, nchunk)
 
 
 def epsilon_at_threshold(rng, ref, good):
@@ -359,17 +359,17 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     rng = _default_rng(rng)
 
     (polydeg, epsilon, nt_chunk, kind, W) = random_config(rng, binary=True)
-    (M, nfreq, nfreq_rfi, nchunk) = random_geometry_r(rng)
-    r = nfreq // nfreq_rfi
+    (M, nfreq, nfreq_coarse, nchunk) = random_geometry_r(rng)
+    r = nfreq // nfreq_coarse
     T = nchunk * nt_chunk
     ref = ReferencePolynomialDetrender(polydeg, epsilon, nt_chunk)
 
     # A mask from the reference's patterns. In a quarter of the draws, it is also ANDed with
     # testutils.random_good_samples(): the first draw picks half of the draws, and in half of
     # those the '| True' makes the AND a no-op.
-    good = random_weights(rng, ref, (M, nfreq_rfi, T), kind, binary=True) > 0
+    good = random_weights(rng, ref, (M, nfreq_coarse, T), kind, binary=True) > 0
     if rng.uniform() < 0.5:
-        good &= random_good_samples(rng, M, nfreq_rfi, T) | (rng.uniform() < 0.5)
+        good &= random_good_samples(rng, M, nfreq_coarse, T) | (rng.uniform() < 0.5)
 
     at_threshold = (rng.uniform() < 0.5)
     if at_threshold:
@@ -382,9 +382,9 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     clean = random_intensity(rng, ref, (M, nfreq, T), noise)
     (intensity, junk, rows_nan) = inject_nans(rng, ref, clean, fine)
     tag = (f'(polydeg={polydeg}, epsilon={epsilon:.6g}, nt_chunk={nt_chunk}, kind={kind}, W={W},'
-           f' M={M}, nfreq={nfreq}, nfreq_rfi={nfreq_rfi}, nchunk={nchunk}, at_threshold={at_threshold})')
+           f' M={M}, nfreq={nfreq}, nfreq_coarse={nfreq_coarse}, nchunk={nchunk}, at_threshold={at_threshold})')
 
-    det = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_rfi, T, 0), polydeg, epsilon, nt_chunk, W)
+    det = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W)
     ctx = make_context(det)
     assert ctx.scratch_nbytes > 0
     (gi, good_out) = _run_gpu(cp, det, ctx, intensity, good)
@@ -395,14 +395,14 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     # ---- The gate, as a sandwich (see GATE_BAND), per row of the mask.
     (surely_masked, surely_passed, in_band) = gate_bracket(ref, good.astype(np.float32))
 
-    gpu_masked = ~rows(good_out).any(axis=3)                            # (M, nfreq_rfi, nchunk)
+    gpu_masked = ~rows(good_out).any(axis=3)                            # (M, nfreq_coarse, nchunk)
     gpu_same = (rows(good_out) == rows(good)).all(axis=3)
     i_same = _same(rows(gi), rows(intensity)).all(axis=3)              # (M, nfreq, nchunk)
-    i_same_all = i_same.reshape(M, nfreq_rfi, r, nchunk).all(axis=2)
+    i_same_all = i_same.reshape(M, nfreq_coarse, r, nchunk).all(axis=2)
 
     assert not (good_out & ~good).any(), f'a masked sample became good {tag}'
     assert (gpu_masked | gpu_same).all(), f'a row of the mask is neither cleanly masked nor unchanged {tag}'
-    assert i_same_all[gpu_masked & good.reshape(M, nfreq_rfi, nchunk, nt_chunk).any(axis=3)].all(), \
+    assert i_same_all[gpu_masked & good.reshape(M, nfreq_coarse, nchunk, nt_chunk).any(axis=3)].all(), \
         f'the intensity of a row that the gate masked was modified {tag}'
     assert gpu_masked[surely_masked].all(), f'a row the gate must fail was not masked {tag}'
     assert gpu_same[surely_passed].all(), f'a row the gate must pass was masked {tag}'
@@ -446,7 +446,7 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
     (gi2, good2) = _run_gpu(cp, det, ctx, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'not reproducible {tag}'
     W2 = WARP_COUNTS[(WARP_COUNTS.index(W) + 1 + int(rng.integers(3))) % len(WARP_COUNTS)]
-    det2 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_rfi, T, 0), polydeg, epsilon, nt_chunk, W2)
+    det2 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W2)
     ctx2 = make_context(det2)
     (gi2, good2) = _run_gpu(cp, det2, ctx2, intensity, good)
     assert _same(gi2, gi).all() and np.array_equal(good2, good_out), f'warps_per_block {W} vs {W2} differ {tag}'
@@ -463,19 +463,19 @@ def test_polynomial_detrender(iteration=0, rng=None, verbose=False):
 
     # ---- Rows are spectators of one another: permute the (beam, mask channel) rows, with their r
     # channels of intensity, and the beam axis is just more rows.
-    perm = rng.permutation(M * nfreq_rfi)
+    perm = rng.permutation(M * nfreq_coarse)
     fperm = (r * perm[:, None] + np.arange(r)).reshape(-1)
     flat_i = np.ascontiguousarray(intensity.reshape(M * nfreq, T)[fperm][None])
-    flat_g = np.ascontiguousarray(good.reshape(M * nfreq_rfi, T)[perm][None])
-    det_flat = GpuPolynomialDetrender(make_params(1, M * nfreq, M * nfreq_rfi, T, 0), polydeg, epsilon, nt_chunk, W)
+    flat_g = np.ascontiguousarray(good.reshape(M * nfreq_coarse, T)[perm][None])
+    det_flat = GpuPolynomialDetrender(make_params(1, M * nfreq, M * nfreq_coarse, T, 0), polydeg, epsilon, nt_chunk, W)
     ctx_flat = make_context(det_flat)
     (gi2, good2) = _run_gpu(cp, det_flat, ctx_flat, flat_i, flat_g)
     assert _same(gi2[0], gi.reshape(M * nfreq, T)[fperm]).all() and \
-        np.array_equal(good2[0], good_out.reshape(M * nfreq_rfi, T)[perm]), f'rows are not independent {tag}'
+        np.array_equal(good2[0], good_out.reshape(M * nfreq_coarse, T)[perm]), f'rows are not independent {tag}'
 
     # ---- Chunks are independent: the first chunk alone gives the same answer.
     if nchunk > 1:
-        det_c0 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_rfi, nt_chunk, 0), polydeg, epsilon, nt_chunk, W)
+        det_c0 = GpuPolynomialDetrender(make_params(M, nfreq, nfreq_coarse, nt_chunk, 0), polydeg, epsilon, nt_chunk, W)
         ctx_c0 = make_context(det_c0)
         (gi2, good2) = _run_gpu(cp, det_c0, ctx_c0, np.ascontiguousarray(intensity[:, :, :nt_chunk]),
                                 np.ascontiguousarray(good[:, :, :nt_chunk]))

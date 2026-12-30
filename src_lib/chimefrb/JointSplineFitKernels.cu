@@ -357,13 +357,13 @@ __global__ void __launch_bounds__(128) jd_window_mask(const JdArgs a)
     const int F = 4*blockIdx.x + (threadIdx.x >> 5);
     if ((blockIdx.x == 0) && (threadIdx.x == 0))
         a.failed[ib] = 0;
-    if (F >= a.nfreq_rfi)
+    if (F >= a.nfreq_coarse)
         return;
 
     const int nlw = a.ht / 32, nbw = a.nt_padded / 32;
-    uint *ps = a.saved_mask + ((long)ib * a.nfreq_rfi + F) * nlw;
-    const uint *bm = a.rfi_mask + ((long)ib * a.nfreq_rfi + F) * nbw;
-    uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
+    uint *ps = a.saved_mask + ((long)ib * a.nfreq_coarse + F) * nlw;
+    const uint *bm = a.rfi_mask + ((long)ib * a.nfreq_coarse + F) * nbw;
+    uint *mw = a.mw + ((long)ib * a.nfreq_coarse + F) * a.nww;
 
     for (int w = lane; w < a.nww; w += 32)
         mw[w] = (w < nlw) ? ps[w] : bm[w - nlw];
@@ -403,12 +403,12 @@ template<bool WEIGHTS>
 __global__ void __launch_bounds__(128) jd_find_alive(const JdArgs a)
 {
     const int ib = blockIdx.y, F = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
-    if (F >= a.nfreq_rfi)
+    if (F >= a.nfreq_coarse)
         return;
 
     // Per-warp offsets: one row of the mask, and 'rf' consecutive rows of the weights.
-    const int rf = a.nfreq / a.nfreq_rfi;
-    const uint *mw = a.mw + ((long)ib * a.nfreq_rfi + F) * a.nww;
+    const int rf = a.nfreq / a.nfreq_coarse;
+    const uint *mw = a.mw + ((long)ib * a.nfreq_coarse + F) * a.nww;
     const float *W = a.W + ib * a.W_beam_stride + ((long)F * rf) * a.nww;
 
     bool any = false;
@@ -424,7 +424,7 @@ __global__ void __launch_bounds__(128) jd_find_alive(const JdArgs a)
     }
     any = __any_sync(~0u, any);
     if (lane == 0)
-        a.alive[(long)ib * a.nfreq_rfi + F] = any ? 1 : 0;
+        a.alive[(long)ib * a.nfreq_coarse + F] = any ? 1 : 0;
 }
 
 
@@ -440,7 +440,7 @@ __global__ void __launch_bounds__(32*jd_nif_max) jd_row_scan(const JdArgs a)
     int *rowF = a.rowF + (long)ib * a.nrs;
     int *rowI = a.rowI + (long)ib * a.nrs;
     float4 *Cr = a.Cr + (long)ib * a.nrs * 4;
-    const unsigned char *alive = a.alive + (long)ib * a.nfreq_rfi;
+    const unsigned char *alive = a.alive + (long)ib * a.nfreq_coarse;
 
     for (int i = threadIdx.x; i < a.nrs; i += blockDim.x) { rowF[i] = -1; rowI[i] = 0; }
 
@@ -516,7 +516,7 @@ __global__ void __launch_bounds__(128) jd_pack(const JdArgs a)
     const float *W = a.W + ib * a.W_beam_stride + (long)(16*(ok ? F : 0) + 4*warp) * a.nww;
     float *Wr = a.Wr + (((long)ib * a.ntws + T0) * a.nrs + row) * 16 + 4*warp;
     uint *Mr = a.Mr + ((long)ib * a.ntws + T0) * a.nrs + row;
-    const uint *mp = a.mw + ((long)ib * a.nfreq_rfi + (ok ? F : 0)) * a.nww;
+    const uint *mp = a.mw + ((long)ib * a.nfreq_coarse + (ok ? F : 0)) * a.nww;
 
     const int nT = min(32, a.ntws - T0);
     for (int tl = 0; tl < nT; tl++) {
@@ -655,7 +655,7 @@ __device__ __forceinline__ void jd_rf1_sample_loop(const JdArgs &a, int ib, int 
             cur = iv;
         }
         const float *wp = a.Wr + (((long)ib * a.ntws + T) * a.nrs + row) * 16;
-        const uint *mp = a.mw + ((long)ib * a.nfreq_rfi + 16*G) * a.nww + word;
+        const uint *mp = a.mw + ((long)ib * a.nfreq_coarse + 16*G) * a.nww + word;
         #pragma unroll 4
         for (int r = 0; r < 16; r++) {
             const float w = wp[r];
@@ -742,7 +742,7 @@ __global__ void __launch_bounds__(128) jd_gram_a(const JdArgs a)
     const float *Wr = a.Wr + (((long)ib * a.ntws + (long)I * a.tpi) * a.nrs + row0) * 16 + th;    // [Tl*nrs*16]
     const uint *Mr = a.Mr + ((long)ib * a.ntws + (long)I * a.tpi) * a.nrs + row0;                // [Tl*nrs + q]
     const int F = a.rowF[(long)ib * a.nrs + row0 + q];
-    const uint *mp = a.mw + ((long)ib * a.nfreq_rfi + (16*max(F,0) + (th & 15))) * a.nww;     // RF = 1 only
+    const uint *mp = a.mw + ((long)ib * a.nfreq_coarse + (16*max(F,0) + (th & 15))) * a.nww;  // RF = 1 only
 
     float2 G[10];
     #pragma unroll
@@ -937,7 +937,7 @@ __global__ void __launch_bounds__(128) jd_pass1(const JdArgs a)
     const float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
                              : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));    // not read unless 'active'
     const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
-    const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
+    const uint *mb = a.mw + (long)ib * a.nfreq_coarse * a.nww + (t >> 5);
     float4 *u = a.u + (long)ib * a.nfreq * a.nit;
     float *v = a.v + ((long)ib * a.ntw + t) * 16;
 
@@ -1235,7 +1235,7 @@ __global__ void __launch_bounds__(128) jd_cg_fwd1(const JdArgs a)
     const int G = a.rowF[(long)ib * a.nrs + row], iv = a.rowI[(long)ib * a.nrs + row], f = 16*G + r;
     const bool real = (G >= 0) && (f >= a.iv0[iv]) && (f < a.iv0[iv+1]);
     const float4 ph = real ? a.Ph[f] : make_float4(0.f, 0.f, 0.f, 0.f);
-    const uint *mp = a.mw + ((long)ib * a.nfreq_rfi + (real ? f : 0)) * a.nww + (long)I * (a.ht / 32);
+    const uint *mp = a.mw + ((long)ib * a.nfreq_coarse + (real ? f : 0)) * a.nww + (long)I * (a.ht / 32);
     const float *Wr = a.Wr + (((long)ib * a.ntws + (long)I * a.tpi) * a.nrs + row) * 16 + r;    // [Tl*nrs*16]
     const float *p = a.p + ((long)ib * a.ntw + (long)I * a.ht) * 16;
     const float *z = a.z + ((long)ib * a.ntw + (long)I * a.ht) * 16;
@@ -1796,7 +1796,7 @@ __global__ void __launch_bounds__(128) jd_output(const JdArgs a, const float *sc
     float *d = in_look ? (a.look + (long)ib * a.nfreq * a.ht + t)
                        : (a.intensity + (long)ib * a.nfreq * a.nt_padded + (t - a.ht));
     const float *W = a.W + ib * a.W_beam_stride + (t >> 5);
-    const uint *mb = a.mw + (long)ib * a.nfreq_rfi * a.nww + (t >> 5);
+    const uint *mb = a.mw + (long)ib * a.nfreq_coarse * a.nww + (t >> 5);
     const float2 *ac = a.ac + (long)ib * a.nfreq * a.nn + I;
     const float *b = a.b + ((long)ib * a.ntw + t) * 16;
     const bool has_scale = !SQUARES && (scale != nullptr);
@@ -1894,7 +1894,7 @@ __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int
     if (!no_good_samples)
         return;
 
-    const long n = (long)a.nfreq_rfi * a.nww;
+    const long n = (long)a.nfreq_coarse * a.nww;
     uint *mw = a.mw + ib * n;          // per-block offset. Now shape (n,), contiguous.
     for (long w = blockIdx.x * 128L + threadIdx.x; w < n; w += gridDim.x * 128L)
         mw[w] = 0u;
@@ -1908,7 +1908,7 @@ __global__ void __launch_bounds__(128) jd_clear_failed(const JdArgs a, const boo
     const int ib = blockIdx.y;
     if (!a.failed[ib])
         return;
-    const long nb = (long)a.nfreq_rfi * (a.nt_padded / 32), nl = (long)a.nfreq_rfi * (a.ht / 32);
+    const long nb = (long)a.nfreq_coarse * (a.nt_padded / 32), nl = (long)a.nfreq_coarse * (a.ht / 32);
     uint *bm = a.rfi_mask + ib * nb;
     uint *ps = a.saved_mask + ib * nl;
     for (long i = blockIdx.x * 128L + threadIdx.x; i < (block ? nb : nl); i += gridDim.x * 128L) {
@@ -1933,7 +1933,7 @@ static inline int mask_blocks(long n) { return std::min(cdiv(n, 128), 1024); }
 
 void jd_launch_swap_lookback(const JdArgs &a, cudaStream_t stream)
 {
-    jd_window_mask<<< dim3(cdiv(a.nfreq_rfi, 4), a.nbeams), 128, 0, stream >>> (a);
+    jd_window_mask<<< dim3(cdiv(a.nfreq_coarse, 4), a.nbeams), 128, 0, stream >>> (a);
     CUDA_PEEK("jd_window_mask");
     jd_swap_lookback<<< dim3(cdiv(a.nfreq, 4), a.nbeams), 128, 0, stream >>> (a);
     CUDA_PEEK("jd_swap_lookback");
@@ -1954,7 +1954,7 @@ void jd_launch_prologue(const JdArgs &a, cudaStream_t stream)
 
 void jd_launch_setup(const JdArgs &a, int rf, cudaStream_t stream)
 {
-    const dim3 alive_grid(cdiv(a.nfreq_rfi, 4), a.nbeams);
+    const dim3 alive_grid(cdiv(a.nfreq_coarse, 4), a.nbeams);
     if (a.W_beam_stride)
         jd_find_alive<true> <<< alive_grid, 128, 0, stream >>> (a);
     else
@@ -2087,14 +2087,14 @@ void jd_launch_sum_squares(const JdArgs &a, int rf, float *squares, cudaStream_t
 
 void jd_launch_failure_test(const JdArgs &a, int fit, cudaStream_t stream)
 {
-    jd_failure_test<<< dim3(mask_blocks((long)a.nfreq_rfi * a.nww), a.nbeams), 128, 0, stream >>> (a, fit);
+    jd_failure_test<<< dim3(mask_blocks((long)a.nfreq_coarse * a.nww), a.nbeams), 128, 0, stream >>> (a, fit);
     CUDA_PEEK("jd_failure_test");
 }
 
 
 void jd_launch_clear_failed(const JdArgs &a, bool block, cudaStream_t stream)
 {
-    const long n = (long)a.nfreq_rfi * ((block ? a.nt_padded : a.ht) / 32);
+    const long n = (long)a.nfreq_coarse * ((block ? a.nt_padded : a.ht) / 32);
     jd_clear_failed<<< dim3(mask_blocks(n), a.nbeams), 128, 0, stream >>> (a, block);
     CUDA_PEEK("jd_clear_failed");
 }

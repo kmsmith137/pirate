@@ -27,6 +27,9 @@ Covers the cases that random configs cannot exercise on their own.
     survives a yaml round trip, and validate() refuses it if it's missing or doesn't divide
     'zone_nfreq'.
 
+  - test_placeholder_for_rfi(): make_placeholder_for_rfi() gives a valid config with the data that it was asked for,
+    for any number of channels up to 65536.
+
   - test_grouper_config(): the config's 'grouper:' block (GrouperConfig). It is part of the
     grouper framework, so 'test --pyg' runs it, not 'test --dd'.
 """
@@ -36,7 +39,7 @@ import re
 import numpy as np
 
 from ..core import XEngineMetadata
-from ..pirate_pybind11 import DedispersionConfig
+from ..pirate_pybind11 import DedispersionConfig, DedispersionPlan
 from ..utils import atomic_print
 from .grouper_utils import grouper_file_text
 from .utils import expect_raises
@@ -228,6 +231,48 @@ def test_zone_nfreq_coarse():
             expect_raises(RuntimeError, x.validate, words=f'zone_nfreq_coarse has length {len(b)}')
         x.zone_nfreq_coarse = good
         x.validate()
+
+
+####################################################################################################
+#
+# test_placeholder_for_rfi()
+
+
+def test_placeholder_for_rfi(iteration=0):
+    """DedispersionConfig.make_placeholder_for_rfi() with random arguments (see the module docstring). On iteration 0, also what it refuses."""
+
+    make = DedispersionConfig.make_placeholder_for_rfi
+    max_nfreq = 1 << 16
+
+    # The special cases are near a power of two, since the rank of the tree is ceil(log2(nfreq)).
+    nfreq_coarse = 2**int(np.random.randint(0, 13)) if (np.random.uniform() < 0.5) else int(np.random.randint(1, 4097))
+    r = int(np.random.randint(1, min(max_nfreq // nfreq_coarse, 64) + 1))
+    nfreq = nfreq_coarse * r
+    if np.random.uniform() < 0.3:
+        nfreq = int(np.clip(2**int(np.random.randint(0, 17)) + int(np.random.randint(-1, 2)), 1, max_nfreq))
+        nfreq_coarse = nfreq
+    lo = float(np.random.uniform(100, 1000))
+    args = dict(nfreq=nfreq, nfreq_coarse=nfreq_coarse, freq_min_MHz=lo, freq_max_MHz=lo * float(np.random.uniform(1.01, 4)),
+                time_sample_ms=float(np.random.uniform(0.1, 3)), time_samples_per_chunk=32 * int(np.random.randint(1, 200)), nbeams=int(np.random.randint(1, 5)))
+
+    c = make(**args)
+    c.validate()
+    assert (list(c.zone_nfreq), list(c.zone_nfreq_coarse)) == ([nfreq], [nfreq_coarse]), args
+    assert list(c.zone_freq_edges) == [args['freq_min_MHz'], args['freq_max_MHz']], args
+    assert (c.time_sample_ms, c.time_samples_per_chunk) == (args['time_sample_ms'], args['time_samples_per_chunk']), args
+    assert (c.beams_per_gpu, c.beams_per_batch, c.num_active_batches) == (args['nbeams'], args['nbeams'], 1), args
+    rank = c.toplevel_tree_rank
+    assert (rank == 1) if (nfreq <= 2) else (2**(rank-1) < nfreq <= 2**rank), (rank, args)
+    assert DedispersionConfig.from_yaml_string(c.to_yaml_string()).to_yaml_string() == c.to_yaml_string(), args
+    DedispersionPlan(c)                      # it has a plan too
+
+    if iteration == 0:
+        ok = dict(nfreq=1024, nfreq_coarse=64, freq_min_MHz=400.0, freq_max_MHz=800.0, time_sample_ms=1.0, time_samples_per_chunk=1024, nbeams=1)
+        for nfreq in (1, max_nfreq):
+            make(**{**ok, 'nfreq': nfreq, 'nfreq_coarse': 1})
+        for bad in (dict(nfreq=max_nfreq + 1, nfreq_coarse=1), dict(nfreq=0), dict(nfreq_coarse=0), dict(nfreq_coarse=60), dict(freq_min_MHz=0.0),
+                    dict(freq_max_MHz=400.0), dict(time_sample_ms=0.0), dict(time_samples_per_chunk=0), dict(time_samples_per_chunk=48), dict(nbeams=0)):
+            expect_raises(RuntimeError, make, words=[], what=str(bad), **{**ok, **bad})
 
 
 ####################################################################################################

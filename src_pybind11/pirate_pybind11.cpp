@@ -311,6 +311,23 @@ PYBIND11_MODULE(pirate_pybind11, m)  // extension module gets compiled to pirate
                "brute-force variance-map sweep (pirate_frb.varmap.brute_force).\n\n"
                "Returns:\n"
                "    Randomly generated DedispersionConfig")
+          .def_static("make_placeholder_for_rfi", &DedispersionConfig::make_placeholder_for_rfi,
+               py::kw_only(), py::arg("nfreq"), py::arg("nfreq_coarse"), py::arg("freq_min_MHz"), py::arg("freq_max_MHz"),
+               py::arg("time_sample_ms"), py::arg("time_samples_per_chunk"), py::arg("nbeams"),
+               "A config for code that runs RFI removal without a search, e.g. unit tests and timing.\n\n"
+               "(A chimefrb transform gets the shape of its data from a DedispersionConfig, see\n"
+               ":class:`~pirate_frb.chimefrb.GpuTransformParams`.) The arguments define the data. Everything\n"
+               "else is made up, so that validate() succeeds: float32, and a single tree of rank\n"
+               "ceil(log2(nfreq)). Don't search with it.\n\n"
+               "Args:\n"
+               "    nfreq, nfreq_coarse: Frequency channels, and coarse channels, in one zone. nfreq is\n"
+               "        at most 65536, and a multiple of nfreq_coarse.\n"
+               "    freq_min_MHz, freq_max_MHz: The edges of the band.\n"
+               "    time_sample_ms: Length of a time sample, in milliseconds.\n"
+               "    time_samples_per_chunk: A multiple of 32.\n"
+               "    nbeams: Both beams_per_gpu and beams_per_batch.\n\n"
+               "Returns:\n"
+               "    A valid DedispersionConfig")
           .def_static("make_mini_chord", &DedispersionConfig::make_mini_chord,
                py::arg("dtype"),
                "A fixed, production-shaped config: toplevel_tree_rank=16, four primary\n"

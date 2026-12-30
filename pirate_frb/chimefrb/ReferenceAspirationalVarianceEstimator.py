@@ -78,7 +78,7 @@ class ReferenceAspirationalVarianceEstimator:
     def powers(self, intensity, good):
         """Step 1: returns S and nu, shape (nfreq, nt/32).
 
-        ``intensity`` has shape (nfreq, nt), and ``good`` (bool) has shape (nfreq_rfi, nt). A vbin with a NaN or
+        ``intensity`` has shape (nfreq, nt), and ``good`` (bool) has shape (nfreq_coarse, nt). A vbin with a NaN or
         infinity at a good sample counts as masked."""
         good = np.repeat(good, self.nfreq // len(good), axis=0).reshape(self.nfreq, -1, BLOCK)
         x = np.where(good, intensity.reshape(good.shape), 0.0).astype(np.float64)
@@ -149,7 +149,7 @@ class ReferenceAspirationalVarianceEstimator:
         intensity : numpy.ndarray
             Shape (nfreq, nt_padded). Its values at masked samples are not used (NaN allowed).
         good : numpy.ndarray
-            The RFI mask, unpacked: bool, shape (nfreq_rfi, nt_padded).
+            The RFI mask, unpacked: bool, shape (nfreq_coarse, nt_padded).
         pstate : numpy.ndarray
             From :meth:`initial_pstate` at the start of a stream, then what the previous call returned. Not modified.
 

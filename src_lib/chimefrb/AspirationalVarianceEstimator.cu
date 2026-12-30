@@ -52,7 +52,7 @@ __device__ __forceinline__ bool positive_and_finite(float x)
 
 __global__ void __launch_bounds__(128)
 ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, float *saved_S, float *saved_nu,
-           const int nfreq, const int nfreq_rfi, const int nu_block, const int np_block, const int nsaved)
+           const int nfreq, const int nfreq_coarse, const int nu_block, const int np_block, const int nsaved)
 {
     const int ib = blockIdx.y, f = 4*blockIdx.x + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (f >= nfreq)
@@ -61,7 +61,7 @@ ave_powers(const float *intensity, const uint *rfi_mask, float *S, float *nu, fl
     // Per-warp offsets: one channel of each array.
     const long row = (long)ib * nfreq + f;
     intensity += row * np_block * 32;
-    rfi_mask += ((long)ib * nfreq_rfi + f / (nfreq/nfreq_rfi)) * np_block;
+    rfi_mask += ((long)ib * nfreq_coarse + f / (nfreq/nfreq_coarse)) * np_block;
     S += row * (nsaved + np_block);
     nu += row * (nsaved + np_block);
     saved_S += row * nsaved;
@@ -314,7 +314,7 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     check("alpha", alpha, true, "finite");
     check("prelude_timescale", prelude_timescale, prelude_timescale >= 0.0, ">= 0 and finite");
 
-    return params.get_dt_sample(class_name);
+    return params.get_dt_sample();
 }
 
 
@@ -347,7 +347,7 @@ AspirationalVarianceEstimator::AspirationalVarianceEstimator(
     min_V_band(min_V_band_),
     alpha(alpha_),
     prelude_timescale(prelude_timescale_),
-    freq_range(params_.get_freq_range(class_name)),
+    freq_range(params_.get_freq_range()),
     line_halfwidth(_line_halfwidth(dt_sample, max_drift_)),
     nfreq_local(_nfreq_local(nfreq, freq_range)),
     nvbin_saved(nt_lookback/32 + line_halfwidth),
@@ -426,7 +426,7 @@ void AspirationalVarianceEstimator::launch_checked(Array<float> &intensity, Arra
     const int warps_per_channel = (nout + 31) / 32;       // in ave_line
 
     ave_powers<<< grid, 128, 0, stream >>>
-        (intensity.data, rfi_mask.data, S, nu, ctx[pa_saved_S].data, ctx[pa_saved_nu].data, F, nfreq_rfi, nt_unpadded/32, np_block, nsaved);
+        (intensity.data, rfi_mask.data, S, nu, ctx[pa_saved_S].data, ctx[pa_saved_nu].data, F, nfreq_coarse, nt_unpadded/32, np_block, nsaved);
     CUDA_PEEK("ave_powers");
 
     ave_line<<< dim3((F * warps_per_channel + 3) / 4, B), 128, 0, stream >>>
@@ -474,7 +474,7 @@ void AspirationalVarianceEstimator::time_selected()
     while (kt.next())
         t.launch(intensity, rfi_mask, ctx, kt.stream);
 
-    cout << "\nAspirationalVarianceEstimator: (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_lookback) = ("
+    cout << "\nAspirationalVarianceEstimator: (nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_lookback) = ("
          << F << ", " << C << ", " << U << ", " << P << ", " << t.nt_lookback << "), 1 beam\n"
          << "    " << (1.0e3 * kt.dt) << " ms per launch" << endl;
 }

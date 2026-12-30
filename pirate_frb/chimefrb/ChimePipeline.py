@@ -44,7 +44,7 @@ class ChimePipeline:
     ``ichunk = fpga_begin // (fpga_counts_per_sample * nt)``. All of this is checked.
 
     The RFI mask has one channel per coarse channel of the chunks (``nfreq_coarse``), which must be the chain's
-    ``nfreq_rfi``. A coarse channel is masked at a time sample if any of its fine channels is missing there
+    ``nfreq_coarse``. A coarse channel is masked at a time sample if any of its fine channels is missing there
     (:class:`ChimeDequantizationKernel`).
 
     **The context.** A chain belongs to one :class:`PipelineContext`, which this class constructs, and keeps state from
@@ -92,7 +92,7 @@ class ChimePipeline:
     Attributes (read-only):
 
     - ``chain`` -- the constructor's argument, and ``ctx`` -- its PipelineContext.
-    - ``nbeams`` (always 1), ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``,
+    - ``nbeams`` (always 1), ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``,
       ``nt_padded`` -- the block's geometry, from the chain.
     - ``prescale`` (float) -- multiplies every intensity at decode time; the L1 server used
       1e-4 (its ``intensity_prescale``).
@@ -100,7 +100,7 @@ class ChimePipeline:
     - ``cuda_device_id`` (int) -- the GPU, which is the chain's.
     - ``has_rfimask`` (bool) -- whether the chain has an RfiMaskExtractor with the default ``array_name``.
     - ``intensity`` -- (1, nfreq, nt_padded) float32 cupy array, and ``rfi_mask`` -- (1,
-      nfreq_rfi, nt_padded//32) uint32 cupy array: the current block (the last one launched), as the chain has left it,
+      nfreq_coarse, nt_padded//32) uint32 cupy array: the current block (the last one launched), as the chain has left it,
       postpadding included.
     - ``beam_id`` (int) -- the beam id of every chunk; None until the first chunk.
     - ``block_t0`` (int) -- the absolute index of the current block's first sample (the first
@@ -123,7 +123,7 @@ class ChimePipeline:
             Newly constructed: a :class:`Pipeline` (or any transform) with ``nbeams == 1``. Its
             ``nt_unpadded`` is the block length and its ``nt_postpadding`` the postpadding, both
             multiples of the chunk length (checked at the first chunk), with ``nt_postpadding <=
-            nt_unpadded``; and its ``nfreq_rfi`` must be the chunks' ``nfreq_coarse``.
+            nt_unpadded``; and its ``nfreq_coarse`` must be the chunks' ``nfreq_coarse``.
         prescale : float
             Multiplies every intensity at decode time (:class:`ChimeDequantizationKernel`'s
             ``scale``), the way the CHIME L1 server's ``intensity_prescale`` did. No default:
@@ -171,7 +171,7 @@ class ChimePipeline:
         self.chain = chain
         self.nbeams = 1
         self.nfreq = chain.nfreq
-        self.nfreq_rfi = chain.nfreq_rfi
+        self.nfreq_coarse = chain.nfreq_coarse
         self.nt_unpadded = chain.nt_unpadded
         self.nt_postpadding = chain.nt_postpadding
         self.nt_padded = chain.nt_padded
@@ -243,7 +243,7 @@ class ChimePipeline:
                                  f' and cuda_device_id is {self.cuda_device_id}')
             self.stream = stream
             self.intensity = cp.empty((1, self.nfreq, self.nt_padded), dtype=cp.float32)
-            self.rfi_mask = cp.empty((1, self.nfreq_rfi, self.nt_padded // 32), dtype=cp.uint32)
+            self.rfi_mask = cp.empty((1, self.nfreq_coarse, self.nt_padded // 32), dtype=cp.uint32)
             self.ctx = PipelineContext(chain)
             self.ctx.allocate()
 
@@ -262,7 +262,7 @@ class ChimePipeline:
         """The global that the chain's RfiMaskExtractor has created, after checks."""
         name = RfiMaskExtractor.DEFAULT_ARRAY_NAME
         a = self.ctx.get_global(name)
-        want = (1, self.nfreq_rfi, self.nt_unpadded // 32)
+        want = (1, self.nfreq_coarse, self.nt_unpadded // 32)
         if (a.shape != want) or (a.dtype != np.uint32):
             raise ValueError(f'ChimePipeline: expected the global {name!r} to be a uint32 array of shape'
                              f' {want}, got {a.dtype} {a.shape}')
@@ -283,9 +283,9 @@ class ChimePipeline:
         who = 'ChimePipeline'
         if chunk.nfreq != self.nfreq:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq} channels, the chain {self.nfreq}')
-        if chunk.nfreq_coarse != self.nfreq_rfi:
+        if chunk.nfreq_coarse != self.nfreq_coarse:
             raise ValueError(f'{who}: the chunk has {chunk.nfreq_coarse} coarse channels, but the chain\'s'
-                             f' RFI mask has nfreq_rfi={self.nfreq_rfi}; the decode makes one mask channel'
+                             f' RFI mask has nfreq_coarse={self.nfreq_coarse}; the decode makes one mask channel'
                              f' per coarse channel. (In a dedispersion file, the number of coarse channels is zone_nfreq_coarse)')
         for (name, n) in (('nt_unpadded', self.nt_unpadded), ('nt_postpadding', self.nt_postpadding)):
             if n % chunk.nt != 0:
@@ -568,7 +568,7 @@ class ChimePipeline:
         Parameters
         ----------
         out : numpy.ndarray or None, optional
-            A uint8, C-contiguous array of shape ``(nfreq_rfi, nt // 8)`` to write into;
+            A uint8, C-contiguous array of shape ``(nfreq_coarse, nt // 8)`` to write into;
             None allocates a pinned one (``cupyx.empty_pinned``).
 
         Returns
@@ -605,7 +605,7 @@ class ChimePipeline:
             (k, j) = divmod(i, cpb)
 
         try:
-            shape = (self.nfreq_rfi, self.nt // 8)
+            shape = (self.nfreq_coarse, self.nt // 8)
             if out is None:
                 out = self._empty_pinned(shape, dtype=np.uint8)
             elif (not isinstance(out, np.ndarray)) or (out.dtype != np.uint8) \

@@ -68,18 +68,7 @@ from .ChimeTreeAdapter import ChimeTreeAdapter
 from .ChimeVarianceEstimator import ChimeVarianceEstimator
 from .ChimeVarianceRingbuf import ChimeVarianceRingbuf, make_delim, variance_record
 from .test_pipeline import _expect_raise
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, random_nt_postpadding, make_params
-
-
-def _merge_zones(config):
-    """Merge the config's frequency zones into one, as ChimeTreeAdapter needs.
-
-    make_random() draws up to five. Merging them into one with the same channel count and band edges
-    changes no tree."""
-    config.zone_nfreq = config.zone_nfreq_coarse = [int(sum(config.zone_nfreq))]
-    config.zone_freq_edges = [float(config.zone_freq_edges[0]), float(config.zone_freq_edges[-1])]
-    config.validate()
-    return config
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, merge_zones, random_nt_postpadding
 
 
 def _random_rw_kwargs(rng, config):
@@ -110,10 +99,10 @@ def _first_good(ad, nbins):
 ####################################   1. against the pieces   ####################################
 
 
-def toy_variance_source(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
+def toy_variance_source(params):
     """In the place of a mask filler: a ToyGlobalSource for the globals V and W."""
-    shape = (nbeams, nfreq, (nt_unpadded + nt_postpadding) // 32)
-    return ToyGlobalSource(make_params(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding), {'V': (shape, 'float32'), 'W': (shape, 'float32')})
+    shape = (params.get_nbeams(), params.get_nfreq(), (params.nt_unpadded + params.nt_postpadding) // 32)
+    return ToyGlobalSource(params, {'V': (shape, 'float32'), 'W': (shape, 'float32')})
 
 
 def toy_measured_variances(t):
@@ -121,8 +110,7 @@ def toy_measured_variances(t):
 
     't' is a BonsaiSnrmapWeights."""
     shapes = [(1, t.transfer_matrix.nrows[i], t.adapter.wt_shapes[i][4]) for i in range(t.ntrees)]
-    return ToyGlobalSource(make_params(t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding),
-                           {f'output_variance_{i}': (shape, 'float64') for (i, shape) in enumerate(shapes)})
+    return ToyGlobalSource(t.params, {f'output_variance_{i}': (shape, 'float64') for (i, shape) in enumerate(shapes)})
 
 
 def random_config_and_kwargs(rng):
@@ -169,7 +157,7 @@ def _test_against_pieces(rng):
 
     (config, kw) = random_config_and_kwargs(rng)
     (nfreq, nt) = (int(config.get_total_nfreq()), int(config.time_samples_per_chunk))
-    G = (1, nfreq, 1, nt, random_nt_postpadding(rng, max_words=4))         # nfreq_rfi doesn't matter
+    G = (1, nfreq, 1, nt, random_nt_postpadding(rng, max_words=4))         # nfreq_coarse doesn't matter
     nfb = kw['nfreq_bins']
 
     # By hand.
@@ -179,7 +167,7 @@ def _test_against_pieces(rng):
     est = [ChimeVarianceEstimator(ctm.T[i], vrb, **ad.estimator_kwargs(i)) for i in range(ad.ntrees)]
 
     # The chain. The values of 'measured' are NaN in the prelude, where nobody should read them.
-    source = toy_variance_source(*G)
+    source = toy_variance_source(make_params(*G, config=config))
     t = BonsaiSnrmapWeights(make_params(*G, config=config), **kw)
     measured = toy_measured_variances(t)
     measured.values = {name: np.nan for name in measured.arrays}
@@ -295,18 +283,18 @@ def _check_errors(rng):
     G = (1, int(config.get_total_nfreq()), 1, int(config.time_samples_per_chunk), 0)
     new = lambda: BonsaiSnrmapWeights(make_params(*G, config=config), **kw)
 
-    for bad in ((2,) + G[1:], (1, 2*G[1]) + G[2:], G[:3] + (G[3] + 32, 0)):
-        _expect_raise(ValueError, BonsaiSnrmapWeights, make_params(*bad, config=config), **kw, match='dedispersion config')
+    for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
+        _expect_raise(exc, BonsaiSnrmapWeights, make_params(*bad, config=config), **kw, match='dedispersion config')
 
     # No mask filler; and nobody creates the measured variances.
     _expect_raise(RuntimeError, PipelineContext, Pipeline([new()]), match="'V'")
-    _expect_raise(RuntimeError, PipelineContext, Pipeline([toy_variance_source(*G), new()]), match="'output_variance_0'")
+    _expect_raise(RuntimeError, PipelineContext, Pipeline([toy_variance_source(make_params(*G, config=config)), new()]), match="'output_variance_0'")
 
     (intensity, rfi_mask) = (cp.zeros((1, G[1], G[3]), dtype=cp.float32), cp.zeros((1, 1, G[3]//32), dtype=cp.uint32))
 
     def new_chain():
         """Returns (BonsaiSnrmapWeights, its chain, the chain's context)."""
-        (source, t) = (toy_variance_source(*G), new())
+        (source, t) = (toy_variance_source(make_params(*G, config=config)), new())
         source.values = {'V': np.ones(1), 'W': np.ones(1)}
         measured = toy_measured_variances(t)
         measured.values = {name: 1.0 for name in measured.arrays}
@@ -389,7 +377,7 @@ def _draw_noise_case(rng):
     for _ in range(200):
         config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=0, force_float32=True,
                                                 no_host_mega_ringbuf=True, single_beam=True)
-        config = _merge_zones(config)
+        config = merge_zones(config)
         plan = DedispersionPlan(config)
         if min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) < 3:
             continue
@@ -503,7 +491,7 @@ def _test_noise(rng):
     rec = {key: [[] for _ in range(ntrees)] for key in ('m', 'vhat', 'nmsq', 'w', 'mask', 'omega')}
 
     G = (1, bsw.nfreq, 1, bsw.nt_unpadded, 0)
-    source = ToyGlobalSource(make_params(*G), {name: ((1, bsw.nfreq, bsw.nt_unpadded//32), 'float32') for name in ('V', 'W')})
+    source = ToyGlobalSource(bsw.params, {name: ((1, bsw.nfreq, bsw.nt_unpadded//32), 'float32') for name in ('V', 'W')})
     source.values = {'V': sigma2[:, None], 'W': np.ones(1)}
     chain = Pipeline([source, bsw, cd])
 

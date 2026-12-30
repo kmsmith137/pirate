@@ -81,8 +81,7 @@ class BonsaiSnrmapWeights(GpuPythonTransform):
         Parameters
         ----------
         params : GpuTransformParams
-            With ``nbeams = 1``. It must have the dedispersion config, with one frequency zone, and no early triggers
-            (:class:`ChimeTreeAdapter`). ``nfreq`` and ``nt_unpadded`` must be the config's channels and ``time_samples_per_chunk``.
+            For one beam. The dedispersion config must have no early triggers (:class:`ChimeTreeAdapter`).
         nfreq_bins, nbins, nclip0 : int, optional
             Frequency bins of the variance record, DM bins per tree, and the DM indices left out at the bottom of
             the tree that starts at DM 0. The defaults are bonsai's production values. (``nclip0`` is for tests: a

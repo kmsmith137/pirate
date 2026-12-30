@@ -6,8 +6,8 @@ Dispatched from ``python -m pirate_frb test --cfrb``.
 
 Three things are tested. The kernel does no arithmetic, so it is compared with
 ReferenceBadChannelMask BITWISE: no tolerance, no bracket. The kernel masks channels of the RFI
-mask, which can be coarser than the intensity (r = nfreq/nfreq_rfi channels of the intensity per
-mask channel), so the reference runs at nfreq_rfi channels, on the mask as weights. badchannel_keep(), which turns MHz
+mask, which can be coarser than the intensity (r = nfreq/nfreq_coarse channels of the intensity per
+mask channel), so the reference runs at nfreq_coarse channels, on the mask as weights. badchannel_keep(), which turns MHz
 ranges into channels, is all arithmetic but integer-valued, so it is compared EXACTLY with
 keep_by_rule(), a second statement of the same rule written a different way. And the C++
 port of that conversion in GpuBadChannelMask's constructor is compared EXACTLY with
@@ -69,12 +69,12 @@ RANGE_KINDS = ('inside', 'aligned', 'straddle_bottom', 'straddle_top',
 
 
 def random_geometry(rng):
-    """Draw a random (B, F, nfreq_rfi, T), with r = F/nfreq_rfi in {1, 2, 3, 16}.
+    """Draw a random (B, F, nfreq_coarse, T), with r = F/nfreq_coarse in {1, 2, 3, 16}.
 
     Some of the time, this is the production geometry.
 
-    The kernel has no divisibility rule of its own, so nfreq_rfi is drawn freely -- including
-    values that are not multiples of 32, and nfreq_rfi = 1 -- and T is any multiple of 32 (the
+    The kernel has no divisibility rule of its own, so nfreq_coarse is drawn freely -- including
+    values that are not multiples of 32, and nfreq_coarse = 1 -- and T is any multiple of 32 (the
     words of the mask), including 32.
     """
 
@@ -85,12 +85,12 @@ def random_geometry(rng):
     r = int(rng.choice([1, 2, 3, 16]))
 
     while True:
-        nfreq_rfi = int(rng.integers(1, 32)) if (rng.uniform() < 0.2) else int(rng.integers(32, 2049))
+        nfreq_coarse = int(rng.integers(1, 32)) if (rng.uniform() < 0.2) else int(rng.integers(32, 2049))
         T = 32 * (1 if (rng.uniform() < 0.2) else int(rng.integers(1, 20)))
         if rng.uniform() < 0.3:
-            nfreq_rfi = 32 * max(nfreq_rfi // 32, 1)
-        if B * r * nfreq_rfi * T <= 2**21:
-            return (B, r * nfreq_rfi, nfreq_rfi, T)
+            nfreq_coarse = 32 * max(nfreq_coarse // 32, 1)
+        if B * r * nfreq_coarse * T <= 2**21:
+            return (B, r * nfreq_coarse, nfreq_coarse, T)
 
 
 def random_keep(rng, F):
@@ -149,28 +149,28 @@ def ranges_for_keep(keep, freq_range):
 def random_kernel_case(rng):
     """Draw one kernel test case, as a dict.
 
-    Holds the geometry, the MHz ranges and band, the keep array at nfreq_rfi that they convert
-    to, warps_per_block, and how the ranges were drawn: from a keep array at nfreq_rfi, through
+    Holds the geometry, the MHz ranges and band, the keep array at nfreq_coarse that they convert
+    to, warps_per_block, and how the ranges were drawn: from a keep array at nfreq_coarse, through
     ranges_for_keep() ('mask channels', which round-trips exactly), or from one at the
     resolution of the intensity ('intensity channels', where a range can cover a mask channel
     in part). The mask itself is drawn by _check_kernel(), so that coverage can draw cases
     without allocating it.
     """
 
-    (B, F, nfreq_rfi, T) = random_geometry(rng)
+    (B, F, nfreq_coarse, T) = random_geometry(rng)
     band = random_band(rng)
 
-    if (F > nfreq_rfi) and (rng.uniform() < 0.5):
+    if (F > nfreq_coarse) and (rng.uniform() < 0.5):
         (keep_fine, kind) = random_keep(rng, F)
         ranges = ranges_for_keep(keep_fine, band)
         where = 'intensity channels'
     else:
-        (keep, kind) = random_keep(rng, nfreq_rfi)
+        (keep, kind) = random_keep(rng, nfreq_coarse)
         ranges = ranges_for_keep(keep, band)
         where = 'mask channels'
 
-    keep = badchannel_keep(ranges, nfreq_rfi, *band) != 0
-    return dict(B=B, F=F, nfreq_rfi=nfreq_rfi, T=T, keep=keep, keep_kind=kind, ranges=ranges,
+    keep = badchannel_keep(ranges, nfreq_coarse, *band) != 0
+    return dict(B=B, F=F, nfreq_coarse=nfreq_coarse, T=T, keep=keep, keep_kind=kind, ranges=ranges,
                 band=band, where=where, warps=int(rng.choice(WARP_COUNTS)))
 
 
@@ -178,18 +178,18 @@ def _check_kernel(cp, rng, verbose):
     """GpuBadChannelMask against ReferenceBadChannelMask, bitwise."""
 
     c = random_kernel_case(rng)
-    (B, F, nfreq_rfi, T) = (c['B'], c['F'], c['nfreq_rfi'], c['T'])
-    r = F // nfreq_rfi
+    (B, F, nfreq_coarse, T) = (c['B'], c['F'], c['nfreq_coarse'], c['T'])
+    r = F // nfreq_coarse
 
-    g = GpuBadChannelMask(make_params(B, F, nfreq_rfi, T, 0), c['ranges'], c['band'], c['warps'])
-    assert (g.nbeams, g.nfreq, g.nfreq_rfi, g.nt_unpadded, g.nt_postpadding, g.nt_padded) \
-        == (B, F, nfreq_rfi, T, 0, T)
+    g = GpuBadChannelMask(make_params(B, F, nfreq_coarse, T, 0), c['ranges'], c['band'], c['warps'])
+    assert (g.nbeams, g.nfreq, g.nfreq_coarse, g.nt_unpadded, g.nt_postpadding, g.nt_padded) \
+        == (B, F, nfreq_coarse, T, 0, T)
     assert g.nmasked == int((~c['keep']).sum())
     assert np.array_equal(cp.asnumpy(g.keep), c['keep'].astype(np.uint8)), \
-        'GpuBadChannelMask.keep differs from the conversion of its ranges at nfreq_rfi channels'
+        'GpuBadChannelMask.keep differs from the conversion of its ranges at nfreq_coarse channels'
 
     # The intensity is checked and never touched, even where it is NaN.
-    good = random_good_samples(rng, B, nfreq_rfi, T)
+    good = random_good_samples(rng, B, nfreq_coarse, T)
     intensity = fill_masked_samples(rng, rng.standard_normal(size=(B, F, T)).astype(np.float32),
                                     np.repeat(good, r, axis=1))
     i_gpu = cp.asarray(intensity)
@@ -206,10 +206,10 @@ def _check_kernel(cp, rng, verbose):
         (b, f, t) = np.argwhere(unpack_rfi_mask(got) != unpack_rfi_mask(want))[0]
         raise AssertionError(
             f'test_badchannel_mask: GPU and reference masks differ at (b, mask channel, t) = ({b},{f},{t}),'
-            f' keep[f] = {bool(c["keep"][f])}; (B, F, nfreq_rfi, T) = {(B, F, nfreq_rfi, T)}')
+            f' keep[f] = {bool(c["keep"][f])}; (B, F, nfreq_coarse, T) = {(B, F, nfreq_coarse, T)}')
 
     if verbose:
-        atomic_print(f'    test_badchannel_mask: kernel (B,F,nfreq_rfi,T)=({B},{F},{nfreq_rfi},{T}),'
+        atomic_print(f'    test_badchannel_mask: kernel (B,F,nfreq_coarse,T)=({B},{F},{nfreq_coarse},{T}),'
                      f' keep={c["keep_kind"]} at the {c["where"]} ({g.nmasked} masked, {len(c["ranges"])}'
                      f' range(s)), warps_per_block={c["warps"]}: ok')
 
@@ -416,7 +416,7 @@ def _check_production(cp):
     assert int((keep == 0).sum()) == 129
 
     g = GpuBadChannelMask(make_params(1, 16384, 1024, 64, 0), PRODUCTION_MASK_RANGES, (400.0, 800.0))
-    assert (g.nfreq, g.nfreq_rfi, g.nmasked) == (16384, 1024, 129)
+    assert (g.nfreq, g.nfreq_coarse, g.nmasked) == (16384, 1024, 129)
     assert np.array_equal(cp.asnumpy(g.keep), expected), 'the C++ conversion of the production mask differs'
     assert g.mask_ranges == [tuple(r) for r in PRODUCTION_MASK_RANGES]
     assert g.freq_range == (400.0, 800.0)
@@ -465,14 +465,6 @@ def _check_arguments(cp):
     ranges = [(500.0, 510.0)]
     band = (400.0, 800.0)
 
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(0, 16, 8, 32, 0), ranges, band)      # nbeams
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 0, 8, 32, 0), ranges, band)       # nfreq
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 0, 32, 0), ranges, band)      # nfreq_rfi
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 12, 8, 32, 0), ranges, band)      # nfreq_rfi does not divide nfreq
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 0, 0), ranges, band)       # nt_unpadded
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 48, 0), ranges, band)      # nt_unpadded not a multiple of 32
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, -32), ranges, band)    # nt_postpadding < 0
-    _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, 16), ranges, band)     # nt_postpadding not a multiple of 32
     _expect_raise(RuntimeError, GpuBadChannelMask, make_params(1, 16, 8, 32, 0), ranges, band, 5)   # warps_per_block
 
     g = GpuBadChannelMask(make_params(2, 16, 8, 64, 0), ranges, band)
@@ -482,7 +474,7 @@ def _check_arguments(cp):
     m = cp.zeros((2, 8, 2), dtype=cp.uint32)
     ctx = make_context(g)
     s = dict(ctx=ctx)
-    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_rfi
+    _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 9, 2), dtype=cp.uint32), **s)     # wrong nfreq_coarse
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 3), dtype=cp.uint32), **s)     # wrong nt_padded/32
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((16, 2), dtype=cp.uint32), **s)       # 2-d
     _expect_raise(RuntimeError, g.launch, i, cp.zeros((2, 8, 4), dtype=cp.uint32)[:, :, ::2], **s)

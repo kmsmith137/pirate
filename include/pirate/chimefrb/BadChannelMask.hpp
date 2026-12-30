@@ -28,7 +28,7 @@ namespace chimefrb {
 // pirate_frb/chimefrb/ReferenceBadChannelMask.py. The unit test checks the two agree.
 //
 // The channels are those of the RFI MASK (rfi_mask.hpp), not of the intensity. If the mask is
-// coarser (nfreq_rfi < nfreq), then a mask channel that is only partly inside a range is masked
+// coarser (nfreq_coarse < nfreq), then a mask channel that is only partly inside a range is masked
 // in full, so more of the band is masked than the ranges cover.
 //
 // The kernel writes only the masked channels, so its cost is proportional to their number. The
@@ -67,7 +67,7 @@ struct GpuBadChannelMask : public GpuTransform
     const std::pair<double,double> freq_range;                 // (lo, hi) MHz of the band
     const long warps_per_block;                                // 4, 8, 16 or 32
     const long nmasked;                                        // number of mask channels with keep == 0
-    const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_rfi,), IN GPU MEMORY, 0 or 1
+    const ksgpu::Array<uint8_t> keep;                          // shape (nfreq_coarse,), IN GPU MEMORY, 0 or 1
 
     // launch_checked(): asynchronously launch the kernel, and return without synchronizing
     // the stream. Called by GpuTransform::launch(), which checks the arguments first.
@@ -75,7 +75,7 @@ struct GpuBadChannelMask : public GpuTransform
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //               Never touched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
     //               PLACE: every bit of a masked channel is cleared, and no other bit changes.
     //
     // When nmasked == 0, returns without launching.

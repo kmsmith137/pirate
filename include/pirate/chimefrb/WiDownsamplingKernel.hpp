@@ -114,8 +114,8 @@ struct GpuWiDownsamplingKernel
     //   out_w      shape (B, F_ds, T_ds), float32. The number of good samples in each cell. Can
     //              be an empty array, if the caller does not need it.
     //
-    //   rfi_mask   shape (B, nfreq_rfi, T/32), uint32, fully contiguous, in GPU memory. The
-    //              format is in rfi_mask.hpp. Any nfreq_rfi that divides F is allowed, and it
+    //   rfi_mask   shape (B, nfreq_coarse, T/32), uint32, fully contiguous, in GPU memory. The
+    //              format is in rfi_mask.hpp. Any nfreq_coarse that divides F is allowed, and it
     //              need not be related to Df. Read only.
     //
     // The other arguments, and the rules for F and T, are those of launch().

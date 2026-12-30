@@ -37,7 +37,7 @@ namespace chimefrb {
 // 'state', and writes V and W for the whole window: on the lookback from saved_V and saved_W, on the block as
 // they run, on the postpadding the final values. The arithmetic is BonsaiMaskFillingKernel's.
 //
-//   mask               (nbeams, nfreq_rfi, nseg_window): the window's mask
+//   mask               (nbeams, nfreq_coarse, nseg_window): the window's mask
 //   r                  (nbeams, nfreq, nt_padded): the residual
 //   saved_V, saved_W   (nbeams, nfreq, nseg_look)
 //   state              (nbeams, 3, nfreq): V, D, W at the block end
@@ -51,10 +51,10 @@ __global__ void __launch_bounds__(1024) mf_estimator(const FitGeometry g, const 
         return;
 
     const int nl = g.nseg_look, nu = g.nseg_unpadded;
-    const int rf = g.nfreq / g.nfreq_rfi;
+    const int rf = g.nfreq / g.nfreq_coarse;
 
     // Per-warp offsets: one row of each array.
-    mask += ((long)ib * g.nfreq_rfi + f/rf) * g.nseg_window;
+    mask += ((long)ib * g.nfreq_coarse + f/rf) * g.nseg_window;
     r += ((long)ib * g.nfreq + f) * g.nt_padded;
     saved_V += ((long)ib * g.nfreq + f) * nl;
     saved_W += ((long)ib * g.nfreq + f) * nl;

@@ -62,7 +62,7 @@ def random_geometry(rng):
 
 
 def _random_leaves(rng, B, C, T):
-    """One factory per leaf transform at nfreq = nfreq_rfi = C.
+    """One factory per leaf transform at nfreq = nfreq_coarse = C.
 
     Each takes (U, P) and returns a transform with the same random parameters every time, so that the two
     geometries build two copies of one transform."""
@@ -177,7 +177,7 @@ def _check_keyword_construction(rng):
     want = (B, C, C, U, P, T)
 
     def geometry(t):
-        return (t.nbeams, t.nfreq, t.nfreq_rfi, t.nt_unpadded, t.nt_postpadding, t.nt_padded)
+        return (t.nbeams, t.nfreq, t.nfreq_coarse, t.nt_unpadded, t.nt_postpadding, t.nt_padded)
 
     common = dict(params=make_params(B, C, C, U, P))
     made = [
@@ -221,8 +221,10 @@ def _check_constructor_args():
             t = make(make_params(B, C, C, U, P))
             assert (t.nt_unpadded, t.nt_postpadding, t.nt_padded) == (U, P, U + P), name
         for (U, P) in ((0, 64), (-64, 128), (48, 16), (96, -32), (64, -64), (64, 16)):
+            # (make_params() would refuse a bad U on its own.)
+            p = make_params(B, C, C, 64, 0).replace(nt_unpadded=U, nt_postpadding=P).replace_config(time_samples_per_chunk=U)
             try:
-                make(make_params(B, C, C, U, P))
+                make(p)
             except RuntimeError as e:
                 assert name in str(e), f'{name}: the message does not name the class: {e}'
                 assert ('nt_unpadded' in str(e)) or ('nt_postpadding' in str(e)), f'{name}: {e}'
@@ -235,8 +237,10 @@ def _check_constructor_args():
         else:
             make(make_params(B, C, C // 2, 64, 0))
 
-    _expect_raise(TypeError, GpuTransformParams, nbeams=B, nfreq=C, nfreq_rfi=C, nt_unpadded=64)        # no default for nt_postpadding
-    _expect_raise(TypeError, GpuTransformParams, B, C, C, 64, 0)                                        # keywords only
+    config = make_params(B, C, C, 64, 0).dedispersion_config
+    _expect_raise(TypeError, GpuTransformParams, dedispersion_config=config, nt_unpadded=64)            # no default for nt_postpadding
+    _expect_raise(TypeError, GpuTransformParams, nt_unpadded=64, nt_postpadding=0)                      # nor for the config
+    _expect_raise(TypeError, GpuTransformParams, config, 64, 0)                                         # keywords only
     # The polynomial detrender's nt_chunk must divide the padded block.
     _expect_raise(RuntimeError, GpuPolynomialDetrender, make_params(B, C, C, 128, 64), 2, 0.01, 128)
 

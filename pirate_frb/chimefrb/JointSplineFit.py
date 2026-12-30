@@ -30,7 +30,7 @@ def joint_spline_fit(d, rfi_mask, nt_node=512, nfreq_intervals=6, weights=None, 
         The data, float32, shape (nbeams, nfreq, nt), where nt is 3 to 15 times ``nt_node``. They are not
         changed. Values at bad samples are not used, and can be anything.
     rfi_mask : cupy.ndarray
-        The good samples, uint32, shape (nbeams, nfreq_rfi, nt/32), where ``nfreq_rfi`` is nfreq or nfreq/16. See
+        The good samples, uint32, shape (nbeams, nfreq_coarse, nt/32), where ``nfreq_coarse`` is nfreq or nfreq/16. See
         :func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`.
     nt_node : int
         The number of samples between two nodes of the time splines: 32, 64 or a multiple of 128.

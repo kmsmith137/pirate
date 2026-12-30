@@ -22,7 +22,7 @@ from .utils import pack_rfi_mask, unpack_rfi_mask
 
 # The fit of CHIME's pipelines. The synthetic masks have the length of a padded block. (The stored ones are 512 samples
 # longer: they start with the samples before the block, as the window of the detrenders does.)
-NFREQ, NFREQ_RFI, NT = 16384, 1024, 5120
+NFREQ, NFREQ_COARSE, NT = 16384, 1024, 5120
 NT_NODE, NFREQ_INTERVALS = 512, 6
 
 # Relative to the noise rms of a channel: its offset, and in the input without noise the rms of the splines' coefficients.
@@ -118,7 +118,7 @@ CASE_NAMES = tuple(_SYNTHETIC)[:-1] + tuple(f'few_good_samples_{i}' for i in ran
 class FitCase:
     """A mask, with everything else that is needed to simulate data for it. (Or real data.)
 
-    Attributes: ``name``; ``rfi_mask``, uint32 (nfreq_rfi, nt/32); ``variance`` (nfreq,), the noise variance of every
+    Attributes: ``name``; ``rfi_mask``, uint32 (nfreq_coarse, nt/32); ``variance`` (nfreq,), the noise variance of every
     channel, 0 = the channel is not used; ``weights`` (nfreq, nt/32), the default is 1/variance; ``offset``, the size of the offsets
     of the channels, relative to the noise rms; ``d`` (nfreq, nt), real data, or None. All arrays are numpy arrays."""
 
@@ -137,13 +137,13 @@ class FitCase:
             raise ValueError(f'{self.name}: the shapes of the arrays do not agree')
 
 
-def make_case(name, nfreq=NFREQ, nfreq_rfi=NFREQ_RFI):
+def make_case(name, nfreq=NFREQ, nfreq_coarse=NFREQ_COARSE):
     """The :class:`FitCase` of this name, one of ``CASE_NAMES``.
 
-    For tests, there can be fewer channels. The cases ``few_good_samples_*`` always have nfreq_rfi = 1024."""
+    For tests, there can be fewer channels. The cases ``few_good_samples_*`` always have nfreq_coarse = 1024."""
     if name in _SYNTHETIC:
         (f, seed, offset) = _SYNTHETIC[name]
-        good = f(nfreq_rfi, np.random.default_rng(seed))
+        good = f(nfreq_coarse, np.random.default_rng(seed))
         return FitCase(name, pack_rfi_mask(good), np.ones(nfreq), offset=offset)
     if name not in CASE_NAMES:
         raise ValueError(f'no case {name!r}. The cases are: {", ".join(CASE_NAMES)}')
@@ -151,8 +151,8 @@ def make_case(name, nfreq=NFREQ, nfreq_rfi=NFREQ_RFI):
     i = name.split('_')[-1]
     with np.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'data', 'fit_cases_masks.npz')) as f:
         (rfi_mask, variance) = (f[f'mask_{i}'], f[f'variance_{i}'].astype(np.float64))
-    if (nfreq_rfi != len(rfi_mask)) or (len(variance) % nfreq):
-        raise ValueError(f'{name} cannot have nfreq={nfreq}, nfreq_rfi={nfreq_rfi}')
+    if (nfreq_coarse != len(rfi_mask)) or (len(variance) % nfreq):
+        raise ValueError(f'{name} cannot have nfreq={nfreq}, nfreq_coarse={nfreq_coarse}')
     r = len(variance) // nfreq
     return FitCase(name, rfi_mask, variance[r//2::r])
 
@@ -226,8 +226,8 @@ def run_case(case, nrep=8, exact=False, settings=None, seed=0):
     Also ``good``, the fraction of good samples, and ``name``. ``settings``: a JointSplineFitSettings, or None. ``seed``: of the random numbers."""
     import cupy as cp
 
-    (nfreq, nfreq_rfi) = (len(case.variance), len(case.rfi_mask))
-    good = cp.repeat(cp.asarray(unpack_rfi_mask(case.rfi_mask)), nfreq // nfreq_rfi, axis=0)
+    (nfreq, nfreq_coarse) = (len(case.variance), len(case.rfi_mask))
+    good = cp.repeat(cp.asarray(unpack_rfi_mask(case.rfi_mask)), nfreq // nfreq_coarse, axis=0)
     w = cp.repeat(cp.asarray(case.weights), 32, axis=1)
     x = cp.where(good, w, 0)                                     # what every sample counts in the fit
     sigma = cp.sqrt(cp.asarray(case.variance))

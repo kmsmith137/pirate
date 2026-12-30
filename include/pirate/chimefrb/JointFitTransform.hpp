@@ -57,7 +57,7 @@ public:
     ksgpu::Array<long> limit_counts;        // fits that reached the iteration limit
 
     PipelineArray<float> pa_saved_look;     // pstate, (nbeams, nfreq, nt_node): the lookback's intensity
-    PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_rfi, nt_node/32): the lookback's mask
+    PipelineArray<uint> pa_saved_mask;      // pstate, (nbeams, nfreq_coarse, nt_node/32): the lookback's mask
 
     // Declares the arrays of this class. A subclass that has more arrays overrides it, and calls this one first.
     void declare_arrays(PipelineContext &ctx) override;

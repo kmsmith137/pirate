@@ -433,6 +433,7 @@ def test(args):
             # ever exercised.
             tests.test_random_args_flags()
             tests.test_zone_nfreq_coarse()
+            tests.test_placeholder_for_rfi(i)
             for j in range(10):
                 c = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=4,
                                                    gpu_valid=bool(j % 2))
@@ -1801,7 +1802,7 @@ def parse_dev(subparsers):
 
 
 # The channels of the RFI mask in CHIME's data: one per coarse channel (16 fine channels).
-CHIME_NFREQ_RFI = 1024
+CHIME_NFREQ_COARSE = 1024
 
 
 def parse_cfrb(subparsers):
@@ -1917,8 +1918,8 @@ def parse_cfrb_json2yaml(subparsers):
                         help='a legacy rf_pipelines chain (e.g. misc/chimefrb/configs/21-03-07-low-latency-uniform-badchannel-mask-noplot.json)')
     parser.add_argument('--nbeams', type=int, default=1, help='beams the chain is BUILT at (default 1)')
     parser.add_argument('--nfreq', type=int, default=16384, help='channels the chain is BUILT at (default 16384, the full CHIME band)')
-    parser.add_argument('--nfreq-rfi', type=int, default=CHIME_NFREQ_RFI,
-                        help=f'channels of the RFI mask the chain is BUILT at (default {CHIME_NFREQ_RFI}, the coarse'
+    parser.add_argument('--nfreq-coarse', type=int, default=CHIME_NFREQ_COARSE,
+                        help=f'channels of the RFI mask the chain is BUILT at (default {CHIME_NFREQ_COARSE}, the coarse'
                              f' channels of CHIME\'s data)')
     parser.add_argument('--nt-unpadded', type=int, default=None, metavar='N',
                         help='the block length the chain is BUILT at (default: the nt_chunk the legacy clippers agree on;'
@@ -1959,7 +1960,7 @@ def cfrb_json2yaml(args):
         sys.exit(f'pirate_frb cfrb json2yaml: expected -w/--width >= 40, got {args.width}')
 
     try:
-        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_rfi,
+        chain = legacy_chain_from_json(read_json(args.json_file), args.nbeams, args.nfreq, args.nfreq_coarse,
                                        nt_unpadded=args.nt_unpadded, nt_postpadding=args.nt_postpadding)
     except (ValueError, RuntimeError) as e:
         sys.exit(f'pirate_frb cfrb json2yaml: {args.json_file}: {e}')
@@ -1982,7 +1983,7 @@ def cfrb_json2yaml(args):
     # clippers). The 'pirate_frb' prefix is literal (argv[0] is the __main__.py path under
     # 'python -m pirate_frb').
     cmdline = (f'pirate_frb cfrb json2yaml {shlex.quote(args.json_file)}'
-               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-rfi {args.nfreq_rfi}'
+               f' --nbeams {args.nbeams} --nfreq {args.nfreq} --nfreq-coarse {args.nfreq_coarse}'
                f' --nt-unpadded {chain.nt_unpadded} --nt-postpadding {chain.nt_postpadding}'
                f' -w {args.width}')
     header = (f'# Created with: {cmdline}\n\n'
@@ -2083,9 +2084,9 @@ def cfrb_time_pipeline(args):
         except (ValueError, RuntimeError) as e:
             sys.exit(f'pirate_frb cfrb time_pipeline: {e}' + (' (--ntransforms N leaves out the last transforms)' if (nbeams > 1) else ''))
 
-        (nfreq, nfreq_rfi) = (chain.nfreq, chain.nfreq_rfi)
+        (nfreq, nfreq_coarse) = (chain.nfreq, chain.nfreq_coarse)
         shape = (nbeams, nfreq, nt_padded)
-        mask_shape = (nbeams, nfreq_rfi, nt_padded // 32)
+        mask_shape = (nbeams, nfreq_coarse, nt_padded // 32)
 
         intensity0 = cp.random.standard_normal(shape, dtype=cp.float32)
         rfi_mask0 = cp.full(mask_shape, 0xffffffff, dtype=cp.uint32)

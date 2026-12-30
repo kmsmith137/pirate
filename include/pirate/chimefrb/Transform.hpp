@@ -37,8 +37,8 @@ namespace chimefrb {
 // them). With nt_postpadding = 0, the two lengths are the same.
 //
 // The RFI mask is bit-packed, with one bit per (beam, mask channel, time sample): see
-// rfi_mask.hpp. It has nfreq_rfi channels, which can be fewer than nfreq. Each mask channel
-// then covers nfreq/nfreq_rfi consecutive channels of the intensity.
+// rfi_mask.hpp. It has nfreq_coarse channels, which can be fewer than nfreq. Each mask channel
+// then covers nfreq/nfreq_coarse consecutive channels of the intensity.
 //
 // All other arrays belong to a PipelineContext (PipelineContext.hpp, which describes the three kinds of
 // arrays: scratch, pstate and globals). A transform declares its arrays in declare_arrays(), and looks
@@ -93,27 +93,40 @@ struct GpuTransform
     // If each had its own parameters, then a mismatch would give wrong weights.) A parameter that only one transform needs
     // is an ordinary constructor argument.
     //
-    // All transforms of a chain get the same Params, with one exception: the transforms inside an RfiMaskPipeline have
-    // nfreq = nfreq_rfi.
+    // All transforms of a chain get the same Params, with one exception: the transforms inside an RfiMaskPipeline have a
+    // dedispersion config with zone_nfreq = zone_nfreq_coarse.
     //
     // The python name is pirate_frb.chimefrb.GpuTransformParams.
     struct Params
     {
-        // The block, see above. All five must be set.
-        long nbeams = 0;
-        long nfreq = 0;                        // channels of the intensity
-        long nfreq_rfi = 0;                    // channels of the RFI mask, a divisor of nfreq
+        // The data, and the search. Required. The shape of a block and the frequencies are not members of Params, since they are here:
+        //
+        //    number of beams                    beams_per_batch      get_nbeams()
+        //    channels of the intensity          zone_nfreq           get_nfreq()
+        //    channels of the RFI mask           zone_nfreq_coarse    get_nfreq_coarse()
+        //    length of a time sample            time_sample_ms       get_dt_sample(), in seconds
+        //    lowest and highest frequency       zone_freq_edges      get_freq_range()
+        //
+        // Rules (the constructor of GpuTransform throws an exception otherwise):
+        //
+        //    - beams_per_gpu == beams_per_batch. A chain keeps state from block to block, for the beams of ONE block. If several
+        //      batches went through one chain, then their histories would be mixed. So every batch needs its own chain, and a config with
+        //      the beam counts of one batch.
+        //    - There is one frequency zone.
+        //    - time_samples_per_chunk == nt_unpadded.
+        //
+        // The config describes the data that the transform receives. (That's why zone_nfreq is different inside an RfiMaskPipeline.)
+        // It doesn't say how the channels are ordered: in a chain, channel 0 has the highest frequency.
+        //
+        // If there is no search: DedispersionConfig::make_placeholder_for_rfi().
+        std::shared_ptr<const DedispersionConfig> dedispersion_config;
+
+        // The time samples of a block. Both must be set.
         long nt_unpadded = 0;                  // time samples of the block proper, a positive multiple of 32
         long nt_postpadding = 0;               // time samples after them, a multiple of 32 (0 is allowed)
 
-        // The rest is optional. The default (null or zero) means "not given", and then a transform that needs the
-        // parameter throws an exception in its constructor.
-
-        double dt_sample = 0.0;                // length of a time sample, in seconds
-
-        // The parameters of the search. The frequencies of the channels are also from here. (It also has the length of a time
-        // sample, which must agree with dt_sample.)
-        std::shared_ptr<const DedispersionConfig> dedispersion_config;
+        // The rest is optional. Zero means "not given", and then a transform that needs the parameter throws an exception
+        // in its constructor.
 
         // The splines that the chain's joint detrenders fit (JointSplineFit.hpp has the definition). Either both are given, or
         // neither.
@@ -123,43 +136,44 @@ struct GpuTransform
         // Selects the random numbers that replace masked samples.
         uint64_t seed = 0;
 
+        // From the dedispersion config, see above. They throw std::runtime_error if there is no config, or if it has more than one
+        // frequency zone.
+        long get_nbeams() const;
+        long get_nfreq() const;
+        long get_nfreq_coarse() const;
+        double get_dt_sample() const;                        // in seconds
+        std::pair<double,double> get_freq_range() const;     // (lowest, highest), in MHz
+
         // For the constructor of a transform that needs an optional parameter: these throw std::runtime_error if it is
         // missing. The transform's 'class_name' is for the message.
-        //
-        // get_dt_sample() also throws if dt_sample is negative, infinite or NaN. get_freq_range() returns the (lowest, highest)
-        // frequency of the band, in MHz. It is for transforms that assume nfreq channels of equal width, so it also throws if
-        // the dedispersion config has other channels.
-        double get_dt_sample(const std::string &class_name) const;
-        std::pair<double,double> get_freq_range(const std::string &class_name) const;
         uint64_t get_seed(const std::string &class_name) const;
         void require_detrender(const std::string &class_name) const;
 
         // For the constructor of a transform whose mask must have the resolution of the intensity: throws
-        // std::runtime_error if nfreq != nfreq_rfi.
+        // std::runtime_error if nfreq != nfreq_coarse.
         void require_full_resolution_mask(const std::string &class_name) const;
 
         // For the time_selected() functions: this block, and CHIME's values for everything else.
-        static Params make_for_timing(long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded, long nt_postpadding);
+        static Params make_for_timing(long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded, long nt_postpadding);
     };
 
     // 'class_name' is the class name as python sees it, and prefixes every message this class
     // throws ("GpuStdDevClipper: ...", "MyTransform.launch(): ..."). A C++ subclass passes
     // its own name; the python side passes type(self).__name__.
     //
-    // Throws std::runtime_error on nbeams, nfreq or nfreq_rfi < 1, if nfreq is not a multiple
-    // of nfreq_rfi, if only one of the two detrender parameters is given (or if one is negative), if
-    // dt_sample and the dedispersion config disagree about the length of a time sample, and on
-    // whatever checked_nt_padded() below throws on.
+    // Throws std::runtime_error if the dedispersion config is missing, is not valid, or breaks one of the rules above; if
+    // only one of the two detrender parameters is given (or if one is negative); and on whatever checked_nt_padded() below
+    // throws on.
     GpuTransform(const std::string &class_name, const Params &params);
     virtual ~GpuTransform() = default;
 
     const std::string class_name;
     const Params params;
 
-    // The first five are copies of members of 'params'.
+    // From 'params'.
     const long nbeams;
     const long nfreq;            // channels of the intensity
-    const long nfreq_rfi;        // channels of the RFI mask, a divisor of nfreq
+    const long nfreq_coarse;     // channels of the RFI mask, a divisor of nfreq: the coarse channels of the telescope
     const long nt_unpadded;      // time samples of the block proper, a positive multiple of 32
     const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
     const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
@@ -182,7 +196,7 @@ struct GpuTransform
     //
     //   intensity   shape (nbeams, nfreq, nt_padded), float32, fully contiguous, in GPU memory.
     //
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32, fully contiguous, in GPU
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32, fully contiguous, in GPU
     //               memory. The format is in rfi_mask.hpp: a SET bit means good data. The
     //               intensity at a masked sample can be anything, including NaN.
     //

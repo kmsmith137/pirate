@@ -45,17 +45,26 @@ class GpuTransformParamsInjections:
     # notes/docstrings.md).
 
     # All parameters: the names of the constructor's arguments, and of the attributes.
-    names = ('nbeams', 'nfreq', 'nfreq_rfi', 'nt_unpadded', 'nt_postpadding', 'dt_sample', 'dedispersion_config',
-             'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
+    names = ('dedispersion_config', 'nt_unpadded', 'nt_postpadding', 'detrender_nt_node', 'detrender_nfreq_intervals', 'seed')
 
     def replace(self, **kwargs):
         """A copy with other values for the given parameters, e.g. ``params.replace(seed=5)``."""
         return GpuTransformParams(**{**{k: getattr(self, k) for k in self.names}, **kwargs})
 
+    def replace_config(self, **members):
+        """A copy whose dedispersion config has other values for the given members, e.g. ``params.replace_config(zone_nfreq=[64])``."""
+        config = self.dedispersion_config           # (this is a copy)
+        for (k, v) in members.items():
+            if not hasattr(config, k):
+                raise AttributeError(f'DedispersionConfig has no member {k!r}')
+            setattr(config, k, v)
+        return self.replace(dedispersion_config=config)
+
     def __repr__(self):
-        value = lambda k: '...' if (k == 'dedispersion_config') else getattr(self, k)
-        given = [f'{k}={value(k)}' for k in self.names if (k == 'nt_postpadding') or getattr(self, k)]
-        return f'GpuTransformParams({", ".join(given)})'
+        config = self.dedispersion_config
+        shape = f'nbeams={config.beams_per_batch}, zone_nfreq={list(config.zone_nfreq)}, zone_nfreq_coarse={list(config.zone_nfreq_coarse)}'
+        given = [f'{k}={getattr(self, k)}' for k in self.names[1:] if (k == 'nt_postpadding') or getattr(self, k)]
+        return f'GpuTransformParams(dedispersion_config=<{shape}>, {", ".join(given)})'
 
 
 # -------------------------------------------------------------------------------------------------
@@ -93,8 +102,8 @@ class GpuTransformInjections:
     Either may be unknown; a transform that needs them raises an exception then.
 
     The RFI mask has one bit per (beam, mask channel, time sample), and a set bit means good
-    data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_rfi``
-    channels, a divisor of ``nfreq``, and each mask channel covers ``nfreq/nfreq_rfi``
+    data (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). It has ``nfreq_coarse``
+    channels, a divisor of ``nfreq``, and each mask channel covers ``nfreq/nfreq_coarse``
     consecutive channels of the intensity. The intensity at a masked sample can be anything,
     NaN included.
 
@@ -105,8 +114,8 @@ class GpuTransformInjections:
 
     - ``params`` (:class:`GpuTransformParams`) -- the first argument of every transform's constructor. It has the
       parameters that the transforms of a chain have in common.
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
-      from ``params``: ``nfreq`` is a multiple of ``nfreq_rfi``, ``nt_unpadded`` a positive
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding`` -- the geometry,
+      from ``params``: ``nfreq`` is a multiple of ``nfreq_coarse``, ``nt_unpadded`` a positive
       multiple of 32, and ``nt_postpadding`` a multiple of 32 (0 allowed).
     - ``nt_padded`` -- ``nt_unpadded + nt_postpadding``, the arrays' time length.
     - ``cuda_device_id`` -- the CUDA device that was current at construction. The transform's
@@ -140,7 +149,7 @@ class GpuTransformInjections:
             Shape (nbeams, nfreq, nt_padded), float32, C-contiguous. Can be anything, including
             NaN, where masked.
         rfi_mask : cupy.ndarray
-            Shape (nbeams, nfreq_rfi, nt_padded//32), uint32, C-contiguous
+            Shape (nbeams, nfreq_coarse, nt_padded//32), uint32, C-contiguous
             (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format).
         ctx : PipelineContext
             The context that was constructed from this transform, or from the chain that contains it,
@@ -198,7 +207,7 @@ class GpuTransformInjections:
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
-        return (f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+        return (f'{type(self).__name__}(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
                 f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding})')
 
 
@@ -285,7 +294,7 @@ class GpuWiDownsamplingKernelInjections:
         in_i : cupy.ndarray
             Shape (B, F, T), float32, fully contiguous, on GPU. Read only.
         rfi_mask : cupy.ndarray
-            Shape (B, nfreq_rfi, T//32), uint32, fully contiguous, on GPU, where ``nfreq_rfi``
+            Shape (B, nfreq_coarse, T//32), uint32, fully contiguous, on GPU, where ``nfreq_coarse``
             divides F (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask` has the format). Read
             only.
         stream : cupy.cuda.Stream or None, optional

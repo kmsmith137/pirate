@@ -20,13 +20,12 @@ test_mask_filling_joint_detrender.py, test_cautious_variance_estimator.py, test_
 import numpy as np
 import yaml
 
-from ..pirate_pybind11 import DedispersionConfig
 from ..utils import atomic_print
 from . import (CautiousDetrender, CautiousVarianceEstimator, JointDetrender, JointFitTransform, JointSplineFitSettings, MaskFillingJointDetrender,
                Pipeline, PipelineContext)
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
-from .utils import CHIME_DT_SAMPLE, CHIME_FREQ_RANGE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
 (NAN, INF) = (float('nan'), float('inf'))
@@ -46,21 +45,20 @@ TRANSFORMS = {
     'JointDetrender with weights': dict(cls=JointDetrender, args=dict(weights='W'), nfits=1, limit=64, reads=('W',), creates=(), refused=[]),
     'MaskFillingJointDetrender': dict(
         cls=MaskFillingJointDetrender, nfits=2, limit=16, reads=(), creates=('V', 'W'),
-        args=dict(dt_sample=CHIME_DT_SAMPLE, variance_timescale=200.0, reweighting_timescale=400.0, prelude_timescale=400.0, mask_fill_variance_floor=0.02,
+        args=dict(variance_timescale=200.0, reweighting_timescale=400.0, prelude_timescale=400.0, mask_fill_variance_floor=0.02,
                   seed=137),
-        refused=[('dt_sample', 0.0), ('variance_timescale', -1.0), ('reweighting_timescale', INF), ('prelude_timescale', -1.0),
+        refused=[('variance_timescale', -1.0), ('reweighting_timescale', INF), ('prelude_timescale', -1.0),
                  ('mask_fill_variance_floor', 0.0), ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN)]),
     'CautiousVarianceEstimator': dict(
         cls=CautiousVarianceEstimator, nfits=1, limit=16, reads=(), creates=('V',),
-        args=dict(dt_sample=CHIME_DT_SAMPLE, variance_timescale=200.0, variance_correction=1.0044, prelude_timescale=60.0),
-        refused=[('dt_sample', 0.0), ('variance_timescale', -1.0), ('variance_correction', 0.0), ('variance_correction', NAN), ('variance_correction', INF),
+        args=dict(variance_timescale=200.0, variance_correction=1.0044, prelude_timescale=60.0),
+        refused=[('variance_timescale', -1.0), ('variance_correction', 0.0), ('variance_correction', NAN), ('variance_correction', INF),
                  ('prelude_timescale', -1.0)]),
     'CautiousDetrender': dict(
         cls=CautiousDetrender, nfits=1, limit=16, reads=('V',), creates=('N_out',),
-        args=dict(dt_sample=CHIME_DT_SAMPLE, n_out_timescale=8.0, mask_fill_variance_floor=0.02, spectral_index=-1.0, freq_range=CHIME_FREQ_RANGE, seed=137),
-        refused=[('dt_sample', 0.0), ('dt_sample', NAN), ('n_out_timescale', 0.0), ('n_out_timescale', INF), ('mask_fill_variance_floor', 0.0),
-                 ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN), ('spectral_index', NAN), ('freq_range', (800.0, 400.0)),
-                 ('freq_range', (0.0, 400.0))]),
+        args=dict(n_out_timescale=8.0, mask_fill_variance_floor=0.02, spectral_index=-1.0, seed=137),
+        refused=[('n_out_timescale', 0.0), ('n_out_timescale', INF), ('mask_fill_variance_floor', 0.0),
+                 ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN), ('spectral_index', NAN)]),
 }
 
 
@@ -83,7 +81,7 @@ def _make_source(name, geometry, nt_node):
 
 def _check_arguments(name):
     """What the constructor refuses: first the arguments that all transforms share, then those of its own. And a boolean in the yaml form."""
-    g = dict(nbeams=2, nfreq=64, nfreq_rfi=64, nt_unpadded=128, nt_postpadding=64)
+    g = dict(nbeams=2, nfreq=64, nfreq_coarse=64, nt_unpadded=128, nt_postpadding=64)
 
     def refused(exc, match, **bad):
         geometry = [bad.pop(k, v) for (k, v) in g.items()]
@@ -101,9 +99,8 @@ def _check_arguments(name):
     refused(RuntimeError, 'at most 15', nt_unpadded=16 * 64)
     for nfreq_intervals in (5, 8):                           # 64 channels are enough for 4 intervals
         refused(RuntimeError, 'nfreq_intervals', nfreq_intervals=nfreq_intervals)
-    refused(RuntimeError, '16 or 1', nfreq_rfi=32)
-    refused(RuntimeError, 'multiple of 16', nfreq=72, nfreq_rfi=72)
-    refused(RuntimeError, 'nbeams', nbeams=0)
+    refused(RuntimeError, '16 or 1', nfreq_coarse=32)
+    refused(RuntimeError, 'multiple of 16', nfreq=72, nfreq_coarse=72)
     refused(TypeError, 'incompatible', settings=16)
 
     # With simulated noise, nt_unpadded must be a multiple of 128.
@@ -117,7 +114,7 @@ def _check_arguments(name):
         if isinstance(v, float):
             refused(TypeError, 'incompatible', **{k: str(v)})
     for (k, bad) in TRANSFORMS[name]['refused']:
-        refused(RuntimeError, 'zone_freq_edges' if (k == 'freq_range') else k, **{k: bad})      # (the dedispersion config has the band)
+        refused(RuntimeError, k, **{k: bad})
     if 'variance_timescale' in own_args:
         refused(RuntimeError, 'var_weight', variance_timescale=0.1)
     allowed = {k: v for (k, v) in dict(mask_fill_variance_floor=1.0, prelude_timescale=0.0).items() if k in own_args}      # these are at the limit
@@ -147,14 +144,6 @@ def _check_settings(name):
     _expect_raise(RuntimeError, _make, name, g, 64, 2, settings=JointSplineFitSettings(guard=1.0), match='guard')
 
 
-def _config(nfreq, edges):
-    """A dedispersion config with nothing but the band: one or more zones of equal numbers of channels."""
-    config = DedispersionConfig()
-    nzones = len(edges) - 1
-    (config.zone_nfreq, config.zone_freq_edges) = ([nfreq // nzones] * nzones, list(edges))
-    return config
-
-
 def _check_yaml(rng, name):
     """The yaml form: a round trip through text, with random parameters, and what the reader refuses.
 
@@ -172,7 +161,9 @@ def _check_yaml(rng, name):
     t = transform_from_yaml_dict(d, params)
     assert isinstance(t, cls) and (t.to_yaml_dict() == d), f'{name}: {t.to_yaml_dict()}, not {d}'
     values.update({k: d[k] for k in cls.yaml_keys})
-    for k in ('nt_node', 'nfreq_intervals', *args):
+    values.update(dt_sample=params.get_dt_sample())            # can differ in the last bit, since the config has milliseconds
+    has_dt = [k for k in ('dt_sample', 'freq_range') if hasattr(t, k)]
+    for k in ('nt_node', 'nfreq_intervals', *has_dt, *args):
         assert getattr(t, k) == values[k], f'{name}: {k} = {getattr(t, k)}, not {values[k]}'
 
     def refused(d, match):
@@ -183,9 +174,6 @@ def _check_yaml(rng, name):
     refused(dict(d, max_iterations=100), 'max_iterations')
     refused(dict(d, mask_if_unconverged=False), 'please delete this line')        # a key of older files
     refused(dict(d, nt_node=64), 'nt_node')                                       # another one
-    if 'freq_range' in args:
-        for config in (_config(64, (lo, 1.5 * lo, 2 * lo)), _config(128, (lo, 2 * lo))):
-            _expect_raise(RuntimeError, transform_from_yaml_dict, d, params.replace(dedispersion_config=config), match='single frequency zone')
 
 
 def _check_old_class_names():
@@ -329,7 +317,7 @@ def time_selected():
     variance = 10**rng.uniform(size=(1, 16384, 1))                    # of each channel
     noise *= cp.asarray(np.sqrt(variance), dtype=cp.float32)
 
-    lines = [f'\nTransforms with a joint spline fit: 1 beam, (nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = {(C, U, P, nt_node, nf)}']
+    lines = [f'\nTransforms with a joint spline fit: 1 beam, (nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = {(C, U, P, nt_node, nf)}']
     for (name, F) in [('JointDetrender', 1024)] + [(name, 16384) for name in TRANSFORMS]:
         g = (1, F, C, U, P)
         for (what, good) in masks.items():

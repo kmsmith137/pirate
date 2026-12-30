@@ -22,7 +22,7 @@ class RfiMaskExtractor(GpuPythonTransform):
     monitoring statistics (see ``pirate_frb.chimefrb.utils``).
 
     WHERE THE MASK GOES. The transform creates the global ``array_name`` (see
-    :class:`PipelineContext`), of shape ``(nbeams, nfreq_rfi, nt_unpadded//32)``, uint32: the UNPADDED part
+    :class:`PipelineContext`), of shape ``(nbeams, nfreq_coarse, nt_unpadded//32)``, uint32: the UNPADDED part
     of the mask, in the mask's own format (:func:`~pirate_frb.chimefrb.utils.pack_rfi_mask`). The
     postpadding (the last ``nt_postpadding`` samples, see :class:`GpuTransform`) is not copied:
     it is the next block's data, whose mask comes from that block.
@@ -37,7 +37,7 @@ class RfiMaskExtractor(GpuPythonTransform):
 
     Attributes (read-only):
 
-    - ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
+    - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` --
       the geometry, from the constructor.
     - ``array_name`` (str) -- the name of the global.
     """
@@ -60,7 +60,7 @@ class RfiMaskExtractor(GpuPythonTransform):
         self.array_name = array_name
 
     def declare_arrays(self, ctx):
-        self.pa_mask = self.create_global(ctx, self.array_name, (self.nbeams, self.nfreq_rfi, self.nt_unpadded // 32),
+        self.pa_mask = self.create_global(ctx, self.array_name, (self.nbeams, self.nfreq_coarse, self.nt_unpadded // 32),
                                           'uint32', export=True)
 
     def launch_checked(self, intensity, rfi_mask, ctx):
@@ -92,6 +92,6 @@ class RfiMaskExtractor(GpuPythonTransform):
         return cls(params)
 
     def __repr__(self):
-        return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_rfi={self.nfreq_rfi},'
+        return (f'RfiMaskExtractor(nbeams={self.nbeams}, nfreq={self.nfreq}, nfreq_coarse={self.nfreq_coarse},'
                 f' nt_unpadded={self.nt_unpadded}, nt_postpadding={self.nt_postpadding},'
                 f' array_name={self.array_name!r})')

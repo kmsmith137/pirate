@@ -27,7 +27,7 @@ namespace chimefrb {
 // untouched. That is this transform's only effect on the RFI mask.
 //
 // The gate depends on the mask alone, so it is evaluated once per (beam, MASK channel, chunk).
-// If the mask is coarser than the intensity (nfreq_rfi < nfreq), all channels that share a mask
+// If the mask is coarser than the intensity (nfreq_coarse < nfreq), all channels that share a mask
 // channel pass or fail together.
 //
 // The gate is not a corner case. At the production setting (degree 4, epsilon 0.01,
@@ -57,7 +57,7 @@ namespace chimefrb {
 
 struct GpuPolynomialDetrender : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
+    // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
     // launch() will be given, as in GpuTransform, with nt_padded a multiple of nt_chunk: one fit
     // per (beam, channel, chunk), over all nt_padded samples.
     //
@@ -75,14 +75,14 @@ struct GpuPolynomialDetrender : public GpuTransform
     GpuPolynomialDetrender(const Params &params, long polydeg, double epsilon, long nt_chunk,
                            long warps_per_block = 16);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
     // nt_padded (the array geometry; nt_padded a multiple of nt_chunk), and launch().
     const long polydeg;                // degree; the fit has polydeg+1 coefficients
     const double epsilon;              // gate threshold (the production chain uses 0.01)
     const long nt_chunk;               // samples per independent fit; positive multiple of 64
     const long warps_per_block;        // 4, 8 or 16
 
-    // Scratch array of shape (nbeams, nfreq_rfi, nt_padded/nt_chunk, nrec), where nrec is the size of what
+    // Scratch array of shape (nbeams, nfreq_coarse, nt_padded/nt_chunk, nrec), where nrec is the size of what
     // the first kernel computes for the second (see the .cu file).
     PipelineArray<float> pa_records;
 
@@ -96,7 +96,7 @@ struct GpuPolynomialDetrender : public GpuTransform
     //               at every sample of a row that passes the gate; a row that fails is left
     //               untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). MODIFIED IN
     //               PLACE: if the gate fails for a (beam, mask channel, chunk), its nt_chunk bits
     //               are cleared. No other bit changes.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

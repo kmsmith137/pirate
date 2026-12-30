@@ -29,7 +29,7 @@ namespace chimefrb {
 // the strength scales with the sample's total weight, so under heavy flagging the penalty weakens
 // in step with the data term. The penalty's null space is the constant function, so a constant
 // baseline is removed exactly at any epsilon. The RFI mask is read but never modified. It can be
-// coarser in frequency than the intensity (nfreq_rfi < nfreq).
+// coarser in frequency than the intensity (nfreq_coarse < nfreq).
 //
 // The bin edges are those of the old code, at fractional channel positions
 // b*nfreq/nbins rounded to the nearest channel, and the channel f datum sits at f + 1/2.
@@ -57,7 +57,7 @@ namespace chimefrb {
 
 struct GpuSplineDetrender : public GpuTransform
 {
-    // (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding) is the geometry of the arrays
+    // (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding) is the geometry of the arrays
     // launch() will be given, as in GpuTransform; the tables and the kernel geometry are built
     // from it. The detrender treats all nt_padded samples alike. Note that the order of the sums
     // over channels depends on nt_padded (through channels_per_range), so the same data detrended
@@ -69,7 +69,7 @@ struct GpuSplineDetrender : public GpuTransform
     GpuSplineDetrender(const Params &params,
                        long nbins, double epsilon);
 
-    // Inherited from GpuTransform: nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding,
+    // Inherited from GpuTransform: nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding,
     // nt_padded (the array geometry), and launch().
     const long nbins;                  // equal bins; the spline is C^1 across bin edges
     const double epsilon;              // regularization strength (see the class comment)
@@ -97,7 +97,7 @@ struct GpuSplineDetrender : public GpuTransform
     //               fitted baseline is subtracted in place at EVERY channel, masked or not.
     //               A time sample that is masked in every channel is left untouched.
     //
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32), uint32 (rfi_mask.hpp). Read only.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,
                         PipelineContext &ctx, cudaStream_t stream) const override;
 

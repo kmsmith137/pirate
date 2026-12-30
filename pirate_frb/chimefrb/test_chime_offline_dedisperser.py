@@ -164,7 +164,7 @@ def _draw_case(rng):
     # Saved masks at the resolution of the chain's extractor, as in CHIME's files, so that the
     # mask counts are always compared. Random bits: a mask compared without its reversal, or
     # reversed twice, gives a different count.
-    nr = chain.nfreq_rfi
+    nr = chain.nfreq_coarse
     for c in chunks:
         c.nrfifreq = nr
         c.rfi_mask = rng.integers(0, 256, size=(nr, nt // 8), dtype=np.uint8)
@@ -182,7 +182,7 @@ def with_filler(config, chain, tau, seed, prelude_timescale=None):
     prelude_timescale (tau if None), and 'seed'."""
     from . import BonsaiMaskFiller
     from .test_chime_pipeline import append_filler
-    G = (chain.nbeams, chain.nfreq, chain.nfreq_rfi, chain.nt_unpadded, chain.nt_postpadding)
+    G = (chain.nbeams, chain.nfreq, chain.nfreq_coarse, chain.nt_unpadded, chain.nt_postpadding)
     ptau = tau if (prelude_timescale is None) else prelude_timescale
     return append_filler(chain, BonsaiMaskFiller(make_params(*G, config=config, seed=seed), 200.0, tau, ptau))
 
@@ -287,7 +287,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     t_data = chunks[0].fpga_begin // fpc                  # the data's first sample
     t_prelude = t_data - n * nt                           # the prelude's
 
-    nfreq_rfi = chain.nfreq_rfi
+    nfreq_coarse = chain.nfreq_coarse
     p = chain.nt_postpadding // nt
     nproc = nblocks - (1 if (p > 0) else 0)
     # One copy of the chain for the whole sequence, prelude and data: its pstate carries over. It
@@ -297,7 +297,7 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
     assert isinstance(f, BonsaiMaskFiller), f'expected the chain to end in its filler, got {f!r}'
     oracle = OracleChain(cp, Pipeline(list(chain.transforms[:-1])), cpb)
     # The filler's own rates (not from_timescales()): the comparison stays exact.
-    filler = BonsaiMaskFillingKernel(nfreq, nfreq_rfi, ntime, f.var_weight, f.w_clamp, f.seed)
+    filler = BonsaiMaskFillingKernel(nfreq, nfreq_coarse, ntime, f.var_weight, f.w_clamp, f.seed)
     state = filler.make_state()
 
     # The sequence: the prelude's files (the first n, in reverse order, each reversed in time),
@@ -324,13 +324,13 @@ def _by_hand(cp, config, chain, filenames, nblocks, nprelude, cpb, prescale, nfr
         ret['prelude_masks'].append(_mask_diff(masks, [c.rfi_mask for c in block], True))
 
     rw = ReferenceBonsaiSnrmapWeights(config, nfreq_bins=nfreq_bins) if (toy is None) else None
-    G = (1, nfreq, nfreq_rfi, ntime, 0)
+    G = (1, nfreq, nfreq_coarse, ntime, 0)
     cautious = isinstance(toy, ToyCautiousWeights)
     cd = ChimeDedisperser(make_params(*G, config=config), normalized_mean_square=cautious)
-    source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    source = ToyGlobalSource(cd.params, {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
     dd_chain = Pipeline([source, cd])
     ctx = make_context(dd_chain)
-    rfi_mask = cp.zeros((1, nfreq_rfi, ntime // 32), dtype=cp.uint32)      # not used
+    rfi_mask = cp.zeros((1, nfreq_coarse, ntime // 32), dtype=cp.uint32)      # not used
 
     keys = ('coarse_snr', 'argmax_token', 'nmsq', 'weights', 'mask', 'omega', 'm', 'vhat')
     ret.update({key: [[] for _ in range(cd.ntrees)] for key in keys})
@@ -645,7 +645,7 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     toy = None
     toy_class = [None, ToySnrmapWeights, ToyCautiousWeights][int(rng.integers(3))]
     if toy_class is not None:
-        toy = toy_class(make_params(chain.nbeams, chain.nfreq, chain.nfreq_rfi, ntime, chain.nt_postpadding, config=config),
+        toy = toy_class(make_params(chain.nbeams, chain.nfreq, chain.nfreq_coarse, ntime, chain.nt_postpadding, config=config),
                         toy_seed=int(rng.integers(0, 1 << 31)), trigger_mask=(rng.uniform() < 0.5))
     new = lambda chain, **kw: ChimeOfflineDedisperser(search_config(rng, config, chain, nfreq_bins, toy, **kw),
                                                       classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,

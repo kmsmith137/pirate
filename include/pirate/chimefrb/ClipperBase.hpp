@@ -21,8 +21,8 @@ namespace chimefrb {
 // adding its own threshold and its own final kernel(s).
 //
 // A clipper only reads the intensity, and modifies the RFI mask (rfi_mask.hpp) by clearing
-// bits. The mask must have the same frequency resolution as the intensity (nfreq_rfi == nfreq),
-// so nfreq_rfi is not a constructor argument.
+// bits. The mask must have the same frequency resolution as the intensity (nfreq_coarse == nfreq),
+// so nfreq_coarse is not a constructor argument.
 //
 // The statistic is two steps, shared by both clippers. A good sample has weight 1, and a masked
 // sample has weight 0.
@@ -60,7 +60,7 @@ namespace chimefrb {
 struct GpuClipperBase : public GpuTransform
 {
     // Inherited from GpuTransform: class_name, nbeams, nfreq, nt_unpadded, nt_postpadding, nt_padded
-    // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_rfi (== nfreq), and
+    // (the full-resolution array shape is (nbeams, nfreq, nt_padded)), nfreq_coarse (== nfreq), and
     // launch().
     const ClipperAxis axis;
     const long Df, Dt;             // downsampling factors
@@ -84,7 +84,7 @@ protected:
     //
     // Throws on: nfreq % (32*Df) != 0 or nt_padded % (32*Dt) != 0 (the 32 is
     // GpuWiDownsamplingKernel's output tile size, and the clip kernels' warp width); Df < 1;
-    // Dt < 1; niter < 1; iter_sigma < 0; nfreq_rfi != nfreq; and whatever GpuTransform throws on (nbeams or nfreq
+    // Dt < 1; niter < 1; iter_sigma < 0; nfreq_coarse != nfreq; and whatever GpuTransform throws on (nbeams or nfreq
     // < 1, the time geometry). The derived class checks its own parameters.
     GpuClipperBase(const char *class_name, const Params &params, ClipperAxis axis, long Df, long Dt, long niter,
                    double iter_sigma, bool two_pass);

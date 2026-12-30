@@ -35,7 +35,7 @@ def _check_arguments():
     _expect(TypeError, 'packing float32 weights', pack_rfi_mask, good.astype(np.float32))
     _expect(ValueError, 'packing 48 time samples', pack_rfi_mask, good[:, :, :48])
     _expect(TypeError, 'unpacking a uint8 mask', unpack_rfi_mask, mask.view(np.uint8))
-    _expect(ValueError, 'nfreq not a multiple of nfreq_rfi', unpack_rfi_mask, mask, 4)
+    _expect(ValueError, 'nfreq not a multiple of nfreq_coarse', unpack_rfi_mask, mask, 4)
     _expect(ValueError, 'nfreq = 0', unpack_rfi_mask, mask, 0)
     _expect(ValueError, 'nfreq with no frequency axis', unpack_rfi_mask, mask[0, 0], 4)
 
@@ -49,16 +49,16 @@ def test_rfi_mask(iteration=0, rng=None, verbose=False):
         _check_arguments()
 
     nbeams = int(rng.integers(1, 4))
-    nfreq_rfi = int(rng.integers(1, 40))
+    nfreq_coarse = int(rng.integers(1, 40))
     ntime = 32 * int(rng.integers(1, 20))
     r = int(rng.choice([1, 2, 3, 16]))
-    tag = f'(nbeams, nfreq_rfi, ntime, r) = {(nbeams, nfreq_rfi, ntime, r)}'
+    tag = f'(nbeams, nfreq_coarse, ntime, r) = {(nbeams, nfreq_coarse, ntime, r)}'
 
-    good = random_good_samples(rng, nbeams, nfreq_rfi, ntime)
+    good = random_good_samples(rng, nbeams, nfreq_coarse, ntime)
     mask = pack_rfi_mask(good)
 
     assert mask.dtype == np.uint32 and mask.flags.c_contiguous
-    assert mask.shape == (nbeams, nfreq_rfi, ntime // 32)
+    assert mask.shape == (nbeams, nfreq_coarse, ntime // 32)
 
     # The definition: sample t is bit (t % 32) of word t//32.
     t = np.arange(ntime)
@@ -71,8 +71,8 @@ def test_rfi_mask(iteration=0, rng=None, verbose=False):
     assert np.array_equal(bits, good), f'the bytes of the mask are not those of a data file: {tag}'
 
     # unpack_rfi_mask(): channel f of the result is mask channel f//r.
-    f = np.arange(r * nfreq_rfi)
-    fine = unpack_rfi_mask(mask, r * nfreq_rfi)
+    f = np.arange(r * nfreq_coarse)
+    fine = unpack_rfi_mask(mask, r * nfreq_coarse)
     for (got, want) in [(unpack_rfi_mask(mask), good), (fine, good[:, f // r, :])]:
         assert (got.dtype == bool) and np.array_equal(got, want), f'unpack_rfi_mask() is wrong: {tag}'
 
@@ -80,7 +80,7 @@ def test_rfi_mask(iteration=0, rng=None, verbose=False):
     (df, dw) = (int(rng.integers(1, 4)), int(rng.integers(1, 3)))
     assert np.array_equal(pack_rfi_mask(good[:, ::df]), mask[:, ::df]), tag
     assert np.array_equal(pack_rfi_mask(np.asfortranarray(good)), mask), tag
-    want = good.reshape(nbeams, nfreq_rfi, -1, 32)[:, ::df, ::dw].reshape(nbeams, -1, 32 * len(range(0, ntime//32, dw)))
+    want = good.reshape(nbeams, nfreq_coarse, -1, 32)[:, ::df, ::dw].reshape(nbeams, -1, 32 * len(range(0, ntime//32, dw)))
     assert np.array_equal(unpack_rfi_mask(mask[:, ::df, ::dw]), want), tag
     assert np.array_equal(pack_rfi_mask(good[0, 0]), mask[0, 0]), tag
 
@@ -89,7 +89,7 @@ def test_rfi_mask(iteration=0, rng=None, verbose=False):
     for (got, want) in [(pack_rfi_mask(g_good), mask),
                         (pack_rfi_mask(g_good[:, ::df]), mask[:, ::df]),
                         (unpack_rfi_mask(g_mask), good),
-                        (unpack_rfi_mask(g_mask, r * nfreq_rfi), fine),
+                        (unpack_rfi_mask(g_mask, r * nfreq_coarse), fine),
                         (unpack_rfi_mask(g_mask[:, ::df, ::dw]), unpack_rfi_mask(mask[:, ::df, ::dw]))]:
         assert isinstance(got, cp.ndarray) and got.flags.c_contiguous
         assert (got.dtype == want.dtype) and np.array_equal(cp.asnumpy(got), want), \

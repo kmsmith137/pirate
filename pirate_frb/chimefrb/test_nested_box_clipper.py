@@ -283,8 +283,8 @@ def _check_refusals():
     for (k, bad, match) in [('outer', (12, 32), 'outer'), ('outer', (1, 32), 'outer'), ('outer', (16, 1), 'outer'),
                             ('outer', (0, 32), 'outer'), ('outer', (-16, 32), 'outer'),
                             ('inner', (3, 8), 'inner'), ('inner', (32, 8), 'inner'), ('inner', (4, 64), 'inner'),
-                            ('inner', (0, 8), 'inner'), ('geometry', (1, 72, 72, 128, 32), 'nfreq'), ('geometry', (1, 64, 64, 48, 32), 'nt_unpadded'),
-                            ('geometry', (1, 64, 64, 128, 16), 'nt_postpadding'), ('geometry', (1, 64, 32, 128, 32), 'nfreq_rfi'),
+                            ('inner', (0, 8), 'inner'), ('geometry', (1, 72, 72, 128, 32), 'nfreq'),
+                            ('geometry', (1, 64, 64, 128, 16), 'nt_postpadding'), ('geometry', (1, 64, 32, 128, 32), 'nfreq_coarse'),
                             ('sigma', 0.0, 'sigma'), ('sigma', float('nan'), 'sigma'),
                             ('lags', (0, 2), 'lags'), ('lags', (2, 1), 'lags'), ('lags', (1, 4), 'lags'),
                             ('memory', (0.0, 0.1), 'memory'), ('memory', (float('inf'), 0.1), 'memory'),
@@ -294,10 +294,8 @@ def _check_refusals():
     # 160 samples are allowed, but not for outer boxes of 64.
     _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'geometry': (1, 64, 64, 160, 32), 'outer': (16, 64)}), match='nt_unpadded')
 
-    # The largest allowed lag, and a memory without a (good) dt_sample.
+    # The largest allowed lag.
     make_transform(GpuNestedBoxClipper, **{**ok, 'lags': (3, 3)})
-    _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'memory': (60.0, 0.1), 'dt_sample': None}), match='dt_sample')
-    _expect_raise(RuntimeError, lambda: make_transform(GpuNestedBoxClipper, **{**ok, 'memory': (60.0, 0.1), 'dt_sample': -1.0}), match='dt_sample')
 
     # Wrong types are refused by pybind11: three numbers, floats, and a missing argument.
     for (k, bad) in [('outer', (16, 32, 1)), ('inner', (4.0, 8.5)), ('outer', None)]:
@@ -307,8 +305,7 @@ def _check_refusals():
     d = make_transform(GpuNestedBoxClipper, **ok).to_yaml_dict()
     make = lambda d, F=64, C=64: (lambda: GpuNestedBoxClipper.from_yaml_dict(d, make_params(1, F, C, 128, 32)))
     make(d)()
-    _expect_raise(RuntimeError, make({**d, 'memory': [60.0, 0.1]}), match='dt_sample')
-    _expect_raise(RuntimeError, make(d, C=32), match='nfreq_rfi')
+    _expect_raise(RuntimeError, make(d, C=32), match='nfreq_coarse')
     _expect_raise(ValueError, make({k: v for (k, v) in d.items() if k != 'memory'}), match='memory')
     _expect_raise(ValueError, make({**d, 'overlap': 2}), match='overlap')
 

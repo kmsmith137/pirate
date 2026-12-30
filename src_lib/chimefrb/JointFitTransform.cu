@@ -38,7 +38,7 @@ static optional<uint64_t> _checked_seed(const string &class_name, const GpuTrans
 JointFitTransform::JointFitTransform(const string &class_name_, const Params &params_, const JointSplineFitSettings &settings_,
                                      long num_joint_fits, bool uses_noise, long default_max_iterations) :
     GpuTransform(class_name_, params_),
-    _fit(class_name_, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, _checked_nt_node(class_name_, params_),
+    _fit(class_name_, nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, _checked_nt_node(class_name_, params_),
          params_.detrender_nfreq_intervals, settings_, default_max_iterations),
     nt_node(params_.detrender_nt_node),
     nfreq_intervals(params_.detrender_nfreq_intervals),
@@ -54,7 +54,7 @@ JointFitTransform::JointFitTransform(const string &class_name_, const Params &pa
 void JointFitTransform::declare_arrays(PipelineContext &ctx)
 {
     pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
-    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
+    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_coarse, nt_node/32});
     _pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
 }
 

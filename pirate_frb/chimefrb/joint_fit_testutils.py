@@ -7,7 +7,7 @@ It has four parts:
   3. check_stream(): a transform against its numpy reference, block after block, and step by step.
   4. DenseProjection, exact_tolerance(): for the tests of the numpy code itself, in float64.
 
-"Geometry" always means the tuple (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
+"Geometry" always means the tuple (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals). In the code, its members are
 called B, F, C, U, P, h, nf. geometry_params() makes the GpuTransformParams of a transform from it.
 
 The numbers marked MEASURED are from the records that the check functions make if they get a list ``measure``. (Then they don't assert
@@ -78,28 +78,28 @@ MASK_PROBS = (0.45, 0.2, 0.075, 0.075, 0.075, 0.075, 0.05)
 LARGE_MASK_PROBS = (0.55, 0.05, 0.1, 0.1, 0.05, 0.1, 0.05)
 
 
-def random_mask(rng, kind, nfreq_rfi, nt):
-    """A random mask, bool (nfreq_rfi, nt), True = good, of one of the MASK_KINDS."""
+def random_mask(rng, kind, nfreq_coarse, nt):
+    """A random mask, bool (nfreq_coarse, nt), True = good, of one of the MASK_KINDS."""
     if kind == 'all good':
-        return np.ones((nfreq_rfi, nt), dtype=bool)
+        return np.ones((nfreq_coarse, nt), dtype=bool)
     if kind == 'well':
-        return rng.uniform(size=(nfreq_rfi, nt)) < rng.uniform(0.8, 1.0)
+        return rng.uniform(size=(nfreq_coarse, nt)) < rng.uniform(0.8, 1.0)
     if kind == 'random':
-        return random_good_samples(rng, 1, nfreq_rfi, nt)[0]
+        return random_good_samples(rng, 1, nfreq_coarse, nt)[0]
 
-    good = rng.uniform(size=(nfreq_rfi, nt)) < 0.9
+    good = rng.uniform(size=(nfreq_coarse, nt)) < 0.9
     if kind == 'dead':
-        good[rng.uniform(size=nfreq_rfi) < 0.3] = False
+        good[rng.uniform(size=nfreq_coarse) < 0.3] = False
     elif kind == 'gap':
         t0 = int(rng.integers(0, nt))
         good[:, t0:t0 + int(rng.integers(nt // 4, nt // 2))] = False
     elif kind == 'stair':
         # A diagonal band is masked, a third of the block wide. The solver converges slowly.
-        for c in range(nfreq_rfi):
-            t = int(nt * (c + 0.5) / nfreq_rfi)
+        for c in range(nfreq_coarse):
+            t = int(nt * (c + 0.5) / nfreq_coarse)
             good[c, max(0, t - nt // 6):t + nt // 6] = False
     elif kind == 'few':
-        rows = rng.uniform(size=nfreq_rfi) < 0.3
+        rows = rng.uniform(size=nfreq_coarse) < 0.3
         good[rows] = rng.uniform(size=(int(rows.sum()), nt)) < 0.03
     return good
 
@@ -140,7 +140,7 @@ def random_stream(rng, nfits=1, noise=False, large=False, sigma_range=1.0, max_o
     - ``data``: float64, shape (nbeams, nfreq, nblocks*nt_unpadded + nt_postpadding), the whole stream. White noise, an offset per
       channel, and often splines. All are multiplied by ``sigma``.
     - ``sigma``: the rms of the noise, shape (nbeams, nfreq). Its square is log-uniform over a factor ``sigma_range``.
-    - ``masks``: for every block, bool, shape (nbeams, nfreq_rfi, nt_padded), True = good. Where two blocks overlap (the postpadding of the
+    - ``masks``: for every block, bool, shape (nbeams, nfreq_coarse, nt_padded), True = good. Where two blocks overlap (the postpadding of the
       first), their masks are different, as in a real chain. ``kinds``: the MASK_KINDS of the beams.
     - ``fail``: bool, shape (nblocks, nbeams, nfits), the joint fits that are treated as failed. All False in most streams.
     - ``max_iterations``: the solver's limit, 1 or 2 in some streams (so that fits really fail), else 0 (the default).

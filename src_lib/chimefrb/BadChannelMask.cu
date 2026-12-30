@@ -26,16 +26,16 @@ namespace chimefrb {
 // the mask is never read. The number of warps per block is a runtime parameter (blockDim.y).
 
 __global__ void __launch_bounds__(1024)
-badchannel_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_rfi, long nw, long nrows)
+badchannel_mask_kernel(uint *rfi_mask, const uint8_t *keep, long nfreq_coarse, long nw, long nrows)
 {
-    // Rows of the (B, nfreq_rfi, nw) array are numbered row = b*nfreq_rfi + f.
+    // Rows of the (B, nfreq_coarse, nw) array are numbered row = b*nfreq_coarse + f.
     const long row = long(blockIdx.x) * blockDim.y + threadIdx.y;
 
-    if ((row >= nrows) || keep[row % nfreq_rfi])
+    if ((row >= nrows) || keep[row % nfreq_coarse])
         return;
 
     // Apply per-warp pointer offset.
-    //   before: shape (B*nfreq_rfi, nw), contiguous
+    //   before: shape (B*nfreq_coarse, nw), contiguous
     //   after: shape (nw,), contiguous
     rfi_mask_clear_words(rfi_mask + row*nw, nw);
 }
@@ -65,7 +65,7 @@ static Array<uint8_t> _host_keep(const vector<pair<double,double>> &mask_ranges,
     const double fhi = freq_range.second;
 
     if (nfreq < 1)
-        throw runtime_error("GpuBadChannelMask: expected nfreq_rfi >= 1");
+        throw runtime_error("GpuBadChannelMask: expected nfreq_coarse >= 1");
     if (!(flo < fhi)) {
         stringstream ss;
         ss << "GpuBadChannelMask: expected freq_range=(lo, hi) with lo < hi, got (" << flo << ", " << fhi << ")";
@@ -163,7 +163,7 @@ GpuBadChannelMask::GpuBadChannelMask(const Params &params_,
                                      const vector<pair<double,double>> &mask_ranges_,
                                      pair<double,double> freq_range_, long warps_per_block_) :
     GpuBadChannelMask(params_, mask_ranges_,
-                      freq_range_, warps_per_block_, _host_keep(mask_ranges_, params_.nfreq_rfi, freq_range_))
+                      freq_range_, warps_per_block_, _host_keep(mask_ranges_, params_.get_nfreq_coarse(), freq_range_))
 { }
 
 
@@ -186,12 +186,12 @@ void GpuBadChannelMask::launch_checked(Array<float> &intensity, Array<uint> &rfi
     if (nmasked == 0)
         return;
 
-    const long nrows = nbeams * nfreq_rfi;
+    const long nrows = nbeams * nfreq_coarse;
     const long nblocks = (nrows + warps_per_block - 1) / warps_per_block;
     const dim3 nthreads(32, warps_per_block);
 
     badchannel_mask_kernel <<< nblocks, nthreads, 0, stream >>>
-        (rfi_mask.data, keep.data, nfreq_rfi, nt_padded/32, nrows);
+        (rfi_mask.data, keep.data, nfreq_coarse, nt_padded/32, nrows);
 
     CUDA_PEEK("badchannel_mask_kernel");
 }

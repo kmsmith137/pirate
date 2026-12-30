@@ -100,14 +100,14 @@ public:
     // docstring of JointFitTransform. Allocates the tables on the current CUDA device.
     //
     // default_max_iterations: the iteration limit if settings.max_iterations is 0.
-    JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
+    JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_coarse, long nt_unpadded,
                    long nt_postpadding, long nt_node, long nfreq_intervals, const JointSplineFitSettings &settings,
                    long default_max_iterations);
 
     const std::string class_name;
     const long nbeams;
     const long nfreq;
-    const long nfreq_rfi;
+    const long nfreq_coarse;
     const long nt_unpadded;
     const long nt_padded;
     const long nt_node;
@@ -155,7 +155,7 @@ private:
 // The sizes that the kernels of a transform need. A SEGMENT is 32 samples, i.e. one word of the RFI mask.
 struct FitGeometry
 {
-    int nbeams, nfreq, nfreq_rfi;
+    int nbeams, nfreq, nfreq_coarse;
     int nt_node;                 // samples of the lookback
     int nt_unpadded, nt_padded;  // samples of the block
     int nseg_look, nseg_unpadded, nseg_padded;    // the same three in segments
@@ -178,12 +178,12 @@ struct FitWindowArgs
 {
     // The arguments of the transform's launch().
     ksgpu::Array<float> intensity;          // (nbeams, nfreq, nt_padded)
-    ksgpu::Array<uint> rfi_mask;            // (nbeams, nfreq_rfi, nt_padded/32)
+    ksgpu::Array<uint> rfi_mask;            // (nbeams, nfreq_coarse, nt_padded/32)
     cudaStream_t stream = nullptr;
 
     // Two pstate arrays of the transform, for the raw lookback. All zeros is a masked lookback (the start of a stream).
     ksgpu::Array<float> saved_look;         // (nbeams, nfreq, nt_node)
-    ksgpu::Array<uint> saved_mask;          // (nbeams, nfreq_rfi, nt_node/32)
+    ksgpu::Array<uint> saved_mask;          // (nbeams, nfreq_coarse, nt_node/32)
 
     ksgpu::Array<char> scratch;             // 1-d, JointSplineFit::scratch_nbytes()
 
@@ -270,7 +270,7 @@ public:
     void use_all_samples();
 
     // For the kernels of the transform.
-    const uint *mask() const;        // (nbeams, nfreq_rfi, nseg_window): the window's mask
+    const uint *mask() const;        // (nbeams, nfreq_coarse, nseg_window): the window's mask
     const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
 
     // For timing and tests. They do nothing in a normal launch. (The methods above mark their own stages, with names such as
@@ -330,7 +330,7 @@ struct JointSplineFitInfo
 //   residual   shape (nbeams, nfreq, nt). Output: the data minus the fit at good samples, 0 at the others. This is what the
 //              solver found, also if the fit has failed. (The transforms treat the output of a failed fit in other ways.)
 //   d          shape (nbeams, nfreq, nt), where nt is 3 to 15 times nt_node. Not changed. Values at bad samples are not used.
-//   rfi_mask   shape (nbeams, nfreq_rfi, nt/32), one bit per sample, 1 = good. nfreq_rfi is nfreq or nfreq/16.
+//   rfi_mask   shape (nbeams, nfreq_coarse, nt/32), one bit per sample, 1 = good. nfreq_coarse is nfreq or nfreq/16.
 //   weights    shape (nbeams, nfreq, nt/32), finite and >= 0, or an empty array for equal weights. Samples with weight 0
 //              are bad samples.
 //   sequential  false: the joint fit, with at most 64 iterations unless the settings have another limit. True: the time

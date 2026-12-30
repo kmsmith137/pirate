@@ -40,7 +40,7 @@ double BonsaiMaskFiller::checked_dt_sample(const string &class_name, const Param
     else if (!((prelude_timescale >= 0.0) && isfinite(prelude_timescale)))
         ss << "expected prelude_timescale to be >= 0 and finite, got " << prelude_timescale;
     else
-        return params.get_dt_sample(class_name);
+        return params.get_dt_sample();
 
     throw runtime_error(ss.str());
 }
@@ -86,7 +86,7 @@ BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timesc
     seed(params_.get_seed(class_name)),
     var_weight(checked_var_weight(class_name, dt_sample, variance_timescale_)),
     w_clamp(w_clamp_from_timescale(dt_sample, reweighting_timescale_)),
-    _kernel(nfreq, nfreq_rfi, nt_unpadded, var_weight, w_clamp, seed)
+    _kernel(nfreq, nfreq_coarse, nt_unpadded, var_weight, w_clamp, seed)
 { }
 
 

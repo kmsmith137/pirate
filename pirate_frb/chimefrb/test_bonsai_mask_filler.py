@@ -1,7 +1,6 @@
 """Randomized unit tests for BonsaiMaskFiller, and for the parameters that the yaml reader gives to the transforms of a chain.
 
-BonsaiMaskFiller is the mask filler as a transform. It needs two optional members of GpuTransformParams: dt_sample and
-the seed.
+BonsaiMaskFiller is the mask filler as a transform. It needs an optional member of GpuTransformParams, the seed.
 
 Dispatched from ``python -m pirate_frb test --cfrb``.
 
@@ -27,7 +26,7 @@ RfiMaskPipeline, and a container written outside the package) nested up to two d
 Every leaf must get the reader's GpuTransformParams, at any depth, except that nfreq is the number of mask channels inside an
 RfiMaskPipeline; the chain's prelude_timescale must be the largest of its elements'; and the chain's yaml form must
 be the one that it was read from. Then the refusals: a filler with no
-dt_sample or no seed, and a seed key in a container or in the filler's element.
+seed, and a seed key in a container or in the filler's element.
 """
 
 import os
@@ -71,7 +70,7 @@ def random_timescales(rng):
 def random_filler_case(rng):
     """The random geometry and stream of _check_against_kernel(), as a dict.
 
-    The dict has nbeams B, nfreq F, nfreq_rfi C (F/C is 1, 16 or a random 2..15, a third of the time
+    The dict has nbeams B, nfreq F, nfreq_coarse C (F/C is 1, 16 or a random 2..15, a third of the time
     each), nt_unpadded U (a multiple of 128), nt_postpadding P (0 half the time, and otherwise a
     multiple of 32, which is a multiple of 128 a quarter of the time), the number of blocks, whether
     the filler is launched inside a Pipeline, and whether its state starts at zero (a new stream) or
@@ -93,6 +92,7 @@ def _check_against_kernel(cp, rng):
     (dt, tv, tr, tp) = random_timescales(rng)
 
     filler = BonsaiMaskFiller(make_params(B, F, C, U, P, dt_sample=dt, seed=seed), tv, tr, tp)
+    dt = filler.dt_sample                          # can differ in the last bit, since the config has milliseconds
     chain = Pipeline([filler]) if case['in_pipeline'] else filler
     ctx = make_context(chain)
     assert ctx.scratch_nbytes == 0
@@ -145,6 +145,7 @@ def _check_rates(rng, ndraws=20):
         if rng.uniform() < 0.2:
             (dt, tv, tr) = (CHIME_DT_SAMPLE, 200.0, 400.0)      # the production values
         filler = BonsaiMaskFiller(make_params(1, 32, 32, 128, 0, dt_sample=dt, seed=1), tv, tr, tp)
+        dt = filler.dt_sample                      # can differ in the last bit, since the config has milliseconds
         k = BonsaiMaskFillingKernel.from_timescales(32, 32, 128, dt, tv, tr, 1)
         for (what, a, b) in (('var_weight', filler.var_weight, k.var_weight), ('w_clamp', filler.w_clamp, k.w_clamp)):
             assert abs(a - b) <= 4 * np.spacing(max(abs(a), abs(b))), \
@@ -174,7 +175,7 @@ class _Plain(GpuPythonTransform):
 
 SPY_CLASSES = (_Plain, _ToyContainer)
 
-# The geometry of these chains: an RfiMaskPipeline needs nfreq_rfi a multiple of
+# The geometry of these chains: an RfiMaskPipeline needs nfreq_coarse a multiple of
 # 32 and nfreq a larger multiple of it, and BonsaiMaskFiller a block of a multiple of 128.
 (_B, _F, _C, _U) = (1, 64, 32, 128)
 
@@ -224,6 +225,7 @@ def _check_params_from_reader(rng):
     seed = int(rng.integers(1 << 62)) * 4 + int(rng.integers(1, 4))
     (nt_node, nfreq_intervals) = (int(rng.integers(1, 1000)), int(rng.integers(1, 10)))
     params = make_params(_B, _F, _C, _U, 0, dt_sample=dt, seed=seed, nt_node=nt_node, nfreq_intervals=nfreq_intervals)
+    dt = params.get_dt_sample()                    # can differ in the last bit, since the config has milliseconds
     read = lambda p=params: transform_from_yaml_dict(d, p, SPY_CLASSES)
     chain = read()
     tag = f'test_bonsai_mask_filler: params from the reader, layout {kinds}'
@@ -232,11 +234,11 @@ def _check_params_from_reader(rng):
     preludes = [0.0]
     for t in _leaves(chain):
         p = t.params
-        assert (p.nbeams, p.nfreq_rfi, p.nt_unpadded, p.nt_postpadding) == (_B, _C, _U, 0) and (p.nfreq in (_F, _C)), (tag, p)
+        assert (p.get_nbeams(), p.get_nfreq_coarse(), p.nt_unpadded, p.nt_postpadding) == (_B, _C, _U, 0) and (p.get_nfreq() in (_F, _C)), (tag, p)
         assert (p.seed, p.detrender_nt_node, p.detrender_nfreq_intervals) == (seed, nt_node, nfreq_intervals), (tag, p)
-        assert p.dt_sample == dt, tag
+        assert p.get_dt_sample() == dt, tag
         if isinstance(t, BonsaiMaskFiller):
-            assert (t.dt_sample, t.seed, p.nfreq) == (dt, seed, _F), (tag, t.dt_sample, t.seed)
+            assert (t.dt_sample, t.seed, p.get_nfreq()) == (dt, seed, _F), (tag, t.dt_sample, t.seed)
             preludes.append(t.prelude_timescale)
     assert chain.prelude_timescale == max(preludes), (tag, chain.prelude_timescale, preludes)
     assert chain.to_yaml_dict() == d, tag
@@ -246,22 +248,19 @@ def _check_params_from_reader(rng):
         _expect_raise(RuntimeError, PipelineContext, chain, match="'V'")     # both create it
 
     if nfillers > 0:
-        # The filler needs dt_sample and a seed.
-        _expect_raise(RuntimeError, read, params.replace(dt_sample=0), match="'dt_sample'")
+        # The filler needs a seed.
         _expect_raise(RuntimeError, read, params.replace(seed=0), match="'seed' is missing")
 
 
 def _check_refusals(cp):
     """The constructor's, launch()'s and the reader's refusals, on fixed small cases."""
 
-    g = (2, 64, 32, 256, 64)                     # (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)
+    g = (2, 64, 32, 256, 64)                     # (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
     ok = (200.0, 400.0, 400.0)
-    P5 = lambda g=g, dt_sample=CHIME_DT_SAMPLE, seed=5: make_params(*g, dt_sample=dt_sample, seed=seed)
+    P5 = lambda g=g, seed=5: make_params(*g, seed=seed)
 
     # The constructor.
     _expect_raise(RuntimeError, BonsaiMaskFiller, P5((1, 64, 32, 96, 0)), *ok, match='multiple of 128')
-    for bad in (0.0, float('nan')):
-        _expect_raise(RuntimeError, BonsaiMaskFiller, P5(dt_sample=bad), *ok, match='BonsaiMaskFiller')
     for (i, bad) in ((0, -1.0), (1, 0.0), (1, float('inf')), (2, -1.0)):
         args = list(ok)
         args[i] = bad

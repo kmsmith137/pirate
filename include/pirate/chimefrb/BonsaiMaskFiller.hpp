@@ -58,7 +58,7 @@ namespace chimefrb {
 
 struct BonsaiMaskFiller : public GpuTransform
 {
-    // Needs Params::dt_sample and Params::seed. nt_unpadded must be a multiple of 128 (the
+    // Needs Params::seed. nt_unpadded must be a multiple of 128 (the
     // kernel's rule). The timescales are in seconds.
     //
     // Throws on whatever GpuTransform throws on, on variance_timescale or
@@ -87,7 +87,7 @@ struct BonsaiMaskFiller : public GpuTransform
     //
     //   intensity   shape (nbeams, nfreq, nt_padded). Filled in place on the first nt_unpadded
     //               samples; the postpadding is not touched.
-    //   rfi_mask    shape (nbeams, nfreq_rfi, nt_padded/32). Read only.
+    //   rfi_mask    shape (nbeams, nfreq_coarse, nt_padded/32). Read only.
     //
     // Throws if the context's beam_ids or t0 are unknown, or if t0 is not a multiple of 128.
     void launch_checked(ksgpu::Array<float> &intensity, ksgpu::Array<uint> &rfi_mask,

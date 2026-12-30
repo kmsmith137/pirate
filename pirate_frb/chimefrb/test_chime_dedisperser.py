@@ -67,7 +67,7 @@ from ..core import BumpAllocator, CudaStreamPool
 from ..kernels import GpuPeakFindingKernel, ReferencePfSquare
 from ..utils import atomic_print
 from .ChimeDedisperser import ChimeDedisperser, expand_pf_weights, normalized_mean_square, strided_pf_weights
-from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, random_nt_postpadding, make_params
+from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, merge_zones, random_nt_postpadding
 
 
 # sb_out tolerance (epsabs and epsrel, in the sense of ksgpu.assert_arrays_equal()): the default
@@ -183,7 +183,7 @@ def _run(config, nchunks, sophistication, rng, stream, verbose):
         """Returns (the toy transform that creates the weights, ChimeDedisperser, their chain, its context)."""
         G = (1, nfreq, 1, nt_in, nt_postpadding)
         cd = ChimeDedisperser(make_params(*G, config=config), **kwds)
-        source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+        source = ToyGlobalSource(make_params(*G, config=config), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
         chain = Pipeline([source, cd])
         return (source, cd, chain, make_context(chain))
 
@@ -377,7 +377,7 @@ def _assert_equal(a, b, name_a, name_b, axis_names, epsabs, epsrel):
 def _draw_config(rng, tspc_multiple=1):
     """A random config for the wired tests, and a number of chunks: returns (config, nchunks).
 
-    The config is small, float32, one beam, ring buffer on the GPU, with every kernel compiled
+    The config is small, float32, one frequency zone, one beam, ring buffer on the GPU, with every kernel compiled
     (gpu_valid).
 
     Every draw so far has had stage-2 dd_rank >= 3 (the registry's cdd2 kernels all do), and a chunk
@@ -391,9 +391,9 @@ def _draw_config(rng, tspc_multiple=1):
     """
 
     while True:
-        config = DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=2,
-                                                force_float32=True, no_host_mega_ringbuf=True,
-                                                single_beam=True, tspc_multiple=tspc_multiple)
+        config = merge_zones(DedispersionConfig.make_random(max_toplevel_rank=8, max_early_triggers=2,
+                                                            force_float32=True, no_host_mega_ringbuf=True,
+                                                            single_beam=True, tspc_multiple=tspc_multiple))
         plan = DedispersionPlan(config)
         if (min(int(p.dd_rank) for p in plan.stage2_dd_kernel_params) >= 3) and (int(config.time_samples_per_chunk) % 32 == 0):
             break
@@ -454,27 +454,27 @@ def _test_constructor_rejects(good_config, rng):
     """Checks that the constructor rejects a wrong geometry, and a bad config.
 
     The geometry is one other than the config's. The error for a bad config must list every problem. The
-    config has a random set of problems: float16, two beams, host ring-buffer segments, and stage-2
+    config has a random set of problems: float16, host ring-buffer segments, and stage-2
     dd_rank < 3.
 
-    The first three are mutations of a good config. dd_rank < 3 needs a config with small
+    The first two are mutations of a good config. dd_rank < 3 needs a config with small
     trees, drawn with gpu_valid=False (whose kernels need not be compiled: the check comes
     before any kernel is built), and half the time the mutations are applied to that instead.
 
     """
 
     G = _geometry(good_config)
-    for bad in ((2,) + G[1:], (1, 2*G[1]) + G[2:], G[:3] + (G[3] + 32, 0)):
-        _expect_raise(ValueError, ChimeDedisperser, make_params(*bad, config=good_config), match='dedispersion config')
+    for (exc, bad) in ((ValueError, (2,) + G[1:]), (RuntimeError, G[:3] + (G[3] + 32, 0))):
+        _expect_raise(exc, ChimeDedisperser, make_params(*bad, config=good_config), match='dedispersion config')
     if G[3] % 512:
         _expect_raise(RuntimeError, ChimeDedisperser, make_params(*G, config=good_config), normalized_mean_square=True, match='multiple of 512')
 
     base, expected = good_config, []
     if rng.uniform() < 0.5:
         for _ in range(100):
-            c = DedispersionConfig.make_random(max_toplevel_rank=6, max_early_triggers=2,
-                                               force_float32=True, no_host_mega_ringbuf=True,
-                                               single_beam=True, gpu_valid=False)
+            c = merge_zones(DedispersionConfig.make_random(max_toplevel_rank=6, max_early_triggers=2,
+                                                           force_float32=True, no_host_mega_ringbuf=True,
+                                                           single_beam=True, gpu_valid=False))
             if int(c.time_samples_per_chunk) % 32:
                 continue
             if min(int(p.dd_rank) for p in DedispersionPlan(c).stage2_dd_kernel_params) < 3:
@@ -483,12 +483,10 @@ def _test_constructor_rejects(good_config, rng):
 
     def _dtype(c):
         c.dtype = np.float16
-    def _beams(c):
-        c.beams_per_gpu = 2
     def _clag(c):
         c.max_gpu_clag = 0
 
-    mutations = {'dtype': _dtype, 'beams_per_gpu': _beams, 'host segments': _clag}
+    mutations = {'dtype': _dtype, 'host segments': _clag}
     config = base.clone()
     for (key, f) in mutations.items():
         if rng.uniform() < 0.5:
@@ -686,7 +684,7 @@ def test_normalized_mean_square_global(iteration=0, rng=None):
 
     G = _geometry(config)
     cd = ChimeDedisperser(make_params(*G, config=config), output_variance=True, normalized_mean_square=True)
-    source = ToyGlobalSource(make_params(*G), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
+    source = ToyGlobalSource(make_params(*G, config=config), {f'snrmap_weights_{i}': (shape, 'float32') for (i, shape) in enumerate(cd.wt_shapes)})
     chain = Pipeline([source, cd])
     ctx = make_context(chain)
 

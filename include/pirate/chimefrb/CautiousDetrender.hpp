@@ -27,8 +27,7 @@ namespace chimefrb {
 
 struct CautiousDetrender : public JointFitTransform
 {
-    // Needs all optional members of 'params': the splines, dt_sample, the seed, and the dedispersion config (for freq_range, which
-    // only matters if spectral_index is not 0).
+    // Needs the splines and Params::seed.
     //
     // n_out_timescale: time constant of the running averages, in seconds, positive.
     // mask_fill_variance_floor: 'floor' above, in (0, 1].
@@ -40,7 +39,7 @@ struct CautiousDetrender : public JointFitTransform
     const double n_out_timescale;
     const double mask_fill_variance_floor;
     const double spectral_index;
-    const std::pair<double,double> freq_range;   // (lowest, highest), in MHz. Channel 0 has the HIGHEST frequency.
+    const std::pair<double,double> freq_range;   // (lowest, highest), in MHz. Only matters if spectral_index is not 0
 
     // Derived in the constructor.
     const double kappa;           // rate of the running averages: 1 - exp(-32 dt_sample / n_out_timescale)
