@@ -1061,7 +1061,7 @@ void register_kernel_bindings(pybind11::module &m)
     // this way). Registered before GpuDedisperser, whose grouper=None default needs this type.
     // Holder: see GpuGrouperBase above.
     //
-    // Skipped: unpack_events() and to_event_list() (low-level, for the C++ tests), and the
+    // Skipped: unpack_events() and to_event_list() (low-level, for C++ callers), and the
     // members other than those of GpuGrouperBase.
     py::class_<GpuBowtieGrouper, GpuGrouperBase, py::smart_holder>(m, "GpuBowtieGrouper",
         "The bowtie grouper (include/pirate/GpuBowtieGrouper.hpp), on the GPU: a GpuGrouperBase\n"
@@ -1159,8 +1159,6 @@ void register_kernel_bindings(pybind11::module &m)
                "keep them until then.")
           .def("_check_ring_depths", &GpuBowtieGrouper::check_ring_depths,
                "For tests: GpuBowtieGrouper::check_ring_depths().")
-          .def_static("test_random", &GpuBowtieGrouper::test_random, py::call_guard<py::gil_scoped_release>(),
-               "Run one randomized test iteration (called via 'python -m pirate_frb test --gbg')")
           .def_static("time_selected", &GpuBowtieGrouper::time_selected, py::call_guard<py::gil_scoped_release>(),
                "Timing for a CHORD config (called via 'python -m pirate_frb time --gbg')")
     ;
@@ -1188,82 +1186,6 @@ void register_kernel_bindings(pybind11::module &m)
           .def_property("flush_nchunks",
                [](const PythonGrouper &self) { return self.flush_nchunks; },
                &PythonGrouper::set_flush_nchunks)
-    ;
-
-    // ReferenceBowtieGrouper: the CPU reference for GpuBowtieGrouper, bound as the oracle of a
-    // python test (test_offline_grouper, run by 'test --snrmap'). Test-only, so it has no page in
-    // the python class reference.
-    // process_batch() returns the events as numpy arrays (BowtieEvent isn't bound).
-    py::class_<ReferenceBowtieGrouper, std::shared_ptr<ReferenceBowtieGrouper>>(m, "ReferenceBowtieGrouper",
-        "CPU reference for GpuBowtieGrouper (include/pirate/GpuBowtieGrouper.hpp), for tests.\n"
-        "Constructor: ``ReferenceBowtieGrouper(plan, grouper_config=None)``, where the grouper\n"
-        "params are ``grouper_config``, or the plan's if None (as for GpuBowtieGrouper).\n\n"
-        "Attributes (read-only):\n\n"
-        "- ``flush_nchunks`` (int) -- the chunks of zeros that end the stream (as in\n"
-        "  GpuBowtieGrouper).")
-          .def(py::init([](const std::shared_ptr<DedispersionPlan> &plan, std::optional<GrouperConfig> grouper_config) {
-                   return std::make_shared<ReferenceBowtieGrouper> (plan, grouper_config ? *grouper_config : GrouperConfig());
-               }),
-               py::arg("plan"), py::arg("grouper_config") = py::none())
-          .def_readonly("flush_nchunks", &ReferenceBowtieGrouper::flush_nchunks)
-          .def("process_batch",
-               [](ReferenceBowtieGrouper &self, const std::vector<Array<float>> &coarse_snr,
-                  const std::vector<Array<uint>> &argmax_token, long ichunk, long ibatch,
-                  const Array<float> &out_coarse_snr_max)
-               {
-                   // The arguments are converted (with the GIL) before the body runs, and the
-                   // tuple is built after the GIL is reacquired.
-                   std::vector<BowtieEvent> events;
-                   {
-                       py::gil_scoped_release nogil;
-                       events = self.process_batch(coarse_snr, argmax_token, ichunk, ibatch, out_coarse_snr_max);
-                   }
-
-                   long n = events.size();
-                   Array<long> ibeam({n}, af_uhost);
-                   Array<float> snr({n}, af_uhost);
-                   Array<uint> token({n}, af_uhost);
-                   Array<long> itree({n}, af_uhost);
-                   Array<long> idm({n}, af_uhost);
-                   Array<long> it({n}, af_uhost);
-
-                   for (long i = 0; i < n; i++) {
-                       ibeam.data[i] = events[i].ibeam;
-                       snr.data[i] = events[i].snr;
-                       token.data[i] = events[i].argmax_token;
-                       itree.data[i] = events[i].itree;
-                       idm.data[i] = events[i].idm;
-                       it.data[i] = events[i].it;
-                   }
-
-                   return py::make_tuple(ibeam, snr, token, itree, idm, it);
-               },
-               py::arg("coarse_snr"), py::arg("argmax_token"), py::arg("ichunk"), py::arg("ibatch"),
-               py::arg("out_coarse_snr_max"),
-               "Process one batch, and return EVERY event it decides (not truncated to\n"
-               "``max_events_per_beam``), sorted by beam, then best first.\n\n"
-               "Calls must come in the order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ...\n"
-               "To end the stream, process ``flush_nchunks`` more chunks of zeros.\n\n"
-               "Parameters\n"
-               "----------\n"
-               "coarse_snr : list of numpy.ndarray\n"
-               "    One float32 host array per tree, of shape ``(beams_per_batch, ndm_out,\n"
-               "    nt_out)``. (Widen float16 data first: the conversion is exact.)\n"
-               "argmax_token : list of numpy.ndarray\n"
-               "    One uint32 host array per tree, of the same shape.\n"
-               "ichunk : int\n"
-               "    The chunk, counted from 0.\n"
-               "ibatch : int\n"
-               "    The batch within the chunk.\n"
-               "out_coarse_snr_max : numpy.ndarray\n"
-               "    A float32 host array of shape ``(beams_per_batch,)``, which gets each beam's\n"
-               "    largest finite positive S/N over the cells that the call decided (0 if none).\n\n"
-               "Returns\n"
-               "-------\n"
-               "tuple of numpy.ndarray\n"
-               "    ``(ibeam, snr, argmax_token, itree, idm, it)``, one element per event: the\n"
-               "    beam index (int64), S/N (float32), argmax token (uint32), tree (int64), DM row\n"
-               "    (int64), and global time column ``ichunk * nt_out + column`` (int64).")
     ;
 
     py::class_<GpuTreeGriddingKernel>(m, "GpuTreeGriddingKernel",

@@ -176,7 +176,7 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // beams_per_batch <= constants::cuda_max_y_blocks; ntrees <= constants::bowtie_max_trees;
     // and room in the GPU's sort key for the plan's time and DM ranges (which only fails for
     // configs far larger than CHORD). Called by GrouperConfig::validate() and by the
-    // constructors of both grouper classes. Throws on any failure.
+    // constructor. Throws on any failure.
     static BowtieGrouperParams validate_config(const GrouperConfig &grouper_config, const DedispersionPlan *plan = nullptr);
 
     // The largest dm_reach that the plan's DM seams allow: constants::bowtie_max_dm_reach, or less
@@ -225,8 +225,7 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // but the CALLER orders a batch's consecutive chunks on the GPU (same stream, or an event),
     // and reads the outputs once the stream has finished. There is no end of stream: a caller
     // who wants every event processes flush_nchunks chunks of zeros itself. Can't be mixed with
-    // process_batch() and flush() on one object (throws). Used by test_random() and
-    // time_selected().
+    // process_batch() and flush() on one object (throws). Used by tests and time_selected().
     void process_batch_raw(const FrbSnrMap &batch, const ksgpu::Array<ulong> &zeroed_scratch,
                            const ksgpu::Array<uint> &out_events, const ksgpu::Array<uint> &out_nevents,
                            const ksgpu::Array<float> &out_coarse_snr_max, cudaStream_t stream);
@@ -251,9 +250,6 @@ struct GpuBowtieGrouper : public GpuGrouperBase
     // reads, against a closed form. Throws if they differ. Returns false if the closed form doesn't
     // apply (some tree has too few rows).
     bool check_ring_depths() const;
-
-    // Static member function: runs one randomized test iteration.
-    static void test_random();
 
     // Static member function: timing for a CHORD-like config.
     static void time_selected();
@@ -351,60 +347,6 @@ protected:
     void _worker_main();
 
     void _on_stop(std::exception_ptr e) const override;
-};
-
-
-// CPU reference for GpuBowtieGrouper, written for readability rather than speed. It is
-// float32 only: inputs from a float16 dedisperser must be converted by the caller (the
-// conversion is exact). Persistent state is allocated in the constructor.
-struct ReferenceBowtieGrouper
-{
-    // As for GpuBowtieGrouper: the grouper params are 'grouper_config', or the plan's if that is
-    // empty.
-    ReferenceBowtieGrouper(const std::shared_ptr<DedispersionPlan> &plan, const GrouperConfig &grouper_config = GrouperConfig());
-
-    // Inputs (host, length ntrees): coarse_snr[itree], argmax_token[itree] with shape
-    // (beams_per_batch, ndm_out, nt_out). Returns EVERY event decided in this call (not
-    // truncated to max_events_per_beam), sorted by beam and then best first, and writes each
-    // beam's coarse_snr_max (see "COARSE SNR MAX" in the GpuBowtieGrouper comment) to
-    // 'out_coarse_snr_max', a host array of shape (beams_per_batch,). Calls must come in the
-    // order (ichunk, ibatch) = (0,0), (0,1), ..., (1,0), ... (throws otherwise). To end the
-    // stream, the caller processes flush_nchunks more chunks of zeros, as
-    // GpuGrouperBase::flush() does.
-    std::vector<BowtieEvent> process_batch(const std::vector<ksgpu::Array<float>> &coarse_snr,
-                                           const std::vector<ksgpu::Array<uint>> &argmax_token,
-                                           long ichunk, long ibatch,
-                                           const ksgpu::Array<float> &out_coarse_snr_max);
-
-    // ------------------------  Members  ------------------------
-
-    std::shared_ptr<DedispersionPlan> plan;
-    long max_events_per_beam = 0;   // K, from the grouper params
-    double snr_threshold = 0;       // from the grouper params
-    long flush_nchunks = 0;         // same as GpuGrouperBase::flush_nchunks
-    long ntrees = 0;
-    long total_beams = 0;
-    long beams_per_batch = 0;
-    long nbatches = 0;
-    std::shared_ptr<BowtieGrouperGeometry> geometry;
-
-    // History: for each tree, the last 'nhist[itree]' chunks of coarse_snr and argmax_token,
-    // with shape (total_beams, ndm_out, nhist[itree] * nt_out), oldest column first.
-    std::vector<long> nhist;
-    std::vector<ksgpu::Array<float>> hist_coarse_snr;
-    std::vector<ksgpu::Array<uint>> hist_argmax_token;
-
-    long next_seq_id = 0;   // (ichunk * nbatches + ibatch) of the next process_batch() call
-
-    // Helper for process_batch(): shifts the batch's history by one chunk, appending 'coarse_snr'
-    // and 'argmax_token'.
-    void _shift_history(const std::vector<ksgpu::Array<float>> &coarse_snr,
-                        const std::vector<ksgpu::Array<uint>> &argmax_token,
-                        long ibatch);
-
-    // Helper for process_batch(): returns the events decided in call (ichunk, ibatch), and
-    // writes each beam's coarse_snr_max.
-    std::vector<BowtieEvent> _decide(long ichunk, long ibatch, const ksgpu::Array<float> &out_coarse_snr_max) const;
 };
 
 
