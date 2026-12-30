@@ -829,7 +829,7 @@ since $n''$ is only needed at good samples and $n'$ at masked ones: $n'' = M\eps
   ({\em Proof:} at good samples, the first fit only subtracts a baseline, which the second fit would remove anyway, by
   Lemma~1(b).) So $N$ can be estimated from the residual of a first fit with other weights, and the fit with weights
   $MN^{-1}$ can then run on that residual. This assumes that both fits use the same modes. If the solver drops different
-  modes in the two fits, there can be a small error (\S\ref{sec:bd_mismatch}).
+  modes in the two fits, there can be a small error (\S\ref{sec:bd_dropped}).
 \item {\em Block boundaries.} Theorem~E is about a single fit. In a real-time search, each time block has its own fit, and a
   dispersion track can cross several blocks. Then the variance can depend on the mask near a block boundary. The effect
   is a few tenths of a percent or less, if the fits of consecutive blocks overlap as in \S\ref{sec:jd_window}
@@ -1313,22 +1313,17 @@ frequency splines, 6 intervals & $N_b = 14$ & $3\times10^{-6}$ & $2\times10^{-7}
 \end{tabular}
 \end{center}
 
-{\bf Why these cutoffs.} A smaller cutoff leaves less of the baseline (c), but it allows larger coefficients (b), whose sum is then less precise in float32. In
-one test, $\varepsilon_a = 10^{-12}$ left 0.9 noise rms of a baseline, instead of 0.02. For $G_b$, which is factored in float32, the pivots have errors of about $10^{-7}$, and the cutoff must
-be far above that. $G_a$ is factored in float64 (\S\ref{sec:jd_numerics}), and can have a smaller one. This helps: in a difficult case, the error of the output went from $10^{-3}$ to $6\times10^{-5}$
-of the noise rms, when we reduced $\varepsilon_a$ from $3\times10^{-6}$ to $10^{-6}$.
+{\bf Why these cutoffs.} A smaller cutoff leaves less of the baseline (c), but it allows larger coefficients (b), whose sum is then less precise in float32. For example (with the test cases of
+\S\ref{sec:bd}), $\varepsilon_a = 10^{-8}$ instead of $10^{-6}$ leaves 0.5 noise rms of a baseline in {\tt staircase}, instead of 0.07. And $\varepsilon_a = 10^{-10}$ leaves 7 in {\tt few\_good\_samples\_1}, instead of 0.1.
+For $G_b$, which is factored in float32, the pivots have errors of about $10^{-7}$, and the cutoff must be far above that. $G_a$ is factored in float64 (\S\ref{sec:jd_numerics}), and can have a smaller one.
 
 {\bf Why the rule is not simpler.} With a cutoff on the pivot $c_j$ alone, many harmless-looking pivots can together give coefficients of
 $10^8$. And if column $j$ is dropped, instead of the one that the others can best replace, then too much of the baseline is left.
 
 {\bf What it means for the data.} Typically, a spline is dropped in a channel with 3 to 16 good samples in a node interval, next to a gap. It would mostly
-have fitted the {\em noise} of these few samples. Without it, the noise stays in the output. Both are valid projections, but at such samples the output
-can differ from the one of an exact fit by several times the noise rms (\S\ref{sec:bd_dropping}).
+have fitted the {\em noise} of these few samples. Without it, the noise stays in the output (\S\ref{sec:bd_dropped}).
 
-{\bf Where the guarantee ends.} The third sweep is the last one. If there is still a violation at column $j$, then this column is skipped, even if some $|y_m|$ are much
-larger than 1. Then (c) doesn't hold. This can happen in channels with few good samples in the whole window. In a test of the kernels, 2400 mask channels had only 8 or 16 good samples, and 12 of
-them kept more than 0.05 noise rms of their baseline, up to about 3. A copy of the rule in numpy finds the same 12 channels. Without a limit on the number of sweeps, it leaves at most
-0.04. In 27 real blocks (15 of them difficult), 23 mask channels have less than 25 good samples. According to the numpy copy, none of them keeps more than 0.002.
+{\bf Where the guarantee ends.} (c) doesn't hold if the third sweep, which is the last one, still finds a violation. This is a known problem in channels with very few good samples (\S\ref{sec:bd_sweeps}).
 
 \subsection{Precision}
 \label{sec:jd_numerics}
@@ -1389,25 +1384,19 @@ name & value & meaning \\
 
 {\bf The tolerance.} $S$ has many null directions: the products $\phi_k(f)\,\psi_j(t)$, which belong to both families. In exact arithmetic, CG never moves
 along them. But in float32, $r$ consists mostly of rounding errors after some iterations, when $\rho$ is about $10^{-5}$. Then the direction $p$ has large parts in the null
-space, $p^T S p$ becomes tiny, the step $\alpha$ explodes, and $a$ and $b$ get huge parts that should cancel, but don't in float32. For example, in one hard case
-the error of the output was $4\times10^{-5}$ of the noise rms after 6 iterations, and $1.8\times10^{-2}$ after 10. So {\em CG must stop in time, not for speed, but to be
-correct}. More iterations ``to be safe'' are not safe. A tolerance of $10^{-5}$ would leave less of the baseline in some difficult cases (\S\ref{sec:bd_leaks}), but it can't be
-reached if the channels have large offsets.
-
-In real data, few iterations are needed. In 2161 blocks with the weights of the {\tt aspirational} pipeline, the median is 3, 95\% need at most 6, and the largest number is 24. In 1.9\%
-of the blocks, CG stopped before it had converged.
+space, $p^T S p$ becomes tiny, the step $\alpha$ explodes, and $a$ and $b$ get huge parts that should cancel, but don't in float32. For example, in simulated data with an
+ordinary mask, the error of the output is $2\times10^{-6}$ of the noise rms after 2 iterations, and would be $3\times10^{-4}$ after 5. So {\em CG must stop in time, not for speed, but to be
+correct}. More iterations ``to be safe'' are not safe. A tolerance of $10^{-5}$ would leave less of the baseline in some cases (\S\ref{sec:bd_converged}), but it can't be
+reached if the channels have large offsets. In ordinary data, 2 to 4 iterations are enough (\S\ref{sec:bd_early}).
 
 {\bf The guard.} In exact arithmetic, the ratio $p^T S p / p^T G_b p$ is between 0 and 1 (Proposition A(a)). If it is small, the data hardly
-constrain the direction $p$, and the step is large. This happens in strong RFI. In blocks with less than about 35\% good
-samples, the exact fit needs 40 to more than 250 iterations. But float32 CG starts to diverge after 8 to 14, at $\rho = 0.003$ to $0.008$. The ratio then falls from
-0.05 to below $10^{-3}$ in about 3 iterations, while $\rho$ grows tenfold. If the guard is at 0.03, CG stops near the smallest $\rho$. With a guard at
-$10^{-3}$, it depended on rounding whether such a fit ended above or below the limit for a failure. About 3 of 9328 blocks were lost for this reason, although their
-errors were small. With 0.03, there was no failure in 4392 repeated fits of the hard blocks. The price is that 23 of 18656 fits
-which would have converged stop early, at $\rho < 0.006$. In ordinary data, the guard doesn't matter. (The smallest ratio in 3000 fits was 0.13, with an earlier version of the kernels.) More iterations are no cure: they make it worse.
+constrain the direction $p$, and the step is large. With few good samples, this is the first sign that CG diverges (\S\ref{sec:bd_early}). In the blocks for which we chose the guard, the ratio fell from
+0.05 to below $10^{-3}$ in about 3 iterations, while $\rho$ grew tenfold. With a guard at $10^{-3}$, it depended on rounding whether such a fit ended above or below the limit for a failure. About 3 of 9328
+blocks were lost for this reason, although their errors were small. With 0.03, there was no failure in 4392 repeated fits of these blocks. The price is that some fits stop earlier than necessary. In ordinary data, the guard doesn't matter.
 
 {\bf Nothing to solve.} If the time fit alone explains the data (for example, if no sample is good), then $r_0$ consists of rounding errors, and CG would break
-down on it, although the result is right. Data with noise have a ratio $(\rho_0 / v^T G_b^- v)^{1/2}$ of $10^{-3}$ or more, and rounding errors about $10^{-6}$. (If the offsets of
-the channels were more than 1000 times the noise rms, then the ratio would be too small, and there would be no frequency fit. We don't know real data like this.)
+down on it, although the result is right. Data with noise have a ratio $(\rho_0 / v^T G_b^- v)^{1/2}$ of $10^{-3}$ or more, and rounding errors about $10^{-6}$. (This is
+not true if the channels have huge offsets, see \S\ref{sec:bd_rounding}.)
 
 {\bf The iteration limit.} All iterations are launched, whether they are needed or not, since the CPU doesn't wait for the GPU. The kernels of a beam
 that has stopped return at once. With the weights of the {\tt aspirational} pipeline and few good channels, a fit can still be converging after 16
@@ -1543,7 +1532,7 @@ and by $2\times10^{-5}$ at 1024. We also ran a complete pipeline with a float64 
 SNRs changed by $3\times10^{-4}$ (rms).
 
 {\bf Difficult blocks.} With few good samples, and with some unusual masks, the errors are much larger, and not every such case is flagged. This is the subject of
-\S\ref{sec:bd}. The command {\tt pirate\_frb cfrb fit\_cases} runs a list of these cases, and prints how large the errors are.
+\S\ref{sec:bd}.
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
@@ -1683,7 +1672,7 @@ failure in fit 2, $V$ and $W$ have already been updated, and are kept. The RFI m
 
 {\bf What is special.}
 \begin{itemize}
-\item Fit 2 works on the residual of fit 1. This makes no difference (``Detrending twice'' in \S\ref{sec:proj_fill}), except if fit 1 removes a spline that fit 2 drops (\S\ref{sec:bd_mismatch}).
+\item Fit 2 works on the residual of fit 1. This makes no difference (``Detrending twice'' in \S\ref{sec:proj_fill}), except if fit 1 removes a spline that fit 2 drops (\S\ref{sec:bd_dropped}).
 \item Fit 3 is sequential because it must not fail. It has no mask, and $W$ is nearly constant in time. So it is nearly the same as a joint fit.
 \item In channels at the lower limit, the variance of $\hat z$ is not exactly $V$. The weight 0 would avoid this, but then $W$ would jump. The error is confined to
  these channels (Proposition~R(b)). In a small example (64 channels, one or two nearly dead), it was at most 0.4\% of the variance of a sum over 8 channels.
@@ -1732,345 +1721,188 @@ is no loss at any DM or width.
 \section{Numerical pitfalls}
 \label{sec:bd}
 
-{\bf This section will be rewritten.} It is about an earlier state of the code, but most of it still applies. Some names have changed: {\tt GpuJointDetrender} is now
-{\tt JointDetrender} without weights, ``valid'' samples are good samples, and ``modes'' are splines. ``Chain b'' and ``07b'' are an earlier version of the pipeline {\tt
-pipeline\_fake\_bonsai\_joint\_detrender.yml}, whose ``inner'' detrender is the one inside the RFI removal. ``K2'' to ``K6'' are the steps in which the kernels were written.
-The guard was at $10^{-3}$ (it is 0.03 now, \S\ref{sec:jd_stop}).
-
-The section lists cases where the numerics of the joint fit break down, or where the output of a detrender departs noticeably from the theory, with a recipe to reproduce each. All
-recipes were run on 2026-12-21, at pirate's commit dad35fe0, or later. Older numbers are in parentheses where they differ.
-
+In ordinary data, the fit is very accurate: the largest error of any sample is about $2\times10^{-4}$ of the noise rms. This section is about masks for which it is much
+worse.
 \begin{center}
 \small
-\begin{tabular}{l p{0.38\textwidth} l p{0.17\textwidth} p{0.17\textwidth}}
+\begin{tabular}{l l l l l}
 \toprule
-\S & what & flagged? & where seen & size (noise rms 1) \\
+\S & what goes wrong & size (noise rms = 1) & flagged? & status \\
 \midrule
-\ref{sec:bd_stair} & staircase and diagonal-band masks: no convergence in 16 iterations & yes & synthetic & leak 0.1--0.15 \\
-\ref{sec:bd_leaks} & linked blocks, sparse channels, groups at interval edges & {\bf no} & synthetic & leak up to 0.34 \\
-\ref{sec:bd_amplify} & flagged beams amplify the data & yes & synthetic & $\|{\rm out}\|$ up to $7.5\,\|{\rm in}\|$ \\
-\ref{sec:bd_real} & slow launches on real data & yes & 8 of 17,528 launches & rms up to 1.51 of typical \\
-\ref{sec:bd_floor} & tolerance at the float32 floor: false alarms & yes & 11 of 17,528 launches & output fine \\
-\ref{sec:bd_dropping} & dropped modes against the exact projection & no & RFI-episode blocks & up to 4 at single samples \\
-\ref{sec:bd_mismatch} & fit 2 drops a mode that fit 1 removed: the mask is visible & no & synthetic & variance $\times$ 0.6--1.7 at single samples \\
-\ref{sec:bd_diverge} & divergence when CG is not frozen & -- & prevented by the freeze & $10^{-5} \to 10^{-2}$ \\
-\ref{sec:bd_hist_f32} & FIXED: float32 time Gram matrices and factor & -- & synthetic & was up to 17 \\
-\ref{sec:bd_hist_basis} & FIXED: frequency basis next to the nodes & -- & synthetic & was up to 62 \\
+\ref{sec:bd_early} & the solver stops before it has converged & 0.3 at single samples, 0.06 in sums & yes & open \\
+\ref{sec:bd_converged} & it has converged, but not well enough & 0.04 of a baseline is left & no & open \\
+\ref{sec:bd_dropped} & splines are dropped & 3 at single samples (noise) & no & by design \\
+\ref{sec:bd_sweeps} & three sweeps are not enough for this & 4 of a baseline is left & not always & open \\
+\ref{sec:bd_rounding} & rounding errors near convergence & harmless & yes & handled \\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\subsection{How to run the recipes}
-\label{sec:bd_setup}
+{\bf Test cases.} Names in typewriter are cases of the command {\tt pirate\_frb cfrb fit\_cases}. It runs our kernels on simulated data of CHIME's size, and prints a
+table. The masks {\tt few\_good\_samples\_1} to {\tt \_6} are final RFI masks of difficult blocks, and the others are synthetic. (The source file {\tt fit\_cases.py} says how they are made.) We also use
+real data: three ordinary blocks, six difficult ones, and eight blocks with a simulated bright source or with artificial gaps. The weights are inverse noise variances (nearly, in the real blocks).
 
-The recipes, their logs and a fuller write-up are in \texttt{detrending\_notes/recipes/} ({\tt RECIPES.md} there).
-They use these shell variables:
-\begin{footnotesize}
-\begin{verbatim}
-ALT=/home/kmsmith/ch/alt2; PY=$ALT/.venv/bin/python
-export OMP_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 MKL_NUM_THREADS=8
-R=/home/kmsmith/ch/scratch/detrending_notes/recipes      # recipes written or copied for these notes
-JD=/home/kmsmith/ch/scratch/joint_detrender_pirate       # the port to pirate (steps K2-K6)
-POC=/home/kmsmith/ch/scratch/spline_detrender_poc        # the proof of concept (its own cupy kernels)
-export CAP=/scratch/kmsmith/detrending_notes/k4cap       # capture of chain b's inputs (15 GB, local)
-\end{verbatim}
-\end{footnotesize}
-Scripts that use pirate run from {\tt cd \$ALT} with {\tt \$PY -I}. Two of them, {\tt k4\_chain\_b.py} and {\tt chain\_b\_light.py},
-need a source tree of pirate at commit 90dde5fd, since the class that runs a chain, and the yaml files, have changed since then. The proof-of-concept scripts use {\em its own}
-kernels (CHORD-like geometry: 32768 channels, 2048 mask channels, a 3072-sample window of which 2048 are output, 14
-time and 16 frequency coefficients), not pirate's; pirate recipes use CHIME's geometry (16384 or 1024 channels,
-\S\ref{sec:jd_overview}). Some scripts need the capture {\tt \$CAP}; it is remade in 21 s by
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I $R/k5/k4_chain_b.py $CAP
-\end{verbatim}
-\end{footnotesize}
-which runs chain b (up to its mask filler) on 12 ``trace'' blocks and 3 runs of 3 consecutive blocks, from
-six CHIME beams, and saves each joint detrender's inputs and outputs. ``Leak'' is the largest output sample
-when the input is an in-model baseline with no noise (it should be 0), in units of the noise rms, with channel
-offsets of 7 noise rms.
+{\bf Two kinds of error.} We compare three fits: that of the kernels; the exact one, in float64; and a fit in float64 that drops the same splines as the kernels. The difference between the
+first and the third is the error of the {\em solver}. The difference between the third and the exact fit is the effect of the {\em dropped} splines.
 
-{\bf Run-to-run noise.} The kernels sum with float atomics (\S\ref{sec:jd_numerics}), so repeated runs differ at
-the level of float32 rounding, and unconverged (flagged) beams amplify that. Compare numbers for flagged cases to a
-factor 2, converged ones to about 10\%.
+\begin{center}
+\small
+\begin{tabular}{l r r l l l l l}
+\toprule
+ & good & & & & solver: & dropped: & iterations \\
+case & samples & iterations & stopped by & leak & sample / sum & sample / sum & in float64 \\
+\midrule
+{\tt easy} & 63\% & 2 & converged & 0.004 & 0.0001 / 0 & 0 & 6 \\
+{\tt staircase} & 50\% & 20--24 & guard & 0.07 & 0.11 / 0.001 & 2.2 / 0.010 & 92 \\
+{\tt coarse\_staircase} & 46\% & 9--15 & guard & 0.29 & 0.05 / 0.005 & 1.7 / 0.0001 & $>$ 200 \\
+{\tt diagonal\_band} & 8\% & 17--21 & guard & 0.09 & 0.14 / 0.004 & 3.2 / 0.027 & $>$ 200 \\
+{\tt few\_good\_samples\_1} & 13\% & 14--18 & guard & 0.17 & 0.30 / 0.007 & 2.0 / 0.004 & $>$ 200 \\
+{\tt few\_good\_samples\_2} & 17\% & 18--27 & guard & 0.03 & 0.05 / 0.001 & 1.2 / 0.001 & 109 \\
+{\tt few\_good\_samples\_3} & 23\% & 16--27 & guard & 0.14 & 0.06 / 0.002 & 1.5 / 0.011 & $>$ 200 \\
+{\tt few\_good\_samples\_4} & 33\% & 10--20 & guard & 0.03 & 0.03 / 0.002 & 0 & 44 \\
+{\tt few\_good\_samples\_5} & 37\% & 7--15 & guard & 0.03 & 0.01 / 0.002 & 0 & 31 \\
+{\tt few\_good\_samples\_6} & 38\% & 13--20 & guard & 1.8 & 0.07 / 0.003 & 1.8 / 0.007 & $>$ 130 \\
+{\tt linked\_blocks} & 50\% & 2 & converged & 0.04 & 0.001 / 0.0001 & 1.1 / 0 & 5 \\
+{\tt interval\_edges} & 20\% & 6 & converged & 0.04 & 0.001 / 0.0001 & 1.7 / 0.33 & 17 \\
+{\tt sparse\_channels} & 72\% & 3 & guard & 3.8 & \multicolumn{2}{l}{2.6 / 0.004 (together)} & 7 \\
+{\tt large\_offsets} & 63\% & 2--3 & guard & 0.006 & 0.001 / 0.001 & 0 & 5 \\
+\bottomrule
+\end{tabular}
+\end{center}
+``Leak'': the data are a baseline without noise (offsets of 7 noise rms, splines of 3), and this is the largest sample that is left. The other errors are for data with noise. ``Sample'' is the
+largest error of a single sample. ``Sum'' is the error (rms) of the weighted sum over 1/8 of the band, relative to the noise of this sum, in the worst of the 8 parts. ``0'' means less than
+$10^{-4}$, or that no spline is dropped.
 
-\subsection{Staircase and diagonal-band masks}
-\label{sec:bd_stair}
+\subsection{The solver stops before it has converged}
+\label{sec:bd_early}
 
-{\bf What happens.} Masks whose edge runs diagonally through the (frequency, time) plane make the time and frequency
-spline spaces nearly parallel in many directions: $\mu$ of Proposition~A is tiny, and CG does not reach the
-tolerance in 16 iterations, in any precision ({\tt band200} not even in 150). The beam is flagged ``slow'', and the
-iterate where it stopped leaks 0.1--0.4 noise rms at single samples. The masks, with $F$ the mask channel and $t$ the
-sample: {\tt stair}, valid where $t > sF$ (the diagonal crosses the block); {\tt stair\_steps}, the same in coarse
-steps; {\tt band200}, valid where $|t - sF| < 200$.
+{\bf What happens.} If few samples are good, or if they form an unusual pattern, then the two families of splines are nearly parallel on the good samples ($\mu$ in Proposition~A is tiny), and
+CG converges slowly. In float64, the difficult real blocks need between 24 and more than 400 iterations. In float32, CG can't go on for so long, since the rounding errors
+grow. An example is {\tt few\_good\_samples\_4}. Without the guard, float32 follows float64 for about 24 iterations, down to $\rho = 3\times10^{-5}$. Then
+$\rho$ rises again, to $10^{-2}$ after 36. The guard has to stop CG before this happens, and it stops this fit after 14.
 
-{\bf Recipe (pirate's kernels).} K2's script, from a copy whose helper uses the current class name:
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I $R/k2/synth.py              # 16384/1024 channels, 25 s
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I $R/k2/synth.py 1024 1024    # 3 s
-\end{verbatim}
-\end{footnotesize}
-4 beams of pure baseline, empty lookback. Expected (largest leak over the 4 beams): at 16384/1024, {\tt stair}
-0.102, {\tt stair\_steps} 0.152, {\tt band200} 0.146, all 4 beams flagged after 16 iterations; at 1024/1024, 0.069,
-0.109 and 0.078 (not every beam flagged). Output exactly 0 at masked samples.
+{\bf How large it is.} In the difficult real blocks, the error of the solver is 0.0025 (rms) and 0.3 at the worst sample. But neighboring samples have similar errors. So it
+averages out less than the noise: for sums over 1/8 of the band and 64 samples, it is up to 2\% of the noise, and up to 6\% in the blocks with artificial gaps. After the detrending, there is less noise in such a sum. Compared to
+what is left of it, the error in a subband of our search is 7\% in the hardest real block, and up to 24\% with artificial gaps. The sum over the full band is better, with an error of at most 2\% of the noise.
 
-{\bf Recipe (proof of concept, 10 baseline draws).}
-\begin{footnotesize}
-\begin{verbatim}
-cd $POC/gpu; . ../verify/env.sh; export CUDA_VISIBLE_DEVICES=0
-$PY eps_study.py draws 10 stair stair_steps band200 two_blocks_linked edge_groups_busy sparse   # 15 s
-\end{verbatim}
-\end{footnotesize}
-Expected: {\tt stair} 0.15, {\tt stair\_steps} 0.071, {\tt band200} 0.29--0.32 (0.16 in the original run;
-run-to-run noise), all draws flagged.
+{\bf On which data.} What matters most is how many samples are good. (About 52\% is normal for CHIME.) In 2161 blocks of real data, with the weights of the {\tt aspirational} pipeline:
+\begin{center}
+\small
+\begin{tabular}{l r r r r}
+\toprule
+good samples & blocks & iterations: median & largest & stopped before convergence \\
+\midrule
+more than 50\% & 1859 & 3 & 9 & none \\
+40 to 50\% & 250 & 4.5 & 18 & 1\% \\
+35 to 40\% & 17 & 13 & 18 & 47\% \\
+less than 35\% & 35 & 15 & 24 & 86\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+So this is rare in our data, but in strong RFI it is the rule.
 
-\subsection{Unflagged leaks: linked blocks, sparse channels, groups at interval edges}
-\label{sec:bd_leaks}
+{\bf What protects us.} The guard keeps the errors from growing further. If $\rho > 0.01$ in the end, then the fit has failed, and the block is masked (\S\ref{sec:jd_stop}).
+Otherwise, the result is used as it is. The fit is flagged, and {\tt manifest.json} has a list of these blocks.
 
-{\bf What happens.} Some masks converge too slowly for the tolerance to remove every bit of baseline, yet reach it
-within 16 iterations, so the beam is {\em not} flagged and the flag cannot catch the leak. The leaks of the first two masks below fall below
-$10^{-3}$ when float64 CG is run to convergence, so they come from the stopping tolerance, not from rounding. With pirate's kernels, the leak of the third one ({\tt
-sparse}) has another reason: the rule for dropping splines, in channels with few good samples (\S\ref{sec:jd_dropped}). The masks: {\tt
-two\_blocks\_linked}, two blocks of channels valid in different halves of the window, joined by 20 samples in each of
-two mask channels; {\tt edge\_groups\_busy}, a busy real mask plus, below each frequency node, 3 mask channels valid
-2\% of the time and the next 57 dead; {\tt sparse}, channels with only a few valid samples.
+{\bf How to reproduce it.} {\tt few\_good\_samples\_1} to {\tt \_6}, {\tt staircase}, {\tt coarse\_staircase}, {\tt diagonal\_band}. For other masks and real data, there is the option {\tt --window FILE}.
 
-{\bf Recipe (proof of concept).} The {\tt eps\_study.py draws} command of \S\ref{sec:bd_stair}. Expected largest
-leak over 10 draws: {\tt two\_blocks\_linked} 0.34 (3 of 10 draws above 0.1, all unflagged), {\tt edge\_groups\_busy}
-0.11 (2 of 10, unflagged), {\tt sparse} 0.28 (9 of 10 above 0.1, unflagged; 0.36 with
-{\tt eps\_study.py sparse}).
+{\bf Ideas for a cure.} We tried two. (1) A guard of 0.003 instead of 0.03. This is much better in some blocks: one of them (whose mask is {\tt few\_good\_samples\_6}) then converges
+after 63 iterations. In others, it is worse: the hardest real block failed in 34 of 40 runs. (2) A second fit, to the output of the first one. Here, it gains little, mostly less than a factor of 2. We haven't tried
+float64 in a part of the iteration, a better preconditioner, or to go back to the iteration with the smallest $\rho$ if CG diverges.
 
-{\bf With pirate's kernels} the same masks at CHIME geometry are milder: {\tt synth.py}'s {\tt two\_blocks\_linked}
-leaks $9.5\times10^{-3}$ (16384/1024) and $8.5\times10^{-4}$ (1024/1024), unflagged after 2 iterations; a version
-split in the middle of a node interval, as in the proof of concept, leaks $2.7\times10^{-2}$ against the kernels'
-algorithm run in float64:
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I -B $R/k2/gram_check.py --gate   # needs $CAP; 34 s; prints PASS
-\end{verbatim}
-\end{footnotesize}
+\subsection{The solver has converged, but not well enough}
+\label{sec:bd_converged}
 
-{\bf Possible cures, not done.} A tolerance of $10^{-5}$ lowers most of these leaks by a factor 2--5 for 1--2 more
-iterations ({\tt slow} 0.061 $\to$ 0.012, {\tt sparse} 0.28 $\to$ 0.10 in the proof of concept), but sits below the
-float32 floor when offsets are large (\S\ref{sec:bd_floor}). For {\tt sparse}, masking channels with fewer than about
-100 valid samples in the window (0.03\% of the samples) looks sufficient: all other channels then err by at most
-$4.6\times10^{-3}$. Not tried in the solver.
+{\bf What happens.} CG stops at $\rho = 3\times10^{-5}$. This limits the residual, but not the error, which can be larger by $\mu^{-1/2}$ (\S\ref{sec:jd_solver}). So if $\mu$ is small, then a visible part of the
+baseline is left, although the fit has converged after a few iterations. {\em Nothing is flagged, and no counter shows it.}
 
-\subsection{Flagged beams can amplify}
-\label{sec:bd_amplify}
+{\bf How large it is.} 0.04 noise rms are left of a baseline of about 10. It is proportional to the size of the baseline.
 
-{\bf What happens.} In exact arithmetic every CG iterate is nonexpansive (Corollary of Proposition~A), but a flagged
-beam has stopped on a float32 iterate that may not be. The unit test's calibration on extreme small masks found
-flagged beams whose output 2-norm is up to 3.2 times that of the input (70 of 219,000 flagged beams above 1), and
-single samples up to 4.5 times the baseline. A later run with more seeds found ratios up to 7.5
-(the table in \S\ref{sec:jd_stop}). On real data no flagged output at 16384 channels was abnormal (\S\ref{sec:bd_real}).
+{\bf On which data.} In the ordinary real blocks, at most 0.008 is left of the same baseline. In the difficult blocks in which all fits had converged, it is up to 0.14.
 
-{\bf Recipe.} The calibration run (deterministic; reproduces K3's log line by line):
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I $R/k3/calib_edge.py 1000 36 \
-    /scratch/kmsmith/detrending_notes/calib_edge_s36.json
-\end{verbatim}
-\end{footnotesize}
-(66 s; a copy of {\tt \$JD/k3/scripts/calib\_edge.py}). Expected summary line: {\tt band ... expand max 3.176 (flagged
-3.176, baseline beams 0.191)}. The maximum is draw 595: a {\tt band} mask (a diagonal band about 10 samples wide) on
-48 channels with one channel per mask channel, $h = 32$, $N_u = N_p = 32$ (a 64-sample window with an empty
-lookback), 2 frequency intervals, 15.5\% valid. All 288 beams are flagged and 34 have a ratio above 1; the worst is a
-white-noise beam, flagged by the guard after 11 iterations. A minimal reproducer of that one draw (1.8 s):
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I $R/k3/repro_amplify.py
-\end{verbatim}
-\end{footnotesize}
-prints the mask and ``largest 2-norm ratio 3.1763 at beam 96''; on the same mask with 1024 fresh noise beams the
-largest ratio is 2.44 (96 beams above 1, all flagged), so the effect belongs to the mask and the unconverged iterate,
-not to one noise draw. (K3's notes describe the mask as ``6--7 intervals over 7--8 mask channels'', which is seed 35's
-worst draw, ratio 2.37.)
+{\bf What protects us.} Only the tolerance.
 
-{\bf What is done about it.} The failure rule (\ref{eq:jd_failed}): on 624,384 beams with such masks, every beam that
-amplified had a relative residual above 0.4, far above the threshold of $10^{-2}$. The block then counts as masked (\S\ref{sec:jd_stop}).
+{\bf How to reproduce it.} {\tt linked\_blocks} and {\tt interval\_edges}, column ``leak''.
 
-\subsection{Slow launches on real data}
-\label{sec:bd_real}
+{\bf Ideas for a cure.} We tried two. (1) A tolerance of $10^{-5}$ reduces the leak by a factor of 4 to 20, for at most one more iteration. But rounding errors are of this size, so more fits are flagged without a reason. (2) A second fit, to
+the output of the first one, is much better: the leak falls to 0.001 in {\tt interval\_edges} and to 0.0002 in {\tt linked\_blocks}, and in ordinary real blocks the error of the solver becomes 10 times smaller. In exact
+arithmetic, it would change nothing (``Detrending twice'' in \S\ref{sec:proj_fill}). It would cost about as much time as the first fit.
 
-{\bf What happens.} On 19 CHIME beams (17,528 launches, both positions, prelude included), 8 launches did not reach
-the tolerance in 16 iterations: beams 1119 and 2119 of B0458+46 at block 85 (an RFI episode; 16384 channels, data and
-prelude), and beam 1161 of B0402+61 at its last two blocks, 412 and 413 (56--64\% masked; both positions). A float64
-solver also needed more than 16 iterations (18--37) to reach $3\times10^{-5}$ on exactly these launches. All but two flagged outputs look normal; at 1024
-channels, beam 1161's two outputs have 1.29 and 1.51 times the beam's typical output rms (the blocks before:
-1.01--1.05; the same blocks at 16384 channels: 1.02, 1.00). That output feeds only the clippers inside the {\tt
-RfiMaskPipeline}, and the masks there agree with the float64 solver's. Whether the excess is the unconverged
-iterate or the data was not separated: no converged float64 solve of those two windows exists.
+\subsection{Splines that are dropped, by design}
+\label{sec:bd_dropped}
 
-{\bf Recipe.} K5's per-launch records:
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; $PY -I $R/k5/flagged_records.py
-# (reads /mnt/cs00/data/kmsmith/joint_detrender_runs/_records/)
-\end{verbatim}
-\end{footnotesize}
-(record index $g$ counts the prelude first: beam 1161's data blocks 412--413 are $g$ = 610--611; expected inner rms
-1.293 and 1.508, 16 iterations, flagged slow). Chain b on the last 10 blocks alone (no prelude, fresh state; 13 s,
-700 MB read from cs00):
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I $R/k5/chain_b_light.py run \
-    /mnt/cs00/data/kmsmith/tweiss_rfi/frb_B0402+61_2026-07-08-09-39/beam_1161 \
-    404 10 $R/k5/b1161_404x10.json
-\end{verbatim}
-\end{footnotesize}
-Expected: blocks 412 and 413 flagged slow (16 iterations) at both positions; inner rms 1.28 and 1.49 of the median of
-blocks 404--410; $\|{\rm out}\|/\|{\rm in}\|$ 0.0469 and 0.0565 (the input contains the baseline, so these are far
-below 1); block 411 unflagged in 5--6 iterations. For block 85 of B0458+46, the same command with {\tt
-.../frb\_B0458+46\_2026-07-08-10-56/beam\_1119 80 6} (or {\tt beam\_2119}; 10 s each; on cf06, 1119 is staged locally under
-{\tt /scratch/tweiss\_rfi/}): block 85 outer flagged slow in both beams with normal rms; 2119's inner launch uses all
-16 iterations but converges, so it is not flagged.
+{\bf What happens.} The kernels leave out splines that only a few good samples constrain (\S\ref{sec:jd_dropped}). The exact fit keeps them, and mostly uses them to fit the noise of
+these samples. Both are valid projections. With fewer splines, a little more noise is left.
 
-\subsection{The stopping tolerance at the float32 floor}
-\label{sec:bd_floor}
+{\bf How large it is.} Where this happens, it is the largest difference from the exact fit at single samples: 1 to 3 noise rms in the test cases, and up to 2 in the difficult blocks. In {\tt interval\_edges}, one part
+of the band has only a few good samples, and even the sum over this part changes by 0.33 of its noise.
 
-{\bf What happens.} On some real windows float32 cannot bring the relative residual below about $3\times10^{-5}$, the
-stopping tolerance: CG reaches it at the floor, then wanders, and the guard stops it, flagged. The output is fine. 11
-of the 19 flags on the CHIME data are such ``early stops'' (3--13 iterations), with output rms 0.94--1.01 of the
-beam's typical. Example: beam 0121 of B0458+46, block 30, 16384 channels: relative residual $2.3\times10^{-2}$,
-$1.3\times10^{-3}$, $1.1\times10^{-4}$, $3.1\times10^{-5}$ at iterations 1--4 (the same window in float64:
-$1.9\times10^{-5}$ at iteration 4); then $5.1\times10^{-4}$, and the guard fires. The flag depends on rounding and
-history: in the full K5 run (with prelude) data block 30 converged unflagged, and its time-reversed prelude copy was
-flagged instead.
+{\bf Two fits can drop different splines.} {\tt MaskFillingJointDetrender} makes two fits with different weights. If the first one removes a spline that the second one drops, then the noise in this spline is
+not replaced correctly, and the variance depends on the mask. In a small example (64 channels, of which only 16 are good for 16 samples), the variance of single channels was between 0.56 and 1.71 times the right value at these samples. The opposite case
+does no harm.
 
-{\bf Recipe.}
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I $R/k5/chain_b_light.py trace $R/k5/chain_b_trace.json      # 25 s
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I -B $R/k2/exact_vs_kernels.py $CAP 1e-12 alone_0,consec_0   # 23 s
-\end{verbatim}
-\end{footnotesize}
-The first runs chain b on the 12 trace blocks and the 3$\times$3 consecutive ones; expected: flags and iterations
-equal to the committed run's in 42 of 42 launches, two flags, both beam 0121 block 30 at 16384 channels (alone and
-first of its consecutive run), 6 iterations, guard. The second compares that output with a near-exact float64 solve:
-rms $2.9\times10^{-5}$ of the output rms.
+{\bf On which data.} In the ordinary blocks, no spline is dropped (except those without any good sample). In the hardest real block (8\% good samples), it happens to frequency splines at a third of all time samples. At 1\% of the time samples, two fits with the weights $M$ and
+$M\hat N^{-1}$ would drop different ones. In five other difficult real blocks, there was no such sample.
 
-{\bf What is done about it.} Such a flag has no effect: the relative residual is far below the failure threshold of $10^{-2}$
-(\ref{eq:jd_failed}).
+{\bf What protects us.} Proposition~F limits what is left of the baseline. Nothing prevents that two fits drop different splines, but this only affects the time samples where it happens.
 
-\subsection{Dropped modes against the exact projection}
-\label{sec:bd_dropping}
+{\bf How to reproduce it.} {\tt interval\_edges} with the option {\tt --exact}, column ``subb''. This column contains both kinds of error.
 
-{\bf What happens.} On block 87 of B0458+46 beams 0123, 2123 and 3123 (an RFI episode), the kernels' output differs
-from the exact projection by up to 4 noise rms at single samples (rms up to $6.9\times10^{-3}$). This is the
-kernels' {\em algorithm}, not a bug: the kernels in float32 agree with their own algorithm run in float64 to rms
-$2\times10^{-5}$. The difference is mode dropping (\S\ref{sec:jd_dropped}): the pivot rule with $\varepsilon_a =
-10^{-6}$ drops time modes in channels with only 3--16 valid samples in an interval, where an exact projection fits
-(and removes) those few samples' noise. Both are valid projections; at the differing samples the kernels keep the
-noise, so their output variance there is at most 1, and baselines are still removed (leaks of $10^{-5}$ to
-$3\times10^{-3}$ at such samples in the proof of concept).
+{\bf Ideas for a cure.} None is needed. If we wanted to be closer to the exact fit, the cutoff for the time splines could be $10^{-7}$: the 0.33 in {\tt interval\_edges} is then 0.0003, and the leaks grow by a factor of 1.5 at most. (Tried in 7 cases.)
+\S\ref{sec:jd_dropped} explains why it can't be much smaller.
 
-{\bf Recipe.} The kernels against the proof of concept's solver run in float64 twice, once with the kernels' rules
-and once ``near-exact'' (pivot cutoff $10^{-12}$, tolerance $10^{-10}$, up to 200 iterations):
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=1 $PY -I -B $R/k2/exact_vs_kernels.py $CAP      # needs $CAP; 27 s
-\end{verbatim}
-\end{footnotesize}
-Expected (rms / max, in units of the output rms): CUDA minus the kernels' rules $\le 1.9\times10^{-5}$ /
-$5\times10^{-3}$; CUDA minus near-exact on block 87, e.g.\ beam 0123 at 1024 channels $6.9\times10^{-3}$ / 4.07, beam
-3123 at 16384 channels $2.3\times10^{-3}$ / 3.97; modes dropped by the kernels' rule 12--192 per launch. The
-near-exact solve is not independent of the kernels' algorithm (same basis code and CG), but it keeps the weakly
-constrained modes. {\em No exact float64 projection exists for pirate's geometry at full size}: {\tt
-joint\_detrend()} is dense (472,000 unknowns at 16384 channels), and the proof of concept's independent
-references are hard-wired to its own geometry. (The original comparison used a float64 solver that was deleted with
-the port's last step.)
+\subsection{Three sweeps are not always enough}
+\label{sec:bd_sweeps}
 
-\subsection{A mode that fit 1 removes and fit 2 drops}
-\label{sec:bd_mismatch}
+{\bf What happens.} The rule for dropping splines goes through the matrix up to three times (\S\ref{sec:jd_dropped}). If the third sweep still finds a violation, then it skips the present column, even if the
+others can't replace it (some $|y_m|$ are much larger than 1). Then Proposition~F(c) doesn't hold, and a large part of the baseline can be left.
 
-{\bf What happens.} In {\tt MaskFillingJointDetrender}, fit 2 works on the residual of fit 1
-(see Eq.\ (\ref{eq:proj_twice})). At a time sample with few valid channels in some part of the band, a frequency mode can sit right
-at the dropping cutoff $\varepsilon_b = 3\times10^{-6}$. The two fits have different weights ($M$ and $M\hat N^{-1}$), so
-fit 1 can keep the mode and fit 2 drop it. The noise that fit 1 removed in that mode is then not put back correctly, and the
-variance at that sample depends on the mask. The opposite case, a mode that only fit 2 keeps, is harmless.
+{\bf How large it is.} Up to 4 noise rms, in single channels.
 
-{\bf Recipe} (8 s): 64 channels in 4 mask channels and one frequency interval, all valid except that at 16 samples only one
-mask channel is; random variances $V_f$.
-\begin{footnotesize}
-\begin{verbatim}
-cd $ALT; CUDA_VISIBLE_DEVICES=0 $PY -I $R/mf/mode_mismatch_small.py 24
-\end{verbatim}
-\end{footnotesize}
-Expected: with one of the two middle mask channels valid, the smallest eigenvalue of the scaled $G_b$ is
-$3.7\times10^{-6}$ for fit 1. In the 10 of 12 such draws where it is below $3.2\times10^{-6}$ for fit 2, the variance relative
-to the unmasked one is off in single channels (0.56 to 1.70). In all other draws, and at all other samples, it is 1 within the
-errors (1\% per channel).
+{\bf On which data.} Channels with about 8 to 24 good samples in the whole window. In a test, 2400 mask channels had only 8 or 16 good samples, and 12 of them kept more than 0.05 noise rms of their baseline. A copy of
+the rule in numpy finds the same 12 channels. In real data we haven't seen it: in 27 blocks, 23 mask channels had less than 25 good samples, and none of them would keep more than 0.002.
 
-{\bf On real masks} this has not been seen: at none of 2.56 million samples of three CHIME beams was a mode within a
-factor 3 of the cutoff (\texttt{mask\_filling\_joint\_detrender/impl/step6/mode\_mismatch.py}).
+{\bf What protects us.} Nothing. Some of these fits are flagged, others are not.
 
-\subsection{Divergence when CG is not frozen}
-\label{sec:bd_diverge}
+{\bf How to reproduce it.} {\tt sparse\_channels}, column ``leak''.
 
-{\bf What happens.} \S\ref{sec:jd_stop}: once the residual is at rounding level, further float32 iterations
-diverge. The freeze at $3\times10^{-5}$ prevents it, and the guard is a second line of defence.
+{\bf Ideas for a cure.} More sweeps. We tried it once, with up to 20 in a copy of the kernels: the leak of {\tt sparse\_channels} fell from 3.8 to 0.002, and the fit converged. The other cases didn't change.
+Real blocks took the same time, and {\tt sparse\_channels} 0.1 ms more.
 
-{\bf Recipe} (proof of concept, 5.6 s):
-\begin{footnotesize}
-\begin{verbatim}
-cd $R/solver_study; CUDA_VISIBLE_DEVICES=0 $PY -I -B $POC/solver_study/diverge32.py median_stress slow
-\end{verbatim}
-\end{footnotesize}
-Expected: {\tt median\_stress} output error rms $4.1\times10^{-5}$ at iteration 6, $1.8\times10^{-2}$ at iteration 10
-(Rayleigh quotient $p^TSp/p^TG_bp = 1.1\times10^{-7}$: $p$ entirely in the null space); {\tt slow}
-$6.3\times10^{-5}$ at iteration 3, $6.1\times10^{-3}$ at iteration 7. (It uses the proof of concept's cached test
-data in {\tt /scratch/kmsmith/spline\_detrender\_poc/}, and cutoffs $\varepsilon_a = \varepsilon_b = 10^{-6}$.)
+\subsection{Rounding errors near convergence}
+\label{sec:bd_rounding}
 
-\subsection{Fixed: the float32 time Gram matrices and factor}
-\label{sec:bd_hist_f32}
+{\bf What happens.} In float32, $\rho$ can't get much smaller than $10^{-5}$. After that, CG diverges (``The tolerance'' in \S\ref{sec:jd_stop}). This has three consequences:
+\begin{itemize}
+\item {\em False alarms.} If the channels have large offsets, then the rounding errors are larger than the tolerance. CG gets as far as it can, then the guard stops it. The fit is flagged, but its result is fine.
+\item {\em Divergence, if CG went on.} Without the guard and the tolerance, the error in {\tt easy} is $2\times10^{-6}$ after 2 iterations, $3\times10^{-4}$ after 5, and up to $10^{-2}$ later.
+\item {\em Amplification.} The output of a fit that has diverged can be larger than the data (see the table in \S\ref{sec:jd_stop}).
+\end{itemize}
 
-{\bf What happened.} The proof of concept's first kernels accumulated and factored $G_a$ in float32. On masks with a
-mode kept just above the cutoff, the computed $S$ became indefinite (\S\ref{sec:jd_numerics}): $p^Tq/p^TG_bp$ went
-negative, CG diverged or the guard stopped it unfinished, and nothing was reported. Leaks reached 1.3--17 noise rms on {\tt
-two\_blocks\_linked}, with per-sample variance up to 1.2. (The same kernels leaked more on {\tt stair} and {\tt band200},
-but for the reason of \S\ref{sec:bd_hist_basis}.) {\bf Fixed by} accumulating $G_a$ in double-float and factoring it in
-float64, with $\varepsilon_a$ lowered to
-$10^{-6}$; {\tt two\_blocks\_linked} went from 17 to 0.34, as good as doing everything in float64.
+{\bf How large it is.} In {\tt large\_offsets} (100 noise rms), the error is 0.001 at the worst sample.
 
-{\bf Recipe} (proof of concept, 11 s; each step of the solver in float32 or float64):
-\begin{footnotesize}
-\begin{verbatim}
-cd $R/poc; . $POC/solver_study/breakdown/env.sh
-$PY $POC/solver_study/breakdown/steps.py two_blocks_linked
-\end{verbatim}
-\end{footnotesize}
-Expected leaks: all float32 1.3 (guard at iteration 5, smallest Rayleigh quotient $-3\times10^{-3}$); all float64
-$8\times10^{-3}$; float64 except the time factor in float32, 2.2 (guard at iteration 2); float32 except the time
-factor in float64, 0.12. The time factor is the culprit. In pirate the fault was planted and removed as a test of
-the test ({\tt \$JD/k2/mutations/}, applied by {\tt mutate.py}, which edits and rebuilds pirate: do not run it on a
-shared tree); the unit test does {\em not} catch it at its small sizes, but {\tt \$R/k2/gram\_check.py --gate} does
-(\S\ref{sec:bd_leaks}: with the fault, {\tt two\_blocks\_linked\_poc} leaks 15.4).
+{\bf On which data.} In simulations, false alarms start with offsets of about 30 noise rms.
 
-\subsection{Fixed: the frequency basis next to the nodes}
-\label{sec:bd_hist_basis}
+{\bf What protects us.} The tolerance and the guard stop CG in time, and the limit for failed fits separates false alarms from diverged fits.
 
-{\bf What happened.} The proof of concept's first tables evaluated each frequency function as a polynomial without its
-cubic term, which is at most $10^{-8}$; but next to a node the functions themselves are $10^{-10}$ to $10^{-5}$, so the
-relative error exceeded 10\% at the 6 channels next to nodes, and reached 180\%. When the mask channel holding a node was the only valid
-one of its interval, $G_b$ was then wrong by up to 6\%. Leaks reached 33 ({\tt stair}) and 30--47 ({\tt band200}) noise rms,
-$p^Tq/p^TG_bp$ went down to $-2900$, and the per-sample variance up to 10. This was not rounding: even a float64 solve with
-that basis leaked 62 noise rms on {\tt stair}. {\bf Fixed by} evaluating every function from all four of its own cubic
-coefficients (\S\ref{sec:jd_numerics}).
+{\bf How to reproduce it.} {\tt large\_offsets}. To let CG go on, call {\tt joint\_spline\_fit()} with other settings: {\tt tolerance}, {\tt guard} and {\tt nothing\_to\_solve} equal to 0, and {\tt max\_iterations}
+equal to the number of iterations.
 
-{\bf Recipe} (proof of concept; the first on CPU, the second on the fixed kernels):
-\begin{footnotesize}
-\begin{verbatim}
-cd $R/verify; V=$POC/verify; PYTHONPATH=$V:$V/../common:$V/../gpu $PY -B $V/poly_cpu.py
-cd $R/poc; . $POC/verify/env.sh; $PY $POC/verify/straddle.py
-\end{verbatim}
-\end{footnotesize}
-Expected: {\tt poly\_cpu.py} (the old truncated basis against the exact one) relative error up to 1.8, above 0.1 at
-channels 0, 9362, 14043, 18724, 23405, 32767; {\tt straddle.py} (current kernels) relative error of $G_b$'s diagonal
-at most $1.9\times10^{-7}$ on all 12 sides of the nodes and zero leak (before the fix: up to $6.2\times10^{-2}$).
+{\bf One case is not handled.} If the offsets are about 1000 times the noise rms or more, then the solver decides that there is ``nothing to solve''. Then no frequency splines are fitted, and there is no flag. We don't know
+real data like this. A second fit, to the output of the first one, is a cure, since the offsets are gone then. (Tried with offsets of 1000 and 5000.)
 
-%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+\subsection{Rules for changing the kernels}
+\label{sec:bd_rules}
+
+The first two come from bugs in the first version of the kernels. \S\ref{sec:jd_numerics} has the reasons.
+\begin{itemize}
+\item The matrices $G_a$ need more than float32, both in the sums and in the factorization.
+\item Every spline function needs a small {\em relative} error, also next to a node, where it is tiny.
+\item Don't add iterations ``to be safe''.
+\item Run {\tt fit\_cases} before and after a change. The unit tests use smaller windows, where some of these problems are weaker.
+\end{itemize}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 \appendix
 
