@@ -746,6 +746,22 @@ def test_end_to_end(iteration=0, rng=None):
         got = identical_runs(open_run(dirs['a']), open_run(dirs['a3']))
         assert got == (False, ['snrmap.asdf'], []), (tag, got)
 
+        # The report says that they differ, and that this is normal if there is a joint spline fit. (These
+        # runs have none, so its record is made up.)
+        has_fit = (rng.uniform() < 0.5)
+        if has_fit:
+            path = os.path.join(dirs['a3'], 'manifest.json')
+            with open(path) as fp:
+                manifest = json.load(fp)
+            manifest['fits'] = [dict(class_name='JointDetrender', nfreq=chain.nfreq, prelude_failed=0, prelude_flagged=0,
+                                     failed_blocks=[], flagged_blocks=[], floored_channels=None)]
+            with open(path, 'w') as fp:
+                json.dump(manifest, fp)
+        buf = io.StringIO()
+        assert compare_runs(dirs['a'], dirs['a3'], nproc=1, out=buf) == 0
+        text = buf.getvalue()
+        assert ('the runs differ in 1 of 1 beams' in text) and (('joint spline fit' in text) == has_fit), (tag, has_fit, text[:2000])
+
         # Against another seed: the grids against brute force, then the whole report, and its
         # events against a brute-force count. The thresholds are drawn from the grid's own values
         # (these short runs reach SNR 2-3), so that there are events, some of them unmatched.

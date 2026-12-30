@@ -857,7 +857,8 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
     hours = sum(r.nchunks * G.chunk_seconds for (r, _, G) in views) / 3600.0
     say(f'  {hours:.3f} hours of data ({views[0][0].nchunks} chunks of {G0.chunk_seconds:.3f} s per beam)')
 
-    # Identity: only two runs of a deterministic code, of the same length, can be identical.
+    # Identity: only two runs of a deterministic code, of the same length, can be identical. (With a joint spline fit, they
+    # normally aren't, but could be copies.)
     if cut:
         say('', 'Identity: not checked (runs of different lengths).')
     elif all(ra.deterministic and rb.deterministic and (ra.code == rb.code) for (ra, rb, _) in views):
@@ -874,6 +875,9 @@ def compare_runs(a, b, *, floors=(), thresholds=DEFAULT_THRESHOLDS, pulsar=None,
                 if not x['identical']:
                     say(f'  {x["beam"]}: {len(x["differ"])} files differ ({", ".join(x["differ"][:5])}{" ..." if len(x["differ"]) > 5 else ""})'
                         + (f'; in one run only: {", ".join(x["only"])}' if x['only'] else ''))
+            if any(r.fits() for (ra, rb, _) in views for r in (ra, rb)):
+                say('  (These runs have a joint spline fit, whose rounding is different in every run. So they'
+                    ' differ even if everything else is the same.)')
     else:
         say('', 'Identity: not checked (only two runs of a deterministic code, pirate, can be identical).')
 

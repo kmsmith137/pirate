@@ -175,7 +175,8 @@ class ChimeRunReader:
     - ``code`` (str) -- ``'pirate'``.
     - ``deterministic`` (bool) -- True: two runs of the same files with the same config, flags
       and seed are identical: every ``.npy`` file byte for byte, and ``snrmap.asdf``'s arrays
-      and metadata other than its provenance.
+      and metadata other than its provenance. The exception is a run with a joint spline fit
+      (:meth:`fits`): its results differ slightly every time.
     - ``has_prelude`` (bool).
     - ``has_bonsai_diagnostics``, ``has_group_sums``, ``has_nmsq`` (bool) -- which files there are, see above.
     - ``config`` -- the DedispersionConfig, and ``plan`` -- its minimal DedispersionPlan (built
