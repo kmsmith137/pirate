@@ -23,11 +23,10 @@ class GpuContainerBase(GpuPythonTransform):
     containers nest.
 
     A subclass supplies its ``__init__`` (which calls :meth:`check_transforms` first, then
-    ``super().__init__()``, then sets ``self.transforms``), its ``declare_arrays()`` and
+    ``super().__init__(params, transforms)``), its ``declare_arrays()`` and
     ``launch_checked()``, and its yaml and legacy-json methods.
-    This class supplies the pieces those share: the validation, the yaml list of elements, the two
-    element-building helpers, the three file methods, and the container's
-    ``prelude_timescale`` (see :class:`GpuTransform`), which is the largest of its elements'.
+    This class supplies the pieces those share: the validation, the attributes that follow from the elements, the yaml list of elements, the two
+    element-building helpers, and the three file methods.
 
     DECLARE_ARRAYS() of a container declares the container's own arrays, and then calls
     ``declare_arrays()`` of the elements, in launch order. The elements run one after another, so they
@@ -67,11 +66,11 @@ class GpuContainerBase(GpuPythonTransform):
     Attributes (read-only):
 
     - ``transforms`` (tuple) -- the elements, in launch order, at whatever geometry the
-      container runs them. Set by the subclass's ``__init__``.
+      container runs them.
     - ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- as for
       any transform.
     - ``params`` -- those of the elements. If the container downsamples, then the dedispersion config has another ``zone_nfreq``.
-    - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements.
+    - ``prelude_timescale`` -- the largest ``prelude_timescale`` of the elements (at any depth, since that is what a container among them has).
     """
 
     # ---------------------------------------------------------------------------------
@@ -140,16 +139,19 @@ class GpuContainerBase(GpuPythonTransform):
 
         return (transforms, GpuTransformParams(**params))
 
-    # ---------------------------------------------------------------------------------
-    #
-    # A property of the container that is derived from its elements
+    def __init__(self, params, transforms):
+        """Called by the ``__init__`` of a subclass, after :meth:`check_transforms`.
 
-    @property
-    def prelude_timescale(self):
-        """The largest ``prelude_timescale`` of the elements, at any depth.
-
-        See :class:`GpuTransform`. The chain has settled when its slowest element has."""
-        return max(float(t.prelude_timescale) for t in self.transforms)
+        Parameters
+        ----------
+        params : GpuTransformParams
+            Those of the container. They differ from the elements' if the container downsamples.
+        transforms : tuple of GpuTransform
+            As returned by :meth:`check_transforms`.
+        """
+        super().__init__(params)
+        self.transforms = transforms
+        self.prelude_timescale = max(t.prelude_timescale for t in transforms)
 
     # ---------------------------------------------------------------------------------
     #

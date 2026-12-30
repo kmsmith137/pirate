@@ -260,6 +260,7 @@ def _check_yaml(args):
     d = yaml.safe_load(yaml.safe_dump(c.to_yaml_dict()))
     assert d == c.to_yaml_dict()
     c2 = GpuNestedBoxClipper.from_yaml_dict(d, make_params(*args['geometry'], dt_sample=args['dt_sample']))
+    assert c.prelude_timescale == (0 if (args['memory'] is None) else args['memory'][0])
     assert (c2.dt_sample == c.dt_sample) and ((c2.dt_sample is None) == (args['memory'] is None))
     for (k, v) in args.items():
         if k in ('geometry', 'dt_sample'):

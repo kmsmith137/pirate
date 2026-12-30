@@ -25,7 +25,7 @@ from . import (CautiousDetrender, CautiousVarianceEstimator, JointDetrender, Joi
                Pipeline, PipelineContext)
 from .test_pipeline import _expect_raise
 from .testutils import ToyGlobalSource, default_rng as _default_rng, make_context, make_params, make_transform
-from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
+from .utils import CHIME_DT_SAMPLE, pack_rfi_mask, transform_from_yaml_dict, yaml_string
 
 
 (NAN, INF) = (float('nan'), float('inf'))
@@ -39,24 +39,22 @@ from .utils import pack_rfi_mask, transform_from_yaml_dict, yaml_string
 #   reads     the names of the globals that the transform reads. They have one value per channel and 32 samples. (W starts nt_node samples
 #             before the block.)
 #   creates   the names of the globals that it creates
+#   prelude   its prelude_timescale (missing: 0)
 #   refused   (argument, value) for its own arguments: values that the constructor must refuse
 TRANSFORMS = {
     'JointDetrender': dict(cls=JointDetrender, args=dict(weights=None), nfits=1, limit=16, reads=(), creates=(), refused=[]),
     'JointDetrender with weights': dict(cls=JointDetrender, args=dict(weights='W'), nfits=1, limit=64, reads=('W',), creates=(), refused=[]),
     'MaskFillingJointDetrender': dict(
         cls=MaskFillingJointDetrender, nfits=2, limit=16, reads=(), creates=('V', 'W'),
-        args=dict(variance_timescale=200.0, reweighting_timescale=400.0, prelude_timescale=400.0, mask_fill_variance_floor=0.02,
-                  seed=137),
-        refused=[('variance_timescale', -1.0), ('reweighting_timescale', INF), ('prelude_timescale', -1.0),
-                 ('mask_fill_variance_floor', 0.0), ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN)]),
+        args=dict(variance_timescale=200.0, reweighting_timescale=400.0, mask_fill_variance_floor=0.02, seed=137), prelude=400.0,
+        refused=[('variance_timescale', -1.0), ('reweighting_timescale', INF), ('mask_fill_variance_floor', 0.0), ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN)]),
     'CautiousVarianceEstimator': dict(
         cls=CautiousVarianceEstimator, nfits=1, limit=16, reads=(), creates=('V',),
-        args=dict(variance_timescale=200.0, variance_correction=1.0044, prelude_timescale=60.0),
-        refused=[('variance_timescale', -1.0), ('variance_correction', 0.0), ('variance_correction', NAN), ('variance_correction', INF),
-                 ('prelude_timescale', -1.0)]),
+        args=dict(variance_timescale=200.0, variance_correction=1.0044), prelude=(200.0**2 * CHIME_DT_SAMPLE)**(1/3),      # 3.4 s
+        refused=[('variance_timescale', -1.0), ('variance_correction', 0.0), ('variance_correction', NAN), ('variance_correction', INF)]),
     'CautiousDetrender': dict(
         cls=CautiousDetrender, nfits=1, limit=16, reads=('V',), creates=('N_out',),
-        args=dict(n_out_timescale=8.0, mask_fill_variance_floor=0.02, spectral_index=-1.0, seed=137),
+        args=dict(n_out_timescale=8.0, mask_fill_variance_floor=0.02, spectral_index=-1.0, seed=137), prelude=8.0,
         refused=[('n_out_timescale', 0.0), ('n_out_timescale', INF), ('mask_fill_variance_floor', 0.0),
                  ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', NAN), ('spectral_index', NAN)]),
 }
@@ -117,7 +115,7 @@ def _check_arguments(name):
         refused(RuntimeError, k, **{k: bad})
     if 'variance_timescale' in own_args:
         refused(RuntimeError, 'var_weight', variance_timescale=0.1)
-    allowed = {k: v for (k, v) in dict(mask_fill_variance_floor=1.0, prelude_timescale=0.0).items() if k in own_args}      # these are at the limit
+    allowed = {k: v for (k, v) in dict(mask_fill_variance_floor=1.0).items() if k in own_args}      # this is at the limit
     _make(name, list(g.values()), 64, 2, **allowed)
 
     # In C++, true would be 1.
@@ -187,7 +185,7 @@ def _check_globals(name):
     """The globals that the transform reads and creates: it is refused if an input is missing, or if another transform has created an output.
 
     And the length of the prelude, which a pipeline takes from its transforms."""
-    (g, args) = ((1, 64, 64, 128, 64), TRANSFORMS[name]['args'])
+    g = (1, 64, 64, 128, 64)
     make_chain = lambda n: Pipeline(_make_source(name, g, 64) + [_make(name, g, 64, 2) for _ in range(n)])
     for x in TRANSFORMS[name]['reads']:
         _expect_raise(RuntimeError, PipelineContext, _make(name, g, 64, 2), match=f"global '{x}'")
@@ -196,7 +194,7 @@ def _check_globals(name):
     for x in TRANSFORMS[name]['creates']:
         assert ctx.has_global(x), f'{name}: no global {x}'
         _expect_raise(RuntimeError, PipelineContext, make_chain(2), match="can't create global")
-    assert chain.prelude_timescale == args.get('prelude_timescale', 0.0), f'{name}: {chain.prelude_timescale}'
+    assert np.isclose(chain.prelude_timescale, TRANSFORMS[name].get('prelude', 0.0), rtol=1.0e-12, atol=0), f'{name}: {chain.prelude_timescale}'
 
 
 # Largest difference between two launches with the same input, relative to the largest number. They differ by float32 rounding, since the

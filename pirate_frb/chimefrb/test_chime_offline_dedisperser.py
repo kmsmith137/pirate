@@ -47,13 +47,11 @@ postpadding, is not processed (N-1 of the N data blocks are):
     live_triggers(), winner()), against the by-hand arrays and decode().
 
 Also the length rules: with the prelude, the number of prelude blocks is min(T, 2 tau) in whole
-blocks (T the selected data, all N blocks, whatever the postpadding; tau the chain's
-prelude_timescale), and data shorter than tau raise before anything is written; without the
-prelude, data shorter than tau run. In an eighth of the draws the chain's prelude_timescale is 0
-(the filler's reweighting timescale stays tau), which means no prelude even with prelude=True.
+blocks, but at least one (T the selected data, all N blocks, whatever the postpadding; tau the chain's
+prelude_timescale, which is the filler's reweighting timescale), and data shorter than tau raise before anything is written; without the
+prelude, data shorter than tau run.
 The refusals of a chain with BonsaiSnrmapWeights but without
-a filler, of one without a dedisperser, and (with the prelude only) of a prelude timescale shorter than half a block, which leave no
-run directory. The
+a filler, and of one without a dedisperser, which leave no run directory. The
 chain is freed at the end of the run. With postpadding, the run directory covers the N-1 processed blocks (files.txt, rfimask.npy, the
 manifest's nchunks), and the manifest records nt_postpadding and the last block's files, which
 ChimeRunReader reads back (and its label() names the postpadding). The metadata of snrmap.asdf
@@ -174,17 +172,15 @@ def _draw_case(rng):
     return (config, chain, chunks, nblocks, prescale, seed)
 
 
-def with_filler(config, chain, tau, seed, prelude_timescale=None):
+def with_filler(config, chain, tau, seed):
     """'chain' followed by a BonsaiMaskFiller.
 
     The filler is appended by test_chime_pipeline.append_filler(). It is at the config's sample length,
-    bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), the given
-    prelude_timescale (tau if None), and 'seed'."""
+    bonsai's variance timescale (200 s), reweighting_timescale = tau (seconds), and 'seed'."""
     from . import BonsaiMaskFiller
     from .test_chime_pipeline import append_filler
     G = (chain.nbeams, chain.nfreq, chain.nfreq_coarse, chain.nt_unpadded, chain.nt_postpadding)
-    ptau = tau if (prelude_timescale is None) else prelude_timescale
-    return append_filler(chain, BonsaiMaskFiller(make_params(*G, config=config, seed=seed), 200.0, tau, ptau))
+    return append_filler(chain, BonsaiMaskFiller(make_params(*G, config=config, seed=seed), 200.0, tau))
 
 
 def search_config(rng, config, chain, nfreq_bins, toy=None, dedisperse=True):
@@ -629,16 +625,14 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
     cpb = ntime // nt
     p = chain.nt_postpadding // nt
     nproc = nblocks - (1 if (p > 0) else 0)              # the blocks processed: not the last with postpadding
-    # In two thirds of the draws, tau of at most 2 blocks: the filler then settles within the
+    # In two thirds of the draws, tau of at most 2 blocks (and sometimes less than half a block, where the prelude has one block): the filler then settles within the
     # run (or the prelude), the record becomes stable, and the estimator's weights become
     # nonzero. Otherwise up to the data's length, so that the prelude is often capped at 2 tau,
     # or without the prelude up to twice that, so that the data are often shorter than tau: no
     # minimum length then.
     tmax = 2.0 if (rng.uniform() < 2/3) else (nblocks if prelude else 2 * nblocks)
     dt_sample = config.time_sample_ms * 1e-3
-    tau = ntime * dt_sample * rng.uniform(0.5, tmax)
-    # Occasionally a prelude timescale of 0: no prelude, even with prelude=True (module docstring).
-    ptau = 0.0 if (rng.uniform() < 1/8) else tau
+    tau = ntime * dt_sample * rng.uniform(0.2, tmax)
     nfreq_bins = int(rng.integers(1, min(16, chain.nfreq) + 1))
     save_rfimask = (rng.uniform() < 0.8)
     # Two thirds of the draws have a ToySnrmapWeights or a ToyCautiousWeights in place of BonsaiSnrmapWeights.
@@ -651,20 +645,20 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
                                                       classes=TOY_CLASSES + [ToySnrmapWeights, ToyCautiousWeights], prelude=prelude, prescale=prescale,
                                                       save_rfimask=save_rfimask, nthreads=int(rng.integers(1, 4)))
 
-    # With the prelude, the chain's prelude timescale must be 0 or at least half a block.
     no_filler = copy_chain(chain)
-    short = with_filler(config, chain, ntime * dt_sample * rng.uniform(0.01, 0.49), seed)
-    chain = with_filler(config, chain, tau, seed, prelude_timescale=ptau)
+    chain = with_filler(config, chain, tau, seed)
     s = new(chain)
 
-    # The length rules, with the prelude (none at all if ptau is 0).
+    # The length rules, with the prelude. A chain without slow transforms (tau = 0) has none.
     t_block = ntime * dt_sample
-    nprelude = min(nblocks, int(np.floor(2 * ptau / t_block))) if prelude else 0
-    nshort = int(np.ceil(ptau / t_block)) - 1              # the most blocks shorter than ptau
+    nprelude = min(nblocks, max(1, int(np.floor(2 * tau / t_block)))) if prelude else 0
+    nshort = int(np.ceil(tau / t_block)) - 1               # the most blocks shorter than tau
+    assert (no_filler.prelude_timescale, chain.prelude_timescale) == (0, tau)
+    assert s._prelude_blocks(nblocks, 0.0) == 0
 
     tag = (f'{"prelude" if prelude else "no prelude"}: nfreq={chain.nfreq} nt={nt} cpb={cpb} p={p}'
            f' nblocks={nblocks} nprelude={nprelude} tau={tau / t_block:.2f} blocks'
-           f'{" prelude_timescale=0" if (ptau == 0) else ""} prescale={prescale:g}'
+           f' prescale={prescale:g}'
            f'{"" if (toy is None) else f" {type(toy).__name__} (trigger mask: {toy.trigger_mask})"}'
            f' ntrees={config.num_primary_trees}+et subbands={list(config.frequency_subband_counts)}')
 
@@ -678,8 +672,6 @@ def test_chime_offline_dedisperser(iteration=0, rng=None, verbose=False):
             # it, there is no minimum length: the main run below is often shorter than tau.
             if prelude and (nshort >= 2):                  # (one block is not enough with postpadding)
                 _expect_raise(ValueError, s.run, filenames[:nshort * cpb], rundir, match='could not settle')
-            if prelude:
-                _expect_raise(ValueError, new(short).run, filenames, rundir, match='half a block')
 
             # run() refuses a chain with BonsaiSnrmapWeights but without a mask filler (nothing creates the global V),
             # and a chain without a dedisperser.

@@ -89,8 +89,7 @@ class RfiMaskPipeline(GpuContainerBase):
             raise ValueError(f'RfiMaskPipeline: nfreq_coarse={nfreq_coarse} must be a multiple of 32, the'
                              f' output tile of GpuWiDownsamplingKernel')
 
-        super().__init__(params.replace_config(zone_nfreq=[nfreq]))
-        self.transforms = transforms
+        super().__init__(params.replace_config(zone_nfreq=[nfreq]), transforms)
         self._downsampler = GpuWiDownsamplingKernel(nfreq // nfreq_coarse, 1, False)
 
     def declare_arrays(self, ctx):

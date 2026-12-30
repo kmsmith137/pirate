@@ -183,7 +183,7 @@ def random_rates(rng):
 def filler_from_rates(geometry, var_weight, w_clamp, floor, seed, max_iterations=0):
     """A MaskFillingJointDetrender with the given rates per segment. It is built from the timescales that give these rates."""
     dt = 1.0e-3
-    t = MaskFillingJointDetrender(geometry_params(geometry, dt_sample=dt, seed=seed), dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, 0.0, floor,
+    t = MaskFillingJointDetrender(geometry_params(geometry, dt_sample=dt, seed=seed), dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp, floor,
                                   settings=JointSplineFitSettings(max_iterations=max_iterations))
     assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
     return t

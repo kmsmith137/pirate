@@ -297,7 +297,7 @@ ave_weights(const float *V, float *W, const float *local_median, const float *ba
 
 // Checks all arguments of the constructor, except the geometry and the band. Returns dt_sample.
 static double _checked_dt_sample(const string &class_name, const GpuTransform::Params &params, double max_drift, double max_sigma,
-                                 double min_V_local, double min_V_band, double alpha, double prelude_timescale)
+                                 double min_V_local, double min_V_band, double alpha)
 {
     // Written so that NaN fails.
     auto check = [&](const char *name, double x, bool ok, const char *what) {
@@ -312,7 +312,6 @@ static double _checked_dt_sample(const string &class_name, const GpuTransform::P
     check("min_V_local", min_V_local, (min_V_local >= 0.0) && (min_V_local < 1.0), "in [0,1)");
     check("min_V_band", min_V_band, (min_V_band >= 0.0) && (min_V_band < 1.0), "in [0,1)");
     check("alpha", alpha, true, "finite");
-    check("prelude_timescale", prelude_timescale, prelude_timescale >= 0.0, ">= 0 and finite");
 
     return params.get_dt_sample();
 }
@@ -335,18 +334,15 @@ static long _nfreq_local(long nfreq, pair<double,double> freq_range)
 
 
 AspirationalVarianceEstimator::AspirationalVarianceEstimator(
-    const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_, double alpha_,
-    double prelude_timescale_) :
+    const Params &params_, double max_drift_, double max_sigma_, double min_V_local_, double min_V_band_, double alpha_) :
     GpuTransform("AspirationalVarianceEstimator", params_),
-    dt_sample(_checked_dt_sample(class_name, params_, max_drift_, max_sigma_, min_V_local_, min_V_band_, alpha_,
-                                 prelude_timescale_)),
+    dt_sample(_checked_dt_sample(class_name, params_, max_drift_, max_sigma_, min_V_local_, min_V_band_, alpha_)),
     nt_lookback(params_.detrender_nt_node),
     max_drift(max_drift_),
     max_sigma(max_sigma_),
     min_V_local(min_V_local_),
     min_V_band(min_V_band_),
     alpha(alpha_),
-    prelude_timescale(prelude_timescale_),
     freq_range(params_.get_freq_range()),
     line_halfwidth(_line_halfwidth(dt_sample, max_drift_)),
     nfreq_local(_nfreq_local(nfreq, freq_range)),
@@ -455,7 +451,7 @@ void AspirationalVarianceEstimator::time_selected()
 {
     const long F = 16384, C = 1024, U = 4096, P = 1024, T = U + P;
 
-    AspirationalVarianceEstimator t(Params::make_for_timing(1, F, C, U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0, 60.0);
+    AspirationalVarianceEstimator t(Params::make_for_timing(1, F, C, U, P), 0.5, 0.15, 0.1, 3.0e-4, -1.0);
     PipelineContext ctx(t);
     ctx.allocate();
 

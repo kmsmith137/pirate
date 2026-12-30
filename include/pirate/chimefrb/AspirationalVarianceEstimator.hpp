@@ -55,11 +55,10 @@ struct AspirationalVarianceEstimator : public GpuTransform
     //   min_V_local   W = 0 if V is less than min_V_local times the local median. In [0,1).
     //   min_V_band    the same, for the median over the band.
     //   alpha         exponent of the frequency in W.
-    //   prelude_timescale   in seconds. Not used by the transform: see GpuTransform (python).
     //
     // Throws std::runtime_error if an argument breaks these rules.
     AspirationalVarianceEstimator(const Params &params, double max_drift, double max_sigma, double min_V_local, double min_V_band,
-                                  double alpha, double prelude_timescale);
+                                  double alpha);
 
     const double dt_sample;
     const long nt_lookback;       // 'V' and 'W' start this many samples before the block: Params::detrender_nt_node
@@ -68,7 +67,6 @@ struct AspirationalVarianceEstimator : public GpuTransform
     const double min_V_local;
     const double min_V_band;
     const double alpha;
-    const double prelude_timescale;
     const std::pair<double,double> freq_range;    // (lowest, highest), in MHz. Channel 0 has the HIGHEST frequency.
 
     // Derived in the constructor.

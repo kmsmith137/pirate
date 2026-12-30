@@ -155,7 +155,6 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 | | `detrender_nt_node: 512`, `detrender_nfreq_intervals: 6` | the splines of the `MaskFillingJointDetrender` and of the `JointDetrender` in the rfi file. See `rfi_21_03_07_nested_box.yml` for the reasons |
 | | `seed: 137` | arbitrary, but not 0. It selects the noise that replaces masked samples |
 | `MaskFillingJointDetrender` | `variance_timescale: 200.0`, `reweighting_timescale: 400.0` | bonsai's production config (`bonsai_production_fixed_coarse_graining_hybrid_0.8_0.015.txt` in `misc/chimefrb/configs/`), in seconds |
-| | `prelude_timescale: 400.0` | equal to `reweighting_timescale`: the weights take this long to settle at the start of a run |
 | | `mask_fill_variance_floor: 0.02` | keeps a nearly dead channel from dominating a fit. Below about 0.003, some fits don't converge |
 | `BonsaiSnrmapWeights` | `nfreq_bins: 16`, `nbins: 8` | bonsai's defaults, which the production config uses |
 | `ChimeDedisperser` | `output_variance: true` | required by `BonsaiSnrmapWeights` |
@@ -177,7 +176,7 @@ detrended, so the variance of the output depends a little on how much is masked.
 **When to use it.** To see what `MaskFillingJointDetrender` changes.
 
 **How to create it.** Start from `pipeline_fake_bonsai.yml`, and replace the `MaskFillingJointDetrender` by two transforms: a
-`JointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the three timescales. The parameter
+`JointDetrender` with the parameters of the one in the rfi file, and a `BonsaiMaskFiller` with the two timescales. The parameter
 `mask_fill_variance_floor` of `MaskFillingJointDetrender` has no counterpart.
 
 ### `pipeline_fake_bonsai_original.yml`
@@ -228,7 +227,6 @@ following places.
 | root | everything | as in `pipeline_fake_bonsai.yml` |
 | `CautiousVarianceEstimator` | `variance_timescale: 200.0` | as in `pipeline_fake_bonsai.yml`. V is averaged over 3.4 seconds |
 | | `variance_correction: 1.0044` | the baseline fit removes a little noise, so that V would be too low. Measured in 12 beams, with these two spline parameters |
-| | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
 | `CautiousDetrender` | `n_out_timescale: 8.0` | our choice. `N_out` then falls by at most 22% in a second, however fast the mask changes |
 | | `mask_fill_variance_floor: 0.02` | as in `pipeline_fake_bonsai.yml`. Also limits `N_out` in nearly dead channels, to 50 times the typical value |
 | | `spectral_index: -1.0` | our choice, in favor of bursts that are brighter at low frequencies. 0 is no assumption about the spectrum |
@@ -267,7 +265,6 @@ numbers come from the following places.
 | | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
 | | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
 | | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
-| | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
 | `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
 | | `channel_correlation` | as in `pipeline_cautious.yml` |
 | | `typical_noise`, `loss_correction` | files in `pirate_frb/chimefrb/data/`. Each has an array `description`, which says how it was made |
@@ -304,6 +301,17 @@ needs one weight per 64 trial DMs, and says so.
 
 **How to create it.** From `dedisperser_sb2_et_wt64.yml`: change `wt_dm_downsampling` in all four lines.
 
+## The prelude
+
+At the start of a run, some transforms need time to settle. So `run_acq` first plays the beginning of the data backwards, for twice the time that the
+slowest transform needs. This "prelude" is not searched. Its length is not a parameter in the files, since every transform computes its own
+time from its other parameters (`GpuTransform.prelude_timescale`). The slowest transforms are:
+
+- In the three fake-bonsai pipelines, the one that fills the mask: its weights take the time `reweighting_timescale`, 400 seconds, to settle.
+- In the other two, two clippers in `rfi_21_03_07_nested_box.yml`, with `memory: [60.0, 0.003]`: 60 seconds.
+
+`run_acq --no-prelude` starts without it.
+
 ## What must be changed together
 
 - **The bad channels and the 108 clippers** are the same in both rfi files, and the test below checks that they are the same in all
@@ -313,7 +321,6 @@ needs one weight per 64 trial DMs, and says so.
   pipeline file OR in the rfi file, it must also be a multiple of `detrender_nt_node`, and not 0.
 - **`nt_unpadded`** must be `time_samples_per_chunk` of the dedispersion file (this is checked). It is also the block that each clipper works
   on, so another value changes the RFI removal.
-- **`prelude_timescale`** must be equal to `reweighting_timescale` (the test below checks this, for the three fake-bonsai pipelines).
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **`detrender_nt_node` and `detrender_nfreq_intervals`** are given once, at the root of the pipeline file, and all transforms get them,
   also the detrender in the rfi file. So another value changes the RFI removal too.

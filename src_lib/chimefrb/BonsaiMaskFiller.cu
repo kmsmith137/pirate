@@ -23,7 +23,7 @@ namespace chimefrb {
 // Called after the base class is constructed (so a bad geometry is reported as such), and before
 // the kernel is, so that a bad rate is reported in terms of the timescales.
 double BonsaiMaskFiller::checked_dt_sample(const string &class_name, const Params &params, double variance_timescale,
-                                           double reweighting_timescale, double prelude_timescale)
+                                           double reweighting_timescale)
 {
     // The tests below are written so that NaN fails.
     auto positive = [](double x) { return (x > 0.0) && isfinite(x); };
@@ -37,8 +37,6 @@ double BonsaiMaskFiller::checked_dt_sample(const string &class_name, const Param
         ss << "expected variance_timescale to be positive and finite, got " << variance_timescale;
     else if (!positive(reweighting_timescale))
         ss << "expected reweighting_timescale to be positive and finite, got " << reweighting_timescale;
-    else if (!((prelude_timescale >= 0.0) && isfinite(prelude_timescale)))
-        ss << "expected prelude_timescale to be >= 0 and finite, got " << prelude_timescale;
     else
         return params.get_dt_sample();
 
@@ -76,18 +74,18 @@ double BonsaiMaskFiller::w_clamp_from_timescale(double dt_sample, double reweigh
 }
 
 
-BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timescale_, double reweighting_timescale_,
-                                   double prelude_timescale_) :
+BonsaiMaskFiller::BonsaiMaskFiller(const Params &params_, double variance_timescale_, double reweighting_timescale_) :
     GpuTransform("BonsaiMaskFiller", params_),
-    dt_sample(checked_dt_sample(class_name, params_, variance_timescale_, reweighting_timescale_, prelude_timescale_)),
+    dt_sample(checked_dt_sample(class_name, params_, variance_timescale_, reweighting_timescale_)),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
-    prelude_timescale(prelude_timescale_),
     seed(params_.get_seed(class_name)),
     var_weight(checked_var_weight(class_name, dt_sample, variance_timescale_)),
     w_clamp(w_clamp_from_timescale(dt_sample, reweighting_timescale_)),
     _kernel(nfreq, nfreq_coarse, nt_unpadded, var_weight, w_clamp, seed)
-{ }
+{
+    prelude_timescale = reweighting_timescale;
+}
 
 
 // -------------------------------------------------------------------------------------------------

@@ -688,8 +688,7 @@ system, so two runs on the same data give different outputs.
 and {\tt BonsaiMaskFiller} runs it as a transform, after the detrenders. The differences:
 \begin{itemize}
 \item {\bf A transform in the chain.} The filler is an element of the pipeline file, with two timescales of bonsai's, {\tt
-variance\_timescale} and {\tt reweighting\_timescale} (200 and 400 s), and a third key, {\tt
-prelude\_timescale} (below). The
+variance\_timescale} and {\tt reweighting\_timescale} (200 and 400 s). The
 filler's random seed is the root key {\tt seed} of the file, and $\Delta t$ comes from the dedispersion
 config. The filler writes $x_{ft}$ in place, over the chain's
 own block, from which the dedisperser reads it. It fills only the block's 4096 samples, not the
@@ -705,9 +704,8 @@ $V_f$ and $W_f$ (the global arrays {\tt V} and {\tt W}), and {\tt BonsaiSnrmapWe
 ({\tt variance\_record()}), with its history in {\tt ChimeVarianceRingbuf}
 (\S\ref{sec:cf_pirate}). The numbers agree with bonsai's to float32 roundoff.
 \item {\bf The initial state.} Pirate's offline driver can start the filler settled rather than
-from zero (the prelude of \S\ref{sec:cf_offline}). The prelude's length is set by the filler's
-{\tt prelude\_timescale} $\tau_{\rm p} = 400$ s, the time $W_f$ needs to settle, normally equal to
-$\tau_{\rm rw}$.
+from zero (the prelude of \S\ref{sec:cf_offline}). The prelude's length is set by the time $\tau_{\rm p}$
+that $W_f$ needs to settle, which is $\tau_{\rm rw} = 400$ s.
 \item {\bf The mask.} Pirate's filler reads the 1K mask that leaves \S\ref{sec:cf_16k}, and keeps
 its state per 16K channel: $w_{ft}$ in Eqs.~(\ref{eq:cf_mf_x})--(\ref{eq:cf_mf_V}) is the bit of
 channel $f$'s coarse channel, and the threshold $1/2$ has nothing left to decide. On real data

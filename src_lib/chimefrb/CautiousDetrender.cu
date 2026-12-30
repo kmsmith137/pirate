@@ -140,6 +140,7 @@ CautiousDetrender::CautiousDetrender(
     freq_range(params_.get_freq_range()),
     kappa(-expm1(-32.0 * dt_sample / n_out_timescale_))
 {
+    prelude_timescale = n_out_timescale;
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     // Channel 0 has the highest frequency.

@@ -19,8 +19,8 @@ transform has::
       nt_postpadding         that the chain also sees ("postpadding"; may be 0) (from params)
     nt_padded                int: nt_unpadded + nt_postpadding, the arrays' time length
     nfreq_coarse             int: the channels of its RFI mask, a divisor of nfreq (from params)
-    prelude_timescale        float: seconds a driver runs a cold chain before using its
-                             output; 0.0 for most
+    prelude_timescale        float: seconds until the transform has settled, if its pstate arrays
+                             start from zero; 0.0 for most
 
     declare_arrays(ctx)                                    declares the arrays that it needs
     launch(intensity, rfi_mask, ctx, stream=None)          inherited from GpuTransform

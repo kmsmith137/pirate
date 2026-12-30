@@ -401,7 +401,10 @@ GpuNestedBoxClipper::GpuNestedBoxClipper(const Params &params_,
     memory(memory_),
     dt_sample(memory_ ? optional<double> (params_.get_dt_sample()) : nullopt),
     _wrms_kernel(nt_padded, /*niter=*/1, /*iter_sigma=*/0.0, /*two_pass=*/true)
-{ }
+{
+    if (memory)
+        prelude_timescale = (*memory)[0];
+}
 
 
 GpuNestedBoxClipper::Geometry GpuNestedBoxClipper::_geometry() const

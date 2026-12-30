@@ -566,7 +566,7 @@ def _test_failed_fits(rng):
     files = _Files(rng, config)
 
     def make():
-        estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0, prelude_timescale=0.0)
+        estimator = AspirationalVarianceEstimator(params, max_drift=2.0, max_sigma=0.3, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
         ts = (estimator, JointDetrender(params, weights='W'),
               AspirationalSnrmapWeights(params, min_neff=0.1, channel_correlation=None, typical_noise=files.noise, loss_correction=None))
         return (ts, make_context(Pipeline(list(ts))))

@@ -52,9 +52,8 @@ namespace chimefrb {
 // variance_timescale^(2/3) dt_sample^(1/3): 3.4 seconds for variance_timescale = 200 and
 // dt_sample = 0.983e-3.
 //
-// 'prelude_timescale' is not used by the transform: it is the time a driver that starts from a
-// cold state (V, D, W all zeros) should run the chain before its output is used, so that W settles
-// (see the python property GpuTransform.prelude_timescale). Normally equal to reweighting_timescale.
+// If V, D and W start from zero, then W needs the time reweighting_timescale to settle. This is
+// GpuTransform::prelude_timescale.
 
 struct BonsaiMaskFiller : public GpuTransform
 {
@@ -62,14 +61,12 @@ struct BonsaiMaskFiller : public GpuTransform
     // kernel's rule). The timescales are in seconds.
     //
     // Throws on whatever GpuTransform throws on, on variance_timescale or
-    // reweighting_timescale not positive and finite, on prelude_timescale negative or not finite,
-    // and if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
-    BonsaiMaskFiller(const Params &params, double variance_timescale, double reweighting_timescale, double prelude_timescale);
+    // reweighting_timescale not positive and finite, and if var_weight is not in (0, 0.2) (a variance timescale too short for the time sample).
+    BonsaiMaskFiller(const Params &params, double variance_timescale, double reweighting_timescale);
 
     const double dt_sample;
     const double variance_timescale;
     const double reweighting_timescale;
-    const double prelude_timescale;
     const uint64_t seed;
 
     // The kernel's two rates, from the formulas above (as doubles; the kernel uses them in float32).
@@ -98,7 +95,7 @@ struct BonsaiMaskFiller : public GpuTransform
     // is checked), and launch()'s checks on beam_ids and t0. They throw std::runtime_error, with
     // messages prefixed by 'class_name'. checked_dt_sample() returns dt_sample.
     static double checked_dt_sample(const std::string &class_name, const Params &params, double variance_timescale,
-                                    double reweighting_timescale, double prelude_timescale);
+                                    double reweighting_timescale);
     static double checked_var_weight(const std::string &class_name, double dt_sample, double variance_timescale);
     static double w_clamp_from_timescale(double dt_sample, double reweighting_timescale);
     static void check_beam_ids_and_t0(const std::string &class_name, const std::vector<long> &beam_ids, long t0);

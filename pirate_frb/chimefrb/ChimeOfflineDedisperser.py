@@ -145,7 +145,7 @@ class ChimeOfflineDedisperser:
     (outputs whose sweeps reach back before the data are not steady:
     :meth:`ChimeRunReader.steady`).
 
-    - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks, where T is the length of
+    - Length: the first ``min(T, 2 tau)`` of the data, in whole blocks (at least one), where T is the length of
       the selected data (all N blocks, also with postpadding) and tau the chain's
       ``prelude_timescale`` (no prelude if it is 0). Data shorter than tau raise ValueError,
       since W_f could not settle. Longer than 2 tau would only cost time: W_f forgets its start
@@ -223,21 +223,17 @@ class ChimeOfflineDedisperser:
     def _prelude_blocks(self, nblocks, tau):
         """The number of prelude blocks for data of 'nblocks' blocks.
 
-        This is ``min(T, 2 tau)`` in whole blocks, tau the chain's ``prelude_timescale`` in seconds. 0 if
-        tau is 0, or without a prelude. Raises ValueError if the data are shorter than tau, or if 2
-        tau is shorter than a block."""
+        This is ``min(T, 2 tau)`` in whole blocks, but at least 1, tau the chain's ``prelude_timescale`` in seconds. 0 if
+        tau is 0, or without a prelude. Raises ValueError if the data are shorter than tau."""
         if (tau == 0) or not self.prelude:
             return 0
         t_block = self.config.nt_unpadded * self.config.dt_sample
-        if 2 * tau < t_block:
-            raise ValueError(f'ChimeOfflineDedisperser: the chain\'s prelude_timescale ({tau} s) is shorter than half a block'
-                             f' ({t_block / 2} s), so the prelude would have no block')
         if nblocks * t_block < tau:
             raise ValueError(f'ChimeOfflineDedisperser: the data are {nblocks} blocks ({nblocks * t_block:.1f} s),'
                              f' shorter than the chain\'s prelude timescale ({tau:g} s), so its running averages'
                              f' could not settle')
         # The small margin keeps an exact multiple of a block from rounding down.
-        return min(int(nblocks), int(np.floor(2 * tau / t_block * (1 + 1e-12))))
+        return min(int(nblocks), max(1, int(np.floor(2 * tau / t_block * (1 + 1e-12)))))
 
     def run(self, files, rundir):
         """Search one beam's files, and write the run directory.
@@ -384,7 +380,7 @@ class ChimeOfflineDedisperser:
 
         # The prelude's length is computed from the selected blocks, not the processed ones, so
         # that runs of the same files with and without postpadding have the same prelude.
-        nprelude = self._prelude_blocks(nblocks, float(chain.prelude_timescale))
+        nprelude = self._prelude_blocks(nblocks, chain.prelude_timescale)
 
         # The prelude's files are the data's first n, played backwards, and its timestamps end
         # at b0, where the data start. n is a whole number of blocks and b0 is aligned, so the

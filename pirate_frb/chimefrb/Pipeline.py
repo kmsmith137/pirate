@@ -51,8 +51,7 @@ class Pipeline(GpuContainerBase):
             :class:`GpuTransformParams`.
         """
         (transforms, params) = self.check_transforms(transforms)
-        super().__init__(params)
-        self.transforms = transforms
+        super().__init__(params, transforms)
 
     def declare_arrays(self, ctx):
         pos = ctx.scratch_pos

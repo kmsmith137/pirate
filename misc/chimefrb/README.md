@@ -348,7 +348,7 @@ aspirational pipeline, in the same directory, compute the weights in other ways,
 The files are chosen as `02-run-oldpipe.py` chooses them (`acquisition.select_files()`), so
 pirate's block k is the old pipeline's chunk k.  The prescale is 1e-4.  Before the data, the pipeline is fed
 a time-reversed prelude (the data's first min(T, 2 x prelude_timescale), played backwards: 800 s
-for the pipelines in `configs/chimefrb/`, whose filler has a prelude_timescale of 400 s), so that the filler's slow
+for the pipelines in `configs/chimefrb/` with a mask filler, whose prelude_timescale is 400 s), so that the filler's slow
 weights have settled when the data start; `--no-prelude` starts the whole search from zero at
 the first data block, as bonsai did.  With postpadding (`nt_postpadding` in the pipeline file, 0 in
 `pipeline_fake_bonsai_original.yml` and 1024 in the other two), the transforms see each block followed by the samples after

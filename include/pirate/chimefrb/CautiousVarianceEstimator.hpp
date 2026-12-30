@@ -20,17 +20,15 @@ struct CautiousVarianceEstimator : public JointFitTransform
 {
     // Needs the splines.
     //
-    // variance_timescale, prelude_timescale (seconds): see BonsaiMaskFiller.hpp. V averages over a time that is much
-    // shorter than variance_timescale, and prelude_timescale is not used by the transform.
+    // variance_timescale (seconds): see BonsaiMaskFiller.hpp. V averages over a time that is much shorter.
     // variance_correction: multiplies the residual's variance, to make up for the noise that the fit removes.
     // settings: see JointFitTransform.
-    CautiousVarianceEstimator(const Params &params, double variance_timescale, double variance_correction, double prelude_timescale,
+    CautiousVarianceEstimator(const Params &params, double variance_timescale, double variance_correction,
                               const JointSplineFitSettings &settings = {});
 
     const double dt_sample;
     const double variance_timescale;
     const double variance_correction;
-    const double prelude_timescale;
 
     // Derived in the constructor.
     const double var_weight;      // rate of the running mean, per segment: see BonsaiMaskFiller

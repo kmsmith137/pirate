@@ -26,16 +26,15 @@ struct MaskFillingJointDetrender : public JointFitTransform
 {
     // Needs the splines and Params::seed.
     //
-    // The three timescales (seconds): see BonsaiMaskFiller.hpp.
+    // The two timescales (seconds): see BonsaiMaskFiller.hpp.
     // mask_fill_variance_floor: 'floor' above, in (0, 1].
     // settings: see JointFitTransform.
-    MaskFillingJointDetrender(const Params &params, double variance_timescale, double reweighting_timescale, double prelude_timescale,
+    MaskFillingJointDetrender(const Params &params, double variance_timescale, double reweighting_timescale,
                               double mask_fill_variance_floor, const JointSplineFitSettings &settings = {});
 
     const double dt_sample;
     const double variance_timescale;
     const double reweighting_timescale;
-    const double prelude_timescale;        // not used by the transform: see BonsaiMaskFiller
     const double mask_fill_variance_floor;
 
     // Derived in the constructor.

@@ -49,9 +49,8 @@ transforms:
 # Replaces masked samples by noise, and multiplies each channel by a slowly varying weight. Creates V and W (variance and
 # weight).
 - class_name: BonsaiMaskFiller
-  variance_timescale: 200.0             # bonsai's three timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
+  variance_timescale: 200.0             # bonsai's timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
   reweighting_timescale: 400.0
-  prelude_timescale: 400.0              # equal to the reweighting timescale
 
 # The peak finder's weights and the trigger mask, from the variance of the last blocks' output.
 - class_name: BonsaiSnrmapWeights

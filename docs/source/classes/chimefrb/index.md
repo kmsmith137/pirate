@@ -210,6 +210,7 @@ class ChannelNormalizer(GpuPythonTransform):
         self.tau = float(tau)
         block_seconds = self.nt_unpadded * params.get_dt_sample()
         self.decay = float(np.exp(-block_seconds / self.tau))                # from one block to the next
+        self.prelude_timescale = self.tau                                    # how long it takes to settle, see below
 
     def declare_arrays(self, ctx):
         shape = (self.nbeams, self.nfreq)
@@ -265,7 +266,6 @@ transforms:
 - class_name: MaskFillingJointDetrender
   variance_timescale: 200.0
   reweighting_timescale: 400.0
-  prelude_timescale: 400.0
   mask_fill_variance_floor: 0.02
 - {class_name: BonsaiSnrmapWeights, nfreq_bins: 16, nbins: 8}
 - {class_name: ChimeDedisperser, output_variance: true, normalized_mean_square: false}
@@ -328,6 +328,9 @@ which defines the data: `params.get_dt_sample()` is the length of a time sample 
 numbers of beams and channels are attributes of the transform.) It also has the splines of the detrenders and the random seed.
 These two are optional, so a transform that needs them must check: `params.require_detrender('ChannelNormalizer')`
 and `params.get_seed('ChannelNormalizer')` raise an exception with a clear message.
+
+If a transform has a slow running average, then its constructor sets `self.prelude_timescale` to the time that the average needs to settle,
+in seconds. Before it searches the data, `run_acq` runs the chain for twice the longest of these times.
 
 A transform that RUNS other transforms subclasses `GpuContainerBase` instead, one level
 further down. That is how the yaml reader knows to pass `classes` on

@@ -51,6 +51,9 @@ class GpuPythonTransform(GpuTransform):
     example with ``params.get_seed('MyTransform')``. Its other parameters are its own constructor arguments, and
     the keys of its yaml form.
 
+    **Slow transforms.** If the transform has a running average that takes longer than a block to settle, then its constructor
+    sets ``self.prelude_timescale`` (seconds, see :class:`GpuTransform`).
+
     **Arrays.** Besides the intensity and the RFI mask, all arrays belong to a
     :class:`PipelineContext`, which describes the three kinds: scratch, pstate and globals. The
     transform declares them in ``declare_arrays()``, with the methods

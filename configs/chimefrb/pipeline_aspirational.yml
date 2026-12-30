@@ -46,7 +46,6 @@ transforms:
   min_V_local: 0.1                      # W = 0 if V is less than this times the median within 12.5 MHz (dead channels)
   min_V_band: 0.0003                    # the same, for the median of the whole band
   alpha: -1.0                           # assumed spectrum of a burst: intensity proportional to f^alpha
-  prelude_timescale: 60.0               # seconds until the RFI removal has settled. (V needs no time to settle)
 
 # Subtracts smooth splines in time and in frequency, fitted together with weights W, and multiplies the result by W.
 - class_name: JointDetrender

@@ -119,20 +119,17 @@ class GpuTransformInjections:
       GPU memory is there, so ``launch()`` must run with that device current (the current
       device is per thread, and a new thread starts on device 0).
 
-    One python-side declaration, with a default here that a transform overrides if it needs to:
+    One attribute is set by the transform's constructor, after that of this class:
 
-    - ``prelude_timescale`` (float, seconds) -- how long a driver that starts the chain from a
-      cold state (all pstate arrays zero) should run it before using its output.
-      0.0 by default; a container's is the largest of its elements'. Only an offline driver
-      uses it: a real-time driver ignores it.
+    - ``prelude_timescale`` (float, seconds) -- how long the transform needs to settle if it starts with all pstate arrays zero,
+      e.g. the time constant of its slowest running average. 0 (the default) if it settles within a block. A
+      container has the maximum of its elements'. :class:`ChimeOfflineDedisperser` runs the chain for twice this time before it uses
+      the output (the "prelude"). A real-time driver ignores it.
 
     """
 
     # Save reference to C++ method
     _cpp_launch = GpuTransform.launch
-
-    # The default of the declaration in the class docstring.
-    prelude_timescale = 0.0
 
     def launch(self, intensity, rfi_mask, ctx, stream=None):
         """Run the transform on one block (async; does not sync the stream).
@@ -201,6 +198,8 @@ class GpuTransformInjections:
             if (got - want) & {'nt_node', 'nfreq_intervals', 'nt_lookback'}:
                 parts.append("(the splines of the detrender are given once, by the keys 'detrender_nt_node' and"
                              " 'detrender_nfreq_intervals' at the root of a pipeline file, see ChimePipelineConfig)")
+            if 'prelude_timescale' in (got - want):
+                parts.append("(delete the line with 'prelude_timescale': every transform computes it from its other parameters)")
             raise ValueError(f"{name}.from_yaml_dict: " + ", ".join(parts))
 
     def __repr__(self):
@@ -756,12 +755,12 @@ class JointDetrenderInjections:
 
 @ksgpu.inject_methods(MaskFillingJointDetrender)
 class MaskFillingJointDetrenderInjections:
-    yaml_keys = ('variance_timescale', 'reweighting_timescale', 'prelude_timescale', 'mask_fill_variance_floor')
+    yaml_keys = ('variance_timescale', 'reweighting_timescale', 'mask_fill_variance_floor')
 
 
 @ksgpu.inject_methods(CautiousVarianceEstimator)
 class CautiousVarianceEstimatorInjections:
-    yaml_keys = ('variance_timescale', 'variance_correction', 'prelude_timescale')
+    yaml_keys = ('variance_timescale', 'variance_correction')
 
 
 @ksgpu.inject_methods(CautiousDetrender)
@@ -775,7 +774,7 @@ class CautiousDetrenderInjections:
 
 
 # The yaml keys of BonsaiMaskFiller, which are also its constructor's argument names after 'params'.
-BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale', 'prelude_timescale')
+BONSAI_MASK_FILLER_YAML_KEYS = ('variance_timescale', 'reweighting_timescale')
 
 
 @ksgpu.inject_methods(BonsaiMaskFiller)
@@ -785,16 +784,15 @@ class BonsaiMaskFillerInjections:
     # adds the yaml methods (utils.py).
 
     def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the three timescales."""
+        """The yaml form (see ``chimefrb.utils``): the class name and the two timescales."""
         return {'class_name': 'BonsaiMaskFiller', 'variance_timescale': float(self.variance_timescale),
-                'reweighting_timescale': float(self.reweighting_timescale),
-                'prelude_timescale': float(self.prelude_timescale)}
+                'reweighting_timescale': float(self.reweighting_timescale)}
 
     @classmethod
     def from_yaml_dict(cls, d, params):
         """The inverse of :meth:`to_yaml_dict`, with the given ``params`` (a :class:`GpuTransformParams`).
 
-        All three keys are required."""
+        Both keys are required."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
         return cls(params, *(d[k] for k in BONSAI_MASK_FILLER_YAML_KEYS))
 
@@ -805,7 +803,7 @@ class BonsaiMaskFillerInjections:
 
 
 # The yaml keys of AspirationalVarianceEstimator, which are also its constructor's argument names after 'params'.
-ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha', 'prelude_timescale')
+ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS = ('max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha')
 
 
 @ksgpu.inject_methods(AspirationalVarianceEstimator)

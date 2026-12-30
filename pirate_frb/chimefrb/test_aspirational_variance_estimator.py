@@ -136,7 +136,7 @@ def check_estimator_stream(prob, measure=None):
     (B, F, C, U, P) = g = prob['geometry']
     args = prob['args']
     refargs = [args[k] for k in ('dt_sample', 'nt_lookback', 'max_drift', 'max_sigma', 'min_V_local', 'min_V_band', 'alpha', 'freq_range')]
-    t = make_transform(AspirationalVarianceEstimator, g, prelude_timescale=0.0, nt_node=args['nt_lookback'], nfreq_intervals=int(args['nt_lookback'] > 0),
+    t = make_transform(AspirationalVarianceEstimator, g, nt_node=args['nt_lookback'], nfreq_intervals=int(args['nt_lookback'] > 0),
                        **{k: v for (k, v) in args.items() if k != 'nt_lookback'})
     ref = ReferenceAspirationalVarianceEstimator(F, U, P, *refargs)
     assert (t.line_halfwidth, t.nfreq_local) == (ref.line_halfwidth, min(ref.nfreq_local, 2*F))
@@ -230,7 +230,7 @@ def _check_yaml(rng):
     nt_lookback = 32 * int(rng.integers(0, 17))
     d = {'class_name': 'AspirationalVarianceEstimator', 'max_drift': float(rng.uniform(0.5, 1.0)),
          'max_sigma': float(rng.uniform(0.1, 0.3)), 'min_V_local': float(rng.uniform(0, 0.1)), 'min_V_band': float(rng.uniform(0, 0.1)),
-         'alpha': float(rng.uniform(-3, 2)), 'prelude_timescale': float(rng.uniform(0, 100))}
+         'alpha': float(rng.uniform(-3, 2))}
     assert yaml.safe_load(yaml_string(d)) == d
 
     lo = float(rng.uniform(300, 600))
@@ -243,7 +243,7 @@ def _check_yaml(rng):
     _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, params, match=k)
 
     chain = Pipeline([t])
-    assert chain.prelude_timescale == t.prelude_timescale == d['prelude_timescale']
+    assert chain.prelude_timescale == t.prelude_timescale == 0
     ctx = make_context(chain)
     x = cp.asarray(rng.normal(size=(g[0], F, g[3] + g[4])), dtype=cp.float32)
     chain.launch(x, cp.full((g[0], g[2], (g[3] + g[4]) // 32), 0xffffffff, dtype=cp.uint32), ctx)
@@ -253,8 +253,8 @@ def _check_yaml(rng):
     assert (freqs.shape == (F,)) and (np.diff(freqs) < 0).all() and np.isclose(freqs.mean(), 1.5*lo, rtol=1.0e-12)
     assert (W[:, :, i] > 0).all() and np.allclose(V[:, :, i] * W[:, :, i], (freqs / (lo * np.sqrt(2)))**d['alpha'], rtol=1.0e-5, atol=0)
 
-    other = CautiousVarianceEstimator(make_params(1, 64, 64, 1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0, 0.0)
-    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1, 64, 64, 1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0, 0.0)])
+    other = CautiousVarianceEstimator(make_params(1, 64, 64, 1024, 128, nt_node=128, nfreq_intervals=1), 200.0, 1.0)
+    chain = Pipeline([other, AspirationalVarianceEstimator(make_params(1, 64, 64, 1024, 128), 0.5, 0.15, 0.1, 0.0, 0.0)])
     _expect_raise(RuntimeError, PipelineContext, chain, match="AspirationalVarianceEstimator: can't create global 'V', since CautiousVarianceEstimator")
 
 
@@ -271,14 +271,13 @@ def _check_channel_frequencies(rng):
 def _check_refusals():
     """The constructor's refusals, on fixed small cases."""
     g = (2, 128, 8, 32*41, 32)
-    ok = dict(nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0,
-              prelude_timescale=60.0)
+    ok = dict(nt_node=512, nfreq_intervals=1, max_drift=0.5, max_sigma=0.15, min_V_local=0.1, min_V_band=3.0e-4, alpha=-1.0)
     make = lambda g=g, **kw: (lambda: make_transform(AspirationalVarianceEstimator, g, **{**ok, **kw}))
     assert make()().line_halfwidth == 25
-    make(min_V_local=0.0, min_V_band=0.0, prelude_timescale=0.0, nt_node=0, nfreq_intervals=0)()
+    make(min_V_local=0.0, min_V_band=0.0, nt_node=0, nfreq_intervals=0)()
     (nan, inf) = (float('nan'), float('inf'))
     for (k, bad) in (('max_drift', 0.0), ('max_drift', inf), ('max_sigma', 0.0), ('min_V_local', 1.0),
-                     ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('prelude_timescale', -1.0), ('nt_node', 48),
+                     ('min_V_local', -0.1), ('min_V_band', nan), ('alpha', nan), ('nt_node', 48),
                      ('nt_node', -32), ('max_drift', 30.0)):
         what = 'nt_' if (k == 'nt_node') else k
         _expect_raise(RuntimeError, make(**{k: bad}), match=what)

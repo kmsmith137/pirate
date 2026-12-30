@@ -54,17 +54,16 @@ CHIME_DT_SAMPLE = 0.98304 * 1e-3
 
 
 def random_timescales(rng):
-    """Random (dt_sample, variance_timescale, reweighting_timescale, prelude_timescale), in seconds.
+    """Random (dt_sample, variance_timescale, reweighting_timescale), in seconds.
 
     The kernel's rates are spread over their useful range: var_weight log-uniform in [1e-3, 0.19]
-    and w_clamp in [1e-6, 1]. The prelude is 0 one time in four."""
+    and w_clamp in [1e-6, 1]."""
     dt = float(10.0 ** rng.uniform(-4.0, -2.5))
     var_weight = float(np.exp(rng.uniform(np.log(1.0e-3), np.log(0.19))))
     w_clamp = float(np.exp(rng.uniform(np.log(1.0e-6), np.log(1.0))))
     tv = dt * (32.0 / var_weight) ** 1.5
     tr = 32.0 * dt / w_clamp
-    tp = 0.0 if (rng.uniform() < 0.25) else float(rng.uniform(0.0, 2.0 * tr))
-    return (dt, tv, tr, tp)
+    return (dt, tv, tr)
 
 
 def random_filler_case(rng):
@@ -89,9 +88,9 @@ def _check_against_kernel(cp, rng):
     T = U + P
     (seed, beam_id, t0) = random_stream(rng)
     beam_id = min(beam_id, 2**32 - B)
-    (dt, tv, tr, tp) = random_timescales(rng)
+    (dt, tv, tr) = random_timescales(rng)
 
-    filler = BonsaiMaskFiller(make_params(B, F, C, U, P, dt_sample=dt, seed=seed), tv, tr, tp)
+    filler = BonsaiMaskFiller(make_params(B, F, C, U, P, dt_sample=dt, seed=seed), tv, tr)
     dt = filler.dt_sample                          # can differ in the last bit, since the config has milliseconds
     chain = Pipeline([filler]) if case['in_pipeline'] else filler
     ctx = make_context(chain)
@@ -141,10 +140,10 @@ def _check_rates(rng, ndraws=20):
     """Returns (number of draws, draws whose var_weight and w_clamp are exactly equal in double)."""
     nexact = 0
     for _ in range(ndraws):
-        (dt, tv, tr, tp) = random_timescales(rng)
+        (dt, tv, tr) = random_timescales(rng)
         if rng.uniform() < 0.2:
             (dt, tv, tr) = (CHIME_DT_SAMPLE, 200.0, 400.0)      # the production values
-        filler = BonsaiMaskFiller(make_params(1, 32, 32, 128, 0, dt_sample=dt, seed=1), tv, tr, tp)
+        filler = BonsaiMaskFiller(make_params(1, 32, 32, 128, 0, dt_sample=dt, seed=1), tv, tr)
         dt = filler.dt_sample                      # can differ in the last bit, since the config has milliseconds
         k = BonsaiMaskFillingKernel.from_timescales(32, 32, 128, dt, tv, tr, 1)
         for (what, a, b) in (('var_weight', filler.var_weight, k.var_weight), ('w_clamp', filler.w_clamp, k.w_clamp)):
@@ -186,7 +185,7 @@ def random_layout(rng, depth=0, in_rfi=False):
     The elements are leaves (_Plain, and BonsaiMaskFiller except inside an
     RfiMaskPipeline, where it doesn't belong) and, in the lists at depths 0 and 1 only, containers
     (Pipeline, RfiMaskPipeline, _ToyContainer) holding a list of their own. The filler's
-    prelude_timescale is random."""
+    reweighting_timescale, which is its prelude_timescale, is random."""
     out = []
     for _ in range(int(rng.integers(1, 4))):
         if (depth < 2) and (rng.uniform() < 0.4):
@@ -197,8 +196,8 @@ def random_layout(rng, depth=0, in_rfi=False):
             leaves = ['_Plain'] * 2 + ([] if in_rfi else ['BonsaiMaskFiller'])
             kind = str(rng.choice(leaves))
             if kind == 'BonsaiMaskFiller':
-                out.append({'class_name': kind, 'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
-                            'prelude_timescale': float(rng.choice([0.0, 50.0, 400.0, float(rng.uniform(0, 1000))]))})
+                out.append({'class_name': kind, 'variance_timescale': 200.0,
+                            'reweighting_timescale': float(rng.choice([50.0, 400.0, float(rng.uniform(1, 1000))]))})
             else:
                 out.append({'class_name': kind})
     return out
@@ -239,6 +238,7 @@ def _check_params_from_reader(rng):
         assert p.get_dt_sample() == dt, tag
         if isinstance(t, BonsaiMaskFiller):
             assert (t.dt_sample, t.seed, p.get_nfreq()) == (dt, seed, _F), (tag, t.dt_sample, t.seed)
+            assert t.prelude_timescale == t.reweighting_timescale, tag
             preludes.append(t.prelude_timescale)
     assert chain.prelude_timescale == max(preludes), (tag, chain.prelude_timescale, preludes)
     assert chain.to_yaml_dict() == d, tag
@@ -256,16 +256,16 @@ def _check_refusals(cp):
     """The constructor's, launch()'s and the reader's refusals, on fixed small cases."""
 
     g = (2, 64, 32, 256, 64)                     # (nbeams, nfreq, nfreq_coarse, nt_unpadded, nt_postpadding)
-    ok = (200.0, 400.0, 400.0)
+    ok = (200.0, 400.0)
     P5 = lambda g=g, seed=5: make_params(*g, seed=seed)
 
     # The constructor.
     _expect_raise(RuntimeError, BonsaiMaskFiller, P5((1, 64, 32, 96, 0)), *ok, match='multiple of 128')
-    for (i, bad) in ((0, -1.0), (1, 0.0), (1, float('inf')), (2, -1.0)):
+    for (i, bad) in ((0, -1.0), (1, 0.0), (1, float('inf'))):
         args = list(ok)
         args[i] = bad
         _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), *args, match='BonsaiMaskFiller')
-    _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), 0.1, 400.0, 400.0, match='var_weight')
+    _expect_raise(RuntimeError, BonsaiMaskFiller, P5(), 0.1, 400.0, match='var_weight')
     f = BonsaiMaskFiller(P5(seed=2**64 - 1), *ok)
     assert (f.seed, f.prelude_timescale) == (2**64 - 1, 400.0)
     for bad in (-1, 2**64, 1.5, None):
@@ -289,13 +289,12 @@ def _check_refusals(cp):
     launch([2**32 - 2, 2**32 - 1], 128)()
 
     # The reader. A seed in the filler's element or in a container.
-    filler = {'class_name': 'BonsaiMaskFiller', 'variance_timescale': 200.0, 'reweighting_timescale': 400.0,
-              'prelude_timescale': 400.0}
+    filler = {'class_name': 'BonsaiMaskFiller', 'variance_timescale': 200.0, 'reweighting_timescale': 400.0}
     read = lambda *transforms: transform_from_yaml_dict({'class_name': 'Pipeline', 'transforms': list(transforms)}, P5())
     assert read(filler).transforms[0].seed == 5
     _expect_raise(ValueError, read, dict(filler, seed=3), match='belong at the root')
     _expect_raise(ValueError, read, {'class_name': 'Pipeline', 'seed': 3, 'transforms': [filler]}, match='belong at the root')
-    _expect_raise(RuntimeError, read, dict(filler, prelude_timescale=-1.0), match='prelude_timescale')
+    _expect_raise(ValueError, read, dict(filler, prelude_timescale=400.0), match="delete the line with 'prelude_timescale'")
 
     # read_yaml_file() takes the params, and doesn't get them from the file.
     with tempfile.TemporaryDirectory() as tmp:

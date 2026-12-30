@@ -35,7 +35,7 @@ def check_kernels(rng, large=False, measure=None):
     (B, F, C, U, P, h, nf) = s.geometry
     correction = float(rng.uniform(0.5, 2.0)) if (rng.uniform() < 0.9) else OVERFLOW_CORRECTION
     (dt, var_weight) = (1.0e-3, random_rates(rng)[0])
-    t = CautiousVarianceEstimator(geometry_params(s.geometry, dt_sample=dt), dt * (32.0 / var_weight)**1.5, correction, 0.0,
+    t = CautiousVarianceEstimator(geometry_params(s.geometry, dt_sample=dt), dt * (32.0 / var_weight)**1.5, correction,
                                   settings=JointSplineFitSettings(max_iterations=s.max_iterations))
     assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
     state = np.stack([random_state(rng, x)[:2] for x in s.sigma])

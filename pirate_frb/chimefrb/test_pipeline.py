@@ -155,8 +155,7 @@ class _ToyContainer(GpuContainerBase):
 
     def __init__(self, transforms):
         (transforms, params) = self.check_transforms(transforms)
-        super().__init__(params)
-        self.transforms = transforms
+        super().__init__(params, transforms)
 
     def declare_arrays(self, ctx):
         pos = ctx.scratch_pos
@@ -1052,13 +1051,13 @@ def _check_params(rng):
     p = make_params(1, 64, 64, 256, 128, **band, **given)
     (splines, seed) = (dict(detrender_nt_node=0, detrender_nfreq_intervals=0), dict(seed=0))
     long_block = lambda p: p.replace(nt_unpadded=2048).replace_config(time_samples_per_chunk=2048)
-    cases = [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0, 0.0), (seed,)),
-             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.0, 0.02), (seed, splines)),
-             (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0, 0.0), (splines,)),
+    cases = [(lambda p: BonsaiMaskFiller(p, 200.0, 400.0), (seed,)),
+             (lambda p: MaskFillingJointDetrender(p, 200.0, 400.0, 0.02), (seed, splines)),
+             (lambda p: CautiousVarianceEstimator(p, 200.0, 1.0), (splines,)),
              (lambda p: CautiousDetrender(p, 8.0, 0.02, 0.0), (seed, splines)),
              (lambda p: JointDetrender(p), (splines,)),
              (lambda p: JointDetrender(p, 'W'), (splines,)),
-             (lambda p: AspirationalVarianceEstimator(long_block(p), 1.0, 0.2, 0.1, 0.0, 0.0, 0.0), ()),
+             (lambda p: AspirationalVarianceEstimator(long_block(p), 1.0, 0.2, 0.1, 0.0, 0.0), ()),
              (lambda p: GpuNestedBoxClipper(p, (16, 16), (16, 1), 4.5, None, (60.0, 0.003)), ())]
     for (make, needs) in cases:
         t = make(p)
@@ -1070,7 +1069,7 @@ def _check_params(rng):
 
     # A container has what any of its transforms has, and an RfiMaskPipeline changes nfreq.
     bare = make_params(1, 64, 64, 256, 128, **band)
-    c = Pipeline([_ToyAdd(bare, 1.0), JointDetrender(p.replace(seed=0), 'W'), BonsaiMaskFiller(p, 200.0, 400.0, 0.0)])
+    c = Pipeline([_ToyAdd(bare, 1.0), JointDetrender(p.replace(seed=0), 'W'), BonsaiMaskFiller(p, 200.0, 400.0)])
     assert values(c.params) == values(p)
     r = RfiMaskPipeline([_ToyAdd(bare, 1.0), _ToyScale(p, 1.0)], 128)
     assert values(r.params) == values(p.replace_config(zone_nfreq=[128]))
@@ -1165,6 +1164,15 @@ _CHAIN_NBYTES = {'pipeline_fake_bonsai_original.yml': (34111488, 196608),
                  'pipeline_fake_bonsai.yml': (154404736, 38077056)}
 
 
+# The prelude_timescale of the pipelines in configs/chimefrb/ with their default rfi files, in seconds: the time of the mask filler's
+# weights, or of the memory of two clippers in the rfi file.
+_PRELUDE_TIMESCALES = {'pipeline_fake_bonsai_original.yml': 400.0,
+                       'pipeline_fake_bonsai_joint_detrender.yml': 400.0,
+                       'pipeline_fake_bonsai.yml': 400.0,
+                       'pipeline_cautious.yml': 60.0,
+                       'pipeline_aspirational.yml': 60.0}
+
+
 def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
@@ -1178,8 +1186,8 @@ def _check_config_files(verbose=False):
 
     Some files are checked further:
 
-      - The pipelines in _CHAIN_NBYTES have a mask filler, whose prelude_timescale is its reweighting_timescale (as long as its
-        weights take to settle) and that of the whole chain. The last two transforms are BonsaiSnrmapWeights and
+      - The prelude_timescale of our pipelines is that of the slowest transform (_PRELUDE_TIMESCALES).
+      - The last two transforms of the pipelines in _CHAIN_NBYTES are BonsaiSnrmapWeights and
         ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
       - The files rfi_21_03_07_*.yml have the same bad channels and the same clippers, apart from GpuNestedBoxClippers.
 
@@ -1203,7 +1211,7 @@ def _check_config_files(verbose=False):
         by_class.setdefault(read_yaml(path).get('class_name'), []).append(path)
     (pipelines, rfi_files, dedispersion) = (by_class.pop(k, []) for k in ('ChimePipeline', 'RfiMaskPipeline', None))
     assert not by_class, f'configs/chimefrb/ has files of an unknown kind: {by_class}'
-    assert {os.path.basename(f) for f in pipelines} >= set(_CHAIN_NBYTES), pipelines
+    assert {os.path.basename(f) for f in pipelines} >= set(_PRELUDE_TIMESCALES) >= set(_CHAIN_NBYTES), pipelines
 
     clippers = []       # of the files rfi_21_03_07_*.yml
     for path in rfi_files:
@@ -1231,15 +1239,14 @@ def _check_config_files(verbose=False):
             else:
                 (config, chain) = (c, c.build_chain())
 
+        want = _PRELUDE_TIMESCALES.get(os.path.basename(path))
+        assert want in (None, chain.prelude_timescale), f'{path}: prelude_timescale={chain.prelude_timescale}, expected {want}'
+
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
 
         assert [type(t) for t in chain.transforms[-2:]] == [BonsaiSnrmapWeights, ChimeDedisperser], path
         chain = config.build_chain(ntransforms=len(chain.transforms) - 2)
-        filler = chain.transforms[-1]
-        assert filler.prelude_timescale == filler.reweighting_timescale == chain.prelude_timescale, \
-            (f'{path}: prelude_timescale {filler.prelude_timescale} (chain: {chain.prelude_timescale}),'
-             f' reweighting_timescale {filler.reweighting_timescale}')
         ctx = PipelineContext(chain)
         assert ctx.has_global('V') and ctx.has_global('W'), path
         (scratch, pstate) = _CHAIN_NBYTES[os.path.basename(path)]

@@ -44,7 +44,6 @@ transforms:
 - class_name: CautiousVarianceEstimator
   variance_timescale: 200.0             # in bonsai's convention, in seconds. (V is averaged over 3.4 s, see README.md)
   variance_correction: 1.0044           # makes up for the noise that the fit removes. Measured for the splines above
-  prelude_timescale: 60.0               # seconds until the running averages of the whole pipeline have settled
 
 # Subtracts smooth splines in time and in frequency, replaces masked samples by noise, scales every channel to the
 # variance N_out, and subtracts splines again, with equal weights in all channels. Creates N_out.

@@ -41,9 +41,8 @@ transforms:
 # slowly varying weight. The statistics of the output don't depend on the mask. Creates V and W (variance and weight).
 # (If a fit fails, the whole block is masked.)
 - class_name: MaskFillingJointDetrender
-  variance_timescale: 200.0             # bonsai's three timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
+  variance_timescale: 200.0             # bonsai's timescales, in seconds. (The variance is averaged over 3.4 s, see README.md)
   reweighting_timescale: 400.0
-  prelude_timescale: 400.0              # equal to the reweighting timescale
   mask_fill_variance_floor: 0.02        # smallest variance that a fit believes, relative to the median over channels
 
 # The peak finder's weights and the trigger mask, from the variance of the last blocks' output.

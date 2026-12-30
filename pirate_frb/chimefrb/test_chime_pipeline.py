@@ -223,8 +223,7 @@ def random_filler(rng, chain):
     It has a random sample length (about 1 ms), random timescales, log-uniform in samples -- the
     variance timescale from 4200 samples (var_weight = 0.12, see below) to 10^6, the reweighting
     timescale from 10 to 10^6 (w_clamp from 3.2 down to 3.2e-5) -- so that a few blocks move the
-    state, and a random seed of up to 64 bits. Its prelude_timescale is random too: nothing here
-    reads it."""
+    state, and a random seed of up to 64 bits."""
     dt_sample = float(rng.uniform(0.5e-3, 2.0e-3))
     # The filler needs var_weight = 32 * (dt_sample / tvar)^(2/3) < 0.2, i.e. tvar > 2024 * dt_sample. This must also hold
     # with CHIME's dt_sample = 0.983 ms, up to 1.97 times ours, since test_chime_pipeline_config.py builds the filler again
@@ -233,7 +232,7 @@ def random_filler(rng, chain):
     trw = dt_sample * float(np.exp(rng.uniform(np.log(10.0), np.log(1.0e6))))
     seed = max(1, int(rng.integers(0, 1 << 63)) * 2 + int(rng.integers(0, 2)))
     G = (chain.nbeams, chain.nfreq, chain.nfreq_coarse, chain.nt_unpadded, chain.nt_postpadding)
-    return BonsaiMaskFiller(make_params(*G, dt_sample=dt_sample, seed=seed), tvar, trw, float(rng.uniform(0, 2 * trw)))
+    return BonsaiMaskFiller(make_params(*G, dt_sample=dt_sample, seed=seed), tvar, trw)
 
 
 def append_filler(chain, filler):
@@ -561,7 +560,7 @@ def check_errors(cp, rng):
         # A block must start at a whole sample, since the chain gets its absolute time t0: with
         # a filler or without one.
         G = (1, nfreq, nfreq_coarse, cpb * nt, 0)
-        for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G)), BonsaiMaskFiller(make_params(*G, seed=137), 10.0, 1.0, 1.0)])):
+        for c in (chain(), Pipeline([RfiMaskExtractor(make_params(*G)), BonsaiMaskFiller(make_params(*G, seed=137), 10.0, 1.0)])):
             pipe = ChimePipeline(c, 1.0)
             _expect_raise(ValueError, pipe.put_chunk, read(len(chunks) + 2))
             assert pipe.is_stopped

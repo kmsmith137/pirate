@@ -200,8 +200,7 @@ def check_with_variance_estimator(rng):
     (B, F, C, U, P) = (int(rng.integers(1, 3)), F, F // int(rng.choice([1, 16])), 1280, 256)
     g = (B, F, C, U, P, h, int(rng.integers(1, 7)))
     params = geometry_params(g, dt_sample=CHIME_DT_SAMPLE)
-    estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0,
-                                                             prelude_timescale=0.0)
+    estimator = lambda params: AspirationalVarianceEstimator(params, max_drift=1.0, max_sigma=0.2, min_V_local=0.1, min_V_band=0.0003, alpha=-1.0)
     detrender = lambda: JointDetrender(params, weights='W')
     _expect_raise(RuntimeError, PipelineContext, detrender(), match="global 'W'")
     _expect_raise(ValueError, Pipeline, [estimator(params.replace(detrender_nt_node=h + 32)), detrender()], match='detrender_nt_node')

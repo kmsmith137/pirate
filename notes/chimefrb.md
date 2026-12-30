@@ -80,8 +80,8 @@ C++ by the C++ transforms, and in python by the others, and by anything a user w
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
-`launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; `__repr__`; and
-the attribute `prelude_timescale` (below), with a default that a transform overrides if it needs to. A transform written in python subclasses
+`launch(intensity, rfi_mask, ctx, stream=None)`; the `check_yaml_keys()` classmethod; and `__repr__`. A transform with a slow
+running average sets the member `prelude_timescale` in its constructor (below). A transform written in python subclasses
 `GpuPythonTransform` (`pirate_frb/chimefrb/GpuPythonTransform.py`), a plain python class on
 top of the base that holds the constructor, the `launch_checked()` and yaml stubs a
 subclass replaces, the hook the trampoline calls, and the docstring a python author reads.
@@ -295,9 +295,9 @@ unknown, or whose `t0` is not a multiple of 128. A driver gets the beam id from
 `AssembledChunk.beam_id`, and the time from `fpga_begin / fpga_counts_per_sample`.
 
 In a pipeline file, the filler's element holds bonsai's two timescales, `variance_timescale` and
-`reweighting_timescale` (200 and 400 s in CHIME's production config), and `prelude_timescale`,
+`reweighting_timescale` (200 and 400 s in CHIME's production config). The second one is also its `prelude_timescale`,
 the time a driver that starts from zeroed estimates should run the chain before using its output
-(400 s, normally equal to the reweighting timescale: see `ChimeOfflineDedisperser` below; a
+(see `ChimeOfflineDedisperser` below; a
 real-time driver ignores it). The seed is in its `params`, and it refuses
 to be built without one. A driver asks the whole chain for the prelude, never
 the filler: `chain.prelude_timescale` is the largest of the elements'. The old
@@ -588,8 +588,8 @@ The mask filler starts
 from zero, and its weight W_f takes up to 400 s to settle, during which the predicted variance
 grows and the estimator's stability test fails. So before the data, the chain is fed a
 PRELUDE: the data's first min(T, 2 tau), in whole blocks, where tau is the chain's
-`prelude_timescale` (the filler's yaml key: 400 s, 0 for no prelude; in the cautious and the aspirational pipeline 60 s, which is the memory of
-two of the clippers; data shorter than tau are refused), played backwards (the files in reverse
+`prelude_timescale` (400 s with a mask filler; in the cautious and the aspirational pipeline 60 s, which is the memory of
+two of the clippers; 0 means no prelude; data shorter than tau are refused), played backwards (the files in reverse
 order, each reversed by `AssembledChunk.time_reversed()`), with timestamps that end where the
 data begin, flowing straight into the data (with postpadding, the last prelude block's
 postpadding is the data's first chunks). The filler's rules work the same in either direction,

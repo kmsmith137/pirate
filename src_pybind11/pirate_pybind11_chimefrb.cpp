@@ -876,6 +876,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("nt_postpadding", &GpuTransform::nt_postpadding)
         .def_readonly("nt_padded", &GpuTransform::nt_padded)
         .def_readonly("cuda_device_id", &GpuTransform::cuda_device_id)
+        .def_readwrite("prelude_timescale", &GpuTransform::prelude_timescale)      // set by the constructors of python transforms
 
         .def("launch",
             [](const GpuTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
@@ -1247,7 +1248,7 @@ void register_chimefrb_bindings(pybind11::module &m)
         "keep it and fit 2 drop it. The variance at that sample is then off. This takes very few good channels in some part\n"
         "of the band. Among 2.56 million samples of real CHIME masks, there was no such case.\n"
         "\n"
-        "**Arguments.** The three timescales (in seconds) are those of BonsaiMaskFiller. The floor\n"
+        "**Arguments.** The two timescales (in seconds) are those of BonsaiMaskFiller. The floor\n"
         "``mask_fill_variance_floor``, in (0, 1], keeps a channel with very little noise from dominating fit 2. Below\n"
         "about 0.003, some fits of heavily masked blocks need more than 16 iterations, and are flagged.\n"
         "\n"
@@ -1256,29 +1257,26 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    class_name: MaskFillingJointDetrender\n"
         "    variance_timescale: 200.0\n"
         "    reweighting_timescale: 400.0\n"
-        "    prelude_timescale: 400.0\n"
         "    mask_fill_variance_floor: 0.02\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
         "- those of :class:`JointFitTransform`. The counters have a column each for fits 1 and 2.\n"
         "- ``dt_sample`` -- from ``params``.\n"
-        "- ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale``, ``mask_fill_variance_floor`` -- the constructor\n"
-        "  arguments.\n"
+        "- ``variance_timescale``, ``reweighting_timescale``, ``mask_fill_variance_floor`` -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` -- the rates of step 2 (BonsaiMaskFiller has the formulas).\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 3, nfreq) with the state of step 2: V, its\n"
         "  denominator D, and W.\n"
         "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end of the unpadded\n"
         "  block, summed over launches.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, double, const JointSplineFitSettings &>(),
-            py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"), py::arg("prelude_timescale"),
+        .def(py::init<const GpuTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
+            py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
             py::arg("mask_fill_variance_floor"), py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("dt_sample", &MaskFillingJointDetrender::dt_sample)
         .def_readonly("variance_timescale", &MaskFillingJointDetrender::variance_timescale)
         .def_readonly("reweighting_timescale", &MaskFillingJointDetrender::reweighting_timescale)
-        .def_readonly("prelude_timescale", &MaskFillingJointDetrender::prelude_timescale)
         .def_readonly("mask_fill_variance_floor", &MaskFillingJointDetrender::mask_fill_variance_floor)
         .def_readonly("var_weight", &MaskFillingJointDetrender::var_weight)
         .def_readonly("w_clamp", &MaskFillingJointDetrender::w_clamp)
@@ -1314,33 +1312,31 @@ void register_chimefrb_bindings(pybind11::module &m)
         "**Failed fits.** V keeps its last value. The RFI mask is not changed, so a later transform must have its own way to\n"
         "detect bad data.\n"
         "\n"
-        "**Times.** ``variance_timescale`` and ``prelude_timescale`` (in seconds) are those of :class:`BonsaiMaskFiller`. In\n"
-        "particular, V averages over a time that is much shorter than ``variance_timescale``: for CHIME, 3.4 seconds if it is 200.\n"
+        "``variance_timescale`` (in seconds) is that of :class:`BonsaiMaskFiller`. V averages over a time that is much shorter:\n"
+        "for CHIME, 3.4 seconds if it is 200. This is also the transform's ``prelude_timescale``.\n"
         "\n"
         "The constructor argument ``params`` must have the splines. In a yaml file, every key is required::\n"
         "\n"
         "    class_name: CautiousVarianceEstimator\n"
         "    variance_timescale: 200.0\n"
         "    variance_correction: 1.0044\n"
-        "    prelude_timescale: 60.0\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
         "- those of :class:`JointFitTransform`.\n"
         "- ``dt_sample`` -- from ``params``.\n"
-        "- ``variance_timescale``, ``variance_correction``, ``prelude_timescale`` -- the constructor arguments.\n"
+        "- ``variance_timescale``, ``variance_correction`` -- the constructor arguments.\n"
         "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula).\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running mean's state: V at the\n"
         "  end of the unpadded block, and its denominator D.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, const JointSplineFitSettings &>(),
-            py::arg("params"), py::arg("variance_timescale"), py::arg("variance_correction"), py::arg("prelude_timescale"),
+        .def(py::init<const GpuTransform::Params &, double, double, const JointSplineFitSettings &>(),
+            py::arg("params"), py::arg("variance_timescale"), py::arg("variance_correction"),
             py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("dt_sample", &CautiousVarianceEstimator::dt_sample)
         .def_readonly("variance_timescale", &CautiousVarianceEstimator::variance_timescale)
         .def_readonly("variance_correction", &CautiousVarianceEstimator::variance_correction)
-        .def_readonly("prelude_timescale", &CautiousVarianceEstimator::prelude_timescale)
         .def_readonly("var_weight", &CautiousVarianceEstimator::var_weight)
         .def_property_readonly("pa_state", [](const CautiousVarianceEstimator &self) { return PipelineArray<void> (self.pa_state); })
         ;
@@ -1474,28 +1470,22 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    min_V_local: 0.1         # W = 0 if V is less than this times the median within 12.5 MHz\n"
         "    min_V_band: 0.0003       # the same, for the median over the band\n"
         "    alpha: -1.0              # spectrum of the bursts to look for: f^alpha\n"
-        "    prelude_timescale: 60.0  # seconds until the chain has settled\n"
-        "\n"
-        "``prelude_timescale`` is not used by the transform,\n"
-        "and V itself settles in the first block. It tells the driver how long the transforms before this one\n"
-        "need (see :class:`GpuTransform`).\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
         "- ``nbeams``, ``nfreq``, ``nfreq_coarse``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
         "  :class:`GpuTransform`.\n"
         "- ``dt_sample``, ``freq_range``, ``nt_lookback`` -- from ``params``.\n"
-        "- ``max_drift``, ``max_sigma``, ``min_V_local``, ``min_V_band``, ``alpha``, ``prelude_timescale`` -- the constructor\n"
-        "  arguments.\n"
+        "- ``max_drift``, ``max_sigma``, ``min_V_local``, ``min_V_band``, ``alpha`` -- the constructor arguments.\n"
         "- ``line_halfwidth`` (int) -- the line at vbin i is fitted to the vbins from ``i - line_halfwidth`` to\n"
         "  ``i + line_halfwidth``. 25 for CHIME.\n"
         "- ``nfreq_local`` (int) -- the number of channels in a local median. 1024 for CHIME.\n"
         "- ``pa_local_median``, ``pa_band_median`` (:class:`PipelineArray`) -- the medians, scratch arrays of shape\n"
         "  (nbeams, nfreq/64, nt) and (nbeams, 1, nt), where nt is the time length of V. For tests.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double, double, double, double>(),
+        .def(py::init<const GpuTransform::Params &, double, double, double, double, double>(),
             py::arg("params"), py::arg("max_drift"), py::arg("max_sigma"), py::arg("min_V_local"),
-            py::arg("min_V_band"), py::arg("alpha"), py::arg("prelude_timescale"),
+            py::arg("min_V_band"), py::arg("alpha"),
             "Create an AspirationalVarianceEstimator.\n"
             "\n"
             "Args:\n"
@@ -1507,7 +1497,6 @@ void register_chimefrb_bindings(pybind11::module &m)
             "    min_V_local, min_V_band: in [0, 1). V is not used if it is less than this times its median over\n"
             "        the channels within 12.5 MHz, or over the band. 0 means no test.\n"
             "    alpha: the spectrum of the bursts to look for: intensity proportional to f^alpha.\n"
-            "    prelude_timescale: in seconds, 0 for no prelude (see the class docstring).\n"
             "\n"
             "Raises:\n"
             "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
@@ -1519,7 +1508,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         .def_readonly("min_V_local", &AspirationalVarianceEstimator::min_V_local)
         .def_readonly("min_V_band", &AspirationalVarianceEstimator::min_V_band)
         .def_readonly("alpha", &AspirationalVarianceEstimator::alpha)
-        .def_readonly("prelude_timescale", &AspirationalVarianceEstimator::prelude_timescale)
         .def_readonly("freq_range", &AspirationalVarianceEstimator::freq_range)
         .def_readonly("line_halfwidth", &AspirationalVarianceEstimator::line_halfwidth)
         .def_readonly("nfreq_local", &AspirationalVarianceEstimator::nfreq_local)
@@ -1566,11 +1554,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    var_weight = 32 dt_sample / (variance_timescale**(2/3) * dt_sample**(1/3))\n"
         "    w_clamp = 32 dt_sample / reweighting_timescale\n"
         "\n"
-        "``prelude_timescale`` is not used by the filler itself: it is the time a driver that starts\n"
-        "from zeroed estimates runs the chain before using its output, so that W, which ramps up\n"
-        "by at most 1 per ``reweighting_timescale``, can settle. It is normally equal to\n"
-        "``reweighting_timescale``; 0 means no prelude. A driver reads it from the chain's\n"
-        ":attr:`GpuTransform.prelude_timescale`. A real-time driver ignores it.\n"
+        "The filler's ``prelude_timescale`` (see :class:`GpuTransform`) is ``reweighting_timescale``, since W changes by at\n"
+        "most 1 in this time.\n"
         "\n"
         "The constructor argument ``params`` must have the seed. In a yaml\n"
         "file, every key is required::\n"
@@ -1578,7 +1563,6 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    class_name: BonsaiMaskFiller\n"
         "    variance_timescale: 200.0\n"
         "    reweighting_timescale: 400.0\n"
-        "    prelude_timescale: 400.0\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
@@ -1586,30 +1570,26 @@ void register_chimefrb_bindings(pybind11::module &m)
         "  :class:`GpuTransform`.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array.\n"
         "- ``dt_sample`` (float, seconds), ``seed`` (int, 64 bits) -- from ``params``.\n"
-        "- ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale`` (float, seconds) -- the constructor\n"
-        "  arguments.\n"
+        "- ``variance_timescale``, ``reweighting_timescale`` (float, seconds) -- the constructor arguments.\n"
         "- ``var_weight``, ``w_clamp`` (float) -- the kernel's rates, from the formulas above.\n")
 
-        .def(py::init<const GpuTransform::Params &, double, double, double>(),
-            py::arg("params"), py::arg("variance_timescale"),
-            py::arg("reweighting_timescale"), py::arg("prelude_timescale"),
+        .def(py::init<const GpuTransform::Params &, double, double>(),
+            py::arg("params"), py::arg("variance_timescale"), py::arg("reweighting_timescale"),
             "Create a BonsaiMaskFiller.\n"
             "\n"
             "Args:\n"
             "    params: a :class:`GpuTransformParams`. It must have the seed, and nt_unpadded\n"
             "        must be a multiple of 128.\n"
-            "    variance_timescale, reweighting_timescale, prelude_timescale: in seconds (see the\n"
-            "        class docstring). prelude_timescale may be 0.\n"
+            "    variance_timescale, reweighting_timescale: in seconds (see the class docstring).\n"
             "\n"
             "Raises:\n"
             "    RuntimeError: on parameters that GpuTransform refuses or that are missing, nt_unpadded not a\n"
-            "        multiple of 128, a timescale that is not positive and finite (prelude_timescale\n"
-            "        may be 0), or a var_weight outside (0, 0.2).")
+            "        multiple of 128, a timescale that is not positive and finite, or a\n"
+            "        var_weight outside (0, 0.2).")
 
         .def_readonly("dt_sample", &BonsaiMaskFiller::dt_sample)
         .def_readonly("variance_timescale", &BonsaiMaskFiller::variance_timescale)
         .def_readonly("reweighting_timescale", &BonsaiMaskFiller::reweighting_timescale)
-        .def_readonly("prelude_timescale", &BonsaiMaskFiller::prelude_timescale)
         .def_readonly("seed", &BonsaiMaskFiller::seed)
         .def_readonly("var_weight", &BonsaiMaskFiller::var_weight)
         .def_readonly("w_clamp", &BonsaiMaskFiller::w_clamp)
@@ -1894,7 +1874,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "**Memory.** With ``memory = (timescale, fraction)``, a box is only masked in a part of the band\n"
         "where boxes have been flagged repeatedly: the fraction of flagged samples, averaged over\n"
         "about ``timescale`` seconds, must be above ``fraction``. (The average is kept for each half outer\n"
-        "box in frequency, and includes the present block.) This spares isolated bright pulses. But a\n"
+        "box in frequency, and includes the present block. ``timescale`` is also the transform's\n"
+        "``prelude_timescale``, see :class:`GpuTransform`.) This spares isolated bright pulses. But a\n"
         "pulsar with frequent bright pulses can switch on the masking by itself.\n"
         "\n"
         "The numpy class :class:`ReferenceNestedBoxClipper` has the exact definition.\n"

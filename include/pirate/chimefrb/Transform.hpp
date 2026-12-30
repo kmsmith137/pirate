@@ -178,6 +178,13 @@ struct GpuTransform
     const long nt_postpadding;   // time samples after them, a multiple of 32 (may be 0)
     const long nt_padded;        // nt_unpadded + nt_postpadding: the arrays' time length
 
+    // How long the transform needs to settle, in seconds, if it starts with all pstate arrays zero. For example, the time constant
+    // of its slowest running average. 0 if it settles within a block. A driver of saved data runs the chain for twice this time
+    // before it uses the output, on a "prelude" (PipelineContext::is_prelude). A real-time driver ignores it.
+    //
+    // Set by the subclass, after the constructor of the base class. A container has the maximum of its elements'.
+    double prelude_timescale = 0.0;
+
     // The constructor's checks on the time geometry: nt_unpadded >= 32, nt_postpadding >= 0,
     // and both multiples of 32 (the number of time samples per word of the RFI mask). Returns
     // nt_padded, or throws std::runtime_error with a message prefixed by 'class_name'. A subclass

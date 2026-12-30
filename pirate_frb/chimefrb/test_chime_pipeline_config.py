@@ -199,7 +199,7 @@ def _check_errors(tmp):
         seed: 5
         transforms:
         - class_name: RfiMaskPipeline
-        - {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0, prelude_timescale: 400.0}
+        - {class_name: BonsaiMaskFiller, variance_timescale: 200.0, reweighting_timescale: 400.0}
         """)
     names = dict(pipeline='p.yml', rfi='r.yml', dedispersion='d.yml')
     make = lambda p=good, r=rfi, d=dd: ChimePipelineConfig(p, r, d, names)
