@@ -492,7 +492,7 @@ it tends to E[m]^(-1/2) whatever the (constant) record.
 **The cautious pipeline.** The pipeline [`configs/chimefrb/pipeline_cautious.yml`](../configs/chimefrb/pipeline_cautious.yml) has none of the pieces of the last few
 paragraphs, except `ChimeDedisperser`. In place of a mask filler and `BonsaiSnrmapWeights`, it has three transforms that are not
 ports. The theory is in `notes/detrending.tex`, section "Introduction", and in `notes/variance_map.tex`, section "Variance map
-with a detrender: a fast low-rank algorithm".
+part 2: including a detrender".
 
   - `CautiousVarianceEstimator` (C++) estimates the noise variance of every channel: a joint spline fit removes the baseline,
     and bonsai's running mean averages the squares of what is left, over 3.4 s of good samples. It leaves the

@@ -397,11 +397,11 @@ def test_variance_map(verbose=True):
     every column of the coarse map's dense() must equal coarse_grain_vector() of the same
     column of the fine map's, at the tree's own L = log2(wt_dm_downsampling). The coarse map
     selects each element's first row rather than taking a max, so this is the per-channel test
-    of the no-detrender monotonicity theorem (notes/variance_map.tex, appendix B) at whatever L
-    each drawn config has. coarse_grain_vector() itself is checked against an independent
-    label oracle in test_index_arithmetic(). A failure here is a failure of the theorem or of
-    the coarse row tables, never a tolerance problem. The coarse shape is read back from the
-    TREE, (ndm_wt, N, P), since that is where the weights array gets its shape.
+    of the no-detrender monotonicity theorem (notes/variance_map.tex, appendix "Monotonicity of the
+    variance map in the DM bits") at whatever L each drawn config has. coarse_grain_vector() itself
+    is checked against an independent label oracle in test_index_arithmetic(). A failure here is a
+    failure of the theorem or of the coarse row tables, never a tolerance problem. The coarse shape
+    is read back from the TREE, (ndm_wt, N, P), since that is where the weights array gets its shape.
 
     SdPlan(config, debug=True), whose planning-pass cross-checks nothing else turns on, gives
     bitwise the same stored rows as the map's own SdPlan.

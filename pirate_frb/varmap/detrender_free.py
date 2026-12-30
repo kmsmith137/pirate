@@ -12,8 +12,8 @@ The algorithm, in outline:
   1. Per input channel, work out which frequency subbands see it, and over what tree-freq
      range. Group those (channel, subband-set) entries by a key 'sdbits' which packs the
      delay-bit mask and the subband set, so that ONE tile computation and ONE convolution
-     serve every subband seeing the same range. Measured, that is 2.9x to 5.7x fewer
-     convolutions than one tile per (channel, multiplet) pair.
+     serve every subband seeing the same range. Measured, that is 2.6x to 5.7x fewer
+     convolutions than one tile per (channel, subband) pair.
   2. For each entry, compute one short row of variances, one per (delay, profile) pair of its
      group, and store the rows group by group. At chord_sb2_et.yml (nalpha = 5.96e6) this
      runs in about 15 seconds and the rows take 16 MiB, against 1.2 TiB for the dense map.

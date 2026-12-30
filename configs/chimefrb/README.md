@@ -193,7 +193,7 @@ The old json file has no mask filler and no weights, since these were steps of b
 ### `pipeline_cautious.yml`
 
 **What it is.** A pipeline whose weights are predicted, not measured. `notes/detrending.tex` (section 1) and `notes/variance_map.tex`
-(section 3) have the theory. After the RFI removal:
+(section 2) have the theory. After the RFI removal:
 
 1. `CautiousVarianceEstimator` estimates the noise variance V of every channel.
 2. `CautiousDetrender` subtracts a smooth baseline, fills masked samples with noise, and scales every channel to a variance `N_out` that

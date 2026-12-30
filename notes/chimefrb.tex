@@ -1148,7 +1148,7 @@ at the 10th percentile below DM 207).
 
 {\bf Exact weights fall short on real data.} The exact formula (\ref{eq:cf_variance_map}),
 without detrenders, also gives weights from a per-channel variance $\sigma_f^2$ ({\tt
-GpuDedisperser::fill\_analytic\_weights()}; see \vmnotes{The variance map}), constant over cells
+GpuDedisperser::fill\_analytic\_weights()}; see \vmnotes{Variance map part 1: detrender-free case}), constant over cells
 of 64 DM indices, using the largest variance in the cell. (For realistic $\sigma_f^2$, bonsai's
 binned scheme is within 0.2\% of the exact variance over most of a bin, and 3\% low at worst.)
 Applied to CHIME's data, with $\sigma_f^2$ estimated from the mask filler's state, such weights

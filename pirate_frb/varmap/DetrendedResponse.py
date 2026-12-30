@@ -11,8 +11,8 @@ There are two ways to get the A_F, and both start from the arrays of this class:
   ExactDetrendedRows.py      a few outputs, exactly
   DetrendedVarianceMap.py    all outputs, approximately, in a few seconds
 
-Notation and derivation: notes/variance_map.tex, section "Variance map with a detrender: a fast
-low-rank algorithm", called "the notes" in these three files.
+Notation and derivation: notes/variance_map.tex, section "Variance map part 2: including a
+detrender", called "the notes" in these three files.
 """
 
 import numpy as np

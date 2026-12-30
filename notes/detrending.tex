@@ -187,7 +187,7 @@ variance $N_{\rm out}$ which we choose, and which varies slowly in time:
 (In the few channels where $N$ is below a lower limit, the limit takes the place of $N$: this is $\hat N$ in Appendix~\ref{app:reg}.)
 The last two steps have equal weights in all channels ($W=1$), so they are a fixed linear operation. Then the variance of
 the dedispersion output follows from $N_{\rm out}$ alone
-(\vmnotes{Variance map with a detrender: a fast low-rank algorithm}).
+(\vmnotes{Variance map part 2: including a detrender}).
 \S\ref{ssec:cautious} has the details.
 
 \end{itemize}
@@ -336,7 +336,7 @@ $V$ is right.
 
 {\bf Snrmap weights.} {\tt CautiousSnrmapWeights} predicts the variance of every dedispersed output from $N_{\rm out}$, and the weight
 is 1 over the square root. A pulse with a high DM can take minutes to cross the band. So each channel contributes the $N_{\rm out}$ of
-the time when the pulse was there (\vmnotes{Variance map with a detrender: a fast low-rank algorithm}).
+the time when the pulse was there (\vmnotes{Variance map part 2: including a detrender}).
 
 \subsection{The ``aspirational'' pipeline (placeholder)}
 

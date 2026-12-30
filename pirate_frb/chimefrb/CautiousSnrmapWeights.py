@@ -69,7 +69,7 @@ class CautiousSnrmapWeights(GpuPythonTransform):
     **The weight is 0**
 
     - as long as the dedispersion sweep reaches back before block 0, by the rule of
-      ``DedispersionPlan.compute_steady_state_it0()``. (Up to 32 seconds in the first tree and 258 seconds in the last
+      ``DedispersionPlan.compute_steady_state_it0()``. (Up to 33 seconds in the first tree and 258 seconds in the last
       one, at CHIME's size.)
     - where the subband has too little noise of its own to trust the prediction, or where ``N_out`` is not finite: see
       :meth:`DetrendedVarianceMap.flag() <pirate_frb.varmap.DetrendedVarianceMap.flag>`.

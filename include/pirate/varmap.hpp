@@ -19,7 +19,7 @@ namespace pirate {
 
 
 // C++ port of (a subset of) pirate_frb/varmap/. See those files and notes/variance_map.tex,
-// appendix "Detrender-free computation of the variance map", for the math.
+// section "Variance map part 1: detrender-free case", for the math.
 //
 // Contents, in dependency order:
 //
@@ -197,10 +197,10 @@ struct PfVarianceConvolver
 //
 //     y_alpha = sum_F A[alpha, F] v_F,
 //
-// where A is the tree's variance map (notes/variance_map.tex, section "The variance map"), v_F is
-// the noise variance of input channel F, and y_alpha is the variance of peak-finding output alpha.
-// It is the A v route through pirate_frb/varmap/detrender_free.py; see that file's module
-// docstring for the algorithm.
+// where A is the tree's variance map (notes/variance_map.tex, section "Variance map part 1:
+// detrender-free case"), v_F is the noise variance of input channel F, and y_alpha is the variance
+// of peak-finding output alpha. It is the A v route through pirate_frb/varmap/detrender_free.py;
+// see that file's module docstring for the algorithm.
 //
 // ONE STRUCTURAL DIFFERENCE FROM THE PYTHON. The python SdPlan stores one unweighted row of
 // variances per (input channel, subband set) entry, because VarianceMap needs the map itself;

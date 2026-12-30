@@ -5,7 +5,7 @@ The variance map A of one dedispersion tree is the nonnegative matrix with
     y_alpha = sum_F A[alpha, F] v_F,
 
 where v_F is the noise variance of input channel F and y_alpha is the variance of peak-finding
-output alpha. See notes/variance_map.tex, section "The variance map".
+output alpha. See notes/variance_map.tex, section "Variance map part 1: detrender-free case".
 
 Index conventions, which nothing else in this package restates
 --------------------------------------------------------------
@@ -248,7 +248,8 @@ class VarianceMap:
     both granularities, build two objects.
 
     NO DETRENDER is assumed upstream of the dedisperser, and two facts the representation is
-    built on depend on that (notes/variance_map.tex, appendices A and B). Every tree's map is
+    built on depend on that (notes/variance_map.tex, appendices "Variance maps of a config's trees
+    are row-restrictions of one another" and "Monotonicity of the variance map"). Every tree's map is
     a subset of the ROWS of the base tree's map A_0, the map of the tree with
     (primary_tree_index, early_trigger_level) == (0, 0). And the max over a weights-array
     element's rows is attained at its first row (lowest coarse DM, first multiplet of the

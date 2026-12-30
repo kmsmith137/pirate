@@ -1,7 +1,7 @@
 """class DetrendedVarianceMap: the variances of all outputs of the dedisperser, with a detrender in front.
 
-This is the fast approximate algorithm of notes/variance_map.tex, section "Variance map with a
-detrender: a fast low-rank algorithm" ("the notes" in this file). Names and formulas are the same
+This is the fast approximate algorithm of notes/variance_map.tex, section "Variance map part 2:
+including a detrender" ("the notes" in this file). Names and formulas are the same
 as there. ExactDetrendedRows.py computes single variances exactly, and is what this class is
 tested against. Equations of the notes are cited by their labels in the tex file.
 

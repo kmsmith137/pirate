@@ -10,7 +10,7 @@
 #   SparseTile.py,      the primitives detrender_free.py is built on: the compressed impulse
 #   PfVarianceConvolver.py  response of one input channel, and the table that turns a time
 #                       series into peak-finding output variances. See notes/variance_map.tex,
-#                       appendix "Detrender-free computation of the variance map".
+#                       section "Variance map part 1: detrender-free case".
 #   DetrendedResponse.py  for a dedisperser with a detrender in front of it (equal weights in all
 #                       channels): the arrays that determine the variance of every output.
 #   DetrendedVarianceMap.py  class DetrendedVarianceMap: with this detrender, the variances of all
