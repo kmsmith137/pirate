@@ -27,12 +27,12 @@ from ..kernels import (GpuDedispersionKernel, GpuLaggedDownsamplingKernel, GpuPe
 from ..utils import atomic_print
 
 
-def _config_yaml(subband_counts, num_early_triggers, wt_time_downsampling):
+def _config_yaml(subband_counts, num_early_triggers, wt_dm_downsampling, wt_time_downsampling):
     """A dedispersion config of configs/chimefrb/, as yaml text.
 
-    The last two arguments are lists with one element per primary tree."""
+    'num_early_triggers' and 'wt_time_downsampling' are lists with one element per primary tree."""
 
-    trees = [f'  - {{num_early_triggers: {e}, max_width: {w}, wt_dm_downsampling: 64, wt_time_downsampling: {t}}}'
+    trees = [f'  - {{num_early_triggers: {e}, max_width: {w}, wt_dm_downsampling: {wt_dm_downsampling}, wt_time_downsampling: {t}}}'
              for (e, w, t) in zip(num_early_triggers, [32, 16, 8, 4], wt_time_downsampling)]
 
     return f"""
@@ -54,11 +54,12 @@ max_gpu_clag: 10000
 
 
 # The dedispersion files in configs/chimefrb/: {filename: yaml text}. No subbands; three overlapping half-bands plus the
-# full band; 16 subbands and early triggers.
+# full band; 16 subbands and early triggers, with peak-finding weights per 64 or 16 trial DMs.
 CHIME_CONFIG_YAML = {
-    'dedisperser_nosb.yml': _config_yaml([0,0,0,0,1], [0,0,0,0], [64,64,64,64]),
-    'dedisperser_sb.yml': _config_yaml([0,0,0,3,1], [0,0,0,0], [64,64,64,64]),
-    'dedisperser_sb2_et_wt64.yml': _config_yaml([0,5,7,3,1], [0,1,2,3], [512,256,128,64]),
+    'dedisperser_nosb.yml': _config_yaml([0,0,0,0,1], [0,0,0,0], 64, [64,64,64,64]),
+    'dedisperser_sb.yml': _config_yaml([0,0,0,3,1], [0,0,0,0], 64, [64,64,64,64]),
+    'dedisperser_sb2_et_wt64.yml': _config_yaml([0,5,7,3,1], [0,1,2,3], 64, [512,256,128,64]),
+    'dedisperser_sb2_et_wt16.yml': _config_yaml([0,5,7,3,1], [0,1,2,3], 16, [512,256,128,64]),
 }
 
 

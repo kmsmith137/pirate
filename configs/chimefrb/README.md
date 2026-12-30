@@ -36,9 +36,9 @@ pirate_frb cfrb run_acq configs/chimefrb/pipeline_fake_bonsai.yml ACQDIR --outdi
     --dedispersion configs/chimefrb/dedisperser_nosb.yml
 ```
 
-- The pipeline file has a default for the rfi file (`default_files`), and `--rfi FILE` overrides it. There is no default for the
-  dedispersion file.
-- `--seed N` overrides the seed.
+- The pipeline file has a default for the rfi file (`default_files`), and `--rfi FILE` overrides it. It can also have a default for the
+  dedispersion file, but only `pipeline_aspirational.yml` has one. With the others, `--dedispersion FILE` is required.
+- `--seed N` overrides the seed. (`pipeline_aspirational.yml` has none, since it draws no random numbers.)
 - The texts of the three files are stored in the results (`manifest.json` and `snrmap.asdf`), so a run always says what it was
   made with.
 
@@ -47,7 +47,7 @@ them are required, and unknown ones are refused. What they mean is in the docstr
 `python -c "import pirate_frb.chimefrb as c; help(c.GpuNestedBoxClipper)"`. The rules for the pipeline file itself are in the
 docstring of `ChimePipelineConfig`.
 
-**Which one should I use?** There are two kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
+**Which one should I use?** There are three kinds of pipelines. They differ in how they find the weights that turn the dedispersed data
 into signal-to-noise ratios:
 
 - **fake-bonsai** measures the variance of the output, in the last few blocks. ("Bonsai" is the CHIME search code of 2018, and this is its
@@ -55,6 +55,8 @@ into signal-to-noise ratios:
   The two others of this kind are for comparisons.
 - **cautious** predicts it from the noise of the channels, which it brings to values of its own choice. It also works with
   `dedisperser_sb2_et_wt64.yml`, which has more subbands, and early triggers. It is newer, and was tested on less data (see below).
+- **aspirational** also predicts it, but doesn't change the noise of the channels. Each channel is weighted by the inverse of its noise
+  variance, and masked samples are not filled with noise. It uses `dedisperser_sb2_et_wt16.yml`. It is the newest.
 
 | pipeline file | detrending and mask filling | default rfi file |
 |---|---|---|
@@ -62,6 +64,7 @@ into signal-to-noise ratios:
 | `pipeline_fake_bonsai_joint_detrender.yml` | `GpuJointDetrender`, then `BonsaiMaskFiller` | `rfi_21_03_07_nested_box.yml` |
 | `pipeline_fake_bonsai_original.yml` | as in the old CHIME search | `rfi_21_03_07_original.yml` |
 | `pipeline_cautious.yml` | `CautiousVarianceEstimator`, then `CautiousDetrender` | `rfi_21_03_07_nested_box.yml` |
+| `pipeline_aspirational.yml` | `AspirationalVarianceEstimator`, then `WeightedJointDetrender`. No mask filling | `rfi_21_03_07_nested_box.yml` |
 
 ## The files, one by one
 
@@ -137,7 +140,7 @@ says how they were tested, and what they cost: some bright pulses, and most of t
 
 ### `pipeline_fake_bonsai.yml`
 
-**What it is.** The newest pipeline.
+**What it is.** The newest of the fake-bonsai pipelines.
 
 **How to create it.** The format is easiest to see in the file. The numbers come from the following places.
 
@@ -232,6 +235,39 @@ following places.
 | `ChimeDedisperser` | `output_variance: false` | only `BonsaiSnrmapWeights` needs it |
 | | `normalized_mean_square: true` | for the check in the run directory. `false` saves 5 to 11 ms per block |
 
+### `pipeline_aspirational.yml`
+
+**What it is.** A pipeline that gives every channel the weight 1/(noise variance), at every moment, and predicts the peak finder's weights
+from the same variances. After the RFI removal:
+
+1. `AspirationalVarianceEstimator` estimates the noise variance V of every channel from the data within 0.8 seconds, so that V can follow a
+   sudden change. The weight is W = 1/V, times a power of the frequency. Where V can't be trusted, W is 0.
+2. `WeightedJointDetrender` subtracts a smooth baseline, fitted with the weights W, and multiplies by W. Masked samples become 0.
+3. `AspirationalSnrmapWeights` adds up the noise along each dispersion sweep, and takes into account how much of it the detrender has removed.
+
+No transform has a memory of more than a dispersion sweep, except for two clippers in the rfi file. There are no random numbers.
+
+**When to use it.** With its default files. As in the cautious pipeline, `nmsq_tree<i>.npy` in the run directory says whether the weights are
+right (1 = yes). In 3 beams with 12 to 17 minutes of data each, the averages per DM range are 0 to 2.5% below 1 above DM 52, and 1 to 3% at
+DM 26 to 52. At DM 0 to 26, they are 6 to 8% below 1: the predicted noise is too high there, which costs a little sensitivity.
+
+**How to create it.** Start from `pipeline_cautious.yml`, and replace the three transforms between the RFI removal and the dedisperser. The
+numbers come from the following places.
+
+| entry | parameter | where the value comes from |
+|---|---|---|
+| the last two | `nt_node`, `nfreq_intervals` | as in `pipeline_fake_bonsai.yml` |
+| `AspirationalVarianceEstimator` | `nt_lookback: 512` | must be equal to `nt_node` |
+| | `max_drift: 0.5` | a very bright source (10^4 K), in a null of the telescope's beam, changes the noise by at most this fraction per second |
+| | `max_sigma: 0.15` | a compromise between data that are not used and errors of V |
+| | `min_V_local: 0.1`, `min_V_band: 0.0003` | our choice. A channel with much less noise than its neighbors is dead. Healthy channels are not affected |
+| | `alpha: -1.0` | our choice, like `spectral_index` of the cautious pipeline |
+| | `prelude_timescale: 60.0` | the longest memory in the pipeline: that of two clippers in the rfi file |
+| `AspirationalSnrmapWeights` | `min_neff: 0.1` | our choice. If the noise of an output comes from very few channels, then it is not searched |
+| | `channel_correlation` | as in `pipeline_cautious.yml` |
+| | `typical_noise`, `loss_correction` | files in `pirate_frb/chimefrb/data/`. Each has an array `description`, which says how it was made |
+| `ChimeDedisperser` | both | as in `pipeline_cautious.yml` |
+
 ### `dedisperser_nosb.yml` and `dedisperser_sb.yml`
 
 **What they are.** Dedispersion configs, in the format of `configs/dedispersion/`, with the trees of
@@ -254,6 +290,15 @@ can't handle early triggers, and says so.
 says how fine the grid of the peak finder's weights is: `wt64` means one weight per 64 trial DMs. In time, there is one weight per 512
 input samples, in every tree. (A finer grid needs another file, not another value here.)
 
+### `dedisperser_sb2_et_wt16.yml`
+
+**What it is.** The same, with one weight per 16 trial DMs. At low DM, the noise that a detrender removes changes quickly with DM.
+
+**When to use it.** With `pipeline_aspirational.yml`, whose default it is. It doesn't work with the other pipelines: `CautiousSnrmapWeights`
+needs one weight per 64 trial DMs, and says so.
+
+**How to create it.** From `dedisperser_sb2_et_wt64.yml`: change `wt_dm_downsampling` in all four lines.
+
 ## What must be changed together
 
 - **The bad channels and the 108 clippers** are the same in both rfi files, and the test below checks that they are the same in all
@@ -267,6 +312,10 @@ input samples, in every tree. (A finer grid needs another file, not another valu
 - **`output_variance`** must be true if there is a `BonsaiSnrmapWeights`.
 - **`nt_node` and `nfreq_intervals`** are repeated three times in `pipeline_cautious.yml`, and must be the same (the test below checks this).
   If they are not, the weights are wrong, and there is no error message. With other values, `variance_correction` must be measured again.
+- **`nt_lookback`, `nt_node` and `nfreq_intervals`** in `pipeline_aspirational.yml`: `nt_lookback` and the two `nt_node` must be equal, and
+  so must the two `nfreq_intervals` (the test below checks this). The file `loss_correction` is only valid for these values, and for the
+  trees and subbands of `dedisperser_sb2_et_wt16.yml`. For others, `AspirationalSnrmapWeights` refuses it: make a new file, or set it to `null`.
+- **`channel_correlation`** is the same in `pipeline_cautious.yml` and `pipeline_aspirational.yml`.
 - **The three fake-bonsai pipelines** repeat the timescales, `nfreq_bins`, `nbins` and the splines' parameters. A change is normally meant for all
   three.
 - **If a transform depends on a parameter of another one,** the parameter is repeated in its own entry. Nothing checks that the two agree. So
@@ -276,7 +325,7 @@ input samples, in every tree. (A finer grid needs another file, not another valu
   after a change, and this is intended, change the numbers there. A new pipeline file can have an entry too, if it also ends in
   `BonsaiSnrmapWeights` and `ChimeDedisperser`. It doesn't need one.
 - **A new dedispersion file, or new trees,** can need GPU kernels that are not compiled yet. The error message says which, and
-  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the three files.
+  `makefile_helper.py` has the list. `pirate_frb/chimefrb/test_chime_dedisperser_kernels.py` has a copy of the four files.
 
 If a transform gets a new parameter, all files with this transform need it. The test below names them.
 
@@ -286,10 +335,11 @@ If a transform gets a new parameter, all files with this transform need it. The 
 OMP_NUM_THREADS=8 pirate_frb test --cfrb -n 1         # about a minute, needs a GPU
 ```
 
-This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the pipeline
-file has one). The exception is `BonsaiSnrmapWeights` with early triggers, which must be refused. The test also reads every rfi file, for
-blocks of 4096 samples and a postpadding of 1024. New files are included without further changes. The test finds wrong or missing
-parameters, and what the list above says is checked. It doesn't search any data. For that:
+This builds every pipeline here with its default rfi file, and with every dedispersion file (or only with the default one, if the
+pipeline file has one). Two combinations must be refused: `BonsaiSnrmapWeights` with early triggers, and `CautiousSnrmapWeights`
+with `dedisperser_sb2_et_wt16.yml`. The test also reads every rfi file, for blocks of 4096 samples and a postpadding of 1024. New
+files are included without further changes. The test finds wrong or missing parameters, and what the list above says is checked. It
+doesn't search any data. For that:
 
 ```
 pirate_frb cfrb time_pipeline PIPELINE_YML --dedispersion DEDISPERSION_YML      # speed, on random data

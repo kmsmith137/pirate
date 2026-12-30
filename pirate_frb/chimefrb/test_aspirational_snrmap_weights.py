@@ -414,7 +414,7 @@ def _squared_response(tables, itree, d, n, h, F0, F1):
 def _test_chime(rng):
     """Test 4 (module docstring). Returns a summary string."""
 
-    config = _set_weights_grid(DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_sb2_et_wt64.yml']), 16, 4096)
+    config = DedispersionConfig.from_yaml_string(CHIME_CONFIG_YAML['dedisperser_sb2_et_wt16.yml'])
     d = {'class_name': 'AspirationalSnrmapWeights', 'nt_node': 512, 'nfreq_intervals': 6, 'min_neff': 0.1, 'channel_correlation': CHIME_CORRELATION,
          'typical_noise': 'chime_typical_noise.npz', 'loss_correction': 'chime_sb2_et_loss_correction.npz'}
     stream = _Stream((1, 16384, 1024, 4096, 1024), config, **{k: x for (k, x) in d.items() if k != 'class_name'})

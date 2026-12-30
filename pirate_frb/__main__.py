@@ -2004,7 +2004,7 @@ def _add_pipeline_args(parser):
                         help="the rfi file, which replaces '{include: rfi}' in the pipeline file (default: the pipeline file's default_files.rfi)")
     parser.add_argument('--dedispersion', default=None, metavar='FILE',
                         help="the dedispersion config, e.g. configs/chimefrb/dedisperser_nosb.yml (default: the pipeline file's"
-                             " default_files.dedispersion; if that is null, as in configs/chimefrb/, the flag is required)")
+                             " default_files.dedispersion; if that is null, as in most files in configs/chimefrb/, the flag is required)")
     parser.add_argument('--module', default=None, metavar='FILE.py',
                         help='a python file with transform classes of your own, which the yaml files can then name')
 

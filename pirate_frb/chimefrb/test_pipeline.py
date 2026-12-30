@@ -1097,8 +1097,9 @@ def _check_config_files(verbose=False):
     """Every yaml file in configs/chimefrb/ is readable as what it is:
 
       - A pipeline file (class_name ChimePipeline) builds with its default rfi file, at CHIME's channel counts: with its
-        default dedispersion file, or with each of the dedispersion files if it has no default. An exception:
-        BonsaiSnrmapWeights refuses a dedispersion file with early triggers, and the check is that it does.
+        default dedispersion file, or with each of the dedispersion files if it has no default. Two exceptions:
+        BonsaiSnrmapWeights refuses a dedispersion file with early triggers, CautiousSnrmapWeights one whose weights don't
+        have one value per 64 trial DMs, and the check is that they do.
       - An rfi file (class_name RfiMaskPipeline) is read, for blocks of 4096 samples with a postpadding of 1024, and its
         yaml form is the dict in the file.
       - Any other file is a dedispersion config, which ChimeDedisperser accepts.
@@ -1109,14 +1110,16 @@ def _check_config_files(verbose=False):
         weights take to settle) and that of the whole chain. The last two transforms are BonsaiSnrmapWeights and
         ChimeDedisperser. The others need no more GPU memory than in _CHAIN_NBYTES.
       - In a pipeline with a CautiousSnrmapWeights, the splines (nt_node and nfreq_intervals) are the same in its three transforms.
+        With an AspirationalSnrmapWeights, they are those of the WeightedJointDetrender, and nt_node is also the nt_lookback of the
+        AspirationalVarianceEstimator.
       - The files rfi_21_03_07_*.yml have the same bad channels and the same clippers, apart from GpuNestedBoxClippers.
 
     The directory is in the source tree, which a non-editable install does not have: then this
     says so (with ``verbose``) and checks nothing."""
 
     import glob
-    from . import (BonsaiSnrmapWeights, CautiousDetrender, CautiousSnrmapWeights, CautiousVarianceEstimator, ChimeDedisperser,
-                   ChimePipelineConfig)
+    from . import (AspirationalSnrmapWeights, AspirationalVarianceEstimator, BonsaiSnrmapWeights, CautiousDetrender,
+                   CautiousSnrmapWeights, CautiousVarianceEstimator, ChimeDedisperser, ChimePipelineConfig, WeightedJointDetrender)
     from ..pirate_pybind11 import DedispersionConfig
     from .utils import CHIME_DT_SAMPLE, read_yaml, source_configs_dir
 
@@ -1150,11 +1153,14 @@ def _check_config_files(verbose=False):
 
     for path in pipelines:
         d = read_yaml(path)
-        bonsai = any(t.get('class_name') == 'BonsaiSnrmapWeights' for t in d['transforms'])
+        classes = {t.get('class_name') for t in d['transforms']}
         for dd in ([None] if (d['default_files']['dedispersion'] is not None) else dedispersion):
             c = ChimePipelineConfig.from_files(path, dedispersion=dd)
-            if bonsai and any(pt.num_early_triggers for pt in c.dedispersion_config.primary_trees):
+            trees = c.dedispersion_config.primary_trees
+            if ('BonsaiSnrmapWeights' in classes) and any(pt.num_early_triggers for pt in trees):
                 _expect_raise(ValueError, c.build_chain, match='expected no early triggers')
+            elif ('CautiousSnrmapWeights' in classes) and any(pt.wt_dm_downsampling != 64 for pt in trees):
+                _expect_raise(RuntimeError, c.build_chain, match='wt_dm_downsampling=')
             else:
                 (config, chain) = (c, c.build_chain())
 
@@ -1164,6 +1170,15 @@ def _check_config_files(verbose=False):
                        if isinstance(t, (CautiousVarianceEstimator, CautiousDetrender, CautiousSnrmapWeights))}
             assert (len(splines) == 3) and (len(set(splines.values())) == 1), \
                 f'{path}: the transforms of the cautious pipeline have different nt_node or nfreq_intervals: {splines}'
+
+        # A different nfreq_intervals is only noticed by AspirationalSnrmapWeights if it has a loss_correction.
+        if any(isinstance(t, AspirationalSnrmapWeights) for t in chain.transforms):
+            (variance, detrender, weights) = [next(t for t in chain.transforms if isinstance(t, c))
+                                              for c in (AspirationalVarianceEstimator, WeightedJointDetrender, AspirationalSnrmapWeights)]
+            assert variance.nt_lookback == detrender.nt_node == weights.nt_node, \
+                f'{path}: nt_lookback {variance.nt_lookback} and nt_node {detrender.nt_node}, {weights.nt_node} must be equal'
+            assert detrender.nfreq_intervals == weights.nfreq_intervals, \
+                f'{path}: nfreq_intervals must be equal, got {detrender.nfreq_intervals} and {weights.nfreq_intervals}'
 
         if os.path.basename(path) not in _CHAIN_NBYTES:
             continue
