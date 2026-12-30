@@ -13,7 +13,8 @@ pipeline.
 import numpy as np
 import yaml
 
-from . import CautiousVarianceEstimator, MaskFillingJointDetrender, Pipeline, PipelineContext, ReferenceCautiousVarianceEstimator
+from . import (CautiousVarianceEstimator, JointSplineFitSettings, MaskFillingJointDetrender, Pipeline, PipelineContext,
+               ReferenceCautiousVarianceEstimator)
 from .test_bonsai_mask_filling_kernel import TOL_VD, random_state
 from .test_joint_detrender import (EPS32, LARGE_EVERY, KernelWindow, LargeKernelWindow, kernel_tolerance,
                                    random_kernel_problem, random_large_shape)
@@ -60,8 +61,8 @@ def random_estimator_problem(rng, shape=None):
     It is a random_kernel_problem() of test_joint_detrender.py, which has NaN, infinity and 1e30 under
     the mask, with these additions:
 
-    - ``var_weight``; ``variance_correction``, in [0.5, 2], or OVERFLOW_CORRECTION in a tenth of the draws; ``maxiter``, 1 in
-      some draws;
+    - ``var_weight``; ``variance_correction``, in [0.5, 2], or OVERFLOW_CORRECTION in a tenth of the draws;
+      ``max_iterations``, 1 in some draws, else 0 (the default);
     - ``state``, the initial V and D (zero or random), shape (nbeams, 2, nfreq);
     - ``force_fail``, bool (nblocks, nbeams), the fits to treat as failed; and ``bad``, the same shape, the beams that got
       a NaN or infinity at a good sample."""
@@ -70,7 +71,7 @@ def random_estimator_problem(rng, shape=None):
     n = len(prob['blocks'])
     prob['var_weight'] = random_rates(rng)[0]
     prob['variance_correction'] = float(rng.uniform(0.5, 2.0)) if (rng.uniform() < 0.9) else OVERFLOW_CORRECTION
-    prob['maxiter'] = 1 if (rng.uniform() < 0.15) else None
+    prob['max_iterations'] = 1 if (rng.uniform() < 0.15) else 0
     prob['state'] = np.stack([random_state(rng, np.ones(F))[:2] for _ in range(B)])
     prob['force_fail'] = (rng.uniform(size=(n, B)) < 0.15) & (rng.uniform() < 0.5)
 
@@ -86,13 +87,14 @@ def random_estimator_problem(rng, shape=None):
     return prob
 
 
-def estimator_from_rate(geom, var_weight, variance_correction, maxiter=None):
+def estimator_from_rate(geom, var_weight, variance_correction, max_iterations=0):
     """A CautiousVarianceEstimator with the given rate per segment.
 
     It is constructed from the timescale that gives this rate; geom = (nbeams, nfreq, nfreq_rfi,
     nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     dt = 1.0e-3
-    t = CautiousVarianceEstimator(*geom[:5], dt, *geom[5:], dt * (32.0 / var_weight)**1.5, variance_correction, 0.0, maxiter=maxiter)
+    t = CautiousVarianceEstimator(*geom[:5], dt, *geom[5:], dt * (32.0 / var_weight)**1.5, variance_correction, 0.0,
+                                  settings=JointSplineFitSettings(max_iterations=max_iterations))
     assert np.isclose(t.var_weight, var_weight, rtol=1.0e-12)
     return t
 
@@ -108,20 +110,20 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
     (B, F, C, U, P, h, nf) = geom = tuple(prob[k] for k in ('nbeams', 'nfreq', 'nfreq_rfi', 'nt_unpadded', 'nt_postpadding',
                                                            'nt_node', 'nfreq_intervals'))
     (nu, vw, corr) = (U // 32, prob['var_weight'], prob['variance_correction'])
-    t = estimator_from_rate(geom, vw, corr, prob['maxiter'])
+    t = estimator_from_rate(geom, vw, corr, prob['max_iterations'])
     ref = ReferenceCautiousVarianceEstimator(F, U, P, h, nf, vw, corr, joint_fit=window.joint_fit)
     ctx = make_context(t)
     ctx[t.pa_state][...] = cp.asarray(prob['state'])
     look = [ref.initial_pstate()['look'] for _ in range(B)]
     state = prob['state'].astype(np.float64)           # the reference's V and D since the first block
     err2 = np.zeros(B)                                 # the bound for the squared distance from the kernels' (third check)
-    counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
+    counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
 
     for (k, (intensity, good)) in enumerate(prob['blocks']):
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
         (x0, m0, ve0, c0) = (x.copy(), m.copy(), cp.asnumpy(ctx[t.pa_state]).astype(np.float64), counts())
         force = prob['force_fail'][k]
-        sums = cp.asnumpy(t.launch_for_test(x, m, ctx, force_fail=(force if force.any() else None))).astype(np.float64)
+        sums = cp.asnumpy(t.launch_for_test(x, m, ctx, force_fail=(force[:, None] if force.any() else None))['squares']).astype(np.float64)
         (flags, iters, failed) = [c1 - c for (c1, c) in zip(counts(), c0)]
         (V, ve) = (cp.asnumpy(a).astype(np.float64) for a in (ctx.get_global('V'), ctx[t.pa_state]))
         assert (x.view(cp.uint32) == x0.view(cp.uint32)).all() and (m == m0).all(), f'variance estimator: the input has changed, {geom}'
@@ -131,7 +133,7 @@ def check_estimator_chain(prob, window=KernelWindow, measure=None):
         for b in range(B):
             bad = prob['bad'][k, b]
             fail = bool(force[b] or failed[b])
-            where = (f"block {k}, beam {b} ({prob['kinds'][b]}), geom={geom}, var_weight={vw:.3g}, maxiter={prob['maxiter']},"
+            where = (f"block {k}, beam {b} ({prob['kinds'][b]}), geom={geom}, var_weight={vw:.3g}, max_iterations={prob['max_iterations']},"
                      f' force_fail={force[b]}, NaN or infinity: {bad}, failed={failed[b]}')
             rec = dict(k=k, beam=b, bad=bad, forced=force[b], failed=failed[b], fail=fail)
             assert failed[b] <= flags[b], f'variance estimator: an unflagged fit failed, {where}'
@@ -226,7 +228,7 @@ def _check_yaml(rng):
 
 
 def _check_refusals():
-    """The constructor's refusals, on fixed small cases."""
+    """The constructor's refusals, on fixed small cases. (test_joint_fit_transform.py has those that all transforms with a joint fit share.)"""
     g = (2, 64, 64, 96, 32)
     ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, variance_timescale=200.0, variance_correction=1.0, prelude_timescale=60.0)
     make = lambda g=g, **kw: (lambda: CautiousVarianceEstimator(*g, **{**ok, **kw}))
@@ -235,10 +237,6 @@ def _check_refusals():
                      ('variance_correction', float('inf')), ('prelude_timescale', -1.0)):
         _expect_raise(RuntimeError, make(**{k: bad}), match=k)
     _expect_raise(RuntimeError, make(variance_timescale=0.1), match='var_weight')
-    _expect_raise(RuntimeError, make((2, 64, 32, 96, 32)), match='16 or 1')
-    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('maxiter', 0)):
-        _expect_raise(ValueError, make(**{k: bad}), match=k)
-    _expect_raise(TypeError, make(variance_correction='1.0'))
 
 
 def test_cautious_variance_estimator_yaml(iteration=0, rng=None):

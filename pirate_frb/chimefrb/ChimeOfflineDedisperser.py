@@ -48,7 +48,7 @@ def _count_mask_differences(new, saved):
 class _FitCounters:
     """What the counters of a chain's spline fits say about each block, for the manifest.
 
-    A transform with a joint spline fit (:class:`GpuJointDetrender` and its relatives) counts the launches in which the fit
+    A transform with a joint spline fit (a subclass of :class:`JointFitTransform`) counts the launches in which the fit
     was flagged, since the solver has not converged, and those in which it has failed, so that the block counts as masked.
     Some also count the channels whose variance is below a floor. The counts are cumulative. This class reads them after every
     block. It waits for the GPU."""

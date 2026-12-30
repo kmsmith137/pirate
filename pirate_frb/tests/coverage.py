@@ -1634,13 +1634,13 @@ def _sec_chimefrb(rep, ndraw):
     for _ in range(ndraw):
         geom = jdt.random_gpu_geometry(rng)
         (B, F, C, U, P, h, nf) = geom
-        maxiter = jdt.random_forced_maxiter(rng)
+        limit = jdt.random_forced_limit(rng)
         good = rng.uniform(size=(C, U + P)) >= rng.uniform(0.2, 0.5)      # as _random_block()'s masked beams
         x = np.repeat(good, F // C, axis=0).astype(np.float64)
-        rel = jdt.solver_relative_residual(rng.normal(size=(F, U + P)), x, h, nf, maxiter)
+        rel = jdt.solver_relative_residual(rng.normal(size=(F, U + P)), x, h, nf, limit)
         nflag += (rel > jdt.KERNEL_CG_TOL)
         nfail += (rel > jdt.KERNEL_FAILED_RELRES)
-    rep.rate('flagged', nflag, ndraw, (99, 100), 'the forced flag (maxiter 1 or 2)')
+    rep.rate('flagged', nflag, ndraw, (99, 100), 'the forced flag (1 or 2 iterations)')
     rep.rate('failed', nfail, ndraw, (55, 90), 'above the failure threshold; the others are flagged only')
 
     # ---- The CUDA kernels' problems (test_joint_detrender_kernels)

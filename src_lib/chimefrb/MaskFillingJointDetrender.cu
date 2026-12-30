@@ -3,11 +3,7 @@
 #include "../../include/pirate/chimefrb/MaskFillKernels.hpp"
 #include "../../include/pirate/chimefrb/bonsai_device.hpp"
 
-#include <random>
 #include <sstream>
-#include <iostream>
-#include <algorithm>
-#include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
 
 using namespace std;
@@ -147,32 +143,20 @@ static double _checked_floor(double x)
 MaskFillingJointDetrender::MaskFillingJointDetrender(
     long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_,
     long nt_node_, long nfreq_intervals_, double variance_timescale_, double reweighting_timescale_,
-    double prelude_timescale_, double mask_fill_variance_floor_, uint64_t seed_, long maxiter_) :
-    GpuTransform("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
-    _fit("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-         nfreq_intervals_, maxiter_),
+    double prelude_timescale_, double mask_fill_variance_floor_, uint64_t seed_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("MaskFillingJointDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
+                      nfreq_intervals_, settings_, /*num_joint_fits=*/2, seed_),
     dt_sample(BonsaiMaskFiller::checked_dt_sample(class_name, nt_unpadded_, dt_sample_, variance_timescale_,
                                                   reweighting_timescale_, prelude_timescale_)),
-    nt_node(nt_node_),
-    nfreq_intervals(nfreq_intervals_),
     variance_timescale(variance_timescale_),
     reweighting_timescale(reweighting_timescale_),
     prelude_timescale(prelude_timescale_),
     mask_fill_variance_floor(_checked_floor(mask_fill_variance_floor_)),
-    seed(seed_),
-    maxiter(maxiter_),
     var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_)),
-    w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample_, reweighting_timescale_)),
-    nt_window(_fit.nt_window)
+    w_clamp(BonsaiMaskFiller::w_clamp_from_timescale(dt_sample_, reweighting_timescale_))
 {
-    flag_counts = Array<long>({nbeams, 2}, af_gpu | af_zero);
-    iteration_counts = Array<long>({nbeams, 2}, af_gpu | af_zero);
-    failed_counts = Array<long>({nbeams, 2}, af_gpu | af_zero);
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 }
-
-
-MaskFillingJointDetrender::~MaskFillingJointDetrender() { }
 
 
 // -------------------------------------------------------------------------------------------------
@@ -182,16 +166,15 @@ MaskFillingJointDetrender::~MaskFillingJointDetrender() { }
 
 void MaskFillingJointDetrender::declare_arrays(PipelineContext &ctx)
 {
+    JointFitTransform::declare_arrays(ctx);
+
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 3, nfreq});
-    pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
-    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nt_node/32});
     pa_saved_W = add_pstate<float> (ctx, "saved_W", {nbeams, nfreq, nt_node/32});
 
     pa_block_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
     pa_block_W = create_global<float> (ctx, "W", {nbeams, nfreq, nt_padded/32});
 
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
     pa_V = add_scratch<float> (ctx, "V", {nbeams, nfreq, nt_window/32});
     pa_W = add_scratch<float> (ctx, "W", {nbeams, nfreq, nt_window/32});
     pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nt_window/32});
@@ -245,147 +228,6 @@ void MaskFillingJointDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) 
     w.keep("W", W);
     w.keep("w2", w2);
     w.keep("vbar", vbar);
-}
-
-
-FitWindowArgs MaskFillingJointDetrender::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    // First of all: this throws if the context doesn't say which block it is.
-    const FitNoise noise = FitNoise::from_context(class_name, seed, nbeams, ctx);
-
-    FitWindowArgs ret;
-    ret.intensity = intensity;
-    ret.rfi_mask = rfi_mask;
-    ret.stream = stream;
-    ret.saved_look = ctx[pa_saved_look];
-    ret.saved_mask = ctx[pa_saved_mask];
-    ret.scratch = ctx[pa_fit_scratch];
-    ret.flag_counts = flag_counts;
-    ret.iteration_counts = iteration_counts;
-    ret.failed_counts = failed_counts;
-    ret.noise = noise;
-    return ret;
-}
-
-
-void MaskFillingJointDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
-    launch_fits(w, ctx);
-    w.finish();
-}
-
-
-map<string, Array<float>> MaskFillingJointDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                                     cudaStream_t stream, const Array<int> &force_fail) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    map<string, Array<float>> kept;
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.kept = &kept;
-    args.force_fail = force_fail;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    return kept;
-}
-
-
-vector<double> MaskFillingJointDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    StageTimer timer(stream);
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.timer = &timer;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    xassert(timer.names == stage_names());
-    return timer.finish();
-}
-
-
-vector<string> MaskFillingJointDetrender::stage_names()
-{
-    vector<string> ret;
-    auto add = [&](const vector<string> &names) { ret.insert(ret.end(), names.begin(), names.end()); };
-    add(FitWindow::stage_names(1));
-    add({ "estimator", "noise_model" });
-    add(FitWindow::stage_names(2));
-    add(FitWindow::stage_names(3));
-    add({ "epilogue", "finish" });
-    return ret;
-}
-
-
-// -------------------------------------------------------------------------------------------------
-
-
-void MaskFillingJointDetrender::time_selected()
-{
-    // CHIME's top level: one beam, 16384 channels (1024 mask channels), blocks of 4096 samples + 1024
-    // of postpadding, nt_node 512, 6 frequency intervals. A synthetic mask (90% valid at random per
-    // 16-sample run, 10% of the mask channels dead); random data with a different variance in every
-    // channel (over a factor of 10). The first launches are a warm-up, which also gives V and W values.
-    const long B = 1, F = 16384, C = 1024, U = 4096, P = 1024, T = U + P, niter = 20;
-    MaskFillingJointDetrender det(B, F, C, U, P, 0.98304e-3, 512, 6, 200.0, 400.0, 400.0, 0.02, 137);
-
-    PipelineContext ctx(det);
-    ctx.allocate();
-    ctx.beam_ids = { 0 };
-    Array<float> intensity({B, F, T}, af_gpu);
-    Array<uint> mask({B, C, T/32}, af_gpu);
-    Array<float> d0({B, F, T}, af_uhost);
-    Array<uint> m0({B, C, T/32}, af_uhost);
-    std::mt19937 rng(137);
-    std::uniform_real_distribution<double> unif(0.0, 1.0);
-    d0.randomize();
-    for (long f = 0; f < F; f++) {
-        const float a = float(pow(10.0, 0.5 * unif(rng)));
-        for (long t = 0; t < T; t++)
-            d0.data[f*T + t] *= a;
-    }
-    for (long c = 0; c < C; c++) {
-        const bool dead = (unif(rng) < 0.1);
-        for (long w = 0; w < T/32; w++) {
-            uint x = 0;
-            for (int h = 0; h < 2; h++)
-                if (!dead && (unif(rng) < 0.9))
-                    x |= (0xffffu << (16*h));
-            m0.data[c*(T/32) + w] = x;
-        }
-    }
-
-    const vector<string> names = stage_names();
-    vector<double> tot(names.size(), 0.0);
-    long nt = 0;
-    for (long i = 0; i < niter; i++) {
-        intensity.fill(d0);
-        mask.fill(m0);
-        ctx.t0 = i*U;
-        const vector<double> dt = det.launch_timed(intensity, mask, ctx, nullptr);
-        if (i < 4)
-            continue;
-        for (size_t s = 0; s < dt.size(); s++)
-            tot[s] += dt[s];
-        nt++;
-    }
-    const Array<long> its = det.iteration_counts.to_host();
-
-    double sum = 0.0;
-    stringstream ss;
-    for (size_t s = 0; s < names.size(); s++) {
-        ss << (((s % 8) == 0) ? "\n       " : " ") << " " << names[s] << " " << (tot[s] / nt);
-        sum += tot[s] / nt;
-    }
-    cout << "\nMaskFillingJointDetrender::time_selected()\n"
-         << "    (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals) = ("
-         << F << ", " << C << ", " << U << ", " << P << ", 512, 6), " << B << " beam, synthetic mask, 90% valid\n"
-         << "    iterations per launch: fit 1 " << (double(its.data[0]) / niter) << ", fit 2 "
-         << (double(its.data[1]) / niter) << "\n"
-         << "    ms per launch: " << sum << ";" << ss.str() << endl;
 }
 
 

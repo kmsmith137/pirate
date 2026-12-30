@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <utility>
 #include <cstdint>
 #include <optional>
 #include <cuda_runtime.h>
@@ -16,11 +17,10 @@ namespace chimefrb {
 }}  // editor auto-indent
 #endif
 
-struct JdArgs;           // defined in JointSplineFitKernels.hpp
-struct PipelineContext;  // defined in PipelineContext.hpp
+struct JdArgs;    // defined in JointSplineFitKernels.hpp
 
 
-// The joint time + frequency spline fit, for the transforms that are built on it. This file has
+// The joint time + frequency spline fit, for the transforms that are built on it (JointFitTransform.hpp). This file has
 //
 //   JointSplineFitSettings   the numbers that control the solver
 //   JointSplineFit           the fit for one geometry: checks, and read-only tables. A transform has one as a member
@@ -82,13 +82,12 @@ public:
     StageTimer &operator=(const StageTimer &) = delete;
 
     void mark(const std::string &stage);
-    std::vector<double> finish() const;          // milliseconds, one per mark()
-
-    std::vector<std::string> names;
+    std::vector<std::pair<std::string,double>> finish() const;    // (stage, milliseconds), one per mark()
 
 private:
     void _record();
     const cudaStream_t _stream;
+    std::vector<std::string> _names;
     std::vector<cudaEvent_t> _events;
 };
 
@@ -97,22 +96,13 @@ private:
 class JointSplineFit
 {
 public:
-    // The largest 'maxiter' that a transform can have, unless it asks for another limit. It is also the default
-    // of 'maxiter' in the transforms that use this limit, so a change would change their results.
-    static constexpr long max_iterations = 16;
-
     // The geometry of the transform 'class_name' (which prefixes the error messages), with the rules in
-    // JointDetrender.hpp. Allocates the tables on the current CUDA device.
+    // JointFitTransform.hpp. Allocates the tables on the current CUDA device.
     //
     // default_max_iterations: the iteration limit if settings.max_iterations is 0.
     JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
                    long nt_postpadding, long nt_node, long nfreq_intervals, const JointSplineFitSettings &settings,
                    long default_max_iterations);
-
-    // The same with the default settings, except for the iteration limit: maxiter, from 1 to maxiter_limit.
-    JointSplineFit(const std::string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
-                   long nt_postpadding, long nt_node, long nfreq_intervals, long maxiter,
-                   long maxiter_limit = max_iterations);
 
     const std::string class_name;
     const long nbeams;
@@ -179,11 +169,7 @@ struct FitNoise
 {
     uint64_t seed;
     long beam_id;                // of the first beam. The others follow
-    long t0;                     // of the block's first sample
-
-    // With the beam ids and t0 of the context. They must be known, the beam ids consecutive, and t0 a multiple of 128.
-    // Otherwise it throws. To be called before the FitWindow is made, so that a refused launch changes nothing.
-    static FitNoise from_context(const std::string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx);
+    long t0;                     // of the block's first sample. A multiple of 128
 };
 
 
@@ -201,11 +187,11 @@ struct FitWindowArgs
 
     ksgpu::Array<char> scratch;             // 1-d, JointSplineFit::scratch_nbytes()
 
-    // Counters, cumulative. The size is nbeams, or (nbeams, n) for a launch with n joint fits.
+    // Counters, cumulative. Shape (nbeams, n) for a launch with n joint fits.
     ksgpu::Array<long> flag_counts;         // fits that did not converge
     ksgpu::Array<long> iteration_counts;    // solver iterations
     ksgpu::Array<long> failed_counts;       // fits that failed
-    ksgpu::Array<long> slow_counts;         // fits that reached the iteration limit. May be empty
+    ksgpu::Array<long> limit_counts;        // fits that reached the iteration limit
 
     std::optional<FitNoise> noise;          // only for a launch with simulated noise
 
@@ -287,7 +273,8 @@ public:
     const uint *mask() const;        // (nbeams, nfreq_rfi, nseg_window): the window's mask
     const float *data() const;       // (nbeams, nfreq, nt_padded): the data of the block
 
-    // For timing and tests. They do nothing in a normal launch.
+    // For timing and tests. They do nothing in a normal launch. (The methods above mark their own stages, with names such as
+    // "fit1.solve" and "fit1.write".)
     void mark(const std::string &stage);                                   // the stage ends here
     void keep(const std::string &name, const ksgpu::Array<float> &x);      // keeps a copy
     void keep_data(const std::string &name);                               // the same for the data of the window, (nbeams, nfreq, nt_window)
@@ -295,10 +282,6 @@ public:
     // The end of the launch, see "FAILED FITS" above. The RFI mask is only cleared if write() was called: a transform that doesn't
     // change the data doesn't change the mask either. No other method can be called after this.
     void finish();
-
-    // The stages that a fit and what follows it add to a StageTimer, with the prefix "fit1.", "fit2.", ... (sequential fits count).
-    // 'last' is "write" or "sum_squares".
-    static std::vector<std::string> stage_names(int ifit, const std::string &last = "write");
 
     // Randomized unit test (called via 'python -m pirate_frb test --cfrb'): the output formula, sum_squares(), use_all_samples(), what
     // follows a failed fit, and the errors.

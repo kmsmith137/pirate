@@ -2,17 +2,15 @@
 
 The classes themselves are C++ (include/pirate/chimefrb/*.hpp), bound with pybind11 in
 src_pybind11/pirate_pybind11_chimefrb.cpp. This module adds the python-side methods each one
-needs, with ksgpu.inject_methods, and re-exports them. Nine kinds of injection appear below,
-one section each: the python side shared by EVERY transform (GpuTransform), a stream=None
-default for PipelineContext.poison_for_test(), the same for the two compute kernels' launch()
-and launch_masked(), the yaml / legacy-json
-methods of the five ported RFI transforms, the yaml methods of GpuNestedBoxClipper, the
-constructor checks and yaml methods of GpuJointDetrender and WeightedJointDetrender (these three are
-not ports, and have no legacy json form), and the constructor and yaml methods of the two mask fillers,
-BonsaiMaskFiller and MaskFillingJointDetrender, and of CautiousVarianceEstimator, CautiousDetrender and
-AspirationalVarianceEstimator. Some yaml factories take values from the chain reader: dt_sample (these
-five and GpuNestedBoxClipper), the seed (the mask fillers and CautiousDetrender) and the dedispersion
-config (CautiousDetrender and AspirationalVarianceEstimator).
+needs, with ksgpu.inject_methods, and re-exports them. There is one section below for each kind of
+injection: the python side shared by EVERY transform (GpuTransform); a stream=None default for
+PipelineContext.poison_for_test(), and for the two compute kernels' launch() and launch_masked();
+the yaml / legacy-json methods of the five ported RFI transforms; the yaml methods of
+GpuNestedBoxClipper, which is not a port, and has no legacy json form (neither do the ones that
+follow); the yaml methods and the test entry points of JointFitTransform, for all its subclasses;
+and the constructor and yaml methods of BonsaiMaskFiller and AspirationalVarianceEstimator. Some
+transforms are built with values from the chain reader, in addition to their yaml form: dt_sample, the
+seed or the dedispersion config (see yaml_context_keys, and _reader_args()).
 
 The injections are small and all follow one pattern, so they live together here rather than
 one per class. The numpy reference for each class -- which is the interesting code, and much
@@ -33,10 +31,10 @@ chain, and the mask-filling kernel is what the transform BonsaiMaskFiller (here)
 
 import ksgpu
 
-from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask, GpuIntensityClipper,
-                               GpuJointDetrender, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                               GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, MaskFillingJointDetrender,
-                               PipelineArray, PipelineContext, WeightedJointDetrender)
+from ..pirate_pybind11 import (AspirationalVarianceEstimator, BonsaiMaskFiller, CautiousDetrender, CautiousVarianceEstimator, GpuBadChannelMask,
+                               GpuIntensityClipper, GpuJointDetrender, GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender,
+                               GpuStdDevClipper, GpuTransform, GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform,
+                               MaskFillingJointDetrender, PipelineArray, PipelineContext, WeightedJointDetrender)
 
 # Note the two different 'utils': '..utils' is pirate_frb/utils.py (the package-level one),
 # and '.utils' is pirate_frb/chimefrb/utils.py (this subpackage's).
@@ -87,9 +85,9 @@ class GpuTransformInjections:
     The class is C++ (``include/pirate/chimefrb/Transform.hpp``), and its direct subclasses
     are the five ported RFI transforms (GpuBadChannelMask, GpuIntensityClipper,
     GpuStdDevClipper, GpuPolynomialDetrender, GpuSplineDetrender), :class:`GpuNestedBoxClipper`,
-    :class:`GpuJointDetrender`, :class:`BonsaiMaskFiller`, :class:`MaskFillingJointDetrender`,
-    :class:`CautiousVarianceEstimator`, :class:`CautiousDetrender`, :class:`AspirationalVarianceEstimator`,
-    :class:`WeightedJointDetrender`, and :class:`GpuPythonTransform`. To write a transform in python, subclass GpuPythonTransform, not this class; its docstring is the how-to.
+    :class:`JointFitTransform` (the base class of the transforms with a spline fit in time and frequency),
+    :class:`BonsaiMaskFiller`, :class:`AspirationalVarianceEstimator`, and :class:`GpuPythonTransform`. To write
+    a transform in python, subclass GpuPythonTransform, not this class; its docstring is the how-to.
 
     Attributes (read-only):
 
@@ -725,123 +723,133 @@ class GpuNestedBoxClipperInjections:
 
 # -------------------------------------------------------------------------------------------------
 #
-# GpuJointDetrender: the CUDA joint detrender. Not a port (it has no legacy json form): its
-# injection checks the constructor's arguments, as the python-facing rules of the class (the C++
-# constructor checks the rest), and adds the yaml pair.
+# The values that some yaml factories take from the chain reader, besides the yaml dict (yaml_context_keys).
 
 
-# The yaml keys of GpuJointDetrender, which are also its constructor's argument names after the
-# geometry.
-JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals')
+def _reader_args(cls, nfreq, dt_sample=None, seed=None, dedispersion_config=None):
+    """The constructor arguments of a transform that come from the chain reader, as a dict.
 
+    ``cls.yaml_context_keys`` says which of the three values the class needs. They become the arguments ``dt_sample``, ``seed`` and
+    ``freq_range``, the band (lowest, highest) in MHz. None raises ValueError, with a message that says where the value comes from."""
+    (name, keys, args) = (cls.__name__, cls.yaml_context_keys, {})
 
-def _is_int(x):
-    return isinstance(x, int) and not isinstance(x, bool)
+    if 'dt_sample' in keys:
+        if dt_sample is None:
+            raise ValueError(f'{name}.from_yaml_dict: needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
+                             ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
+        args['dt_sample'] = dt_sample
 
+    if 'seed' in keys:
+        if seed is None:
+            raise ValueError(f"{name}.from_yaml_dict: needs a random seed: put the root key 'seed' in the pipeline file, or pass"
+                             " seed= to the reader")
+        args['seed'] = seed
 
-def _check_joint_fit_args(name, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter):
-    """The checks on arguments that the transforms with a joint spline fit share.
+    if 'dedispersion_config' in keys:
+        if dedispersion_config is None:
+            raise ValueError(f'{name}.from_yaml_dict: needs the dedispersion config, for the frequencies of the'
+                             f' channels (the dedispersion_config= argument of the reader)')
+        (zones, edges) = (list(dedispersion_config.zone_nfreq), list(dedispersion_config.zone_freq_edges))
+        if zones != [nfreq]:         # the channels must have equal widths
+            raise ValueError(f'{name}.from_yaml_dict: expected a dedispersion config with a single frequency zone of'
+                             f' {nfreq} channels, got zone_nfreq={zones}')
+        args['freq_range'] = tuple(edges)
 
-    They are GpuJointDetrender, MaskFillingJointDetrender, CautiousVarianceEstimator,
-    CautiousDetrender and WeightedJointDetrender. ``name`` is the one that calls."""
-    if not (_is_int(nt_node) and (nt_node >= 32) and (nt_node % 32 == 0)):
-        raise ValueError(f'{name}: expected nt_node to be a positive multiple of 32, got {nt_node!r}')
-    if (nt_unpadded % nt_node) or (nt_postpadding < nt_node) or (nt_postpadding % nt_node):
-        raise ValueError(f'{name}: expected nt_unpadded and nt_postpadding to be multiples of'
-                         f' nt_node={nt_node}, with nt_postpadding >= nt_node, got nt_unpadded={nt_unpadded},'
-                         f' nt_postpadding={nt_postpadding}')
-    if not (_is_int(nfreq_intervals) and (nfreq_intervals >= 1)):
-        raise ValueError(f'{name}: expected nfreq_intervals to be an integer >= 1, got {nfreq_intervals!r}')
-    if not ((maxiter is None) or (_is_int(maxiter) and (maxiter >= 1))):
-        raise ValueError(f'{name}: expected maxiter to be None or an integer >= 1, got {maxiter!r}')
-
-
-def _refuse_mask_if_unconverged(name, d):
-    """Refuse a yaml dict with the key 'mask_if_unconverged', and say what to do.
-
-    Older pipeline files have this key in the two classes GpuJointDetrender and MaskFillingJointDetrender."""
-    if 'mask_if_unconverged' in d:
-        raise ValueError(f"{name}: the parameter 'mask_if_unconverged' no longer exists: please delete this line from the yaml"
-                         " file. A block whose fit fails is now always treated as fully masked, as with 'true'.")
-
-
-@ksgpu.inject_methods(GpuJointDetrender)
-class GpuJointDetrenderInjections:
-    # No class docstring here: GpuJointDetrender's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this
-    # injector checks the constructor's arguments and adds the yaml methods (utils.py).
-
-    # Save reference to C++ method
-    _cpp_init = GpuJointDetrender.__init__
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, *, maxiter=None):
-        """Create a GpuJointDetrender.
-
-        Parameters
-        ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
-        nt_node : int
-            The time node spacing: 32, 64 or a multiple of 128.
-        nfreq_intervals : int
-            The number of equal frequency intervals, 1 to 7.
-        maxiter : int or None, optional, keyword-only
-            FOR TESTS: the most solver iterations per beam and launch, 1 to 16 (None: 16);
-            ``maxiter=1`` forces a flag on a mask that needs iterations. Not in
-            the yaml.
-
-        Raises
-        ------
-        ValueError
-            If nt_node is not a positive multiple of 32, nt_unpadded or nt_postpadding not a
-            multiple of it, nt_postpadding < nt_node, nfreq_intervals not an integer >= 1, or maxiter
-            not None or an integer >= 1.
-        RuntimeError
-            On the other geometry rules of the class docstring (checked by the C++ constructor).
-        """
-        _check_joint_fit_args('GpuJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
-        args = (int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
-                nfreq_intervals)
-        if maxiter is None:
-            self._cpp_init(*args)     # the C++ default: 16
-        else:
-            self._cpp_init(*args, maxiter=maxiter)
-
-    def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``).
-
-        It has the class name, ``nt_node`` and ``nfreq_intervals``.
-        (``maxiter`` is for tests and not in the yaml.)"""
-        return {'class_name': 'GpuJointDetrender', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals)}
-
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Both keys are required."""
-        _refuse_mask_if_unconverged('GpuJointDetrender', d)
-        cls.check_yaml_keys(d, JOINT_DETRENDER_YAML_KEYS)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'])
+    return args
 
 
 # -------------------------------------------------------------------------------------------------
 #
-# BonsaiMaskFiller and MaskFillingJointDetrender: the transforms that fill the mask with noise. Their
-# yaml factories take values from the chain reader (yaml_context_keys): dt_sample, a property of the
-# data, and the seed, which a pipeline file stores once, as its root key 'seed'.
+# JointFitTransform: the base class of the transforms with a joint spline fit. A subclass only adds the names of its yaml keys, and of
+# the values that it needs from the chain reader. Its constructor is C++, and so are all checks of the arguments.
 
 
-def _check_filler_context(name, dt_sample, seed):
-    """Check the reader context that the yaml factory of the mask filler ``name`` needs.
+@ksgpu.inject_methods(JointFitTransform)
+class JointFitTransformInjections:
+    # No class docstring here: JointFitTransform's docstring lives in the pybind11 binding (option 1 in notes/docstrings.md).
 
-    Neither value may be None. The messages say where each comes from."""
-    if dt_sample is None:
-        raise ValueError(f'{name}.from_yaml_dict: this chain contains a mask filler ({name}),'
-                         ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
-                         ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
-    if seed is None:
-        raise ValueError(f"{name}.from_yaml_dict: this chain contains a mask filler ({name}),"
-                         " which needs a random seed: put the root key 'seed' in the pipeline file, or pass"
-                         " seed= to the reader")
+    # Save references to C++ methods
+    _cpp_launch_for_test = JointFitTransform.launch_for_test
+    _cpp_launch_timed = JointFitTransform.launch_timed
+
+    # The parameters of a subclass in its yaml form. These are also the names of its constructor's arguments, and of its attributes.
+    yaml_keys = ()
+
+    def to_yaml_dict(self):
+        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
+
+        It is without what the reader supplies, and without ``settings``."""
+        return {'class_name': type(self).__name__, **{k: getattr(self, k) for k in self.yaml_keys}}
+
+    @classmethod
+    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **context):
+        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
+
+        Every key is required, and so are the values from the chain reader that the class needs (``yaml_context_keys``)."""
+        name = cls.__name__
+        if 'mask_if_unconverged' in d:
+            raise ValueError(f"{name}: the parameter 'mask_if_unconverged' no longer exists: please delete this line from the yaml"
+                             " file. A block whose fit fails is now always treated as fully masked, as with 'true'.")
+        cls.check_yaml_keys(d, cls.yaml_keys)
+        for k in cls.yaml_keys:
+            if isinstance(d[k], bool):          # C++ would take True as 1
+                raise TypeError(f'{name}.from_yaml_dict: {k} is not a boolean parameter, got {d[k]}')
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **{k: d[k] for k in cls.yaml_keys},
+                   **_reader_args(cls, nfreq, **context))
+
+    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
+        """FOR TESTS: :meth:`launch`, which also returns intermediate results.
+
+        They are a dict of new cupy arrays. The C++ header of the class lists them, at ``launch_fits()``.
+
+        ``force_fail``, an integer array with the shape of the counters, treats a fit as failed where it is nonzero. The counters
+        do not count it."""
+        import cupy as cp
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
+        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream.ptr, force_fail)
+
+    def launch_timed(self, intensity, rfi_mask, ctx, stream=None):
+        """FOR TIMING: :meth:`launch`, then waits for the GPU. Returns a dict, {name of the stage: milliseconds}."""
+        import cupy as cp
+        if stream is None:
+            stream = cp.cuda.get_current_stream()
+        return dict(self._cpp_launch_timed(intensity, rfi_mask, ctx, stream.ptr))
+
+
+@ksgpu.inject_methods(GpuJointDetrender)
+class GpuJointDetrenderInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals')
+
+
+@ksgpu.inject_methods(WeightedJointDetrender)
+class WeightedJointDetrenderInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals')
+
+
+@ksgpu.inject_methods(MaskFillingJointDetrender)
+class MaskFillingJointDetrenderInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'reweighting_timescale', 'prelude_timescale',
+                 'mask_fill_variance_floor')
+    yaml_context_keys = ('dt_sample', 'seed')
+
+
+@ksgpu.inject_methods(CautiousVarianceEstimator)
+class CautiousVarianceEstimatorInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'variance_correction', 'prelude_timescale')
+    yaml_context_keys = ('dt_sample',)
+
+
+@ksgpu.inject_methods(CautiousDetrender)
+class CautiousDetrenderInjections:
+    yaml_keys = ('nt_node', 'nfreq_intervals', 'n_out_timescale', 'mask_fill_variance_floor', 'spectral_index')
+    yaml_context_keys = ('dt_sample', 'seed', 'dedispersion_config')
+
+
+# -------------------------------------------------------------------------------------------------
+#
+# BonsaiMaskFiller: fills the mask with noise.
 
 
 # The yaml keys of BonsaiMaskFiller: its constructor's argument names after the geometry and
@@ -909,330 +917,8 @@ class BonsaiMaskFillerInjections:
         ``yaml_context_keys``). All three keys are required, and so are ``dt_sample`` and
         ``seed``: None raises ValueError, with a message that says where each comes from."""
         cls.check_yaml_keys(d, BONSAI_MASK_FILLER_YAML_KEYS)
-        _check_filler_context('BonsaiMaskFiller', dt_sample, seed)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, d['variance_timescale'],
-                   d['reweighting_timescale'], d['prelude_timescale'], seed)
-
-
-# The yaml keys of MaskFillingJointDetrender: its constructor's argument names after the geometry and
-# dt_sample, except the seed.
-MASK_FILLING_JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'reweighting_timescale',
-                                          'prelude_timescale', 'mask_fill_variance_floor')
-
-
-@ksgpu.inject_methods(MaskFillingJointDetrender)
-class MaskFillingJointDetrenderInjections:
-    # No class docstring here: MaskFillingJointDetrender's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks
-    # the constructor's arguments, adds the yaml methods (utils.py) with the reader context they take,
-    # and gives launch_for_test() its python form.
-
-    # Save references to C++ methods
-    _cpp_init = MaskFillingJointDetrender.__init__
-    _cpp_launch_for_test = MaskFillingJointDetrender.launch_for_test
-
-    # See GpuTransform's docstring: the chain reader passes these to from_yaml_dict().
-    yaml_context_keys = ('dt_sample', 'seed')
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_node, nfreq_intervals,
-                 variance_timescale, reweighting_timescale, prelude_timescale, mask_fill_variance_floor, seed, *,
-                 maxiter=None):
-        """Create a MaskFillingJointDetrender.
-
-        Parameters
-        ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
-        dt_sample : float
-            The length of a time sample, in seconds.
-        nt_node, nfreq_intervals : int
-            The splines, as in :class:`GpuJointDetrender`.
-        variance_timescale, reweighting_timescale, prelude_timescale : float
-            In seconds, as in :class:`BonsaiMaskFiller`.
-        mask_fill_variance_floor : float
-            In (0, 1] (see the class docstring).
-        seed : int
-            Selects the noise: an integer in [0, 2**64).
-        maxiter : int or None, optional, keyword-only
-            FOR TESTS, as in GpuJointDetrender. Not in the yaml.
-
-        Raises
-        ------
-        ValueError
-            On the checks that GpuJointDetrender's constructor makes, and if ``seed`` is not an
-            integer in [0, 2**64).
-        TypeError
-            If a time or the floor is not a number.
-        RuntimeError
-            On the other rules of the class docstring (checked by the C++ constructor).
-        """
-        _check_joint_fit_args('MaskFillingJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
-        seed = _checked_seed(seed, 'MaskFillingJointDetrender: the seed')
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
-        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
-                       nt_node, nfreq_intervals, variance_timescale, reweighting_timescale, prelude_timescale,
-                       mask_fill_variance_floor, seed, **kwargs)
-
-    def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
-
-        Without ``dt_sample`` and the seed (as for :class:`BonsaiMaskFiller`) and ``maxiter``
-        (for tests)."""
-        return {'class_name': 'MaskFillingJointDetrender', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
-                'reweighting_timescale': float(self.reweighting_timescale),
-                'prelude_timescale': float(self.prelude_timescale),
-                'mask_fill_variance_floor': float(self.mask_fill_variance_floor)}
-
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
-
-        ``dt_sample`` and ``seed`` are the chain reader's. Every key is required, and so are the
-        two values, as for :class:`BonsaiMaskFiller`."""
-        _refuse_mask_if_unconverged('MaskFillingJointDetrender', d)
-        cls.check_yaml_keys(d, MASK_FILLING_JOINT_DETRENDER_YAML_KEYS)
-        _check_filler_context('MaskFillingJointDetrender', dt_sample, seed)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
-                   *(d[k] for k in MASK_FILLING_JOINT_DETRENDER_YAML_KEYS), seed)
-
-    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch`, which also returns what the stages hand to each other.
-
-        The arguments are those of :meth:`launch`. Returns a dict of new cupy arrays: ``r`` and ``z``, shape
-        (nbeams, nfreq, nt_window), the residual of fit 1 and the filled data; ``V``, ``W`` and
-        ``w2``, shape (nbeams, nfreq, nt_window/32), the estimates per segment and fit 2's weights
-        before the mask; ``vbar``, shape (nbeams,), the median variance, 0 if there is none.
-
-        ``force_fail``, an array of shape (nbeams, 2), treats fit 1 or fit 2 of a beam as failed where it is
-        nonzero (the counters do not count it)."""
-        import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# CautiousVarianceEstimator: the running variance per channel, for a later detrender. Its yaml factory takes
-# dt_sample from the chain reader (yaml_context_keys).
-
-
-# The yaml keys of CautiousVarianceEstimator: its constructor's argument names after the geometry and dt_sample.
-CAUTIOUS_VARIANCE_ESTIMATOR_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'variance_timescale', 'variance_correction',
-                                         'prelude_timescale')
-
-
-@ksgpu.inject_methods(CautiousVarianceEstimator)
-class CautiousVarianceEstimatorInjections:
-    # No class docstring here: CautiousVarianceEstimator's docstring lives in the pybind11 binding
-    # (option 1 in notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks
-    # the constructor's arguments, adds the yaml methods (utils.py) with the reader context they take,
-    # and gives launch_for_test() its python form.
-
-    # Save references to C++ methods
-    _cpp_init = CautiousVarianceEstimator.__init__
-    _cpp_launch_for_test = CautiousVarianceEstimator.launch_for_test
-
-    # See GpuTransform's docstring: the chain reader passes this to from_yaml_dict().
-    yaml_context_keys = ('dt_sample',)
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_node, nfreq_intervals,
-                 variance_timescale, variance_correction, prelude_timescale, *, maxiter=None):
-        """Create a CautiousVarianceEstimator.
-
-        Parameters
-        ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with the rules of :class:`GpuJointDetrender`.
-        dt_sample : float
-            The length of a time sample, in seconds.
-        nt_node, nfreq_intervals : int
-            The splines, as in :class:`GpuJointDetrender`.
-        variance_timescale, prelude_timescale : float
-            In seconds, as in :class:`BonsaiMaskFiller`.
-        variance_correction : float
-            Factor on the mean squares, positive (see the class docstring).
-        maxiter : int or None, optional, keyword-only
-            FOR TESTS, as in GpuJointDetrender. Not in the yaml.
-
-        Raises
-        ------
-        ValueError
-            On the checks that GpuJointDetrender's constructor makes.
-        TypeError
-            If a time or the correction is not a number.
-        RuntimeError
-            On the other rules of the class docstring (checked by the C++ constructor).
-        """
-        _check_joint_fit_args('CautiousVarianceEstimator', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
-        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
-                       nt_node, nfreq_intervals, variance_timescale, variance_correction, prelude_timescale, **kwargs)
-
-    def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
-
-        It is without ``dt_sample``, which is a property of the data, and ``maxiter`` (for tests)."""
-        return {'class_name': 'CautiousVarianceEstimator', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals), 'variance_timescale': float(self.variance_timescale),
-                'variance_correction': float(self.variance_correction),
-                'prelude_timescale': float(self.prelude_timescale)}
-
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
-
-        It needs the chain reader's ``dt_sample``. Every key is required, and so is ``dt_sample``: None
-        raises ValueError."""
-        cls.check_yaml_keys(d, CAUTIOUS_VARIANCE_ESTIMATOR_YAML_KEYS)
-        if dt_sample is None:
-            raise ValueError('CautiousVarianceEstimator.from_yaml_dict: this chain contains a CautiousVarianceEstimator,'
-                             ' which needs the length of a time sample: pass dt_sample= (in seconds) to the reader'
-                             ' (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
-                   *(d[k] for k in CAUTIOUS_VARIANCE_ESTIMATOR_YAML_KEYS))
-
-    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch`, which also returns sums of squares of the residual.
-
-        The arguments are those of :meth:`launch`. The sums are over the good samples, before the
-        correction: a new cupy array of shape (nbeams, nfreq, nt_unpadded/32).
-
-        ``force_fail``, an array of shape (nbeams,), treats the fit of a beam as failed where it is nonzero (the
-        counters do not count it)."""
-        import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)['squares']
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# CautiousDetrender: detrends the data, and scales every channel to a slowly varying variance. Its yaml factory takes
-# dt_sample, the seed and the dedispersion config, for the band, from the chain reader (yaml_context_keys).
-
-
-def _freq_range_from_config(name, dedispersion_config, nfreq):
-    """The band (lowest, highest) in MHz, for a transform whose channels have equal widths.
-
-    Raises ValueError if the config is None, or doesn't have a single frequency zone of ``nfreq`` channels. ``name`` is the
-    transform's class name, for the message."""
-    if dedispersion_config is None:
-        raise ValueError(f'{name}.from_yaml_dict: needs the dedispersion config, for the frequencies of the'
-                         f' channels (the dedispersion_config= argument of the reader)')
-    (zones, edges) = (list(dedispersion_config.zone_nfreq), list(dedispersion_config.zone_freq_edges))
-    if zones != [nfreq]:
-        raise ValueError(f'{name}.from_yaml_dict: expected a dedispersion config with a single frequency zone of'
-                         f' {nfreq} channels, got zone_nfreq={zones}')
-    return tuple(edges)
-
-
-# The yaml keys of CautiousDetrender: its constructor's argument names after the geometry and dt_sample, except freq_range
-# and the seed.
-CAUTIOUS_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals', 'n_out_timescale', 'mask_fill_variance_floor', 'spectral_index')
-
-
-@ksgpu.inject_methods(CautiousDetrender)
-class CautiousDetrenderInjections:
-    # No class docstring here: CautiousDetrender's docstring lives in the pybind11 binding (option 1 in
-    # notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks the constructor's
-    # arguments, adds the yaml methods (utils.py) with the reader context they take, and gives
-    # launch_for_test() its python form.
-
-    # Save references to C++ methods
-    _cpp_init = CautiousDetrender.__init__
-    _cpp_launch_for_test = CautiousDetrender.launch_for_test
-
-    # See GpuTransform's docstring: the chain reader passes these to from_yaml_dict().
-    yaml_context_keys = ('dt_sample', 'seed', 'dedispersion_config')
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample, nt_node, nfreq_intervals,
-                 n_out_timescale, mask_fill_variance_floor, spectral_index, freq_range, seed, *, maxiter=None):
-        """Create a CautiousDetrender.
-
-        Parameters
-        ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with the rules of the class docstring.
-        dt_sample : float
-            The length of a time sample, in seconds.
-        nt_node, nfreq_intervals : int
-            The splines, as in :class:`GpuJointDetrender`.
-        n_out_timescale : float
-            The time constant of the running averages in ``N_out``, in seconds.
-        mask_fill_variance_floor : float
-            In (0, 1] (see the class docstring).
-        spectral_index : float
-            ``N_out`` is multiplied by the channel's frequency to the power ``2*spectral_index``.
-        freq_range : (float, float)
-            The band (lowest, highest) in MHz, (400, 800) for CHIME. Channel 0 has the HIGHEST frequency.
-        seed : int
-            Selects the noise: an integer in [0, 2**64).
-        maxiter : int or None, optional, keyword-only
-            FOR TESTS, as in GpuJointDetrender. Not in the yaml.
-
-        Raises
-        ------
-        ValueError
-            On the checks that GpuJointDetrender's constructor makes, if ``freq_range`` is not a pair, and if
-            ``seed`` is not an integer in [0, 2**64).
-        TypeError
-            If another argument is not a number.
-        RuntimeError
-            On the other rules of the class docstring (checked by the C++ constructor).
-        """
-        _check_joint_fit_args('CautiousDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
-        seed = _checked_seed(seed, 'CautiousDetrender: the seed')
-        if len(freq_range) != 2:
-            raise ValueError(f'CautiousDetrender: expected freq_range to be a pair (lowest, highest), got {freq_range!r}')
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 16
-        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), dt_sample,
-                       nt_node, nfreq_intervals, n_out_timescale, mask_fill_variance_floor, spectral_index,
-                       tuple(freq_range), seed, **kwargs)
-
-    def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name and the parameters.
-
-        It is without what the reader supplies (``dt_sample``, ``freq_range`` and the seed), and ``maxiter``
-        (for tests)."""
-        return {'class_name': 'CautiousDetrender', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals), 'n_out_timescale': float(self.n_out_timescale),
-                'mask_fill_variance_floor': float(self.mask_fill_variance_floor),
-                'spectral_index': float(self.spectral_index)}
-
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, *, dt_sample=None, seed=None,
-                       dedispersion_config=None):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry.
-
-        Every key is required, and so are the chain reader's ``dt_sample``, ``seed`` and
-        ``dedispersion_config``: None raises ValueError. The band is the config's. It must have a
-        single frequency zone, so that all channels have the same width."""
-        cls.check_yaml_keys(d, CAUTIOUS_DETRENDER_YAML_KEYS)
-        _check_filler_context('CautiousDetrender', dt_sample, seed)
-        freq_range = _freq_range_from_config('CautiousDetrender', dedispersion_config, nfreq)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
-                   *(d[k] for k in CAUTIOUS_DETRENDER_YAML_KEYS), freq_range, seed)
-
-    def launch_for_test(self, intensity, rfi_mask, ctx, *, force_fail=None, stream=None):
-        """FOR TESTS: :meth:`launch`, which also returns intermediate results.
-
-        The arguments are those of :meth:`launch`. Returns a dict of new cupy arrays: ``vbar``, shape
-        (nbeams,), the median variance, 0 if there is none; ``w2`` and ``scale``, shape (nbeams,
-        nfreq, nt_window/32), the first fit's weights before the mask, and the factor
-        sqrt(``N_out``/Nhat); ``scaled``, shape (nbeams, nfreq, nt_window), the data before the
-        final detrend.
-
-        ``force_fail``, an array of shape (nbeams,), treats the fit of a beam as failed where it is nonzero (the
-        counters do not count it)."""
-        import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        force_fail = cp.zeros((0,), dtype=cp.int32) if (force_fail is None) else cp.asarray(force_fail, dtype=cp.int32)
-        return self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=force_fail)
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **{k: d[k] for k in BONSAI_MASK_FILLER_YAML_KEYS},
+                   **_reader_args(cls, nfreq, dt_sample=dt_sample, seed=seed))
 
 
 # -------------------------------------------------------------------------------------------------
@@ -1315,72 +1001,5 @@ class AspirationalVarianceEstimatorInjections:
         raises ValueError. The band is the config's. It must have a single frequency zone, so that all
         channels have the same width."""
         cls.check_yaml_keys(d, ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS)
-        if dt_sample is None:
-            raise ValueError('AspirationalVarianceEstimator.from_yaml_dict: needs the length of a time sample: pass dt_sample='
-                             ' (in seconds) to the reader (read_yaml_file(), or chimefrb.utils.transform_from_yaml_dict())')
-        freq_range = _freq_range_from_config('AspirationalVarianceEstimator', dedispersion_config, nfreq)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, dt_sample,
-                   *(d[k] for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS), freq_range)
-
-
-# -------------------------------------------------------------------------------------------------
-#
-# WeightedJointDetrender: the joint detrender with the weights of the search, which an earlier transform has chosen.
-
-
-WEIGHTED_JOINT_DETRENDER_YAML_KEYS = ('nt_node', 'nfreq_intervals')
-
-
-@ksgpu.inject_methods(WeightedJointDetrender)
-class WeightedJointDetrenderInjections:
-    # No class docstring here: WeightedJointDetrender's docstring lives in the pybind11 binding (option 1 in
-    # notes/docstrings.md). launch() is inherited from GpuTransform; this injector checks the constructor's
-    # arguments, adds the yaml methods (utils.py), and gives launch_for_test() its python form.
-
-    # Save references to C++ methods
-    _cpp_init = WeightedJointDetrender.__init__
-    _cpp_launch_for_test = WeightedJointDetrender.launch_for_test
-
-    def __init__(self, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, *, maxiter=None):
-        """Create a WeightedJointDetrender.
-
-        Parameters
-        ----------
-        nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding : int
-            The geometry (see :class:`GpuTransform`), with the rules of :class:`GpuJointDetrender`.
-        nt_node, nfreq_intervals : int
-            The splines, as in :class:`GpuJointDetrender`.
-        maxiter : int or None, optional, keyword-only
-            FOR TESTS: the most solver iterations per beam and launch, 1 to 64 (None: 64). Not in the yaml.
-
-        Raises
-        ------
-        ValueError
-            On the checks that GpuJointDetrender's constructor makes.
-        RuntimeError
-            On the other geometry rules (checked by the C++ constructor), and if ``maxiter`` is above 64.
-        """
-        _check_joint_fit_args('WeightedJointDetrender', nt_unpadded, nt_postpadding, nt_node, nfreq_intervals, maxiter)
-        kwargs = {} if (maxiter is None) else dict(maxiter=maxiter)      # the C++ default: 64
-        self._cpp_init(int(nbeams), int(nfreq), int(nfreq_rfi), int(nt_unpadded), int(nt_postpadding), nt_node,
-                       nfreq_intervals, **kwargs)
-
-    def to_yaml_dict(self):
-        """The yaml form (see ``chimefrb.utils``): the class name, ``nt_node`` and ``nfreq_intervals``."""
-        return {'class_name': 'WeightedJointDetrender', 'nt_node': int(self.nt_node),
-                'nfreq_intervals': int(self.nfreq_intervals)}
-
-    @classmethod
-    def from_yaml_dict(cls, d, nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding):
-        """The inverse of :meth:`to_yaml_dict`, at the given geometry. Both keys are required."""
-        cls.check_yaml_keys(d, WEIGHTED_JOINT_DETRENDER_YAML_KEYS)
-        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, d['nt_node'], d['nfreq_intervals'])
-
-    def launch_for_test(self, intensity, rfi_mask, ctx, force_fail, stream=None):
-        """FOR TESTS: :meth:`launch`, but treats the fit of a beam as failed where ``force_fail`` is nonzero.
-
-        ``force_fail`` has shape (nbeams,). The counters do not count these failures."""
-        import cupy as cp
-        if stream is None:
-            stream = cp.cuda.get_current_stream()
-        self._cpp_launch_for_test(intensity, rfi_mask, ctx, stream_ptr=stream.ptr, force_fail=cp.asarray(force_fail, dtype=cp.int32))
+        return cls(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, **{k: d[k] for k in ASPIRATIONAL_VARIANCE_ESTIMATOR_YAML_KEYS},
+                   **_reader_args(cls, nfreq, dt_sample=dt_sample, dedispersion_config=dedispersion_config))

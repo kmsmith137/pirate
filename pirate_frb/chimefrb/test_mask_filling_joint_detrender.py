@@ -25,7 +25,7 @@ the output's variance.
 import numpy as np
 import yaml
 
-from . import BonsaiMaskFillingKernel, MaskFillingJointDetrender
+from . import BonsaiMaskFillingKernel, JointSplineFitSettings, MaskFillingJointDetrender
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, joint_detrend
 from .ReferenceMaskFillingJointDetrender import ReferenceMaskFillingJointDetrender, per_sample
 from .testutils import (default_rng as _default_rng, draw_within_budget, fill_masked_samples, make_context,
@@ -276,14 +276,14 @@ def random_rates(rng):
     return (float(np.exp(rng.uniform(np.log(5.0e-3), np.log(0.05)))), float(np.exp(rng.uniform(np.log(5.0e-5), np.log(0.01)))))
 
 
-def filler_from_rates(geom, var_weight, w_clamp, floor, seed, maxiter=None):
+def filler_from_rates(geom, var_weight, w_clamp, floor, seed, max_iterations=0):
     """A MaskFillingJointDetrender with the given rates per segment.
 
     It is built from the timescales that give these rates.
     geom = (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     dt = 1.0e-3
     t = MaskFillingJointDetrender(*geom[:5], dt, geom[5], geom[6], dt * (32.0 / var_weight)**1.5, 32 * dt / w_clamp,
-                                  0.0, floor, seed, maxiter=maxiter)
+                                  0.0, floor, seed, settings=JointSplineFitSettings(max_iterations=max_iterations))
     assert np.allclose([t.var_weight, t.w_clamp], [var_weight, w_clamp], rtol=1.0e-12)
     return t
 
@@ -584,9 +584,9 @@ def check_failures(rng, measure=None):
     (B, rf, C, h) = (len(FAILURE_KINDS), int(rng.choice([1, 16])), 32, 32)
     geom = (B, C * rf, C, 128, int(rng.choice([32, 64])), h, int(rng.integers(1, 3)))
     (F, U, T) = (geom[1], 128, 128 + geom[4])
-    maxiter = 1 if (rng.uniform() < 0.5) else None
+    limit = 1 if (rng.uniform() < 0.5) else 0             # (0 is the default)
     (vw, wc) = (float(rng.uniform(0.1, 0.19)), random_rates(rng)[1])
-    t = filler_from_rates(geom, vw, wc, 0.02, 1, maxiter=maxiter)
+    t = filler_from_rates(geom, vw, wc, 0.02, 1, limit)
     ctx = make_context(t)
     ctx[t.pa_state][...] = cp.asarray(np.stack([np.ones(F), np.ones(F), np.full(F, 0.7)]), dtype=cp.float32)
     ctx.beam_ids = [3 + b for b in range(B)]
@@ -610,8 +610,8 @@ def check_failures(rng, measure=None):
         (ve, failed) = (cp.asnumpy(ctx[t.pa_state]), cp.asnumpy(t.failed_counts) - f0)
         (x, mask) = (cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)))
         if measure is not None:
-            measure.append(dict(block=block, maxiter=maxiter, **{k: failed[b].tolist() for (b, k) in enumerate(kinds)}))
-        tag = f'block {block} (geom={geom}, maxiter={maxiter}, kinds={kinds}, failed={failed.tolist()})'
+            measure.append(dict(block=block, limit=limit, **{k: failed[b].tolist() for (b, k) in enumerate(kinds)}))
+        tag = f'block {block} (geom={geom}, iteration limit {limit}, kinds={kinds}, failed={failed.tolist()})'
         for (name, i) in (('V', 0), ('W', 2)):
             last = cp.asnumpy(ctx.get_global(name))[:, :, U//32 - 1]
             assert np.array_equal(last, ve[:, i]), f'mask filling: {name} at the block end is not the state, {tag}'
@@ -621,7 +621,7 @@ def check_failures(rng, measure=None):
             (fail1, fail2) = [bool(q) for q in failed[b]]
             if (kind == 'nan') and (block == 0):
                 assert fail1 and not fail2, f'mask filling: failures: a NaN at a good sample, {tag}'
-            elif maxiter is None:
+            elif limit == 0:
                 assert not (fail1 or fail2), f'mask filling: failures: beam {b} should not fail, {tag}'
             else:
                 assert (fail1 == (kind in ('slow', 'nan'))) and not (fail2 and (kind != 'jump')), f'mask filling: failures: one iteration, beam {b}, {tag}'
@@ -791,7 +791,7 @@ def test_mask_filling_properties(iteration=0, rng=None):
 
 
 def _check_refusals():
-    """The constructor's refusals, on fixed small cases."""
+    """The constructor's refusals, on fixed small cases. (test_joint_fit_transform.py has those that all transforms with a joint fit share.)"""
     g = (2, 64, 64, 128, 32)
     ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, variance_timescale=200.0, reweighting_timescale=400.0,
               prelude_timescale=400.0, mask_fill_variance_floor=0.02, seed=0)
@@ -799,13 +799,9 @@ def _check_refusals():
     make(mask_fill_variance_floor=1.0)()
     for bad in (0.0, -0.1, 1.01, float('nan')):
         _expect_raise(RuntimeError, make(mask_fill_variance_floor=bad), match='mask_fill_variance_floor')
-    _expect_raise(RuntimeError, make((2, 64, 64, 96, 32)), match='multiple of 128')
-    _expect_raise(RuntimeError, make((2, 64, 32, 128, 32)), match='16 or 1')
     _expect_raise(RuntimeError, make(variance_timescale=0.1), match='var_weight')
     for (k, bad) in (('dt_sample', 0.0), ('variance_timescale', -1.0), ('reweighting_timescale', float('inf')), ('prelude_timescale', -1.0)):
         _expect_raise(RuntimeError, make(**{k: bad}), match=k)
-    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('seed', -1), ('maxiter', 0)):
-        _expect_raise(ValueError, make(**{k: bad}), match=k)
 
     t = make()()
     assert (t.prelude_timescale == 400.0) and (t.seed == 0)

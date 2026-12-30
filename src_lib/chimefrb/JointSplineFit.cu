@@ -1,7 +1,5 @@
 #include "../../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../../include/pirate/chimefrb/JointSplineFitKernels.hpp"
-#include "../../include/pirate/chimefrb/BonsaiMaskFiller.hpp"
-#include "../../include/pirate/chimefrb/PipelineContext.hpp"
 #include "../../include/pirate/chimefrb/Transform.hpp"
 #include "../../include/pirate/constants.hpp"
 #include "../../include/pirate/inlines.hpp"
@@ -65,17 +63,17 @@ void StageTimer::_record()
 void StageTimer::mark(const string &stage)
 {
     _record();
-    names.push_back(stage);
+    _names.push_back(stage);
 }
 
-vector<double> StageTimer::finish() const
+vector<pair<string,double>> StageTimer::finish() const
 {
     CUDA_CALL(cudaEventSynchronize(_events.back()));
-    vector<double> ret;
-    for (size_t i = 0; i < names.size(); i++) {
+    vector<pair<string,double>> ret;
+    for (size_t i = 0; i < _names.size(); i++) {
         float ms = 0.0f;
         CUDA_CALL(cudaEventElapsedTime(&ms, _events[i], _events[i+1]));
-        ret.push_back(ms);
+        ret.push_back({ _names[i], ms });
     }
     return ret;
 }
@@ -122,7 +120,7 @@ static long freq_interval(long f, long nfreq, long nif, double *u = nullptr)
 }
 
 
-// All the geometry rules in JointDetrender.hpp. Returns nt_node.
+// The geometry rules in JointFitTransform.hpp, except for the one about the seed. Returns nt_node.
 static long _checked_nt_node(const string &class_name, long nbeams, long nfreq, long nfreq_rfi, long nt_unpadded,
                              long nt_postpadding, long nt_node, long nfreq_intervals)
 {
@@ -184,19 +182,6 @@ static JointSplineFitSettings _checked_settings(const string &class_name, JointS
 }
 
 
-static JointSplineFitSettings _maxiter_settings(const string &class_name, long maxiter, long maxiter_limit)
-{
-    if ((maxiter < 1) || (maxiter > maxiter_limit)) {
-        stringstream ss;
-        ss << class_name << ": expected 1 <= maxiter <= " << maxiter_limit << ", got maxiter=" << maxiter;
-        throw runtime_error(ss.str());
-    }
-    JointSplineFitSettings ret;
-    ret.max_iterations = maxiter;
-    return ret;
-}
-
-
 // Rows of the kernels' row layout (JointSplineFitKernels.cu): at most nfreq/16 groups plus one
 // for each interior frequency node, plus padding (at most 31 at the start of each interval, 3 at
 // the end), rounded up to a multiple of 32.
@@ -204,13 +189,6 @@ static long _nrow_stride(long nfreq, long nif)
 {
     return align_up(nfreq/16 + 32*nif + 4, 32L);
 }
-
-JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
-                               long nt_postpadding_, long nt_node_, long nfreq_intervals_, long maxiter, long maxiter_limit) :
-    JointSplineFit(class_name_, nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
-                   _maxiter_settings(class_name_, maxiter, maxiter_limit), maxiter_limit)
-{ }
-
 
 JointSplineFit::JointSplineFit(const string &class_name_, long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_,
                                long nt_postpadding_, long nt_node_, long nfreq_intervals_,
@@ -470,18 +448,6 @@ void JointSplineFit::solve(JdArgs &a, bool sequential, cudaStream_t stream, Stag
 // FitWindow
 
 
-FitNoise FitNoise::from_context(const string &class_name, uint64_t seed, long nbeams, const PipelineContext &ctx)
-{
-    BonsaiMaskFiller::check_beam_ids_and_t0(class_name, ctx.beam_ids, ctx.t0);
-    xassert_eq(long(ctx.beam_ids.size()), nbeams);
-    for (long b = 1; b < nbeams; b++)
-        if (ctx.beam_ids[b] != ctx.beam_ids[0] + b)
-            throw runtime_error(class_name + ".launch(): expected PipelineContext.beam_ids to be consecutive");
-
-    return { seed, ctx.beam_ids[0], ctx.t0 };
-}
-
-
 static FitGeometry _geometry(const JointSplineFit &fit)
 {
     FitGeometry g;
@@ -526,25 +492,26 @@ FitWindow::FitWindow(const JointSplineFit &fit, const FitWindowArgs &args) :
     xassert_shape_eq(args.scratch, ({fit.scratch_nbytes()}));
     xassert(on_gpu(args.intensity) && on_gpu(args.rfi_mask) && on_gpu(args.saved_look) && on_gpu(args.saved_mask) && on_gpu(args.scratch));
 
-    const long ncounts = args.flag_counts.size;
-    xassert((ncounts > 0) && (ncounts % B == 0));
-    xassert_eq(args.iteration_counts.size, ncounts);
-    xassert_eq(args.failed_counts.size, ncounts);
-    xassert((args.slow_counts.size == 0) || (args.slow_counts.size == ncounts));
-    xassert(on_gpu(args.flag_counts) && on_gpu(args.iteration_counts) && on_gpu(args.failed_counts) && on_gpu(args.slow_counts));
+    xassert_eq(args.flag_counts.ndim, 2);
+    const long ncount = args.flag_counts.shape[1];
+    xassert(ncount > 0);
+    for (const Array<long> &counts: { args.flag_counts, args.iteration_counts, args.failed_counts, args.limit_counts }) {
+        xassert_shape_eq(counts, ({B, ncount}));
+        xassert(on_gpu(counts));
+    }
     if (args.force_fail.size > 0) {
-        xassert(args.force_fail.shape_equals(args.flag_counts.ndim, args.flag_counts.shape));
+        xassert_shape_eq(args.force_fail, ({B, ncount}));
         xassert(on_gpu(args.force_fail));
     }
 
     JdArgs &a = *_a;
     fit.init_args(a, args.intensity.data, args.rfi_mask.data, args.saved_look.data, args.saved_mask.data);
     fit.set_scratch(a, args.scratch.data);
-    a.ncount = int(ncounts / B);
+    a.ncount = int(ncount);
     a.flag_counts = args.flag_counts.data;
     a.iteration_counts = args.iteration_counts.data;
     a.failed_counts = args.failed_counts.data;
-    a.slow_counts = args.slow_counts.data;
+    a.limit_counts = args.limit_counts.data;
     a.force_fail = args.force_fail.data;
 
     if (args.noise) {
@@ -710,13 +677,6 @@ void FitWindow::finish()
     jd_launch_clear_failed(*_a, _written, stream);
     mark("finish");
     _finished = true;
-}
-
-
-vector<string> FitWindow::stage_names(int ifit, const string &last)
-{
-    const string prefix = "fit" + to_string(ifit) + ".";
-    return { prefix + "prologue", prefix + "setup", prefix + "factor", prefix + "pass1", prefix + "solve", prefix + last };
 }
 
 
@@ -904,7 +864,7 @@ void FitWindow::test()
     const long U = HT * rand_int(1, min(640/HT, jd_nit_max - 3L) + 1), T = U + HT * rand_int(1, 3);
     const long NIF = rand_int(1, 4), F = 16 * rand_int(max(NIF, 2L), 21), FR = rand_bool() ? F : (F/16);
     const long B = rand_int(1, 5), rf = F/FR, nl = HT/32, nu = U/32, nw = (HT + T)/32;
-    const JointSplineFit fit("FitWindow::test()", B, F, FR, U, T - U, HT, NIF, JointSplineFit::max_iterations);
+    const JointSplineFit fit("FitWindow::test()", B, F, FR, U, T - U, HT, NIF, JointSplineFitSettings(), 16);
 
     // One or two joint fits. In most launches, some of them are made to fail.
     const long nfits = rand_bool(0.7) ? 2 : 1;
@@ -923,6 +883,7 @@ void FitWindow::test()
     args.flag_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
     args.iteration_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
     args.failed_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
+    args.limit_counts = Array<long> ({B, nfits}, af_gpu | af_zero);
     args.force_fail = force.to_gpu();
     args.noise = FitNoise { uint64_t(rand_int(0, 1L << 62)), rand_int(0, 1000), 128 * rand_int(0, 1L << 30) };
     map<string, Array<float>> kept;

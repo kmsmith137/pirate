@@ -1,7 +1,6 @@
 """The joint spline fit as a python function, for data of any origin.
 
-The transforms ``GpuJointDetrender``, ``WeightedJointDetrender``, ``MaskFillingJointDetrender``,
-``CautiousVarianceEstimator`` and ``CautiousDetrender`` make the same fit on a stream of blocks.
+The subclasses of ``JointFitTransform`` make the same fit on a stream of blocks.
 :func:`joint_spline_fit` makes it once, on one array, and says how well it went.
 """
 
@@ -17,8 +16,8 @@ def joint_spline_fit(d, rfi_mask, nt_node=512, nfreq_intervals=6, weights=None, 
     Every beam is fitted separately. The splines are cubic, with a continuous first derivative: in time,
     one spline for every channel, with a node every ``nt_node`` samples; in frequency, one spline for every
     time sample, with ``nfreq_intervals`` equal intervals over the band. The joint fit minimizes the sum of
-    ``weights * (d - splines)^2`` over the good samples. This is the fit of the detrenders in this
-    package (for example :class:`GpuJointDetrender`), and it runs the same kernels.
+    ``weights * (d - splines)^2`` over the good samples. This is the fit of the transforms
+    that are subclasses of :class:`JointFitTransform`, and it runs the same kernels.
 
     If a fit has failed, its result is returned all the same. So look at ``info['failed']``.
 

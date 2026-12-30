@@ -4,7 +4,6 @@
 
 #include <cmath>
 #include <sstream>
-#include <ksgpu/xassert.hpp>
 #include <ksgpu/cuda_utils.hpp>
 
 using namespace std;
@@ -114,27 +113,15 @@ static double _checked_dt_sample(const string &class_name, double dt_sample, dou
 CautiousVarianceEstimator::CautiousVarianceEstimator(
     long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_,
     long nt_node_, long nfreq_intervals_, double variance_timescale_, double variance_correction_,
-    double prelude_timescale_, long maxiter_) :
-    GpuTransform("CautiousVarianceEstimator", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
-    _fit("CautiousVarianceEstimator", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
-         nfreq_intervals_, maxiter_),
+    double prelude_timescale_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("CautiousVarianceEstimator", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_,
+                      nfreq_intervals_, settings_, /*num_joint_fits=*/1),
     dt_sample(_checked_dt_sample(class_name, dt_sample_, variance_timescale_, variance_correction_, prelude_timescale_)),
-    nt_node(nt_node_),
-    nfreq_intervals(nfreq_intervals_),
     variance_timescale(variance_timescale_),
     variance_correction(variance_correction_),
     prelude_timescale(prelude_timescale_),
-    maxiter(maxiter_),
-    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_)),
-    nt_window(_fit.nt_window)
-{
-    flag_counts = Array<long>({nbeams}, af_gpu | af_zero);
-    iteration_counts = Array<long>({nbeams}, af_gpu | af_zero);
-    failed_counts = Array<long>({nbeams}, af_gpu | af_zero);
-}
-
-
-CautiousVarianceEstimator::~CautiousVarianceEstimator() { }
+    var_weight(BonsaiMaskFiller::checked_var_weight(class_name, dt_sample_, variance_timescale_))
+{ }
 
 
 // -------------------------------------------------------------------------------------------------
@@ -144,13 +131,9 @@ CautiousVarianceEstimator::~CautiousVarianceEstimator() { }
 
 void CautiousVarianceEstimator::declare_arrays(PipelineContext &ctx)
 {
+    JointFitTransform::declare_arrays(ctx);
     pa_state = add_pstate<float> (ctx, "state", {nbeams, 2, nfreq});
-    pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
-    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nt_node/32});
-
     pa_V = create_global<float> (ctx, "V", {nbeams, nfreq, nt_padded/32});
-
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
     pa_squares = add_scratch<float> (ctx, "squares", {nbeams, nfreq, nt_unpadded/32});
 }
 
@@ -167,70 +150,6 @@ void CautiousVarianceEstimator::launch_fits(FitWindow &w, PipelineContext &ctx) 
     CUDA_PEEK("cve_running_variance");
     w.mark("running_variance");
     w.keep("squares", squares);
-}
-
-
-FitWindowArgs CautiousVarianceEstimator::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    FitWindowArgs ret;
-    ret.intensity = intensity;
-    ret.rfi_mask = rfi_mask;
-    ret.stream = stream;
-    ret.saved_look = ctx[pa_saved_look];
-    ret.saved_mask = ctx[pa_saved_mask];
-    ret.scratch = ctx[pa_fit_scratch];
-    ret.flag_counts = flag_counts;
-    ret.iteration_counts = iteration_counts;
-    ret.failed_counts = failed_counts;
-    return ret;
-}
-
-
-void CautiousVarianceEstimator::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
-    launch_fits(w, ctx);
-    w.finish();
-}
-
-
-map<string, Array<float>> CautiousVarianceEstimator::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                                     cudaStream_t stream, const Array<int> &force_fail) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    map<string, Array<float>> kept;
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.kept = &kept;
-    args.force_fail = force_fail;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    return kept;
-}
-
-
-vector<double> CautiousVarianceEstimator::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    StageTimer timer(stream);
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.timer = &timer;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    xassert(timer.names == stage_names());
-    return timer.finish();
-}
-
-
-vector<string> CautiousVarianceEstimator::stage_names()
-{
-    vector<string> ret = FitWindow::stage_names(1, "sum_squares");
-    ret.push_back("running_variance");
-    ret.push_back("finish");
-    return ret;
 }
 
 

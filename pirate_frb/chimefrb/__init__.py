@@ -52,7 +52,7 @@ from ..pirate_pybind11 import AssembledChunk, GpuClipperBase
 # imported first: from here on, these names are the injected classes.
 from .cpp_transforms import (GpuTransform, GpuBadChannelMask, GpuIntensityClipper,
                              GpuNestedBoxClipper, GpuPolynomialDetrender, GpuSplineDetrender, GpuStdDevClipper,
-                             GpuWiDownsamplingKernel, GpuWrmsKernel, GpuJointDetrender,
+                             GpuWiDownsamplingKernel, GpuWrmsKernel, JointFitTransform, GpuJointDetrender,
                              BonsaiMaskFiller, MaskFillingJointDetrender, CautiousVarianceEstimator, CautiousDetrender,
                              AspirationalVarianceEstimator, WeightedJointDetrender,
                              PipelineArray, PipelineContext)
@@ -65,7 +65,7 @@ from .AssembledChunkReader import AssembledChunkReader
 from .ChimeDequantizationKernel import ChimeDequantizationKernel
 from .BonsaiMaskFillingKernel import BonsaiMaskFillingKernel
 
-# The fit that five of the transforms above are built on, as a function of one array.
+# The fit that the subclasses of JointFitTransform make, as a function of one array.
 from .JointSplineFit import JointSplineFitSettings, joint_spline_fit
 
 # GpuPythonTransform, the base class of a transform written in python, is plain python on

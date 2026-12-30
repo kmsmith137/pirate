@@ -26,10 +26,10 @@ valid samples constrain every retained spline well, larger where the random mask
 direction nearly unconstrained, as dense linear algebra must.
 
 ``test_gpu_joint_detrender()`` checks what GpuJointDetrender promises whatever computes it: the
-yaml round trip and the keys it refuses, the constructor's checks, a forced convergence flag
-(a small ``maxiter``), which flagged solves have failed (against the solver run in float64) and what follows
+yaml round trip and the keys it refuses, a forced convergence flag (a small iteration limit), which flagged
+solves have failed (against the solver run in float64) and what follows
 from a failure, a NaN at a good sample (check_nan_in_good_data()), and running inside a Pipeline and an
-RfiMaskPipeline. GpuJointDetrender is
+RfiMaskPipeline. (test_joint_fit_transform.py has the constructor's checks.) GpuJointDetrender is
 never put in the random chains of the container and driver tests (test_pipeline,
 test_chime_pipeline), whose comparisons are bitwise.
 
@@ -439,16 +439,8 @@ def random_gpu_geometry(rng):
     return (nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)
 
 
-def _expect_value_error(f, *args, **kwargs):
-    try:
-        f(*args, **kwargs)
-    except ValueError:
-        return
-    raise AssertionError(f'expected ValueError from {f.__name__}{args} {kwargs}')
-
-
-def _check_yaml_and_arguments(rng, geom):
-    """The yaml round trip, the yaml keys refused, and the constructor's argument checks."""
+def _check_yaml(geom):
+    """The yaml round trip, and the yaml keys refused."""
     (B, F, C, U, P, h, nf) = geom
     t = GpuJointDetrender(B, F, C, U, P, h, nf)
     d = t.to_yaml_dict()
@@ -460,24 +452,13 @@ def _check_yaml_and_arguments(rng, geom):
     assert isinstance(t2, GpuJointDetrender) and (t2.to_yaml_dict() == d)
     assert PipelineContext(t2).pstate_nbytes == PipelineContext(t).pstate_nbytes
 
-    # Every key is required, and nothing else is allowed (maxiter is not a yaml key).
+    # Every key is required, and nothing else is allowed (the iteration limit is not a yaml key).
     for k in ('nt_node', 'nfreq_intervals'):
-        _expect_value_error(GpuJointDetrender.from_yaml_dict, {x: v for (x, v) in d.items() if x != k}, B, F, C, U, P)
-    _expect_value_error(GpuJointDetrender.from_yaml_dict, dict(d, maxiter=1), B, F, C, U, P)
+        _expect_raise(ValueError, transform_from_yaml_dict, {x: v for (x, v) in d.items() if x != k}, B, F, C, U, P, match=k)
+    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, max_iterations=1), B, F, C, U, P, match='max_iterations')
 
     # A key of older files is refused with a message that says what to do.
     _expect_raise(ValueError, transform_from_yaml_dict, dict(d, mask_if_unconverged=False), B, F, C, U, P, match='please delete this line')
-
-    # The constructor's rules: nt_node a positive multiple of 32; nt_unpadded and nt_postpadding
-    # multiples of nt_node, nt_postpadding >= nt_node; nfreq_intervals >= 1; maxiter >= 1.
-    for bad in (0, 16, 48, -32, 32.0, True):
-        _expect_value_error(GpuJointDetrender, B, F, C, U, P, bad, nf)
-    _expect_value_error(GpuJointDetrender, B, F, C, 64 * 3 + 32, 64, 64, nf)       # nt_unpadded
-    for bad_p in (0, 32, 96):
-        _expect_value_error(GpuJointDetrender, B, F, C, 64, bad_p, 64, nf)         # nt_postpadding
-    for bad in (0, -1, 2.0, True):
-        _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, bad)
-    _expect_value_error(GpuJointDetrender, B, F, C, U, P, h, nf, maxiter=0)
 
 
 def _random_block(cp, rng, geom, good_beam0=True):
@@ -519,8 +500,8 @@ KERNEL_FAILED_RELRES = JointSplineFitSettings().failed_residual
 FAILED_MARGIN = 0.01
 
 
-def random_forced_maxiter(rng):
-    """The maxiter of _check_forced_flag(), 1 or 2.
+def random_forced_limit(rng):
+    """The iteration limit of _check_forced_flag(), 1 or 2.
 
     MEASURED (450 beams with a random mask): after 1 iteration the relative residual is 0.02 to 0.12,
     so every beam fails; after 2 it is 1e-3 to 0.06, and about half fail; every one is flagged (above
@@ -529,7 +510,7 @@ def random_forced_maxiter(rng):
 
 
 def _check_forced_flag(cp, rng, geom):
-    """A small maxiter flags every beam with a random mask, and not the all-good beam 0.
+    """A small iteration limit flags every beam with a random mask, and not the all-good beam 0.
 
     (One iteration solves a mask that is a product of a channel and a time pattern.) The flagged beams
     that have FAILED are the ones whose residual is still above the threshold, as the same solver in
@@ -537,23 +518,23 @@ def _check_forced_flag(cp, rng, geom):
     lookback that it saves: the next block then sees no history. The other beams keep their mask, and
     beam 0's lookback does change the next block's output."""
     (B, F, C, U, P, h, nf) = geom
-    maxiter = random_forced_maxiter(rng)
-    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, maxiter=maxiter)
+    limit = random_forced_limit(rng)
+    t1 = GpuJointDetrender(B, F, C, U, P, h, nf, settings=JointSplineFitSettings(max_iterations=limit))
     ctx1 = make_context(t1)
 
     (intensity, rfi_mask, good) = _random_block(cp, rng, geom)
     (mask_in, d_in) = (rfi_mask.copy(), cp.asnumpy(intensity).astype(np.float64))
     t1.launch(intensity, rfi_mask, ctx1)
-    (flags, failed) = (cp.asnumpy(t1.flag_counts), cp.asnumpy(t1.failed_counts))
-    assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags} (maxiter {maxiter})'
-    assert (cp.asnumpy(t1.iteration_counts) <= maxiter).all()
+    (flags, failed) = (cp.asnumpy(c)[:, 0] for c in (t1.flag_counts, t1.failed_counts))
+    assert list(flags) == [0] + [1] * (B - 1), f'GpuJointDetrender forced flag: flag_counts {flags} (iteration limit {limit})'
+    assert (cp.asnumpy(t1.iteration_counts) <= limit).all() and np.array_equal(cp.asnumpy(t1.limit_counts), cp.asnumpy(t1.flag_counts))
     assert failed[0] == 0, 'GpuJointDetrender forced flag: an unflagged beam failed'
     for b in range(1, B):
         x = np.repeat(good[b], F // C, axis=0).astype(np.float64)       # the lookback is empty
-        rel = solver_relative_residual(d_in[b], x, h, nf, maxiter)
+        rel = solver_relative_residual(d_in[b], x, h, nf, limit)
         if abs(rel / KERNEL_FAILED_RELRES - 1.0) > FAILED_MARGIN:
             assert failed[b] == (rel > KERNEL_FAILED_RELRES), \
-                f'GpuJointDetrender: failed_counts {failed[b]} at relative residual {rel:.3g} (maxiter {maxiter})'
+                f'GpuJointDetrender: failed_counts {failed[b]} at relative residual {rel:.3g} (iteration limit {limit})'
     failed = failed.astype(bool)
 
     want = cp.asnumpy(mask_in)
@@ -602,13 +583,13 @@ def _check_containers(cp, rng, geom):
 
     # An RfiMaskPipeline downsamples by at least 2.
     Ff = 2 * F if (F == C) else F
-    inner = GpuJointDetrender(B, C, C, U, P, h, nf, maxiter=1)
+    inner = GpuJointDetrender(B, C, C, U, P, h, nf, settings=JointSplineFitSettings(max_iterations=1))
     sub = RfiMaskPipeline([inner], Ff)
     (intensity, rfi_mask, _) = _random_block(cp, rng, (B, Ff, C, U, P, h, nf))
     (i_in, m_in) = (intensity.copy(), cp.asnumpy(rfi_mask))
     sub.launch(intensity, rfi_mask, make_context(sub))
-    assert list(cp.asnumpy(inner.flag_counts)) == [0] + [1] * (B - 1)
-    m_in[cp.asnumpy(inner.failed_counts) > 0] = 0
+    assert list(cp.asnumpy(inner.flag_counts)[:, 0]) == [0] + [1] * (B - 1)
+    m_in[cp.asnumpy(inner.failed_counts)[:, 0] > 0] = 0
     assert np.array_equal(cp.asnumpy(rfi_mask), m_in), 'GpuJointDetrender in an RfiMaskPipeline: mask'
     assert np.array_equal(cp.asnumpy(intensity), cp.asnumpy(i_in), equal_nan=True), \
         'RfiMaskPipeline changed the full-resolution intensity'
@@ -643,9 +624,9 @@ def check_nan_in_good_data(rng, name, make_chain):
         (ctx, ret) = (make_context(chain), [])
         for k in blocks:
             (x, m) = (cp.asarray(data[:, :, k*U:(k+1)*U + P]), cp.asarray(pack_rfi_mask(good[:, :, k*U:(k+1)*U + P])))
-            before = cp.asnumpy(t.failed_counts)
+            before = cp.asnumpy(t.failed_counts)[:, 0]
             chain.launch(x, m, ctx)
-            ret.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)), cp.asnumpy(t.failed_counts) - before))
+            ret.append((cp.asnumpy(x), unpack_rfi_mask(cp.asnumpy(m)), cp.asnumpy(t.failed_counts)[:, 0] - before))
         return ret
 
     def same(a, b):
@@ -678,7 +659,7 @@ def test_gpu_joint_detrender(iteration=0, rng=None):
 
     rng = _default_rng(rng)
     geom = random_gpu_geometry(rng)
-    _check_yaml_and_arguments(rng, geom)
+    _check_yaml(geom)
     _check_forced_flag(cp, rng, geom)
     _check_containers(cp, rng, geom)
     check_nan_in_good_data(rng, 'GpuJointDetrender', _make_joint_detrender_chain)
@@ -927,7 +908,7 @@ def _launch_counted(t, x, m, ctx):
 
     They are numpy arrays, from the differences of the cumulative counters."""
     import cupy as cp
-    counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
+    counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts)]
     c0 = counts()
     t.launch(x, m, ctx)
     return tuple(c1 - c for (c1, c) in zip(counts(), c0))

@@ -9,8 +9,7 @@ that the solver can do more than 16 iterations.
 
 ``test_weighted_joint_detrender_noise()`` checks the variance of the output for noise and weights 1/variance (Monte Carlo).
 
-``test_weighted_joint_detrender_yaml()`` checks the yaml form, the refusals, and that the other transforms with
-a joint fit keep their own limit on the number of iterations.
+``test_weighted_joint_detrender_yaml()`` checks the yaml form. (test_joint_fit_transform.py has the constructor's checks.)
 
 The kernels are those of GpuJointDetrender, and test_joint_detrender.py has more tests of them (hard masks,
 and how their output can be written).
@@ -20,9 +19,8 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
-from ..utils import atomic_print
-from . import (AspirationalVarianceEstimator, CautiousDetrender, CautiousVarianceEstimator, GpuJointDetrender, MaskFillingJointDetrender,
-               Pipeline, PipelineContext, ReferenceWeightedJointDetrender, WeightedJointDetrender)
+from . import (AspirationalVarianceEstimator, JointSplineFitSettings, Pipeline, PipelineContext, ReferenceWeightedJointDetrender,
+               WeightedJointDetrender)
 from .ReferenceJointDetrender import RCOND, basis_matrix, gram_matrices, gram_pinv
 from .test_joint_detrender import (KERNEL_MASK_KINDS, KERNEL_NBLOCKS, KERNEL_NOTHING_REL, LARGE_EVERY, WELL_SPECTRUM_MIN, KernelWindow,
                                    LargeKernelWindow, _kernel_mask, _unit_diagonal, _variance_bound, check_nan_in_good_data, kernel_mask_probs,
@@ -151,19 +149,19 @@ def check_weighted_stream(prob, window=KernelWindow, measure=None):
 
         intensity = fill_masked_samples(_default_rng(), dw[:, :, h:].astype(np.float32), xw[:, :, h:] > 0)
         (x, m) = (cp.asarray(intensity), cp.asarray(pack_rfi_mask(good)))
-        counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts, t.slow_counts)]
+        counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts, t.limit_counts)]
         before = counts()
         source.values['W'] = W
         if force.any():
             source.launch(x, m, ctx)
-            t.launch_for_test(x, m, ctx, force)
+            t.launch_for_test(x, m, ctx, force_fail=force[:, None])
         else:
             chain.launch(x, m, ctx)
         (flags, iters, failed, slow) = [b - a for (a, b) in zip(before, counts())]
         ctx.poison_for_test()
         out = cp.asnumpy(x).astype(np.float64)
         mask = unpack_rfi_mask(cp.asnumpy(m))
-        assert ((failed <= flags) & (slow <= flags) & (iters <= t.maxiter)).all(), f'weighted detrender: counters {flags}, {iters}, {failed}, {slow}, {g}'
+        assert ((failed <= flags) & (slow <= flags) & (iters <= t.settings.max_iterations)).all(), f'weighted detrender: counters {flags}, {iters}, {failed}, {slow}, {g}'
 
         for b in range(B):
             where = f'block {k}, beam {b} ({prob["kinds"][b]}), geometry={g}'
@@ -223,7 +221,7 @@ def _make_unit_weights_chain(geometry):
 def _check_iteration_limit(rng):
     """With few good samples in some mask channels, many fits need more than 16 iterations. This transform goes on, and many converge.
 
-    The other transforms with a joint fit stop at 16. Many beams with different masks, with maxiter = 16 and with the default."""
+    The other transforms with a joint fit stop at 16. Many beams with different masks, with a limit of 16 and with the default."""
     import cupy as cp
 
     (B, h, nf) = (256, int(rng.choice([32, 64])), int(rng.integers(1, 5)))
@@ -233,13 +231,13 @@ def _check_iteration_limit(rng):
     x = cp.asarray(rng.normal(size=(B, F, U + P)), dtype=cp.float32)
     W = random_weights(rng, B, F, (h + U + P) // 32)
     ts = []
-    for maxiter in (16, None):
+    for limit in (16, 0):
         source = ToyGlobalSource(*g, {'W': ((B, F, (h + U + P) // 32), 'float32')})
         source.values['W'] = W
-        ts.append(WeightedJointDetrender(*g, h, nf, maxiter=maxiter))
+        ts.append(WeightedJointDetrender(*g, h, nf, settings=JointSplineFitSettings(max_iterations=limit)))
         chain = Pipeline([source, ts[-1]])
         chain.launch(x.copy(), good.copy(), make_context(chain))
-    (slow, iters) = (cp.asnumpy(a) for a in (ts[0].slow_counts, ts[1].iteration_counts))
+    (slow, iters) = (cp.asnumpy(a)[:, 0] for a in (ts[0].limit_counts, ts[1].iteration_counts))
     assert int(ts[0].iteration_counts.max()) <= 16
     if (slow > 0).sum() >= 8:                   # (150 draws: 6 to 256 beams, on average 58, and at least one of them goes on to iteration 18)
         assert (iters[slow > 0] > 16).any(), f'weighted detrender: at most {iters.max()} iterations, {g}, {h}, {nf}'
@@ -296,7 +294,7 @@ def test_weighted_joint_detrender_noise(iteration=0, rng=None, measure=None):
     chain = Pipeline([source, t])
     x = cp.asarray(sigma * rng.normal(size=(B, F, T)), dtype=cp.float32)
     chain.launch(x, cp.asarray(pack_rfi_mask(np.broadcast_to(good, (B, C, T)))), make_context(chain))
-    use = cp.asnumpy(t.flag_counts) == 0
+    use = cp.asnumpy(t.flag_counts)[:, 0] == 0
     n = int(use.sum())
     if n < 64:
         return
@@ -315,7 +313,7 @@ def test_weighted_joint_detrender_noise(iteration=0, rng=None, measure=None):
 
 # ------------------------------------------------------------------------------------------------
 #
-# The yaml form, and the refusals.
+# The yaml form.
 
 
 def _check_yaml(rng):
@@ -331,10 +329,10 @@ def _check_yaml(rng):
     assert yaml.safe_load(yaml_string(d)) == d
     make = lambda: transform_from_yaml_dict(d, *g)
     t = make()
-    assert isinstance(t, WeightedJointDetrender) and (t.to_yaml_dict() == d) and (t.seed is None) and (t.maxiter == 64)
+    assert isinstance(t, WeightedJointDetrender) and (t.to_yaml_dict() == d) and (t.seed is None)
     k = str(rng.choice(['nt_node', 'nfreq_intervals']))
     _expect_raise(ValueError, transform_from_yaml_dict, {q: v for (q, v) in d.items() if q != k}, *g, match=k)
-    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, maxiter=64), *g, match='maxiter')
+    _expect_raise(ValueError, transform_from_yaml_dict, dict(d, max_iterations=64), *g, match='max_iterations')
 
     config = DedispersionConfig()
     (config.zone_nfreq, config.zone_freq_edges) = ([F], list(CHIME_FREQ_RANGE))
@@ -369,67 +367,6 @@ def _check_yaml(rng):
         assert 0.1 < r < 1.1, f'weighted detrender: the variance of the output is {r:.3g} times W^2 V, {g}, {d}'
 
 
-def _check_refusals():
-    """The constructor's refusals, on fixed small cases; and the largest number of iterations of every transform with a joint fit."""
-    g = (2, 64, 64, 128, 64)
-    make = lambda g=g, nt_node=64, nfreq_intervals=2, **kw: (lambda: WeightedJointDetrender(*g, nt_node, nfreq_intervals, **kw))
-    assert (make()().maxiter, make(maxiter=1)().maxiter, make(maxiter=64)().maxiter) == (64, 1, 64)
-    for (k, bad) in (('nt_node', 48), ('nt_node', 128), ('nfreq_intervals', 0), ('maxiter', 0), ('maxiter', 2.5)):
-        _expect_raise(ValueError, make(**{k: bad}), match=k)
-    _expect_raise(RuntimeError, make(maxiter=65), match='1 <= maxiter <= 64')
-    _expect_raise(RuntimeError, make(nfreq_intervals=5), match='nfreq_intervals')
-    _expect_raise(RuntimeError, make((2, 64, 32, 128, 64)), match='16 or 1')
-    _expect_raise(ValueError, make((2, 64, 64, 128, 0)), match='nt_postpadding')
-
-    others = [lambda **kw: GpuJointDetrender(*g, 64, 2, **kw),
-              lambda **kw: MaskFillingJointDetrender(*g, CHIME_DT_SAMPLE, 64, 2, 200.0, 400.0, 1.0, 0.02, 0, **kw),
-              lambda **kw: CautiousVarianceEstimator(*g, CHIME_DT_SAMPLE, 64, 2, 200.0, 1.0, 0.0, **kw),
-              lambda **kw: CautiousDetrender(*g, CHIME_DT_SAMPLE, 64, 2, 8.0, 0.02, 0.0, CHIME_FREQ_RANGE, 0, **kw)]
-    for f in others:
-        assert f().maxiter == 16
-        _expect_raise(RuntimeError, lambda: f(maxiter=17), match='1 <= maxiter <= 16')
-
-
 def test_weighted_joint_detrender_yaml(iteration=0, rng=None):
-    """The yaml form, and a chain with the transform that makes the weights. On iteration 0 also the refusals."""
+    """The yaml form, and a chain with the transform that makes the weights."""
     _check_yaml(_default_rng(rng))
-    if iteration == 0:
-        _check_refusals()
-
-
-# ------------------------------------------------------------------------------------------------
-
-
-def time_selected():
-    """The time of WeightedJointDetrender per stage, for CHIME's geometry.
-
-    Called via 'python -m pirate_frb time --cfrb'. The input is noise, with random weights, and two kinds of mask. In both, 10% of the
-    mask channels are dead. In the first one, 90% of the rest is good. In the second one, every mask channel has long gaps at random
-    times, and the solver needs more iterations."""
-    import cupy as cp
-
-    (F, C, U, P, h, nf, niter, nwarmup) = (16384, 1024, 4096, 1024, 512, 6, 20, 4)
-    rng = np.random.default_rng(137)
-    d = cp.asarray(rng.normal(size=(1, F, U + P)), dtype=cp.float32)
-    alive = rng.uniform(size=(1, C, 1)) > 0.1
-    scattered = np.repeat(rng.uniform(size=(1, C, (U + P) // 16)) < 0.9, 16, axis=2)
-    gaps = np.repeat(rng.uniform(size=(1, C, (U + P) // 1024)) < 0.3, 1024, axis=2)
-    stream = cp.cuda.get_current_stream()
-    lines = [f'\nWeightedJointDetrender: (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)'
-             f' = ({F}, {C}, {U}, {P}, {h}, {nf}), 1 beam']
-    for (what, good) in (('90% good', scattered), ('long gaps', gaps)):
-        good = cp.asarray(pack_rfi_mask(good & alive))
-        source = ToyGlobalSource(1, F, C, U, P, {'W': ((1, F, (h + U + P) // 32), 'float32')})
-        source.values['W'] = cp.asarray(rng.uniform(0.5, 2.0, size=(1, F, 1)) * rng.uniform(0.9, 1.1, size=(1, F, (h + U + P) // 32)), dtype=cp.float32)
-        t = WeightedJointDetrender(1, F, C, U, P, h, nf)
-        ctx = PipelineContext(Pipeline([source, t]))
-        ctx.allocate()
-        times = []
-        for _ in range(niter):
-            (x, m) = (d.copy(), good.copy())
-            source.launch(x, m, ctx)
-            times.append(t.launch_timed(x, m, ctx, stream.ptr))
-        ms = np.median(times[nwarmup:], axis=0)
-        lines.append(f'    mask: {what}. {ms.sum():.2f} ms per launch, {int(t.iteration_counts[0]) / niter:.1f} iterations. Stages: '
-                     + ', '.join(f'{name} {x:.2f}' for (name, x) in zip(t.stage_names(), ms)))
-    atomic_print('\n'.join(lines))

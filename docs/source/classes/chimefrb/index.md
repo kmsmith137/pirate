@@ -64,22 +64,24 @@ Each transform works in place on a block of intensity, of shape `(nbeams, nfreq,
   - *Subclass.* Fits and subtracts a low-order polynomial in time, per channel and chunk; masks poorly conditioned rows. Port of `rf_pipelines::polynomial_detrender`.
 * - &emsp;&#8627;&nbsp;[`GpuSplineDetrender`](GpuSplineDetrender.md)
   - *Subclass.* Fits and subtracts a regularized cubic spline in frequency, per time sample. Port of `rf_kernels::spline_detrender`.
-* - &emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
-  - *Subclass.* Fits and subtracts cubic splines in time and in frequency jointly (a weighted least-squares projection, CUDA kernels), with a lookback from the previous block in its persistent state. Not part of the old code; its numpy reference is `ReferenceJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`BonsaiMaskFiller`](BonsaiMaskFiller.md)
   - *Subclass.* Bonsai's mask filler: in place on the block's unpadded part, fills masked samples with noise of the running variance *V*<sub>*f*</sub> and applies the running weight *W*<sub>*f*</sub>, giving *x*<sub>*ft*</sub>. Creates the globals `V` and `W`. Port of `rf_kernels::online_mask_filler`, in the form bonsai uses it.
 * - &emsp;&emsp;&#8627;&nbsp;[`BonsaiMaskFillingKernel`](BonsaiMaskFillingKernel.md)
   - *Helper.* The kernel the filler runs on each beam, with the algorithm in its docstring.
-* - &emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
-  - *Subclass.* The other mask filler, in place of a `GpuJointDetrender` and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Not part of the old code; its numpy reference is `ReferenceMaskFillingJointDetrender`.
-* - &emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)
-  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask. Not part of the old code; its numpy reference is `ReferenceCautiousVarianceEstimator`.
-* - &emsp;&#8627;&nbsp;[`CautiousDetrender`](CautiousDetrender.md)
-  - *Subclass.* A detrender that comes after `CautiousVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global. Not part of the old code; its numpy reference is `ReferenceCautiousDetrender`.
+* - &emsp;&#8627;&nbsp;[`JointFitTransform`](JointFitTransform.md)
+  - *Subclass.* Base class of the next five transforms, which all fit cubic splines in time and in frequency together. It has what they share: the splines, the data before the block, what happens after a failed fit, and the counters. None of them is part of the old code.
+* - &emsp;&emsp;&#8627;&nbsp;[`GpuJointDetrender`](GpuJointDetrender.md)
+  - *Subclass.* Subtracts the fit. All good samples have the same weight. Its numpy reference is `ReferenceJointDetrender`.
+* - &emsp;&emsp;&#8627;&nbsp;[`WeightedJointDetrender`](WeightedJointDetrender.md)
+  - *Subclass.* Subtracts a joint spline fit in which every good sample counts with weight `W`, and multiplies the result by `W`. Masked samples become 0. Works for any global `W`, for example that of `AspirationalVarianceEstimator`. Its numpy reference is `ReferenceWeightedJointDetrender`.
+* - &emsp;&emsp;&#8627;&nbsp;[`MaskFillingJointDetrender`](MaskFillingJointDetrender.md)
+  - *Subclass.* The other mask filler, in place of a detrender and a `BonsaiMaskFiller`: detrends and fills the mask together (three spline fits, with `BonsaiMaskFiller`'s running variance and weight), so that the variance of the output, also after dedispersion, does not depend on the mask. Its numpy reference is `ReferenceMaskFillingJointDetrender`.
+* - &emsp;&emsp;&#8627;&nbsp;[`CautiousVarianceEstimator`](CautiousVarianceEstimator.md)
+  - *Subclass.* Estimates the noise variance of every channel, every 32 samples, for a later transform that detrends the data: a joint spline fit to remove the baseline, then bonsai's running variance. Creates the global `V`, and changes neither the intensity nor the mask. Its numpy reference is `ReferenceCautiousVarianceEstimator`.
+* - &emsp;&emsp;&#8627;&nbsp;[`CautiousDetrender`](CautiousDetrender.md)
+  - *Subclass.* A detrender that comes after `CautiousVarianceEstimator`: subtracts a joint spline fit from the raw data, fills the mask with noise, scales every channel to a noise variance `N_out` that changes slowly in time, and detrends again with equal weights in all channels. This last step does not depend on the data or the mask, so the variance of the dedispersed output follows from `N_out`, which is a global. Its numpy reference is `ReferenceCautiousDetrender`.
 * - &emsp;&#8627;&nbsp;[`AspirationalVarianceEstimator`](AspirationalVarianceEstimator.md)
   - *Subclass.* Estimates the noise variance of every channel, every 32 samples, from the raw data within 0.8 seconds, so that it can follow fast changes. Creates the globals `V` and `W`, where the weight `W` is 1/`V` times a power of the frequency, or 0 where `V` is not reliable. Changes neither the intensity nor the mask. Not part of the old code; its numpy reference is `ReferenceAspirationalVarianceEstimator`.
-* - &emsp;&#8627;&nbsp;[`WeightedJointDetrender`](WeightedJointDetrender.md)
-  - *Subclass.* Subtracts a joint spline fit in which every good sample counts with weight `W`, and multiplies the result by `W`. Masked samples become 0. Works for any global `W`, for example that of `AspirationalVarianceEstimator`. Not part of the old code; its numpy reference is `ReferenceWeightedJointDetrender`.
 * - &emsp;&#8627;&nbsp;[`GpuClipperBase`](GpuClipperBase.md)
   - *Subclass.* What the two ported clippers share: the axis they clip along, optional downsampling first, and the per-row weighted statistic.
 * - &emsp;&emsp;&#8627;&nbsp;[`GpuIntensityClipper`](GpuIntensityClipper.md)
@@ -184,9 +186,8 @@ Every transform is a subclass of `GpuTransform` (the module docstring of
 checks its arguments before running the transform's `launch_checked()`, and it reads and
 writes a yaml form through `to_yaml_dict()` / `from_yaml_dict()`. The block is `nt_unpadded`
 samples followed by `nt_postpadding` samples of the data after it (`nt_padded` in all), and a
-transform normally treats them all alike. The ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`,
-`BonsaiMaskFiller`, `MaskFillingJointDetrender`, `CautiousVarianceEstimator`, `CautiousDetrender`,
-`AspirationalVarianceEstimator` and `WeightedJointDetrender` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
+transform normally treats them all alike. The ported transforms, `GpuNestedBoxClipper`,
+`BonsaiMaskFiller`, `AspirationalVarianceEstimator` and the subclasses of `JointFitTransform` are C++. To write one in python, subclass `GpuPythonTransform`: a constructor that calls
 `super().__init__(nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding)`, a
 `declare_arrays(ctx)` if it needs arrays of its own, a
 `launch_checked(intensity, rfi_mask, ctx)` that does the work in
@@ -368,6 +369,7 @@ GpuStdDevClipper
 GpuTransform
 GpuWiDownsamplingKernel
 GpuWrmsKernel
+JointFitTransform
 joint_spline_fit
 MaskFillingJointDetrender
 Pipeline

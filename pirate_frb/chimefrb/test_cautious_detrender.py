@@ -21,8 +21,7 @@ import numpy as np
 import yaml
 
 from ..pirate_pybind11 import DedispersionConfig
-from ..utils import atomic_print
-from . import CautiousDetrender, CautiousVarianceEstimator, Pipeline, PipelineContext
+from . import CautiousDetrender, JointSplineFitSettings, Pipeline, PipelineContext
 from .ReferenceCautiousDetrender import ReferenceCautiousDetrender
 from .ReferenceJointDetrender import RCOND, basis_matrix, joint_detrend
 from .ReferenceMaskFillingJointDetrender import per_sample
@@ -405,7 +404,7 @@ def test_reference_cautious_detrender(iteration=0, rng=None):
 # the block before, never the kernels' pstate.
 
 
-def cautious_from_kappa(geom, kappa, floor, spectral_index, freq_range, seed, maxiter=None):
+def cautious_from_kappa(geom, kappa, floor, spectral_index, freq_range, seed, max_iterations=0):
     """A CautiousDetrender with a given averaging rate, and its reference.
 
     The running averages of the CautiousDetrender have the given rate per segment, and the
@@ -413,7 +412,8 @@ def cautious_from_kappa(geom, kappa, floor, spectral_index, freq_range, seed, ma
     nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)."""
     (B, F, C, U, P, h, nf) = geom
     (dt, tau) = (1.0e-3, -0.032 / np.log1p(-kappa))
-    t = CautiousDetrender(B, F, C, U, P, dt, h, nf, tau, floor, spectral_index, freq_range, seed, maxiter=maxiter)
+    t = CautiousDetrender(B, F, C, U, P, dt, h, nf, tau, floor, spectral_index, freq_range, seed,
+                          settings=JointSplineFitSettings(max_iterations=max_iterations))
     assert np.isclose(t.kappa, kappa, rtol=1.0e-12)
     return (t, lambda joint_fit: ReferenceCautiousDetrender(F, U, P, dt, h, nf, tau, floor, spectral_index, freq_range, joint_fit))
 
@@ -430,7 +430,7 @@ def random_cautious_problem(rng, shape=None):
     - dead mask channels, in 40% of the draws;
     - ``kappa``, the rate of the running averages: 2 to 50% per segment in half of the draws, else 0.2 to 2% (production: 0.4%).
       ``averages``, their initial values, zero or random, shape (nbeams, 2, nfreq);
-    - ``spectral_index`` (0 in half of the draws), ``freq_range``, and ``maxiter``, 1 in some draws;
+    - ``spectral_index`` (0 in half of the draws), ``freq_range``, and ``max_iterations``, 1 in some draws, else 0 (the default);
     - ``force_fail``, bool (nblocks, nbeams), the fits to treat as failed; and ``bad``, the same shape, the beams that got a
       NaN or infinity at a good sample."""
     prob = random_filling_problem(rng, shape)
@@ -457,7 +457,7 @@ def random_cautious_problem(rng, shape=None):
             if bad[k, b]:
                 (c, t) = np.argwhere(good[b])[int(rng.integers(0, good[b].sum()))]
                 intensity[b, c*rf + int(rng.integers(0, rf)), t] = rng.choice([np.nan, np.inf, -np.inf])
-    prob.update(bad=bad, force_fail=prob['fail'][:, :, 0], maxiter=1 if (rng.uniform() < 0.15) else None)
+    prob.update(bad=bad, force_fail=prob['fail'][:, :, 0], max_iterations=1 if (rng.uniform() < 0.15) else 0)
 
     prob['kappa'] = float(np.exp(rng.uniform(np.log(0.02), np.log(0.5)) if (rng.uniform() < 0.5) else rng.uniform(np.log(0.002), np.log(0.02))))
     prob['spectral_index'] = float(rng.uniform(-2, 2)) if (rng.uniform() < 0.5) else 0.0
@@ -481,7 +481,8 @@ def check_cautious_chain(prob, window=KernelWindow, measure=None):
 
     (B, F, C, U, P, h, nf) = geom = prob['geom']
     (rf, Us, H, floor) = (F // C, U // 32, h // 32, prob['floor'])
-    (t, make_ref) = cautious_from_kappa(geom, prob['kappa'], floor, prob['spectral_index'], prob['freq_range'], prob['seed'], prob['maxiter'])
+    (t, make_ref) = cautious_from_kappa(geom, prob['kappa'], floor, prob['spectral_index'], prob['freq_range'], prob['seed'],
+                                        prob['max_iterations'])
     ref = make_ref(window.joint_fit)
 
     source = ToyGlobalSource(*geom[:5], {'V': ((B, F, (U + P) // 32), 'float32')})
@@ -490,7 +491,7 @@ def check_cautious_chain(prob, window=KernelWindow, measure=None):
     ctx.beam_ids = [prob['beam_id'] + b for b in range(B)]
     look = [dict(ref.initial_pstate(), fbar=a[0].astype(np.float64), hbar=a[1].astype(np.float64)) for a in prob['averages']]
     prev = [None] * B
-    counts = lambda: [cp.asnumpy(c) for c in (t.flag_counts, t.iteration_counts, t.failed_counts, t.floored_counts)]
+    counts = lambda: [cp.asnumpy(c)[:, 0] for c in (t.flag_counts, t.iteration_counts, t.failed_counts)] + [cp.asnumpy(t.floored_counts)]
     ones = np.ones((F, h + U + P))
 
     for (k, (intensity, good)) in enumerate(prob['blocks']):
@@ -498,7 +499,7 @@ def check_cautious_chain(prob, window=KernelWindow, measure=None):
         source.values['V'] = prob['V'][k]
         ctx.t0 = prob['t0'] + k*U
         source.launch(gx, gm, ctx)
-        out = t.launch_for_test(gx, gm, ctx, force_fail=(force if force.any() else None))
+        out = t.launch_for_test(gx, gm, ctx, force_fail=(force[:, None] if force.any() else None))
         (flags, iters, failed, floored) = [c1 - c for (c1, c) in zip(counts(), c0)]
         out = {key: cp.asnumpy(v).astype(np.float64) for (key, v) in out.items()}
         (x, mask, N_out) = (cp.asnumpy(gx).astype(np.float64), unpack_rfi_mask(cp.asnumpy(gm)), cp.asnumpy(ctx.get_global('N_out')))
@@ -509,7 +510,7 @@ def check_cautious_chain(prob, window=KernelWindow, measure=None):
             (bad, y, a, w2) = (prob['bad'][k, b], out['scaled'][b], out['scale'][b], out['w2'][b])
             fail = bool(force[b] or failed[b])
             where = (f"block {k}, beam {b} ({prob['kinds'][b]}, mask {prob['masks'][b]}), geom={geom}, kappa={prob['kappa']:.3g}, floor={floor:.3g},"
-                     f" maxiter={prob['maxiter']}, force_fail={force[b]}, NaN or infinity: {bad}, failed={failed[b]}")
+                     f" max_iterations={prob['max_iterations']}, force_fail={force[b]}, NaN or infinity: {bad}, failed={failed[b]}")
             rec = dict(k=k, beam=b, bad=bad, forced=force[b], failed=failed[b], fail=fail, flagged=flags[b])
 
             def compare(name, err, tol):
@@ -728,7 +729,7 @@ def _check_yaml(rng):
 
 
 def _check_refusals():
-    """The constructor's refusals, on fixed small cases."""
+    """The constructor's refusals, on fixed small cases. (test_joint_fit_transform.py has those that all transforms with a joint fit share.)"""
     g = (2, 64, 64, 128, 32)
     ok = dict(dt_sample=CHIME_DT_SAMPLE, nt_node=32, nfreq_intervals=1, n_out_timescale=8.0, mask_fill_variance_floor=0.02,
               spectral_index=0.0, freq_range=CHIME_FREQ_RANGE, seed=0)
@@ -739,10 +740,7 @@ def _check_refusals():
                      ('mask_fill_variance_floor', 1.01), ('mask_fill_variance_floor', nan), ('spectral_index', nan), ('freq_range', (800.0, 400.0)),
                      ('freq_range', (0.0, 400.0))):
         _expect_raise(RuntimeError, make(**{k: bad}), match=k)
-    _expect_raise(RuntimeError, make((2, 64, 64, 96, 32)), match='multiple of 128')
-    _expect_raise(RuntimeError, make((2, 64, 32, 128, 32)), match='16 or 1')
-    for (k, bad) in (('nt_node', 48), ('nt_node', 64), ('nfreq_intervals', 0), ('freq_range', (400.0,)), ('seed', -1), ('maxiter', 0)):
-        _expect_raise(ValueError, make(**{k: bad}), match=k)
+    _expect_raise(TypeError, make(freq_range=(400.0,)))
 
 
 def _make_noisy_chain(geometry):
@@ -765,41 +763,3 @@ def test_cautious_detrender_properties(iteration=0, rng=None):
     check_refused_launches(rng, 'CautiousDetrender', _make_noisy_chain)
     if iteration == 0:
         _check_refusals()
-
-
-def time_selected():
-    """The time of CautiousVarianceEstimator and CautiousDetrender per stage, for CHIME's geometry.
-
-    Called via 'python -m pirate_frb time
-    --cfrb'. The input is like that of MaskFillingJointDetrender.time_selected(), which the sum is to be compared with: noise,
-    10% of the mask channels dead, and 90% of the rest valid."""
-    import cupy as cp
-
-    (F, C, U, P, niter, nwarmup) = (16384, 1024, 4096, 1024, 20, 4)
-    g = (1, F, C, U, P)
-    ts = [CautiousVarianceEstimator(*g, CHIME_DT_SAMPLE, 512, 6, 200.0, 1.0044, 60.0),
-          CautiousDetrender(*g, CHIME_DT_SAMPLE, 512, 6, 8.0, 0.02, 0.0, CHIME_FREQ_RANGE, 137)]
-    ctx = PipelineContext(Pipeline(ts))
-    ctx.allocate()
-    ctx.beam_ids = [0]
-    rng = np.random.default_rng(137)
-    d = cp.asarray(rng.normal(size=(1, F, U + P)) * 10**(0.5 * rng.uniform(size=(1, F, 1))), dtype=cp.float32)
-    good = np.repeat(rng.uniform(size=(1, C, (U + P) // 16)) < 0.9, 16, axis=2) & (rng.uniform(size=(1, C, 1)) > 0.1)
-    good = cp.asarray(pack_rfi_mask(good))
-    stream = cp.cuda.get_current_stream()
-
-    times = [[], []]
-    for i in range(niter):
-        (x, m) = (d.copy(), good.copy())
-        ctx.t0 = i * U
-        for (t, dt) in zip(ts, times):
-            dt.append(t.launch_timed(x, m, ctx, stream.ptr))
-    lines = [f'\nCautiousVarianceEstimator and CautiousDetrender: (nfreq, nfreq_rfi, nt_unpadded, nt_postpadding, nt_node, nfreq_intervals)'
-             f' = ({F}, {C}, {U}, {P}, 512, 6), 1 beam']
-    total = 0.0
-    for (t, dt) in zip(ts, times):
-        ms = np.median(dt[nwarmup:], axis=0)
-        total += ms.sum()
-        lines.append(f'    {type(t).__name__}: {ms.sum():.2f} ms per launch, {int(t.iteration_counts[0]) / niter:.1f} iterations. Stages: '
-                     + ', '.join(f'{name} {x:.2f}' for (name, x) in zip(t.stage_names(), ms)))
-    atomic_print('\n'.join(lines + [f'    sum: {total:.2f} ms']))

@@ -98,8 +98,7 @@ struct JdArgs
 
     // Diagnostic counters (B, ncount), cumulative: a column per joint fit of a launch.
     int ncount;
-    long *flag_counts, *iteration_counts, *failed_counts;
-    long *slow_counts;        // may be null
+    long *flag_counts, *iteration_counts, *failed_counts, *limit_counts;
     const int *force_fail;    // (B, ncount), for tests: nonzero to treat a fit as failed. May be null.
 
     // Scratch.

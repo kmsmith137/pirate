@@ -586,7 +586,7 @@ def _test_failed_fits(rng):
             estimator.launch(x, m, ctx)
             if fail[k] and not forced:
                 m[:] = 0
-            detrender.launch_for_test(x, m, ctx, [int(fail[k] and forced)])
+            detrender.launch_for_test(x, m, ctx, force_fail=[[int(fail[k] and forced)]])
             assert bool((x == 0).all()) == bool(fail[k]), f'{geometry}: the output of block {k}, {fail=}'
             snrmap_weights.launch(x, m, ctx)
             weights.append([ctx.get_global(f'snrmap_weights_{i}').get() for i in range(snrmap_weights.ntrees)])

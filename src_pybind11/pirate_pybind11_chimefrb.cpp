@@ -21,18 +21,15 @@
 //     (the yaml form) and from_json_dict() (the old rf_pipelines json form); see
 //     pirate_frb/chimefrb/utils.py. GpuBadChannelMask's __init__ also normalizes
 //     its range arguments to python floats.
-//   - GpuJointDetrender: __init__ checks its arguments, and the yaml pair is added.
+//   - JointFitTransform: the yaml pair, for all its subclasses. (Each of them only lists its yaml keys, and the values that it needs
+//     from the reader.) launch_timed() and launch_for_test() convert stream=None, and launch_for_test() force_fail=None.
 //   - GpuNestedBoxClipper: the yaml pair is added, with the class attribute yaml_context_keys =
 //     ('dt_sample',).
 //   - BonsaiMaskFiller: __init__ converts its arguments, and the yaml pair is added, with the
 //     class attribute yaml_context_keys = ('dt_sample', 'seed'): the reader's values that its
 //     yaml factory takes (see transform_from_yaml_dict() in pirate_frb/chimefrb/utils.py).
-//   - MaskFillingJointDetrender: as BonsaiMaskFiller, and launch_for_test() gets a python form.
-//   - CautiousVarianceEstimator: the same, but only with yaml_context_keys = ('dt_sample',).
-//   - CautiousDetrender: the same, with yaml_context_keys = ('dt_sample', 'seed', 'dedispersion_config').
 //   - AspirationalVarianceEstimator: __init__ converts its arguments, and the yaml pair is added, with
 //     yaml_context_keys = ('dt_sample', 'dedispersion_config').
-//   - WeightedJointDetrender: __init__ checks its arguments, the yaml pair is added, and launch_for_test() gets a python form.
 //   - JointSplineFitSettings: none. The function joint_spline_fit() has a python wrapper, with the docstring, in
 //     pirate_frb/chimefrb/JointSplineFit.py.
 //   - PipelineContext: poison_for_test() converts stream=None to the current cupy stream.
@@ -78,6 +75,7 @@
 #include "../include/pirate/chimefrb/ClipperBase.hpp"
 #include "../include/pirate/chimefrb/IntensityClipper.hpp"
 #include "../include/pirate/chimefrb/JointDetrender.hpp"
+#include "../include/pirate/chimefrb/JointFitTransform.hpp"
 #include "../include/pirate/chimefrb/JointSplineFit.hpp"
 #include "../include/pirate/chimefrb/MaskFillingJointDetrender.hpp"
 #include "../include/pirate/chimefrb/NestedBoxClipper.hpp"
@@ -214,23 +212,6 @@ struct PyGpuTransform : public GpuTransform
             GpuTransform::declare_arrays(ctx);
     }
 };
-
-
-// launch_for_test() of a transform with a joint spline fit. Returns a dict with the arrays that it kept.
-template<class T>
-static py::dict _launch_for_test(const T &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr,
-                                 const Array<int> &force_fail)
-{
-    map<string, Array<float>> kept;
-    {
-        py::gil_scoped_release release;
-        kept = self.launch_for_test(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr), force_fail);
-    }
-    py::dict ret;
-    for (const auto &[name, array]: kept)
-        ret[py::str(name)] = array;
-    return ret;
-}
 
 
 void register_chimefrb_bindings(pybind11::module &m)
@@ -1053,134 +1034,116 @@ void register_chimefrb_bindings(pybind11::module &m)
         py::arg("residual"), py::arg("d"), py::arg("rfi_mask"), py::arg("nt_node"), py::arg("nfreq_intervals"),
         py::arg("weights"), py::arg("sequential"), py::arg("settings"), py::arg("stream_ptr"));
 
-    // GpuJointDetrender: Python injections in cpp_transforms.py (the constructor's argument
-    // checks and maxiter=None, and the yaml methods; see the top of this file).
-    py::class_<GpuJointDetrender, GpuTransform>(m, "GpuJointDetrender",
-        "Fits and subtracts smooth splines in time and in frequency JOINTLY, per beam: a weighted\n"
-        "least-squares projection, with persistent state carrying a lookback from block to block.\n"
+    // JointFitTransform: Python injections in cpp_transforms.py (the yaml methods, launch_timed() and launch_for_test(); see the
+    // top of this file).
+    py::class_<JointFitTransform, GpuTransform>(m, "JointFitTransform",
+        "Base class of the transforms that fit splines in time and in frequency together. It has what they share: the\n"
+        "splines, the data before the block, the counters, and simulated noise. It can't be constructed on its own.\n"
         "\n"
-        "Per beam, the fit covers a window of ``nt_node + nt_padded`` samples: the ``nt_node``\n"
-        "samples before the block (the \"lookback\", kept in pstate arrays from the previous launch),\n"
-        "then the whole block, postpadding included. The splines are cubic and C^1: in time, per\n"
-        "channel, with a node every ``nt_node`` samples; in frequency, per time sample, with\n"
-        "``nfreq_intervals`` equal intervals over the band. Both families are fitted together to\n"
-        "the good samples (weight 1 each), and the intensity is replaced by the data minus the fit\n"
-        "on all ``nt_padded`` samples, and 0 at masked samples. Splines that the good samples do not\n"
-        "constrain (dead channels, masked stretches) are dropped from the fit.\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` states the operator exactly; this\n"
-        "class computes it with CUDA kernels, iteratively and in float32 (with float64 where the\n"
-        "precision needs it), to a relative residual of 3e-5.\n"
+        "**The fit.** The splines are cubic, with a continuous slope: in time, one for every channel, with a node every\n"
+        "``nt_node`` samples; in frequency, one for every time sample, with ``nfreq_intervals`` equal intervals over the band. It is\n"
+        "a least-squares fit to the good samples, with weights that the subclass chooses. Splines that the good samples hardly\n"
+        "constrain (dead channels, long gaps) are left out. The fit is solved iteratively, and mostly in float32, so it is not\n"
+        "exact. :func:`joint_spline_fit` makes the same fit for any array, and says more about it.\n"
         "\n"
-        "**Failed fits.** A beam whose solve stops above a relative residual of 3e-5 (after 16 iterations, or\n"
-        "earlier if they stop making progress) is flagged. That is often harmless. It has FAILED only if the\n"
-        "final relative residual is above 1e-2, or if the solve broke down numerically (NaN, infinities or\n"
-        "huge values at a good sample). Then the whole block counts as masked in this beam: the output is 0,\n"
-        "the mask is cleared, and the next block gets no lookback. The mask is not modified otherwise. All\n"
-        "transforms with a joint fit have this rule. Both cases are counted (``flag_counts``,\n"
-        "``failed_counts``).\n"
+        "**The window** of the fit is the ``nt_node`` samples before the block (the \"lookback\"), then the block with its\n"
+        "postpadding. The lookback is the raw input of the previous launch, which is kept in pstate. So launches must be\n"
+        "consecutive blocks of one stream. At its start, the lookback counts as masked.\n"
         "\n"
-        "**Persistent state.** The pstate arrays hold the lookback: a copy of the transform's INPUT\n"
-        "intensity and mask at the last ``nt_node`` samples of the block's UNPADDED part, which are\n"
-        "the samples just before the next block. So the launches must be\n"
-        "consecutive blocks of one stream (a transform cannot check that: unrelated blocks give a\n"
-        "meaningless but harmless lookback). At the start of a stream, pstate is zero, which is a fully masked\n"
-        "lookback.\n"
+        "**Failed fits.** A fit that the solver stops before it has converged is *flagged*. That is often harmless. The fit has *failed*\n"
+        "if its relative residual is above 1e-2, or if there is a NaN or an infinity at a good sample. Then the whole block\n"
+        "counts as masked in this beam. What the output is then depends on the subclass. If the transform has changed the intensity,\n"
+        "then it also clears the RFI mask, so that later transforms know about it. The next block gets no lookback. (The RFI mask\n"
+        "is not changed otherwise.) Both cases are counted.\n"
         "\n"
-        "**Geometry.** ``nfreq/nfreq_rfi`` is 16 or 1 (the compiled mask tiles) and ``nfreq`` a\n"
-        "multiple of 16; ``1 <= nfreq_intervals <= 7`` and ``nfreq >= 16*nfreq_intervals``;\n"
-        "``nt_node`` is 32, 64 or a multiple of 128; ``nt_unpadded`` and ``nt_postpadding`` are\n"
-        "multiples of ``nt_node``, ``nt_postpadding >= nt_node`` (the fit has data past the end of\n"
-        "the block proper); the window has at most 15 time intervals.\n"
+        "**Simulated noise.** Some subclasses use random numbers. They have a ``seed``, and then ``launch()`` needs\n"
+        "``ctx.beam_ids``, which must be consecutive, and ``ctx.t0``, a multiple of 128. The noise is a function of (seed, beam id,\n"
+        "channel, absolute time sample).\n"
         "\n"
-        "**Not reproducible bit for bit:** sums over channels use float atomics, so two runs may\n"
-        "differ by float32 rounding. Compare results with tolerances.\n"
+        "**Geometry.** ``nfreq/nfreq_rfi`` is 16 or 1, and ``nfreq`` a multiple of 16. ``nfreq_intervals`` is 1 to 7, and at most\n"
+        "``nfreq/16``. ``nt_node`` is 32, 64 or a multiple of 128. ``nt_unpadded`` and ``nt_postpadding`` are multiples of ``nt_node``,\n"
+        "``nt_postpadding`` is at least ``nt_node``, and the window is at most ``15*nt_node`` samples long. With a seed,\n"
+        "``nt_unpadded`` is also a multiple of 128.\n"
         "\n"
-        "In some of the files in ``configs/chimefrb/``, this class takes the place of two detrenders of the\n"
-        "old CHIME chain, GpuPolynomialDetrender followed by GpuSplineDetrender. In a yaml file, both keys are\n"
-        "required::\n"
+        "**Not reproducible bit for bit:** the fit adds floats in random order. Results can only be compared with tolerances.\n"
         "\n"
-        "    class_name: GpuJointDetrender\n"
-        "    nt_node: 512\n"
-        "    nfreq_intervals: 6\n"
+        "**Arguments of the constructors.** All subclasses have the arguments of :class:`GpuTransform`, ``nt_node`` and\n"
+        "``nfreq_intervals``. The optional keyword ``settings`` (:class:`JointSplineFitSettings`) is for tests and studies, and not\n"
+        "in the yaml form. All wrong arguments are a RuntimeError, or a TypeError if they have the wrong type.\n"
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
-        "- ``nt_node``, ``nfreq_intervals``, ``maxiter`` -- the constructor arguments; ``nt_window``\n"
-        "  (``nt_node + nt_padded``), ``nint_t`` (its time intervals).\n"
-        "- ``flag_counts`` -- cupy int64 array (nbeams,): per beam, the launches whose solve did not\n"
-        "  converge, cumulative over the object's life (the caller reads and differences it).\n"
-        "- ``iteration_counts`` -- the same shape: the solver's iterations, summed over launches.\n"
-        "- ``failed_counts`` -- the launches whose solve failed (see above).\n"
-        "- ``slow_counts`` -- the launches that did not reach 3e-5 within ``maxiter`` iterations.\n"
-        "- ``pa_saved_look``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the pstate arrays: the lookback's\n"
-        "  intensity, shape (nbeams, nfreq, nt_node), and its mask words, shape (nbeams, nfreq_rfi, nt_node//32).\n")
+        "- ``nt_node``, ``nfreq_intervals`` (int) -- the splines; ``nt_window`` (int) -- the length of the window.\n"
+        "- ``seed`` (int or None) -- of the simulated noise, None if there is none.\n"
+        "- ``settings`` (:class:`JointSplineFitSettings`) -- a copy. Its ``max_iterations`` is the limit in use, never 0.\n"
+        "- ``flag_counts``, ``iteration_counts``, ``failed_counts``, ``limit_counts`` -- cupy int64 arrays of shape (nbeams, number of\n"
+        "  joint fits per launch): the fits that were flagged, the solver's iterations, the fits that have failed, and those that\n"
+        "  reached the iteration limit. They are cumulative over the object's life (the caller reads and differences them).\n"
+        "- ``pa_saved_look``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the lookback in pstate: intensity, shape\n"
+        "  (nbeams, nfreq, nt_node), and RFI mask, shape (nbeams, nfreq_rfi, nt_node//32).\n")
 
-        .def(py::init<long, long, long, long, long, long, long, long>(),
-            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
-            py::arg("nt_postpadding"), py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("maxiter") = GpuJointDetrender::max_iterations,
-            "Create a GpuJointDetrender (the C++ constructor; the python one in cpp_transforms.py\n"
-            "checks the arguments first, and maps maxiter=None to the default).\n"
-            "\n"
-            "Args:\n"
-            "    nbeams, nfreq, nfreq_rfi, nt_unpadded, nt_postpadding: the geometry (see GpuTransform),\n"
-            "        with the rules of the class docstring.\n"
-            "    nt_node: the time node spacing.\n"
-            "    nfreq_intervals: equal frequency intervals.\n"
-            "    maxiter (keyword): FOR TESTS, the most iterations per beam and launch, 1 .. 16.\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on a geometry that the class does not accept.")
+        .def_readonly("nt_node", &JointFitTransform::nt_node)
+        .def_readonly("nfreq_intervals", &JointFitTransform::nfreq_intervals)
+        .def_readonly("nt_window", &JointFitTransform::nt_window)
+        .def_readonly("seed", &JointFitTransform::seed)
+        .def_property_readonly("settings", [](const JointFitTransform &self) { return JointSplineFitSettings(self.settings); })
+        .def_readonly("flag_counts", &JointFitTransform::flag_counts)
+        .def_readonly("iteration_counts", &JointFitTransform::iteration_counts)
+        .def_readonly("failed_counts", &JointFitTransform::failed_counts)
+        .def_readonly("limit_counts", &JointFitTransform::limit_counts)
+        .def_property_readonly("pa_saved_look", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_saved_look); })
+        .def_property_readonly("pa_saved_mask", [](const JointFitTransform &self) { return PipelineArray<void> (self.pa_saved_mask); })
 
-        .def_readonly("nt_node", &GpuJointDetrender::nt_node)
-        .def_readonly("nfreq_intervals", &GpuJointDetrender::nfreq_intervals)
-        .def_readonly("maxiter", &GpuJointDetrender::maxiter)
-        .def_readonly("nt_window", &GpuJointDetrender::nt_window)
-        .def_readonly("nint_t", &GpuJointDetrender::nint_t)
-        .def_readonly("nrow_stride", &GpuJointDetrender::nrow_stride)
-        .def_readonly("flag_counts", &GpuJointDetrender::flag_counts)
-        .def_readonly("iteration_counts", &GpuJointDetrender::iteration_counts)
-        .def_readonly("failed_counts", &GpuJointDetrender::failed_counts)
-        .def_readonly("slow_counts", &GpuJointDetrender::slow_counts)
-        .def_property_readonly("pa_saved_look", [](const GpuJointDetrender &self) { return PipelineArray<void> (self.pa_saved_look); })
-        .def_property_readonly("pa_saved_mask", [](const GpuJointDetrender &self) { return PipelineArray<void> (self.pa_saved_mask); })
+        .def("launch_for_test",
+            [](const JointFitTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr,
+               const Array<int> &force_fail) {
+                return self.launch_for_test(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr), force_fail);
+            },
+            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"), py::arg("force_fail"),
+            py::call_guard<py::gil_scoped_release>())
 
         .def("launch_timed",
-            [](const GpuJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
+            [](const JointFitTransform &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, uintptr_t stream_ptr) {
                 return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
             },
             py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),
-            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
-            "the stages' durations in milliseconds (names: stage_names()).")
+            py::call_guard<py::gil_scoped_release>())
+        ;
 
-        .def_static("stage_names", &GpuJointDetrender::stage_names)
+    // The subclasses of JointFitTransform. Python injections in cpp_transforms.py: only the names of the yaml keys.
 
-        .def_static("time_selected", &GpuJointDetrender::time_selected,
-            py::call_guard<py::gil_scoped_release>(),
-            "Run timing benchmarks at two positions of the joint detrender in CHIME's pipelines\n"
-            "(called via 'python -m pirate_frb time --cfrb')")
+    py::class_<GpuJointDetrender, JointFitTransform>(m, "GpuJointDetrender",
+        "Fits splines in time and in frequency together, and subtracts them. All good samples have the same weight in the\n"
+        "fit. The output is the data minus the fit at good samples, and 0 at the others. It is also 0 in a beam whose fit has\n"
+        "failed. :class:`JointFitTransform` describes the fit, the state, and failed fits.\n"
+        "\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceJointDetrender` states the operation exactly.\n"
+        "\n"
+        "In a yaml file, both keys are required::\n"
+        "\n"
+        "    class_name: GpuJointDetrender\n"
+        "    nt_node: 512\n"
+        "    nfreq_intervals: 6\n")
+
+        .def(py::init<long, long, long, long, long, long, long, const JointSplineFitSettings &>(),
+            py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
+            py::arg("nt_postpadding"), py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("settings") = dflt)
         ;
 
     m.def("test_fit_window", &FitWindow::test, py::call_guard<py::gil_scoped_release>(),
-        "Randomized unit test of the C++ class behind GpuJointDetrender and the other transforms with a joint spline fit\n"
+        "Randomized unit test of the C++ class FitWindow, which makes the fits of every JointFitTransform\n"
         "(called via 'python -m pirate_frb test --cfrb')");
 
-    // MaskFillingJointDetrender: Python injections in cpp_transforms.py (the constructor's argument
-    // checks, the yaml methods, yaml_context_keys and launch_for_test(); see the top of this file).
-    py::class_<MaskFillingJointDetrender, GpuTransform>(m, "MaskFillingJointDetrender",
+    py::class_<MaskFillingJointDetrender, JointFitTransform>(m, "MaskFillingJointDetrender",
         "Detrends a block and fills its RFI mask, so that the statistics of the output do not depend\n"
-        "on the mask. It takes the place of a :class:`GpuJointDetrender` and a\n"
-        ":class:`BonsaiMaskFiller`, before the dedisperser.\n"
+        "on the mask. It takes the place of a detrender and a :class:`BonsaiMaskFiller`, before the dedisperser.\n"
+        ":class:`JointFitTransform` describes the spline fits, the state, and failed fits.\n"
         "\n"
         "Noise that is put under the mask after detrending has not gone through the detrender, so the\n"
         "variance of a dedispersed sum depends on how much of it is masked. This class combines the\n"
         "two steps so that it does not. Per beam:\n"
         "\n"
-        "1. Fit 1: the joint spline fit of :class:`GpuJointDetrender`, on the same window, with weight\n"
-        "   1 at good samples. What follows works on its residual.\n"
+        "1. Fit 1: a joint spline fit, with weight 1 at good samples. What follows works on its residual.\n"
         "2. The running estimates of :class:`BonsaiMaskFillingKernel`: per channel and 32-sample\n"
         "   segment, a variance V and a weight W (the unmasked fraction).\n"
         "3. Fit 2: a joint fit with inverse-variance weights, to the good samples plus simulated noise\n"
@@ -1205,17 +1168,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "fit's own suppression. The first blocks of a stream give 0 until a channel has an estimate, and W ramps\n"
         "up from 0 over ``reweighting_timescale``.\n"
         "\n"
-        "**Failed fits.** Fits 1 and 2 are iterative, and can fail as GpuJointDetrender's can. A beam with a\n"
-        "failed fit is treated as if the whole block were masked: its output is made of noise (and is still\n"
-        "statistically right), its RFI mask is cleared, and the next block gets no lookback from it. The RFI\n"
-        "mask is not modified otherwise.\n"
+        "**Failed fits.** Fits 1 and 2 are iterative, and can fail. Then the block counts as masked in this beam: its output is\n"
+        "made of noise, and is still statistically right.\n"
         "\n"
-        "**The context's beam_ids and t0 are required**, with BonsaiMaskFiller's rules: the noise is a function of\n"
-        "(seed, beam id, channel, absolute time sample), the same one. The beam ids must be consecutive. The\n"
-        "other pstate arrays keep the lookback, as in GpuJointDetrender, and V and W there.\n"
-        "\n"
-        "**Geometry:** the rules of GpuJointDetrender, and ``nt_unpadded`` a multiple of 128. **Not\n"
-        "reproducible bit for bit**, like GpuJointDetrender.\n"
+        "**Simulated noise.** The noise is the same function as in BonsaiMaskFiller.\n"
         "\n"
         "The times (``dt_sample``, the three timescales, in seconds) are those of BonsaiMaskFiller.\n"
         "``mask_fill_variance_floor``, in (0, 1], is the smallest variance that fit 2 believes, as a\n"
@@ -1236,83 +1192,41 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
+        "- those of :class:`JointFitTransform`. The counters have a column each for fits 1 and 2.\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array with the estimator's state.\n"
-        "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``variance_timescale``,\n"
-        "  ``reweighting_timescale``, ``prelude_timescale``, ``mask_fill_variance_floor``, ``seed``,\n"
-        "  ``maxiter`` -- the constructor arguments.\n"
-        "- ``var_weight``, ``w_clamp`` -- the estimator's rates (BonsaiMaskFiller has the formulas);\n"
-        "  ``nt_window`` (``nt_node + nt_padded``).\n"
-        "- ``flag_counts``, ``iteration_counts``, ``failed_counts`` -- cupy int64 arrays (nbeams, 2), a column\n"
-        "  each for fits 1 and 2: the launches flagged, the solver's iterations, the launches that failed,\n"
-        "  cumulative over the object's life.\n"
+        "- ``dt_sample``, ``variance_timescale``, ``reweighting_timescale``, ``prelude_timescale``,\n"
+        "  ``mask_fill_variance_floor`` -- the constructor arguments.\n"
+        "- ``var_weight``, ``w_clamp`` -- the estimator's rates (BonsaiMaskFiller has the formulas).\n"
         "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels at the variance floor, summed\n"
         "  over launches.\n")
 
-        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, double, uint64_t, long>(),
+        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, double, uint64_t, const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
             py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("nt_node"), py::arg("nfreq_intervals"),
             py::arg("variance_timescale"), py::arg("reweighting_timescale"), py::arg("prelude_timescale"),
             py::arg("mask_fill_variance_floor"), py::arg("seed"),
-            py::kw_only(), py::arg("maxiter") = JointSplineFit::max_iterations,
-            "Create a MaskFillingJointDetrender (the C++ constructor; the python one in\n"
-            "cpp_transforms.py checks the arguments first, and maps maxiter=None to the default).\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+            py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("dt_sample", &MaskFillingJointDetrender::dt_sample)
-        .def_readonly("nt_node", &MaskFillingJointDetrender::nt_node)
-        .def_readonly("nfreq_intervals", &MaskFillingJointDetrender::nfreq_intervals)
         .def_readonly("variance_timescale", &MaskFillingJointDetrender::variance_timescale)
         .def_readonly("reweighting_timescale", &MaskFillingJointDetrender::reweighting_timescale)
         .def_readonly("prelude_timescale", &MaskFillingJointDetrender::prelude_timescale)
         .def_readonly("mask_fill_variance_floor", &MaskFillingJointDetrender::mask_fill_variance_floor)
-        .def_readonly("seed", &MaskFillingJointDetrender::seed)
-        .def_readonly("maxiter", &MaskFillingJointDetrender::maxiter)
         .def_readonly("var_weight", &MaskFillingJointDetrender::var_weight)
         .def_readonly("w_clamp", &MaskFillingJointDetrender::w_clamp)
-        .def_readonly("nt_window", &MaskFillingJointDetrender::nt_window)
-        .def_readonly("flag_counts", &MaskFillingJointDetrender::flag_counts)
-        .def_readonly("iteration_counts", &MaskFillingJointDetrender::iteration_counts)
-        .def_readonly("failed_counts", &MaskFillingJointDetrender::failed_counts)
         .def_readonly("floored_counts", &MaskFillingJointDetrender::floored_counts)
         .def_property_readonly("pa_state", [](const MaskFillingJointDetrender &self) { return PipelineArray<void> (self.pa_state); })
-
-        .def("launch_for_test", &_launch_for_test<MaskFillingJointDetrender>, py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"),
-            py::arg("stream_ptr"), py::arg("force_fail"))
-
-        .def("launch_timed",
-            [](const MaskFillingJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
-                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
-            },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),
-            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
-            "the stages' durations in milliseconds (names: stage_names()).")
-
-        .def_static("stage_names", &MaskFillingJointDetrender::stage_names)
-
-        .def_static("time_selected", &MaskFillingJointDetrender::time_selected,
-            py::call_guard<py::gil_scoped_release>(),
-            "Run a timing benchmark at CHIME's geometry, per stage (called via 'python -m pirate_frb\n"
-            "time --cfrb')")
         ;
 
-    // CautiousVarianceEstimator: Python injections in cpp_transforms.py (the constructor's argument
-    // checks, the yaml methods, yaml_context_keys and launch_for_test(); see the top of this file).
-    py::class_<CautiousVarianceEstimator, GpuTransform>(m, "CautiousVarianceEstimator",
+    py::class_<CautiousVarianceEstimator, JointFitTransform>(m, "CautiousVarianceEstimator",
         "Estimates the noise variance V of every channel, every 32 samples, for a later transform that\n"
         "detrends the data. ``launch()`` creates the global ``V``. It doesn't change the intensity or the\n"
         "RFI mask. It is usually an element of a pipeline file, and constructed by\n"
-        ":class:`ChimePipelineConfig`.\n"
+        ":class:`ChimePipelineConfig`. :class:`JointFitTransform` describes the spline fit, and the state that it needs.\n"
         "\n"
         "Per beam:\n"
         "\n"
-        "1. The joint spline fit of :class:`GpuJointDetrender`, on the same window (the last block's\n"
-        "   last ``nt_node`` samples, then the padded block). It removes the baseline.\n"
+        "1. A joint spline fit, with weight 1 at good samples. It removes the baseline.\n"
         "2. The mean square of the residual over the good samples, for every channel and 32 samples of\n"
         "   the unpadded block, times ``variance_correction``.\n"
         "3. Bonsai's running mean of these, V (:class:`BonsaiMaskFillingKernel` has the formulas). A\n"
@@ -1334,13 +1248,8 @@ void register_chimefrb_bindings(pybind11::module &m)
         "CHIME data. It also depends a little on the mask, and on how much the noise differs between\n"
         "channels: in single beams it was between 1.0038 and 1.0058.\n"
         "\n"
-        "**Failed fits.** If the fit fails as GpuJointDetrender's can (no convergence, or NaN or infinity\n"
-        "in the good data), then the whole block counts as masked: V keeps its last value, and the next\n"
-        "block gets no lookback. The RFI mask is not changed, so a later transform must have its own way to\n"
-        "detect bad data.\n"
-        "\n"
-        "**Geometry:** the rules of GpuJointDetrender. **Not reproducible bit for bit**, like\n"
-        "GpuJointDetrender.\n"
+        "**Failed fits.** If the fit fails, then the whole block counts as masked, so V keeps its last value. The RFI mask is not\n"
+        "changed, so a later transform must have its own way to detect bad data.\n"
         "\n"
         "The times (``dt_sample``, ``variance_timescale``, ``prelude_timescale``, in seconds) are those of\n"
         ":class:`BonsaiMaskFiller`. In particular, V averages over a time that is much shorter than\n"
@@ -1357,74 +1266,39 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
-        "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``variance_timescale``,\n"
-        "  ``variance_correction``, ``prelude_timescale``, ``maxiter`` -- the constructor arguments.\n"
-        "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula);\n"
-        "  ``nt_window`` (``nt_node + nt_padded``).\n"
+        "- those of :class:`JointFitTransform`.\n"
+        "- ``dt_sample``, ``variance_timescale``, ``variance_correction``, ``prelude_timescale`` -- the constructor arguments.\n"
+        "- ``var_weight`` -- the running mean's rate per 32 samples (BonsaiMaskFiller has the formula).\n"
         "- ``pa_state`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
-        "  mean's state: V at the end of the block, and its denominator D.\n"
-        "- ``flag_counts``, ``iteration_counts``, ``failed_counts`` -- cupy int64 arrays (nbeams,): the\n"
-        "  launches whose fit was flagged, the solver's iterations, the launches whose fit failed (see\n"
-        "  GpuJointDetrender), cumulative over the object's life.\n")
+        "  mean's state: V at the end of the block, and its denominator D.\n")
 
-        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, long>(),
+        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
             py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("nt_node"), py::arg("nfreq_intervals"),
             py::arg("variance_timescale"), py::arg("variance_correction"), py::arg("prelude_timescale"),
-            py::kw_only(), py::arg("maxiter") = JointSplineFit::max_iterations,
-            "Create a CautiousVarianceEstimator (the C++ constructor; the python one in\n"
-            "cpp_transforms.py checks the arguments first, and maps maxiter=None to the default).\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+            py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("dt_sample", &CautiousVarianceEstimator::dt_sample)
-        .def_readonly("nt_node", &CautiousVarianceEstimator::nt_node)
-        .def_readonly("nfreq_intervals", &CautiousVarianceEstimator::nfreq_intervals)
         .def_readonly("variance_timescale", &CautiousVarianceEstimator::variance_timescale)
         .def_readonly("variance_correction", &CautiousVarianceEstimator::variance_correction)
         .def_readonly("prelude_timescale", &CautiousVarianceEstimator::prelude_timescale)
-        .def_readonly("maxiter", &CautiousVarianceEstimator::maxiter)
         .def_readonly("var_weight", &CautiousVarianceEstimator::var_weight)
-        .def_readonly("nt_window", &CautiousVarianceEstimator::nt_window)
-        .def_readonly("flag_counts", &CautiousVarianceEstimator::flag_counts)
-        .def_readonly("iteration_counts", &CautiousVarianceEstimator::iteration_counts)
-        .def_readonly("failed_counts", &CautiousVarianceEstimator::failed_counts)
         .def_property_readonly("pa_state", [](const CautiousVarianceEstimator &self) { return PipelineArray<void> (self.pa_state); })
-
-        .def("launch_for_test", &_launch_for_test<CautiousVarianceEstimator>, py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"),
-            py::arg("stream_ptr"), py::arg("force_fail"))
-
-        .def("launch_timed",
-            [](const CautiousVarianceEstimator &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
-                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
-            },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),
-            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
-            "the stages' durations in milliseconds (names: stage_names()).")
-
-        .def_static("stage_names", &CautiousVarianceEstimator::stage_names)
         ;
 
-    // CautiousDetrender: Python injections in cpp_transforms.py (the constructor's argument checks, the yaml
-    // methods, yaml_context_keys and launch_for_test(); see the top of this file).
-    py::class_<CautiousDetrender, GpuTransform>(m, "CautiousDetrender",
+    py::class_<CautiousDetrender, JointFitTransform>(m, "CautiousDetrender",
         "Turns raw intensity into data for the dedisperser: subtracts the baseline, fills the RFI mask\n"
         "with simulated noise, and scales every channel to a noise variance ``N_out`` that changes slowly in\n"
         "time. ``launch()`` replaces the intensity, reads the global ``V`` (the noise variance of every\n"
         "channel, for example from :class:`CautiousVarianceEstimator`), and creates the global ``N_out``.\n"
         "It is usually an element of a pipeline file, and constructed by :class:`ChimePipelineConfig`.\n"
+        ":class:`JointFitTransform` describes the spline fits, the state that they need, and failed fits.\n"
         "\n"
         "The last step is a detrender with equal weights in all channels, and without the mask. So it is the\n"
         "same linear operation in every block, and the variance of the dedispersed data can be predicted\n"
         "from ``N_out`` alone.\n"
         "\n"
-        "Per beam, on the window of :class:`GpuJointDetrender` (the last block's last ``nt_node`` samples,\n"
-        "then the padded block):\n"
+        "Per beam:\n"
         "\n"
         "1. A joint spline fit to the raw data, with weight 1/Nhat at good samples. Here Nhat is V, or\n"
         "   ``mask_fill_variance_floor`` times the median of V over channels, if that is larger. Good\n"
@@ -1451,16 +1325,10 @@ void register_chimefrb_bindings(pybind11::module &m)
         "**No estimate yet.** Where V = 0, g counts as 0, and the scaled data are 0. So at the start of a\n"
         "stream the output is 0, and it rises over ``n_out_timescale``.\n"
         "\n"
-        "**Failed fits.** If the first fit fails as GpuJointDetrender's can (no convergence, or NaN or\n"
-        "infinity in the good data), then the beam's block is treated as if it were fully masked: the\n"
-        "output is made of noise, the RFI mask is cleared, and the next block gets no lookback. The RFI mask\n"
-        "is not modified otherwise. The last fit does not iterate, and can't fail.\n"
+        "**Failed fits.** If the first fit fails, then the block counts as masked in this beam: the output is made of noise, and g is\n"
+        "0. The last fit does not iterate, and can't fail.\n"
         "\n"
-        "**The context's beam_ids and t0 are required**, with the rules of :class:`MaskFillingJointDetrender`. The\n"
-        "noise is the same function of (seed, beam id, channel, absolute time sample).\n"
-        "\n"
-        "**Geometry:** the rules of GpuJointDetrender, and ``nt_unpadded`` a multiple of 128. **Not\n"
-        "reproducible bit for bit**, like GpuJointDetrender.\n"
+        "**Simulated noise.** The noise is the same function as in :class:`MaskFillingJointDetrender`.\n"
         "\n"
         "In a yaml file, ``dt_sample``, the seed and the band come from the reader (the band from the\n"
         "dedispersion config, which must have a single frequency zone). Every key is required::\n"
@@ -1474,63 +1342,31 @@ void register_chimefrb_bindings(pybind11::module &m)
         "\n"
         "Attributes (read-only):\n"
         "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
-        "- ``dt_sample``, ``nt_node``, ``nfreq_intervals``, ``n_out_timescale``, ``mask_fill_variance_floor``,\n"
-        "  ``spectral_index``, ``freq_range``, ``seed``, ``maxiter`` -- the constructor arguments.\n"
-        "- ``kappa`` -- the rate of the running averages per 32 samples,\n"
-        "  ``1 - exp(-32*dt_sample/n_out_timescale)``; ``nt_window`` (``nt_node + nt_padded``).\n"
+        "- those of :class:`JointFitTransform`. The counters are about the first fit.\n"
+        "- ``dt_sample``, ``n_out_timescale``, ``mask_fill_variance_floor``, ``spectral_index``, ``freq_range`` -- the constructor\n"
+        "  arguments. (``freq_range`` is the band (lowest, highest) in MHz. Channel 0 has the HIGHEST frequency.)\n"
+        "- ``kappa`` -- the rate of the running averages per 32 samples, ``1 - exp(-32*dt_sample/n_out_timescale)``.\n"
         "- ``pa_averages`` (:class:`PipelineArray`) -- the pstate array (nbeams, 2, nfreq) with the running\n"
         "  averages of g and g/Nhat.\n"
-        "- ``flag_counts``, ``iteration_counts``, ``failed_counts`` -- cupy int64 arrays (nbeams,): the\n"
-        "  launches whose first fit was flagged, the solver's iterations, the launches whose fit failed (see\n"
-        "  GpuJointDetrender), cumulative over the object's life.\n"
         "- ``floored_counts`` -- cupy int64 array (nbeams,): the channels whose V is below the floor at the end\n"
         "  of the block, summed over launches.\n")
 
-        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, std::pair<double,double>, uint64_t, long>(),
+        .def(py::init<long, long, long, long, long, double, long, long, double, double, double, std::pair<double,double>, uint64_t,
+                      const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"),
             py::arg("nt_postpadding"), py::arg("dt_sample"), py::arg("nt_node"), py::arg("nfreq_intervals"),
             py::arg("n_out_timescale"), py::arg("mask_fill_variance_floor"), py::arg("spectral_index"),
             py::arg("freq_range"), py::arg("seed"),
-            py::kw_only(), py::arg("maxiter") = JointSplineFit::max_iterations,
-            "Create a CautiousDetrender (the C++ constructor; the python one in\n"
-            "cpp_transforms.py checks the arguments first, and maps maxiter=None to the default).\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
+            py::kw_only(), py::arg("settings") = dflt)
 
         .def_readonly("dt_sample", &CautiousDetrender::dt_sample)
-        .def_readonly("nt_node", &CautiousDetrender::nt_node)
-        .def_readonly("nfreq_intervals", &CautiousDetrender::nfreq_intervals)
         .def_readonly("n_out_timescale", &CautiousDetrender::n_out_timescale)
         .def_readonly("mask_fill_variance_floor", &CautiousDetrender::mask_fill_variance_floor)
         .def_readonly("spectral_index", &CautiousDetrender::spectral_index)
         .def_readonly("freq_range", &CautiousDetrender::freq_range)
-        .def_readonly("seed", &CautiousDetrender::seed)
-        .def_readonly("maxiter", &CautiousDetrender::maxiter)
         .def_readonly("kappa", &CautiousDetrender::kappa)
-        .def_readonly("nt_window", &CautiousDetrender::nt_window)
-        .def_readonly("flag_counts", &CautiousDetrender::flag_counts)
-        .def_readonly("iteration_counts", &CautiousDetrender::iteration_counts)
-        .def_readonly("failed_counts", &CautiousDetrender::failed_counts)
         .def_readonly("floored_counts", &CautiousDetrender::floored_counts)
         .def_property_readonly("pa_averages", [](const CautiousDetrender &self) { return PipelineArray<void> (self.pa_averages); })
-
-        .def("launch_for_test", &_launch_for_test<CautiousDetrender>, py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"),
-            py::arg("stream_ptr"), py::arg("force_fail"))
-
-        .def("launch_timed",
-            [](const CautiousDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
-                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
-            },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),
-            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
-            "the stages' durations in milliseconds (names: stage_names()).")
-
-        .def_static("stage_names", &CautiousDetrender::stage_names)
         ;
 
     // AspirationalVarianceEstimator: Python injections in cpp_transforms.py (the constructor's argument
@@ -1641,9 +1477,7 @@ void register_chimefrb_bindings(pybind11::module &m)
             "Run a timing benchmark at CHIME's geometry (called via 'python -m pirate_frb time --cfrb')")
         ;
 
-    // WeightedJointDetrender: Python injections in cpp_transforms.py (the constructor's argument checks, the yaml
-    // methods and launch_for_test(); see the top of this file).
-    py::class_<WeightedJointDetrender, GpuTransform>(m, "WeightedJointDetrender",
+    py::class_<WeightedJointDetrender, JointFitTransform>(m, "WeightedJointDetrender",
         "Subtracts a smooth baseline from the raw data, and multiplies the result by a weight W, so that the output\n"
         "can be dedispersed. ``launch()`` replaces the intensity, and reads the global ``W``, which an earlier transform\n"
         "has created, for example :class:`AspirationalVarianceEstimator`. It is usually an element of a pipeline file,\n"
@@ -1657,15 +1491,13 @@ void register_chimefrb_bindings(pybind11::module &m)
         "    output = 0                       at masked samples, and where W = 0\n"
         "\n"
         "The baseline is a sum of splines in time, one for each channel, and splines in frequency, one for each time\n"
-        "sample, which are fitted together. They are those of :class:`GpuJointDetrender`, on the same window: the\n"
-        "``nt_node`` samples before the block, then the block with its postpadding.\n"
+        "sample, which are fitted together. :class:`JointFitTransform` describes the fit, the state, and failed fits.\n"
         "\n"
         "**Why one W for both.** Then the output is orthogonal to every frequency spline, at every time sample and\n"
         "for any W. In particular, its sum over all channels is 0. If the residual were multiplied by other weights than\n"
         "those of the fit, then a part of the baseline would be left in this sum.\n"
         "\n"
-        ":class:`~pirate_frb.chimefrb.ReferenceWeightedJointDetrender` states the operation exactly. This class computes\n"
-        "it with CUDA kernels, iteratively and mostly in float32, to a relative residual of 3e-5.\n"
+        ":class:`~pirate_frb.chimefrb.ReferenceWeightedJointDetrender` states the operation exactly.\n"
         "\n"
         "**The global** ``W`` has shape (nbeams, nfreq, (nt_node + nt_padded)//32), float32, finite and >= 0. It starts\n"
         "``nt_node`` samples BEFORE the block, since the fit needs weights there: element [b,f,i] is for the samples\n"
@@ -1678,71 +1510,19 @@ void register_chimefrb_bindings(pybind11::module &m)
         "up to a quarter of the noise of this sum, and in the sum over all channels up to about 5% of it. (In ordinary\n"
         "data, both are below 1%.)\n"
         "\n"
-        "**Failed fits.** A fit whose relative residual stays above 3e-5 (after 64 iterations, or earlier if they stop\n"
-        "making progress) is flagged. That is often harmless. It has failed only if the residual is above 1e-2, or if\n"
-        "the data are NaN, infinite or huge at a good sample. Then the whole block counts as masked in this beam: the\n"
-        "output is 0, so nothing is found there, and nothing false. The RFI mask is cleared, so that later transforms know\n"
-        "about it, and the next block gets no lookback. ``failed_counts`` counts these blocks. The RFI mask is not\n"
-        "modified otherwise.\n"
+        "The default iteration limit is 64, not 16 as in the other transforms.\n"
         "\n"
-        "**Persistent state.** The raw data and the mask of the last ``nt_node`` samples of the block, without the\n"
-        "postpadding. So launches must be consecutive blocks of one stream. At the start of a stream, the samples\n"
-        "before the block count as masked. (Their weights are not kept: they come with the global W of the next block.)\n"
-        "\n"
-        "**Geometry:** the rules of :class:`GpuJointDetrender`. **Not reproducible bit for bit**, like\n"
-        "GpuJointDetrender: compare results with tolerances.\n"
+        "**Failed fits.** If the fit fails, then the output is 0, so nothing is found in this block, and nothing false.\n"
         "\n"
         "In a yaml file, both keys are required::\n"
         "\n"
         "    class_name: WeightedJointDetrender\n"
         "    nt_node: 512               # samples between the nodes of the splines in time\n"
-        "    nfreq_intervals: 6         # intervals of the splines in frequency\n"
-        "\n"
-        "Attributes (read-only):\n"
-        "\n"
-        "- ``nbeams``, ``nfreq``, ``nfreq_rfi``, ``nt_unpadded``, ``nt_postpadding``, ``nt_padded`` -- see\n"
-        "  :class:`GpuTransform`.\n"
-        "- ``nt_node``, ``nfreq_intervals``, ``maxiter`` -- the constructor arguments; ``nt_window`` (``nt_node + nt_padded``).\n"
-        "- ``flag_counts``, ``iteration_counts``, ``failed_counts``, ``slow_counts`` -- cupy int64 arrays (nbeams,): the launches\n"
-        "  whose fit was flagged, the iterations, the launches whose fit failed, and those that did not converge within\n"
-        "  ``maxiter`` iterations. Cumulative over the object's life (the caller reads and differences them).\n"
-        "- ``pa_saved_intensity``, ``pa_saved_mask`` (:class:`PipelineArray`) -- the pstate arrays: intensity, shape (nbeams,\n"
-        "  nfreq, nt_node), and mask words, shape (nbeams, nfreq_rfi, nt_node//32).\n")
+        "    nfreq_intervals: 6         # intervals of the splines in frequency\n")
 
-        .def(py::init<long, long, long, long, long, long, long, long>(),
+        .def(py::init<long, long, long, long, long, long, long, const JointSplineFitSettings &>(),
             py::arg("nbeams"), py::arg("nfreq"), py::arg("nfreq_rfi"), py::arg("nt_unpadded"), py::arg("nt_postpadding"),
-            py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("maxiter") = WeightedJointDetrender::max_iterations,
-            "Create a WeightedJointDetrender (the C++ constructor; the python one in cpp_transforms.py checks the\n"
-            "arguments first, and maps maxiter=None to the default).\n"
-            "\n"
-            "Raises:\n"
-            "    RuntimeError: on arguments that the class does not accept (see the class docstring).")
-
-        .def_readonly("nt_node", &WeightedJointDetrender::nt_node)
-        .def_readonly("nfreq_intervals", &WeightedJointDetrender::nfreq_intervals)
-        .def_readonly("maxiter", &WeightedJointDetrender::maxiter)
-        .def_readonly("nt_window", &WeightedJointDetrender::nt_window)
-        .def_readonly("flag_counts", &WeightedJointDetrender::flag_counts)
-        .def_readonly("iteration_counts", &WeightedJointDetrender::iteration_counts)
-        .def_readonly("failed_counts", &WeightedJointDetrender::failed_counts)
-        .def_readonly("slow_counts", &WeightedJointDetrender::slow_counts)
-        .def_property_readonly("pa_saved_intensity", [](const WeightedJointDetrender &self) { return PipelineArray<void> (self.pa_saved_intensity); })
-        .def_property_readonly("pa_saved_mask", [](const WeightedJointDetrender &self) { return PipelineArray<void> (self.pa_saved_mask); })
-
-        .def("launch_for_test", &_launch_for_test<WeightedJointDetrender>, py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"),
-            py::arg("stream_ptr"), py::arg("force_fail"))
-
-        .def("launch_timed",
-            [](const WeightedJointDetrender &self, Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-               uintptr_t stream_ptr) {
-                return self.launch_timed(intensity, rfi_mask, ctx, reinterpret_cast<cudaStream_t>(stream_ptr));
-            },
-            py::arg("intensity"), py::arg("rfi_mask"), py::arg("ctx"), py::arg("stream_ptr"),
-            py::call_guard<py::gil_scoped_release>(),
-            "For timing runs: launch() with CUDA events between the stages; synchronizes, and returns\n"
-            "the stages' durations in milliseconds (names: stage_names()).")
-
-        .def_static("stage_names", &WeightedJointDetrender::stage_names)
+            py::arg("nt_node"), py::arg("nfreq_intervals"), py::kw_only(), py::arg("settings") = dflt)
         ;
 
     // BonsaiMaskFiller: Python injections in cpp_transforms.py (the constructor's argument

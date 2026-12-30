@@ -372,6 +372,7 @@ LIB_SRCFILES = \
   src_lib/chimefrb/ClipperBase.cu \
   src_lib/chimefrb/IntensityClipper.cu \
   src_lib/chimefrb/JointDetrender.cu \
+  src_lib/chimefrb/JointFitTransform.cu \
   src_lib/chimefrb/JointSplineFitKernels.cu \
   src_lib/chimefrb/JointSplineFit.cu \
   src_lib/chimefrb/MaskFillKernels.cu \
@@ -521,6 +522,7 @@ PYFILES = \
   pirate_frb/chimefrb/test_fit_cases.py \
   pirate_frb/chimefrb/test_intensity_clipper.py \
   pirate_frb/chimefrb/test_joint_detrender.py \
+  pirate_frb/chimefrb/test_joint_fit_transform.py \
   pirate_frb/chimefrb/test_joint_spline_fit.py \
   pirate_frb/chimefrb/test_mask_filling_joint_detrender.py \
   pirate_frb/chimefrb/test_nested_box_clipper.py \
@@ -696,6 +698,7 @@ HFILES = \
   include/pirate/chimefrb/ClipperBase.hpp \
   include/pirate/chimefrb/IntensityClipper.hpp \
   include/pirate/chimefrb/JointDetrender.hpp \
+  include/pirate/chimefrb/JointFitTransform.hpp \
   include/pirate/chimefrb/JointSplineFitKernels.hpp \
   include/pirate/chimefrb/JointSplineFit.hpp \
   include/pirate/chimefrb/MaskFillKernels.hpp \

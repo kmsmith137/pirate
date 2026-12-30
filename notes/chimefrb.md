@@ -71,17 +71,17 @@ explicitly), but if you're unsure, just ask.
 Every ported RFI transform (GpuBadChannelMask, GpuIntensityClipper, GpuStdDevClipper,
 GpuPolynomialDetrender, GpuSplineDetrender) is a subclass of the C++ class `GpuTransform`
 (`include/pirate/chimefrb/Transform.hpp`), and so are `GpuNestedBoxClipper` and
-`GpuJointDetrender` (not ports), the mask fillers `BonsaiMaskFiller` and
-`MaskFillingJointDetrender` (below), `CautiousVarianceEstimator`, `CautiousDetrender`,
-`AspirationalVarianceEstimator` and `WeightedJointDetrender` (not ports), and the container classes
+`AspirationalVarianceEstimator` (not ports), the mask filler `BonsaiMaskFiller` (below), the
+transforms that fit splines in time and frequency together (not ports: the subclasses of
+`JointFitTransform`, which are `GpuJointDetrender`, `WeightedJointDetrender`, `MaskFillingJointDetrender`,
+`CautiousVarianceEstimator` and `CautiousDetrender`), and the container classes
 `Pipeline` (a port of `rf_pipelines::pipeline`) and `RfiMaskPipeline`
 (`rf_pipelines::wi_sub_pipeline`), which are
 python; a pipeline can therefore run any sequence of them. The base class owns the geometry
 members `nbeams`, `nfreq`, `nfreq_rfi`, `nt_unpadded`, `nt_postpadding`, `nt_padded` (the next
 paragraphs), and the non-virtual `launch(intensity, rfi_mask, ctx, stream)`, which checks its
 arguments and calls the virtual `launch_checked()` -- overridden in
-C++ by the ported transforms, `GpuNestedBoxClipper`, `GpuJointDetrender`, `CautiousVarianceEstimator`,
-`CautiousDetrender`, `AspirationalVarianceEstimator`, `WeightedJointDetrender` and the two mask fillers, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
+C++ by the transforms above, and in python by the pipelines, `ExamplePythonTransform`, and anything a user writes (a pybind11
 trampoline in `src_pybind11/pirate_pybind11_chimefrb.cpp` carries the call into python). The second
 virtual method is `declare_arrays()` (see "Arrays" below). The python side
 shared by every transform is injected in `pirate_frb/chimefrb/cpp_transforms.py`:
@@ -152,7 +152,7 @@ At launch time, `ctx[...]` turns a `PipelineArray` into an array. There are thre
   - *Scratch* (`add_scratch()`) is workspace, private to the transform. The transforms of a chain use
     the same memory, one after another.
   - *Pstate* (`add_pstate()`), "persistent state", is private to the transform too, zero before the first
-    launch, and kept from block to block. The ported transforms have none; `GpuJointDetrender` keeps a
+    launch, and kept from block to block. The ported transforms have none; those with a joint spline fit keep a
     lookback (its input at the last `nt_node` samples of the unpadded part), `GpuNestedBoxClipper` a running
     average of what it flags, if its `memory` is on, and the mask fillers and the transforms of the cautious pipeline
     (below) their running estimates. The transforms of the aspirational pipeline (below) have no running estimates. They keep

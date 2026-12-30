@@ -559,8 +559,7 @@ class _ToyFit:
     """Has the counters of a transform with 'nfits' spline fits, which the test increases."""
 
     def __init__(self, cp, nfits, floor):
-        shape = (1,) if (nfits == 1) else (1, nfits)
-        (self.failed_counts, self.flag_counts) = (cp.zeros(shape, dtype=np.int64), cp.zeros(shape, dtype=np.int64))
+        (self.failed_counts, self.flag_counts) = (cp.zeros((1, nfits), dtype=np.int64) for _ in range(2))
         if floor:
             self.floored_counts = cp.zeros((1,), dtype=np.int64)
 

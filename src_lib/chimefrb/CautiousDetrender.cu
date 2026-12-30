@@ -109,17 +109,15 @@ __global__ void __launch_bounds__(128) cd_output_variance(const FitGeometry g, c
 
 
 // Checks the parameters that are not checked elsewhere. Returns dt_sample.
-static double _checked_dt_sample(const string &class_name, long nt_unpadded, double dt_sample, double n_out_timescale,
-                                 double variance_floor, double spectral_index, pair<double,double> freq_range)
+static double _checked_dt_sample(const string &class_name, double dt_sample, double n_out_timescale, double variance_floor,
+                                 double spectral_index, pair<double,double> freq_range)
 {
     const double lo = freq_range.first, hi = freq_range.second;
     stringstream ss;
     ss << class_name << ": ";
 
     // Written so that NaN fails.
-    if (nt_unpadded % 128)
-        ss << "expected nt_unpadded to be a multiple of 128 (as PipelineContext.t0 must be), got nt_unpadded=" << nt_unpadded;
-    else if (!((dt_sample > 0.0) && isfinite(dt_sample)))
+    if (!((dt_sample > 0.0) && isfinite(dt_sample)))
         ss << "expected dt_sample (the length of a time sample, in seconds) to be positive and finite, got " << dt_sample;
     else if (!((n_out_timescale > 0.0) && isfinite(n_out_timescale)))
         ss << "expected n_out_timescale to be positive and finite, got " << n_out_timescale;
@@ -139,25 +137,16 @@ static double _checked_dt_sample(const string &class_name, long nt_unpadded, dou
 CautiousDetrender::CautiousDetrender(
     long nbeams_, long nfreq_, long nfreq_rfi_, long nt_unpadded_, long nt_postpadding_, double dt_sample_, long nt_node_,
     long nfreq_intervals_, double n_out_timescale_, double mask_fill_variance_floor_, double spectral_index_,
-    pair<double,double> freq_range_, uint64_t seed_, long maxiter_) :
-    GpuTransform("CautiousDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_),
-    _fit("CautiousDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_, maxiter_),
-    dt_sample(_checked_dt_sample(class_name, nt_unpadded_, dt_sample_, n_out_timescale_, mask_fill_variance_floor_,
-                                 spectral_index_, freq_range_)),
-    nt_node(nt_node_),
-    nfreq_intervals(nfreq_intervals_),
+    pair<double,double> freq_range_, uint64_t seed_, const JointSplineFitSettings &settings_) :
+    JointFitTransform("CautiousDetrender", nbeams_, nfreq_, nfreq_rfi_, nt_unpadded_, nt_postpadding_, nt_node_, nfreq_intervals_,
+                      settings_, /*num_joint_fits=*/1, seed_),
+    dt_sample(_checked_dt_sample(class_name, dt_sample_, n_out_timescale_, mask_fill_variance_floor_, spectral_index_, freq_range_)),
     n_out_timescale(n_out_timescale_),
     mask_fill_variance_floor(mask_fill_variance_floor_),
     spectral_index(spectral_index_),
     freq_range(freq_range_),
-    seed(seed_),
-    maxiter(maxiter_),
-    kappa(-expm1(-32.0 * dt_sample_ / n_out_timescale_)),
-    nt_window(_fit.nt_window)
+    kappa(-expm1(-32.0 * dt_sample_ / n_out_timescale_))
 {
-    flag_counts = Array<long>({nbeams}, af_gpu | af_zero);
-    iteration_counts = Array<long>({nbeams}, af_gpu | af_zero);
-    failed_counts = Array<long>({nbeams}, af_gpu | af_zero);
     floored_counts = Array<long>({nbeams}, af_gpu | af_zero);
 
     // Channel 0 has the highest frequency.
@@ -171,9 +160,6 @@ CautiousDetrender::CautiousDetrender(
 }
 
 
-CautiousDetrender::~CautiousDetrender() { }
-
-
 // -------------------------------------------------------------------------------------------------
 //
 // Arrays and launch
@@ -183,16 +169,15 @@ void CautiousDetrender::declare_arrays(PipelineContext &ctx)
 {
     const long nseg_look = nt_node/32, nseg_padded = nt_padded/32, nseg_window = nt_window/32;
 
+    JointFitTransform::declare_arrays(ctx);
+
     pa_averages = add_pstate<float> (ctx, "averages", {nbeams, 2, nfreq});
-    pa_saved_look = add_pstate<float> (ctx, "saved_look", {nbeams, nfreq, nt_node});
-    pa_saved_mask = add_pstate<uint> (ctx, "saved_mask", {nbeams, nfreq_rfi, nseg_look});
     pa_saved_V = add_pstate<float> (ctx, "saved_V", {nbeams, nfreq, nseg_look});
     pa_saved_scale = add_pstate<float> (ctx, "saved_scale", {nbeams, nfreq, nseg_look});
 
     pa_V = attach_global<float> (ctx, "V", vector<long> {nbeams, nfreq, nseg_padded});
     pa_N_out = create_global<float> (ctx, "N_out", {nbeams, nfreq, nseg_padded});
 
-    pa_fit_scratch = add_scratch<char> (ctx, "fit_scratch", {_fit.scratch_nbytes()});
     pa_window_V = add_scratch<float> (ctx, "window_V", {nbeams, nfreq, nseg_window});
     pa_scale = add_scratch<float> (ctx, "scale", {nbeams, nfreq, nseg_window});
     pa_w2 = add_scratch<float> (ctx, "w2", {nbeams, nfreq, nseg_window});
@@ -243,78 +228,6 @@ void CautiousDetrender::launch_fits(FitWindow &w, PipelineContext &ctx) const
     w.keep("vbar", vbar);
     w.keep("w2", w2);
     w.keep("scale", scale);
-}
-
-
-FitWindowArgs CautiousDetrender::_window_args(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    // First of all: this throws if the context doesn't say which block it is.
-    const FitNoise noise = FitNoise::from_context(class_name, seed, nbeams, ctx);
-
-    FitWindowArgs ret;
-    ret.intensity = intensity;
-    ret.rfi_mask = rfi_mask;
-    ret.stream = stream;
-    ret.saved_look = ctx[pa_saved_look];
-    ret.saved_mask = ctx[pa_saved_mask];
-    ret.scratch = ctx[pa_fit_scratch];
-    ret.flag_counts = flag_counts;
-    ret.iteration_counts = iteration_counts;
-    ret.failed_counts = failed_counts;
-    ret.noise = noise;
-    return ret;
-}
-
-
-void CautiousDetrender::launch_checked(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    FitWindow w(_fit, _window_args(intensity, rfi_mask, ctx, stream));
-    launch_fits(w, ctx);
-    w.finish();
-}
-
-
-map<string, Array<float>> CautiousDetrender::launch_for_test(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx,
-                                                             cudaStream_t stream, const Array<int> &force_fail) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    map<string, Array<float>> kept;
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.kept = &kept;
-    args.force_fail = force_fail;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    return kept;
-}
-
-
-vector<double> CautiousDetrender::launch_timed(Array<float> &intensity, Array<uint> &rfi_mask, PipelineContext &ctx, cudaStream_t stream) const
-{
-    check_launch_args(intensity, rfi_mask, ctx);
-    StageTimer timer(stream);
-    FitWindowArgs args = _window_args(intensity, rfi_mask, ctx, stream);
-    args.timer = &timer;
-
-    FitWindow w(_fit, args);
-    launch_fits(w, ctx);
-    w.finish();
-    xassert(timer.names == stage_names());
-    return timer.finish();
-}
-
-
-vector<string> CautiousDetrender::stage_names()
-{
-    vector<string> ret;
-    auto add = [&](const vector<string> &names) { ret.insert(ret.end(), names.begin(), names.end()); };
-    add({ "noise_model" });
-    add(FitWindow::stage_names(1));
-    ret.insert(ret.end() - 1, "output_variance");      // between the first fit and its output
-    add(FitWindow::stage_names(2));
-    add({ "epilogue", "finish" });
-    return ret;
 }
 
 

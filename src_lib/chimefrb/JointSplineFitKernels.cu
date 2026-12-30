@@ -11,7 +11,7 @@
 //   2. Factor both, by a banded Cholesky that drops weakly constrained modes (G_a in float64).
 //   3. Pass 1: u = A_t^T X d per channel and interval, v = A_f^T X d per sample, over the window.
 //   4. Solve: eliminate the time coefficients a exactly (a = G_a^- (u - C b)), and run
-//      preconditioned conjugate gradients on the frequency coefficients b, at most maxiter
+//      preconditioned conjugate gradients on the frequency coefficients b, at most max_iterations
 //      iterations; a beam freezes when converged (and must not iterate further: the system is
 //      singular, and in float32 further iterations diverge). C = A_t^T X A_f is the "coupling".
 //   5. The failure test: which beams' solves failed; the counters. The window's mask of a failed beam is
@@ -1889,8 +1889,7 @@ __global__ void __launch_bounds__(128) jd_failure_test(const JdArgs a, const int
         a.flag_counts[i] += (fl != 0);
         a.iteration_counts[i] += s.it;
         a.failed_counts[i] += failed;
-        if (a.slow_counts)
-            a.slow_counts[i] += ((fl & jd_flag_tol) != 0);
+        a.limit_counts[i] += ((fl & jd_flag_tol) != 0);
     }
     if (!no_good_samples)
         return;
